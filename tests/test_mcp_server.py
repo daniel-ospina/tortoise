@@ -152,6 +152,28 @@ class _StubQuerySDK:
         self.calls.append(("fts", query, kwargs))
         return []
 
+    def search_knowledge(self, query=None, mode="hybrid", **kwargs):
+        """The CONTAINER the two aliases now delegate through (#11609 lane P12).
+
+        ⛔ Added because the aliases stopped calling the archived `tortoise_query` and
+        started naming the arm their `RETIRED_USE_INSTEAD` pointer names. This double
+        mirrors the real container's two arms the aliases use, and deliberately reaches
+        the SAME private accessors, so `calls[-1]` still names the operation the alias
+        ultimately performed — the assertion the aliases' tests make. Without it the
+        alias body would hit `AttributeError` inside `_safe` and the tests would read a
+        masked error as a result.
+        """
+        self.calls.append(("search_knowledge", mode, query, kwargs))
+        if mode == "tag":
+            return self._query_points_by_tag(kwargs.get("tag"), _record_reads=False)
+        if mode == "full_text":
+            forwarded = {k: v for k, v in kwargs.items()
+                         if k not in ("kind", "offset", "limit", "include_retracted")}
+            return self._paginated_query(
+                kind=kwargs.get("kind"), skip=kwargs.get("offset", 0),
+                limit=kwargs.get("limit") or 20, **forwarded)
+        return self._tortoise_fts_query(query)
+
 
 @pytest.fixture
 def query_sdk(monkeypatch):
@@ -162,196 +184,25 @@ def query_sdk(monkeypatch):
     return stub
 
 
-class TestQueryConsolidation:
-    """Epic #888 item 1: query + paginated_query + query_points_by_tag merge
-    into one tortoise_query with offset/limit/page/tag params. Old call shapes
-    (plain list, no pagination) must behave unchanged.
-    """
-
-    def test_structural_query_returns_plain_list(self, query_sdk):
-        from tortoise.mcp_server import tortoise_query
-        result = tortoise_query(kind="statement")
-        assert result == query_sdk.points
-        # #10602: the un-paginated path is BOUNDED, so it reaches the one SDK
-        # accessor that applies a LIMIT (`paginated_query`) and takes only its
-        # page — `sdk.query` has no LIMIT in its Cypher at all, so the whole
-        # label came back and blew the 10 s transport wait bound. The RETURN
-        # contract is unchanged: still a plain list, all rows while under the cap.
-        name, kind, skip, limit, kwargs = query_sdk.calls[-1]
-        assert (name, kind, skip) == ("paginated_query", "statement", 0)
-        assert limit == 100, "the plain path's own computed default cap"
-        assert kwargs.get("include_retracted") is False
-
-    def test_pagination_params_route_to_paginated_query(self, query_sdk):
-        from tortoise.mcp_server import tortoise_query
-        result = tortoise_query(kind="statement", offset=5, limit=10)
-        name, kind, skip, limit, kwargs = query_sdk.calls[-1]  # noqa: RUF059
-        assert (name, kind, skip, limit) == ("paginated_query", "statement", 5, 10)
-        assert result == {"results": [], "total": 5, "hasMore": False}
-
-    def test_page_1_maps_to_offset_0(self, query_sdk):
-        from tortoise.mcp_server import tortoise_query
-        tortoise_query(kind="statement", page=1, limit=10)
-        name, kind, skip, limit, kwargs = query_sdk.calls[-1]  # noqa: RUF059
-        assert (name, kind, skip, limit) == ("paginated_query", "statement", 0, 10)
-
-    def test_page_is_1_based_and_overrides_offset(self, query_sdk):
-        """Both page and offset set -> page wins (review P1-2: the previous
-        version never passed offset, so the precedence branch was untested)."""
-        from tortoise.mcp_server import tortoise_query
-        tortoise_query(kind="statement", page=2, offset=5, limit=10)
-        name, kind, skip, limit, kwargs = query_sdk.calls[-1]
-        assert (name, skip, limit) == ("paginated_query", 10, 10)
-        # zero offset must not bypass the page override either
-        tortoise_query(kind="statement", page=3, offset=0, limit=10)
-        name, kind, skip, limit, kwargs = query_sdk.calls[-1]  # noqa: RUF059
-        assert (name, skip, limit) == ("paginated_query", 20, 10)
-
-    def test_tag_filter_uses_tag_path(self, query_sdk):
-        from tortoise.mcp_server import tortoise_query
-        result = tortoise_query(tag="pricing")
-        assert result == query_sdk.tag_points
-        assert query_sdk.calls[-1][:2] == ("query_points_by_tag", "pricing")
-
-    def test_tag_takes_precedence_over_text(self, query_sdk):
-        """Documented precedence: tag mode wins when both are provided."""
-        from tortoise.mcp_server import tortoise_query
-        result = tortoise_query(tag="pricing", text="semantic query")
-        assert result == query_sdk.tag_points
-        assert query_sdk.calls[-1][0] == "query_points_by_tag"
-        # #7983: the accessor never records — it runs BEFORE the retracted
-        # filter, so recording there would count Points the caller never gets.
-        assert query_sdk.calls[-1][2] is False
-
-    def test_tag_pagination_opts_out_of_recording_the_population(self, query_sdk):
-        """#7983: ONE page is served, so the tag POPULATION is not a read.
-
-        Recording the population would mark every tagged point read and bias the
-        hot fraction HIGH — the direction the instrument says must never happen.
-        """
-        from tortoise.mcp_server import tortoise_query
-        out = tortoise_query(tag="pricing", limit=1, offset=0)
-        assert out["total"] == len(query_sdk.tag_points)
-        assert len(out["results"]) == 1
-        assert query_sdk.calls[-1][2] is False, "a page must not record the population"
-
-    def test_tag_with_pagination_returns_dict(self, query_sdk):
-        from tortoise.mcp_server import tortoise_query
-        result = tortoise_query(tag="pricing", offset=1, limit=1)
-        assert result == {"results": [{"id": "t1"}], "total": 3, "hasMore": True}
-
-    def test_tag_excludes_retracted_by_default(self, query_sdk):
-        """Tombstone contract: tag mode mirrors the other query paths —
-        status='retracted' points excluded unless include_retracted=True."""
-        from tortoise.mcp_server import tortoise_query
-        query_sdk.tag_points = [{"id": "t0"},
-                                {"id": "tomb", "status": "retracted"},
-                                {"id": "t1"}]
-        result = tortoise_query(tag="pricing")
-        assert result == [{"id": "t0"}, {"id": "t1"}]
-        result = tortoise_query(tag="pricing", include_retracted=True)
-        assert len(result) == 3
-
-    def test_tag_with_pagination_counts_post_filter_total(self, query_sdk):
-        from tortoise.mcp_server import tortoise_query
-        query_sdk.tag_points = [{"id": "t0"},
-                                {"id": "tomb", "status": "retracted"},
-                                {"id": "t1"}]
-        result = tortoise_query(tag="pricing", offset=0, limit=1)
-        assert result == {"results": [{"id": "t0"}], "total": 2, "hasMore": True}
-
-    def test_text_routes_to_fts_with_previous_default_limit(self, query_sdk):
-        from tortoise.mcp_server import tortoise_query
-        tortoise_query(text="hello")
-        name, q, kwargs = query_sdk.calls[-1]
-        assert (name, q) == ("fts", "hello")
-        assert kwargs.get("limit") == 100  # old default preserved for search path
-
-    def test_text_with_pagination_returns_error(self, query_sdk):
-        """fts has no offset/skip — reject the combination instead of silently
-        dropping the pagination params (review fix)."""
-        from tortoise.mcp_server import tortoise_query
-        result = tortoise_query(text="hello", offset=10, limit=10)
-        assert isinstance(result, dict) and "error" in result, result
-        assert query_sdk.calls == [], "must not hit the SDK for a rejected call"
-
-    def test_include_retracted_passthrough(self, query_sdk):
-        from tortoise.mcp_server import tortoise_query
-        tortoise_query(kind="statement", include_retracted=True, offset=0, limit=5)
-        name, kind, skip, limit, kwargs = query_sdk.calls[-1]  # noqa: RUF059
-        assert kwargs.get("include_retracted") is True
-
-    def test_filters_include_retracted_key_does_not_typeerror(self, query_sdk):
-        """A caller passing include_retracted inside filters must not collide
-        with the explicit kwarg (duplicate-keyword TypeError) — and the True
-        intent is honored when the explicit param is unset (review P2-2)."""
-        from tortoise.mcp_server import tortoise_query
-        result = tortoise_query(kind="statement", filters={"include_retracted": True})
-        assert result == query_sdk.points
-        name, kind, skip, limit, kwargs = query_sdk.calls[-1]  # noqa: RUF059
-        assert kwargs.get("include_retracted") is True  # filters value honored
-
-    def test_explicit_include_retracted_wins_over_filters(self, query_sdk):
-        """Explicit param True + filters False -> explicit wins (precedence)."""
-        from tortoise.mcp_server import tortoise_query
-        tortoise_query(kind="statement", include_retracted=True,
-                       filters={"include_retracted": False})
-        name, kind, skip, limit, kwargs = query_sdk.calls[-1]  # noqa: RUF059
-        assert kwargs.get("include_retracted") is True
-
-    def test_malformed_json_filters_does_not_raise(self, query_sdk):
-        """Malformed-JSON filters string containing the substring
-        'include_retracted' must not hit the P1-1 AttributeError on the
-        non-dict .pop() path. (The pre-existing **unpack TypeError for
-        non-mapping filters may still surface — that predates #888.)"""
-        from tortoise.mcp_server import tortoise_query
-        try:
-            tortoise_query(kind="statement", filters='{"include_retracted": true')
-        except TypeError:
-            pass  # pre-existing malformed-filters behavior, not P1-1
-        except AttributeError as e:  # pragma: no cover
-            raise AssertionError(f"P1-1 regression: {e}")  # noqa: B904
-
-    @pytest.mark.parametrize("kwargs,msg", [
-        ({"page": 0}, "page"),
-        ({"page": -2}, "page"),
-        ({"offset": -1}, "offset"),
-        ({"limit": 0}, "limit"),
-        ({"limit": -5}, "limit"),
-    ])
-    def test_invalid_pagination_values_return_error(self, query_sdk, kwargs, msg):
-        """page >= 1, offset >= 0, limit >= 1 — violations are structured
-        errors, never silent wrong data (review fix)."""
-        from tortoise.mcp_server import tortoise_query
-        result = tortoise_query(kind="statement", **kwargs)
-        assert isinstance(result, dict) and "error" in result, result
-        assert msg in result["error"]
-        assert query_sdk.calls == [], "must not hit the SDK for a rejected call"
-
-    def test_empty_structural_result_with_unknown_kind_returns_list(self, query_sdk):
-        """Empty result + unknown kind → compute_suggestion returns None → the
-        empty list is returned untouched."""
-        from tortoise.mcp_server import tortoise_query
-        query_sdk.points = []
-        result = tortoise_query(kind="definitely-not-a-real-kind-xyz")
-        assert result == []
-
-    def test_empty_result_with_suggestion_attaches_suggestion(self, query_sdk, monkeypatch):
-        """The empty-result suggestion behavior must survive the merge: when
-        compute_suggestion finds a near-miss kind, the tool returns
-        {results: [], suggestion: ...}."""
-        from tortoise.mcp_server import tortoise_query
-        query_sdk.points = []
-        monkeypatch.setattr(
-            "tortoise.query_suggestions.compute_suggestion",
-            lambda kind: {"hint": "did you mean 'decision'?"})
-        result = tortoise_query(kind="decisoin")
-        assert result == {"results": [], "suggestion": {"hint": "did you mean 'decision'?"}}
+# ⛔ `TestQueryConsolidation` DELETED in #11609 lane P12, with the door it tested.
+# `tortoise_query` was ARCHIVED (owner ruling 2026-11-12: outside the approved 27 is
+# removed, not forwarded), so the Epic #888 consolidation contract it pinned — one
+# door with `offset`/`limit`/`page`/`tag`/`text` arms — no longer exists on any
+# surface. The behaviour that OUTLIVES the door is re-pinned at the destination by
+# `tests/test_11609_p12_query_destination.py`: the exact read is still bounded
+# (#10602), the non-string `kind` is still refused (#12582), and both retired
+# pointers still resolve in one hop.
 
 
 class TestDeprecatedAliases:
     """Epic #888 item 1: old query tools stay as thin aliases for one release
-    (deprecation-with-grace), delegating to the consolidated tortoise_query.
+    (deprecation-with-grace).
+
+    ⛔ #11609 lane P12: they used to delegate to the consolidated `tortoise_query`,
+    which that lane ARCHIVED. They now delegate through `search_knowledge`'s
+    `mode="full_text"` / `mode="tag"` arms — the very destinations their
+    `RETIRED_USE_INSTEAD` pointers name — so the alias a caller still holds answers from
+    the same accessor it always did, one hop to a live name.
     """
 
     def test_paginated_query_alias_delegates(self, query_sdk):
@@ -400,7 +251,7 @@ class TestToolFunctions:
         """Verify the key tools agents use are importable and callable."""
         from tortoise.mcp_server import (  # noqa: I001
             tortoise_create_point,
-            tortoise_query,
+            tortoise_search_knowledge,
             tortoise_search,
             tortoise_suggest_entry_points,
             tortoise_session_context,
@@ -412,7 +263,7 @@ class TestToolFunctions:
             tortoise_diary_read,
         )
         assert callable(tortoise_create_point)
-        assert callable(tortoise_query)
+        assert callable(tortoise_search_knowledge)
         assert callable(tortoise_search)
         assert callable(tortoise_suggest_entry_points)
         assert callable(tortoise_session_context)
@@ -652,8 +503,7 @@ class TestToolIntegration:
         tortoise_delete_point(point_id)
 
     def test_query_returns_list(self):
-        from tortoise.mcp_server import (tortoise_create_point,  # noqa: I001
-                                         tortoise_delete_point, tortoise_query)
+        from tortoise.mcp_server import tortoise_create_point, tortoise_delete_point, tortoise_search_knowledge  # noqa: I001
         # Seed an observation point first: on an empty graph the tool returns
         # the empty-result suggestion dict instead of a list, so the assertion
         # was order-dependent on the shared default-path DB (#493).
@@ -661,8 +511,22 @@ class TestToolIntegration:
             kind="observation", content="query-list-test", authoredBy="test-suite")
         point_id = created.get("id") if isinstance(created, dict) else None
         try:
-            result = tortoise_query(kind="observation")
-            assert isinstance(result, list) or isinstance(result.get("error"), str), result
+            # ⛔ #11609 lane P12: the read that used to be `tortoise_query` is now the
+            # container arm its retired pointers name; `mode="full_text"` is the exact,
+            # bounded read (not the ranked hybrid one), so the answer keeps its shape.
+            # ⛔ AND "ITS SHAPE" IS THE ENVELOPE, which this conversion first got wrong
+            # (measured: `test (j)` red at `e176006e70`, "1 failed"): the archived door
+            # answered a BARE LIST and this arm answers `{results, total, hasMore}`,
+            # because the bound it must report is part of the answer (#10602). Asserting
+            # `isinstance(result, list)` therefore pinned a shape the arm never had, and
+            # the test could only pass on the `error` branch. The property is ROWS
+            # ARRIVING — a list, or the envelope's `results` — or a legible refusal.
+            result = tortoise_search_knowledge(mode="full_text", kind="observation")
+            rows = result if isinstance(result, list) else (
+                result.get("results") if isinstance(result, dict) else None)
+            assert isinstance(rows, list) or (
+                isinstance(result, dict)
+                and isinstance(result.get("error"), str)), result
         finally:
             if point_id:
                 tortoise_delete_point(point_id)
@@ -1278,12 +1142,30 @@ class TestStdioEntrypointToolRegistration:
             #                       `tortoise_list_graphs`, retired forward into
             #                       `tortoise_graph_overview(section="graphs")`, whose
             #                       section arm has dispatched to that body since #4282)
-            # ⛔ Not the HTTP-filtered view: that one is 34 at this head
-            # (`test_ask_eval_only` / `test_10084_graph_argument_omit_first` pin it — 34
-            # and 32 respectively), and
-            # the two differ by the five `http_policy=False` rows. Writing one view's
-            # base with the other's head lands on a number no population has.
-            assert len(names) >= 39, f"expected >=39 tools, got {len(names)}"
+            #   39 -  9 + 0 = 30   (#11609 lane P11: the NINE envelope doors retire
+            #                       forward once `_row_section_envelope` was applied at
+            #                       four container boundaries — `search`,
+            #                       `search_sessions`, `suggest_entry_points`,
+            #                       `list_batches`, `list_namespaces`, `diary_read`,
+            #                       `expand_relationships`, `check_structure`,
+            #                       `calibrate_summary`. No container row is added: every
+            #                       destination was already advertised)
+            #   30 -  1 + 0 = 29   (#11609 lane P12: `tortoise_org_create` ARCHIVED —
+            #                       the first departure in this chain that adds no row
+            #                       AND retires nothing FORWARD; tenancy is the console
+            #                       path plus the approved SDK block)
+            #   29 -  1 + 0 = 28   (#11609 lane P12: `tortoise_query` ARCHIVED after its
+            #                       two retired pointers moved onto
+            #                       `tortoise_search_knowledge`'s `mode=` arms, which run
+            #                       the same accessors the door bound to)
+            # ⛔ Not the HTTP-filtered view: that one is 26 at this head
+            # (`test_ask_eval_only` / `test_10084_graph_argument_omit_first` pin it — 26
+            # and 24 respectively), and
+            # the two differ by the four `http_policy=False` rows still live (five until the
+            # ninth envelope door, `expand_relationships`, retired: it was itself one of
+            # them). Writing one view's base with the other's head lands on a number no
+            # population has.
+            assert len(names) >= 28, f"expected >=28 tools, got {len(names)}"
             # Onboarding-critical tools must be present (Step 0 + the set).
             # #3883: tortoise_health is RETIRED — the consolidator is advertised
             # and the retired name still answers, with a warning, off the list.

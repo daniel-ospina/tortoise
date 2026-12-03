@@ -114,7 +114,11 @@ def _measurement_paragraph() -> re.Pattern[str]:
     # `tests/`, `:Document` occurs …" — breaks the match instead of sliding in before it.
     return re.compile("^" + pattern, re.MULTILINE)
 
-_COUNT_WORDS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+#: ⛔ `eleven` joined at #14592, when that PR's two prose mentions took the narrow
+#: `\(\w*:Document` count past `nine` — the list is EXTENDED deliberately here, which is
+#: the "or extend _COUNT_WORDS deliberately" arm of the assertion below, not a widening.
+_COUNT_WORDS = ("one", "two", "three", "four", "five", "six", "seven", "eight",
+                "nine", "ten", "eleven")
 
 #: The narrow pattern §5 quotes as its evidence, as ONE owner: `_label_hits()`
 #: measures with this constant and the pin below asserts the document quotes THIS
@@ -2126,23 +2130,29 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     (`tortoise/hosted_backup.py` — a file the population had not previously reached,
     carrying no `:Document` mention at `4f68a2aa7`; its added mentions are the
     dump-and-restore prose about pre-D10 artifacts), #11682's own
-    `tortoise/search_engine.py:3508` corpus-join comment (one line, an existing
-    file; the block opens at `:3506` — re-measured at this head, because the
+    `tortoise/search_engine.py:3541` corpus-join comment (one line, an existing
+    file; the block opens at `:3539` — re-measured at this head, because the
     `:2107`/`:2109` this sentence used to carry was true only at
     `d06c001ff9` and had drifted since, and so had the `:3414`/`:3413` pair a later
-    re-measure left in one copy only), #12015's edge-vector prose — three lines in
+    re-measure left in one copy only; ⛔ and AGAIN at #14796's round 8 — +29 lines
+    (22 for F1's two `SearchResult` fields and their `to_dict()` emit, then 7 for
+    that round's comment corrections, all above this block) — `3512`→`3541`,
+    `3510`→`3539`, re-cut in
+    `docs/architecture/SUBSTRATE-REBUILD-MAP.md` §5 in the same commit, because
+    this docstring is §5's hand-maintained second copy and the two must state the
+    same addresses), #12015's edge-vector prose — three lines in
     that same `hosted_backup.py` bound plus one in `tortoise/cache_projection.py`
     (another file the population had not previously reached) — and **#11928**'s
-    three lines in `tortoise/live.py:1237,1247` and
+    three lines in `tortoise/live.py:1371,1381` and
     `tortoise/why.py:200` (`live.KIND_PROPERTIES`' scope note, `kind_expression`'s
     docstring, `_entity_label`'s record of the derived map) — the first move whose
     point is a WIDENING rather than a retirement — and **#12434**'s `:Document`
-    retirement prose in `tortoise/mcp_server.py:4543`, the seventh, whose point IS
+    retirement prose in `tortoise/mcp_server.py:4656`, the seventh, whose point IS
     a retirement — and **#12915**'s (`#4282` Phase 2, lane B) `record_decision`
-    docstring at `tortoise/sdk.py:37547` and `_file_human_approval`'s `:37589`
+    docstring at `tortoise/sdk.py:38240` and `_file_human_approval`'s `:38282`
     (the `:4382` address both copies carried is DELETED, as are `:36687,36718` in the document's copy and `:36676,36718` here,
-    re-measured: `mcp_server.py:4448` is the `# prop named "error"` comment, the prose is at `:4543`;
-    the two `:Document` docstring lines are `:37547` / `:37589`), the eighth, whose `Args:` block for
+    re-measured: `mcp_server.py:4548` is the `# prop named "error"` comment, the prose is at `:4656`;
+    the two `:Document` docstring lines are `:38240` / `:38282`), the eighth, whose `Args:` block for
     `artifact_id` names the retired label to state the D10 rule — and **#13447**'s
     `tortoise/derived_embedding.py:3`, the ninth: the seam module's opening paragraph
     spells the five labels it spans, which is prose naming the retired label to state a
@@ -2334,11 +2344,13 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
         f"{claimed_narrow} lines; the tree measures {narrow} — re-measure the claim "
         "(§5), never widen the assertion"
     )
-    assert narrow == 9, (
-        f"the narrow `\\(\\w*:Document` pattern now matches {narrow} lines, not the 9 "
-        "this pin was re-cut against by #12015 (six at #11729, plus that workstream's "
-        "three `MATCH (n:Document)` scope notes) — the exclusion argument needs "
-        "re-measuring (§5), never the assertion widening"
+    assert narrow == 11, (
+        f"the narrow `\\(\\w*:Document` pattern now matches {narrow} lines, not the 11 "
+        "this pin was re-cut against by #14592 (nine at #12015: six at #11729, plus "
+        "that workstream's three `MATCH (n:Document)` scope notes; plus #14592's two "
+        "prose mentions, the bare `(:Document {id})` a interrupted relabel leaves in "
+        "`entity_reads.py` and the `(:Document:Source)` shape `hosted_api.py` names) — "
+        "the exclusion argument needs re-measuring (§5), never the assertion widening"
     )
 
 

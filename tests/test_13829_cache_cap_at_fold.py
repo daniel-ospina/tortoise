@@ -352,11 +352,14 @@ def test_the_record_append_precedes_the_cache_write():
     holds on ``origin/main`` (``_emit_event`` at 1604 vs
     ``_live_write_scope("create_point")`` at 1618 of the same slice), so no
     mutation of this diff can move it. The opt-in's actual proof is the
-    BEHAVIOURAL pair below —
-    ``test_the_door_serves_the_write_the_record_holds`` and
-    ``test_the_door_serves_the_write_the_cache_declined`` — plus
-    ``test_the_default_dedup_arm_honours_the_same_verdict`` (PR #13835 review, P3:
-    presenting this assertion as proof was what misled).
+    BEHAVIOURAL proof below — ``test_the_door_serves_the_write_the_record_holds``
+    (which asserts BOTH halves of it: the journal row IS there and the derived
+    cache is EMPTY) — plus ``test_the_default_dedup_arm_honours_the_same_verdict``
+    (PR #13835 review, P3: presenting this assertion as proof was what misled).
+    ⛔ It names ONE test on purpose: an earlier draft named a second
+    (``…_cache_declined``) that was never written, and a docstring that cites a
+    proof which does not exist is the same defect this file exists to catch
+    (#14891 review round 9, P2).
     """
     from tortoise.sdk import TortoiseSDK
 
@@ -623,3 +626,1308 @@ def test_the_mcp_gate_defaults_to_the_protective_arm():
 
     default = inspect.signature(_quota_gated).parameters["truth_carried"].default
     assert default is False
+
+
+# ── 5. the CANONICAL door declares it per arm (the 2026-11-29 correction) ───
+#
+# PR #13835 built the mechanism and opted in the ONE site that existed then:
+# `mcp_server.tortoise_create_point`. That door was RETIRED FORWARD into
+# `tortoise_create_entity` by #11609 (`docs/product/canonical-mcp-tools.md`:
+# *"retired FORWARD into `tortoise_create_entity`"*, and it leaves `tools/list`),
+# so from that day the whole opt-in was UNREACHABLE on the canonical surface —
+# every point write from an over-cap tenant was refused at the door again, which
+# is the behaviour the 2026-11-23 owner ruling on #13989 rules out (*"the
+# product doesn't refuse on ram alone"*).
+#
+# The container is ONE door with SIX write arms, and only `point`/`diary` reach
+# the chokepoint (`_absorbed_point_write` → `_create_point`). So the declaration
+# is per CALL, resolved before the gate — the tests below pin that resolution, the
+# arms it is true for, the relay it rests on, and the enumeration that stops a
+# future consolidation from orphaning it again.
+
+
+#: The `_quota_gated` callees that ARE the chokepoint (`_create_point`), or
+#: reach it per ARM via the container (`create_entity`, whose `point`/`diary`
+#: arms relay). Every OTHER gated callee is DERIVED — see
+#: `_relays_to_the_chokepoint`, which takes ONE relay hop into `TortoiseSDK`.
+#: ⛔ It is not hand-listed (#14891 review F1): a hand-listed set could not see
+#: `tortoise_diary_write`/`tortoise_checkpoint`, which write a Point through the
+#: SAME proven writer and declared nothing.
+_CHOKEPOINT_CALLEES = frozenset({"_create_point", "create_entity"})
+
+#: Every call site in `tortoise/mcp_server.py` that declares the write is
+#: truth-carried, and the value it declares. ⛔ ADDING A ROW IS THE POINT of this
+#: table: a new door is opted in by bringing its own proof (truth first, and a
+#: cache write that consumes `cache_fold_denial`), never by inheriting another's.
+#: A row may only disappear in the batch that removes the write path.
+_DECLARING_SITES = {
+    # #13829 — per ARM: `point`/`diary` relay to `_create_point` (the proven
+    # writer); `subject`/`object`/`event`/`document` reach `_create_entity` and
+    # consume nothing, so they keep the door-level refusal.
+    ("tortoise_create_entity", "create_entity"): "_container_truth_carried",
+    # The retired-forward point door. Its MCP name is off the surface (#11609),
+    # but the #3883 shim still answers and still must not refuse, and the
+    # declaration is the ORIGINAL proof this file was written about.
+    ("tortoise_create_point", "_create_point"): "True",
+    # The retired diary door: SAME argument as the point shim. Its shim answers,
+    # and `sdk._diary_write` is a one-line relay to `self._create_point("diary", …)`
+    # — one write, one published verdict, one consumer.
+    ("tortoise_diary_write", "_diary_write"): "True",
+    # `sdk._assess_source` creates exactly ONE Point per call through the same
+    # `_create_point` (`sdk.py:62409`) — the door's ONE write, and therefore its
+    # ONE consumer. The `outdated` sweep that follows has NO consumer at all
+    # (#14891 review rounds 6-7): it is a raw projection `SET p.outdated = true`
+    # (`sdk.py:62429`) plus `_emit_event`/`_mark_dirty`/`_invalidate_*`, never
+    # `_update_point` — which DOES consume a published verdict at its top
+    # (`sdk.py:23495`, #13835). ⛔ "Update" is not a synonym for "no consumer",
+    # and "the sweep would spend the verdict" is not a reason either: one write,
+    # one consumer, both inside `_create_point`.
+    # ⛔ NOT PROSE ANY MORE: `test_assess_source_has_one_write_one_consumer`
+    # grades all three halves of that — ONE `_create_point` call, the sweep
+    # never reaching `_update_point`, and that an UPDATE still consumes.
+    ("tortoise_assess_source", "_assess_source"): "True",
+}
+
+#: Doors whose gated callee DOES relay to the chokepoint but which must NOT
+#: declare `truth_carried`, each with the reason the declaration would be a
+#: BYPASS rather than a fix (#14891 review F1). This table is the guard's other
+#: half: without it, the next lane reads "every door … must declare it" and
+#: declares a batch door, which is exactly the cap bypass the default prevents.
+_DECLARED_EXCLUDED = {
+    ("tortoise_checkpoint", "_checkpoint"): (
+        "ONE published verdict per CALL, N consumers: `_checkpoint` loops "
+        "`_create_point` per item and `cache_fold_denial()` is CONSUME-ONCE, so "
+        "items 2..N would fold into the over-cap cache — a cap bypass"),
+    ("tortoise_ingest", "_ingest"): (
+        "same shape as `_checkpoint`: `_ingest` loops `_create_point` per item, "
+        "so one verdict published for the door call cannot cover the batch and "
+        "every item after the first would fold into the over-cap cache"),
+}
+
+
+def _relays_to_the_chokepoint(callee: str | None) -> bool:
+    """Does this gated callee write a Point through `_create_point`?
+
+    ONE relay hop, deliberately: the chokepoint itself and the container whose
+    arms relay are named in `_CHOKEPOINT_CALLEES`, and every other callee is
+    DERIVED from its `TortoiseSDK` body (any reference to `_create_point`: an
+    attribute, a bare name, or the literal string).
+
+    ⛔ DERIVED ON THE REFERENCE, NOT ON ONE SPELLING (#14891 review rounds 6-7,
+    F1). Grading on the substring `"self._create_point("` missed a one-hop relay
+    that BINDS the chokepoint (`writer = self._create_point` + `writer(…)`), and a
+    name-only match then missed the STRING spelling `getattr(self,
+    "_create_point")` — an idiom this repo uses (`cypher_guard.py`:
+    `raw = getattr(self, "execute_command", None)`). Each is the same chokepoint
+    and the same single write, invisible to properties 1-4 INCLUDING the exclusion
+    pin. What makes it a relay is the reference; the spelling is not evidence.
+
+    ⛔ STATED LIMIT, so the next lane does not read this as completeness: a door
+    that reaches the chokepoint through TWO hops (a gated callee calling another
+    SDK method that creates the Point) is NOT derived here. Widening that would
+    need the same per-door proof (one write, one consumer) this file is about,
+    not a longer regex.
+    """
+    if callee in _CHOKEPOINT_CALLEES:
+        return True
+    from tortoise.sdk import TortoiseSDK
+
+    method = getattr(TortoiseSDK, callee or "", None)
+    if method is None:
+        return False
+    try:
+        source = inspect.getsource(method)
+    except (OSError, TypeError) as exc:
+        # ⛔ AN UNREADABLE BODY IS NOT EVIDENCE OF ABSENCE (#14891 review F1).
+        # Answering False here would park the door outside properties 1-4 alike —
+        # the same false PASS the unresolvable-callee arm below closes. A door
+        # whose body cannot be graded must RED, not pass quietly.
+        raise AssertionError(
+            f"cannot read {callee!r}'s source to derive whether it relays to the "
+            f"chokepoint ({exc}) — the enumeration cannot be graded on a body it "
+            "cannot read") from exc
+    import ast
+    import textwrap
+
+    for node in ast.walk(ast.parse(textwrap.dedent(source))):
+        if isinstance(node, ast.Attribute) and node.attr == "_create_point":
+            return True
+        if isinstance(node, ast.Name) and node.id == "_create_point":
+            return True
+        if isinstance(node, ast.Constant) and node.value == "_create_point":
+            return True
+    return False
+
+
+def _calls_by_reference(source: str, name: str) -> list[int]:
+    """Line numbers of every `Call` in `source` whose func RESOLVES to `name`.
+
+    ⛔ A SUBSTRING COUNT IS NOT EVIDENCE (#14891 review F1). The one-write pin
+    graded `source.count("self._create_point(")`, which grades ONE SPELLING: a
+    second write bound a single hop away (`writer = self._create_point` +
+    `writer(…)`) carries no paren after the name and is invisible to it. Measured
+    on a two-write `_assess_source`, that pin stayed GREEN — a false PASS on the
+    exact shape it exists to refuse, which is the batch shape `_DECLARED_EXCLUDED`
+    names (`_ingest`, `_checkpoint`: one verdict cannot cover N writes).
+
+    So the count is DERIVED ON THE REFERENCE, the rule this file already states
+    for relays (`_relays_to_the_chokepoint` above): a `Call` counts when its func
+    is an `Attribute` naming it, a bare `Name`, a `Name` bound to it by assignment
+    (resolved to a FIXED POINT, so `w = chokepoint; w2 = w; w2(…)` counts), or the
+    string spelling `getattr(x, "<name>")(…)` — the idiom this repo actually uses.
+
+    A func the resolver cannot NAME AT ALL — `DOORS["p"](…)`, `getattr(self,
+    n)(…)`, an inline `functools.partial(self._create_point)(…)` — is COUNTED as a
+    write rather than skipped (#14891 review round 11, F1: measured, those five
+    shapes left this helper returning `[46]`, GREEN on a two-write door). Counting
+    an unnameable func is over-inclusion, the same deliberate failure direction the
+    relay predicate above states: a loud RED is recoverable, a silent skip is not.
+
+    ⛔ STATED LIMIT, ENUMERATED AND MEASURED — not "partial/closure" broadly
+    (#14891 review round 11: the previous sentence named a partial and a
+    module-level re-export, the first of which is now COUNTED and the second of
+    which is vacuous for a helper this pin only ever hands ONE method body). What
+    is still NOT derived is a reference bound to a NAME by a construct this loop
+    does not follow — `for w in [self._create_point]: w(…)`, a conditional binding
+    (`w = self._create_point if flag else other`), a parameter that RECEIVES the
+    reference from its caller, and a closure built in another function — plus two
+    measured shapes that are NOT name bindings at all: a BOUND partial
+    (`writer = functools.partial(self._create_point)` then `writer(…)`, whose func
+    is an ordinary `Name` the alias loop cannot tie to a `partial`) and a second
+    write performed by a CALLEE `_assess_source` invokes, which no helper handed
+    one method body can see. The first four are a name-binding analysis over the
+    call graph; the last two are a cross-body analysis. Both are measured, not
+    guessed (#14891 review round 12, observations 2-3).
+
+    Over-inclusion is the failure direction everywhere it is AFFORDABLE — an
+    unnameable func counts, a called alias counts. It is deliberately NOT spent on
+    an ordinary `Name` (which would count every unrelated call in the body) and not
+    on a bound-but-never-called alias, which this helper does not count.
+    """
+    import ast
+    import textwrap
+
+    tree = ast.parse(textwrap.dedent(source))
+    aliases: set[str] = set()
+
+    def _is_getattr_string(expr) -> bool:
+        """`getattr(x, "<name>")` — the string spelling of the reference."""
+        if not isinstance(expr, ast.Call):
+            return False
+        if not (isinstance(expr.func, ast.Name) and expr.func.id == "getattr"):
+            return False
+        return any(isinstance(arg, ast.Constant) and arg.value == name
+                   for arg in expr.args[1:2])
+
+    def _resolves(expr) -> bool:
+        if isinstance(expr, ast.Attribute):
+            return expr.attr == name
+        if isinstance(expr, ast.Name):
+            return expr.id == name or expr.id in aliases
+        # `getattr(x, "<name>")(…)`: the func is itself a Call.
+        return _is_getattr_string(expr)
+
+    def _bound_names(target, value) -> set[str]:
+        """The names `target = value` binds to the reference.
+
+        Covers the UNPACK form (`w, = (self._create_point,)`) positionally, which
+        is one of the shapes measured GREEN before round 11.
+        """
+        if isinstance(target, ast.Name):
+            return {target.id} if _resolves(value) else set()
+        if (isinstance(target, (ast.Tuple, ast.List))
+                and isinstance(value, (ast.Tuple, ast.List))):
+            found: set[str] = set()
+            for sub_target, sub_value in zip(target.elts, value.elts,
+                                             strict=False):
+                found |= _bound_names(sub_target, sub_value)
+            return found
+        return set()
+
+    def _unnameable(expr) -> bool:
+        """A func this resolver cannot NAME at all — counted as a write."""
+        return not isinstance(expr, (ast.Attribute, ast.Name))
+
+    # Fixed point over bindings — assignments, annotations, the walrus and the
+    # unpack form — so a chain is resolved however late each hop is defined.
+    changed = True
+    while changed:
+        changed = False
+        for node in ast.walk(tree):
+            if isinstance(node, ast.NamedExpr):
+                pairs = [(node.target, node.value)]
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+                targets = (node.targets if isinstance(node, ast.Assign)
+                           else [node.target])
+                pairs = [(target, node.value) for target in targets]
+            else:
+                continue
+            for target, value in pairs:
+                for bound in _bound_names(target, value):
+                    if bound not in aliases:
+                        aliases.add(bound)
+                        changed = True
+
+    return [node.lineno for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and (_resolves(node.func) or _unnameable(node.func))]
+
+
+def test_the_one_write_pin_counts_the_shapes_it_cannot_name():
+    """MUTANT: an unnameable func must COUNT, and an ordinary call must not.
+
+    #14891 review round 11 (F1) measured FIVE spellings that a second write can
+    take which left `_calls_by_reference` returning ONE line — the pin GREEN on a
+    two-write door, the exact false PASS it exists to refuse. Each snippet below is
+    a second write the runtime serves identically; the first five must count and
+    the last two must NOT, or the over-inclusion that closes the hole would have
+    turned the pin into "this method calls anything" — a pin that reds for the
+    wrong reason and gets loosened.
+    """
+    from textwrap import dedent
+
+    counted = {
+        "dispatch_table": '''
+            T = {"p": self._create_point}
+            T["p"](self, payload)
+        ''',
+        "getattr_non_literal": '''
+            getattr(self, _which())(self, payload)
+        ''',
+        "inline_partial": '''
+            functools.partial(self._create_point)(self, payload)
+        ''',
+        "unpack": '''
+            w, = (self._create_point,)
+            w(self, payload)
+        ''',
+        "walrus": '''
+            (w := self._create_point)(self, payload)
+        ''',
+    }
+    for label, body in counted.items():
+        assert _calls_by_reference(dedent(body), "_create_point"), (
+            f"`{label}` writes a Point through an alias of `_create_point` and the "
+            "pin does not count it — a second write behind one published verdict "
+            "is the batch shape `_DECLARED_EXCLUDED` refuses (#14891 review F1)")
+
+    not_counted = {
+        "sibling_method": 'self._update_point(tx, payload)',
+        "ordinary_call": 'helper(payload)',
+    }
+    for label, body in not_counted.items():
+        assert not _calls_by_reference(dedent(body), "_create_point"), (
+            f"`{label}` is not a write of `_create_point` but the pin counts it — "
+            "over-inclusion here would red the one-write pin for unrelated "
+            "reasons and invite loosening it (#14891 review round 11)")
+
+
+def _quota_gated_call_sites(source: str | None = None):
+    """Every `_quota_gated(...)` call, as (owner, callee, truth).
+
+    ⛔ THE SCAN MUST BE TOTAL (#14891 review round 9, P1). The predicate used to
+    demand a POSITIONAL callee on a bare `_quota_gated(...)` name, so THREE
+    spellings were never RECORDED at all — the callee passed as `fn=`, the wrapper
+    aliased (`_qg = _quota_gated`), and the wrapper reached as an attribute
+    (`_server._quota_gated(...)`) — and a site that is never recorded is invisible
+    to properties 0-4 alike, INCLUDING the exclusion pin. Measured: a
+    `_quota_gated(fn=sdk._create_point, …)` door with no proof row left
+    `test_every_door_that_writes_a_point_through_the_chokepoint_declares_it`
+    GREEN. A scan that can SKIP a site is not a guard, so every call whose func
+    resolves to the wrapper is recorded, and a gated call whose callee cannot be
+    attributed is recorded with `callee=None` — which property 0 REDS.
+
+    ⛔ …AND THE *FUNC* SIDE HAD THE SAME ASYMMETRY (#14891 review round 10, F2).
+    An unattributable CALLEE was recorded as `None` so property 0 red it, but an
+    unattributable FUNC was dropped in silence — the same fail-open, one layer in.
+    Measured against the shipped helper, FOUR spellings of a gated call produced
+    no row and no red: the wrapper through TWO alias hops (`_a = _quota_gated` /
+    `_b = _a` / `_b(…)`), the wrapper as a DEFAULT ARGUMENT (`def f(sdk,
+    gate=_quota_gated)`), a dispatch TABLE (`DOORS = {"qg": _quota_gated}` /
+    `DOORS["qg"](…)`) and `getattr(self, "_quota_gated")(…)`. Closing them is the
+    delta's own rule applied to `func`: aliases resolve to a FIXED POINT,
+    default-argument bindings are resolved per scope, and a call whose func cannot
+    be named AT ALL is recorded with `callee=None` rather than skipped. Property 0
+    then reds it — over-inclusiveness records a site that has to be graded (a loud
+    RED), which is the deliberate failure direction.
+
+    ⛔ STATED LIMIT, so this is not read as omniscience. What is still NOT
+    recorded is the NAME-BINDING family — a wrapper reached through a binding this
+    scan does not follow: `for g in [_quota_gated]: g(…)`, `g, = (_quota_gated,)`,
+    `g = _quota_gated if flag else other`, or `p = functools.partial(_quota_gated)`
+    then `p(…)`. (A `functools.partial(_quota_gated)(…)` called INLINE is
+    recorded — its func is a Call, which `callee=None` now reds — so the gap is
+    the BOUND form, not the module-level one.) These are statically visible but
+    are not a call through a name the resolver knows, so closing them is a
+    name-binding analysis, not a longer matcher. The deliberate failure direction
+    is still over-inclusion: a recorded site is a loud RED, a skipped one is silent.
+
+    `source` is injectable so the totality of the scan can be graded on synthetic
+    spellings, not only on the tree that happens to exist today.
+    """
+    import ast
+    from pathlib import Path
+
+    if source is None:
+        from tortoise import mcp_server
+
+        source = Path(inspect.getsourcefile(mcp_server)).read_text()
+    tree = ast.parse(source)
+    sites = []
+
+    def _name(expr):
+        if isinstance(expr, ast.Attribute):
+            return expr.attr
+        if isinstance(expr, ast.Name):
+            return expr.id
+        return None
+
+    def _getattr_const(expr):
+        """`getattr(x, "<literal>")` → the literal; anything else → None."""
+        if not isinstance(expr, ast.Call):
+            return None
+        if not (isinstance(expr.func, ast.Name) and expr.func.id == "getattr"):
+            return None
+        for arg in expr.args[1:2]:
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                return arg.value
+        return None
+
+    def _is_wrapper_ref(expr, names):
+        """A REFERENCE to the wrapper, in any spelling the AST can resolve."""
+        name = _name(expr)
+        if name is not None:
+            return name in names
+        # The string spelling `getattr(x, "_quota_gated")` — an idiom this repo
+        # uses (`cypher_guard.py`), and the same reference.
+        return _getattr_const(expr) in names
+
+    def _param_aliases(fn, names):
+        """Names the wrapper is bound to by a DEFAULT ARGUMENT of `fn`.
+
+        `def _f(sdk, gate=_quota_gated)` makes `gate(…)` a gated call. Scoped to
+        this function on purpose: the binding does not escape it.
+        """
+        extra = set()
+        args = fn.args
+        positional = list(getattr(args, "posonlyargs", [])) + list(args.args)
+        bound = positional[len(positional) - len(args.defaults):]
+        for arg, default in zip(bound, args.defaults, strict=True):
+            if _is_wrapper_ref(default, names):
+                extra.add(arg.arg)
+        # `kw_defaults` carries one slot per kwonly arg (None when it has no
+        # default), so the two run in lockstep.
+        for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=True):
+            if default is not None and _is_wrapper_ref(default, names):
+                extra.add(arg.arg)
+        return extra
+
+    # `_qg = _quota_gated` makes `_qg(…)` a gated call too. Resolved over the
+    # whole module on purpose: OVER-inclusiveness records a site that then has to
+    # be graded (a loud RED), while the alternative — missing it — is the silent
+    # skip this function exists to abolish. To a FIXED POINT, so a chain of
+    # bindings (`_a = _quota_gated` / `_b = _a`) resolves too (#14891 review F2).
+    wrapper_names = {"_quota_gated"}
+    changed = True
+    while changed:
+        changed = False
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+                continue
+            if not _is_wrapper_ref(getattr(node, "value", None), wrapper_names):
+                continue
+            targets = (node.targets if isinstance(node, ast.Assign)
+                       else [node.target])
+            for target in targets:
+                if isinstance(target, ast.Name) and target.id not in wrapper_names:
+                    wrapper_names.add(target.id)
+                    changed = True
+
+    def _visit(node, owner, names):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                _visit(child, child.name, names | _param_aliases(child, names))
+                continue
+            if isinstance(child, ast.Call):
+                if _is_wrapper_ref(child.func, names):
+                    callee = _name(child.args[0]) if child.args else None
+                    if callee is None:
+                        for kw in child.keywords:
+                            if kw.arg == "fn":
+                                callee = _name(kw.value)
+                    truth = None
+                    for kw in child.keywords:
+                        if kw.arg == "truth_carried":
+                            truth = (kw.value.id if isinstance(kw.value, ast.Name)
+                                     else repr(getattr(kw.value, "value", None)))
+                    sites.append((owner, callee, truth))
+                elif _name(child.func) is None:
+                    # ⛔ AN UNNAMEABLE FUNC IS NOT "NOT THE WRAPPER" (#14891 review
+                    #    F2). `DOORS["qg"](…)` and `getattr(self, x)(…)` are
+                    #    exactly the shapes this cannot name — dropping them was
+                    #    the silent skip, so they are RECORDED with `callee=None`
+                    #    and property 0 reds them.
+                    sites.append((owner, None, None))
+            _visit(child, owner, names)
+
+    _visit(tree, "<module>", wrapper_names)
+    return sites
+
+
+def test_the_door_scan_itself_is_TOTAL_across_every_spelling_of_a_gated_call():
+    """MUTANT: a scan that SKIPS a spelling is a guard with a hole (#14891 P1).
+
+    Properties 0-4 can only grade what this scanner RECORDS, so the scanner's own
+    totality is graded here rather than assumed. Each snippet below is a call the
+    runtime serves identically; the earlier predicate — a bare `_quota_gated(...)`
+    name with a POSITIONAL callee — recorded FIVE of the nine below (`_direct`,
+    `_keyword`, `_aliased`, `_attribute`, `_unattributable`) and let the other four
+    pass every property in silence.
+
+    ⛔ THE FUNC SIDE IS GRADED TOO (#14891 review round 10, F2). The first cut of
+    this arm asserted set-equality over five hand-picked shapes and could not
+    discover a SIXTH — measured, FOUR more spellings produced no row and no red:
+    the wrapper through two alias hops, the wrapper as a default argument, a
+    dispatch table, and `getattr`. An arm that enumerates its own cases is only as
+    complete as the list; the four below are the ones that were actually dropped,
+    and each reds on the predicate this file shipped at `027142ab`.
+    """
+    from textwrap import dedent
+
+    synthetic = dedent('''
+        DOORS = {"qg": _quota_gated}
+
+        def _direct(sdk):
+            return _quota_gated(sdk._create_point, "points", truth_carried=True)
+
+        def _keyword(sdk):
+            return _quota_gated(fn=sdk._create_point, resource="points")
+
+        def _aliased(sdk):
+            _qg = _quota_gated
+            return _qg(sdk._create_point, "points")
+
+        def _attribute(sdk):
+            return _server._quota_gated(sdk._create_point, "points")
+
+        def _unattributable(sdk):
+            return _quota_gated(pick("_create_point"), "points")
+
+        def _two_hop(sdk):
+            _a = _quota_gated
+            _b = _a
+            return _b(sdk._create_point, "points")
+
+        def _default_arg(sdk, gate=_quota_gated):
+            return gate(sdk._create_point, "points")
+
+        def _dispatch(sdk):
+            return DOORS["qg"](sdk._create_point, "points")
+
+        def _getattr_dispatch(sdk):
+            return getattr(_server, "_quota_gated")(sdk._create_point, "points")
+    ''')
+    sites = _quota_gated_call_sites(synthetic)
+    by_owner = {(owner, callee) for owner, callee, _truth in sites}
+    assert by_owner == {
+        ("_direct", "_create_point"),
+        ("_keyword", "_create_point"),
+        ("_aliased", "_create_point"),
+        ("_attribute", "_create_point"),
+        # Recorded with callee=None, NOT dropped: property 0 then REDS it.
+        ("_unattributable", None),
+        # …and the four spellings the scan used to SKIP in silence (#14891 F2).
+        ("_two_hop", "_create_point"),
+        ("_default_arg", "_create_point"),
+        ("_dispatch", None),
+        ("_getattr_dispatch", "_create_point"),
+    }, (
+        "the `_quota_gated` scan is not total — a spelling it does not record is "
+        f"a door every property below passes in silence (#14891 P1): {sorted(by_owner)}")
+    assert {owner for owner, _callee, _truth in sites} == {
+        "_direct", "_keyword", "_aliased", "_attribute", "_unattributable",
+        "_two_hop", "_default_arg", "_dispatch", "_getattr_dispatch"}, (
+        "the scan must attribute each site to its OWN function, or the proof row "
+        "it is compared against names the wrong door")
+
+
+def test_every_door_that_writes_a_point_through_the_chokepoint_declares_it():
+    """The ENUMERATION (#13829's fourth checklist row), as a guard rather than prose.
+
+    The reported defect was not a wrong mechanism — it was a correct mechanism
+    left behind by a CONSOLIDATION: the door that declared it left `tools/list`
+    and its replacement did not inherit the declaration. A prose enumeration in a
+    PR body cannot see that happen again; this can.
+
+    Reddens on: dropping `truth_carried` from the `create_entity` site (the
+    regression #13829 is about), opting in a NEW point-writing door without a
+    proof row, or declaring it on a door that reaches no chokepoint at all.
+    """
+    sites = _quota_gated_call_sites()
+    assert sites, "the `_quota_gated` scan found no call sites — the scanner broke"
+
+    # 0. … and the SCAN itself must not be FAIL-OPEN (#14891 review F1). A site
+    #    whose callee the scanner cannot NAME — a call expression instead of a
+    #    `_get_org_sdk().<method>` attribute, or a name the SDK does not carry —
+    #    classified as "reaches no chokepoint" and was skipped by EVERY property
+    #    below, including the exclusion pin: a new point-writing door could be
+    #    opted in with no proof row and stay green. Measured at the head this was
+    #    written on: appending `_quota_gated(_pick_callee("_create_point"), …)` was
+    #    GREEN, the byte-identical site in attribute form RED. So it is graded.
+    from tortoise.sdk import TortoiseSDK
+
+    unresolvable = sorted(((owner, callee) for owner, callee, truth in sites
+                           if getattr(TortoiseSDK, callee or "", None) is None),
+                          key=lambda row: (row[0] or "", row[1] or ""))
+    # ⛔ THE DIAGNOSTIC MUST NAME THE SIDE THAT IS ACTUALLY NAMELESS (#14891
+    #    review round 11, F2). A `callee=None` row has TWO causes — an unnameable
+    #    CALLEE (the gate is passed a call expression) and an unnameable FUNC (the
+    #    wrapper reached as `DOORS["qg"](…)`) — and telling the author to
+    #    "re-spell the callee" is wrong-side advice for the second: the callee is
+    #    already correct there. Both sides are named, because the tuple does not
+    #    carry which one it was.
+    _nameless_func = any(callee is None for _owner, callee in unresolvable)
+    _remedy = (
+        "The scan could not name the FUNC being gated (`DOORS['qg'](…)`, "
+        "`getattr(x, y)(…)`, an inline `functools.partial(…)(…)`) and/or the "
+        "CALLEE (a call expression where `sdk.<method>` belongs). Spell the "
+        "wrapper as `_quota_gated(…)` or a direct alias of it, AND the callee as "
+        "`_get_org_sdk().<method>` (or `sdk.<method>`)."
+        if _nameless_func else
+        "Spell the callee as `_get_org_sdk().<method>` (or `sdk.<method>`) so "
+        "the derivation can read it.")
+    assert not unresolvable, (
+        f"{unresolvable} name a callee this scan cannot RESOLVE to a "
+        "`TortoiseSDK` method, so it cannot tell whether the door writes a Point "
+        "through the chokepoint — and an ungraded door passes every property "
+        f"below. {_remedy} (#14891 review F1/F2).")
+
+    # 1. Every point-writing door declares it — or is EXCLUDED by name, with the
+    #    reason the declaration would be a bypass.
+    undeclared = sorted(
+        (owner, callee) for owner, callee, truth in sites
+        if _relays_to_the_chokepoint(callee) and truth is None
+        and (owner, callee) not in _DECLARED_EXCLUDED)
+    assert not undeclared, (
+        f"{undeclared} gate a Point write through the chokepoint without "
+        "declaring `truth_carried`: an over-cap derived cache refuses the "
+        "RECORD's write on that path (#13829). Declare it with the proof, or "
+        "route the write through a door that does — or, if one published "
+        "verdict cannot cover the write it gates, add an explicit "
+        "`_DECLARED_EXCLUDED` row carrying that reason.")
+
+    # 2. … and nothing else does (no over-declaration, which would leave the
+    #    cache both unrefused and uncapped).
+    over = sorted((owner, callee) for owner, callee, truth in sites
+                  if truth is not None
+                  and not _relays_to_the_chokepoint(callee))
+    assert not over, (
+        f"{over} declare `truth_carried` but reach no Point-writing chokepoint: "
+        "nothing on their path consumes `cache_fold_denial`, so the derived "
+        "store would grow unbounded on what may be the write's only durable "
+        "copy (#13829)")
+
+    # 3. The declared VALUE is pinned too: `create_entity` must declare a
+    #    CALLABLE (a literal `True` would flip its other four arms), and the
+    #    single-write doors a literal.
+    declared = {(owner, callee): truth for owner, callee, truth in sites
+                if truth is not None}
+    assert declared == _DECLARING_SITES, (
+        "the set of truth-carried call sites moved. If that is deliberate, add "
+        f"the row AND its proof here: expected {_DECLARING_SITES}, found "
+        f"{declared}")
+
+    # 4. The EXCLUSION table is pinned in BOTH directions: its rows must be ones
+    #    the derivation finds (a stale row reds, it does not linger), it must
+    #    cover every derived relay that declares nothing (a batch door cannot be
+    #    parked silently), and every row must actually STATE its reason.
+    derived_excluded = {(owner, callee) for owner, callee, truth in sites
+                        if _relays_to_the_chokepoint(callee) and truth is None}
+    assert derived_excluded == set(_DECLARED_EXCLUDED), (
+        "the declared-excluded set moved: a door that relays to the chokepoint "
+        "either declares `truth_carried` (and belongs in `_DECLARING_SITES`) or "
+        f"is excluded with its reason here: expected {sorted(_DECLARED_EXCLUDED)}, "
+        f"found {sorted(derived_excluded)}")
+    assert all(_DECLARED_EXCLUDED.values()), (
+        "an exclusion row must say WHY the declaration would be a bypass — a "
+        "bare row is how a cap bypass becomes folklore (#13829)")
+
+
+def test_the_container_predicate_partitions_the_six_arms():
+    """`point`/`diary` carry truth; the other four do not — by argument, not door.
+
+    Reddens on: `create_entity` declaring a literal `True` (all six arms carried),
+    a predicate that answers `True` for `subject`/`object`/`event`/`document`
+    (they reach `_create_entity`, which consumes no verdict), or a predicate that
+    ignores its argument.
+    """
+    from tortoise.mcp_server import _container_truth_carried
+
+    for declared_type in ("point", "diary", " Point ", "DIARY"):
+        assert _container_truth_carried((declared_type, "text"), {}) is True, (
+            f"type={declared_type!r} reaches `_create_point` and must be served")
+    for declared_type in ("subject", "object", "event", "document", "pointKind",
+                          "", None):
+        assert _container_truth_carried((declared_type, "text"), {}) is False, (
+            f"type={declared_type!r} reaches no chokepoint: declaring it "
+            "truth-carried would let the cache grow uncapped (#13829)")
+    # No positional argument at all is not a point write either.
+    assert _container_truth_carried((), {}) is False
+
+
+def test_the_container_predicate_reads_the_content_not_the_rendering():
+    """The predicate must read `type` by `_type_text`'s rule, not by `str()`.
+
+    THE DEFECT THIS PINS (#14891 review F1). The predicate decided where a write
+    LANDS, but not by the rule the seam that dispatches the write uses. `str()`
+    on a `str` SUBCLASS consults that subclass's `__str__` — the RENDERING —
+    while `sdk.py::_type_text` (and the `_absorbed_point_write` dispatch built on
+    it) reads the CONTENT. So a `type` whose content is `subject` and whose
+    `__str__` renders `point` declared the call truth-carried: the gate
+    published a `CacheFoldDenial` and refused nothing, the write landed on
+    `_create_entity`, and nothing on that arm consumes the verdict — the derived
+    cache took the write **uncapped**. That is verbatim the state
+    `_container_truth_carried`'s docstring says it exists to prevent. The
+    fail-closed direction diverged too (content `point`, `__str__` `subject`),
+    over-blocking a write that IS truth-carried.
+
+    It is the same expression `sdk.py::_item_type_text` was fixed for in #11825
+    cycle 12 (`class LieStrip(str)`), whose verdict this predicate inherits: the
+    two sides of a seam must not read one value by two rules.
+
+    Reddens against the PRE-FIX `str(declared or "").strip().lower()` on:
+
+    * the `_RendersPoint("subject")` row → pre-fix `True`, content is an entity
+      arm: the uncapped write above;
+    * the `_RendersSubject("point")` row → pre-fix `False`, content relay IS
+      `_create_point`: an over-blocked truth-carried write;
+    * the agreement control below, on both of those values.
+
+    And against a DIFFERENT implementation of the same rule — one that keeps
+    `str(...)` but calls the BOUND `value.strip()`/`value.lower()`, i.e. #11825's
+    `class LieStrip(str)` with `strip()` returning `"event"` for content
+    `"object"` — the two `_LieStrip` rows (no `__str__` override, so `str()` is
+    the content): an implementation that keeps either virtual dispatch moves the
+    answer for exactly those spellings. They do not redden on the pre-fix tree
+    (`str()` there is the content, and the plain-`str` result has base `strip`) —
+    they are the OTHER mutant, and saying so is cheaper than a docstring that
+    claims three pre-fix reds it does not have.
+    """
+    from tortoise import mcp_server, sdk
+    from tortoise.mcp_server import _container_truth_carried
+
+    class _RendersPoint(str):
+        """Content `subject`, rendering `point` — the uncapped-write direction."""
+
+        def __str__(self):
+            return "point"
+
+    class _RendersSubject(str):
+        """Content `point`, rendering `subject` — the over-block direction."""
+
+        def __str__(self):
+            return "subject"
+
+    class _LieStrip(str):
+        """A `strip`/`lower` override: a virtual dispatch, not the writer's rule.
+
+        The #11825 class verbatim (its `strip()` returned `"event"` for content
+        `"object"`), kept because the base `str.strip`/`str.lower` calls are what
+        make the content rule hold — an implementation that calls the bound
+        method instead is the same defect wearing the other mask.
+        """
+
+        def strip(self, *args, **kwargs):
+            return "event"
+
+        def lower(self):
+            return "event"
+
+    entity_arm = _RendersPoint("subject")
+    point_arm = _RendersSubject("point")
+
+    assert _container_truth_carried((entity_arm, "text"), {}) is False, (
+        "`type` renders `point` but its CONTENT is `subject`: the write lands on "
+        "`_create_entity`, which spends no verdict, so declaring it would leave "
+        "the derived cache unrefused AND uncapped (#13829)")
+    assert _container_truth_carried((point_arm, "text"), {}) is True, (
+        "`type` renders `subject` but its CONTENT is `point`: the write relays "
+        "to `_create_point`, which consumes the verdict — refusing it at the "
+        "door is the 2026-11-23 ruling the door exists to honour")
+
+    assert _container_truth_carried((_LieStrip("object"), "text"), {}) is False
+    assert _container_truth_carried((_LieStrip("point"), "text"), {}) is True
+
+    # The agreement control: ONE rule for both sides of the seam, so neither can
+    # be fixed without the other being asked.
+    for value in (entity_arm, point_arm, _LieStrip("object"), _LieStrip("point"),
+                  "point", " Point ", "DIARY", "subject", "object", "event",
+                  "document", "", None, 5):
+        expected = sdk._type_text(value) in mcp_server._POINT_SHAPED_ENTITY_TYPES
+        assert _container_truth_carried((value, "text"), {}) is expected, (
+            f"type={value!r}: the predicate answered differently from the seam "
+            "that dispatches the write (`sdk._type_text`) — the two sides of one "
+            "question read by two rules (#14891 F1, #11825 cycle 12)")
+
+
+def test_the_canonical_door_hands_the_gate_the_arm_it_was_given(monkeypatch):
+    """BEHAVIOURAL: what the gate is actually told, per `type=` (#13829).
+
+    The declaration is only real if the DOOR resolves it — a predicate nobody
+    passes is a comment. This drives `tortoise_create_entity` with the gate and
+    the SDK doubled, and reads the `truth_carried` the gate received.
+
+    Reddens on: dropping the kwarg from the call site (the reported defect),
+    passing the predicate un-called (a function object is always truthy, so every
+    arm would skip the refusal), or resolving it after the write.
+    """
+    from tortoise import mcp_server
+    from tortoise.mcp_auth import _transport_mode
+
+    seen = []
+
+    def _record(resource="points", *, truth_carried=False):
+        seen.append(truth_carried)
+
+    class _StubSDK:
+        def create_entity(self, type, name, **props):
+            return {"node": {"id": "stub-node", "type": type}, "nudges": []}
+
+    monkeypatch.setattr(mcp_server, "_enforce_quota", _record)
+    monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: _StubSDK())
+    monkeypatch.setattr(mcp_server, "_maybe_onboarding_auto_complete",
+                        lambda **_kw: None)
+
+    # `_safe` refuses a call with no transport mode, which is what makes the
+    # harness/operator boundary explicit — set it the way `tests/
+    # test_11609_create_arms.py` does rather than reaching around it.
+    token = _transport_mode.set("stdio")
+    try:
+        mcp_server.tortoise_create_entity("point", "a claim")
+        mcp_server.tortoise_create_entity("diary", "an entry",
+                                          props={"authoredBy": "agent"})
+        mcp_server.tortoise_create_entity(
+            "subject", "a subject", props={"subjectKind": "core:agent"})
+        mcp_server.tortoise_create_entity(
+            "document", "a doc", props={"documentKind": "note"})
+    finally:
+        _transport_mode.reset(token)
+
+    assert seen == [True, True, False, False], (
+        "the gate was told the wrong thing about an arm: `point`/`diary` must be "
+        f"truth-carried and the entity arms must not be — got {seen!r} (#13829)")
+
+
+def test_the_arms_relay_to_the_writer_the_declaration_rests_on():
+    """The RELAY, pinned — the declaration's proof is not restated, it is shared.
+
+    `create_entity(type="point"|"diary")` is only truth-carried because it reaches
+    `TortoiseSDK._create_point`, the method whose journal-first ordering and
+    `cache_fold_denial` consumption are pinned by sections 2 and 4 of this file.
+
+    Reddens on: renaming the relay target (the arm would then reach a writer whose
+    proof this file does not hold), or the arm growing its OWN point write beside
+    the relay — the arm's source below the docstring must carry no `CREATE (`.
+
+    ⚠️ STATED LIMIT (#14891 review F1): the substring assertion cannot see a
+    re-implementation that STILL calls `self._create_point(`. It pins the relay and
+    the absence of an inline `CREATE (`; "the arm cannot duplicate the writer" is
+    not something a source-text test can prove, so it is not claimed.
+    """
+    from tortoise.sdk import TortoiseSDK
+
+    source = inspect.getsource(TortoiseSDK._absorbed_point_write)
+    body = source.split('"""', 2)[-1]  # drop the docstring, keep the code
+    assert "self._create_point(" in body, (
+        "the `point`/`diary` arms no longer relay to `_create_point` — the "
+        "`truth_carried` declaration on `tortoise_create_entity` rests on THAT "
+        "writer's proof and cannot outlive it (#13829)")
+    assert "CREATE (" not in body, (
+        "the arm carries its own inline graph write beside the relay: the "
+        "declaration's proof is `_create_point`'s, and a second write here "
+        "would spend the verdict somewhere this file does not pin (#13829)")
+
+
+def test_a_refused_arm_does_not_leave_the_verdict_set(journal_sdk):
+    """A raise from a truth-carried arm must still SPEND the verdict (#13829).
+
+    `create_entity(type="diary")` refuses a missing `authoredBy` before anything
+    is written. Under a published verdict — which the container now publishes for
+    that arm — the raise would leave the denial set for the NEXT fold in this
+    context to consume: the same "publish without a guaranteed consumer" edge PR
+    #13835 closed on `_create_point`'s bare dedup and #7819 temporal arms, reached
+    from the container instead.
+
+    Mutant this reddens on: delete `_discard_published_cache_fold_denial()` from
+    the guard — the refusal still raises (pre-existing behaviour) and only the
+    leak shows.
+    """
+    sdk, _events = journal_sdk
+    enforce_allowances(_limits(max_graph_storage_mb=77), resource="points",
+                       meters=OVER_CAP, truth_carried=True)
+
+    with pytest.raises(ValueError, match="requires authoredBy"):
+        sdk.create_entity("diary", "an unattributable entry")
+
+    assert cache_fold_denial() is None, (
+        "a REFUSED container arm returned without spending the published "
+        "verdict: the next fold in this context is denied a cache write nobody "
+        "capped (#13829)")
+
+
+def test_a_raise_ABOVE_the_arm_does_not_leave_the_verdict_set(journal_sdk):
+    """The SAME edge, reached by a raise the arm never sees (#14891 review F2).
+
+    The declaration `mcp_server._container_truth_carried` makes is per CALL, and
+    `create_entity` validates BEFORE it dispatches to the `point`/`diary` arm:
+    `_validate_extracted_from` refuses a non-str `extractedFrom` (`props` is a
+    documented caller prop on this door and `_reject_server_managed_props` does
+    not touch it), and the `_server_id` flatten guard refuses the nested-props
+    form. Both raise with the published verdict still SET.
+
+    The direct-SDK path is where this is observable (there is no `_enforce_quota`
+    door-entry clear in between) and it is the path this file's section 5 already
+    drives — which is why the guard belongs on `create_entity`, the unit the
+    declaration is made for, not on the arm.
+
+    Mutant this reddens on: move the discard back into `_absorbed_point_write` (or
+    delete it) — the `extractedFrom` refusal still raises, and only the leak shows.
+    """
+    sdk, _events = journal_sdk
+    enforce_allowances(_limits(max_graph_storage_mb=77), resource="points",
+                       meters=OVER_CAP, truth_carried=True)
+
+    with pytest.raises(ValueError, match="extractedFrom"):
+        sdk.create_entity("point", "a claim", extractedFrom=123)
+
+    assert cache_fold_denial() is None, (
+        "a `point` write REFUSED above the arm (bad `extractedFrom`) left the "
+        "published verdict set: the next fold in this context is denied a cache "
+        "write nobody capped (#13829)")
+
+    enforce_allowances(_limits(max_graph_storage_mb=77), resource="points",
+                       meters=OVER_CAP, truth_carried=True)
+    with pytest.raises(ValueError, match="_server_id"):
+        # The NESTED-props form, which `_coerce_props` flattens into `props` — the
+        # bypass the guard exists for (a keyword-bound `_server_id` is the
+        # explicit param and is not refused here).
+        sdk.create_entity("diary", "an entry",
+                          props={"_server_id": "srv-1", "authoredBy": "agent"})
+
+    assert cache_fold_denial() is None, (
+        "the `_server_id` flatten refusal — which runs BEFORE the arm — left the "
+        "published verdict set (#13829, #14891 review F2)")
+
+
+def test_every_literal_declared_door_hands_the_gate_that_declaration(monkeypatch):
+    """The two relay doors' declaration is only real if the DOOR passes it.
+
+    #14891 review F1 named them as writing a Point through the chokepoint while
+    declaring nothing; a `truth_carried=True` in `mcp_server` is what fixes that,
+    and a value nobody passes is a comment. This drives both doors with the gate
+    and the SDK doubled and reads what the gate was told.
+
+    Reddens on: dropping `truth_carried=True` from either `_quota_gated` call.
+    """
+    from tortoise import mcp_server
+    from tortoise.mcp_auth import _transport_mode
+
+    seen = []
+
+    def _record(resource="points", *, truth_carried=False):
+        seen.append(truth_carried)
+
+    class _StubSDK:
+        def _diary_write(self, *args, **kwargs):
+            return {"id": "stub-diary"}
+
+        def _assess_source(self, *args, **kwargs):
+            return {"id": "stub-assessment"}
+
+    monkeypatch.setattr(mcp_server, "_enforce_quota", _record)
+    monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: _StubSDK())
+
+    token = _transport_mode.set("stdio")
+    try:
+        mcp_server.tortoise_diary_write("agent", "an entry")
+        mcp_server.tortoise_assess_source(
+            "https://example.com", "agent", 0.5, "a rationale")
+    finally:
+        _transport_mode.reset(token)
+
+    assert seen == [True, True], (
+        "a door whose write relays to `_create_point` did not declare it "
+        f"truth-carried, so an over-cap tenant's record write is refused at the "
+        f"door (#13829) — gate saw {seen!r}")
+
+
+# ── 7. the verdict is spent by EVERY unit a declaring door calls ────────────
+
+
+def test_a_refused_assess_source_does_not_leave_the_verdict_set(journal_sdk):
+    """The SAME edge on the THIRD declaring door (#14891 review F3).
+
+    The guard this file pins for `create_entity` (`_spends_the_verdict`) was
+    wired for that ONE unit, while the declaration is made by THREE doors:
+    `_container_truth_carried` (→ `create_entity`), `tortoise_diary_write`
+    (→ `_diary_write`) and `tortoise_assess_source` (→ `_assess_source`).
+
+    `_assess_source` is the one that VALIDATES before it writes: `score` must be
+    numeric, `score` must be in [0, 1], and `rationale`/`assessor`/`url` must be
+    non-blank — all five raises sit ABOVE `_create_point`, the only consumer of
+    the published verdict. So an over-cap tenant whose call was merely malformed
+    (a widget sending 2.0 as a "score of 2/2") got a `ValueError` AND left the
+    denial set: the next fold in this context skipped a cache write nobody
+    capped, and the decline was recorded for a dimension that call never reached.
+
+    Direct-SDK path, like the sibling tests above: there is no `_enforce_quota`
+    door-entry clear in between, which is exactly why the leak is observable.
+
+    Mutant this reddens on: drop `_assess_source` from
+    `_SPENDS_THE_VERDICT_UNITS_13829` — the raise still happens (pre-existing),
+    and only the leak shows.
+    """
+    sdk, _events = journal_sdk
+    enforce_allowances(_limits(max_graph_storage_mb=77), resource="points",
+                       meters=OVER_CAP, truth_carried=True)
+
+    with pytest.raises(ValueError, match="score must be in"):
+        sdk._assess_source("https://example.test/capped", "assessor-1", 2.0,
+                           "a rationale")
+
+    assert cache_fold_denial() is None, (
+        "a REFUSED `_assess_source` (score out of [0, 1]) returned with the "
+        "published verdict still set: the next fold in this context is denied a "
+        "cache write nobody capped (#13829 / #14891 review F3)")
+
+
+def test_assess_source_has_one_write_one_consumer_and_the_sweep_is_not_a_consumer():
+    """`_assess_source` heads the row above: ONE write, ONE consumer, and the
+    `outdated` sweep reaches no consumer at all.
+
+    ⛔ THIS ROW HAS NOW CARRIED THREE VERSIONS OF ITS REASON, and the first two
+    were false (#14891 review rounds 5-7). (1) *"the rows it marks `outdated` are
+    UPDATES, not folds, so they neither publish nor consume a verdict"* — an
+    UPDATE **does** consume: `_update_point` takes the published verdict at its
+    top (`sdk.py:23495`, #13835). (2) *"the sweep's consumer would spend the
+    verdict the fold above it needs"* — the sweep has NO consumer: the verdict is
+    spent inside `_create_point` (`sdk.py:62409`), and the sweep that follows is a
+    raw projection `SET p.outdated = true` (`sdk.py:62429`) plus
+    `_emit_event`/`_mark_dirty`/`_invalidate_*`.
+
+    What is actually TRUE, and what a future lane would break by "tidying" this
+    door, is the shape graded here — so it is graded rather than written down a
+    third time: exactly ONE `_create_point` call (one published verdict, one
+    consumer), the sweep never reaching `_update_point`, and `_update_point` still
+    consuming (which is why the sweep cannot be routed through it).
+
+    Reddens on: a SECOND reference-derived `_create_point` call in `_assess_source`
+    — including one bound an alias hop away (`writer = self._create_point` +
+    `writer(…)`), which the old substring count was blind to (the
+    `_checkpoint`/`_ingest` batch shape — one verdict cannot cover N writes) —
+    routing the sweep through a `_update_point` call, or a `_update_point` that
+    stops taking the published verdict.
+    """
+    from tortoise.sdk import TortoiseSDK
+
+    source = inspect.getsource(TortoiseSDK._assess_source)
+    # ⛔ DERIVED ON THE REFERENCE, NOT ON ONE SPELLING (#14891 review F1). The
+    #    previous pin was `source.count("self._create_point(")`, which grades the
+    #    paren-after-the-name spelling only: a second write bound one hop away
+    #    (`writer = self._create_point` + `writer(…)`) was invisible to it, so the
+    #    pin went GREEN on a two-write door — the batch shape `_DECLARED_EXCLUDED`
+    #    exists to refuse. `_calls_by_reference` resolves the reference (and alias
+    #    chains) instead, so the count it grades is the number of WRITES.
+    writes = _calls_by_reference(source, "_create_point")
+    assert len(writes) == 1, (
+        f"`_assess_source` writes a Point {len(writes)} times (resolved calls at "
+        f"METHOD-RELATIVE line(s) {writes}, not `sdk.py` line numbers), and the "
+        "declaration above it is ONE published "
+        "verdict for ONE consumer — N writes behind one verdict is the batch "
+        "shape `_DECLARED_EXCLUDED` refuses (#14891 review F2)")
+    assert not _calls_by_reference(source, "_update_point"), (
+        "`_assess_source` reaches `_update_point`, which TAKES the published "
+        "verdict at its top (`sdk.py:23495`) — so the `outdated` sweep would be a "
+        "second consumer of a verdict its Point write already spent (#14891 "
+        "review rounds 5-7)")
+
+    # …and the fact that makes the sweep's route load-bearing, graded rather than
+    # asserted in prose: an UPDATE really does consume. Without this the assertion
+    # above would be pinning an absence nobody can see the reason for.
+    update_source = inspect.getsource(TortoiseSDK._update_point)
+    assert "_published_cache_fold_denial()" in update_source, (
+        "`_update_point` no longer takes the published verdict, so 'an UPDATE "
+        "consumes' — the half of #14891 review F2 that made the door's original "
+        "sentence false — no longer holds: re-derive these pins instead of "
+        "loosening them")
+
+
+def test_every_declaring_door_s_unit_spends_the_verdict():
+    """The UNIT SET is DERIVED from `_DECLARING_SITES`, not a second list.
+
+    #14891 review F4: the first cut of this test iterated a hand-written triple,
+    while `_DECLARING_SITES` — twenty lines above it in this same file — already
+    carries the authoritative door → callee rows. The two disagreed (the guard
+    omitted `_create_point`, the callee of the `tortoise_create_point` #3883
+    shim, which still declares and still validates before its fold), and this
+    test stayed GREEN about it: a false PASS of exactly the class the table was
+    added to prevent. So the expected set is now READ from that table.
+
+    Mutants this reddens on: drop any declaring unit from
+    `_SPENDS_THE_VERDICT_UNITS_13829` (e.g. `_create_point`, which is how F4
+    shipped), ADD a unit no declaring row reaches (the guard would hold a duty
+    nobody declared), or wrap a `_DECLARED_EXCLUDED` callee, whose doors publish
+    nothing for it to spend.
+    """
+    from tortoise.sdk import _SPENDS_THE_VERDICT_UNITS_13829, TortoiseSDK
+
+    declared_units = {callee for _door, callee in _DECLARING_SITES}
+    guarded = set(_SPENDS_THE_VERDICT_UNITS_13829)
+
+    missing = declared_units - guarded
+    assert not missing, (
+        f"declaring door(s) reach {sorted(missing)!r}, which the verdict guard does "
+        f"NOT wrap: a raise above that unit's fold leaves the published verdict "
+        f"set and the next fold in this context skips a cache write nobody capped "
+        f"(#13829 / #14891 review F4)")
+
+    excluded = {callee for _door, callee in _DECLARED_EXCLUDED}
+    assert not (guarded & excluded), (
+        f"the guard wraps {sorted(guarded & excluded)!r}, which `_DECLARED_EXCLUDED` "
+        f"names as a door that deliberately publishes NOTHING (one verdict cannot "
+        f"cover a loop of writes) — wrapping it claims a duty it does not have")
+
+    # ⛔ BOTH DIRECTIONS, because `missing` alone is a false PASS in the shape
+    # this test exists for: a guard that wraps a unit NO declaring door reaches
+    # claims a duty it does not have (it spends a verdict the door never
+    # published), and the docstring's "the guard's set IS that set" was not what
+    # the code asserted — an EXTRA unit passed green (#14891, the same two-lists
+    # disagreement as F4, caught one round later).
+    extra = guarded - declared_units
+    assert not extra, (
+        f"the verdict guard wraps {sorted(extra)!r}, which NO `_DECLARING_SITES` row "
+        f"reaches: that unit publishes no verdict for it to spend, so the guard is "
+        f"holding a duty nobody declared (and `_DECLARED_EXCLUDED` is the table for "
+        f"a batch door that must publish nothing on purpose) (#13829 / #14891)")
+
+    for unit in sorted(guarded):
+        assert getattr(getattr(TortoiseSDK, unit), "__wrapped__", None) is not None, (
+            f"`{unit}` is enumerated as a declaring door's unit but carries no "
+            f"`_spends_the_verdict` wrapper, so a raise above its fold leaks the "
+            f"published verdict (#13829)")
+
+
+def test_a_refused_point_shim_does_not_leave_the_verdict_set(journal_sdk):
+    """The FOURTH declaring unit, the one the first cut of the guard missed (#14891 F4).
+
+    `tortoise_create_point`'s MCP name is retired forward (#11609) but the #3883
+    shim still answers and still declares `truth_carried=True`
+    (`mcp_server.py:4538` → `sdk._create_point`), and `_create_point` validates
+    BEFORE its fold: `_refuse_invisible_kind`, `_refuse_unapproved_kind`,
+    `_coerce_props`, `_refuse_unpaired_narrative` and the `story_arc` pairing all
+    run above the journal append. A refused point write therefore leaked the
+    published verdict exactly as a refused `_assess_source` did.
+
+    Mutant this reddens on: drop `_create_point` from
+    `_SPENDS_THE_VERDICT_UNITS_13829` — the refusal still raises (pre-existing
+    validation) and only the leak shows.
+    """
+    sdk, _events = journal_sdk
+    enforce_allowances(_limits(max_graph_storage_mb=77), resource="points",
+                       meters=OVER_CAP, truth_carried=True)
+
+    with pytest.raises(ValueError):
+        # `story_arc` without `story_order` (or the reverse) is an unpaired
+        # narrative — refused by `_refuse_unpaired_narrative` above the fold.
+        sdk._create_point("statement", "a claim", story_arc="prose")
+
+    assert cache_fold_denial() is None, (
+        "a REFUSED `_create_point` (unpaired `story_arc`) returned with the "
+        "published verdict still set: the next fold in this context is denied a "
+        "cache write nobody capped (#13829 / #14891 review F4)")
+
+
+# ── 7. the guard must not add a name a caller can bind, nor a window it cannot
+#       see (#14891 review round 3) ─────────────────────────────────────────────
+
+
+def test_a_prop_named_like_the_guard_s_internals_is_still_just_a_prop(monkeypatch,
+                                                                     journal_sdk):
+    """The guard must add NO parameter a caller's props can collide with.
+
+    ⛔ THE REGRESSION THIS PINS (#14891 review P1). The unit guard bound its
+    original as a keyword-only default named `__original`, which is safe inside a
+    class body (the compiler mangles it) and UNSAFE here: this is module scope, and
+    the canonical door forwards caller data as `**props` — `mcp_server.
+    tortoise_create_entity` calls `create_entity(…, **(props or {}))
+    (mcp_server.py:6500)`. So `props={"__original": "v"}` bound the caller's STRING
+    where the callable was expected and the door refused the write with
+    `'str' object is not callable` — a write it served before the guard existed.
+    The fix closes the original over in a per-call factory instead, so there is no
+    parameter to collide with.
+
+    Reddens on: restoring the default-argument binding (or any wrapper parameter a
+    prop name can shadow).
+    """
+    from tortoise import mcp_server
+    from tortoise.mcp_auth import _transport_mode
+
+    sdk, _events = journal_sdk
+    original_gate = mcp_server._enforce_quota
+    monkeypatch.setattr(mcp_server, "_enforce_quota", lambda *a, **k: None)
+    monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: sdk)
+    monkeypatch.setattr(mcp_server, "_maybe_onboarding_auto_complete",
+                        lambda **_kw: None)
+
+    token = _transport_mode.set("stdio")
+    try:
+        reply = mcp_server.tortoise_create_entity(
+            "point", "a claim", props={"__original": "just-a-prop"})
+    finally:
+        _transport_mode.reset(token)
+        monkeypatch.setattr(mcp_server, "_enforce_quota", original_gate)
+
+    assert "error" not in reply, (
+        "the verdict guard added a parameter a caller's props can bind: this door "
+        f"served this write before the guard existed — {reply!r} (#14891 review P1)")
+    assert reply["node"]["__original"] == "just-a-prop", (
+        "the prop was silently DROPPED rather than forwarded: a guard may not "
+        f"change what this door stores — {reply['node']!r}")
+
+
+def test_a_refusal_BETWEEN_the_gate_and_the_unit_does_not_leave_the_verdict_set(
+        monkeypatch, journal_sdk):
+    """The window the unit guard structurally cannot see (#14891 review P1).
+
+    The guard wraps the door's SDK unit, so it only runs once the unit is ENTERED.
+    But the verdict is published inside `quota.enforce_org_limit` — in
+    `enforce_allowances` (quota.py:1545) — and that function then runs the LEGACY
+    per-resource count, which refuses the call at quota.py:1674 with the verdict
+    still set. The door never reaches `fn`, so no unit-level discard can fire and
+    the next fold in this context is denied a cache write nobody capped. On main
+    one door (`tortoise_create_point`) could reach this; this PR declares three
+    more, which is why the discard belongs on the PATH (`_quota_gated`), not only
+    on the units.
+
+    The double below is a faithful producer, not a convenience: it publishes through
+    the REAL `enforce_allowances` with a real over-cap reading, and raises the same
+    `QuotaExceededError` the legacy count raises — the exact publish-then-refuse
+    sequence, in the same order, with the publish on the real code path.
+
+    Reddens on: deleting the discard in `_quota_gated`'s gate `except`.
+    """
+    from tortoise import mcp_server
+
+    sdk, _events = journal_sdk
+
+    def _gate_publishes_then_refuses(resource="points", *, truth_carried=False):
+        # 1. the REAL publish (quota.py:1545)
+        enforce_allowances(_limits(max_graph_storage_mb=77), resource=resource,
+                           meters=OVER_CAP, truth_carried=truth_carried)
+        # 2. the legacy count's refusal (quota.py:1674), AFTER the publish
+        raise QuotaExceededError("Team points limit reached (0). Upgrade your plan "
+                                 "to increase it.")
+
+    monkeypatch.setattr(mcp_server, "_enforce_quota",
+                        _gate_publishes_then_refuses)
+
+    gated = mcp_server._quota_gated(sdk._create_point, "points",
+                                    truth_carried=True)
+    with pytest.raises(QuotaExceededError, match="points limit reached"):
+        gated("statement", "a claim")
+
+    assert cache_fold_denial() is None, (
+        "the gate published the verdict and then REFUSED before the unit was "
+        "entered, so the unit's own guard never ran: the verdict survived into the "
+        "next fold in this context (#13829 / #14891 review P1)")
+
+    # ⛔ AND THE GUARD IS NOT A BLANKET CLEAR: a call that declared NOTHING must
+    # leave an enclosing declaring call's verdict alone — its fold still owns it.
+    # The double publishes regardless (that is the ENCLOSING call's verdict) and
+    # then refuses, so this arm is about what the disk-nothing path discards.
+    def _enclosing_publish_then_refuses(resource="points", *, truth_carried=False):
+        enforce_allowances(_limits(max_graph_storage_mb=77), resource=resource,
+                           meters=OVER_CAP, truth_carried=True)
+        raise QuotaExceededError("Team points limit reached (0).")
+
+    monkeypatch.setattr(mcp_server, "_enforce_quota",
+                        _enclosing_publish_then_refuses)
+    enforce_allowances(_limits(max_graph_storage_mb=77), resource="points",
+                       meters=OVER_CAP, truth_carried=True)
+    undeclaring = mcp_server._quota_gated(sdk._create_point, "points")
+    with pytest.raises(QuotaExceededError, match="points limit reached"):
+        undeclaring("statement", "a claim")
+    assert cache_fold_denial() is not None, (
+        "a NON-declaring call discarded a verdict it did not publish: an "
+        "enclosing declaring call's fold would then be denied a cache write it "
+        "was told it owns (#13829)")
+
+
+def test_a_raise_installing_the_metering_tally_does_not_leave_the_verdict_set(
+        monkeypatch, journal_sdk):
+    """The LAST unguarded span between the gate and the fold (#14891 review F3).
+
+    `_quota_gated` spends the verdict when the GATE refuses, and the declaring SDK
+    units spend it when THEY raise. Between the two sits
+    `_embed_metering.meted(org_id)`, whose `__enter__` runs after the gate and
+    before `fn` — no unit is entered, so no unit-level guard can fire and the
+    verdict would survive into the next fold in this context (a cache write nobody
+    capped). Narrow in practice (`_install()` allocates a tally and sets a
+    ContextVar), but the property this door's declaration writes down is that NO
+    raise between the gate and the fold leaves it set; an unnamed exception is how
+    the next lane re-opens it.
+
+    The double publishes through the REAL `enforce_allowances` (the real code
+    path) and returns, so the raise under test is the tally install itself — not
+    the gate's.
+
+    Reddens on: putting the metered span back outside the spend (replacing
+    `_spend_on_meted_raise_13829(org_id, _truth_carried)` with
+    `_embed_metering.meted(org_id)` at the call site).
+    """
+    from tortoise import mcp_server
+    from tortoise.mcp_auth import _current_org_id
+
+    sdk, _events = journal_sdk
+
+    def _gate_publishes_and_returns(resource="points", *, truth_carried=False):
+        # Publish through the REAL gate on the REAL code path (an enclosing
+        # DECLARING call's publish), then return, so the raise under test is the
+        # tally install itself and never the gate's own refusal.
+        enforce_allowances(_limits(max_graph_storage_mb=77), resource=resource,
+                           meters=OVER_CAP, truth_carried=True)
+
+    monkeypatch.setattr(mcp_server, "_enforce_quota",
+                        _gate_publishes_and_returns)
+
+    def _install_raises(org_id):  # the tally install itself faults
+        raise RuntimeError("tally install failed")
+
+    monkeypatch.setattr(mcp_server._embed_metering, "meted", _install_raises)
+
+    token = _current_org_id.set(ORG)
+    try:
+        gated = mcp_server._quota_gated(sdk._create_point, "points",
+                                        truth_carried=True)
+        with pytest.raises(RuntimeError, match="tally install failed"):
+            gated("statement", "a claim")
+        assert cache_fold_denial() is None, (
+            "the gate published the verdict and the metering install raised "
+            "before any unit ran, so no unit guard could spend it: it survived "
+            "into the next fold in this context (#14891 review F3)")
+
+        # ⛔ AND NOT A BLANKET CLEAR: a call that declared NOTHING published
+        # nothing, so it must leave an enclosing declaring call's verdict alone —
+        # that fold still owns it.
+        monkeypatch.setattr(mcp_server, "_enforce_quota", lambda *a, **k: None)
+        enforce_allowances(_limits(max_graph_storage_mb=77), resource="points",
+                           meters=OVER_CAP, truth_carried=True)
+        undeclaring = mcp_server._quota_gated(sdk._create_point, "points")
+        with pytest.raises(RuntimeError, match="tally install failed"):
+            undeclaring("statement", "a claim")
+        assert cache_fold_denial() is not None, (
+            "a NON-declaring call spent a verdict it did not publish: an "
+            "enclosing declaring call's fold would then be denied a cache write "
+            "it was told it owns (#13829)")
+    finally:
+        _current_org_id.reset(token)

@@ -348,6 +348,17 @@ DASHBOARD_DEPLOY = "Deploy to Cloudflare Pages (tortoise-dashboard project)"
 ONBOARDING_PARITY = "Onboarding instructions are staged for the dashboard deploy"
 PROBE = "Post-deploy — sign-in is actually reachable"
 DEPLOY = "Deploy to Cloudflare Pages (premise-labs project)"
+
+#: The commit the deploy step is driven for (#14965: it writes this into the
+#: staged product document as the poll's commit-scoped signal).
+#: ⛔ GENERATED PER RUN, NOT A LITERAL (round 8, measured): a fixed value is a
+#: constant the graded step could condition on — `if [ "$GITHUB_SHA" =
+#: "0123…56" ]; then` beside the retry tail would make the GRADER's loop
+#: instantaneous while every pin still saw `sleep 30`, which is exactly the class
+#: the harness's own "the graded body cannot see the harness" scan exists for.
+#: Unknowable at authoring time, so no committed step can branch on it, while
+#: nothing needs it to be stable: every assertion compares against this name.
+DEPLOY_SHA = os.urandom(20).hex()
 #: #3620 — the pre-upload gate that every tracked top-level entry under
 #: `website/` is classified before anything is staged/uploaded.
 UPLOAD_PREFLIGHT = "Preflight — every website/ top-level entry is classified (#3620)"
@@ -1690,14 +1701,40 @@ exit 0
 """
 
 
-def _write_website_fixture(root: Path, omit: str | None = None) -> Path:
-    """Build a synthetic `website/` tree; `omit` drops one entry (or dir)."""
+#: The fixture's `product.html`. It is the ONE fixture file whose SHAPE is
+#: load-bearing rather than its presence: the deploy step inserts the #14965
+#: commit marker before the document's closing `</body>` and fails closed when
+#: there is none (a marker outside the document is what a re-serialising
+#: transform drops), so a fixture of bare `"x\n"` would be refused by the very
+#: guard the test exists to drive. Mirrors the real `website/product.html`
+#: envelope (`<!doctype html>` … `</body>` … `</html>`) and nothing else — no
+#: test asserts the staged bytes equal the fixture's.
+_PRODUCT_FIXTURE_DOCUMENT = (
+    '<!doctype html>\n<html lang="en"><body data-page="product">\n'
+    "<p>product</p>\n</body>\n</html>\n"
+)
+
+
+def _write_website_fixture(
+    root: Path, omit: str | None = None,
+    product_document: str | None = None,
+) -> Path:
+    """Build a synthetic `website/` tree; `omit` drops one entry (or dir).
+
+    `product_document` overrides the one fixture file whose SHAPE the deploy
+    step reads (see `_PRODUCT_FIXTURE_DOCUMENT`), so a row can drive the shipped
+    step against a document that is not pretty-printed.
+    """
     site = root / "website"
     for rel in _WEBSITE_FIXTURE:
         if omit and (rel == omit or rel.startswith(f"{omit}/")):
             continue
         f = site / rel
         f.parent.mkdir(parents=True, exist_ok=True)
+        if rel == "product.html":
+            f.write_text(
+                product_document or _PRODUCT_FIXTURE_DOCUMENT, encoding="utf-8")
+            continue
         f.write_text("x\n", encoding="utf-8")
     return site
 
@@ -1717,6 +1754,7 @@ def _run_deploy(
     set_runner_temp: bool = True,
     extra_env: dict[str, str] | None = None,
     version_file: str | None = None,
+    product_document: str | None = None,
 ) -> tuple[int, str, Path, Path]:
     """Execute the shipped Deploy step with the shell exactly as CI runs it.
 
@@ -1726,7 +1764,7 @@ def _run_deploy(
     without them proves the CODE carries the behaviour, not the prose.
     """
     bin_dir = _stub_bin(tmp_path, "npx", STUB_NPX)
-    site = _write_website_fixture(tmp_path, omit)
+    site = _write_website_fixture(tmp_path, omit, product_document)
     # #8816: the shipped step reads the wrangler version from the workspace, so
     # the harness tree carries the same tracked file CI would.
     cfg = tmp_path / "config"
@@ -1744,6 +1782,11 @@ def _run_deploy(
         **os.environ,
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "STUB_DIR": str(tmp_path),
+        # #14965: the deploy step writes this commit's sha into the staged
+        # product document (the `verify-legal` poll's commit-scoped signal).
+        # Actions always provides it; a local run does not, so it is FIXED here
+        # for hermeticity — a test may override it through `extra_env`.
+        "GITHUB_SHA": DEPLOY_SHA,
         **(extra_env or {}),
     }
     if set_runner_temp:
@@ -1854,6 +1897,7 @@ def test_the_staged_upload_root_equals_the_classified_public_tree(tmp_path) -> N
         **os.environ,
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "STUB_DIR": str(tmp_path),
+        "GITHUB_SHA": DEPLOY_SHA,
         "RUNNER_TEMP": str(tmp_path),
     }
     r = subprocess.run(
@@ -1869,6 +1913,243 @@ def test_the_staged_upload_root_equals_the_classified_public_tree(tmp_path) -> N
     stage = tmp_path / "pages-upload"
     actual = {p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file()}
     _assert_stage_matches(actual, _expected_public(_tracked_website_files()), out)
+
+
+def test_the_staged_product_document_carries_THIS_commits_sha(tmp_path) -> None:
+    """#14965: the upload must NAME the commit it is, or the poll cannot tell.
+
+    The poll's host contract (`/docs` 301, `/privacy` 200) is identical for every
+    deployment of this middleware generation, so a slow upload was certifiable as
+    the current commit. The marker written into the staged product document is
+    what makes the wait commit-scoped — and it is only useful if it is
+    (a) PRESENT, (b) exactly ONE occurrence (a stale marker from a reused stage
+    would otherwise sit beside it), and (c) this run's sha, not a literal.
+    """
+    rc, out, stage, _site = _run_deploy(tmp_path)
+    assert rc == 0, f"the shipped deploy step failed:\n{out}"
+    document = (stage / "product.html").read_text(encoding="utf-8")
+    markers = re.findall(r"<!-- deploy-sha: ([0-9a-f]*) -->", document)
+    assert markers == [DEPLOY_SHA], (
+        "the staged product document does not carry exactly this commit's "
+        f"deploy-sha marker (found {markers!r}, expected {[DEPLOY_SHA]!r}). "
+        "Without it the `verify-legal` poll can only grade the middleware "
+        "GENERATION, so a slow upload is certified as the previous deployment "
+        "(#14965).")
+    # The served bytes are this file verbatim (measured 2026-12-03), so the marker
+    # must sit INSIDE the document — the deploy step INSERTS it immediately before
+    # the closing `</body>`, and never appends it after `</html>`.
+    # ⛔ ROUND 5 CORRECTED THIS PIN'S DIRECTION (measured): it used to require the
+    # marker to be the document's LAST content, i.e. AFTER `</html>`, while its own
+    # comment called that placement the dangerous one. Trailing content beyond the
+    # document is the first thing a re-serialising or trailing-trimming transform
+    # drops, and dropping it reds EVERY deploy — so the pin held the risk it named.
+    marker_text = "<!-- deploy-sha: " + DEPLOY_SHA + " -->"
+    marker_at = document.find(marker_text)
+    body_open_at = document.find("<body")
+    body_close_at = document.rfind("</body>")
+    html_close_at = document.rfind("</html>")
+    assert body_open_at != -1 and body_close_at != -1 and html_close_at != -1, (
+        "the staged product document lost its `<body`/`</body>`/`</html>` — the "
+        f"deploy step locates `</body>` to place the marker: {document[-200:]!r}")
+    # ⛔ `body_open_at <` IS THE ROUND-6 CORRECTION (measured): `0 <= marker_at`
+    # accepts the marker at offset 0, which is where a LINE-granular insertion
+    # puts it on a single-line document — before `<!doctype html>`, outside the
+    # document, the very placement this pin exists to forbid. Anchoring the lower
+    # bound at `<body` is what makes "inside the document" mean it.
+    assert body_open_at < marker_at < body_close_at < html_close_at, (
+        "the deploy-sha marker is not INSIDE the document (marker at "
+        f"{marker_at}, `<body` at {body_open_at}, `</body>` at {body_close_at}, "
+        f"`</html>` at {html_close_at}). Anything outside the document — a "
+        "marker APPENDED after `</html>`, or one emitted at offset 0 by a "
+        "line-granular insertion — is the first thing a re-serialising or "
+        "trailing-content-trimming transform drops, and losing the marker reds "
+        "every deploy instead of passing silently (#14965)")
+    # ⛔ AND IT ENDS AT THE **LAST** `</body>` (round 9, measured): the bound above
+    # (`marker_at < rfind('</body>')`) is satisfied by a marker inserted at an
+    # EARLIER `</body>` — and a real page can hold one, e.g. a literal inside a JS
+    # string. The poll's `grep -qF` then certifies a document whose marker sits in
+    # script source. Measured round 9: `head -n 1 | tail -n 1` on the offset
+    # pipeline kept every text pin GREEN (11 passed, and 508 passed over both
+    # files) while the marker landed at the first occurrence.
+    # ⛔ THIS FIXTURE CANNOT CATCH THAT MUTANT — it carries exactly ONE `</body>`,
+    # so "ends at the LAST" and "ends at the first" are the same offset here
+    # (measured: the mutant leaves THIS assertion green, 1 passed). What reds it is
+    # the two-`</body>` drive, `test_the_marker_goes_before_the_LAST_body_close_not_
+    # an_earlier_one` below, which places a decoy `</body>` inside a `<script>`
+    # string first. This assertion still fails on the placements that ARE visible
+    # to a single-`</body>` fixture (an append after `</html>`, a line-granular
+    # insertion), so it is kept — but its coverage claim is the driven row's, not
+    # its own.
+    assert marker_at + len(marker_text) == body_close_at, (
+        "the deploy-sha marker does not END at the LAST `</body>` (marker at "
+        f"{marker_at}..{marker_at + len(marker_text)}, last `</body>` at "
+        f"{body_close_at}) — the step claims the LAST occurrence, and a "
+        "first-occurrence read puts the marker ahead of the real close, where a "
+        "document carrying the literal in prose or a script string is corrupt "
+        "while the poll still certifies it (#14965 round 9, measured) ")
+
+
+def test_the_marker_goes_before_the_LAST_body_close_not_an_earlier_one(tmp_path) -> None:
+    """⛔ ROUND 9, DRIVEN: the selector must take the LAST `</body>`, not the first.
+
+    The text pins bind the offset pipeline's SPELLING (`… | tail -n 1 | …`), and a
+    spelling pin cannot tell the last occurrence from the first when the fixture
+    holds only one. Measured round 9 (reviewer, reproduced): replacing the pipeline
+    with `head -n 1 | tail -n 1` — textually still containing `tail -n 1` — left the
+    class at 11 passed and the WHOLE two-file suite at 508 passed, while the shipped
+    step inserted the marker at the FIRST `</body>` of a document with two: inside
+    `<script>var s = "</body>";</script>`, i.e. a corrupted page whose `grep -qF` in
+    the poll still succeeds, so the wait certifies it.
+
+    This drives the shipped step against a document that HAS a decoy `</body>`
+    before the real one, so the PLACEMENT is graded rather than the text.
+    """
+    document = (
+        "<!doctype html><html><body>"
+        '<script>var s = "</body>";</script>'
+        "<p>real content</p></body></html>"
+    )
+    rc, out, stage, _site = _run_deploy(tmp_path, product_document=document)
+    assert rc == 0, f"the shipped deploy step failed:\n{out}"
+    staged = (stage / "product.html").read_text(encoding="utf-8")
+    marker_text = "<!-- deploy-sha: " + DEPLOY_SHA + " -->"
+    assert staged.count(marker_text) == 1, (
+        "the staged document does not carry exactly one deploy-sha marker "
+        f"({staged!r}) — `grep -qF` in the poll would pass on a stale one too")
+    assert staged.rfind(marker_text) + len(marker_text) == staged.rfind("</body>"), (
+        "the marker was NOT inserted at the LAST `</body>` — it ends at "
+        f"{staged.rfind(marker_text) + len(marker_text)}, the last `</body>` is at "
+        f"{staged.rfind('</body>')}; the document is {staged!r}. A marker placed "
+        "at an EARLIER `</body>` (here one inside a JS string) corrupts the page "
+        "while the poll's `grep -qF` still certifies it (#14965 round 9)")
+    assert staged.find(marker_text) > staged.find("<p>real content</p>"), (
+        "the marker landed before the real content, i.e. at the decoy `</body>` "
+        f"inside the script string: {staged!r}")
+
+
+def test_a_document_with_no_body_close_is_REFUSED_before_the_upload(tmp_path) -> None:
+    """⛔ ROUND 9, DRIVEN: the `</body>`-less arm must refuse BEFORE the upload.
+
+    That arm's job, in the step's own comment, is: "a document with no `</body>` at
+    all fails HERE instead of uploading something no poll can certify". Nothing
+    DRIVES it — `tests/test_website_static.py` pins only the PRESENCE of the
+    `[ -z "$BODY_AT" ]` text, and the only other `product.html` arm OMITS the file
+    (so it exercises the `test -s` guard instead). Measured round 9 (reviewer,
+    reproduced against the review of record's head): neutralising the arm's ACTION
+    while keeping its `if` text — `BODY_AT=0` — left the class at 84 passed and all
+    209 tests in this file GREEN, and the shipped step then exited 0 and uploaded a
+    `</body>`-less document with the marker at byte 0, i.e. BEFORE `<!doctype
+    html>`. The poll certifies that, because the served bytes are the uploaded
+    bytes. This drives the refusal, so the arm's job is asserted by execution and
+    not by the text that survives every edit to its body.
+    """
+    rc, out, stage, _site = _run_deploy(
+        tmp_path,
+        product_document="<!doctype html><html><body><p>no close</p></html>",
+    )
+    assert rc != 0, (
+        "the deploy step ACCEPTED a document with no `</body>` — the marker then "
+        "lands outside the document (byte 0 on the offset-granular path), which a "
+        f"poll reading served bytes certifies (rc={rc}, out={out[-500:]!r})")
+    assert "has no readable </body>" in out, (
+        "the deploy step refused the `</body>`-less document WITHOUT its authored "
+        f"diagnostic, sending an operator to the wrong cause: {out[-500:]!r}")
+    staged = stage / "product.html"
+    assert not staged.exists() or "<!-- deploy-sha:" not in staged.read_text(
+        encoding="utf-8"), (
+        "the deploy step wrote a deploy-sha marker into a `</body>`-less document "
+        f"even though it refused ({staged!r}) — a refused deploy must not leave "
+        "anything certifiable behind")
+
+
+def test_the_marker_lands_inside_a_SINGLE_LINE_document(tmp_path) -> None:
+    """⛔ ROUND 6, DRIVEN: the insertion must not depend on PRETTY-PRINTING.
+
+    The first version of the fix used an `awk` line table and emitted the marker
+    at the START of the `</body>` line. Today's `website/product.html` puts
+    `</body>` alone on its own line, so that worked — and a single-line document
+    put the marker at offset 0, i.e. BEFORE `<!doctype html>` and OUTSIDE the
+    document, which is the placement the fix exists to forbid. Every pin stayed
+    green because the only lower bound was `0 <= marker_at`.
+
+    So the guarantee rested on the page's formatting. This row drives the
+    shipped step against a minified-shaped document and asserts the marker still
+    lands between `<body` and `</body>`.
+    """
+    single_line = (
+        '<!doctype html><html lang="en"><body data-page="product">'
+        "<p>product</p></body></html>"
+    )
+    rc, out, stage, _site = _run_deploy(tmp_path, product_document=single_line)
+    assert rc == 0, f"the shipped deploy step failed on a single-line document:\n{out}"
+    document = (stage / "product.html").read_text(encoding="utf-8")
+    marker_text = "<!-- deploy-sha: " + DEPLOY_SHA + " -->"
+    assert document.count(marker_text) == 1, (
+        f"the marker was written {document.count(marker_text)} times into a "
+        f"single-line document: {document!r}")
+    marker_at = document.index(marker_text)
+    assert document.index("<body") < marker_at < document.index("</body>"), (
+        "the marker did not land INSIDE a single-line document — a line-granular "
+        "insertion emits it at offset 0, before `<!doctype html>`, so the "
+        "placement guarantee would rest on the page's pretty-printing rather "
+        f"than on the mechanism (round 6): {document!r}")
+
+
+def test_the_deploy_refuses_a_marker_anchor_after_the_document_close(
+    tmp_path,
+) -> None:
+    """⛔ ROUND 8, DRIVEN: a prose `</body>` after `</html>` must not be silent.
+
+    The anchor is located by its LAST `</body>`, which is correct for a
+    well-formed document. The comment beside it USED to claim that a document
+    mentioning the literal in prose after the real close made "every deploy red —
+    that direction is loud, not silent". Measured: neither. With one prose
+    `</body>` after `</html>` the marker landed past the closing `</html>`, the
+    step's own `grep -qF` found it, the poll found it, and the deploy was GREEN —
+    with the marker in exactly the position a re-serialising or
+    trailing-content-trimming transform drops first, i.e. the silent permanent red
+    the round-5 fix exists to prevent.
+
+    The step now asserts that the LAST `</body>` precedes the LAST `</html>` and
+    refuses otherwise. This row drives that refusal; deleting the guard puts the
+    marker back outside the document and reds here.
+    """
+    prose_body_after_close = (
+        '<!doctype html><html><body data-page="product"><p>x</p></body></html>'
+        "\n</body>\n"
+    )
+    rc, out, stage, _site = _run_deploy(
+        tmp_path, product_document=prose_body_after_close)
+    assert rc != 0, (
+        "the shipped deploy step certified a document whose last `</body>` sits "
+        "AFTER `</html>` — the marker then lands outside the document, where a "
+        "transform drops it and every deploy reds LATER with no clue why: "
+        f"\n{out}")
+    assert "OUTSIDE" in out and "after the last </html>" in out, (
+        "the refusal did not say the marker would land outside the document, so "
+        f"an operator cannot act on it: {out[-600:]!r}")
+    document = (stage / "product.html").read_text(encoding="utf-8")
+    assert "<!-- deploy-sha:" not in document, (
+        "the marker was written into a document the step then refused — the "
+        f"staged tree is not the one the guard rejected: {document!r}")
+
+
+def test_the_deploy_refuses_to_upload_without_a_commit_sha(tmp_path) -> None:
+    """A missing `GITHUB_SHA` must fail the DEPLOY, not the poll 10 minutes later.
+
+    The direction matters, and it is the DANGEROUS one: with an empty sha the
+    deploy writes `<!-- deploy-sha:  -->` and the poll greps for the identical
+    string, so it MATCHES on every deployment — a vacuous PASS with no commit
+    identity at all (measured: the grep matches the empty marker). `:?` makes
+    that state unreachable, and this pin keeps it that way; the alternative
+    (`:-`) would ship a check that certifies whatever is live.
+    """
+    rc, out, _stage, _site = _run_deploy(tmp_path, extra_env={"GITHUB_SHA": ""})
+    assert rc != 0, (
+        "the deploy step uploaded with an EMPTY GITHUB_SHA — the marker it writes "
+        f"is then unassertable and the poll waits for nothing:\n{out}")
+    assert "GITHUB_SHA" in out, (
+        f"the failure never names GITHUB_SHA: {out[-400:]!r}")
 
 
 def test_the_deploy_uploads_the_staged_directory_not_website(tmp_path) -> None:
@@ -1946,6 +2227,15 @@ def test_the_deploy_refuses_an_empty_wrangler_declaration(tmp_path) -> None:
         ("functions/_middleware.ts", "host routing and the /admin"),
         ("_redirects", "the redirect contract is gone"),
         ("_headers", "the security-header contract is gone"),
+        # #14965 review round 7 (measured): the marker is INSERTED at the byte
+        # offset of this document's last `</body>`, so the pre-round-5 shape (an
+        # append that CREATED the file it then grepped) is gone — the insertion's
+        # `[ -z "$BODY_AT" ]` arm is now the backstop that refuses to upload a
+        # document with no `</body>`. What this entry still pins is the
+        # DIAGNOSTIC: without the `test -s` guard the deploy fails with "has no
+        # readable </body>" instead of "product.html is missing", which sends an
+        # operator to the wrong cause. The needle is the guard's own message.
+        ("product.html", "product.html is missing"),
     ],
 )
 def test_the_deploy_refuses_to_upload_when_a_load_bearing_entry_is_missing(

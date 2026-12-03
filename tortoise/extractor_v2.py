@@ -180,7 +180,7 @@ import unicodedata
 import warnings
 import weakref
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -199,6 +199,19 @@ from .env_truthy import env_flag, is_truthy  # #4097: the declared truthy contra
 # the capture path.
 from .near_dup_merge import MERGE as _MERGE_DECISION
 from .near_dup_merge import near_dup_merge as _near_dup_merge
+
+# #5058: the committed rate book. Imported at module level (stdlib-only
+# module, no service pulled in) because the cost accumulator on the success
+# path of every extraction call prices through it.
+from .token_rates import (
+    RATE_TABLE as _RATE_TABLE,
+)
+from .token_rates import (
+    RATE_TABLE_VERSION as _RATE_TABLE_VERSION,
+)
+from .token_rates import (
+    price_tokens,
+)
 
 #: The ONE VET section whose candidates are Points, and therefore the only
 #: section a point fusion may be authorised for (#5006 review F2). `MERGE` is a
@@ -1150,6 +1163,27 @@ def _classify_later_enabled() -> bool:
     return is_truthy(os.environ.get("TORTOISE_CLASSIFY_LATER"))
 
 
+def _s3_dispatch_jev_enabled() -> bool:
+    """``#14910`` stage 3: arm the type-dispatched connection's MODEL rung.
+
+    OFF by default, and the default is the reason this is a flag rather than a
+    wire: the ambiguous band's rung is a JEV closed ``choice`` through
+    ``s2_decision_seam.classify_decider`` (the ladder's ``jev`` rung — 3 rounds,
+    2-of-3 via ``batch_normalise.closed_choice``), and that is a NETWORK call on
+    the capture path for every ambiguous parent/predicate decision. Unarmed, the
+    dispatch is BAND-ONLY: the easy majority is decided deterministically and an
+    ambiguous decision is ``held`` (reported, never guessed) — which is the same
+    shape the eval measured, where no JEV credential resolved at all.
+
+    ⛔ Callers must be able to tell which shape ran, so the rung that answered is
+    on every decision record (``connection_dispatch.stats.bands``) rather than
+    implied by this flag. Arming it on a box without a credential fails CLOSED —
+    ``classify_tail`` counts ``unavailable`` and returns no assignment, so the
+    decision stays ``held``.
+    """
+    return is_truthy(os.environ.get("TORTOISE_S3_DISPATCH_JEV"))
+
+
 def _s4_delta_enabled() -> bool:
     """#1789: the call-time S4 delta-contract toggle — DEFAULT-ON.
 
@@ -1163,9 +1197,9 @@ def _s4_delta_enabled() -> bool:
     GARBAGE → the default (True), NEVER coerced — the same allowlist
     semantics ``_classify_later_enabled`` has, with the INVERTED default.
     The fail-open asymmetry is deliberate and documented in ``.env.example``
-    + the #1789 rollout note: a typo'd or inline-commented value
-    (``"0  # comment"`` — inline comments are NOT stripped) SILENTLY selects
-    delta. Comments belong on their own line.
+    + the #1789 rollout note: any value that is not an allowlist spelling
+    SILENTLY selects delta. An unquoted ``.env`` value loses its inline
+    comment (``dotenv_file.parse_dotenv``); an exported value arrives whole.
 
     Read at CALL time (matching ``_classify_later_enabled``), so the
     production choke point in ``extract_session_v2`` captures ONE value per
@@ -1544,8 +1578,8 @@ def run_s1(model, transcript: str, *,
     (not list-bearing): a residual returns the ESCALATED response when one
     exists (the longer emission — fewer facts dropped); an abort (the
     escalated call itself raised) keeps attempt-1's retained truncated
-    summary. The chunk is never dropped — a raise would convert a benign
-    tail-drop into a chunk failure for zero gain (P2-14a/P1-21). An
+    summary. A transient abort never drops the chunk (P2-14a/P1-21); an
+    EMPTY base is HELD so this ladder runs, and re-raised as the collapse only if nothing survives it (#14412). An
     un-escalatable truncation (esc <= base, P2-15) records the per-seam
     truncation keys only — NO escalation episode (the S2/S4 seam's
     ordering; ``escalated`` counts calls that actually fired)."""
@@ -1559,19 +1593,19 @@ def run_s1(model, transcript: str, *,
               .replace("{date_anchor}", _date_anchor(session_date)))
     user_msg = "CONVERSATION:\n" + transcript  # ⛔ UNFRAMED BY DESIGN — #10301 (OPEN): S1_TMPL system clause + re-measured S1 request sizes; do NOT wrap in _render_untrusted_block here
     base = _stage_cap(_S1_MAX_TOKENS)
-    response = _complete(model, system, user_msg,
-                         max_tokens=base, stats=stats)
+    response, _collapse = _base_complete_holding_collapse(
+        model, system, user_msg, base, stats, True)
     finish = stats.get("finish_reason") if stats is not None else (
         getattr(model, "last_finish_reason", None))
-    truncated = finish == "length"
+    # ``_collapse`` is AUTHORITATIVE — True only for a base that came back empty at finish_reason="length".
+    # ``finish`` above is _complete's IN-thread capture whenever ``stats`` is passed (extract_session_v2 always does);
+    # ONLY the stats=None form re-reads a race-prone shared attr (#1780 F4) — and S1 has no parse ladder, so a held "" would ship.
+    truncated = finish == "length" or bool(_collapse)
     if not truncated:
         return response
     _rec = stats.setdefault("recovery", {}) if stats is not None else None
-    # The base call WAS length-truncated — record the per-seam s1
-    # truncation-token keys (Task 0 R3-6: the S1 overage stays separable
-    # from S2/S4's 16K-capped values). This is truncation accounting and is
-    # independent of the escalation episode below (an un-escalatable
-    # truncation is still a truncation).
+    # The base call WAS length-truncated — record the per-seam s1 truncation
+    # keys (Task 0 R3-6; independent of the escalation episode below).
     if _rec is not None:
         _rec["truncation_prompt_tokens_s1"] = (
             _rec.get("truncation_prompt_tokens_s1", 0)
@@ -1610,10 +1644,10 @@ def run_s1(model, transcript: str, *,
     except BaseException as e:
         if not isinstance(e, Exception):
             raise
-        # P1-21 abort: keep attempt-1's retained truncated summary — the
-        # chunk is NOT dropped (a transient raise on the one-attempt
-        # escalated call must not be MORE fragile than the base call's
-        # _COMPLETE_RETRIES=2 budget).
+        # P1-21 abort: a TRANSIENT keeps attempt-1's retained summary (the
+        # one-attempt escalated call must not be MORE fragile than the base
+        # call's _COMPLETE_RETRIES=2 budget); a COLLAPSED base retains nothing
+        # and re-raises the class via _s1_abort_return (#14412).
         if _rec is not None:
             _rec["escalated_abort"] = _rec.get("escalated_abort", 0) + 1
         # R3-3/P1-39: the escalated call's except-update wrote
@@ -1625,7 +1659,7 @@ def run_s1(model, transcript: str, *,
             stats["retries"] = int(base_retries or 0) \
                 + int(stats.get("retries") or 0)
             stats["truncated"] = True
-        return retained
+        return _s1_abort_return(retained, _collapse, e, base)
     if stats is not None:
         _rec = stats.setdefault("recovery", {})
         # R3-3 mirror: running-total attempts/retries (the escalated call
@@ -1673,9 +1707,9 @@ def run_s1(model, transcript: str, *,
                 _rec.get("truncation_completion_tokens_s1", 0),
                 int(stats.get("completion_tokens") or 0))
         return response
-    if _rec is not None:
-        _rec["escalated_recovered"] = _rec.get("escalated_recovered", 0) + 1
-    return response
+    # ⛔ CONTENT, not just ``finish``: an empty escalated reply is no recovery
+    return _s1_recovered_or_abort(
+        response, retained, _collapse, base, _rec)
 
 
 # ── The chunker + compiler (design doc §2) ─────────────────────────────────
@@ -2320,8 +2354,8 @@ def _complete_parsed(model, system: str, user: str, *,
     user_msg = user
     while attempts <= _PARSE_RETRIES:
         attempts += 1
-        response = _complete(model, system, user_msg,
-                             max_tokens=max_tokens, stats=stats)
+        response, _collapse = _base_complete_holding_collapse(
+            model, system, user_msg, max_tokens, stats, escalate)
         if stats is not None:
             total_attempts += int(stats.get("attempts") or 0)
             total_retries += int(stats.get("retries") or 0)
@@ -2433,6 +2467,16 @@ def _complete_parsed(model, system: str, user: str, *,
                     head = (_parse_canonical_strict(retained_response)
                             or _longest_valid_prefix(retained_response))
                     if head is None:
+                        # #14357: the ESCALATED call produced no content at all
+                        # — that is the collapse, not a truncated parse. Re-raise
+                        # the original so the census class stays
+                        # ``reasoning_collapse``, which the eval gate VETOES;
+                        # wrapping it in ``_ParseError(truncated=True)`` would
+                        # file it as the RECOVERABLE ``truncated_parse_error`` and
+                        # let the gate rate-limit a zero-content extraction —
+                        # the fail-open #14357 exists to close.
+                        if isinstance(e, _ReasoningCollapse) or _collapse:
+                            raise _ReasoningCollapse(str(e)) from e
                         raise _ParseError(
                             str(e), truncated=True, attempt=attempts,
                             excerpt=_error_excerpt(retained_response, None)
@@ -4059,7 +4103,7 @@ def render_s4_prompt(story: str, search: dict, embed_list: dict,
         "chains_text": chains,
         "anti_routine": _s2s4_rules(master, core_only=core_only),
         "search_results": _render_search_results(search),
-        "embed_list_json": json.dumps(embed_list, indent=1),
+        "embed_list_json": json.dumps(embed_list, **_embed_json_kwargs()),
         "date_anchor": _date_anchor(session_date, include_emission_rules=True),
         "output_contract": contract,
         # #10311: the STORY is verbatim session narrative, so it is the second
@@ -9141,9 +9185,19 @@ def supersede_allowed(a: str, b: str) -> bool:
     A differing NUMBER or DATE is a new value for one attribute, which is what
     UPDATE is for — the boundary does not block it.  A differing NEGATION,
     CONDITION, marker SCOPE, LANGUAGE or substituted content means the two are
-    RIVAL claims: a rival may be neither folded nor superseded, so both
-    survive.  This asks the full identity set, so a value difference elsewhere
-    in the claim cannot mask it.
+    RIVAL claims: a rival may be neither folded nor superseded **by this
+    boundary's verdict**, so a caller that consults it keeps both.  This asks
+    the full identity set, so a value difference elsewhere in the claim cannot
+    mask it.
+
+    ⛔ SCOPE — the sentence above governs THIS predicate, NOT the automatic
+    pipeline (#14198). A rival can still be CLOSED by an explicitly DECLARED
+    contradiction: `execute_embed`'s cross-capture NAND arm records a
+    supersession for a claim an earlier capture emitted, and that arm never
+    consults `_boundary` / `fold_allowed` / this predicate — the model declared
+    the contradiction and code does the interval arithmetic, which is the split
+    #14198 requires. So "both claims survive" is the LEXICAL classifier's
+    verdict, not a promise about what the pipeline may do with a declaration.
     """
     return not _boundary(a, b)[1]
 
@@ -10981,6 +11035,11 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     master = master or build_master_list()
     idx = _index_search(search)
     warnings: list[str] = []
+    # #14910 stage 2 — the identity-outcome ladder for the cheap outcomes
+    # (NOOP / ATTACH_SOURCE / UPDATE / NEW). Imported here, not at module top,
+    # because `batch_normalise` reads this module's committed bands lazily and a
+    # top-level back-edge would close the cycle.
+    from tortoise.batch_normalise import identity_outcome
     # #11653: the entity population S3 could not identify, normalised to
     # `{name: reason}` so the hold record carries WHY it is unresolved.
     if isinstance(held_entities, Mapping):  # keys NORMALISED (F3)
@@ -11585,11 +11644,25 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             # point_ids maps the content to the EXISTING id so operators
             # referencing the folded point resolve to the canonical one.
             pid = decision.prior_id or pid
+            # #14910 stage 2: the SOURCE axis the D1 verdict has no input for.
+            # This stage can answer it only as far as it can SEE it: the graph's
+            # source links are not on the S3 rows, so the honest state here is
+            # `unknown`, and the outcome stays NOOP. The write seam — which does
+            # hold the canonical's sources — refines it to ATTACH_SOURCE and
+            # writes the link (`_capture_session`). Fabricating `new source`
+            # here would mint a link nothing in this stage could justify.
+            _stage2 = identity_outcome(
+                {"content": content}, [],
+                decision={"decision": "NOOP", "prior_id": pid,
+                          "overlap": decision.overlap,
+                          "reason": decision.reason,
+                          "evidence": decision.evidence})
             noops.append({
                 "point_id": pid, "session_ref": session_id,
                 "overlap": decision.overlap,
                 "evidence": decision.evidence,
                 "content": _prior_row_content(idx["points"], pid, content),
+                "identity_outcome": _stage2,
                 "reason": decision.reason})   # "identical" | "paraphrase"
             point_ids[n] = pid
             link_before_create.append({
@@ -12335,6 +12408,348 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             continue
         _dropped_ids.add(_oid)
         _all_ops.append(_held_op)
+    # ── #14198: a DECLARED contradiction whose OLDER side is in a PRIOR
+    # capture CLOSES that claim's interval. ────────────────────────────────
+    # The model has already made the call the ontology assigns to it (#14198:
+    # "the model labels, code does the arithmetic"): a NAND is its declared
+    # contradiction (#2552), not a lexical verdict, so no `_boundary` rule is
+    # involved. The arithmetic rides the SAME channel a declared point-level
+    # `supersedes` ref uses (above): a `supersessions` record, whose consumer
+    # `commit_ops.apply_supersessions` → `sdk._supersede_point` writes the
+    # CORRECTS edge, stamps the older claim's `validTo` from the successor's
+    # window start and its `expiredAt` from ingestion time, and RETAINS the
+    # older claim as terminal (§2.0: the record is truth — a closed interval,
+    # never a deletion, never a merge).
+    #
+    # WHY IT IS NEEDED AT ALL (measured, #14592): a NAND whose older side lives
+    # in a prior capture cannot resolve through `_resolve`, which reads only
+    # THIS capture's `point_ids`/`event_ids` — so doc-05's refutation of
+    # doc-01's certificate claim was HELD (#10997: the lookup was `partial`, and
+    # `hold_store` is None on the shipping path so nothing was persisted) and
+    # then dropped, and the two rival claims sat in the graph with no interval
+    # closed between them (`supersessions: 0`).
+    #
+    # ⛔ NOTHING IS INVENTED, and the arm's reach is deliberately narrow:
+    #   * `NAND` only — an IMPL or MITIGATES naming a prior claim is support /
+    #     edge-relevance, not a reversal, and still drops;
+    #   * the NEWER side must be a point of THIS capture (a contradiction is
+    #     closed by the claim that supersedes, never by one it merely cites);
+    #   * the older side must be a point this capture did NOT emit;
+    #   * the ref resolves through the never-guess `_resolve_point_supersede`
+    #     discipline (unique id / exact content / edge-trimmed equality; 0 or
+    #     2+ candidates warn and fail open).
+    # A corpus that declares no contradiction therefore gains none, and a
+    # same-capture NAND (the ordinary two-rivals-in-tension shape) is untouched.
+    _capture_ids: set[str] = {str(p.get("id") or "") for p in payload_points}
+    for _ev in payload_events:
+        _capture_ids.add(str(_ev.get("id") or ""))
+    _capture_ids.discard("")
+    #: The points of THIS capture, and each one's WORLD-TIME start. The
+    #: supersession's direction is decided from these, never from capture
+    #: membership alone — see `_close_prior_contradiction`.
+    _capture_point_when: dict[str, str] = {
+        str(p.get("id") or ""): str(p.get("when") or "")
+        for p in payload_points if p.get("id")}
+    #: The points this capture will actually WRITE as superseders: real `points`
+    #: entries MINUS the `#2552` mint-before-wire materializations.
+    #:
+    #: ⛔ THE MINT IS LOAD-BEARING AND WAS A LIVE P1 (review of #14794). When
+    #: the newer side is named only inside the edge, the mint pre-pass
+    #: materializes it — and the prune below deletes every minted endpoint that
+    #: no surviving payload operator references. This arm SUPPRESSES the
+    #: operator, so in that shape the minted successor is pruned, the record
+    #: then names a point that was never written, `apply_supersessions` skips
+    #: it ("No point …"), and the document's OWN claim — the only thing it
+    #: asserted — is gone from the payload while the extractor's warning claims
+    #: the interval was closed. Silent destruction reported as success. So the
+    #: precondition is "will the successor EXIST in the write", never "did this
+    #: capture mention the id", and the arm DECLINES otherwise (today's
+    #: behaviour: the mint, the edge, no closure). ⚠️ Deliberately CONSERVATIVE
+    #: in one direction: a minted endpoint that SURVIVES the prune (another
+    #: surviving operator still references it) is excluded here too, so a
+    #: closable closure is declined. Safe direction — a lost closure shows up as
+    #: two live claims, a lost claim does not — and narrowing it needs the
+    #: prune's own reachability computation, which runs after this pass.
+    _minted_point_ids: frozenset[str] = frozenset(minted_endpoints)
+    _written_point_ids: set[str] = {
+        str(p.get("id") or "") for p in payload_points
+        if str(p.get("id") or "") not in _minted_point_ids}
+    _written_point_ids.discard("")
+    #: One closure per older claim. A second refuter is still EVIDENCE:
+    #: `apply_supersessions` treats a terminal target as an idempotent no-op and
+    #: skips it SILENTLY, so suppressing its operator too would erase that
+    #: attack from the graph with nothing said (review of #14794).
+    _closed_prior_ids: set[str] = set()
+    #: Every id the PRIOR SET actually names. "Not an id this capture emits" is
+    #: NOT this property — see the guard in `_close_prior_contradiction`.
+    _prior_graph_ids: set[str] = {
+        str(r.get("id") or "").strip()
+        for r in (search or {}).get("points") or []
+        if isinstance(r, dict) and str(r.get("id") or "").strip()
+    }
+
+    def _instant_key(value: str) -> tuple:
+        """The ORDER the write path itself uses (``search_engine._created_sort_key``).
+
+        Imported lazily and degrading to the unparseable bucket: this helper
+        exists to AGREE with `sdk._supersede_window_end`, and an import that
+        failed would otherwise turn an ordering question into a raise. A
+        ``(1, …)`` bucket means "no instant", which the caller reads as "this
+        pair cannot be ORDERED here" and DECLINES on — never as a licence to
+        fall back to arrival order, which the write path can contradict (see the
+        gate in `_close_prior_contradiction`).
+        """
+        try:
+            from tortoise.search_engine import _created_sort_key
+            return _created_sort_key(value)
+        except Exception:  # ordering must not raise here
+            return (1, str(value or ""))
+
+    def _prior_start(prior_id: str, prior_row: dict | None) -> str:
+        """The prior claim's world-time window start, '' when unknown.
+
+        On the DROP route the resolved row already carries it (S3's
+        `_enrich_point_priors` copies the stored `p.when`), so no read is
+        added. On the WIRING route the older id is the fold's own graph id and
+        the row was not kept — but the same prior set is in `search`, so the
+        start is read from there rather than re-queried. Both are best-effort:
+        an empty answer is a fact about the input, and the caller DECLINES on it
+        rather than ordering by capture membership.
+        """
+        if isinstance(prior_row, dict) and prior_row.get("when"):
+            return str(prior_row.get("when") or "")
+        for _row in (search or {}).get("points") or []:
+            if isinstance(_row, dict) and str(_row.get("id") or "") == prior_id:
+                return str(_row.get("when") or "")
+        return ""
+
+    def _close_prior_contradiction(new_id: str, older_id: str,
+                                   older_content: str, where: str,
+                                   older_row: dict | None = None) -> bool:
+        """Append the supersession that closes the older claim; True when one
+        was recorded (or already was). The older claim is never deleted.
+
+        ⛔ THREE GATES, each measured against a corpus shape (review of #14794):
+        * the EMITTED side must be a point THIS CAPTURE WILL WRITE
+          (`_written_point_ids` — the authority; a `pt_` test here would be
+          inert because every payload point id starts with `pt_`). `_resolve`
+          hands back `event_ids` as readily as `point_ids`, and an Event is a
+          legal NAND endpoint — but there is no point-supersede channel to an
+          Event successor: the consumer dispatches on the `pt_` prefix of the
+          OLD id and then refuses the successor (`_assert_lifecycle_guard`), so
+          emitting the record would lose the closure *and* claim it was
+          recorded. An event side falls through to the drop warning instead.
+        * the direction is decided by WORLD TIME, not by which side happened to
+          be in this capture (#14198's recorded decision: "Facts are compared
+          on world-time dates, not arrival order", which is also what
+          Zep/Graphiti do — the edge with the earlier `valid_at` is retired).
+          Capture membership alone emitted `superseded = prior,
+          supersedes_by = new` for a BACKFILL (a later capture carrying an
+          earlier world date); `sdk._supersede_point` refuses that inverted
+          window (#4021), so the fold failed and BOTH claims stayed live — the
+          #14198 defect through the backfill door, warned as a generic failure.
+          With no instant established on BOTH sides there is nothing this
+          pass can order on, and ARRIVAL ORDER IS NOT A SAFE FALLBACK: the
+          write path resolves the successor's start from sources this pass
+          cannot see (an asserted date in the content, or a dedup hit keeping
+          the canonical's stored start), so arrival order can emit a window
+          the consumer refuses as inverted — and because the operator is
+          suppressed, that loses the declaration from BOTH representations
+          while the receipt claims a closure (#14794 review, P2). So that
+          shape DECLINES too, and says so; a tie still closes, since a
+          zero-length predecessor window is legal.
+          ⛔ The backfill DIRECTION is now DECLINED rather than emitted (see the
+          branch below): the record's `superseded` side must already be a graph
+          id, so this channel cannot carry it, and emitting it anyway produced a
+          fail-open skip with a warning that claimed success.
+        """
+        if not new_id or not older_id or new_id == older_id:
+            return False
+        if older_id in _capture_ids:
+            return False
+        # …and it must name a row of the PRIOR SET, not merely something this
+        # capture did not emit (#14198 review 3, P2). "Not in this capture" is
+        # NOT the same property: consolidation step 1 folds onto a content-
+        # addressed PAYLOAD id when a prior row carries no `id` (:9321-9346
+        # iterates `for p in priors` with no id filter, while the UPDATE loop
+        # below it skips id-less priors — the ladder is asymmetric), so a
+        # fallback id would land on `superseded` and `apply_supersessions` would
+        # skip the record fail-open. `:11626` already names this id class: it
+        # "names NO graph point — never emit a record onto it".
+        if older_id not in _prior_graph_ids:
+            return False
+        # The superseder must be a point this capture will WRITE — and this ONE
+        # guard is the authority (review of #14794, cycle 3). `_written_point_ids`
+        # is `payload_points` minus the `#2552` mints, so it already implies
+        # every shape the arm must refuse: an EVENT is not in it (no point
+        # lifecycle), a MINTED endpoint is not in it (the prune can delete it),
+        # and a folded PRIOR id is not in it (a claim that predates this capture
+        # can never be its successor — a supersession between two prior ids can
+        # carry a successor window that sorts before its predecessor's, the
+        # #4021 refusal).
+        # ⛔ The earlier cut ALSO carried `new_id not in _capture_ids` and a
+        # `startswith("pt_")` test. Both were INERT: every payload point id is in
+        # `_capture_ids` and starts with `pt_`, so neither could ever be the
+        # operative refusal (measured: deleting either left every case green),
+        # and the comment between them claimed a failure mode the guard below
+        # already refuses. An inert guard reads as protection while protecting
+        # nothing, so they are gone and the comment names the live one.
+        if new_id not in _written_point_ids:
+            return False
+        if older_id in _closed_prior_ids:
+            # SILENT on purpose: this ARM already closed the prior in this
+            # payload, so the pair's NAND is kept as the evidence of the second
+            # refutation and saying it twice would be noise.
+            return False
+        # ⛔ BUT A PRIOR CLOSED BY *ANOTHER* PRODUCER IS NOT THIS ARM'S BUDGET
+        # (#14198 review 4, P1 — measured, silent loss of evidence). The
+        # payload's `supersessions` already holds records from the UPDATE fold
+        # and from a `supersedes` ref, and `apply_supersessions` treats a
+        # terminal target as a bare `continue` — no warning, not even a
+        # `skipped` entry. So appending a SECOND record for the same prior and
+        # then `continue`ing (suppressing the operator) deleted the declared
+        # contradiction from BOTH representations: no NAND edge, no CORRECTS
+        # edge to this claim, nothing in the census to notice it, and a warning
+        # that attributed the closure to this pair. Measured: payload
+        # `supersessions` gained (CERT, AUDIT), `operators` went `[NAND]` → `[]`,
+        # while the graph's CORRECTS predecessor was the OTHER producer's
+        # successor. Declining instead keeps the NAND as evidence and says who
+        # closed the claim — the second-refuter rationale, one producer over.
+        closed_by = {str(r.get("superseded") or ""): str(r.get("supersedes_by") or "")
+                     for r in supersessions}
+        if older_id in closed_by:
+            warnings.append(
+                f"operator endpoint is an EARLIER-CAPTURE claim (#14198): {where} "
+                f"resolved to prior point {older_id[:20]!r}, whose interval is "
+                f"ALREADY closed by {closed_by[older_id][:20]!r} in this capture "
+                "— so no second supersession is recorded (the consumer would "
+                "skip it as an idempotent no-op, silently). The declared edge "
+                "is handled exactly as it would be WITHOUT this arm: emitted "
+                "when the older side resolves (the wiring route), dropped with "
+                "the line below when it does not (the hold route) — this arm "
+                "neither keeps nor consumes it")
+            return False
+        new_when = str(_capture_point_when.get(new_id) or "")
+        older_when = _prior_start(older_id, older_row)
+        # ⛔ THE SAME MEASURE THE WRITE PATH REFUSES ON (review of #14794, P2).
+        # The DATE-PREFIX comparison this gate first used disagreed with
+        # `sdk._supersede_window_end`, which decides the #4021 inverted window on
+        # INSTANTS (`search_engine._created_sort_key`): a same-day pair
+        # (`18:00Z` vs `09:00Z`) TIES on the date, and a cross-offset pair
+        # (`2026-03-05T23:00:00-05:00` = 04:00Z on 03-06 vs
+        # `2026-03-06T01:00:00Z`) compares BACKWARDS. Both errors land on THIS
+        # gate, and it is now the gate that DECLINES: a date-prefix tie sent a
+        # genuine backfill down the arrival branch, which emitted a record whose
+        # successor start precedes its predecessor — refused by the consumer,
+        # both claims live, warning claiming closure; and a date-prefix
+        # inversion DECLINED a closure that was perfectly carryable. Ordering on
+        # the consumer's own instants removes both.
+        k_new = _instant_key(new_when)
+        k_old = _instant_key(older_when)
+        if k_new[0] != 0 or k_old[0] != 0:
+            # ⛔ NO INSTANT ON (AT LEAST) ONE SIDE — and ARRIVAL ORDER IS NOT A
+            # SAFE SUBSTITUTE (#14794 review, P2, MEASURED). This used to fall
+            # through to the arrival branch, on the reasoning that "with no
+            # parseable start there is no instant to compare". That premise is
+            # false about the WRITE side: `sdk._supersede_window_end` compares
+            # the predecessor's STORED `validFrom` against the successor's
+            # RESOLVED start, and two documented routes give the successor a
+            # start this arm cannot see —
+            #   * `sdk.py` `_asserted = asserted_date(content)`: a payload point
+            #     with NO `when` whose content says "as of 2026-01-01 …" is
+            #     created with `validFrom = 2026-01-01`;
+            #   * a dedup hit (in-capture fold or graph-level resolution) writes
+            #     NONE of those props — the `validFrom` fold rides the CREATE
+            #     branch only — so a restated claim keeps its OLDER stored start.
+            # In both shapes the arm emitted the record on arrival order, the
+            # consumer's window check then refused it as inverted (#4021), and
+            # because the operator is suppressed below the declaration survived
+            # in NO representation at all: 0 NAND edges, 0 CORRECTS edges, both
+            # claims live, while the receipt beside them claimed the interval
+            # was closed. That was WORSE than the pre-arm behaviour on the same
+            # payload (which kept the NAND), so this gate DECLINES instead —
+            # the same "a truthful non-closure beats a false closure" rule the
+            # backfill branch below states. The declared edge is handled exactly
+            # as it would be without this arm.
+            warnings.append(
+                "NAND contradiction ACROSS CAPTURES not closed (#14198): this "
+                "arm can order the two rivals by world time only when BOTH "
+                f"starts name an instant ({new_when!r} vs the prior's "
+                f"{older_when!r}; this capture's point {new_id[:20]!r} against "
+                f"prior {older_id[:20]!r}), and the write path resolves the "
+                "successor's start from sources this pass cannot see (an "
+                "asserted date in the content, or a dedup hit that keeps the "
+                "canonical's stored start). Closing on arrival order there "
+                "emits a window the consumer refuses as inverted, which would "
+                "leave the declaration in NO representation while this receipt "
+                "claimed a closure. No interval is closed; the declared edge "
+                "is emitted when the older side resolves (the wiring route) "
+                "and dropped with the active decision when it does not "
+                "(the hold route)")
+            return False
+        if k_new < k_old:
+            # BACKFILL, and this channel CANNOT express it (#14198 review 2).
+            # World time says the PRIOR is the newer fact, so the closure would
+            # have to read `superseded = <this capture's claim>, supersedes_by =
+            # <prior>`. `superseded` is a GRAPH id BY CONTRACT —
+            # `commit_ops.remap_supersession_point_refs` remaps only
+            # `supersedes_by`, and says why ("`superseded` … is already a graph
+            # id"; it is also the record's LANE DISCRIMINATOR, so mapping a
+            # `pt_` payload id onto a non-`pt_` node would flip the record into
+            # the entity fold). A payload id on that side therefore names NO
+            # node: `apply_supersessions` skips it fail-open
+            # (`point supersession ref … not found — skipped (fail-open)`),
+            # both claims stay live, and — measured on the capture seam — the
+            # extractor's own warning would still have claimed the interval was
+            # closed. That is the false-success class this arm exists to
+            # remove, so the arm DECLINES and says so instead: the declared
+            # NAND is emitted (or dropped) exactly as before, and no interval
+            # is closed. A truthful non-closure beats a false closure; the
+            # backfill direction needs a producer of the other shape (a
+            # graph-id `superseded`), which is a different change.
+            warnings.append(
+                "NAND contradiction ACROSS CAPTURES not closed (#14198): world "
+                f"time says the prior point {older_id[:20]!r} is the NEWER fact "
+                f"({older_when!r} vs this capture's {new_when!r}), and "
+                "the point-supersede channel cannot express that direction — "
+                "`superseded` must already be a graph id, so this capture's "
+                "claim cannot be the closed side. No interval is closed; the "
+                "declared edge is handled exactly as it would be without this "
+                "arm — emitted when the older side resolves, dropped when it "
+                "does not, which the adjacent warning states")
+            return False
+        # ⛔ THE BUDGET IS SPENT ONLY BY A RECORD THAT IS ACTUALLY WRITTEN
+        # (#14198 review 3, P1): this used to run before the backfill test, so a
+        # DECLINED pair consumed the one-closure-per-prior slot — and a LATER,
+        # closable refuter of the same prior then returned above with no record
+        # AND no warning, leaving the #14198 defect (two live truths) in a shape
+        # where everything needed to close it was present. The only line in the
+        # payload about that prior was the decline's, which asserts the prior is
+        # the newer fact — false for the refuter it silently skipped.
+        _closed_prior_ids.add(older_id)
+        # Only ONE direction reaches here, so the record is written once and
+        # says exactly that: no `order` variable, because a field that can only
+        # ever hold one value reads as if the other direction existed.
+        if (older_id, new_id) not in pt_record_pairs:
+            pt_record_pairs.add((older_id, new_id))
+            supersessions.append({
+                "superseded": older_id, "supersedes_by": new_id,
+                "evidence": "declared NAND contradiction across captures — "
+                            "the older claim's interval is closed (retained, "
+                            "never deleted)"})
+            link_before_create.append({
+                "searched_for": f"prior claim '{older_content[:60]}'",
+                "found": True,
+                "note": f"contradicted by point {new_id} — the older claim's "
+                        "interval is closed (CORRECTS, retained)"})
+        warnings.append(
+            f"operator endpoint is an EARLIER-CAPTURE claim (#14198): {where} "
+            f"resolved to prior point {older_id[:20]!r} outside this capture — "
+            f"the contradiction is recorded as a supersession (closed interval "
+            f"{older_id[:20]!r} ← {new_id[:20]!r}), so the older claim is "
+            "retained and closed rather than left as a second live truth")
+        return True
+
     for op in _all_ops:
         if not isinstance(op, dict):
             warnings.append(f"non-dict operator entry {op!r} skipped")
@@ -12347,9 +12762,94 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         src = _resolve(str(o.get("src", "")))
         dst = _resolve(str(o.get("dst", "")))
         if not src or not dst or src == dst:
+            # ── #14198: a DECLARED contradiction whose OLDER side is in a PRIOR
+            # capture CLOSES that claim's interval instead of being dropped.
+            # `_resolve` reads only THIS capture's ids, so the older side of a
+            # cross-capture NAND cannot resolve here.
+            #
+            # ⛔ SYMMETRIC (review F3 of #14794): EXACTLY ONE side resolved, and
+            # the unresolved side is the prior candidate. The first cut keyed on
+            # `src` alone, so the model's other emission order (older claim
+            # first) left `src` empty, the guard was false, and the operator
+            # fell through to `operator dropped: src/dst did not resolve` — the
+            # contradiction lost on a corpus whose only difference is emission
+            # order. `_canonicalize_nand_direction` cannot repair it (it returns
+            # None for an existing-graph endpoint, which a cross-capture NAND
+            # always has), and the receipt this PR replays carries two
+            # `NAND direction canonicalized` lines from the same corpus.
+            if op_type == "NAND" and bool(src) != bool(dst):
+                prior_side = "dst" if src else "src"
+                prior_ref = str(o.get(prior_side, "") or "")
+                # ⛔ A LOCAL SINK (#14198 review 3, P2): `_resolve_point_supersede`
+                # writes "point supersedes=… matches no S3 prior — skipped
+                # (fail-open)", and the eval runner counts that marker as the
+                # REPLACE channel dropping a CORRECTS/supersession record. Here
+                # the model declared a NAND, not a `supersedes` ref, so letting
+                # it through mints a replace-channel loss that did not happen —
+                # on the very corpus this PR measures, 2 of doc-05's 3 drops
+                # would be re-attributed. The NAND-shaped fall-through warning
+                # below (`operator dropped: …`) already says what happened.
+                # ⚠️ The sink must NOT swallow the resolver's SUCCESS line too
+                # (review 4, P2): `#8503`'s recall-band disclosure says a closure
+                # was decided on a NON-EXACT match ("the same claim once frame
+                # words at its edges are disregarded"), and that is the only
+                # audit trail for terminalising a live belief — in a module whose
+                # own docstring notes there is no un-supersede API. Its line is
+                # `point-supersede recall band (#8503): ref …` — a DIFFERENT
+                # shape from the `point supersedes=` refusals (hyphenated, no
+                # `=`), so it is forwarded by its own words; the refusals stay
+                # dropped, and this
+                # warning path's `0 or 2+ candidates` detail is therefore DROPPED
+                # deliberately — the fall-through drop warning is a fixed
+                # template (`operator dropped: src/dst did not resolve …`) that
+                # carries no candidate count, so an AMBIGUOUS prior (2+ tie) and
+                # an ABSENT one reach the receipt as the same line. Stated rather
+                # than implied: a mis-drop caused by ambiguity is not
+                # distinguishable from a legitimate fail-open here.
+                _resolver_said: list[str] = []
+                prior_row = _resolve_point_supersede(
+                    prior_ref, search, warnings=_resolver_said)
+                warnings.extend(w for w in _resolver_said
+                                if "recall band" in w)
+                if _close_prior_contradiction(
+                        src or dst,
+                        str((prior_row or {}).get("id") or "").strip(),
+                        str((prior_row or {}).get("content") or ""),
+                        f"NAND {prior_side} {prior_ref[:60]!r}",
+                        prior_row):
+                    continue
             warnings.append(f"operator dropped: src/dst did not resolve to an "
                             f"emitted point/event ({o.get('src')!r} → {o.get('dst')!r})")
             continue
+        if op_type == "NAND" and src != dst:
+            # The OTHER lookup state (measured on the same receipt): a RESOLVED
+            # lookup folds the older ref onto its graph id (#4716 mint-vs-E7),
+            # so the edge WIRES instead of dropping and both claims stay live.
+            # The declaration is not lost there, but the reader still gets two
+            # live truths, so the same closure applies (and, as on the drop
+            # route, the operator is not also emitted — see the `continue`).
+            _older = (dst if dst not in _capture_ids
+                      else src if src not in _capture_ids else "")
+            _newer = src if _older == dst else dst if _older else ""
+            # The EVIDENCE TRAIL must name the side the direction actually
+            # chose (review 2): the two orders put the prior in different
+            # fields, and labelling both `dst` reported the in-capture claim as
+            # the prior that was searched for — two audit rows in one payload
+            # then said the same text was "not found, created" AND "found as a
+            # prior", with a note that a claim was contradicted by itself.
+            _older_ref = (str(o.get("dst") or "") if _older == dst
+                          else str(o.get("src") or ""))
+            _older_side = "dst" if _older == dst else "src"
+            if _older and _newer and _close_prior_contradiction(
+                    _newer, _older, _older_ref[:120],
+                    f"NAND {_older_side} {_older_ref[:60]!r}"):
+                # The edge is NOT also emitted: `_supersede_point` re-points
+                # (or, for a self-edge, DELETES) the incident IMPL/NAND rows
+                # when the predecessor is terminalised — measured shape of the
+                # `tid == new_id` branch — so emitting it would declare an edge
+                # the commit then removes, and would hand the door a repoint it
+                # can refuse. The CORRECTS edge is the representation.
+                continue
         if op_type in ("IMPL", "NAND", "COHERENCE"):
             if op_type == "NAND":
                 # #2552 (op_02): canonicalize the NAND direction so the
@@ -14665,6 +15165,65 @@ def _gap_fill_collisions(base: object, added: object) -> dict[str, int]:
     return counts
 
 
+def _veto_declared_nand_rows(
+    complete_list: dict,
+    nand_verdicts: Sequence[Mapping],
+    warn: Callable[[str], None],
+) -> int:
+    """Apply the CROSS-ARM VETO to the batch's own operator rows (#14983).
+
+    `connection_dispatch.writes_nand` gates the verdicts the DISPATCH writes. The
+    extraction arm writes `op_type: "NAND"` operators of its own, and `#14928`
+    measured four of them on pairs the triage had HELD — every one `source:
+    graph_only`. A held pair must never become an edge because a model declared the
+    verb, so the triage's declined set is applied here, BEFORE `execute_embed` reads
+    the operator list.
+
+    Returns the number of rows refused (0 when the triage declined nothing). Every
+    refusal is named through ``warn``, never skipped silently. Never raises: a veto
+    that cannot run reports itself rather than blocking the capture.
+    """
+    try:
+        from tortoise.connection_dispatch import held_pairs, veto_held_operators
+
+        declined = held_pairs(nand_verdicts or ())
+        if not declined or not isinstance(complete_list, dict):
+            return 0
+        if not complete_list.get("operators"):
+            return 0
+        contents: dict[str, str] = {}
+        for section in ("points", "events"):
+            for item in complete_list.get(section) or ():
+                if not isinstance(item, Mapping):
+                    continue
+                text = str(item.get("content") or "").strip()
+                if not text:
+                    continue
+                for field_name in ("id", "ref", "content"):
+                    key = str(item.get(field_name) or "").strip()
+                    if key:
+                        contents.setdefault(key, text)
+        kept, refused = veto_held_operators(
+            complete_list.get("operators") or (), declined, contents)
+        if not refused:
+            return 0
+        complete_list["operators"] = list(kept)
+        for op in refused:
+            warn(
+                "NAND refused by the cross-arm veto (#14983): the triage already "
+                "looked at this pair and HELD it, so a declared verb may not write "
+                f"it ({str(op.get('src'))[:60]!r} -> "
+                f"{str(op.get('dst'))[:60]!r}) — a held verdict is not a gate on "
+                "the write, it IS the gate (#14924 row 5)")
+        return len(refused)
+    except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+        warn(
+            "the cross-arm NAND veto could not run "
+            f"({type(exc).__name__}: {exc}) — this capture's declared NAND rows "
+            "were written UNVETTED against the triage's held pairs")
+        return 0
+
+
 def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                        session_id: str | None = None, chunk_size: int = 50,
                        master: dict | None = None,
@@ -14747,6 +15306,11 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                       "prompt_cache_hit_tokens": 0,
                       "prompt_cache_miss_tokens": 0,
                       "cost_usd": 0.0, "calls_without_cost": 0,
+                      # #5058: the pricing provenance of this session's cost.
+                      # Without them a table price and a provider invoice are
+                      # the same shape on the emitted row.
+                      "calls_priced_from_table": 0, "calls_metered": 0,
+                      "cost_source": "none", "cost_complete": True,
                       "calls_without_usage": 0,
                       "by_stage": {}}
     recovery_stats: dict[str, int] = {}
@@ -15409,6 +15973,364 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             errors.append(f"classify(union) failed: {type(e).__name__}: {e}")
             _bump_census_class(error_census, "classify_error")
 
+    # ── batch normalisation (#14910 stage 1) — the "both new" fix ────────
+    # The batch is ONE DOCUMENT (`batch_normalise.BATCH_BOUNDARY`). Before the
+    # D3 resolution pass and before S5 materialises anything, the batch's typed
+    # mentions are clustered (a) against each other and (b) against S3's
+    # kind-constrained candidates, and the RENAME MAP that falls out is applied
+    # here — so *"feature X belongs to product Y"* with neither endpoint
+    # existing lands as two canonical entities and one edge, and two spellings
+    # of one entity (`Acme` / `Acme Corp`) land as ONE node.
+    #
+    # ⛔ It runs BEFORE D3 on purpose (`#14398`'s ladder): the deterministic
+    # band decides the easy majority, and a cluster whose store binding is still
+    # ambiguous is left UN-NORMALISED — its spellings then reach `resolve_entities`
+    # exactly as before, which is the LLM rung and already carries the bounded
+    # candidate table, the strict JSON contract and the validation. Building a
+    # second escalation here would be a second decision path for one decision.
+    # ⛔ "Held" in this stage means *not normalised*, never *not created*: the
+    # entity still flows through D3's hold population and S5's create gate,
+    # which own that verdict — so a stage-1 refusal can lose normalisation but
+    # never a node.
+    batch_norm: dict = {"stats": {}, "clusters": [], "warnings": []}
+    if complete_list:
+        try:
+            from tortoise.batch_normalise import plan_batch
+            _bn = plan_batch(complete_list, search)
+            if _bn.get("rename_map"):
+                # ONE rename implementation: the same builder D3's resolution
+                # uses, so the two stages cannot disagree about which channels
+                # carry a name (entity names, about_entities, slots, and the
+                # #10999 relation endpoints).
+                complete_list = _apply_entity_resolution(
+                    complete_list,
+                    {_old: {"id": "", "name": _new}
+                     for _old, _new in _bn["rename_map"].items()})
+            batch_norm["stats"] = _bn.get("stats") or {}
+            batch_norm["warnings"] = list(_bn.get("warnings") or [])
+            batch_norm["clusters"] = [
+                {"names": list(_c.get("names") or ()),
+                 "canonical": _c.get("canonical"),
+                 "decision": (_c.get("plan") or {}).get("decision"),
+                 "id": (_c.get("plan") or {}).get("id"),
+                 "band": (_c.get("plan") or {}).get("band"),
+                 "rung": (_c.get("plan") or {}).get("rung"),
+                 "evidence": (_c.get("plan") or {}).get("evidence")}
+                for _c in (_bn.get("clusters") or [])]
+        except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
+            errors.append(
+                f"batch normalisation failed: {type(e).__name__}: {e} — kept "
+                "the un-normalised list (pre-#14910 behaviour)")
+            _bump_census_class(error_census, "batch_normalisation_failed")
+
+    # ── ADMISSION TEST (#14910 stage 4) — a mention becomes a node only if it
+    # types into a kind the active core/pack DECLARES; everything else is kept
+    # as evidence (quote + source + what it supports) and never materialised.
+    #
+    # It runs BEFORE the connection dispatch on purpose: a dispatch that offered
+    # a demoted mention as an endpoint would propose an edge to a node this
+    # capture will not create (`_endpoint_reason` refuses it downstream, but the
+    # connection would be counted as found and lost).
+    #
+    # ⛔ The universe is the GRAPH's approval set (`graph_installed_namespaces`),
+    # the same resolver the classifier's kind index is gated on (#5163), so the
+    # admission test and the classifier cannot disagree about what this graph
+    # allows. `None` (no records) means the catalog union, and an EMPTY set is a
+    # graph deliberately pinned to core alone (pack_state's own distinction).
+    # ⛔ And the test ABSTAINS rather than deleting: an unreadable vocabulary or
+    # a wholly untyped batch keeps every entity and says so (see
+    # `tortoise/admission.py`'s "abstain, never destroy").
+    # ⛔ COPY-ON-WRITE, before either stage below mutates the list. `complete_list`
+    # may still BE `embed_list` (its assignment above) when nothing between S4 and
+    # here rebound it, and `result["s2_embed"]` is that same dict — so a key write
+    # on it would report stage-4 demotions and stage-3 dispatch rows as S2's OWN
+    # output, which is what `_capture_step_witness` reads. A CALL that reads the
+    # merged list is the shape the E4 union guard accepts (a `{**complete_list,
+    # ...}` rebind is the shape it reds, by design).
+    complete_list = dict(complete_list)
+    admission: dict = {"stats": {}, "evidence": [], "warnings": [],
+                      "applied": False}
+    if complete_list and (complete_list.get("entities") or []):
+        try:
+            from tortoise.admission import admit_entities, declared_kind_universe
+
+            _installed = None
+            if sdk is not None:
+                from tortoise.pack_state import graph_installed_namespaces
+
+                _installed = graph_installed_namespaces(sdk)
+            _adm = admit_entities(
+                complete_list,
+                universe=declared_kind_universe(active=_installed),
+                source=f"session:{session_id}")
+            admission = {k: _adm.get(k) for k in
+                         ("stats", "evidence", "warnings", "applied")}
+            if _adm.get("applied"):
+                # ONE list, so the demoted mentions cannot leak back in through
+                # a later stage that reads `complete_list["entities"]`.
+                # ⛔ ITEM assignment, never a `{**complete_list, ...}` REBIND: the
+                # E4 union's own guard (`test_extractor_v4_s4_stage_claims`) reds
+                # ANY rebinding of the merge target between the merge and the
+                # output, because a rebinding is the shape that has silently
+                # dropped the union before (`complete_list = s4`). Mutating the
+                # key keeps the merged list ITSELF the value that reaches
+                # `result["embed_list"]`.
+                # ── LAYER-1: WHICH demotions this stage may actually make ──
+                # The two demotion verdicts are NOT the same fact, and only one
+                # of them can be dropped from a payload a claim references:
+                #
+                # * `not_typed` — the mention carried a LAYER LABEL (`Object`) or
+                #   a NIL bucket (`other`): the extractor named NOTHING, so there
+                #   is no entity to keep. Its reference is STRIPPED below (the
+                #   `_strip_reference_sets` half), which is the only honest repair:
+                #   leaving it dangles and 422s the session, and re-minting a node
+                #   for a name nobody typed is the anti-noise defect this stage
+                #   exists to prevent.
+                # * `not_declared` — the mention carried a NAMED kind the active
+                #   packs do not declare (`core:location`). That entity EXISTS; it
+                #   is the vocabulary that is narrow. If a surviving item in THIS
+                #   capture references it, it is RESTORED rather than dropped —
+                #   `vet_gate`'s recorded Layer-1 rule for the identical situation
+                #   ("a referenced entity proposed for DISCARD is downgraded to
+                #   KEEP, because `commit_schema` requires `about_entities ⊆
+                #   entities` and a removal would 422 the whole session").
+                #   ⛔ Stripping this arm instead is NOT equivalent, and
+                #   `test_near_dup_merge_5006` measured it: a point's entity set
+                #   is the input to the S5 fusion's LOSSY/MERGE decision, so
+                #   emptying the reference silently turned an admissible MERGE
+                #   into a NOOP (`stats["merges"]` 1 → 0) — the write path losing
+                #   a verdict nobody asked it to reconsider.
+                _demoted_rows = [e for e in (_adm.get("evidence") or [])
+                                 if isinstance(e, dict)]
+                _entities_now = [x for x in (complete_list.get("entities") or [])
+                                 if isinstance(x, dict)]
+
+                def _row_key(row: object) -> tuple[str, str]:
+                    """`(name, kind)` — the identity every other stage uses.
+
+                    `_merge_key` keys an entity on `(name, kind)`, so one NAME can
+                    be both admitted AND demoted (a mention typed twice, e.g.
+                    `{name}×Object` beside `{name}×declared`), and those two rows
+                    are different things.
+                    """
+                    if not isinstance(row, dict):
+                        return ("", "")
+                    return (str(row.get("name") or "").strip().casefold(),
+                            str(row.get("kind") or "").strip().casefold())
+
+                _admitted_keys = {_row_key(x) for x in (_adm["entities"] or [])
+                                  if isinstance(x, dict)}
+                _rows_by_key = {_row_key(x): x for x in _entities_now}
+                _restored_keys: set[tuple[str, str]] = set()
+                _strip_names: set[str] = set()
+                if _demoted_rows:
+                    from tortoise.vet_gate import (
+                        _norm as _vg_norm,
+                    )
+                    from tortoise.vet_gate import (
+                        _referenced_entity_names,
+                    )
+                    _referenced = _referenced_entity_names(complete_list, set())
+                    for _row in _demoted_rows:
+                        _name = str(_row.get("name") or "").strip()
+                        if not _name:
+                            continue
+                        _key = _row_key(_row)
+                        if (_row.get("verdict") == "not_declared"
+                                and _vg_norm(_name) in _referenced):
+                            # A NAMED kind the packs do not declare, referenced by
+                            # a surviving item: RESTORE this ROW. `not_declared`
+                            # says the VOCABULARY is narrow, not that the mention
+                            # named nothing.
+                            if _key not in _admitted_keys:
+                                _restored_keys.add(_key)
+                        else:
+                            _strip_names.add(_name)
+                    # ⛔ A NAME that is (or is about to be) MATERIALISED is never
+                    # stripped: the reference resolves to a node this capture
+                    # writes, so Layer-1 already holds for it and stripping severs
+                    # the claim's only tie to it (measured on such a batch:
+                    # `about_entities` came out `[]` while the name sat in
+                    # `entities[]`). That set is the ADMITTED keys UNION the
+                    # RESTORED ones — a restored row is demoted by admission, so it
+                    # is not in `_adm["entities"]`, and reading only that set still
+                    # stripped the reference to the node the restore had just
+                    # created (measured: `about_entities` `[]` beside a written
+                    # `Tortoise`).
+                    _materialised_names = {k[0] for k in _admitted_keys} | {
+                        k[0] for k in _restored_keys}
+                    _strip_names = {
+                        n for n in _strip_names
+                        if n.casefold() not in _materialised_names}
+                complete_list["entities"] = list(_adm["entities"]) + [
+                    _rows_by_key[k] for k in _restored_keys
+                    if k in _rows_by_key]
+                if _restored_keys:
+                    # The restored ROWS are NODES, not evidence: the record must
+                    # not claim to have demoted what it kept. Filtered on the
+                    # `(name, kind)` identity, NEVER the bare name — a same-name
+                    # row of a different kind that WAS stripped keeps its evidence
+                    # (and its quote), or the strip warning below would point at a
+                    # record that no longer exists.
+                    admission["evidence"] = [
+                        e for e in _demoted_rows if _row_key(e) not in _restored_keys]
+                    _restored_names = sorted(k[0] for k in _restored_keys)
+                    _adm_stats_r = admission.setdefault("stats", {})
+                    _adm_stats_r["restored_referenced"] = len(_restored_keys)
+                    _adm_stats_r["admitted"] = (
+                        int(_adm_stats_r.get("admitted") or 0) + len(_restored_keys))
+                    _adm_stats_r["demoted"] = max(
+                        0, int(_adm_stats_r.get("demoted") or 0) - len(_restored_keys))
+                    _adm_stats_r["not_declared"] = max(
+                        0, int(_adm_stats_r.get("not_declared") or 0)
+                        - len(_restored_keys))
+                    admission.setdefault("warnings", []).append(
+                        f"{len(_restored_keys)} mention(s) typed into a kind the "
+                        "active packs do not declare were RESTORED as nodes "
+                        "because an item in this capture references them "
+                        "(Layer-1: `about_entities ⊆ entities`; dropping them "
+                        "would 422 the session or silently rewrite the S5 fusion "
+                        "decision): " + ", ".join(_restored_names[:8]))
+                    # ⛔ AND ADMISSION'S OWN WARNING IS RE-CUT. It lists the mentions
+                    # "kept as EVIDENCE, not nodes", and the restore just removed
+                    # rows from `evidence` — left alone it asserts a demotion this
+                    # stage reversed and points at records that no longer exist
+                    # (measured: warnings named `Tortoise` as EVIDENCE while
+                    # `evidence` was empty and `Tortoise` was a written node).
+                    _remaining = [str(e.get("name") or "").strip()
+                                  for e in (admission.get("evidence") or [])
+                                  if str(e.get("name") or "").strip()]
+                    admission["warnings"] = [
+                        w for w in (admission.get("warnings") or [])
+                        if not (isinstance(w, str)
+                                and "kept as EVIDENCE, not nodes" in w)]
+                    if _remaining:
+                        admission["warnings"].append(
+                            f"admission test: {len(_remaining)} of "
+                            f"{(admission.get('stats') or {}).get('entities', len(_remaining))}"
+                            " mention(s) typed into no declared kind and were "
+                            "kept as EVIDENCE, not nodes: "
+                            + ", ".join(sorted(_remaining)[:8]))
+                if _strip_names:
+                    # ⛔ BOTH halves, and all-or-nothing: `_strip_carriers` and
+                    # `_prune_held_operators` are the two helpers EVERY hold in
+                    # this module uses (#11021 `route_mentions`, #11653
+                    # `execute_embed`), and both are non-mutating — so the three
+                    # results are computed BEFORE any is written and a raise
+                    # leaves the entity set as admission left it.
+                    _kept_pts, _n_pts = _strip_carriers(
+                        complete_list.get("points"), _strip_names)
+                    _kept_evs, _n_evs = _strip_carriers(
+                        complete_list.get("events"), _strip_names)
+                    _kept_ops, _n_ops = _prune_held_operators(
+                        complete_list.get("operators"), _strip_names)
+                    # ⛔ THE OPERATOR HALF IS NOT OPTIONAL. `execute_embed`'s
+                    # mint-before-wire pass (#2552) materialises an unresolvable
+                    # operator endpoint as a fabricated statement Point, and its
+                    # entity guard reads `emitted_entity_names` — built from the
+                    # ADMITTED payload entities. Demoting a mention therefore
+                    # DISARMS the guard that refused to mint it, and an operator
+                    # naming that mention comes back as a claim node: the stage
+                    # whose whole purpose is "this mention never becomes a node"
+                    # would manufacture one out of it (measured: a demoted
+                    # `build #812` operator endpoint minted as a statement Point
+                    # under a resolved lookup; the embedded backend's #10997 S3
+                    # hold masks it, which is why no test reds).
+                    for _sec, _kept in (("points", _kept_pts),
+                                        ("events", _kept_evs),
+                                        ("operators", _kept_ops)):
+                        if isinstance(complete_list.get(_sec), list):
+                            complete_list[_sec] = _kept
+                    _adm_stats = admission.setdefault("stats", {})
+                    _adm_stats["points_refs_stripped"] = _n_pts
+                    _adm_stats["events_refs_stripped"] = _n_evs
+                    _adm_stats["operators_dropped"] = _n_ops
+                    if _n_pts or _n_evs or _n_ops:
+                        admission.setdefault("warnings", []).append(
+                            "admission test: a NOT-TYPED demotion owes both "
+                            "Layer-1 reference sets and the operator mint guard "
+                            f"(`about_entities ⊆ entities`) — stripped {_n_pts} "
+                            f"point(s) / {_n_evs} event(s) and dropped {_n_ops} "
+                            "operator(s) that named one; each mention is in "
+                            "`evidence` with the quote it came from")
+        except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
+            errors.append(
+                f"admission test failed: {type(e).__name__}: {e} — every "
+                "entity was kept (pre-#14910 stage-4 behaviour)")
+            _bump_census_class(error_census, "admission_failed")
+
+    # ── TYPE-DISPATCHED CONNECTION (#14910 stage 3) — each connection type gets
+    # its OWN search (parent identification / declared-relation closed choice /
+    # edge-level mitigation / entailment check / question-scoped NLI triage).
+    #
+    # It runs on the NORMALISED entity set (stage 1's canonical names) and AFTER
+    # the admission test, so a connection is only ever proposed between entities
+    # this capture will actually create.
+    #
+    # ⛔ The output rides the EXISTING write vocabulary — relation rows in the
+    # `#10999` channel's own shape and operator rows in S5's — so no second write
+    # path is created and every edge still passes `plan_relation_edges`'
+    # declared-pair gate. ⛔ No predicate outside the packs' declared set can be
+    # emitted: `connection_dispatch.admissible_predicates()` is the whole
+    # universe the search may answer with.
+    connection_dispatch: dict = {"stats": {}, "decisions": [], "nand": [],
+                                 "warnings": []}
+    if complete_list and (complete_list.get("entities") or []):
+        try:
+            from tortoise.connection_dispatch import dispatch_connections
+
+            # The ladder's model rung is ARMED only when the flag is set (see
+            # `_s3_dispatch_jev_enabled`): unarmed, the dispatch is band-only and
+            # an ambiguous decision is `held`. The decider is constructed here and
+            # called inside the dispatch, so an absent credential fails closed
+            # (`classify_tail` counts `unavailable` and assigns nothing).
+            _s3_decider = None
+            if _s3_dispatch_jev_enabled():
+                try:
+                    from tortoise.s2_decision_seam import classify_decider
+
+                    _s3_decider = classify_decider()
+                except Exception as _dec_exc:
+                    connection_dispatch.setdefault("warnings", []).append(
+                        "connection dispatch: the jev rung could not be armed "
+                        f"({type(_dec_exc).__name__}: {_dec_exc}) — every "
+                        "ambiguous decision stays held")
+            _cd = dispatch_connections(complete_list, decider=_s3_decider)
+            connection_dispatch = {
+                "stats": _cd.get("stats") or {},
+                "decisions": _cd.get("decisions") or [],
+                "nand": _cd.get("nand") or [],
+                "warnings": _cd.get("warnings") or [],
+            }
+            _new_rel = list(_cd.get("relations") or [])
+            if _new_rel:
+                # ⛔ APPEND onto the merged list, never a `{**complete_list, ...}`
+                # rebind (same E4 reason as the admission write above): the
+                # merged list must BE the object the output reads.
+                complete_list["relations"] = list(
+                    complete_list.get("relations") or ()) + _new_rel
+            _new_ops = list(_cd.get("operators") or [])
+            if _new_ops:
+                complete_list["operators"] = list(
+                    complete_list.get("operators") or ()) + _new_ops
+        except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
+            errors.append(
+                f"connection dispatch failed: {type(e).__name__}: {e} — no "
+                "type-dispatched connection was proposed for this capture "
+                "(pre-#14910 stage-3 behaviour)")
+            _bump_census_class(error_census, "connection_dispatch_failed")
+
+    # ── the CROSS-ARM VETO (#14983 / #14978 review round 7, finding 4) ─────
+    # ⛔ `writes_nand` gates the verdicts the dispatch writes. It does NOT gate the
+    # extraction arm's own `op_type: "NAND"` rows, and `#14928` measured FOUR such
+    # operators on pairs the triage had HELD — every one `source: graph_only`. A held
+    # pair must never become an edge because a model declared the verb. The veto runs
+    # HERE, before `execute_embed` reads the operator list, and it names every refusal.
+    _veto_declared_nand_rows(
+        complete_list,
+        connection_dispatch.get("nand") or (),
+        lambda _m: connection_dispatch.setdefault("warnings", []).append(_m))
+
     # ── entity resolution (D3): deterministic-first, bounded LLM fallback.
     # Runs BETWEEN S4 and S5; rewrites the embed list's entity names +
     # about_entities/slot refs to canonical existing names so execute_embed's
@@ -15637,6 +16559,9 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                   # #10999: no relations when S5 itself failed — the channel
                   # is S5's output and nothing upstream can stand in for it.
                   "relations": [],
+                  "batch_normalisation": batch_norm,
+                  "admission": admission,
+                  "connection_dispatch": connection_dispatch,
                   "minted_kinds": [], "stats": {},
                   "held": [], "held_drained": [],
                   "hold": {"store_supplied": False, "store": None}}
@@ -15747,6 +16672,45 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                            if isinstance(c, dict)]
         result["chain_notes"] = chain_enforcer_notes + llm_chain_notes
     result["session_id"] = session_id
+    # #14910 stage 1: the batch-normalisation surface (additive; empty block when
+    # the batch named no entities). It says which clusters the run formed, which
+    # one bound to an existing id and by WHICH rung, so "the batch normalised"
+    # is a record rather than a claim.
+    result["batch_normalisation"] = batch_norm
+    # #14910 stages 3+4: the ADMISSION record (what was kept as evidence instead
+    # of becoming a node, with its quote and source) and the CONNECTION record
+    # (each connection with the band and rung that decided it, plus the NAND
+    # triage beside its cosine baseline). Both additive, both always present, so
+    # "the mechanism acted" is a record rather than a claim.
+    result["admission"] = admission
+    result["connection_dispatch"] = connection_dispatch
+    if admission.get("warnings") or connection_dispatch.get("warnings"):
+        result.setdefault("warnings", []).extend(
+            list(admission.get("warnings") or ())
+            + list(connection_dispatch.get("warnings") or ()))
+    if isinstance(result.get("stats"), dict):
+        _adm_stats = admission.get("stats") or {}
+        result["stats"]["admission_admitted"] = _adm_stats.get("admitted", 0)
+        result["stats"]["admission_demoted"] = _adm_stats.get("demoted", 0)
+        result["stats"]["admission_applied"] = bool(admission.get("applied"))
+        _cd_stats = connection_dispatch.get("stats") or {}
+        for _k in ("nand", "families"):
+            if _k == "families":
+                for _fam, _n in (_cd_stats.get("families") or {}).items():
+                    result["stats"][f"connections_{_fam}"] = _n
+            else:
+                result["stats"]["nand_contradictions"] = (
+                    (_cd_stats.get("nand") or {}).get("contradiction", 0))
+    if batch_norm.get("warnings"):
+        # The run-level channel is where a normalisation note belongs (it is
+        # not an error: the batch still landed). Appended at PUBLISH time —
+        # this function has no run-level `warnings` list at the stage-1 site.
+        result.setdefault("warnings", []).extend(batch_norm["warnings"])
+    if isinstance(result.get("stats"), dict):
+        _bn = batch_norm.get("stats") or {}
+        for _k in ("clusters", "in_batch_merges", "store_reuses",
+                   "scope_split", "scope_ambiguous"):
+            result["stats"][f"batch_norm_{_k}"] = _bn.get(_k, 0)
     result["story_arc"] = story_arc
     result["embed_list"] = complete_list
     result["s2_embed"] = embed_list          # S2 raw (pre-S4) — owner loop
@@ -16089,12 +17053,21 @@ def _cap_kwargs(model, max_tokens: int | None, stats: dict | None) -> dict:
     return {}
 
 
-#: The fixed 9-class ``_classify_error`` vocabulary (#1524). Declared as code
-#: (the #1787 ``llm_error_census`` emission contract that also names it has no
-#: code presence — #5526) so a future add/rename is detectable; #4959 reroutes
-#: a 403 WITHIN this set rather than adding a 10th class. This is the
-#: CLASSIFIER's vocabulary ONLY — the census also carries stage-producer
-#: classes outside this set, so never treat it as the census's full vocabulary.
+#: The fixed 9-class **status-mapped** vocabulary (#1524): the ``fatal_*`` /
+#: ``transient_*`` classes ``_classify_error`` derives from an HTTP status (or a
+#: status-less transport error). Declared as code (the #1787
+#: ``llm_error_census`` emission contract that also names it has no code
+#: presence — #5526) so a future add/rename is detectable; #4959 reroutes a 403
+#: WITHIN this set rather than adding a 10th class.
+#:
+#: ⛔ NOT the whole of ``_classify_error``'s return set — do NOT shrink the
+#: function to fit this set. It also returns the ONE class it decides by TYPE,
+#: ``reasoning_collapse`` (#14357, ``_ReasoningCollapse``), which has no status
+#: to map. Normalising that back into these nine (e.g. ``transient_unknown``)
+#: would silently delete the census signal for a collapsed extraction — the
+#: fail-open #14357 exists to close. Also not the census's full vocabulary: the
+#: census carries stage-producer classes (``parse_error``,
+#: ``truncated_parse_error``, ``empty_embed_list``, …) outside it too.
 _LLM_ERROR_CENSUS_CLASSES = frozenset({
     "fatal_401_auth",
     "fatal_402_billing",
@@ -16154,8 +17127,10 @@ def _classify_error(e: BaseException) -> str:
     Stable keys (the report census + retry-then-fix triage read these):
     fatal_401_auth / fatal_402_billing / fatal_403_forbidden / fatal_4xx /
     transient_429_rate_limit / transient_5xx / transient_timeout /
-    transient_network / transient_unknown. ``parse_error`` and ``truncated``
-    are produced by the stage callers, not here.
+    transient_network / transient_unknown. ``parse_error``, ``truncated`` and
+    ``reasoning_collapse`` (#14357) are produced by the stage callers / the
+    yield guard, not by the status mapper — this function is the FIRST branch
+    for the one of them that arrives as a raised exception.
 
     Duck-typed (``e.response.status_code``) so the extractor stays free of a
     hard ``requests`` import. This is the CENSUS-class mapper, NOT the retry
@@ -16181,7 +17156,12 @@ def _classify_error(e: BaseException) -> str:
     The key-limit test itself is ``_is_key_limit_error`` above (its breadth
     caveat included).
 
-    The returned class is always one of ``_LLM_ERROR_CENSUS_CLASSES``.
+    The returned class is always one of ``_LLM_ERROR_CENSUS_CLASSES``, or
+    ``reasoning_collapse`` — the ONE class this function decides by TYPE
+    (``_ReasoningCollapse``). ``parse_error`` / ``truncated_parse_error`` are
+    NOT in its return set: nothing here branches on ``_ParseError``; those two
+    are class-decided in ``_bump_census``, which owns them on
+    ``_ParseError``'s ``truncated`` flag.
 
     KNOWN DIVERGENCES from P2's retry taxonomy (both pre-existing, not
     introduced here, and both tracked on #5525, whose root was restated to
@@ -16198,6 +17178,10 @@ def _classify_error(e: BaseException) -> str:
     Neither is changed here (a classifier change is its own concern, #5525),
     and neither is denied here."""
     st = getattr(getattr(e, "response", None), "status_code", None)
+    if isinstance(e, _ReasoningCollapse):
+        # #14357: no status to read — the class is the TYPE's fact, decided by
+        # the yield guard in ``_complete`` (empty content, finish_reason=length).
+        return "reasoning_collapse"
     if st is not None:
         if st == 429:
             return "transient_429_rate_limit"
@@ -16230,12 +17214,41 @@ def _is_fatal_error(e: BaseException) -> bool:
     the same ``fatal_*`` prefix (GATE-1). This is the ABORT decision ONLY.
     The CENSUS class comes from ``_classify_error``, and the two are NOT
     guaranteed to agree — it reads the status from a different attribute and
-    maps 408/425 differently; see its KNOWN DIVERGENCES paragraph."""
+    maps 408/425 differently; see its KNOWN DIVERGENCES paragraph.
+
+    #14357: ``_ReasoningCollapse`` is fatal by TYPE — a re-call sends the SAME
+    prompt with the SAME budget at temperature 0, so a retry re-burns the
+    output budget into hidden reasoning and collapses again; it would only add
+    spend to a call that already returned nothing."""
+    if isinstance(e, _ReasoningCollapse):
+        return True
     try:
         from tortoise.model_adapters import is_fatal
         return is_fatal(e)
     except ImportError:  # pragma: no cover — P2 landed; defensive fallback
         return _classify_error(e).startswith("fatal")
+
+
+class _ReasoningCollapse(RuntimeError):
+    """A call returned EMPTY content with ``finish_reason="length"`` — the
+    reasoning-budget collapse (#14357).
+
+    The signature this module has on the record since pilot #1549: the model
+    reasons by default (thinking: high), spends the whole ``max_tokens`` budget
+    on hidden reasoning tokens, and emits nothing — ``1500/1500 reasoning
+    tokens, finish_reason=length, ZERO output content``. Raised by the yield
+    guard in ``_complete`` so the call is a RECORDED failure rather than a
+    document that silently extracted no facts.
+
+    Fatal by type (``_is_fatal_error``): the retry would resend the identical
+    prompt at temperature 0 with the same budget and collapse identically,
+    buying nothing and billing again.
+
+    Census class: ``reasoning_collapse`` (``_classify_error``). NOTE it is NOT
+    in ``tools/longmem_eval/report.py``'s ``RECOVERABLE_CENSUS_CLASSES`` —
+    deliberately: an extraction that produced zero content is a hard failure,
+    and that gate fails CLOSED on an unknown class, which is the direction
+    this defect needs."""
 
 
 class _ParseError(ValueError):
@@ -16326,6 +17339,12 @@ def _empty_cost_bucket() -> dict:
             # the cache discount the reader implements was inert.
             "prompt_cache_hit_tokens": 0, "prompt_cache_miss_tokens": 0,
             "cost_usd": 0.0, "calls_without_cost": 0,
+            # #5058: calls whose charge came from the COMMITTED RATE TABLE
+            # rather than from the provider. It is the provenance of the money
+            # on this bucket: without it a table price and a provider invoice
+            # are the same shape, and the report cannot say which price book
+            # produced the number it is quoting.
+            "calls_priced_from_table": 0,
             "calls_without_usage": 0, "calls_without_tokens": 0,
             "usage_present": True}
 
@@ -16382,6 +17401,12 @@ def _merge_cost_bucket(tgt: dict, src: dict) -> bool:
     tgt["cost_usd"], _cost_landed = _bounded_cost_sum(
         tgt["cost_usd"], src.get("cost_usd"))
     tgt["calls_without_cost"] += int(src.get("calls_without_cost", 0) or 0)
+    # #5058: the provenance counter merges like every other counter it sits
+    # beside — a bucket that loses it would price a table number into a total
+    # the report then credits to the provider.
+    tgt["calls_priced_from_table"] = (
+        int(tgt.get("calls_priced_from_table", 0) or 0)
+        + int(src.get("calls_priced_from_table", 0) or 0))
     if not _cost_landed:
         # the merged total is unrepresentable — keep the last FINITE value and
         # disclose the aggregate that could not be represented
@@ -16423,6 +17448,11 @@ def _merge_cost_accumulator(tgt_stats: dict, src_stats: dict) -> None:
     acc["calls_without_cost"] = (
         int(acc.get("calls_without_cost", 0))
         + int(src.get("calls_without_cost", 0) or 0))
+    # #5058: the table-pricing provenance rides the accumulator merge too (the
+    # kind_classifier's batches are priced like every other call).
+    acc["calls_priced_from_table"] = (
+        int(acc.get("calls_priced_from_table", 0))
+        + int(src.get("calls_priced_from_table", 0) or 0))
     if not _cost_landed:
         # a non-finite merged total must never be written; disclose the drop
         acc["calls_without_cost"] = (
@@ -16522,8 +17552,15 @@ def _accumulate_call_cost(stats: dict, *, prompt_tokens, completion_tokens,
 
     ``calls_without_cost`` discloses calls the provider served without a
     charge (the deepseek-direct lane today); ``calls_without_usage``
-    discloses calls with no usage block at all. Neither is ever silently
-    priced at $0.
+    discloses calls with no usage block at all.
+
+    #5058: a provider-silent call is PRICED, not zeroed — from the committed
+    rate book (``tortoise/token_rates.py``) over the reported tokens — and
+    the bucket records that provenance in ``calls_priced_from_table``. The
+    disclosure counters now answer a sharper question: ``calls_without_cost``
+    is no longer "the route does not invoice" (that case is priced), it is
+    "this call's price is UNKNOWN" (no rate row, or no usable token count to
+    price), which is exactly the fact that must not render as ``$0``.
 
     #5854: a TOKEN field the provider sent but that is not a valid count
     (a boolean, a fractional float, a negative, an absurd magnitude) is
@@ -16623,6 +17660,57 @@ def _accumulate_call_cost(stats: dict, *, prompt_tokens, completion_tokens,
         int(acc.get("prompt_cache_hit_tokens", 0)) + _hit)
     acc["prompt_cache_miss_tokens"] = (
         int(acc.get("prompt_cache_miss_tokens", 0)) + max(0, ptoks - _hit))
+    # ── #5058: RESOLVE a provider-silent charge from the committed rate table ──
+    # The entry point of the zero floor: the bundled DeepSeek-direct route does
+    # not publish ``usage.cost`` (``model_adapters.DeepSeekDirectModel.complete``
+    # sets ``last_cost_usd = None``), so ``cost_usd`` arrived here as ``None`` on
+    # EVERY billable call of a real run — 47 of 47 in the T1–T5 noise validation,
+    # 358,380 tokens — and the row, the durable capture ledger and the cohort
+    # spend ceiling all read $0.00. The tokens were kept "so the row stays
+    # repricable at report time", and nothing repriced them at the seam where
+    # spend is RECORDED.
+    #
+    # So: when the provider reports no charge AND the call reported usable token
+    # counts, price it here from the ONE committed rate book
+    # (``tortoise/token_rates.py``) and stamp the row with the book's name and
+    # version. The formula is the report-time repricer's own and the table is
+    # the same one, so a stored number and a recomputation cannot disagree about
+    # a RATE — and a later rate-set correction is a recomputation against a
+    # versioned price book, not a re-derivation.
+    #
+    # ⚠️ Known and bounded: each call's charge is rounded to 6dp as it is added
+    # (the accumulator's existing behaviour, unchanged for provider charges),
+    # so a multi-call row can differ from one rounding of the aggregated tokens
+    # by up to N × 5e-7 — 2.4e-5 on a 47-call run that costs ~$0.03, i.e. under
+    # 0.1 %. The tokens are stored beside the charge, so the exact figure is a
+    # recomputation away whenever that matters.
+    #
+    # ⛔ A provider charge, when the provider gives one, is AUTHORITATIVE and is
+    # never replaced by a table estimate (the map is a list price; the invoice
+    # is the invoice).
+    # ⛔ An UNPRICED call is NOT $0. If the route/model has no row, the charge
+    # stays unresolved, ``calls_without_cost`` discloses it, and the tokens stay
+    # on the row — a zero that means "we do not know" must never look like the
+    # zero a genuinely free call has (no billable tokens).
+    #
+    # ⛔ #5058 review P2: a call whose token count was REJECTED (``#5854`` — a
+    # bool, a fraction, a negative) is not priced from the surviving field.
+    # Half a measurement priced from the table would be a complete-looking total
+    # over tokens we know we could not read, which is the same ambiguity on a
+    # NON-zero number: it is declared unpriced instead (``calls_without_cost``),
+    # and the tokens that were readable stay on the row for a later repricing.
+    priced_from_table = False
+    if cost_val is None and (ptoks or ctoks) and not tokens_rejected:
+        _table_usd, _table_entry = price_tokens(
+            provider, model or "", prompt_tokens=ptoks,
+            completion_tokens=ctoks, cache_hit_tokens=_hit)
+        # ``_table_entry`` is unused here on purpose: the per-lane ``estimated``
+        # flag surfaces an approximated rate at report time
+        # (``costing._price_lane``), and a counter with no reader is not a
+        # disclosure — the row's ``rate_table`` names the book either way.
+        if _table_usd is not None:
+            cost_val = _table_usd
+            priced_from_table = True
     if cost_val is None:
         acc["calls_without_cost"] = int(acc.get("calls_without_cost", 0)) + 1
     else:
@@ -16651,6 +17739,11 @@ def _accumulate_call_cost(stats: dict, *, prompt_tokens, completion_tokens,
     # always implemented stops reading 0 on every real row.
     lane["prompt_cache_hit_tokens"] += _hit
     lane["prompt_cache_miss_tokens"] += max(0, ptoks - _hit)
+    if priced_from_table:
+        acc["calls_priced_from_table"] = (
+            int(acc.get("calls_priced_from_table", 0)) + 1)
+        lane["calls_priced_from_table"] = (
+            int(lane.get("calls_priced_from_table", 0)) + 1)
     if cost_val is None:
         lane["calls_without_cost"] += 1
     else:
@@ -16769,6 +17862,89 @@ def _rollup_llm(llm_stats: dict, stage_stats: dict,
     llm_stats["calls_without_tokens"] = (
         llm_stats.get("calls_without_tokens", 0)
         + int(cost.get("calls_without_tokens", 0) or 0))
+
+    # ── #5058: the row DECLARES what its money is, and whether it knows it ──
+    # Three facts ride with ``cost_usd`` from here on, because a bare number
+    # cannot say them and a reader that cannot tell them apart reads a missing
+    # measurement as a cheap one (which is the whole of #5058):
+    #
+    #   ``cost_source``      which price book produced the money on this row:
+    #                        ``provider`` (every charge invoiced by the route),
+    #                        ``table`` (every charge from the committed rate
+    #                        book), ``mixed`` (both), ``unknown`` (there were
+    #                        calls and not one charge could be resolved),
+    #                        ``none`` (no calls at all).
+    #   ``cost_complete``    every metered call carries a charge. When false,
+    #                        ``cost_usd`` is a FLOOR, never a total.
+    #   ``rate_table`` /     the price book and its version, so a reader can
+    #   ``rate_table_version``  audit or reprice the number against the exact
+    #                        rates in force when it was written — and can see
+    #                        that a rate-set decision (#14275 / #14348) moves
+    #                        the table rather than silently changing totals.
+    llm_stats["calls_priced_from_table"] = (
+        llm_stats.get("calls_priced_from_table", 0)
+        + int(cost.get("calls_priced_from_table", 0) or 0))
+    # CUMULATIVE, because this roll-up runs ONCE PER STAGE: a counter taken
+    # from this stage's accumulator alone would let the LAST stage decide what
+    # the SESSION's money is (a stage that made no call would report
+    # ``cost_source: "none"`` over a session that spent $0.09).
+    llm_stats["calls_metered"] = (
+        int(llm_stats.get("calls_metered", 0))
+        + int(cost.get("calls", 0) or 0))
+    llm_stats["rate_table"] = _RATE_TABLE
+    llm_stats["rate_table_version"] = _RATE_TABLE_VERSION
+    _metered = int(llm_stats.get("calls_metered", 0) or 0)
+    _unpriced = int(llm_stats.get("calls_without_cost", 0) or 0)
+    _priced = max(0, _metered - _unpriced)
+    _from_table = int(llm_stats.get("calls_priced_from_table", 0) or 0)
+    # ATTEMPTS, not just metered calls. A generation can be BILLED and produce
+    # no meterable response — a deadline kill is the documented case
+    # (``deadline_aborts``), and ``run_s1`` bumps ``attempts`` before it can
+    # raise, so a stage can hold attempts with no accumulator entry at all. A
+    # completeness test that only looked at metered calls would then stamp
+    # ``cost_source: "none"`` / ``cost_complete: True`` / ``$0.00`` over exactly
+    # the calls whose price is unknown — the #5058 ambiguity, reintroduced on a
+    # new field (#5058 review P1).
+    _attempts = int(llm_stats.get("calls", 0) or 0)
+    if _metered <= 0 and _attempts <= 0:
+        _source = "none"
+    elif _priced <= 0:
+        _source = "unknown"
+    elif _from_table >= _priced:
+        _source = "table"
+    elif _from_table > 0:
+        _source = "mixed"
+    else:
+        _source = "provider"
+    llm_stats["cost_source"] = _source
+    # ``>=`` not ``==``: a kind_classifier merge can leave MORE metered calls
+    # than the stage's attempt count, and that is not an incompleteness.
+    #
+    # ⛔ #5058 review P2: the denominator is BILLABLE attempts, so RETRIES are
+    # subtracted — ``calls`` accumulates every stage's ``attempts``, and an
+    # adapter-level retry (429, transport) is an attempt whose successor produced
+    # the billable call, so counting it left a fully-priced capture reading
+    # ``cost_complete: false`` and firing ``_emit_capture_ledger``'s cost-FLOOR
+    # warning. A deadline abort is NOT subtracted: it was BILLED upstream with no
+    # meterable response, so it grades the row incomplete on its own — which is
+    # also why the retry subtraction cannot absorb it. ⛔ MEASURED (cycle-3
+    # review, P2): the classify lane folds PARSE re-prompts into ``retries`` and a
+    # parse re-prompt is itself a billable call, so a row with
+    # ``attempts=2, retries=1, metered=1, deadline_aborts=1`` was reading COMPLETE
+    # under the subtraction alone — the deadline term is what stops that, and it
+    # is asserted by ``test_a_deadline_abort_is_never_absorbed_by_a_retry``.
+    _retries = int(llm_stats.get("retries", 0) or 0)
+    _deadline_aborts = int(llm_stats.get("deadline_aborts", 0) or 0)
+    llm_stats["cost_complete"] = (
+        _unpriced == 0
+        and _deadline_aborts == 0
+        and _metered >= (_attempts - _retries))
+    if _source == "unknown":
+        # ⛔ NOT ``0.0``. Nothing on this row could be priced, so the total is
+        # UNKNOWN: a zero is what a genuinely free call costs (no billable
+        # tokens), and the two must never render the same. The tokens stay on
+        # the row, so the moment the route has a rate row it reprices.
+        llm_stats["cost_usd"] = None
 
     by_stage = llm_stats.setdefault("by_stage", {})
     for provider, models in (cost.get("by_route") or {}).items():
@@ -16991,7 +18167,7 @@ def _complete(model, system: str, user: str, *, deadline_s: int | None = None,
     last exception propagates. Fatal 4xx (401/402/403 + other 4xx, via P2's
     taxonomy) raise immediately with ZERO retries; unknown classes are
     treated as transient (the census records them — the retry-then-fix loop
-    tightens the class, not the code).
+    tightens the class, not the code). ⛔ An EMPTY ``finish_reason="length"`` reply is NOT retried — it raises ``_ReasoningCollapse`` (#14357, census class ``reasoning_collapse``).
 
     ``max_tokens`` bounds the generation (None = caller-applied stage cap;
     0 = documented uncapped escape hatch). ``deadline_s`` defaults to None →
@@ -17090,6 +18266,32 @@ def _complete(model, system: str, user: str, *, deadline_s: int | None = None,
                     _rec["truncation_completion_tokens"] = (
                         _rec.get("truncation_completion_tokens", 0)
                         + completion_tokens)
+            # #14357 — the YIELD GUARD, and the reason it lives here rather
+            # than in a retry: ``finish_reason="length"`` with EMPTY content is
+            # the reasoning-collapse signature this module already records
+            # (pilot #1549: "1500/1500 reasoning tokens, finish_reason=length,
+            # ZERO output content"). It is NOT a truncation of a real answer
+            # whose tail was cut — the model produced nothing at all, and
+            # returning it unchanged makes "the document had no facts" and
+            # "the extraction never ran" the SAME observable outcome. Raising
+            # makes the chunk a RECORDED failure (``errors`` +
+            # ``error_census['reasoning_collapse']``) instead of a silent empty
+            # document, without inventing a retry ladder: the caller's S1/S2/S4
+            # handlers already treat an exception as a failed call.
+            #
+            # Only the collapse shape is caught. A NON-EMPTY length-truncated
+            # response keeps the #2134 rung (a cut tail is recoverable); an
+            # EMPTY one is HELD by _complete_parsed's base call and escalated
+            # ONCE, so this raise is what keeps the class reasoning_collapse
+            # when no rung remains. A stop reply is a legitimate empty answer.
+            if truncated and not (resp or "").strip():
+                raise _ReasoningCollapse(
+                    "empty content with finish_reason=length — the output "
+                    "budget was consumed by hidden reasoning tokens "
+                    f"(route={call_provider!r}, model={call_model!r}, "
+                    f"completion_tokens={completion_tokens}, "
+                    f"max_tokens={max_tokens!r}); the call produced no "
+                    "extraction (#14357)")
             return resp
         except BaseException as e:  # noqa: BLE001, RUF100
             if not isinstance(e, Exception):  # never retry SystemExit/KeyboardInterrupt
@@ -19394,3 +20596,197 @@ def _mitigation_target_warning(t_src, t_dst, target_mech,
         f"{carried!r}, which a mitigation target cannot DECLARE "
         f"(OperatorTarget.op_type is IMPL|coherence) — no bridge of the "
         f"declared mechanism ({target_mech!r}) exists to attach to")
+
+# ── #14343: S4's embed-list serialization ─────────────────────────────────────
+# ⛔ APPENDED AT EOF ON PURPOSE. This module carries ~50 pinned `:NNNN` citations
+# in the #7949 capstone bundle (`README.md`, `PRE-REGISTRATION.md`, the change
+# control log) and in its own message strings, and `tests/test_7949_capstone_measure.py`
+# resolves every one of them against this file. An absolute line number is derived
+# data stored as a literal, so an insertion ABOVE the highest cite (17,917 here)
+# re-points all of them. Placing the helper below every cited line costs nothing
+# at call time (the name resolves at CALL, not at definition) and moves no cite.
+
+
+def _embed_json_kwargs() -> dict:
+    """#14343: how S4's prompt serializes S2's embed list — the ONE lever this
+    issue's composition table points at that is information-neutral.
+
+    The composition of the input constant (#14343, `docs/evidence/14343-amplify`)
+    says the largest single region is **S2's embed list re-sent to S4** —
+    14,149 of the 42,509 **attributed** tokens, i.e. **33.3%** of the
+    composition and **31.1%** of the 45,503 fitted constant (both denominators
+    are printed in the bundle; neither is the other). Measured on the 14 real S2
+    emissions in `tests/eval/write_path/receipts/7947-arms-2026-10-18`
+    (580 items), **32.5% of that JSON is `indent=1` whitespace** — a share of the
+    SERIALIZED LIST, not of the composition, which is why the two numbers are
+    close without being the same quantity: 77,561 tokens
+    indented vs 52,346 with
+    compact separators, i.e. **1,801 tokens per emission** (the ratio is stable —
+    29.6–35.0% across all 14). The list's CONTENT is byte-identical either way;
+    only the layout differs.
+
+    ⛔ DEFAULT = ``indent=1``, i.e. TODAY'S BYTES. The saving is measured; the
+    EFFECT ON EXTRACTION QUALITY IS NOT, because the arbiter for that (`#7949`'s
+    E1/E2/E3/E4 bars) needs a provider key and the box this was measured on has
+    none. Shipping a prompt-bytes change default-ON on an unrun quality bar is
+    the trade `#14343` forbids, so the lever ships ARMED-ABLE, not armed:
+    set ``TORTOISE_S4_EMBED_JSON=compact`` to take the 1,801 tokens/emission
+    and re-run the capstone corpus in the same session to prove the bars hold.
+    ⛔ THAT SECOND HALF NEEDS A PIN WITHDRAWN TOO. The `#7949` capstone door
+    lists this key in `DOOR_PINNED_OFF`
+    (`docs/evidence/7949-capstone/probes/capstone_measure.py`) and pops every
+    member for the whole run, so a capstone scored while this variable is
+    exported measures the ``indent`` render — and since `#14343` review cycle 10
+    it SAYS so on stderr (``PINNED-OFF OVERRIDE``) instead of discarding the
+    value silently. Proving the bars on the armed render still takes the
+    variable AND the pin withdrawal in the same change (`#14371`); until then
+    the only render a capstone scores is ``indent``, which is why this default
+    is not flipped.
+
+    Returns the ``json.dumps`` keywords — ``{"indent": 1}`` is the pre-#14343
+    call, byte-for-byte, so an unset flag renders identically.
+
+    GARBAGE → the default (indent), per the #4097 tristate contract: a typo can
+    never silently move a production prompt.
+    """
+    mode = (os.environ.get("TORTOISE_S4_EMBED_JSON") or "").strip().lower()
+    if mode == "compact":
+        return {"separators": (",", ":")}
+    return {"indent": 1}
+
+
+def _embed_json_mode() -> str:
+    """#14343: which layout :func:`_embed_json_kwargs` resolves to — OBSERVABLE.
+
+    Derived from ``_embed_json_kwargs()`` itself rather than re-reading the
+    environment, so there is ONE normalization rule (unset / blank / garbage all
+    resolve to today's bytes) and a caller can record the layout its own render
+    took instead of re-deriving a label from an arm's name.
+
+    That distinction is the point: `tools/extractor_cost_measure.py` records the
+    layout it MEASURED on every row, so a row whose render did not carry its
+    arm's setting is refused rather than mislabelled (`#14343` review cycle 10).
+    """
+    return "indent" if _embed_json_kwargs() == {"indent": 1} else "compact"
+
+
+def _base_complete_holding_collapse(model, system, user, max_tokens, stats,
+                                    escalate):
+    """``_complete`` for ``_complete_parsed``'s BASE call, minus the rung loss.
+
+    ``_complete``'s yield guard raises ``_ReasoningCollapse`` on empty content
+    at ``finish_reason="length"``. That raise is right on a TERMINAL path —
+    but the base call is not terminal. The #2134 one-shot escalation rung
+    below it keys on ``finish == "length"`` and never looks at content, so
+    pre-#14357 an EMPTY base response DID escalate to the 2x budget, and a
+    collapse at the 16K S2/S4 cap is exactly the shape a 32K budget can
+    recover (the pilot's collapse was 1500/1500 — budget-starved, not a
+    fundamentally unanswerable prompt). Raising here therefore deleted a
+    recovery path silently.
+
+    So the collapse is HELD and handed back with the empty response, which
+    re-enters that ladder with the same observable shape the pre-#14357 code
+    had. The ladder's own arms still re-raise the original exception — class
+    ``reasoning_collapse``, never the recoverable ``truncated_parse_error`` —
+    when the ESCALATED call collapses too, and this returns nothing when no
+    rung remains (it re-raises, since the ladder's no-headroom arm would
+    otherwise downgrade the class).
+
+    ``escalate=False`` callers (the kind-classifier adjudication) have no rung
+    to spend, so the collapse is re-raised unchanged for them.
+
+    ⛔ Defined at the END of this module on purpose: every cite in the #7949
+    evidence bundle is a LINE NUMBER into this file, and a helper placed
+    beside ``_complete_parsed`` would move every one of them below it (a
+    measured drift of +25 reds nine cite-pinning tests and silently re-stales
+    every cite no test pins). Appending moves none.
+    """
+    try:
+        return _complete(model, system, user, max_tokens=max_tokens,
+                         stats=stats), None
+    except _ReasoningCollapse:
+        if not escalate:
+            raise
+        if _extractor_escalation_tokens(max_tokens) <= (max_tokens or 0):
+            raise
+        return "", True
+
+
+def _s1_abort_return(retained, collapse, exc, base):
+    """``run_s1``'s abort arm: what to return when the ESCALATED call raised.
+
+    A transient on the one-attempt escalated call must not be MORE fragile
+    than the base call's ``_COMPLETE_RETRIES`` budget, so attempt-1's retained
+    truncated summary is returned (P2-14a/P1-21) — that is the pre-#14357
+    behaviour and it stays.
+
+    ⛔ UNLESS the base call itself COLLAPSED. ``_complete``'s #14357 yield
+    guard raises ``_ReasoningCollapse`` on empty content at
+    ``finish_reason="length"``, and ``run_s1``'s base call holds that raise
+    (``_base_complete_holding_collapse``) so its #2134 rung can run — the S1
+    cap is 1500 tokens, the exact budget of the pilot #1549 collapse, so this
+    is the seam the escalation exists for. When the escalated call ALSO fails
+    there is nothing retained to keep: returning the held ``""`` would make a
+    chunk that produced no content a SILENT empty contribution to the compiled
+    story, which is the fail-open #14357 closes — the same rule
+    ``_complete_parsed``'s abort arm applies, that a collapsed base stays
+    ``reasoning_collapse`` whatever killed the escalation.
+
+    The accounting (``escalated_abort``, the two-call attempts/retries
+    roll-up) is done by the caller BEFORE this returns or raises, so a
+    collapsed chunk is still counted as two calls.
+
+    ⛔ Defined at the END of this module on purpose, like
+    ``_base_complete_holding_collapse``: every cite in the #7949 evidence
+    bundle is a LINE NUMBER into this file, and a helper placed beside
+    ``run_s1`` would move every one of them below it. Appending moves none.
+    """
+    if collapse:
+        raise _ReasoningCollapse(
+            "S1 base collapsed (empty content at finish_reason=length, "
+            f"max_tokens={base!r}) and the escalated call failed: "
+            f"{type(exc).__name__}: {exc}") from exc
+    return retained
+
+
+def _s1_recovered_or_abort(response, retained, collapse, base, rec):
+    """``run_s1``'s post-escalation arm: was this actually a RECOVERY?
+
+    ``_complete``'s #14357 yield guard raises only on ``length`` + EMPTY, so an
+    escalated call that returns empty content at ``finish_reason="stop"`` (or
+    on an adapter that reports no finish reason at all) arrives here as an
+    ordinary return. Pre-#14357 that arm was unreachable from a COLLAPSED base
+    — the base raise fired first — so holding the collapse made it reachable,
+    and left unfixed it is a fail-open: ``""`` counts as ``escalated_recovered``,
+    the chunk joins ``chunk_stories`` with ``failed_chunks == 0``, no ``errors``
+    entry and no ``error_census`` class is written, and ``compile_stories``
+    splits ``""`` into zero sentences. The run is then CERTIFIED by the eval
+    gate — the outcome #14357 exists to prevent.
+
+    So the arm is decided on CONTENT, matching ``_complete``'s own rule:
+
+    * non-empty ⇒ a recovery: bump ``escalated_recovered`` and return it;
+    * empty with a COLLAPSED base ⇒ nothing was retained either, so the
+      collapse is re-raised and the chunk becomes a recorded failure;
+    * empty over a usable truncated base ⇒ keep attempt-1's summary, and count
+      it in the abort bucket (the escalated call produced no recovery). Exactly
+      one bucket still fires per escalated call, so the arms' documented
+      ``escalated == recovered + residual + abort`` invariant holds.
+
+    ⛔ Defined at the END of this module for the same reason as
+    ``_base_complete_holding_collapse`` and ``_s1_abort_return``: every cite in
+    the #7949 evidence bundle is a LINE NUMBER into this file, and a helper
+    placed beside ``run_s1`` would move every one of them below it.
+    """
+    if (response or "").strip():
+        if rec is not None:
+            rec["escalated_recovered"] = rec.get("escalated_recovered", 0) + 1
+        return response
+    if rec is not None:
+        rec["escalated_abort"] = rec.get("escalated_abort", 0) + 1
+    if collapse:
+        raise _ReasoningCollapse(
+            "S1 base collapsed (empty content at finish_reason=length, "
+            f"max_tokens={base!r}) and the escalated call returned empty "
+            "content — nothing was retained to keep (#14412)")
+    return retained

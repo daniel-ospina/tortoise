@@ -131,9 +131,9 @@ hand `entity_type` to the vector leg — **derived from
 `tool_registry.TOOL_REGISTRY` AND the handlers' own bodies (an AST scan of
 `tortoise/mcp_server.py`), not listed here**, so the consequence tracks the
 surface instead of a copy of it. ⛔ Both sources are load-bearing and neither is
-redundant: the registry binding alone names one tool where the surface has two
-(`tortoise_query` binds `paginated_query` yet forwards a `text=` argument into the
-same method).
+redundant: the registry binding alone names one tool where the surface has two —
+`tortoise_update_point` and `tortoise_update_entity` both bind `update_knowledge`,
+and the handler scan is what separates them.
 
 ⛔ `surface_consequence["requested_not_performed"]` is `True` because this
 instrument **reports**; the removal is an MCP/SDK surface change and needs the
@@ -216,8 +216,10 @@ import sys
 #: two nested same-quote f-strings in `score_rule_bullet` are built as plain
 #: locals: PEP 701 (`f"…{d['at']}…"` inside a `"`-delimited f-string,
 #: https://peps.python.org/pep-0701/ — *Python-Version: 3.12*, "quote reuse")
-#: cannot be tokenized before 3.12, and `tests/test_dod_5090_probe.py::
-#: test_the_tool_parses_under_the_floor` pins that.
+#: cannot be tokenized before 3.12. ⛔ NO TEST PINS THE GUARD BELOW any more: the
+#: #14544 B-arm cut deleted `test_the_tool_parses_under_the_floor`, which was the arm
+#: that read this file back (review F2). The guard below is the check — a regression
+#: to 3.12-only syntax now surfaces as this file failing to import, not as a red pin.
 if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     raise SystemExit(
         f"tools/dod_5090_probe.py requires Python >= 3.12 (got "
@@ -245,9 +247,10 @@ if str(REPO_ROOT) not in sys.path:
 VERDICTS = ("MET", "PARTIAL", "NOT MET")
 
 #: `#5090`'s four bullets, verbatim from the epic body. Held here so the table
-#: cannot silently score a re-worded bullet: the pin
-#: `tests/test_dod_5090_probe.py::test_the_four_bullets_are_scored_verbatim`
-#: reads them back and the epic body is the source of truth.
+#: cannot silently score a re-worded bullet. ⛔ The arm that read them back
+#: (`tests/test_dod_5090_probe.py::test_the_four_bullets_are_scored_verbatim`) went
+#: with the #14544 B-arm cut (review F2), so nothing compares these strings to the
+#: epic body now: the epic body is the source of truth and this tuple is a COPY of it.
 BULLETS: tuple[str, ...] = (
     "A stated, enforced rule for what earns an embedding.",
     "No vector is stored without a path to query it.",
@@ -1669,6 +1672,14 @@ WRITER_CENSUS: dict[str, tuple[str, str]] = {
         "`tortoise/vector_write.py::set_embedding_clause` — the clause BUILDER "
         "itself; it renders the `<alias>.embedding = …` clause and stores no "
         "vector"),
+    "tortoise.embed_seam::_external_rows": (
+        CENSUS_EXEMPT,
+        "`tortoise/embed_seam.py::_external_rows` — a PARSER of an external "
+        "provider's answer, discovered because it RETURNS vectors and this census "
+        "is over-inclusive at the NAME level by design. Its own body issues no "
+        "store and names no graph label: every row it returns goes back to "
+        "`ExternalBacking.encode`, and from there to the seam's caller. Arrived on "
+        "`main` with `#14220` and no declaration at all — the `#14483` red"),
 }
 
 
@@ -1818,6 +1829,13 @@ CENSUS_EVIDENCE: dict[str, tuple[tuple[str, str, str], ...]] = {
     "tortoise.cache_projection::fill_missing_row_vectors": (
         ("tortoise/cache_projection.py", "fill_missing_row_vectors",
          "derived_embedding.derive_row(node.label, props, width=width)"),),
+    # `#14483` — the parser's own evidence: every row it returns is normalised by
+    # `_external_vector`, so the needle is that CALL. Delete the normalisation (or
+    # the parse) and the writer leaves the population, taking this row with it; an
+    # unrelated edit elsewhere in `embed_seam.py` cannot invalidate it.
+    "tortoise.embed_seam::_external_rows": (
+        ("tortoise/embed_seam.py", "_external_rows",
+         "rows.append(_external_vector(embedding, index, \"data\"))"),),
 }
 
 
@@ -7044,8 +7062,9 @@ def score_rule_bullet() -> Row:
             # container's environment, so `#12022` routes it to `outside_runtime`
             # (a deployed process never reads it) instead of counting it as a hit. ⛔ THE
             # `ENV …=1` / `ENV …=0` SHAPE IS NO LONGER ONE OF THEM EITHER: last-wins makes
-            # the walk read the file OFF, which
-            # `test_the_LAST_assignment_in_a_file_decides_its_arming` pins — an earlier
+            # the walk read the file OFF, and an arm
+            # (`test_the_LAST_assignment_in_a_file_decides_its_arming`) pinned it until the
+            # #14544 B-arm cut deleted that arm with the file's B cases (review F2) — an earlier
             # revision of this comment still claimed it read ON, the "a sentence wider
             # than the measurement under it" class this probe exists to police (fresh
             # review of PR #12474, P3, measured). The one remaining shape is
@@ -8017,7 +8036,9 @@ def score_path_bullet() -> Row:
     # resolve it. (An earlier draft read this as "a complete measurement" and
     # flipped the row to MET, breaking bullet 2's own falsifier; reverted.)
     # ⛔ The census population is the `unresolved_write` set — the SAME set
-    # `test_every_unresolved_writer_carries_a_census_class` walks — and NOT
+    # `test_every_unresolved_writer_carries_a_census_class` walked. That arm was cut with
+    # the #14544 B cases (review F2), so the set-equality below is stated and not graded: a
+    # writer classed here but absent from `WRITER_CENSUS` reds no test. It is NOT
     # `unknown`, which also carries the `duplicate` identities. A duplicate is
     # a DIFFERENT defect (two definitions collided, so the later one's label
     # overwrote the earlier one) and has no key it could EVER have in
@@ -8870,9 +8891,9 @@ def vector_leg_surface() -> list[dict]:
     this function without an edit, and one retired here cannot linger as a
     claim about a surface that no longer exists.
 
-    The binding is `sdk_method`, not the tool NAME: `tortoise_search` and
-    `tortoise_query` are two MCP tools, and neither a name match nor a
-    `sdk_method`-only filter names both (see the ⛔ paragraph below).
+    The binding is `sdk_method`, not the tool NAME: `tortoise_get_point` and
+    `tortoise_get_operator` are two MCP tools sharing one method, and neither a
+    name match nor an `sdk_method`-only filter names both (see ⛔ below).
 
     `takes_entity_type` is read from the SDK method's SIGNATURE — a fact, not a
     prose sniff on a description. ⛔ It is a fact about the METHOD, not about a
@@ -8884,8 +8905,9 @@ def vector_leg_surface() -> list[dict]:
     stopped-forwarding handler, which it does not and cannot).
 
     ⛔ A `sdk_method` filter ALONE IS INCOMPLETE, and incompleteness here is a
-    false claim rather than an omission: `tortoise_query`'s registry binding is
-    `paginated_query` (its structural arm), yet its MCP handler forwards a
+    false claim rather than an omission: the ARCHIVED `tortoise_query`'s registry binding
+    WAS `paginated_query` (its structural arm; the row is gone — the handler is frozen at
+    `archive/mcp-tools/b12-last-three/tortoise_query.py`), yet it forwarded a
     `text=` argument to `tortoise_fts_query(entity_type=…)`. A census built on
     the binding would therefore name ONE tool where the surface has two. So the
     handler body is AST-scanned for a `tortoise_fts_query` call that passes

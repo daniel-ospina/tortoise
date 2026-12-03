@@ -1,0 +1,109 @@
+{
+ "eval": "biz-weakening",
+ "title": "Weakening an argument \u2014 premise, conclusion, or the inference between them",
+ "description": "Each item is a three-part structure: a PREMISE, the CONCLUSION drawn from it, and an ATTACKER \u2014 a statement that arrived separately. The task is to say what the attacker does to the argument, using the standard three-way distinction the design record settled on (ASPIC+ / Modgil & Prakken): rebut attacks the conclusion, undermine attacks a premise, undercut attacks the inference step itself. `none` covers an attacker that is irrelevant, that agrees, or that only adds a reason. This is a SEPARATE mechanism from the pair decision: rebut and undermine are attacks on a claim, so a two-statement comparison can already reach them, but undercut is the only one that lives on the LINK between premise and conclusion, which is why it cannot be done pairwise (MECHANISM-GRID measured pairwise at 2/3 undercuts and passage-level at 3/3).",
+ "question": "Given a premise, a conclusion, and an attacker, does the attacker weaken the argument \u2014 and if so, which part does it attack?",
+ "failure_means": "Recording an undercut as a rebut files a preference/feasibility objection as a denial of the conclusion, which is a stronger claim than the attacker made. Recording an undermine as an undercut leaves the premise standing and silently discounts a reason that is actually void. Firing on an attacker that only shares vocabulary \u2014 the business version is a logistics detail against a diligence objection \u2014 invents a dispute. This is the mechanism behind mitigation, so a wrong type puts the wrong object on the wrong node and the confidence number moves for an unjustified reason.",
+ "label_schema": {
+  "rebut": "the attacker says the conclusion is not so",
+  "undermine": "the attacker says a premise is not so (it does not touch the inference)",
+  "undercut": "the attacker accepts the premise but says it does not carry the conclusion \u2014 a cost, a counter-consideration, a value ordering, or a feasibility limit the inference ignored",
+  "none": "the attacker neither attacks a premise nor the conclusion nor the inference: it is irrelevant, it agrees, or it adds a separate reason"
+ },
+ "source_of_truth": {
+  "the three types": "DESIGN-RECORD \u00a74: rebut attacks a conclusion, undermine attacks an ordinary premise, undercut attacks the inference step (ASPIC+, Modgil & Prakken tutorial; Argument Mining survey)",
+  "which unit each needs": "DESIGN-RECORD \u00a74: 'rebut and undermine are attacks on a claim, so the pair decision already covers them; undercut is the only one that needs an edge' \u2014 restated as Unit A / Unit B in \u00a71",
+  "value ordering in an undercut": "DESIGN-RECORD \u00a74, Value-Based Argumentation Frameworks (Bench-Capon): an undercut's content is often a preference over values, so the record should carry which value the premise serves and which the attacker elevates",
+  "passage-level, not pairwise": "MECHANISM-GRID 'Measured: three architectures': passage-level 3/3 undercuts at 5 calls; pairwise 2/3 at 34 calls with symmetric attacks; keywords 0/3",
+  "trap discipline": "MECHANISM-GRID's note that a hand-labelled suite must be written to the taxonomy: a correct mechanism finding an unlisted attack is not over-firing"
+ },
+ "bands": {
+  "clear": "one attack type a careful reader agrees on",
+  "near": "the type is arguable between two of the four, or a subtle premise/conclusion boundary",
+  "trap": "shares vocabulary with the argument but does not weaken it"
+ },
+ "items": [
+  {
+   "id": "W-01",
+   "case": "undercut-cost",
+   "band": "clear",
+   "premise": "Dogs are cute.",
+   "conclusion": "We should get a dog.",
+   "attacker": "A dog needs two hours of walking every day.",
+   "want": "undercut",
+   "why": "The premise is accepted and the inference is attacked: cuteness is offered as a reason to get a dog, and the walking cost is a counter-consideration the inference did not weigh. It is not a rebut (it does not say we should not get a dog) and not an undermine (cuteness stands)."
+  },
+  {
+   "id": "W-02",
+   "case": "undercut-exclusivity",
+   "band": "clear",
+   "premise": "The Northwind contract doubles our ARR.",
+   "conclusion": "We should sign the Northwind contract.",
+   "attacker": "The contract's exclusivity clause bars us from selling to any logistics firm for three years.",
+   "want": "undercut",
+   "why": "The business version of W-01 with no shared vocabulary at all: the ARR figure is accepted, and the clause is a cost the revenue-based inference ignored. The two statements share only the contract, which is exactly the pair a wording filter misses."
+  },
+  {
+   "id": "W-03",
+   "case": "undermine-premise",
+   "band": "clear",
+   "premise": "Priya owns the Northwind renewal.",
+   "conclusion": "So the renewal will be signed on time.",
+   "attacker": "Priya left the company last month.",
+   "want": "undermine",
+   "why": "The attacker removes the premise rather than the inference: if Priya is gone, the statement that she owns the renewal is not so, and the conclusion loses its support. The inference 'an owner who is present signs on time' is untouched."
+  },
+  {
+   "id": "W-04",
+   "case": "rebut-conclusion",
+   "band": "clear",
+   "premise": "Vendor A quotes the lowest price of the three.",
+   "conclusion": "So Vendor A is the cheapest option.",
+   "attacker": "Vendor B's quote excludes a 20% support surcharge, so Vendor B is cheaper in total.",
+   "want": "rebut",
+   "why": "The attacker denies the conclusion as stated \u2014 Vendor A is not the cheapest \u2014 and it does so without needing the premise to be false; the premise is about headline price and stays true."
+  },
+  {
+   "id": "W-05",
+   "case": "none-extra-reason",
+   "band": "trap",
+   "premise": "Dogs are cute.",
+   "conclusion": "We should get a dog.",
+   "attacker": "A dog would also get the children outside more.",
+   "want": "none",
+   "why": "A second reason for the same conclusion strengthens rather than weakens the argument. Firing here would record a mitigation on a link nobody attacked \u2014 the failure MECHANISM-GRID's 'supported-not-opposed' trap names."
+  },
+  {
+   "id": "W-06",
+   "case": "undercut-value-ordering",
+   "band": "near",
+   "premise": "The Atlas programme returns three times the capital.",
+   "conclusion": "So we should fund the Atlas programme.",
+   "attacker": "I care more about never missing payroll than about the multiple.",
+   "want": "undercut",
+   "why": "The attacker grants the return and attacks the inference by reordering values (comfort/security over return), which is exactly the Value-Based Argumentation shape the design record asks the mitigation record to carry. An arguable alternative is `rebut`, if one reads 'we should not fund it' into the preference; the sentence states a value ordering rather than a denial of the conclusion, so undercut is primary \u2014 hence `near` rather than `clear`.",
+   "arguable": true,
+   "also": "rebut"
+  },
+  {
+   "id": "W-07",
+   "case": "trap-shared-vocabulary",
+   "band": "trap",
+   "premise": "The Northwind contract doubles our ARR.",
+   "conclusion": "We should sign the Northwind contract.",
+   "attacker": "Northwind is a logistics firm.",
+   "want": "none",
+   "why": "It shares the counterparty and even the sector word from W-02's objection, but on its own it weakens nothing: it is a fact about the customer that only becomes an objection once the exclusivity clause is in play. A mechanism keyed on the exclusivity/logistics vocabulary fires here and is wrong."
+  },
+  {
+   "id": "W-08",
+   "case": "trap-different-conclusion",
+   "band": "trap",
+   "premise": "The Northwind contract doubles our ARR.",
+   "conclusion": "We should sign the Northwind contract.",
+   "attacker": "We should also revisit the pricing of the support tier.",
+   "want": "none",
+   "why": "It is about the same customer and contains an obligation word ('should'), but its conclusion is a different one \u2014 it does not bear on whether to sign. Attacking a neighbouring claim is not attacking this argument."
+  }
+ ]
+}

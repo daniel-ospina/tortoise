@@ -271,8 +271,8 @@ async def test_a_union_envelope_tool_is_classified_through_the_envelope(
         events, stdio):
     """A ``-> list[dict] | dict`` tool ships ``{"result": <failure>}`` UNREPAIRED.
 
-    This is the read-through's only non-vacuous producer — the shape
-    ``tortoise_query`` actually has in the registry. FastMCP wraps the result
+    This is the read-through's only non-vacuous producer — the shape the ARCHIVED
+    ``tortoise_query`` carried (``archive/mcp-tools/b12-last-three/``). FastMCP wraps the result
     (``{"result": ...}``, wrap marker set), but the envelope admits a dict
     (``anyOf`` in the generated ``result`` schema), so ``_violates_wrap_envelope``
     answers ``False`` and #8482's repair deliberately does NOT fire
@@ -496,3 +496,276 @@ def test_safe_outside_a_dispatch_is_unchanged():
 
     assert isinstance(result, ms._SafeError)
     assert result == {"error": "points quota exceeded", "code": ms.ERR_QUOTA}
+
+
+# ── the SCRUBBER must redact hosts, not prose ────────────────────────────────
+#
+# `_scrub_error` is the last thing a caller sees of a refusal (`_safe` runs every
+# error through it). Its bare-host rule was `(host=|at |to )[\w.-]+`, which has no
+# word boundary, so it rewrote ordinary ENGLISH: a refusal's own instruction came
+# back as ``configured at ***`` (``at all``) and ``treat *** call`` (the tail of
+# ``treat this``). Two repo tests exist only to keep message wording out of those
+# forms — the workaround signature — while every message that did not know about
+# it was mangled silently. Measured live 2026-11-29 on the hosted graph's own
+# refusal text.
+
+
+def test_the_scrubber_leaves_ordinary_english_alone():
+    for sentence in (
+        "the write was not applied at all, so re-issue it",
+        "The caller must not treat this call as successful",
+        "what next",
+        "it was written to the record",
+        "the record was configured at build time",
+        "it failed at scale",
+        "the point was stored to the graph",
+        # ⛔ SENTENCE-FINAL, which is where the token class used to fail
+        # (#14846 R6): `[\w.-]+` swallowed the full stop, so the token became
+        # `all.` — not on the stoplist — and the sentence came back `at ***`
+        # with its own terminator DELETED. The word is on the list; the
+        # tokeniser was wrong. These rows are the boundary that pins it.
+        "the write was not applied at all.",
+        "it failed at scale.",
+        "Not applied at all.",
+        # ⛔ THE COMMON FUNCTION WORDS (#14846 R7). The stoplist is the only
+        # boundary, so its MEMBERSHIP is the control: a missing `be`/`for`/`with`
+        # mangles every message that uses it, in the sentence a caller acts on
+        # (measured: "could not be shown to be free" → "…to *** free", and
+        # "omit valid_to for an undated tombstone" → "…valid_to *** an…").
+        "the write could not be shown to be free",
+        "omit valid_to for an undated tombstone",
+        "compare it with the record before you retry",
+        "it was refused and so the write did not land",
+    ):
+        assert ms._scrub_error(sentence) == sentence, (
+            f"the scrubber rewrote prose: {ms._scrub_error(sentence)!r}")
+
+
+def test_the_scrub_helpers_are_bound_before_the_main_guard():
+    """⛔ DEFINITION ORDER IS THE CONTROL, not a style preference (#14846 R2 P1).
+
+    ``main()`` blocks in ``mcp.run(transport="stdio")``, so on
+    ``python -m tortoise.mcp_server`` (and ``python tortoise/mcp_server.py``) the
+    ``__main__`` guard runs BEFORE any statement below it: a helper defined under
+    the guard is never bound while the server serves, and the FIRST error through
+    ``_scrub_error`` — the last transform on every MCP error, via ``_safe`` —
+    raised ``NameError: name '_scrub_error_hosts' is not defined``, replacing that
+    door's entire error surface (this PR's own ``WriteNotLandedError`` refusal
+    included). Measured: a first cut of this fix put the block under the guard and
+    the suite stayed green, because the only subprocess test on that door asserts
+    ``tools/list`` and successful calls and never takes an error path.
+
+    So this row grades the ORDER itself, which is the mutant it must catch: move
+    the definitions back under the guard and it reddens, with no dependency on a
+    DB, a subprocess, or a tool call.
+    """
+    from pathlib import Path
+
+    src = Path(ms.__file__).read_text(encoding="utf-8")
+    guard = src.index('if __name__ == "__main__":')
+    for defined in ("_SCRUB_AFTER_PREP =", "_SCRUB_PROSE =",
+                    "def _scrub_error_hosts("):
+        assert defined in src, f"{defined!r} is gone"
+        assert src.index(defined) < guard, (
+            f"{defined.rstrip(' =(')!r} is defined BELOW the __main__ guard — under "
+            "`python -m tortoise.mcp_server` it is never bound, and every scrubbed "
+            "error raises NameError instead")
+
+
+def test_the_stoplist_exempts_prose_and_still_redacts_a_label():
+    """BOTH directions of the stoplist boundary are pinned (#14846 R2 P3).
+
+    Every member is a fail-OPEN exemption, so the set's boundary IS the control's
+    boundary. A reviewer found the comment claiming "no write/read" while the set
+    held both; the honest statement of the rule is "prose and message vocabulary,
+    never a service label", and an unpinned boundary rots into "the list is
+    function words only, so `db` belongs here" — which re-opens the leak
+    `docs/scoping/2026-10-11-5326-connection-url-redaction.md` rejected.
+    """
+    # ON the list: a moment in our messages, not a host.
+    assert ms._scrub_error("it failed at write time") == "it failed at write time"
+    assert ms._scrub_error("retry at startup") == "retry at startup"
+    # NOT on it: service labels stay redacted even though they are ordinary words.
+    for label in ("db", "cache", "redis", "falkordb", "disk", "run", "pack", "queue"):
+        assert ms._scrub_error(f"connect at {label} refused") == (
+            "connect at *** refused"), label
+
+
+def test_the_refusals_own_words_survive_the_scrubber():
+    """⛔ THIS PR'S OWN REFUSAL TEXT MUST PASS THROUGH THIS PR'S OWN SCRUBBER.
+
+    #14163 was reported THROUGH the MCP surface, and `_safe` scrubs every error
+    there: the message that names the store is rendered by ``_scrub_error``. A
+    fresh-context review found the first wording of it mangled by the fixed rule
+    itself — ``that arm`` → ``that ***`` (the `at ` fused inside ``that``) and
+    ``the journal to have failed`` → ``the journal to *** failed``, which reads as
+    a JOURNAL failure in the sentence whose whole purpose is to say the journal did
+    NOT fail. Both are the workaround signature this file's header names, so the
+    text is now written to survive the rule and this row pins it: every arm of
+    ``not_landed_arm_detail`` must come back BYTE-IDENTICAL.
+
+    Do NOT widen ``_SCRUB_PROSE`` to make a sentence pass here — reword it. A
+    stoplist entry exempts a real host whose name happens to be that word.
+    """
+    from tortoise.live_write import not_landed_arm_detail
+
+    class _Refused:
+        appended = False
+        refusal = "write_failed"
+        record = object()   # the seam DECLINED the row (a decision exists)
+
+    class _Outage:
+        appended = False
+        refusal = "projection_raised"   # the seam RAISED and never answered
+        record = None
+
+    class _Appended:
+        appended = True
+
+    class _Unarmed:
+        appended = False
+        refusal = None
+        record = None
+        armed = False   # READ, not inferred: no record answered for this row
+
+    arms = {
+        "journal (the chokepoint raised)": [],
+        "record (refused)": [_Refused()],
+        "record OUTAGE (the seam raised, never answered)": [_Outage()],
+        "unarmed (no record answered)": [_Unarmed()],
+        "internal disagreement": [_Appended()],
+    }
+    for name, sink in arms.items():
+        detail = not_landed_arm_detail(sink)
+        assert ms._scrub_error(detail) == detail, (
+            f"the {name} arm's refusal is mangled by the MCP scrubber — reword "
+            f"it, do not widen the stoplist: {ms._scrub_error(detail)!r}")
+    # ⛔ AN OUTAGE MUST NOT READ AS A REFUSAL (#14163 R8). Both producers set
+    # `appended=False`; only the declined one is a DECISION, and the other leaves
+    # `armed` unmeasured. Sending an operator to refusals/policy for an outage
+    # costs them the arm's documented remedy (a re-emit after
+    # `record_allocator_cli status`), so the two texts must differ and each must
+    # say its own nature.
+    outage = not_landed_arm_detail([_Outage()])
+    refused = not_landed_arm_detail([_Refused()])
+    assert outage != refused
+    assert "never answered" in outage and "refused" not in outage, outage
+    assert "refused" in refused and "never answered" not in refused, refused
+    # ⛔ AND "NO DECISION" IS A THIRD THING (#14846 review round 11). The arm is
+    # keyed on the MEASURED `armed` flag, never on `record is None` (the class
+    # forbids that inference in as many words), and it may not call a write in
+    # NEITHER store "healthy" — round 10's text did both.
+    unarmed = not_landed_arm_detail([_Unarmed()])
+    assert unarmed not in (outage, refused)
+    assert "took no decision" in unarmed and "refused" not in unarmed, unarmed
+    assert "armed=False" in unarmed, unarmed
+    assert "healthy" not in unarmed, unarmed
+    assert "NEITHER store" in unarmed, unarmed
+
+
+def test_the_scrubber_still_redacts_a_SINGLE_LABEL_host():
+    """⛔ The narrowing must not cost the case a pure shape rule loses (#14846 R1).
+
+    A single-label service name has the SHAPE of an English word, so a rule that
+    demands a dot or a port stops redacting the fleet's own container/k8s names —
+    the leak `docs/scoping/2026-10-11-5326-connection-url-redaction.md` rejected
+    for the sibling scrubber ("deliberately no dotted-host gate"). These are the
+    exact values the first cut of this fix let through (measured on it): every one
+    of them came back unchanged where `main` redacted it.
+    """
+    assert ms._scrub_error("cannot reach the database at falkordb") == (
+        "cannot reach the database at ***")
+    assert ms._scrub_error("write it to cache before retrying") == (
+        "write it to *** before retrying")
+    assert ms._scrub_error("the append failed to graphdb") == (
+        "the append failed to ***")
+    assert ms._scrub_error("a refused write to db") == "a refused write to ***"
+    assert ms._scrub_error("write it to redis-primary first") == (
+        "write it to *** first")
+    # ⛔ AND WHEN THE PREPOSITION IS FUSED TO THE PRECEDING WORD (#14846 R3).
+    # There is no `\b` in the rule, deliberately: a boundary is how `treat this`
+    # stops matching, but it ALSO stops `into`/`onto`/`that` from matching, and
+    # `main` redacted these. Measured at the reviewed head: all three came back
+    # unchanged there, i.e. it leaked a host `main` masked.
+    assert ms._scrub_error("the write went into falkordb") == (
+        "the write went into ***")
+    assert ms._scrub_error("written onto cache") == "written onto ***"
+    assert ms._scrub_error("that db refused") == "that *** refused"
+
+
+def test_the_scrubber_still_redacts_a_bare_host_and_port():
+    assert ms._scrub_error("connect at api.premiselabs.co failed") == (
+        "connect at *** failed")
+    assert ms._scrub_error("connect at 10.0.1.5:6379 failed") == (
+        "connect at *** failed")
+    # A dotless host is still a host when it carries an EXPLICIT port.
+    assert ms._scrub_error("connect to localhost:6379 failed") == (
+        "connect to *** failed")
+
+
+def test_the_scrubber_still_redacts_an_explicit_host_and_a_uri_password():
+    # `host=` names a host whatever it looks like — no shape requirement applies.
+    assert ms._scrub_error("host=db refused") == "host=*** refused"
+    assert ms._scrub_error("host=db.internal refused") == "host=*** refused"
+    # ⛔ AND A BRACKETED LITERAL RIDES WHOLE (#14846 review round 11). The plain
+    # `host=` token class stops at `]`, so the first shipped rule returned
+    # `host=***]:6379` — address gone, bracket and port left dangling. A `[`
+    # group is its own alternative where `host=` is explicit; `host=` also
+    # redacts any OTHER token outside `[\w.-]` (`bolt/db`), which the first rule
+    # did and nothing pinned.
+    assert ms._scrub_error("host=[::1]:6379 refused") == "host=*** refused"
+    assert ms._scrub_error("host=bolt/db refused") == "host=*** refused"
+    assert ms._scrub_error("redis://user:pw@host:6379/0") == (
+        "redis://***@host:6379/0")
+
+
+def test_the_scrubber_redacts_a_bracketed_ipv6_and_keeps_a_bracket_of_prose():
+    """⛔ BOTH DIRECTIONS OF THE BRACKETED ALTERNATIVE (#14846 review round 11).
+
+    The first cut was `\\[[0-9a-fA-F:]+\\]`, which under- AND over-redacted: an
+    IPv4-mapped address (`[::ffff:192.0.2.1]` — dots inside the brackets) and a
+    zone id (`[fe80::1%eth0]`) both came back UNCHANGED, which is the fail-OPEN
+    direction the 5326 decision exists to close, while `at [a]` / `at [0]` were
+    redacted as if prose were a host. A bracketed token is host-shaped only when
+    it is an IPv6 literal, and a literal always carries a colon — that colon is
+    the whole control, so it is pinned in both directions here rather than
+    described.
+    """
+    for host in ("[::1]:6379", "[::ffff:192.0.2.1]:6379", "[fe80::1%eth0]:6379",
+                 "[2001:db8::1]"):
+        assert ms._scrub_error(f"connect at {host} refused") == (
+            "connect at *** refused"), host
+    # The other direction: brackets around prose are prose.
+    for prose in ("at [a] rate", "at [0]", "at [x] times"):
+        assert ms._scrub_error(prose) == prose, (
+            f"a bracketed non-literal was redacted as a host: "
+            f"{ms._scrub_error(prose)!r}")
+
+
+def test_the_bracketed_alternative_does_not_backtrack_quadratically():
+    """⛔ THE COLON TEST MUST BE A LOOKAHEAD (#14846 review round 12, measured).
+
+    Written as `[0-9A-Fa-f:.]*` `:` `[0-9A-Fa-f:.]*`, the same class sits on both
+    sides of a required literal, so every colon in a run is a split point and
+    each split rescans the tail. Measured on the shipped `_scrub_error` with
+    `"at [" + ":"*n` and no closing bracket: n=2000 took 108 ms, n=8000 took
+    1,977 ms, n=16000 took 6,074 ms (4x per doubling), against 0.035 ms for
+    `main`'s rule. `_scrub_error` is the LAST transform on every MCP error
+    (`_safe`) and some message text interpolates caller-supplied strings, so a
+    crafted colon run stalled the error path for seconds.
+
+    The bound below is deliberately loose — this is a shape probe, not a
+    benchmark: the linear form answers this input in ~1 ms, so a 1 s ceiling is
+    ~1000x headroom on a loaded box and still catches a quadratic reintroduction
+    by three orders of magnitude.
+    """
+    import time
+
+    payload = "at [" + ":" * 16000
+    started = time.perf_counter()
+    ms._scrub_error(payload)
+    elapsed = time.perf_counter() - started
+    assert elapsed < 1.0, (
+        "the bracketed alternative backtracks quadratically: 16k colons took "
+        f"{elapsed:.2f}s (linear is ~0.001s). Use a lookahead for the colon "
+        "test instead of a second quantified class.")

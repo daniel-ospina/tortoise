@@ -191,7 +191,8 @@ Rules that hold regardless of granularity or policy:
     "refs": {"pA": "01J8…", "pB": "01J8…", "src1": "…"}
   },
   "nudges": [],
-  "warnings": []
+  "warnings": [],
+  "relation_declarations": []
 }
 ```
 
@@ -240,6 +241,7 @@ with its primitive result and a `deduped` flag:
   "ids": {"points": ["01J8…"], "entities": [], "sources": [], "connections": [], "refs": {}},
   "nudges": [],
   "warnings": [],
+  "relation_declarations": [],
   "results": [
     {"section": "points", "index": 0, "ref": "pA", "item": {"tags": ["x"]},
      "result": {"id": "01J8…", "pointKind": "statement", "status": "draft", "content": "A implies B"},
@@ -259,6 +261,22 @@ Granular `results[].result` shapes per connection route:
 | Operator route (mitigation / `reify:true` / **plain IMPL/NAND with a plain `:Point` endpoint**) | `{"operator_id": "<id>", "deduped": bool}` |
 | Direct-edge route (operator-less — **no `:Point` endpoint**) | `{"direct_edge": "IMPL", "from": "<pid>", "to": "<pid>", "deduped": bool}` |
 | Relation route | `{"relation": "<pred>", "from": "<id>", "to": "<id>", "deduped": bool}` |
+
+Every row above may also carry two OPTIONAL keys, and they answer DIFFERENT
+questions — a client validating an exact key set must allow them, not require
+them:
+
+- **`relation_declaration`** — the pair judgement for this write (§3.3). Present
+  ONLY when the relation-PAIR leg reported one; absent when it accepted the pair
+  or had nothing to judge ("Absent judgements are silent by design", §3.3).
+- **`warnings`** — the door's warnings for this connection. When the pair leg
+  reports, its per-target entries live here (`undeclared_relation_pair` /
+  `reversed_relation_pair`, §3.3 — `relation_declaration` is only the FIRST of
+  them), but ⛔ the list is NOT pair-only: the `#1934` predicate leg
+  (`undeclared_relation`) and the mechanism leg (`mechanism_mismatch`) append to
+  the same list, so `warnings` can be present with **no**
+  `relation_declaration` beside it. It is absent only when the door warned about
+  nothing at all.
 
 ### 2.4 Both policies
 
@@ -288,6 +306,7 @@ policy):
 | `ids` | `{points[], entities[], sources[], connections[], refs{}}` | The ids/urls the bundle produced or matched, plus the ref table. |
 | `nudges` | `[]` | Advisory only, never enforced. |
 | `warnings` | `["<key>:<ids>:<detail>", …]` | Divergences the engine noticed (never fatal). Each entry is a key-prefixed string — the key is the §3.2 closed-set token, then the affected ids, then any context (colon-delimited). A warning key outside the §3.2 table is a divergence. |
+| `relation_declarations` | `[{outcome, predicate, from, to, target, connection, fromId, toId, …}, …]` | **Always present** (empty when nothing was reported, so the key set is stable). The relation-PAIR leg's verdicts for this bundle's connections, rolled up from the connect doors — see [§3.3](#33-relation_declarations--the-relation-pair-legs-report-14263). It is deliberately NOT a §3.2 warning key: that key set is a CLOSED enumeration whose new members must land in the upstream-authored served skill mirror first, while this field is a report the caller branches on. |
 | `results` | per-item array | Granular mode only. |
 
 `ids["connections"]` descriptor shapes:
@@ -340,6 +359,145 @@ enumeration** — a warning key outside this table is a divergence; report it.
 > **#10899**. Treat `warnings[]` as a bonus signal, never as your duplicate
 > detector: compare `created` and `ids` across a retry (§15).
 
+### 3.3 `relation_declarations` — the relation-PAIR leg's report (#14263)
+
+The packs declare which **kind pairs** each relation predicate connects. Ingest
+is warn-not-block (`#1934`, governance D1/D2): the connection is written exactly
+as asked and any judgement about the pair is **reported**, never used to refuse.
+That judgement is `out["relation_declarations"]`.
+
+```json
+{
+  "outcome": "undeclared_pair",
+  "predicate": "assignedTo",
+  "from": "dev:api",
+  "to": "dev:database",
+  "target": "01J8…",
+  "connection": "c1",
+  "fromId": "01J8…",
+  "toId": "01J8…",
+  "rule": "relation-pair-not-declared",
+  "declaredFor": [
+    {"fromKind": "pm:card", "toKind": "Subject"},
+    {"fromKind": "venture:actionItem", "toKind": "Subject"}
+  ],
+  "declaredBetweenTheseKinds": ["dependsOn"],
+  "override": null,
+  "undo": "none — the write was stored exactly as asked",
+  "message": "relation 'assignedTo' is not declared between dev:api and dev:database …"
+}
+```
+
+- ⛔ **`rule` is `relation-pair-not-declared`** (or `relation-pair-reversed` for the
+  reverse pair) — `relation_guards.py`'s `RULE_UNDECLARED` / `RULE_REVERSED`. The
+  `undeclared_relation_pair` spelling is the `warnings[]` entry's `code` **for this
+  outcome** (§3.2; a reversed pair carries `reversed_relation_pair` — see the
+  bullet below), a **different field on a different object**; a client that
+  branches on `rule` will never match it against `code` (#14284 review F2).
+  `tests/test_relation_guards_14263.py::TestTheContractExampleIsTheEmittedPayload`
+  compares the nine `STABLE` fields of this block (`outcome`, `predicate`,
+  `from`, `to`, `rule`, `declaredFor`, `declaredBetweenTheseKinds`,
+  `override`, `undo`) to a real emitted payload, so THOSE cannot drift
+  silently — a field ADDED to the payload still needs an
+  example line here. That pin is stronger than the compared set: it ALSO asserts
+  `set(emitted) - {target, connection, fromId, toId, message} == STABLE`, so a
+  field added to the PAYLOAD reds it. What it cannot see is an extra key in THIS
+  example block (round-6 review, P3 — the earlier wording claimed the pin checks
+  only the compared set, i.e. the exact opposite of what it asserts). The example
+  is a FORWARD write, so it carries no `direction` key and the pin additionally
+  asserts that absence. ⛔ `direction` is therefore NOT compared to a payload by
+  that pin (round-7 review, P3 — the earlier wording read as if it were): the
+  reversed value is pinned BEHAVIOURALLY, by
+  `TestTheJudgedPairFollowsTheDeclaredDirection` and the reversed-rollup row in
+  `TestIngestCarriesTheReport`, never against this example.
+- ⛔ **`declaredFor` is what the predicate IS declared for — never the pair being
+  judged.** If it listed this example's own `dev:api -> dev:database` together with
+  `outcome: undeclared_pair`, the block would contradict itself (that was the
+  pre-#14284 draft).
+- **One entry per REPORTED target.** A `to` list with several targets produces
+  one entry per target that was reported, each carrying its own `target` id —
+  the same shape the connect doors return individually. `connection` is the
+  request's `ref` (or the connection index), `fromId`/`toId` are the graph ids.
+- **Absent judgements are silent by design.** An `accept` (the pack declares
+  this predicate for this pair), a re-spelling of a declared predicate (applied
+  silently — the declared spelling is what gets WRITTEN) and every abstention
+  contribute NOTHING. ⚠️ That "applied" half holds on the operator, direct and
+  `create_edge` doors; on a `{"relation": …}` connection a re-spelled predicate
+  is REFUSED by Phase-1 validation (`_check_connection` tests the canonical
+  allow-list), so the same edge that `create_edge("HASPART", …)` writes is
+  rejected here — a route asymmetry filed as #14300, not something this
+  section's silence covers. An empty list is the normal, common case: a bundle of
+  `ownedBy`/`hasPart` edges between declared pairs reports nothing at all.
+- **Every connection ROUTE reports, the relation route included.** A
+  `{"relation": …}` connection is written through the projection primitive, so
+  it reaches no connect door — the rollup computes the same judgement for it
+  (round-3 review of PR #14284, F1: before that it stayed silent for
+  `hasPart`/`dependsOn`/`ownedBy`, all three of which are pack-declared and
+  writable on that route).
+- **`fromId`/`toId` follow the JUDGED orientation**, matching `from`/`to`. On a
+  `direction="<-"` write the relation runs target → source, so the entry
+  carries `direction: "<-"` and `fromId` is the connection's `to` — the two
+  halves of one entry never name different nodes (round-3 review, F2).
+- **`direction` is present ONLY on that reversed case**, and its absence is not
+  "no direction declared". The doors resolve an absent direction to the
+  per-op_type default (`bidirectional` for IMPL, `unidirectional` for NAND)
+  before the pair leg runs, and that resolved value is explicitly *not* a
+  declaration, so echoing it here would publish a provenance the caller never
+  gave. The field therefore means exactly one thing — "the judged ends are the
+  reverse of the argument order" — which is the fact a rollup needs to orient
+  `fromId`/`toId`, and it is withheld otherwise (round-4 review, F3; the example
+  above is a forward write and carries no such key). Read the operator/edge for
+  the stored direction.
+  ⚠️ **Which doors can carry it:** only a write whose direction is resolved AND
+  reversed — `create_direct_edge` and `create_operator`, reached directly or
+  through `link_entities`' `IMPL`/`NAND` and epistemic / `operator=True` arms. A
+  `create_edge` write — which is also `link_entities`' **plain-edge arm** — and a
+  `{"relation": …}` connection take no direction at all, so their entries can
+  never be reversed and never carry the key; `link_entities`' derivation and
+  provenance arms report NO entry (they judge no relation). ⛔ Read an absent key
+  as "the judged orientation is the argument order" — never as a missing field,
+  and never as "the caller declared no direction": the doors resolve a default
+  (`bidirectional`/`unidirectional`) and that value is deliberately NOT published
+  (round-5 review, F1; corrected by round-4 review, F3, which found the earlier
+  wording describing a payload the code no longer emits).
+- **A resubmission that mints nothing is not automatically a resubmission that
+  reports nothing — it depends on whether a DOOR ran, and the ABSORB arm is a
+  third case.** The operator route's exact-dedup arm writes no edge and calls no
+  door, so it carries no fresh judgement — the same reason `ids["connections"]` is
+  stable across a retry. ⛔ The **direct-edge** route is the opposite:
+  `_create_direct_edge` runs on every attempt and judges the pair whether or not
+  the MERGE created anything, so a `reify: false` connection that dedups
+  (`deduped: true`, `created.connections` unchanged) still carries its entry, so
+  THAT route's report is IDEMPOTENT — the same entry on the first write and on
+  every retry. ⛔ Scoped to that route: on the operator route the identical
+  resubmission reports NOTHING (pass 1's entry is not re-emitted, because no door
+  ran), so read stability as per-route, never as a property of the field — a
+  client diffing rollups across a retry must not read a vanished operator-route
+  entry as a graph change. Read the payload as "the pairs this pass JUDGED", never
+  as "the pairs this pass wrote": on the direct route the two differ exactly on a
+  dedup hit (round-8 review, P3, corrected by round-9 review — this bullet
+  previously stated the absolute "a resubmission that mints nothing reports
+  nothing", and then an equally absolute "relation_declarations is STABLE across a
+  retry"; the code contradicts both). ⛔ And the **partial-absorb** arm DOES write:
+  it completes an existing operator's input set with one edge per target it did
+  not already hold, so it judges exactly those newly wired targets and reports
+  them like any other write (round-5 review, P1 — this bullet previously claimed
+  the arm "writes no edge", which was false and left a caller growing an operator
+  uninformed about the pair it had just created).
+- **`warnings[].code` keeps the REVERSED and UNDECLARED states DISTINCT.**
+  A per-connection warning carries `code: "reversed_relation_pair"` when the
+  packs declare this predicate for the REVERSE pair, and
+  `code: "undeclared_relation_pair"` when they declare no relation for the pair
+  at all. `docs/ax/ax-principles.md` §2's rule — *"the reported state must not
+  flatten different failures into one label"* — governs here, and `code` is the
+  field a consumer reads without unrolling `relation_declaration`. (Round-2
+  review of PR #14284, F2: both arrived under one code before this, distinguished
+  only by `outcome`.)
+- **NOT a §3.2 warning key**, on purpose: §3.2 is a closed enumeration whose
+  members are mirrored into the upstream-authored skill, while this is a
+  structured report a client branches on. `warnings` stays the string list it
+  always was.
+
 ---
 
 ## 4. Verify your ingest
@@ -355,7 +513,7 @@ sub = sdk.recall_subgraph("01J8…", depth=2, completeness="core")
 # → {"nodes": […], "edges": […], "stats": {"node_count": …, "edge_count": …}}
 ```
 
-MCP: `tortoise_recall(seed=<id or topic>, depth=2, completeness="core")`.
+MCP: `tortoise_check_confidence(recall=True, seed=<id or topic>, depth=2, completeness="core")`.
 
 **Query points by kind / property:**
 
@@ -364,10 +522,11 @@ sdk.query("statement")                       # all statement points
 sdk.query(kind=None, status="draft")         # everything still gated
 ```
 
-MCP: `tortoise_query(kind="statement")` — ⚠️ **bounded**: the structural read returns at most
-`limit` rows (default 100), so it is NOT "all statement points" on a graph larger than one page.
-Walk `tortoise_query(kind="statement", offset=N, limit=100)` until `hasMore` is false for the whole
-population; `sdk.query(kind)` remains the unbounded SDK accessor. `tortoise_search(q="…")`.
+MCP: `tortoise_search_knowledge(mode="full_text", kind="statement")` — the door this
+section used to name (`tortoise_query(kind="statement")`) is **ARCHIVED** under #11609 lane P12,
+so it answers nothing at the boundary. ⚠️ **bounded**: a structural read returns at most `limit`
+rows, so it is NOT "all statement points" on a graph larger than one page — walk it with
+`offset=N` while `hasMore` is true; `sdk.query(kind)` remains the unbounded SDK accessor.
 
 **Audit what a bundle added:** `batch_id` round-trips through the whole
 bundle's artifacts — see [§16](#16-batch_id--audit). **planned:** a batch
@@ -397,7 +556,7 @@ callers get a `ValueError` subclass (`BundleValidationError`) with
 | 6 | Endpoint typing | `external endpoint 'ghost-id' does not exist`; `connection endpoint must be a Point/Subject/Object/Event endpoint, got a Source`; ``endpoint 'EVT-CORPUS-1' resolves to an Event node with no id … connection endpoints must address the node by its id`` | An operator connection endpoint must carry one of the four **epistemic** labels — `:Point`/`:Subject`/`:Object`/`:Event` — and be addressed **by node id**, on BOTH the operator route (reify:true / mitigation / part-whole → `create_operator`) and the direct-edge route (plain IMPL/NAND → `create_direct_edge`). That set is the one declaration `_INGEST_ENDPOINT_LABELS` (= `live.EPISTEMIC_LABELS`), read by both validation phases, and it is exactly what #7902 widened the two write primitives to (owner ruling #7813; `_find_operator` already collects the four, so Subject/Object endpoints dedup like Point/Event ones). A `:Source` (a document IS a `:Source`, D10 #5026), an operator-shaped Point, an operator-shaped **entity** item (top-level `is_operator` OR the `props={...}` spelling), a name whose bundle item is operator-shaped, a **merge target** that is operator-shaped (the node the write lands on: the sole name carrier, or — once a name has 2+ carriers, when the fold keys on the record's own `id` — the carrier that already holds the deterministic `(label, name)` id), and an Event that resolves only by `eventId` (not by node id) stay violations — the last because both primitives key on `id`, so accepting it would crash mid-write (partial mutation). ⚠️ The operator-shaped exclusion is an **ingest admission rule, not a `create_operator` contract**: `create_operator` accepts an operator-shaped endpoint and writes the edge, and `weights.py` deliberately prices operator-targeting edges (the doubled base weight for an operator whose target is an operator, and the NAND-against-an-operator case). `ingest()` is stricter than the primitive here ON PURPOSE — a bundle is a whole-graph write whose failure mode is a partial mutation, so the route refuses the shape rather than modelling it. Moving this rule into `create_operator` would remove a capability the engine prices: that is a decision to reopen, not a fixture to tighten. On the DIRECT route the same exclusion is the primitive's own contract (`create_direct_edge` refuses an operator endpoint outright), so nothing there is a candidate to reopen. Bundle-local refs to point items or to `type:"subject"`/`"object"`/`"event"` entity items are accepted, and the entity legs resolve against the **bundle** rather than one item, because step 3 writes the entity items in bundle order and the name merge applies `status` at mint and `SET n += $extra` (last declaration wins) for `is_operator`: a same-name item can carry the terminal `status` that mints the node, or an `is_operator` the merge writes onto the shared node — the last cleared by a later **persistable** `is_operator: false` under the same name (`null` and non-persistable values are dropped by the writer, so they clear nothing). The server-managed `outdated` flag is **not** a name-merge axis: it is refused on mere **presence**, on any point or entity item, referenced or not, on either route and in any item order, because both item writers (`create_point` for `points`, the entity writers for `entities`) reject it on presence and ingest writes every item before any connection. A `:Subject` item's `status` is the *other* writer refusal that is a property of the item alone: `create_entity(type='subject')` (reached through `create_subject`) validates it against `SUBJECT_STATUS_VALUES` for every item in bundle order before the name merge, so a value outside that set — or a non-string, or an explicit `null` — is refused bundle-wide on ANY entity item, referenced or not and on either route, while `:Object`/`:Event` statuses are stored verbatim and stay accepted — EXCEPT one that is **stored and cannot be evaluated** (an array): FalkorDB persists it and `create_direct_edge`'s `status in TERMINAL_EXCLUDED_STATUSES` frozenset test then raises `TypeError` **mid-write**, so an array status is refused bundle-wide at the `object`/`event` item whose write **creates** the node — an Event (append-only), or the FIRST item naming a `(label, name)` whose write is a pure MINT (no carrier at all, or 2+ carriers and none holds the canonical `(label, name)` id, since #8864/#8902 then key the merge on the record's own id). An item that MERGES is not refused: the SOLE name carrier (whatever id it currently holds — the name-keyed merge adopts it), a carrier holding the canonical id, or an earlier item in the same bundle that just created it. `status` is written `ON CREATE` only there, the declaration is dropped, and the holder's own stored array is what the direct-route leg below catches (`_entity_name_holders` returns the merge target's axes, a `merges` flag and the target's id), on both graph-read legs (an addressed node, or an existing name holder, carrying one), and — this is the scope limit — NOT on a `:Subject` item, where the vocabulary rule above already refuses every non-string and `create_subject` raises before anything is stored. A NON-persistable value (a dict, a set) is dropped by the writer and stays accepted; the refusal is scoped by `_status_is_stored_unhashable`, not by "not a string". Phase 1 reads each item's props at the depth its WRITE DOOR flattens (`_item_prop_at_depth`): TWICE for a `subject`/`object`/`event` item (step 3 relays `create_subject`/`create_object`/`create_event` → `create_entity`, each running `_coerce_props`), ONCE for a `document` item (`create_document` folds once and relays to the low-level `_create_entity`), and TWICE for a `points` item (`create_point` folds once, and its DEDUP relay into `update_point` folds again). The two `points` readers deliberately differ, because they decide different things: the gated check (row 9) is EAGER at the dedup depth (a refused declaration must be caught even when the second fold only happens on the relay, which over-rejects a double-wrapped `outdated`/non-draft status on an item that mints instead of relaying — fail-closed by design), while the Phase-2 draft default is at the MINT depth, because at the dedup depth it would skip the explicit `status="draft"` for an item `create_point` sees no status on and the point would be born **live** under the gate that promises draft. So `props: {"props": {...}}` is closed for **every** server-managed key this gate reads — `status`, `outdated`, `is_operator`, `is_episodic`, `sourceVersion*`, `__runId`/`_merge_run_id` — because each is read at its write door's own fold depth: `points` 2 and `subject`/`object`/`event` 2 are refused at level 2, while a `document`/`sources` item folds ONCE and therefore accepts a level-2 spelling (writer parity, not a hole). A third level is visible to neither reader nor writer. The residual is elsewhere and it is tracked: `_sanitize_props` refuses MORE than this gate owns — e.g. an ENTITY item's caller-supplied `id`, and belief props it rejects (`credibility`/`ep_alpha`/`ep_beta`/`baseline_set`/`baseline_source`) — so such an item passes Phase 1 and raises in step 3 with the earlier items committed. That list is EXAMPLES, not the closed set (#8755 carries it). A connection endpoint whose node id the bundle itself RE-ADDRESSES is refused: an entity item naming a holder ADOPTS it, and when that holder's stored id is not the deterministic `(label, name)` id the same write rewrites it, so any endpoint still naming the pre-write id would vanish mid-write (the refusal names both ids). A direct-route connection whose two endpoints resolve to the SAME node is a self-edge and is rejected — the comparison carries the label as well as the landing id, because a `:Subject` stub (`id=name`) and a legacy node on another label can share an id STRING while being two nodes. The comparison is on the landing id, not the name: a bundle-local entity ref lands on the node it merges onto — the MERGE TARGET's stored id when one exists (a name-keyed merge ADOPTS that node and REWRITES its id to `entity_name_id(label, name)`, so an external ref still naming the pre-write id is the same node), else the canonical id it mints — while an EXTERNAL ref lands on the id it names, so two carriers that share a name but hold different ids are two nodes and the edge between them is legal. **#7925 closed the #2062 asymmetry**: the direct route used to require plain Points while `create_direct_edge` itself admitted all four, so the same `(Subject)-[:IMPL]->(Object)` edge was writable through the SDK and refused by `ingest()`. Structure is unchanged by the widening — the endpoint-KIND gate (#8499) still reifies any pair with a plain `:Point` endpoint, so a Point-bearing plain IMPL becomes an operator (with a `point_mediated_route` warning) and an Object↔Object / Subject/Object / Event pair keeps the operator-less direct edge. Note: Event entity items are **append-only** — re-ingesting a full bundle mints a NEW Event occurrence (new id) and thus a NEW operator; dedup applies to id-stable external Event endpoints (re-ingest connection-only against the resolved id). |
 | 7 | Terminal endpoints | `endpoint '01J8…' is superseded/retracted — new direct edges to terminal points are rejected` | Point the connection at a live/draft point; supersede transfers are the mechanism to repoint. ⚠️ **#9173 — this guard is DIRECT-edge-scoped too:** it predicts a raise from `create_direct_edge`, which a **Point-bearing** pair never reaches (the endpoint-kind gate reifies it, and `create_operator` does not evaluate endpoint status), so a plain IMPL/NAND to a terminal Point is **accepted and committed** — no `reify: true` needed. any non-Point-bearing pair (`:Object`/`:Subject`/`:Event`; only `:Point` triggers the gate) keeps the refusal — `Object↔Object` is the common case, not the only one. ⚠️ **The KEY-identity leg is NOT route-scoped and must not be made so (#8400).** A `points` item whose `key` a TERMINAL point holds is refused on EVERY route and whether or not any connection references it: `create_point`'s key-first dedup resolves that point whatever the content and FOLDS onto it, so the write MUTATES a retracted/superseded node rather than wiring an edge to it — which is the axis `#9173` scoped, and the reason this one is a *point-write* prediction, not a `create_direct_edge` one. Remediation is an OUT-OF-BUNDLE `create_point(..., key=<a FRESH key>, dedup=False)` — `dedup=False` with the SAME key mints a second CARRIER of one key, the state #6110 exists to prevent — and NOT a supersede-transfer: `supersede_point` transfers edges and stamps `status`/validity/decay, and never writes `key`, so the retired holder still holds the key and the key-first fold resolves it again (the dead clause this row used to offer as a remediation, #9819 review P2). `dedup` is not an ingest item field at all: ingest hard-codes `dedup=True`, so a top-level `dedup` on an item is **refused in Phase 1** (`dedup is not a bundle item field …`, a zero-mutation refusal; before that it collided as a duplicate keyword argument and raised a raw `TypeError` mid-write, after step 1 and any earlier point item had committed), and the nested `props:{"dedup":…}` spelling is shadowed by that top-level `True` under `_coerce_props`' presence precedence and then popped, so it is a silent no-op and must not be read as an in-bundle escape. A fresh key alone does not avoid the *content* fold, because the resolution is key-first-then-content. ⚠️ **The bundle's OWN item order is covered too:** a `points` item whose key an EARLIER item of the same bundle mints terminal (`status` in the terminal vocabulary, reachable only under `promotion_policy="auto"` — row 9 refuses it under `gated`) is refused by bundle-order simulation (`minted_terminal` in `_check_endpoints`), not by a graph read, because the key-first fold would land on a point this same bundle creates terminal and stamp it. ⚠️ **The bundle-order simulation is FIRST-WRITER-WINS on BOTH identities (#9819 review P1):** a repeated key is NOT a violation by itself (only a key minted TERMINAL is refused, above), so a bundle that re-runs one key with recomputed content — the #6110 path a timed-out write forces a caller down — is legal; `create_point` resolves the KEY first, so every later item under that key folds onto the first by key and writes NO content. `minted_keys` records each minting item's key so the simulation knows that, and an item whose key folds there records no content mint: without it the simulation recorded a CONTENT mint the writer never performs, that phantom record suppressed the terminal record of the item that DOES mint that content, and a following item folded onto a bundle-minted TERMINAL point with Phase 1 certifying the bundle — measured (`[{key: K, content: A}, {key: K, content: B}, {content: B, status: "retracted"}, {content: B, props: {confidence: 0.9}}]` committed and the minted retracted node came back with `batch_id` stamped and the prop written). The mirror was an over-reject from the same root: a key-folding item that declares a terminal status mints nothing terminal (`create_point` pops the declaration before its dedup branch, #1905), so recording it refused the next item under that key for a mint that does not happen. Both directions are pinned by `test_an_item_whose_KEY_folds_mints_nothing_on_the_content_axis` and `test_a_key_fold_declaring_a_terminal_status_is_not_a_terminal_mint`. ⛔ **…AND “THE KEY IS FREE” IS NOT “THIS ITEM WRITES IT” (#9819 review P1, round 9):** `minted_keys` is recorded only on POSITIVE evidence — the item MINTS (its CREATE stores the key), or it content-folds onto a node that holds no OTHER key (the fold applies the key through `update_point`, which is the #6110 “a content hit adopts the key” path, now *predicted* rather than assumed). `create_point` **pops** a supplied key when its content fold resolves a point that already holds a different one, so an item can leave the key unheld while a phantom record claimed it — and every later item keys its `_key_folds_here` decision off that record, so the phantom suppressed **all** of their records, the terminal mint of the item that really mints it included, and a third item key-folded onto that point with Phase 1 certifying the bundle. The fold target's stored keys are read off the SAME batched content read (`_terminal_content_candidates` projects `n.key`; `_content_candidate_resolution` answers `fold_target_keys`), and a fold onto a node an EARLIER item minted is answered from `minted_content_keys`, because that node is invisible to the graph read. ⛔ **…and a key-folded item is NOT judged on its CONTENT (#9819 review P2):** the writer resolves the key FIRST, so an item whose key an EARLIER item of this same bundle already holds folds by key and never reaches its content leg — the committed-holder arm one snapshot later, since the graph read predates every item's write. `_key_folds_here` is therefore settled in the KEY leg and the content leg is SKIPPED for it, exactly as the committed-holder arm skips it; only AFTER the bundle-order TERMINAL-key arm above, so a key an earlier item minted terminal stays refused. Judging its content instead refused bundles the writer COMMITS — `points[0]` mints `(K, X)`, `points[1]` re-uses `K` carrying content that matches a STANDING terminal point the fold never touches — with remediation ("mint … with DIFFERENT content") that cannot apply to the shape. Pinned by `test_an_item_that_key_folds_in_bundle_does_not_run_the_content_leg`. ⚠️ The TERMINAL record is now gated on the item actually minting (`_key_writes_here and _mints_here`), not on the key half alone: a terminal-declaring item that content-folds mints nothing, so the next item under its key was refused for a mint that never happens. ⚠️ Residual, disclosed: when SEVERAL live points share one content identity and DISAGREE about the key, the writer's pick among the duplicates carries no `ORDER BY`, so which node the fold lands on is undecidable at Phase-1 time and the guard answers the fail-closed one (“the key may be dropped”) — the same posture as the content leg's “ANY terminal holder” rule, and here it can refuse a bundle whose key would in fact have landed. Pinned by `TestAFreeKeyIsNotAKeyThisItemWrites` (both fail-open shapes and both over-reject controls). ⚠️ **…and that record asks the WRITER's question, not the RESOLVER's (#9819 review P2):** the two readers of an item's `key` use two different tests on purpose — `_item_dedup_key` returns a key only when it `.strip()`s to something, and returns it NORMALISED to `_key_seek_term(val)` — the term the seek sends (#10481) — which agrees with the resolver on the VALUE but — since #10481 — no longer mirrors the resolver's own path (`create_point`'s `_has_key` is a `.strip()` PRESENCE test that hands `_resolve_dedup_hit` the RAW value, and the trim happens inside `_find_points_by_key`), while `_item_stored_key` answers what the minted NODE holds, which `create_point`'s fold tests for plain TRUTHINESS (`isinstance(_existing_key, str) and _existing_key`). Nothing on the write path strips or refuses a blank key, so `key="  "` IS stored and DOES pop a later item's supplied key; reading the stored side with the resolver's test recorded "the mint wrote no key", which made a later item's key look applied while the writer popped it — the same fail-open, re-entered through the mismatch, one function away from the record. Both readers take the value from one `_item_supplied_key`, so `_coerce_props`' PRESENCE precedence (a top-level `key: None` shadows a nested `props["key"]`) cannot fork, and the graph side (`keys_by_hash`) already answered with truthiness for the same reason. Pinned by `test_a_whitespace_only_STORED_key_is_not_a_free_key`, `test_create_point_stores_a_whitespace_only_key` and `test_the_stored_key_and_the_resolver_key_answer_different_questions`. ⚠️ The `strip()`-versus-truthiness gap at the WRITE boundary itself is NOT closed here and must not be closed by a lane: a padded-but-real identity is a RECORDED POSITION (#9599's body) whose trim/refuse/verbatim answer is an OPEN OWNER QUESTION (#9599 comment 6342343424), and the blank half was ruled for session ids and container ids only (`tortoise/ids.py::session_id_refusal`, `projection._writable_container_id`) — not for `Point.key`. **#10481 FIXED the SEEK half of that mismatch**, so this row now describes the remaining position rather than the seek: `key` is index-backed and the engine indexes the TRIMMED term, and `_find_points_by_key` now sends `_key_seek_term(key)` (`tortoise/sdk.py::_key_seek_term`, the engine's six-character trim set) — so a padded key **IS** found by its own spelling, two `dedup=True` writes of ONE key **FOLD** onto one carrier, and the STORED value stays the caller's bytes (the fix normalises the SEARCH TERM only, which is exactly what leaves #9599's position and the owner question above intact). What it did NOT close, and what this row does not decide, are the two non-seek surfaces of the same mismatch — the key-PRESENCE gates (a blank-ish key the engine indexes verbatim is treated as ABSENT) and a padded READ by `query(key=…)`, which still returns nothing while the writer folds — filed as **#11044**, together with the blank-key sibling of the question above. ⛔ Do not read the seek fix as closing the `strip()`-versus-truthiness gap: the WRITE boundary and the presence gates still use Python's class. ⛔ **Every bundle-order record keys the MINTED node by its STORED `pointKind` and looks it up by the later item's POSITIONAL one (#9819 review P2):** `create_point`'s props passthrough can carry `pointKind` itself and it WINS over the positional kind on the node, while the writer's dedup QUERY scopes by the positional kind (`_resolve_dedup_hit` / `_find_points_by_key`) — so one kind used for both sides failed OPEN when the two differed, and over-rejected the mirror shape. `_item_stored_point_kind` is that second home; `_item_point_kind` keeps answering for the lookups. ⚠️ **The CONTENT-identity leg is now unconditional too (#9819), and this is NOT #9173's route-scoping reopened:** a `points` item whose CONTENT matches a terminal point (or whose content an EARLIER item of the same bundle mints terminal, `minted_terminal_content`) is refused on EVERY route and whether or not any connection references it — `create_point`'s key-first resolution falls through to CONTENT when the item carries no key or its key is a MISS (#6110), and that content fold reaches `_stamp_batch_id` on the operator route exactly as it does on the direct route, so scoping it by route scoped it out of existence. Before #9819 a fresh key (or none) with the same content as a retracted point folded onto it and stamped `batch_id` / moved `updatedAt`, with `status` left `retracted` — the #8400 "terminal point mutated" hazard, measured. **OVERRIDES:** the pre-#9819 content-fold-is-legal reading of #9173 — the `create_direct_edge` scoping governs the edge (wiring an operator to a terminal point stays legal), and the POINT WRITE is a separate axis #9173 never decided; closing it accepts the over-block of re-ingesting a bundle that legitimately includes an already-retracted point, which is the fail-closed direction. ⚠️ **That over-block is WIDER than "the bundle re-states the retracted point", and the width is deliberate (#9819 review P2):** when SEVERAL points share one content — a LIVE one and a terminal TWIN — the writer's pick among the duplicates is unspecified (its hash query carries no `ORDER BY`), so this leg refuses whenever ANY resolved holder is terminal rather than betting on which one the fold lands on. A bundle whose content would in fact have folded onto the LIVE twin is therefore refused, and the refusal names *a* terminal holder that need not be the node the writer would have used. Same conservative posture, same reason, as the key leg's "ANY terminal key holder" rule above. The caller's fix is the ordinary one: give the new claim DIFFERENT content, minted OUT-OF-BUNDLE with `dedup=False`. ⛔ **Retracting or superseding the collided row does NOT remedy it** (#9819 review P2): `supersede_point` transfers edges and stamps `status`/`outdated`/`validTo`/`expiredAt`/`decay` and never rewrites `content`, `content_hash` or `key` (its only mutation of the old node is that single `SET`), while the dedup predicate carries no status/validity conjunct — so the retired row stays the hash-present holder of that content and the very next ingest of it is refused again. Pinned by `test_retiring_the_collided_row_does_not_clear_the_content_identity`. |
 | 8 | Conflicting duplicates | `same-pair IMPL connections with differing direction/confidence are ambiguous`; label / direction / mitigation-reason conflicts | Identical duplicates are cleanly deduped; **conflicting** duplicates are rejected fail-closed. Unify the conflicting attribute, or use label-differing pairs. ⚠️ **#8623 — the LABEL arm is route-scoped:** it applies only where the pair is genuinely direct (a same-pair direct edge MERGEs on `(src, tgt, type)`, so the second would silently overwrite the first's label). A **Point-bearing** pair takes the operator route (the endpoint-kind gate, #8499), whose dedup key INCLUDES `label`, so label-differing same-pair connections between Points are **accepted and commit as two operators** — no `reify: true` workaround needed. |
-| 9 | any effective status other than `"draft"` under gated (case variants, `props:{...}` nesting, terminal statuses) | `status:'X' is not allowed under promotion_policy 'gated'` | Use `promotion_policy="auto"` for explicit live, or keep draft and promote via `tortoise_update_point(status="live")` (the interim promotion route — see [§11](#11-promotion--ep)). |
+| 9 | any effective status other than `"draft"` under gated (case variants, `props:{...}` nesting, terminal statuses) | `status:'X' is not allowed under promotion_policy 'gated'` | Use `promotion_policy="auto"` for explicit live, or keep draft and promote via `tortoise_update_knowledge(id, props={"status":"live"})` (the interim promotion route — see [§11](#11-promotion--ep)). |
 | 10 | `batch_id` in bundle | `batch_id is server-managed and cannot be set on bundle items` (**planned**) | Remove it; the server computes and stamps it. |
 | 11 | `c_cal` on a bundle item | `c_cal is calibrated-pipeline-write-only` (**planned**) | Never send `c_cal` through ingest; calibrated confidence is written only by the calibration pipeline. |
 | 12 | `quote` over cap | `quote exceeds 200 characters` (**planned**, Phase 1) | Truncate the provenance quote to ≤200 chars. |
@@ -662,12 +821,12 @@ Additional posture rules:
 
 **Known non-gated promotion surfaces (A0 is ingest-scoped; tracked as follow-up):**
 The Q2 gated default applies to the `ingest` surface (SDK + MCP `tortoise_ingest`).
-Direct primitives remain explicit promotion routes and are NOT gated: `tortoise_create_point(
-props={"status":"live"})`, `tortoise_create_operator` (calls `create_operator` with the
+Direct primitives remain explicit promotion routes and are NOT gated: `tortoise_create_entity(
+type="point", name=<content>, props={"status":"live"})`, `tortoise_link_entities` (calls `create_operator` with the
 `promote_source=True` default — it fills in a never-set source status on first edge, never an
 explicit draft, #1088), and the SDK promotion/commit primitives (`sdk.promote_point`,
 `sdk.supersede_point`, `sdk.retract_point`;
-MCP-layer promotion routes through `tortoise_update_point(status="live")`). Flipping `create_operator`'s default / exposing `promote_source` on
+MCP-layer promotion routes through `tortoise_update_knowledge(id, props={"status":"live"})`). Flipping `create_operator`'s default / exposing `promote_source` on
 the MCP tool is tracked as a follow-up so the system-wide default matches the ingest contract.
 
 **Promotion-EP conditional line (operative — GATE-2 Q6 approved):**
@@ -686,7 +845,7 @@ the MCP tool is tracked as a follow-up so the system-wide default matches the in
   connection takes neither `confidence` nor `weight` ([§13](#13-acceptance-surface-breaks--migration-lines)
   row 4, #9749), because `create_operator` has no edge attribute to store them on.
 - **Promotion is explicit, never automatic under gated.** Draft→live happens
-  only via promotion — today via `tortoise_update_point(status="live")`
+  only via promotion — today via `tortoise_update_knowledge(id, props={"status":"live"})`
   (the interim route; guarded draft→live), and via the dedicated promote
   tools when they ship.
 

@@ -506,9 +506,13 @@ def test_the_exported_ROUTE_seams_are_the_ones_the_class_claims_are_used():
     reason must NAME at least one exported seam. What this CANNOT see — because a reason usually
     cites more than one seam, so `any(...)` stays satisfied when a co-named seam is dropped — is the
     FALSE-HOLD direction (a writer whose body reached only the dropped seam stops being credited).
-    That direction is pinned where it is observable, in `tests/test_dod_5090_probe.py::
-    test_a_seam_REMOVED_from_the_export_holds_the_declarations_that_need_it`, so this test's claim
-    is the weaker one it actually asserts.
+    ⛔ THAT DIRECTION IS NOW PINNED BY NOTHING. It used to be observable through
+    `tests/test_dod_5090_probe.py::test_a_seam_REMOVED_from_the_export_holds_the_declarations_that_need_it`,
+    which went with the #14544 B-arm cut (PR #14544 review F2): `monkeypatch`ing `probe.route_calls`
+    to drop a seam must still HOLD the row, and no test asserts that now. Recorded here so a reader
+    does not infer coverage from this file — restoring that arm is the fix, and it needs the
+    `_row_one_fixture` / `_gated_writer` / `_declared` / `_registered_population` helpers that were
+    cut with it.
     """
     seams = register.RECOGNISED_PRODUCER_SEAMS
     assert seams, "an empty seam set would corroborate every route claim"
@@ -1213,9 +1217,12 @@ def test_the_AST_bought_population_is_the_one_the_register_names():
     """The register's OTHER population sentence, held to the standard it applies 30 lines above.
 
     The bullet closes with "the writers whose membership the AST pass actually bought are
-    `api::add_point`, `consistency::_graph_fingerprint`, `sdk::_index_gate_read` and
-    `sdk::_write_capture_turns` (the four named at the start of this bullet), and nothing else".
-    Nothing re-derived it — the four names appeared in a docstring and nowhere else — so a FIFTH
+    `api::add_point`, `consistency::_graph_fingerprint` and `sdk::_index_gate_read` (the three
+    named at the start of this bullet), and nothing else". (`sdk::_write_capture_turns` WAS a
+    fourth until `#14552` changed its row build to spell the vector through an
+    `embedding`-named local, so the regex explains its membership now and the AST arm does
+    not — the addendum right after the sentence says so.)
+    Nothing re-derived it — the names appeared in a docstring and nowhere else — so a further
     container-key-only writer would have been discovered, forced to declare, and this "and nothing
     else" would have silently become false. That is exactly the rot the enumeration one line above
     is pinned against, and the register's own argument for pinning it ("a pin can read it, not
@@ -1235,7 +1242,7 @@ def test_the_AST_bought_population_is_the_one_the_register_names():
         f"merely hold the shape for another reason: {anchor!r}"
     )
     # The same token reader the CALL-population arm uses: the enumeration is the maximal run of
-    # backticked `module::symbol` tokens after the anchor, and `(the four named …)` ends it.
+    # backticked `module::symbol` tokens after the anchor, and `(the N named …)` ends it.
     separator = re.compile(r"[\s,:()]*(?:and\s+)?`([A-Za-z_][\w.]*)::([A-Za-z_]\w*)`")
     stated: list[tuple[str, str]] = []
     position = start + len(anchor)

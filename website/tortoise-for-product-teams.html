@@ -23,8 +23,10 @@
 
        COPY is the owner's prose from
        `A Superbrain for Founders & Product Teams.pdf`, reproduced VERBATIM,
-       with THREE departures — departures 1-2 RULED ON #13645, departure 3 is
-       #13696 item 4 — recorded here so these are decisions and not assertions:
+       with FIVE departures — departures 1-2 are the TYPO ruling, departure 3 is
+       #13696 item 4, and departures 4-5 are the owner's OWN EDITS of
+       2026-11-23 (#13645 items 2-5) — recorded here so these are decisions and
+       not assertions:
 
        1. page 2 — "make decision" is written "make decisions";
        2. step 03 — "super intelligence" is written "superintelligence";
@@ -36,6 +38,9 @@
           reverted an earlier correction with "the copy stays verbatim until
           the ruling is ON the artifact". The ruling is now on the artifact, so
           copy and pin move together, as that revert required.
+          ⚠️ Departure 5 below REPLACED step 03's paragraph, so the two-word
+          spelling no longer appears on this page at all. The ruling stands for
+          anyone restoring that paragraph; it is not evidence of a live typo.
 
        3. the onboarding heading — the owner asked for the trailing full stop
           to go (#13696 item 4), so it reads "Onboard in 5 minutes, without
@@ -45,6 +50,23 @@
           pinned by `test_the_pdfs_two_typos_are_absent_from_the_rendered_page`
           rather than left to a comment.
 
+       4. the compute beat — the owner added a TITLE, "Organisational
+          Intelligence", and changed "this context" to "your context" (#13645
+          items 2-3). The title is an ADDITION, not a correction: the PDF opens
+          that beat with the claim alone, so it read as a continuation of the
+          intro above it.
+
+       5. step 03 — the heading is "03 · Reason & Learn" and the BODY is the
+          owner's new sentence: "Thanks to an algorithm inspired by
+          interconnected prediction markets, Tortoise can compute hundreds or
+          even millions of data points, calculating confidence with business
+          logic and learning from new evidence." (#13645 items 4-5). The PDF's
+          step-03 paragraph no longer appears on this page at all, so restoring
+          it is now a revert of an OWNER EDIT rather than a return to verbatim.
+
+       Departures 4-5 were relayed onto the artifact as a decision, not left in
+       a conversation:
+       https://github.com/daniel-ospina/tortoise/issues/13645#issuecomment-7108810457
        Copy is verbatim everywhere else.
 
        PRICING is forked from /tortoise as the PDF instructs, and renders from
@@ -52,6 +74,15 @@
        The pricing block below is byte-identical to product.html's on purpose —
        `tests/test_website_static.py::TestPricingSourceIsShared` asserts the two
        pages agree, so a price cannot change on one page only.
+
+       The CARD CSS is page-scoped, and it carries a fix the MARKUP does not:
+       the four CTAs share one baseline since the owner's 2026-11-23 report.
+       That report is item 6 of the same relayed decision
+       (https://github.com/daniel-ospina/tortoise/issues/13645#issuecomment-7108810457),
+       recorded there because a screenshot filename is not a decision — item 6
+       is NOT one of the copy departures above, and its `OVERRIDES:` line does
+       not reach this CSS. `/tortoise`'s cards are deliberately left as they
+       are; see the comment on `.pricing-card` for what to do if that changes.
 
        TRACKING: PostHog, consent-gated through the existing `/consent.js`; the
        three named events and the campaign tags are in the script at the bottom
@@ -171,8 +202,28 @@
     .pricing-toggle button.active { background: var(--accent); color: #04121a; border-color: var(--accent); }
     .pricing-toggle .badge { display: inline-block; font-size: 0.625rem; font-weight: 700; padding: 0.125rem 0.375rem; border-radius: 9999px; background: var(--green); color: #04121a; margin-left: 0.375rem; }
     .pricing-grid { display: flex; justify-content: center; gap: 1.5rem; flex-wrap: wrap; max-width: 1100px; margin: 0 auto; }
-    .pricing-card { background: #0d1a2d; border: 1px solid #1e293b; border-radius: 1rem; padding: 1.75rem; position: relative; max-width: 250px; flex: 1; min-width: 230px; transition: border-color 0.2s; }
-    .pricing-card.popular { border: 2px solid var(--accent); }
+    /* ⛔ FLEX COLUMN so the four CTAs share ONE baseline (#13645 item 6 — the
+       owner's 2026-11-23 pricing-CTA report, recorded on
+       https://github.com/daniel-ospina/tortoise/issues/13645#issuecomment-7108810457
+       because the screenshot itself is outside this repo). `.pricing-grid`'s default
+       `align-items: stretch` already gives the four BOXES one height, so the
+       defect was where the CTA sat INSIDE its box, not the box: measured at
+       1440x900 before this rule, the `.btn` tops read 675.58 / 675.58 / 697.05 /
+       745.78 — three distinct baselines, 70.2px apart — while every card ran
+       304.33 -> 815.72. `margin-top: auto` on `.btn` (below) absorbs each card's
+       leftover height, so every button lands on the same y to the hundredth of
+       a pixel whatever its tier's copy length.
+       ⚠️ Page-scoped on purpose: `/tortoise` shares the pricing SOURCE and the
+       card MARKUP with this page, not this page's card CSS, and the owner's
+       instruction was that `/tortoise` must not change. If that page's cards are
+       ever aligned too, move the two declarations into both `<style>` blocks
+       together rather than editing one. */
+    .pricing-card { display: flex; flex-direction: column; background: #0d1a2d; border: 1px solid #1e293b; border-radius: 1rem; padding: 1.75rem; position: relative; max-width: 250px; flex: 1; min-width: 230px; transition: border-color 0.2s; }
+    .pricing-card.popular { border: 2px solid var(--accent); /* the 2px border eats ONE more px at the bottom than the siblings' 1px, so
+       the popular card's CTA would land 1px high and the four baselines would
+       not be equal (measured 744.78 vs 745.78 at 1440x900). Give the inset
+       back — the border still reads 2px, the four buttons share one y. */
+      padding-bottom: calc(1.75rem - 1px); }
     .popular-tag { position: absolute; top: -0.75rem; left: 50%; transform: translateX(-50%); background: var(--accent); color: #04121a; font-size: 0.75rem; font-weight: 600; padding: 0.25rem 1rem; border-radius: 9999px; white-space: nowrap; }
     .pricing-card h3 { font-size: 1.1rem; margin-bottom: 0.4rem; color: var(--text); }
     .price { font-size: 2rem; font-weight: 700; color: var(--text); }
@@ -188,7 +239,7 @@
        script swaps the markup. */
     .feature .ck { color: #4ade80; flex: 0 0 0.9rem; width: 0.9rem; text-align: center; font-weight: 700; }
     .feature .muted { color: var(--text-dim); opacity: 0.7; }
-    .pricing-card .btn { display: block; text-align: center; background: var(--accent); color: #04121a; padding: 0.6rem 1rem; border-radius: 0.5rem; text-decoration: none; font-weight: 600; font-size: 0.85rem; transition: background 0.2s; }
+    .pricing-card .btn { margin-top: auto; display: block; text-align: center; background: var(--accent); color: #04121a; padding: 0.6rem 1rem; border-radius: 0.5rem; text-decoration: none; font-weight: 600; font-size: 0.85rem; transition: background 0.2s; }
     .pricing-card .btn:hover { background: var(--accent-hover, #0891b2); }
     .pricing-card .btn.secondary { background: #1e293b; color: var(--text); }
     .pricing-usage { text-align: center; color: var(--text); font-size: 0.85rem; margin: 1.75rem auto 0; }
@@ -397,6 +448,35 @@
       object-fit: cover; display: block;
       background: #060b14;
     }
+    /* ── Fullscreen: LETTERBOX, do not crop ───────────────────────────────
+       `cover` above is right for the 224px-wide 9/16 frame and wrong the
+       moment the element fills a landscape screen. The clip is vertical
+       (720x1280), so a 16:9-ish fullscreen box crops 64.8% of its height to
+       keep the width filled — measured at 1440x900: the fullscreen element is
+       1440x900, `cover` scales the footage to 1440x2560, and only 900 of those
+       2560 px (35.2%) stay inside the box. `contain` instead scales to
+       506.25x900 and letterboxes it, so the whole frame is visible.
+       ⛔ SCOPED TO FULLSCREEN ON PURPOSE — `cover` and the `.frame` box are
+       untouched, because the owner ruled the inline appearance correct and it
+       must not change (measured identical before/after at both 1440 and 390).
+       ⛔ ONE RULE PER SPELLING, NEVER A COMMA LIST (#15049 F1).
+       `#video:fullscreen, #video:-webkit-full-screen { … }` looks like "both
+       spellings" and is a trap: a selector LIST is all-or-nothing, so an
+       engine that cannot parse ONE member drops the WHOLE rule. Firefox has
+       parsed `:fullscreen` since 64 and has never accepted the prefixed form,
+       so the combined prelude would be discarded there — `cover` survives and
+       the crop above stays live on the largest non-Chromium engine, invisible
+       to any Chromium measurement. An unknown member can only kill its own
+       rule if each spelling gets its own. (`:is(:fullscreen,
+       :-webkit-full-screen)` is the other correct form — its list is
+       forgiving — but two plain rules need no support argument.) An engine
+       that knows NEITHER drops both rules and keeps `cover`: the pre-fix
+       behaviour, never something worse.
+       `background: #000` is the letterbox itself: the pillar bars are the
+       element's own background showing through, and #060b14 (the inline
+       near-navy) reads as a smudge rather than as a bar. */
+    #video:fullscreen { object-fit: contain; background: #000; }
+    #video:-webkit-full-screen { object-fit: contain; background: #000; }
     /* The overlay is a real <button>: keyboard-focusable, and the video file
        itself is not fetched until it is activated. */
     .overlay {
@@ -448,7 +528,7 @@
        against `.lead`'s own font: with the serif clamp on `.lead` that is
        ~710–780px, `min()` picks the flat 660px, and the intro's first line is
        54px wider than — and, every box being flex-centred, ~27px left of — the
-       605.6px prose beneath it. That IS owner item 3's defect, one element up.
+       605.6px prose beneath it. That IS #13696 item 3's defect, one element up.
        (Measured at 768×900 in headless Chrome: `.lead` 660px at 20.8px, the
        paragraph 605.625px at 13.6px. #14020 review P1.)
 
@@ -661,9 +741,16 @@
       /* ⛔ DO NOT touch `#beat-hero`'s padding-top here. The 5rem is the hero's
          ONLY clearance from the fixed Login pill (`top:0; padding:18px 24px`,
          so the button occupies y 18–54.4). Short viewports (≤820px tall) fire
-         the escape hatch two blocks down, which top-aligns the beat, so the
-         padding IS the clearance at every phone height — reducing it to 2rem
-         put the h1 at y=33 and painted the first line UNDER the button
+         the escape hatch two blocks down, which CENTRES the beats whose copy
+         fits and starts an overflowing one at its own padding-top — so the
+         padding below is the floor at every phone height, and the hero is the
+         beat that reaches it first. Measured at this head: at 375x764 its
+         687.95px of copy overflows a 652px box, so its auto margins resolve to
+         zero and the h1 rides the padding at y=80; at 375x812 the same copy
+         FITS a 700px box, the margins share 6.03px a side and the h1 sits at
+         y=86.03. Both clear the button's 54.4.
+         Reducing it to 2rem put the h1 at y=33 and painted the first line
+         UNDER the button
          (26.7x21.4px overlap at 375x812, and only +1.0px clearance at 390x844
          against +25.0px before). The vertical room this beat needs is taken
          from the video below instead, which is the block that makes the
@@ -677,7 +764,7 @@
          shared `min(660px, 74ch)` for the whole 670–760px band: at 760 the grid
          box was 660 against a 605.9px prose box (+54.1px, 27.1px out on each
          side). It is inherited now, so the grid matches the prose at every
-         width — that is owner item 3, and it was still broken here. */
+         width — that is #13696 item 3, and it was still broken here. */
       .outcomes {
         grid-template-columns: 1fr;
         justify-content: stretch;
@@ -702,13 +789,78 @@
        video alone is 398px — so the hatch is widened from product.html's 520px
        (`test_each_tall_beat_declares_the_css_escape_hatch` only floors it at
        480px) and extended to every beat whose copy can exceed a landscape
-       phone's viewport. `justify-content: flex-start` + `overflow-y: auto` lets
-       the stack scroll instead of clipping. */
+       phone's viewport. `overflow-y: auto` is what lets the stack scroll
+       instead of clipping.
+
+       ⛔ THE GROUND IS CENTRED BY AUTO MARGINS, NOT BY THE HATCH'S `flex-start`.
+       A bare `flex-start` aligned EVERY beat to `padding-top` whenever this
+       breakpoint fired — not only the beats that overrun it — and the
+       breakpoint fires on essentially every phone in portrait, because 820px is
+       measured against the CSS viewport AFTER browser chrome (a 390x844 phone
+       reports ~675px once the address bar is up). So the hatch was choosing the
+       layout for the whole page.
+
+       Measured before this at 375x812 (the hatch's own arm), content riding at
+       y=32 in a box with 748px of room: #beat-onboard 169.2px of copy with
+       590.8px empty below it, #beat-ingest 153.9px with 606.1px empty, and every
+       beat's title box at y=32 — 22.4px UNDER the fixed Login pill's bottom edge
+       (`padding: 18px 24px`, so its button ends at 54.4), i.e. 567-1750px² of
+       painted overlap on five of the seven beats. The intro tween
+       (`gsap.fromTo(el, { opacity: 0, y: 20 })`) then carries the title to y=52
+       mid-animation, which is the 2.4px / 61-187px² frame the screenshots
+       captured; both are measured, and the at-rest one is the worse of the two. That is the owner's "title+body
+       appears too high … looks weirdly cropped … instead of centre on the
+       screen": not clipping, top-alignment plus the radial `#vignette`, which
+       is transparent only inside its central 55% and therefore dimmed the copy
+       it pushed into the top band.
+
+       WHY NOT `justify-content: safe center` HERE, which is what the base
+       `.beat` rule uses. Because `safe` cannot express this on a browser that
+       does not really support it, and the ORDER trick does not rescue that:
+       Chrome before 115 RECOGNISES the value but ignores the modifier (MDN
+       BCD: `version_added` 115, note "Before version 115, this value is
+       recognized, but has no effect"; Safari has no `safe` support before
+       17.6, and on a phone-facing page that is the larger exposure), so it
+       KEEPS the declaration, applies it as a plain `center`, and the
+       `flex-start` written above it never runs. On that band the hero would be
+       centred unsafely: the copy start is pulled 78.47px ABOVE its content box
+       ((687.95 - 531) / 2, measured 78.47) into the 80px `padding-top`, the h1
+       lands at y=1.53 and paints 2844px² under the Login pill at 375x643, and
+       the BOTTOM 46.5px is what is cut off at `scrollTop 0` — the overflow goes
+       both ways, which is worse than the bug being fixed. Auto margins have no support band: they absorb the
+       free space when there is any and resolve to zero when there is not, which
+       IS `safe center`'s predicate, in every engine.
+
+       The hero keeps its `padding-top: 5rem` clearance in BOTH arms of the
+       auto-margin predicate, and the margins are what decide which arm you get.
+       Where the copy OVERFLOWS the margins resolve to zero and the h1 rides the
+       padding: measured at 375x764, 687.95px of copy in a 652px box,
+       `margin-top/bottom` 0px, h1 top 80. Where it FITS the margins share the
+       free space instead: at 375x812 the same copy is 687.95px in a 700px box,
+       margins 6.03/6.02, h1 top 86.03. Both clear the Login pill's 54.4; the
+       difference is only that the copy is centred rather than top-pinned. */
     @media (max-height: 820px) {
       #beat-hero, #beat-intro, #beat-compute, #beat-ingest, #beat-organize,
       #beat-reason, #beat-onboard {
-        justify-content: flex-start; overflow-y: auto;
+        justify-content: flex-start;
+        overflow-y: auto;
       }
+      /* Centred when the copy FITS, `start` when it OVERFLOWS — without the
+         `safe` keyword. Chrome before 115 RECOGNISES `safe center` but ignores
+         the modifier (MDN BCD: `version_added` 115, note "Before version 115,
+         this value is recognized, but has no effect"), keeping the declaration
+         and aligning unsafely — so the `flex-start` written above it never runs
+         and the ORDER trick is dead on that band, which is the whole argument
+         against it. (Safari is a different case: it has no `safe` support before
+         17.6 and DROPS the declaration, so there the fallback WOULD work — and
+         the base rule's plain `center` is what an unguarded `safe center` would
+         leave behind for an over-flowing beat. The auto margins need neither
+         engine's behaviour to be right.) Auto margins
+         have no such band — they absorb the free space when there is any and
+         resolve to zero when there is not, which is exactly `safe center`'s
+         predicate. */
+      #beat-hero > :first-child, #beat-intro > :first-child, #beat-compute > :first-child, #beat-ingest > :first-child, #beat-organize > :first-child, #beat-reason > :first-child, #beat-onboard > :first-child { margin-top: auto; }
+      #beat-hero > :last-child, #beat-intro > :last-child, #beat-compute > :last-child, #beat-ingest > :last-child, #beat-organize > :last-child, #beat-reason > :last-child, #beat-onboard > :last-child { margin-bottom: auto; }
       /* The video is 398 px tall at its 224 px width — taller than a landscape
          phone's whole viewport, so on a short window it is what pushes the CTA
          out of reach first. Capping it here keeps the copy on the first screen
@@ -781,7 +933,12 @@
 
     <!-- ══ 3. Compute claim + the ↑/↓ contrast ═══════════════════════════ -->
     <section id="beat-compute" class="beat workflow">
-      <p>Tortoise then computes over this context, analysing hundreds or even millions of variables so you and your agents make decisions with superintelligence.</p>
+      <!-- The beat's TITLE (#13645 item 2): the compute claim used to open this
+           beat bare, so it read as a continuation of the intro above it. No
+           `.beat-num` here on purpose — the numbered beats are the three steps,
+           and this one is a claim, not a step. -->
+      <h2>Organisational Intelligence</h2>
+      <p>Tortoise then computes over your context, analysing hundreds or even millions of variables so you and your agents make decisions with superintelligence.</p>
       <!-- investors.html's `.outcomes` component: two lists, green ↑ / gold ↓,
            collapsing to one column on narrow viewports. The PDF's labels. -->
       <div class="outcomes">
@@ -808,8 +965,8 @@
       <p>Our ontology engine builds a logical model of how your business, product, and code work, turning loose facts into knowledge. With deduplication and superseding. This logical model enables your agents to not just retrieve facts but understand your logic, eliminating drift and regressions.</p>
     </section>
     <section id="beat-reason" class="beat workflow">
-      <h2><span class="beat-num">03</span> · Reason</h2>
-      <p>Improve decision-making with superintelligence, grounded in your company&rsquo;s knowledge and fully auditable. Thanks to an algorithm inspired by interconnected prediction markets, Tortoise can compute hundreds or even millions of data points.</p>
+      <h2><span class="beat-num">03</span> · Reason &amp; Learn</h2>
+      <p>Thanks to an algorithm inspired by interconnected prediction markets, Tortoise can compute hundreds or even millions of data points, calculating confidence with business logic and learning from new evidence.</p>
     </section>
 
     <!-- ══ 7. Onboarding ═════════════════════════════════════════════════ -->

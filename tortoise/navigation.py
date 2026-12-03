@@ -76,8 +76,10 @@ def _node_identity(props: dict) -> tuple[Any, str | None]:
     return None, None
 
 
-def _resolve_root(g: Any, entity_id: str) -> tuple[str | None, dict, str | None]:
-    """Index-backed root lookup: returns (label, properties, key) or (None, {}, None).
+def _resolve_root(
+    g: Any, entity_id: str,
+) -> tuple[str | None, dict, str | None, list[str]]:
+    """Index-backed root lookup: ``(label, properties, key, labels)`` or the empty form.
 
     One UNION query over labeled branches — each branch index-backed (#327).
     ``key`` is the identity property the matched branch used (``id`` / ``eventId``
@@ -85,33 +87,47 @@ def _resolve_root(g: Any, entity_id: str) -> tuple[str | None, dict, str | None]
     ``id``. A url-only `:Source` root carries no ``id``, so the old
     ``MATCH (n:Source {id:$eid})`` hop from it matched nothing: the root was
     found but came back with an empty neighbourhood (#5448).
+
+    ``labels`` is the node's WHOLE label set (``labels(n)``), and it is returned
+    rather than kept private because the readers that PUBLISH the root need it to
+    grade the payload themselves (``entity_reads._root_preview``). ⛔ A reader
+    that grades on ``label`` — the branch that MATCHED — grades only as strongly
+    as that branch's position in the union: a hybrid ``(:Object:Source)``
+    resolves through the ``Object`` branch, so a ``label == "Source"`` test
+    skipped it and the root handed back its stored ``text``/``content`` (#14593
+    review P2, measured on ``GET /v1/entities/{id}/relations``).
     """
     union_q = " UNION ".join(
         f"MATCH (n:{label}) WHERE n.{prop} = $eid "
-        f"RETURN '{label}' AS label, properties(n) AS props, '{prop}' AS key "
+        f"RETURN '{label}' AS label, properties(n) AS props, '{prop}' AS key, "
+        f"labels(n) AS labels "
         f"LIMIT 1"
         for label, prop in _ROOT_BRANCHES
     )
     rows = g.query(union_q, params={"eid": entity_id}).result_set
     if not rows:
-        return None, {}, None
+        return None, {}, None, []
     row = rows[0]
     label, props = row[0], row[1]
     # A 2-column row is the pre-#5448 shape (mock fixtures, legacy callers): the
     # key is then unknowable from the row, and "id" is what every one of those
-    # callers matched, so it preserves their behavior exactly.
+    # callers matched, so it preserves their behavior exactly. Likewise a
+    # 3-column row predates ``labels(n)``; the branch label is then the strongest
+    # thing the row states, and grading it is exactly the previous behaviour
+    # rather than a skip of the rule.
     key = row[2] if len(row) > 2 else "id"
-    parsed = dict(props)
-    if label == "Source":
-        # #3998 (D30): the ROOT is a read path too. `_parse_node` filters the
-        # CONNECTED nodes; filtering only there left the same `:Source` root
-        # handing its raw payload straight back — measured, a document created
-        # with a 2400-byte `text` returned that `text` on the root through
-        # `entityProfile` AND `tortoise_traverse`, while `get_entity` correctly
-        # withheld it. A guarantee that holds on one read path and not another
-        # is not a guarantee, so the root takes the same filter as its
-        # neighbours.
-        parsed = _filter_source_props(parsed)
+    labels = [lbl for lbl in (row[3] or ())] if len(row) > 3 else []
+    labels = labels or [label]
+    # #3998 (D30): the ROOT is a read path too. `_parse_node` filters the
+    # CONNECTED nodes; filtering only there left the same `:Source` root
+    # handing its raw payload straight back — measured, a document created
+    # with a 2400-byte `text` returned that `text` on the root through
+    # `entityProfile` AND `tortoise_traverse`, while `get_entity` correctly
+    # withheld it. A guarantee that holds on one read path and not another
+    # is not a guarantee, so the root takes the same filter as its
+    # neighbours — and, like every other door, graded over the WHOLE label set
+    # (``projection.entities.publishable_payload``), never the branch label.
+    parsed = _publishable_payload(dict(props), labels)
     # #8538: the ROOT carries the same public identity as a discovered
     # neighbour. `key` is a public, addressable key (a url-only `:Source`'s
     # `url` is also the value the caller passed), so surfacing it as `id` keeps
@@ -121,7 +137,7 @@ def _resolve_root(g: Any, entity_id: str) -> tuple[str | None, dict, str | None]
     if not parsed.get("id"):
         parsed["id"] = entity_id
     parsed["type"] = label
-    return label, parsed, key
+    return label, parsed, key, labels
 
 
 #: Safe label-identifier pattern — fail-closed before interpolating a graph
@@ -131,6 +147,38 @@ def _resolve_root(g: Any, entity_id: str) -> tuple[str | None, dict, str | None]
 _SAFE_LABEL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
+#: The identity expression a hop binds for a node: ``id`` | ``url`` | ``eventId``,
+#: the order `_parse_node_with_identity` and `sdk._fetch_endpoint_info` resolve a
+#: neighbour by, and the order this module's own `_resolve_root` reaches a
+#: ``:Source`` branch's keys in (its UNION is label-scoped — ``id`` for
+#: Point/Subject/Object/Source/Session, ``eventId`` for Event, ``url`` for a
+#: url-only Source — so ``url`` is tried after ``id``, as this hop tries it).
+#: ⛔ It is THIS module's order, not a global one: `projection`'s
+#: `_RESOLVE_BRANCHES` (consumed by `TortoiseSDK.get_entity`) tries
+#: ``id`` | ``eventId`` | ``url`` — ``eventId`` BEFORE ``url`` — and
+#: `entity_reads.entity_relations` coalesces ``id``, ``eventId``, ``url``. A node
+#: carrying both ``url`` and ``eventId`` and no ``id`` would be named differently
+#: here than there; no writer in this tree sets that shape, and the three orders
+#: are stated rather than assumed equal.
+_HOP_ID = "coalesce({a}.id, {a}.url, {a}.eventId)"
+_HOP_ID_N = _HOP_ID.format(a="n")
+_HOP_ID_M = _HOP_ID.format(a="m")
+
+#: The traversed edge's endpoints, as the two columns every hop appends (#14852).
+#: ⛔ THE PAIR, NOT A DIRECTION TOKEN — and the reason is multi-hop, not taste.
+#: `entityProfile`/`tortoise_traverse` run a BFS and dedupe on `visited`, so a
+#: node is reported once, by the FIRST hop that reached it: at depth 2 a bare
+#: `direction` says which way the edge runs relative to the node at depth 1 — a
+#: node the payload does not identify — so the token would be unreadable exactly
+#: where the graph is deepest. Naming both endpoints is orientation-complete at
+#: ANY depth, with nothing left to a second query.
+#:
+#: The correspondence to the REST door (`entity_reads.entity_relations`'s
+#: `direction`, relative to the anchored entity) is what makes the two doors agree
+#: without a second vocabulary: `_from == <anchor>` is that door's "out",
+#: `_to == <anchor>` its "in" — for every edge whose endpoints both doors resolve
+#: to the same identity (see `_HOP_ID` on the one order where they would not).
+#:
 #: Per-hop frontier-node match: label AND identity key on the SOURCE side in
 #: BOTH directions. (Verified: `MATCH (n:Point)<-[r]-(m)` -> Index Scan; the
 #: neighbor-labeled form `MATCH (n)<-[r]-(m:Point)` degrades to All Node Scan —
@@ -156,10 +204,22 @@ def _hop_query(label: str, key: str = "id") -> str | None:
     return (
         f"MATCH (n:{label} {{{key}:$eid}})-[r]->(m) "
         f"WHERE NOT coalesce(m.id, m.url, m.eventId) IN $visited "
-        f"RETURN m, type(r), r.idx UNION "
+        f"RETURN m, type(r), r.idx, "
+        # ⛔ The SAME aliases on both branches: a UNION matches columns by NAME,
+        # so two anonymous `coalesce(…)` projections fail the whole statement
+        # with "All sub queries in a UNION must have the same column names"
+        # (measured on FalkorDB — the first cut of this change did exactly that).
+        f"       {_HOP_ID_N} AS edge_from, {_HOP_ID_M} AS edge_to UNION "
         f"MATCH (n:{label} {{{key}:$eid}})<-[r]-(m) "
         f"WHERE NOT coalesce(m.id, m.url, m.eventId) IN $visited "
-        f"RETURN m, type(r), r.idx"
+        # ⛔ #14852: the two branches used to return the SAME three columns, so
+        # which way the traversed edge RUNS was gone by the time the row was
+        # read — `-[r]->` and `<-[r]-` produced indistinguishable rows. Each
+        # branch now names the edge's own endpoints in the EDGE's order: the
+        # arrow above leaves `n`; this one leaves `m` (see `_HOP_ID_N`/`_M` for
+        # why the pair, not a direction token).
+        f"RETURN m, type(r), r.idx, "
+        f"       {_HOP_ID_M} AS edge_from, {_HOP_ID_N} AS edge_to"
     )
 
 
@@ -177,12 +237,22 @@ def entityProfile(
     Categorizes connected nodes by label, optionally filtering by pointKind and confidenceMin.
     Each connected node carries ``_relationship`` (edge type) and ``_idx`` (#6101 —
     the traversed edge's idx: on an operator's IMPL/NAND/hasPart edge 0 names the
-    operator's SOURCE and >= 1 a TARGET; ``None`` when the edge carries no idx).
+    operator's SOURCE and >= 1 a TARGET; ``None`` when the edge carries no idx),
+    plus ``_from``/``_to`` (#14852) — the traversed edge's two endpoint ids, in
+    the edge's own order, so a caller can state whether it runs `A → B` or
+    `B → A` **from this payload** rather than inferring it from the order two
+    nodes happen to be listed in. Both are identity strings (``id`` | ``url`` |
+    ``eventId``), the same values ``node.id`` carries. ⛔ NEITHER IS NULL on a
+    live row: `_hop_query`'s ``WHERE NOT coalesce(m.id, m.url, m.eventId) IN
+    $visited`` drops a neighbour carrying none of the three BEFORE it can be
+    emitted, and the frontier end is non-null by construction. A ``None`` here is
+    therefore a SHORT/MALFORMED row (the pre-#14852 mock shape), never a
+    null-identity endpoint — which is what the manifest row states.
     """
     g = db.select_graph(graph_name)
 
     # 1. Fetch the root entity (index-backed labeled union, #327)
-    root_label, root, root_key = _resolve_root(g, entity_id)
+    root_label, root, root_key, _root_labels = _resolve_root(g, entity_id)
     if root_label is None:
         return {"entity": {}, "connected": {"points": [], "documents": [],
                "events": [], "subjects": [], "objects": []}}
@@ -210,10 +280,17 @@ def entityProfile(
                 # #6101: same edge metadata as tortoise_traverse — idx 0 = the
                 # operator's SOURCE, >= 1 = a TARGET, None on non-operator edges.
                 edge_idx = row[2] if len(row) > 2 else None
+                # #14852: the hop's edge endpoints. Appended by `_hop_query` on
+                # BOTH branches, so a row from a pre-#14852 mock/length-3 row
+                # simply carries no direction rather than a guessed one.
+                edge_from = row[3] if len(row) > 3 else None
+                edge_to = row[4] if len(row) > 4 else None
                 nlabel = node.get("type")
                 if nid and nid not in visited:
                     node["_relationship"] = rel_type
                     node["_idx"] = edge_idx
+                    node["_from"] = edge_from
+                    node["_to"] = edge_to
                     connected.append(node)
                     visited.add(nid)
                     next_frontier.append((nid, nlabel, nkey))
@@ -289,8 +366,11 @@ def tortoise_traverse(
     """Multi-hop graph traversal from an entity following ALL relationship types.
 
     Returns {entity: {...}, nodes: [{"node": {...}, "relationship": "...",
-    "idx": N, "depth": N}, ...]}. Each connected node includes the relationship
-    type, BFS depth, and the traversed edge's ``idx`` (#6101) — the position of
+    "idx": N, "from": id, "to": id, "depth": N}, ...]}. Each connected node
+    includes the relationship type, BFS depth, the traversed edge's ``from``/
+    ``to`` (#14852 — its two endpoint ids in the edge's own order, so the edge's
+    direction is readable from the payload at any depth) and its ``idx`` (#6101)
+    — the position of
     the OPERATOR-INPUT end of the edge. On an operator's IMPL/NAND/hasPart edge
     that is 0 for the operator's SOURCE and >= 1 for a TARGET; without ``idx``
     an operator's two endpoints are an unordered pair, so a cycle reads as its
@@ -300,7 +380,7 @@ def tortoise_traverse(
     g = db.select_graph(graph_name)
 
     # Fetch root (index-backed labeled union, #327)
-    root_label, root, root_key = _resolve_root(g, entity_id)
+    root_label, root, root_key, _root_labels = _resolve_root(g, entity_id)
 
     # BFS with depth tracking; frontier carries (id, label, key, depth) so each
     # per-hop query can bind the source label AND identity key for index-backed
@@ -325,12 +405,19 @@ def tortoise_traverse(
                 # >= 1 = TARGET). Absent on non-operator edges and on legacy
                 # edges written before idx existed.
                 edge_idx = row[2] if len(row) > 2 else None
+                # #14852 — the same two columns `entityProfile` reads, on the
+                # plain-key shape this door already uses for `relationship`/
+                # `idx`/`depth`.
+                edge_from = row[3] if len(row) > 3 else None
+                edge_to = row[4] if len(row) > 4 else None
                 nlabel = node.get("type")
                 if nid and nid not in visited:
                     nodes.append({
                         "node": node,
                         "relationship": rel_type,
                         "idx": edge_idx,
+                        "from": edge_from,
+                        "to": edge_to,
                         "depth": depth + 1,
                     })
                     visited.add(nid)
@@ -449,3 +536,19 @@ def _filter_source_props(props: dict) -> dict:
     from tortoise.projection.entities import filter_source_props
 
     return filter_source_props(props)[0]
+
+
+def _publishable_payload(props: dict, labels: list[str]) -> dict:
+    """A root's property map under the shared ``#3998`` rule, graded as a SET.
+
+    Delegates to ``projection.entities.publishable_payload`` — the one
+    composition of the shared decision (``label_set_publishable``) and the
+    shared filter (``filter_source_props``) — for the reason
+    ``_filter_source_props`` above delegates a single label: a second spelling of
+    the rule here is a second rule, and this module's root is a read path that
+    ``entityProfile``, ``tortoise_traverse`` AND ``entity_relations`` all
+    publish.
+    """
+    from tortoise.projection.entities import publishable_payload
+
+    return publishable_payload(props, labels)

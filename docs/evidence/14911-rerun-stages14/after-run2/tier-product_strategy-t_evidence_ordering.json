@@ -1,0 +1,5897 @@
+{
+ "issue": 14911,
+ "profile": "product-strategy",
+ "profile_label": "core + the product-strategy business pack",
+ "tier": "T-evidence-ordering",
+ "isolates": "EP ordering by EVIDENCE, not recency: the sourced claim must outrank the unsourced one, and the argument against the unsourced one must leave it below",
+ "graph": "t14911_product_strategy_t_evidence_ordering",
+ "docs": [
+  "ep-01"
+ ],
+ "started_at": 1796132374.2672946,
+ "empty_before": {
+  "taxonomy": {
+   "Point": 0,
+   "Event": 0,
+   "Subject": 0,
+   "Object": 0,
+   "Source": 0
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 0,
+   "operators": 0,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [],
+  "tags": [],
+  "sources": [],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "total_entities": 0
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 0,
+   "edge_count": 0,
+   "checks": [],
+   "summary": {
+    "total_issues": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "clean": true
+   },
+   "exit_code": 0
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": null,
+   "last_pass_output": 0,
+   "last_belief_write_count": null,
+   "no_op_reason": null,
+   "coverage_pct": 0.0,
+   "failure_rate": 0.0,
+   "operator_counts": 0,
+   "per_mode_counts": {},
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 0,
+    "ep_reachable_claims": 0,
+    "belief_present": 0,
+    "no_belief": 0,
+    "belief_coverage_pct": 0.0,
+    "stamped": 0,
+    "operator_less_claims": 0,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": null,
+    "last_pass_reason": "no_pass_observed_by_this_sdk"
+   }
+  }
+ },
+ "pack_pinning": {
+  "requested": [
+   {
+    "namespace": "product-strategy",
+    "status": "active"
+   }
+  ],
+  "resolved": {
+   "namespaces": [
+    "product-strategy"
+   ],
+   "revision": 1,
+   "configured": true
+  },
+  "installs": [
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "version": "0.3.0",
+    "tier": "free",
+    "description": "Product strategy concepts \u2014 products, features, customers, competitors, markets",
+    "status": "active",
+    "source": "starter",
+    "installed_at": "2026-12-01T13:39:34.500171+00:00"
+   }
+  ]
+ },
+ "taxonomy_before_tier": {
+  "Point": 0,
+  "Event": 0,
+  "Subject": 0,
+  "Object": 0,
+  "Source": 0
+ },
+ "receipts": [
+  {
+   "doc_id": "ep-01",
+   "title": "Palette, then the sourced correction",
+   "turns": 4,
+   "chars": 322,
+   "taxonomy_before": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "started_at": 1796132374.5140955,
+   "ok": true,
+   "result": {
+    "protocol_version": "memory_write_v1",
+    "status": "ok",
+    "provenance": {
+     "source_session": "ep-01",
+     "source_harness": "unknown",
+     "ingested_at": "2026-12-01T13:39:34.514222+00:00"
+    },
+    "points": [
+     {
+      "id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+      "kind": "statement",
+      "text": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+      "props": {
+       "quote": "We believed the dashboard palette was red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+       "search_keys": [
+        "dashboard palette red",
+        "palette colour assumption",
+        "unconfirmed palette colour",
+        "red"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+      "kind": "statement",
+      "text": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+      "props": {
+       "quote": "The session revealed that the palette is actually blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+       "search_keys": [
+        "dashboard palette blue",
+        "palette colour confirmed",
+        "Kimmy design review note",
+        "blue"
+       ],
+       "when": "2026-03-12"
+      },
+      "dedup": "new",
+      "point_id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_a7b7e00c8298498af3d9aba3075f53275bf00e874ba83f9316d680f8fe98bd",
+      "kind": "statement",
+      "text": "Red was never confirmed by anyone.",
+      "props": {
+       "quote": "Red was never confirmed by anyone.",
+       "search_keys": [
+        "red unconfirmed",
+        "no confirmation of red",
+        "red"
+       ],
+       "source_turn_id": 3
+      },
+      "dedup": "new",
+      "point_id": "pt_a7b7e00c8298498af3d9aba3075f53275bf00e874ba83f9316d680f8fe98bd",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+      "kind": "statement",
+      "text": "Kimmy's 12 March design review note supports the blue palette claim.",
+      "props": {
+       "quote": "Kimmy's 12 March design review note supports blue",
+       "search_keys": [
+        "design review note supports blue",
+        "evidence for blue",
+        "Kimmy note"
+       ],
+       "source_turn_id": 3,
+       "when": "2026-03-12"
+      },
+      "dedup": "new",
+      "point_id": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_063d7d1dc638d1b7db15477fe3b36d6c91774bf73fb6a06f270ba7bdf41e6b",
+      "kind": "statement",
+      "text": "The absence of any confirmation undermines the red palette claim.",
+      "props": {
+       "quote": "the absence of any confirmation undermines red",
+       "search_keys": [
+        "no confirmation undermines red",
+        "red unsupported",
+        "unconfirmed assumption"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_063d7d1dc638d1b7db15477fe3b36d6c91774bf73fb6a06f270ba7bdf41e6b",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_3bcfbabc15e2159b58d80fd7fdd3b3952a6a19551f68619b0c2692eef5d626",
+      "kind": "statement",
+      "text": "Kimmy's note being the sole record tempers how much corroboration the blue palette claim has.",
+      "props": {
+       "quote": "the fact that her note is the sole record tempers how much corroboration the blue claim has",
+       "search_keys": [
+        "sole record",
+        "single source",
+        "limited corroboration",
+        "blue claim weak evidence"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_3bcfbabc15e2159b58d80fd7fdd3b3952a6a19551f68619b0c2692eef5d626",
+      "status": "live",
+      "ep_updated": false
+     }
+    ],
+    "error": null,
+    "session_id": "ep-01",
+    "turns": 4,
+    "extracted": 6,
+    "extraction_mode": "llm:deepseek-direct",
+    "ok": true,
+    "errors": [],
+    "warnings": [
+     "point 'The dashboard palette was believed to be' has no resolvable source turn (no quote match)",
+     "point 'The dashboard palette is blue, per Kimmy' has no resolvable source turn (no quote match)",
+     "value-bearing point 'Kimmy's 12 March design review note supports the blue palett' resolved to turn 3 by the token-overlap band, not a verbatim anchor \u2014 it carries no source span (the value cannot be re-read verbatim)",
+     "point 'The absence of any confirmation undermin' has no resolvable source turn (no quote match)",
+     "point 'Kimmy's note being the sole record tempe' has no resolvable source turn (no quote match)",
+     "MITIGATES dropped: the target pair ('pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226'\u2192'pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53') carries 'NAND', which a mitigation target cannot DECLARE (OperatorTarget.op_type is IMPL|coherence) \u2014 no bridge of the declared mechanism ('IMPL') exists to attach to",
+     "MITIGATES dropped: the target pair ('pt_a7b7e00c8298498af3d9aba3075f53275bf00e874ba83f9316d680f8fe98bd'\u2192'pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53') carries 'NAND', which a mitigation target cannot DECLARE (OperatorTarget.op_type is IMPL|coherence) \u2014 no bridge of the declared mechanism ('IMPL') exists to attach to",
+     "MITIGATES dropped: the target pair ('pt_063d7d1dc638d1b7db15477fe3b36d6c91774bf73fb6a06f270ba7bdf41e6b'\u2192'pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53') carries 'NAND', which a mitigation target cannot DECLARE (OperatorTarget.op_type is IMPL|coherence) \u2014 no bridge of the declared mechanism ('IMPL') exists to attach to",
+     "retraction content 'The dashboard palette is red.' matches no S3 prior or same-session point \u2014 skipped (fail-open)",
+     "admission test: 1 of 3 mention(s) typed into no declared kind and were kept as EVIDENCE, not nodes: dashboard palette",
+     "admission test: a NOT-TYPED demotion owes both Layer-1 reference sets and the operator mint guard (`about_entities \u2286 entities`) \u2014 stripped 6 point(s) / 1 event(s) and dropped 0 operator(s) that named one; each mention is in `evidence` with the quote it came from",
+     "value-normalizer: 2 point(s) carried an amount that was not typed \u2014 no_currency_anchor \u00d72 (prose only \u2014 each value is a drop, never a guess)"
+    ],
+    "diagnostics": [],
+    "stats": {
+     "entities": 2,
+     "events": 1,
+     "points": 6,
+     "operators": 6,
+     "operator_endpoints_minted": 0,
+     "held": 0,
+     "held_entities": 0,
+     "held_entity_refs_stripped": 0,
+     "held_entity_operators_dropped": 0,
+     "held_reasons": {},
+     "held_drained": 0,
+     "held_drain_attempted": 0,
+     "tier_a_points": 0,
+     "noops": 0,
+     "merges": 0,
+     "deletions": 0,
+     "search_queries": 13,
+     "search_degraded": false,
+     "chain_notes": 0,
+     "supersessions": 0,
+     "relations": 1,
+     "relations_dropped": 0,
+     "mentions_recorded": 0,
+     "mentions_attached": 0,
+     "mentions_unresolved": 0,
+     "admission_admitted": 2,
+     "admission_demoted": 1,
+     "admission_applied": true,
+     "nand_contradictions": 0,
+     "connections_part_of": 0,
+     "connections_declared": 0,
+     "connections_impl": 3,
+     "connections_mitigation": 4,
+     "batch_norm_clusters": 3,
+     "batch_norm_in_batch_merges": 0,
+     "batch_norm_store_reuses": 0,
+     "batch_norm_scope_split": 0,
+     "batch_norm_scope_ambiguous": 0,
+     "elapsed_s": 9.9,
+     "chunks": 1,
+     "failed_chunks": 0,
+     "edus": 4,
+     "s4_merge": {},
+     "renarrate": {
+      "fired": false
+     },
+     "s4_delta": true,
+     "s4_delta_empty": 1,
+     "llm": {
+      "calls": 3,
+      "retries": 0,
+      "truncated": 0,
+      "deadline_aborts": 0,
+      "prompt_tokens": 22584,
+      "completion_tokens": 1963,
+      "prompt_cache_hit_tokens": 16640,
+      "prompt_cache_miss_tokens": 5944,
+      "cost_usd": 0.001429,
+      "calls_without_cost": 0,
+      "calls_priced_from_table": 3,
+      "calls_metered": 3,
+      "cost_source": "table",
+      "cost_complete": true,
+      "calls_without_usage": 0,
+      "by_stage": {
+       "s1": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 1685,
+          "completion_tokens": 102,
+          "prompt_cache_hit_tokens": 1536,
+          "prompt_cache_miss_tokens": 149,
+          "cost_usd": 5.4e-05,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s2": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 9759,
+          "completion_tokens": 1821,
+          "prompt_cache_hit_tokens": 9472,
+          "prompt_cache_miss_tokens": 287,
+          "cost_usd": 0.000577,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s4": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 11140,
+          "completion_tokens": 40,
+          "prompt_cache_hit_tokens": 5632,
+          "prompt_cache_miss_tokens": 5508,
+          "cost_usd": 0.000798,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       }
+      },
+      "route_cost_overflows": 0,
+      "calls_without_tokens": 0,
+      "rate_table": "tortoise.token_rates.PRICING_MAP",
+      "rate_table_version": "2026-10-25"
+     },
+     "recovery": {
+      "s2_out_tokens": 1821,
+      "s4_out_tokens": 40
+     },
+     "step_witness": {
+      "reader": {
+       "edus": 4,
+       "chunks": 1
+      },
+      "story": {
+       "by_stage_s1": true,
+       "story_arc_chars": 491
+      },
+      "map": {
+       "items": {
+        "entities": 3,
+        "events": 1,
+        "points": 6,
+        "operators": 5
+       }
+      },
+      "vet": {
+       "enabled": true,
+       "s2": {
+        "candidates": 10,
+        "by_outcome": {
+         "KEEP": 10
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       },
+       "union": {
+        "candidates": 10,
+        "by_outcome": {
+         "KEEP": 10
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       }
+      },
+      "classify_later": {
+       "enabled": false,
+       "s2": {},
+       "union": {}
+      },
+      "search": {
+       "mode": "real",
+       "degraded": false,
+       "reason": null,
+       "queries_run": 13,
+       "hits": {
+        "entities": 0,
+        "points": 0,
+        "events": 0
+       }
+      },
+      "merge": {
+       "merged_items": null,
+       "s2_items": null,
+       "s4_items": null
+      },
+      "commit": {
+       "payload_produced": true,
+       "entities": 2,
+       "events": 1,
+       "points": 6,
+       "operators": 6,
+       "committed": 6
+      }
+     }
+    },
+    "capture_redactions": 0,
+    "extraction_provider": "deepseek-direct",
+    "relation_write": {
+     "edges": [
+      {
+       "src_id": "1a231d52ef5-3592a10e47dd",
+       "dst_id": "1a231d52f16-b0e72f3bdce5",
+       "predicate": "related",
+       "write_path": "structural",
+       "stated_predicate": "related",
+       "declared_by": null,
+       "mechanism": null,
+       "label": null,
+       "direction": null,
+       "orientation": null,
+       "folded": []
+      }
+     ],
+     "drops": [],
+     "collapsed": [],
+     "written": 1,
+     "dropped": 0,
+     "folded": 0,
+     "write_paths": {
+      "structural": 1
+     },
+     "reoriented": 0
+    },
+    "sources_attached": 0,
+    "admission": {
+     "stats": {
+      "entities": 3,
+      "admitted": 2,
+      "demoted": 1,
+      "not_typed": 1,
+      "not_declared": 0,
+      "abstained": null,
+      "points_refs_stripped": 6,
+      "events_refs_stripped": 1,
+      "operators_dropped": 0
+     },
+     "evidence": [
+      {
+       "name": "dashboard palette",
+       "kind": "core:other",
+       "verdict": "not_typed",
+       "quote": "We believed the dashboard palette was red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+       "source": "session:ep-01",
+       "supports": [
+        {
+         "section": "points",
+         "content": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+         "point_id": null
+        },
+        {
+         "section": "points",
+         "content": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+         "point_id": null
+        },
+        {
+         "section": "points",
+         "content": "Red was never confirmed by anyone.",
+         "point_id": null
+        },
+        {
+         "section": "points",
+         "content": "Kimmy's 12 March design review note supports the blue palette claim.",
+         "point_id": null
+        },
+        {
+         "section": "points",
+         "content": "The absence of any confirmation undermines the red palette claim.",
+         "point_id": null
+        },
+        {
+         "section": "points",
+         "content": "Kimmy's note being the sole record tempers how much corroboration the blue palette claim has.",
+         "point_id": null
+        },
+        {
+         "section": "events",
+         "content": "Kimmy's 12 March design review note recorded the dashboard palette as blue",
+         "point_id": null
+        }
+       ]
+      }
+     ],
+     "warnings": [
+      "admission test: 1 of 3 mention(s) typed into no declared kind and were kept as EVIDENCE, not nodes: dashboard palette",
+      "admission test: a NOT-TYPED demotion owes both Layer-1 reference sets and the operator mint guard (`about_entities \u2286 entities`) \u2014 stripped 6 point(s) / 1 event(s) and dropped 0 operator(s) that named one; each mention is in `evidence` with the quote it came from"
+     ],
+     "applied": true
+    },
+    "connection_dispatch": {
+     "stats": {
+      "entities": 2,
+      "no_candidate": 2,
+      "held": 3,
+      "restatement": 0,
+      "truncated": 0,
+      "cost_usd": 0.0,
+      "bands": {
+       "part_of": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "declared": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "mitigation": {
+        "band": 4,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "impl": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 3,
+        "escalated": 0
+       },
+       "nand": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 6,
+        "escalated": 0
+       }
+      },
+      "nand": {
+       "pairs": 6,
+       "scope": 0,
+       "jev": 0,
+       "escalated": 0,
+       "held": 6,
+       "contradiction": 0,
+       "baseline_flags": 2,
+       "baseline_misses": 0,
+       "cost_usd": 0.0
+      },
+      "families": {
+       "part_of": 0,
+       "declared": 0,
+       "impl": 3,
+       "mitigation": 4
+      }
+     },
+     "decisions": [
+      {
+       "family": "impl",
+       "src": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+       "dst": "Kimmy's 12 March design review note supports the blue palette claim.",
+       "predicate": "IMPL",
+       "band": "held",
+       "rung": "held",
+       "evidence": "the entailment check returned no answer (similarity 0.73)",
+       "candidates": [],
+       "choice": {},
+       "similarity": 0.73
+      },
+      {
+       "family": "impl",
+       "src": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+       "dst": "Kimmy's note being the sole record tempers how much corroboration the blue palette claim has.",
+       "predicate": "IMPL",
+       "band": "held",
+       "rung": "held",
+       "evidence": "the entailment check returned no answer (similarity 0.44)",
+       "candidates": [],
+       "choice": {},
+       "similarity": 0.435
+      },
+      {
+       "family": "impl",
+       "src": "Kimmy's 12 March design review note supports the blue palette claim.",
+       "dst": "Kimmy's note being the sole record tempers how much corroboration the blue palette claim has.",
+       "predicate": "IMPL",
+       "band": "held",
+       "rung": "held",
+       "evidence": "the entailment check returned no answer (similarity 0.48)",
+       "candidates": [],
+       "choice": {},
+       "similarity": 0.477
+      },
+      {
+       "family": "mitigation",
+       "src": "Red was never confirmed by anyone.",
+       "dst": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+       "predicate": "MITIGATES",
+       "band": "band",
+       "rung": "band",
+       "evidence": "attacks the operator \"The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.\" -> 'The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.' (NAND): names ['red']; strength band doubt",
+       "candidates": [],
+       "choice": {},
+       "op_type": "MITIGATES",
+       "target_edge": {
+        "src": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+        "dst": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+        "op_type": "NAND"
+       },
+       "strength": 0.1,
+       "strength_band": "doubt",
+       "mitigation_content": "Red was never confirmed by anyone.",
+       "operator_index": 0
+      },
+      {
+       "family": "mitigation",
+       "src": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+       "dst": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+       "predicate": "MITIGATES",
+       "band": "band",
+       "rung": "band",
+       "evidence": "attacks the operator 'Red was never confirmed by anyone.' -> 'The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.' (NAND): names ['dashboard', 'palette']; strength band evidence",
+       "candidates": [],
+       "choice": {},
+       "op_type": "MITIGATES",
+       "target_edge": {
+        "src": "Red was never confirmed by anyone.",
+        "dst": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+        "op_type": "NAND"
+       },
+       "strength": 0.3,
+       "strength_band": "evidence",
+       "mitigation_content": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+       "operator_index": 1
+      },
+      {
+       "family": "mitigation",
+       "src": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+       "dst": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+       "predicate": "MITIGATES",
+       "band": "band",
+       "rung": "band",
+       "evidence": "attacks the operator \"Kimmy's 12 March design review note supports the blue palette claim.\" -> \"The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.\" (IMPL): names ['dashboard', 'palette']; strength band doubt",
+       "candidates": [],
+       "choice": {},
+       "op_type": "MITIGATES",
+       "target_edge": {
+        "src": "Kimmy's 12 March design review note supports the blue palette claim.",
+        "dst": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+        "op_type": "IMPL"
+       },
+       "strength": 0.1,
+       "strength_band": "doubt",
+       "mitigation_content": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+       "operator_index": 2
+      },
+      {
+       "family": "mitigation",
+       "src": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+       "dst": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+       "predicate": "MITIGATES",
+       "band": "band",
+       "rung": "band",
+       "evidence": "attacks the operator 'The absence of any confirmation undermines the red palette claim.' -> 'The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.' (NAND): names ['dashboard', 'palette']; strength band evidence",
+       "candidates": [],
+       "choice": {},
+       "op_type": "MITIGATES",
+       "target_edge": {
+        "src": "The absence of any confirmation undermines the red palette claim.",
+        "dst": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+        "op_type": "NAND"
+       },
+       "strength": 0.3,
+       "strength_band": "evidence",
+       "mitigation_content": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+       "operator_index": 3
+      }
+     ],
+     "nand": [
+      {
+       "subject": [
+        "12 march design review",
+        "kimmy"
+       ],
+       "a": "Kimmy's 12 March design review note recorded the dashboard palette as blue",
+       "b": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+       "answers_differ": true,
+       "answer_overlap": [
+        "dashboard"
+       ],
+       "cosine": 0.8216,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": true,
+       "verdict": "held",
+       "label": null,
+       "band": "held",
+       "rung": "held",
+       "evidence": "the scope test is inconclusive and the triage returned no label \u2014 reported as unresolved, never as a clean negative",
+       "choice": {}
+      },
+      {
+       "subject": [
+        "12 march design review",
+        "kimmy"
+       ],
+       "a": "Kimmy's 12 March design review note recorded the dashboard palette as blue",
+       "b": "Kimmy's 12 March design review note supports the blue palette claim.",
+       "answers_differ": true,
+       "answer_overlap": [],
+       "cosine": 0.8,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": true,
+       "verdict": "held",
+       "label": null,
+       "band": "held",
+       "rung": "held",
+       "evidence": "the scope test is inconclusive and the triage returned no label \u2014 reported as unresolved, never as a clean negative",
+       "choice": {}
+      },
+      {
+       "subject": [
+        "12 march design review",
+        "kimmy"
+       ],
+       "a": "Kimmy's 12 March design review note recorded the dashboard palette as blue",
+       "b": "Kimmy's note being the sole record tempers how much corroboration the blue palette claim has.",
+       "answers_differ": true,
+       "answer_overlap": [],
+       "cosine": 0.3814,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": false,
+       "verdict": "held",
+       "label": null,
+       "band": "held",
+       "rung": "held",
+       "evidence": "the scope test is inconclusive and the triage returned no label \u2014 reported as unresolved, never as a clean negative",
+       "choice": {}
+      },
+      {
+       "subject": [
+        "12 march design review",
+        "kimmy"
+       ],
+       "a": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+       "b": "Kimmy's 12 March design review note supports the blue palette claim.",
+       "answers_differ": true,
+       "answer_overlap": [],
+       "cosine": 0.7303,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": false,
+       "verdict": "held",
+       "label": null,
+       "band": "held",
+       "rung": "held",
+       "evidence": "the scope test is inconclusive and the triage returned no label \u2014 reported as unresolved, never as a clean negative",
+       "choice": {}
+      },
+      {
+       "subject": [
+        "12 march design review",
+        "kimmy"
+       ],
+       "a": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+       "b": "Kimmy's note being the sole record tempers how much corroboration the blue palette claim has.",
+       "answers_differ": true,
+       "answer_overlap": [
+        "record"
+       ],
+       "cosine": 0.4352,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": false,
+       "verdict": "held",
+       "label": null,
+       "band": "held",
+       "rung": "held",
+       "evidence": "the scope test is inconclusive and the triage returned no label \u2014 reported as unresolved, never as a clean negative",
+       "choice": {}
+      },
+      {
+       "subject": [
+        "12 march design review",
+        "kimmy"
+       ],
+       "a": "Kimmy's 12 March design review note supports the blue palette claim.",
+       "b": "Kimmy's note being the sole record tempers how much corroboration the blue palette claim has.",
+       "answers_differ": true,
+       "answer_overlap": [
+        "claim"
+       ],
+       "cosine": 0.4767,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": false,
+       "verdict": "held",
+       "label": null,
+       "band": "held",
+       "rung": "held",
+       "evidence": "the scope test is inconclusive and the triage returned no label \u2014 reported as unresolved, never as a clean negative",
+       "choice": {}
+      }
+     ],
+     "warnings": []
+    },
+    "surfaced": [
+     {
+      "point_id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+      "label": "The dashboard palette was believed to"
+     },
+     {
+      "point_id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+      "label": "The dashboard palette is blue, per"
+     },
+     {
+      "point_id": "pt_a7b7e00c8298498af3d9aba3075f53275bf00e874ba83f9316d680f8fe98bd",
+      "label": "Red was never confirmed by anyone"
+     },
+     {
+      "point_id": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+      "label": "Kimmy's 12 March design review note"
+     },
+     {
+      "point_id": "pt_063d7d1dc638d1b7db15477fe3b36d6c91774bf73fb6a06f270ba7bdf41e6b",
+      "label": "The absence of any confirmation undermines"
+     },
+     {
+      "point_id": "pt_3bcfbabc15e2159b58d80fd7fdd3b3952a6a19551f68619b0c2692eef5d626",
+      "label": "Kimmy's note being the sole record"
+     }
+    ],
+    "graph_ops": {
+     "total": 609,
+     "read": 516,
+     "write": 93,
+     "by_phase": {
+      "session_store": {
+       "read": 23,
+       "write": 14,
+       "total": 37
+      },
+      "extraction": {
+       "read": 318,
+       "write": 0,
+       "total": 318
+      },
+      "commit": {
+       "read": 0,
+       "write": 58,
+       "total": 58
+      },
+      "belief": {
+       "read": 175,
+       "write": 21,
+       "total": 196
+      }
+     }
+    }
+   },
+   "wall_s": 11.2,
+   "taxonomy_after": {
+    "Point": 15,
+    "Event": 2,
+    "Subject": 1,
+    "Object": 1,
+    "Source": 1
+   }
+  }
+ ],
+ "taxonomy_series": [
+  {
+   "Point": 15,
+   "Event": 2,
+   "Subject": 1,
+   "Object": 1,
+   "Source": 1
+  }
+ ],
+ "probes": {
+  "what colour is the dashboard palette": [
+   {
+    "id": "pt_3bcfbabc15e2159b58d80fd7fdd3b3952a6a19551f68619b0c2692eef5d626",
+    "content": "Kimmy's note being the sole record tempers how much corroboration the blue palette claim has.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Kimmy's note being the sole record tempers how much corroboration the blue palette claim has.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject": {
+     "id": "1a231d52ef5-3592a10e47dd",
+     "name": "Kimmy",
+     "kind": "core:naturalPerson",
+     "status": "live"
+    },
+    "quote": "the fact that her note is the sole record tempers how much corroboration the blue claim has"
+   },
+   {
+    "id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+    "content": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231d5301f-a0c5dc783584",
+      "related_id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.071846,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.587816+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231d53059-9cecbe2f777a",
+      "related_id": "pt_a7b7e00c8298498af3d9aba3075f53275bf00e874ba83f9316d680f8fe98bd",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_a7b7e00c8298498af3d9aba3075f53275bf00e874ba83f9316d680f8fe98bd",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.633396+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231d5309e-195906c56b8d",
+      "related_id": "pt_063d7d1dc638d1b7db15477fe3b36d6c91774bf73fb6a06f270ba7bdf41e6b",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_063d7d1dc638d1b7db15477fe3b36d6c91774bf73fb6a06f270ba7bdf41e6b",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.712003+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.1134,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 3,
+      "total": 3
+     },
+     "contention": 1.0,
+     "variance": 0.0153,
+     "contested": false,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "quote": "We believed the dashboard palette was red, but with no recorded rationale \u2014 an unconfirmed assumption."
+   },
+   {
+    "id": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+    "content": "Kimmy's 12 March design review note supports the blue palette claim.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231d53083-c6c32ca65fce",
+      "related_id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.071846,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.587816+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "mitigated_by",
+      "operator_id": "1a231d53083-c6c32ca65fce",
+      "related_id": "1a231d530c6-5e4b295ac27e",
+      "related_kind": "mitigation",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "1a231d530c6-5e4b295ac27e",
+       "kind": "mitigation",
+       "status": "live",
+       "confidence": null,
+       "variance": null,
+       "contested": false,
+       "created_at": "2026-12-01T13:39:44.966753+00:00"
+      },
+      "family_size": 0,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Kimmy's 12 March design review note supports the blue palette claim.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "valid_from": "2026-03-12",
+    "valid_from_precision": "day",
+    "end_state": "open",
+    "subject": {
+     "id": "1a231d52ef5-3592a10e47dd",
+     "name": "Kimmy",
+     "kind": "core:naturalPerson",
+     "status": "live"
+    },
+    "quote": "Kimmy's 12 March design review note supports blue",
+    "source_turn_id": 3
+   },
+   {
+    "id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+    "content": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231d5301f-a0c5dc783584",
+      "related_id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.113428,
+       "variance": 0.0153,
+       "contested": false,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.544153+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231d53083-c6c32ca65fce",
+      "related_id": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.657125+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "mitigated_by",
+      "operator_id": "1a231d53083-c6c32ca65fce",
+      "related_id": "1a231d530c6-5e4b295ac27e",
+      "related_kind": "mitigation",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "1a231d530c6-5e4b295ac27e",
+       "kind": "mitigation",
+       "status": "live",
+       "confidence": null,
+       "variance": null,
+       "contested": false,
+       "created_at": "2026-12-01T13:39:44.966753+00:00"
+      },
+      "family_size": 0,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 1,
+      "nand_count": 1,
+      "total": 2
+     },
+     "contention": 0.5,
+     "variance": 0.071846,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "valid_from": "2026-03-12",
+    "valid_from_precision": "day",
+    "end_state": "open",
+    "quote": "The session revealed that the palette is actually blue, per Kimmy's note from the 12 March design review, which is the only record we have."
+   },
+   {
+    "id": "pt_063d7d1dc638d1b7db15477fe3b36d6c91774bf73fb6a06f270ba7bdf41e6b",
+    "content": "The absence of any confirmation undermines the red palette claim.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231d5309e-195906c56b8d",
+      "related_id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.113428,
+       "variance": 0.0153,
+       "contested": false,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.544153+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The absence of any confirmation undermines the red palette claim.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 1,
+      "total": 1
+     },
+     "contention": 1.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "quote": "the absence of any confirmation undermines red"
+   },
+   {
+    "id": "1a231d530c6-5e4b295ac27e",
+    "content": "[MITIGATION] The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231d53083-c6c32ca65fce",
+      "related_id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.071846,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.587816+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231d53083-c6c32ca65fce",
+      "related_id": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.657125+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "mitigated_by",
+      "operator_id": "1a231d53083-c6c32ca65fce",
+      "related_id": "1a231d530c6-5e4b295ac27e",
+      "related_kind": "mitigation",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "1a231d530c6-5e4b295ac27e",
+       "kind": "mitigation",
+       "status": "live",
+       "confidence": null,
+       "variance": null,
+       "contested": false,
+       "created_at": "2026-12-01T13:39:44.966753+00:00"
+      },
+      "family_size": 0,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[MITIGATION] The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.75,
+     "ep_state": "baseline",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0375,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": true,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false
+   },
+   {
+    "id": "ep-01_t3",
+    "content": "[assistant] The dashboard palette is blue \u2014 Kimmy said so in the 12 March design review, and her note is the only record we have. Red was never confirmed by anyone.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] The dashboard palette is blue \u2014 Kimmy said so in the 12 March design review, and her note is the only record we have. Red was never confirmed by anyone.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false
+   },
+   {
+    "id": "ep-01_t1",
+    "content": "[assistant] The dashboard palette is red. Nobody has written down why, as far as I can see.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] The dashboard palette is red. Nobody has written down why, as far as I can see.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false
+   },
+   {
+    "id": "ep-01_t0",
+    "content": "[user] What colour is the dashboard palette, as far as we know?",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[user] What colour is the dashboard palette, as far as we know?",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false
+   }
+  ],
+  "the dashboard palette is red": [
+   {
+    "id": "pt_3bcfbabc15e2159b58d80fd7fdd3b3952a6a19551f68619b0c2692eef5d626",
+    "content": "Kimmy's note being the sole record tempers how much corroboration the blue palette claim has.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Kimmy's note being the sole record tempers how much corroboration the blue palette claim has.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject": {
+     "id": "1a231d52ef5-3592a10e47dd",
+     "name": "Kimmy",
+     "kind": "core:naturalPerson",
+     "status": "live"
+    },
+    "quote": "the fact that her note is the sole record tempers how much corroboration the blue claim has"
+   },
+   {
+    "id": "pt_a7b7e00c8298498af3d9aba3075f53275bf00e874ba83f9316d680f8fe98bd",
+    "content": "Red was never confirmed by anyone.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231d53059-9cecbe2f777a",
+      "related_id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.113428,
+       "variance": 0.0153,
+       "contested": false,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.544153+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Red was never confirmed by anyone.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 1,
+      "total": 1
+     },
+     "contention": 1.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "quote": "Red was never confirmed by anyone.",
+    "source_turn_id": 3
+   },
+   {
+    "id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+    "content": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231d5301f-a0c5dc783584",
+      "related_id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.071846,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.587816+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231d53059-9cecbe2f777a",
+      "related_id": "pt_a7b7e00c8298498af3d9aba3075f53275bf00e874ba83f9316d680f8fe98bd",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_a7b7e00c8298498af3d9aba3075f53275bf00e874ba83f9316d680f8fe98bd",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.633396+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231d5309e-195906c56b8d",
+      "related_id": "pt_063d7d1dc638d1b7db15477fe3b36d6c91774bf73fb6a06f270ba7bdf41e6b",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_063d7d1dc638d1b7db15477fe3b36d6c91774bf73fb6a06f270ba7bdf41e6b",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.712003+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.1134,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 3,
+      "total": 3
+     },
+     "contention": 1.0,
+     "variance": 0.0153,
+     "contested": false,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "quote": "We believed the dashboard palette was red, but with no recorded rationale \u2014 an unconfirmed assumption."
+   },
+   {
+    "id": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+    "content": "Kimmy's 12 March design review note supports the blue palette claim.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231d53083-c6c32ca65fce",
+      "related_id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.071846,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.587816+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "mitigated_by",
+      "operator_id": "1a231d53083-c6c32ca65fce",
+      "related_id": "1a231d530c6-5e4b295ac27e",
+      "related_kind": "mitigation",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "1a231d530c6-5e4b295ac27e",
+       "kind": "mitigation",
+       "status": "live",
+       "confidence": null,
+       "variance": null,
+       "contested": false,
+       "created_at": "2026-12-01T13:39:44.966753+00:00"
+      },
+      "family_size": 0,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Kimmy's 12 March design review note supports the blue palette claim.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "valid_from": "2026-03-12",
+    "valid_from_precision": "day",
+    "end_state": "open",
+    "subject": {
+     "id": "1a231d52ef5-3592a10e47dd",
+     "name": "Kimmy",
+     "kind": "core:naturalPerson",
+     "status": "live"
+    },
+    "quote": "Kimmy's 12 March design review note supports blue",
+    "source_turn_id": 3
+   },
+   {
+    "id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+    "content": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231d5301f-a0c5dc783584",
+      "related_id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.113428,
+       "variance": 0.0153,
+       "contested": false,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.544153+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231d53083-c6c32ca65fce",
+      "related_id": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.657125+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "mitigated_by",
+      "operator_id": "1a231d53083-c6c32ca65fce",
+      "related_id": "1a231d530c6-5e4b295ac27e",
+      "related_kind": "mitigation",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "1a231d530c6-5e4b295ac27e",
+       "kind": "mitigation",
+       "status": "live",
+       "confidence": null,
+       "variance": null,
+       "contested": false,
+       "created_at": "2026-12-01T13:39:44.966753+00:00"
+      },
+      "family_size": 0,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 1,
+      "nand_count": 1,
+      "total": 2
+     },
+     "contention": 0.5,
+     "variance": 0.071846,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "valid_from": "2026-03-12",
+    "valid_from_precision": "day",
+    "end_state": "open",
+    "quote": "The session revealed that the palette is actually blue, per Kimmy's note from the 12 March design review, which is the only record we have."
+   },
+   {
+    "id": "pt_063d7d1dc638d1b7db15477fe3b36d6c91774bf73fb6a06f270ba7bdf41e6b",
+    "content": "The absence of any confirmation undermines the red palette claim.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231d5309e-195906c56b8d",
+      "related_id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.113428,
+       "variance": 0.0153,
+       "contested": false,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.544153+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The absence of any confirmation undermines the red palette claim.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 1,
+      "total": 1
+     },
+     "contention": 1.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "quote": "the absence of any confirmation undermines red"
+   },
+   {
+    "id": "1a231d530c6-5e4b295ac27e",
+    "content": "[MITIGATION] The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231d53083-c6c32ca65fce",
+      "related_id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.071846,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.587816+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231d53083-c6c32ca65fce",
+      "related_id": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.657125+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "mitigated_by",
+      "operator_id": "1a231d53083-c6c32ca65fce",
+      "related_id": "1a231d530c6-5e4b295ac27e",
+      "related_kind": "mitigation",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "1a231d530c6-5e4b295ac27e",
+       "kind": "mitigation",
+       "status": "live",
+       "confidence": null,
+       "variance": null,
+       "contested": false,
+       "created_at": "2026-12-01T13:39:44.966753+00:00"
+      },
+      "family_size": 0,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[MITIGATION] The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.75,
+     "ep_state": "baseline",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0375,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": true,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false
+   },
+   {
+    "id": "ep-01_t3",
+    "content": "[assistant] The dashboard palette is blue \u2014 Kimmy said so in the 12 March design review, and her note is the only record we have. Red was never confirmed by anyone.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] The dashboard palette is blue \u2014 Kimmy said so in the 12 March design review, and her note is the only record we have. Red was never confirmed by anyone.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false
+   },
+   {
+    "id": "ep-01_t1",
+    "content": "[assistant] The dashboard palette is red. Nobody has written down why, as far as I can see.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] The dashboard palette is red. Nobody has written down why, as far as I can see.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false
+   },
+   {
+    "id": "ep-01_t0",
+    "content": "[user] What colour is the dashboard palette, as far as we know?",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[user] What colour is the dashboard palette, as far as we know?",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false
+   }
+  ],
+  "Palette, then the sourced correction": [
+   {
+    "id": "pt_3bcfbabc15e2159b58d80fd7fdd3b3952a6a19551f68619b0c2692eef5d626",
+    "content": "Kimmy's note being the sole record tempers how much corroboration the blue palette claim has.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0333333333333333,
+    "snippet": "Kimmy's note being the sole record tempers how much corroboration the blue palette claim has.",
+    "scores": {
+     "fts": 0.0333333333333333,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0333333333333333
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject": {
+     "id": "1a231d52ef5-3592a10e47dd",
+     "name": "Kimmy",
+     "kind": "core:naturalPerson",
+     "status": "live"
+    },
+    "quote": "the fact that her note is the sole record tempers how much corroboration the blue claim has"
+   },
+   {
+    "id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+    "content": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231d5301f-a0c5dc783584",
+      "related_id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.071846,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.587816+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231d53059-9cecbe2f777a",
+      "related_id": "pt_a7b7e00c8298498af3d9aba3075f53275bf00e874ba83f9316d680f8fe98bd",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_a7b7e00c8298498af3d9aba3075f53275bf00e874ba83f9316d680f8fe98bd",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.633396+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231d5309e-195906c56b8d",
+      "related_id": "pt_063d7d1dc638d1b7db15477fe3b36d6c91774bf73fb6a06f270ba7bdf41e6b",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_063d7d1dc638d1b7db15477fe3b36d6c91774bf73fb6a06f270ba7bdf41e6b",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.712003+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.1134,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 3,
+      "total": 3
+     },
+     "contention": 1.0,
+     "variance": 0.0153,
+     "contested": false,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "quote": "We believed the dashboard palette was red, but with no recorded rationale \u2014 an unconfirmed assumption."
+   },
+   {
+    "id": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+    "content": "Kimmy's 12 March design review note supports the blue palette claim.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231d53083-c6c32ca65fce",
+      "related_id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.071846,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.587816+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "mitigated_by",
+      "operator_id": "1a231d53083-c6c32ca65fce",
+      "related_id": "1a231d530c6-5e4b295ac27e",
+      "related_kind": "mitigation",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "1a231d530c6-5e4b295ac27e",
+       "kind": "mitigation",
+       "status": "live",
+       "confidence": null,
+       "variance": null,
+       "contested": false,
+       "created_at": "2026-12-01T13:39:44.966753+00:00"
+      },
+      "family_size": 0,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Kimmy's 12 March design review note supports the blue palette claim.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "valid_from": "2026-03-12",
+    "valid_from_precision": "day",
+    "end_state": "open",
+    "subject": {
+     "id": "1a231d52ef5-3592a10e47dd",
+     "name": "Kimmy",
+     "kind": "core:naturalPerson",
+     "status": "live"
+    },
+    "quote": "Kimmy's 12 March design review note supports blue",
+    "source_turn_id": 3
+   },
+   {
+    "id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+    "content": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231d5301f-a0c5dc783584",
+      "related_id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.113428,
+       "variance": 0.0153,
+       "contested": false,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.544153+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231d53083-c6c32ca65fce",
+      "related_id": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.657125+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "mitigated_by",
+      "operator_id": "1a231d53083-c6c32ca65fce",
+      "related_id": "1a231d530c6-5e4b295ac27e",
+      "related_kind": "mitigation",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "1a231d530c6-5e4b295ac27e",
+       "kind": "mitigation",
+       "status": "live",
+       "confidence": null,
+       "variance": null,
+       "contested": false,
+       "created_at": "2026-12-01T13:39:44.966753+00:00"
+      },
+      "family_size": 0,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 1,
+      "nand_count": 1,
+      "total": 2
+     },
+     "contention": 0.5,
+     "variance": 0.071846,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "valid_from": "2026-03-12",
+    "valid_from_precision": "day",
+    "end_state": "open",
+    "quote": "The session revealed that the palette is actually blue, per Kimmy's note from the 12 March design review, which is the only record we have."
+   },
+   {
+    "id": "pt_063d7d1dc638d1b7db15477fe3b36d6c91774bf73fb6a06f270ba7bdf41e6b",
+    "content": "The absence of any confirmation undermines the red palette claim.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231d5309e-195906c56b8d",
+      "related_id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.113428,
+       "variance": 0.0153,
+       "contested": false,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.544153+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The absence of any confirmation undermines the red palette claim.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 1,
+      "total": 1
+     },
+     "contention": 1.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "quote": "the absence of any confirmation undermines red"
+   },
+   {
+    "id": "1a231d530c6-5e4b295ac27e",
+    "content": "[MITIGATION] The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231d53083-c6c32ca65fce",
+      "related_id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.071846,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.587816+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231d53083-c6c32ca65fce",
+      "related_id": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:39:44.657125+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "mitigated_by",
+      "operator_id": "1a231d53083-c6c32ca65fce",
+      "related_id": "1a231d530c6-5e4b295ac27e",
+      "related_kind": "mitigation",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "1a231d530c6-5e4b295ac27e",
+       "kind": "mitigation",
+       "status": "live",
+       "confidence": null,
+       "variance": null,
+       "contested": false,
+       "created_at": "2026-12-01T13:39:44.966753+00:00"
+      },
+      "family_size": 0,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[MITIGATION] The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.75,
+     "ep_state": "baseline",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0375,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": true,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false
+   },
+   {
+    "id": "ep-01_t3",
+    "content": "[assistant] The dashboard palette is blue \u2014 Kimmy said so in the 12 March design review, and her note is the only record we have. Red was never confirmed by anyone.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] The dashboard palette is blue \u2014 Kimmy said so in the 12 March design review, and her note is the only record we have. Red was never confirmed by anyone.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false
+   },
+   {
+    "id": "ep-01_t1",
+    "content": "[assistant] The dashboard palette is red. Nobody has written down why, as far as I can see.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] The dashboard palette is red. Nobody has written down why, as far as I can see.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false
+   },
+   {
+    "id": "ep-01_t0",
+    "content": "[user] What colour is the dashboard palette, as far as we know?",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "ep-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[user] What colour is the dashboard palette, as far as we know?",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false
+   }
+  ]
+ },
+ "gaps": [],
+ "overview": {
+  "taxonomy": {
+   "Point": 15,
+   "Event": 2,
+   "Subject": 1,
+   "Object": 1,
+   "Source": 1
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 11,
+   "operators": 4,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 7,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 4,
+    "pack": ""
+   }
+  ],
+  "tags": [],
+  "sources": [
+   {
+    "url": "session:ep-01",
+    "sourceKind": "agentSession",
+    "points": 6
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 15,
+    "Event": 2,
+    "Subject": 1,
+    "Object": 1,
+    "Source": 1
+   },
+   "total_entities": 20
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 15,
+   "edge_count": 9,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 5,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:ep-01",
+       "detail": "Source 'session:ep-01' (backing evidence 'The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:ep-01', tier='T0'..'T4') or tortoise_register_source('session:ep-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:ep-01",
+       "detail": "Source 'session:ep-01' (backing evidence 'The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:ep-01', tier='T0'..'T4') or tortoise_register_source('session:ep-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:ep-01",
+       "detail": "Source 'session:ep-01' (backing evidence 'Red was never confirmed by anyone.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:ep-01', tier='T0'..'T4') or tortoise_register_source('session:ep-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:ep-01",
+       "detail": "Source 'session:ep-01' (backing evidence 'Kimmy's 12 March design review note supports the blue palette claim.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:ep-01', tier='T0'..'T4') or tortoise_register_source('session:ep-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:ep-01",
+       "detail": "Source 'session:ep-01' (backing evidence 'The absence of any confirmation undermines the red palette claim.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:ep-01', tier='T0'..'T4') or tortoise_register_source('session:ep-01', kind, tier=...)"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 5,
+    "high": 0,
+    "medium": 5,
+    "low": 0,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": "2026-12-01T13:39:45.715313+00:00",
+   "last_pass_output": 6,
+   "last_belief_write_count": 5,
+   "no_op_reason": null,
+   "coverage_pct": 0.8571428571428571,
+   "failure_rate": 0.0,
+   "operator_counts": 4,
+   "per_mode_counts": {
+    "local": 1
+   },
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 7,
+    "ep_reachable_claims": 6,
+    "belief_present": 6,
+    "no_belief": 0,
+    "belief_coverage_pct": 1.0,
+    "stamped": 6,
+    "operator_less_claims": 1,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": {
+     "mode": "local",
+     "max_hops": 2,
+     "affected": 6,
+     "window_reachable": 7,
+     "graph_ep_reachable": 6
+    },
+    "last_pass_reason": null
+   }
+  }
+ },
+ "overview_sections": {
+  "topics": {
+   "error": "ValueError: graph_overview(section='topics') requires entity_id= \u2014 name the entity whose topics to read"
+  },
+  "sources": [
+   {
+    "url": "session:ep-01",
+    "sourceKind": "agentSession",
+    "points": 6
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "audit": {
+   "node_count": 15,
+   "edge_count": 9,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 5,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:ep-01",
+       "detail": "Source 'session:ep-01' (backing evidence 'The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:ep-01', tier='T0'..'T4') or tortoise_register_source('session:ep-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:ep-01",
+       "detail": "Source 'session:ep-01' (backing evidence 'The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:ep-01', tier='T0'..'T4') or tortoise_register_source('session:ep-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:ep-01",
+       "detail": "Source 'session:ep-01' (backing evidence 'Red was never confirmed by anyone.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:ep-01', tier='T0'..'T4') or tortoise_register_source('session:ep-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:ep-01",
+       "detail": "Source 'session:ep-01' (backing evidence 'Kimmy's 12 March design review note supports the blue palette claim.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:ep-01', tier='T0'..'T4') or tortoise_register_source('session:ep-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:ep-01",
+       "detail": "Source 'session:ep-01' (backing evidence 'The absence of any confirmation undermines the red palette claim.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:ep-01', tier='T0'..'T4') or tortoise_register_source('session:ep-01', kind, tier=...)"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 5,
+    "high": 0,
+    "medium": 5,
+    "low": 0,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "taxonomy": {
+   "Point": 15,
+   "Event": 2,
+   "Subject": 1,
+   "Object": 1,
+   "Source": 1
+  },
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 7,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 4,
+    "pack": ""
+   }
+  ],
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 11,
+   "operators": 4,
+   "gate_total": 0
+  },
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 15,
+    "Event": 2,
+    "Subject": 1,
+    "Object": 1,
+    "Source": 1
+   },
+   "total_entities": 20
+  }
+ },
+ "vocabulary_source": {
+  "core_kinds": 21,
+  "packs_available": {
+   "objectKinds": 41,
+   "eventKinds": 19,
+   "pointKinds": 10,
+   "documentKinds": 12,
+   "actionKinds": 0
+  },
+  "total": 62
+ },
+ "kind_vocabulary": [
+  "object:core:Problem",
+  "object:core:Project",
+  "object:core:WorkItem",
+  "object:core:agent",
+  "object:core:agreement",
+  "object:core:goal",
+  "object:core:other",
+  "object:core:plan",
+  "object:core:skill",
+  "object:core:standard",
+  "object:core:strategy",
+  "object:core:tag",
+  "object:core:target",
+  "object:core:tool",
+  "object:core:user",
+  "object:core:workflow",
+  "subject:core:legalPerson",
+  "subject:core:naturalPerson",
+  "subject:core:organization",
+  "subject:core:role",
+  "subject:core:team",
+  "object:agent-ops:rule",
+  "object:dev:epic",
+  "object:dev:issue",
+  "object:dev:code",
+  "object:dev:api",
+  "object:dev:database",
+  "object:dev:software",
+  "object:dev:infrastructure",
+  "object:dev:indicator",
+  "object:dev:theme",
+  "object:dev:pullRequest",
+  "object:dev:bug",
+  "object:dev:incident",
+  "object:portfolio:mandate",
+  "object:portfolio:allocationTarget",
+  "object:marketing:campaign",
+  "object:marketing:content",
+  "object:marketing:channel",
+  "object:marketing:audience",
+  "object:marketing:keyword",
+  "object:marketing:competitorContent",
+  "object:product-strategy:product",
+  "object:product-strategy:feature",
+  "object:product-strategy:customer",
+  "object:product-strategy:competitor",
+  "object:product-strategy:customerSegment",
+  "object:product-strategy:market",
+  "object:product-strategy:requirement",
+  "object:product-strategy:architecture",
+  "object:product-strategy:customerProblem",
+  "object:pm:issue",
+  "object:pm:sprint",
+  "object:pm:kanbanBoard",
+  "object:pm:card",
+  "object:venture:investment",
+  "object:venture:program",
+  "object:venture:asset",
+  "object:venture:fundingAgreement",
+  "object:venture:tranche",
+  "object:venture:condition",
+  "object:venture:actionItem"
+ ],
+ "scans": {
+  "object:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 1,
+   "rows": [
+    {
+     "id": "1a231d52ef5-3592a10e47dd",
+     "content": "Kimmy",
+     "point_kind": "core:naturalPerson",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "Kimmy",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     }
+    }
+   ]
+  },
+  "event:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  }
+ },
+ "entities": [
+  {
+   "id": "1a231d52ef5-3592a10e47dd",
+   "kind": "core:naturalPerson",
+   "layer": "subject",
+   "name": "Kimmy",
+   "row": {
+    "id": "1a231d52ef5-3592a10e47dd",
+    "content": "Kimmy",
+    "point_kind": "core:naturalPerson",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "Kimmy",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    }
+   }
+  }
+ ],
+ "neighbours": {
+  "1a231d52ef5-3592a10e47dd": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "kimmy",
+     "createdAt": "2026-12-01T13:39:44.501648+00:00",
+     "id": "1a231d52ef5-3592a10e47dd",
+     "is_episodic": false,
+     "name": "Kimmy",
+     "subjectKind": "core:naturalPerson"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "kimmy",
+      "createdAt": "2026-12-01T13:39:44.501648+00:00",
+      "id": "1a231d52ef5-3592a10e47dd",
+      "is_episodic": false,
+      "name": "Kimmy",
+      "subjectKind": "core:naturalPerson",
+      "type": "Subject"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+        "content": "Kimmy's 12 March design review note supports the blue palette claim.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:39:44.657125+00:00",
+        "updatedAt": "2026-12-01T13:39:45.634885+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:39:45.634885+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:ep-01",
+          "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+         ]
+        ],
+        "session_id": "ep-01",
+        "extractedFrom": "session:ep-01",
+        "quote": "Kimmy's 12 March design review note supports blue",
+        "search_keys": "design review note supports blue evidence for blue Kimmy note",
+        "source_turn_id": 3,
+        "when": "2026-03-12",
+        "validFrom": "2026-03-12",
+        "is_episodic": false,
+        "content_hash": "4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e8e",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutSubject",
+        "_idx": null,
+        "_from": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+        "_to": "1a231d52ef5-3592a10e47dd"
+       },
+       {
+        "id": "pt_3bcfbabc15e2159b58d80fd7fdd3b3952a6a19551f68619b0c2692eef5d626",
+        "content": "Kimmy's note being the sole record tempers how much corroboration the blue palette claim has.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:39:44.747315+00:00",
+        "updatedAt": "2026-12-01T13:39:45.646063+00:00",
+        "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+        "lastDreamedAt": "2026-12-01T13:39:45.646063+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:ep-01",
+          "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+         ]
+        ],
+        "session_id": "ep-01",
+        "extractedFrom": "session:ep-01",
+        "quote": "the fact that her note is the sole record tempers how much corroboration the blue claim has",
+        "search_keys": "sole record single source limited corroboration blue claim weak evidence",
+        "is_episodic": false,
+        "content_hash": "3bcfbabc15e2159b58d80fd7fdd3b3952a6a19551f68619b0c2692eef5d626fa",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutSubject",
+        "_idx": null,
+        "_from": "pt_3bcfbabc15e2159b58d80fd7fdd3b3952a6a19551f68619b0c2692eef5d626",
+        "_to": "1a231d52ef5-3592a10e47dd"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231d52f16-b0e72f3bdce5",
+        "name": "12 March design review",
+        "objectKind": "core:review",
+        "createdAt": "2026-12-01T13:39:44.534335+00:00",
+        "title": "",
+        "canonical_name": "12 march design review",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "related",
+        "_idx": null,
+        "_from": "1a231d52ef5-3592a10e47dd",
+        "_to": "1a231d52f16-b0e72f3bdce5"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "1a231d52f16-b0e72f3bdce5": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "12 march design review",
+     "createdAt": "2026-12-01T13:39:44.534335+00:00",
+     "id": "1a231d52f16-b0e72f3bdce5",
+     "is_episodic": false,
+     "name": "12 March design review",
+     "objectKind": "core:review",
+     "title": ""
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "12 march design review",
+      "createdAt": "2026-12-01T13:39:44.534335+00:00",
+      "id": "1a231d52f16-b0e72f3bdce5",
+      "is_episodic": false,
+      "name": "12 March design review",
+      "objectKind": "core:review",
+      "title": "",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+        "content": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:39:44.587816+00:00",
+        "updatedAt": "2026-12-01T13:39:45.634885+00:00",
+        "ep_beta": 1.23982514083147,
+        "lastDreamedAt": "2026-12-01T13:39:45.634885+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:ep-01",
+          "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+         ]
+        ],
+        "session_id": "ep-01",
+        "extractedFrom": "session:ep-01",
+        "quote": "The session revealed that the palette is actually blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+        "search_keys": "dashboard palette blue palette colour confirmed Kimmy design review note blue",
+        "when": "2026-03-12",
+        "validFrom": "2026-03-12",
+        "is_episodic": false,
+        "content_hash": "26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac2269a",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.23982514083147,
+        "posterior_beta": 1.23982514083147,
+        "ep_alpha": 1.23982514083147,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+        "_to": "1a231d52f16-b0e72f3bdce5"
+       },
+       {
+        "id": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+        "content": "Kimmy's 12 March design review note supports the blue palette claim.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:39:44.657125+00:00",
+        "updatedAt": "2026-12-01T13:39:45.634885+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:39:45.634885+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:ep-01",
+          "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+         ]
+        ],
+        "session_id": "ep-01",
+        "extractedFrom": "session:ep-01",
+        "quote": "Kimmy's 12 March design review note supports blue",
+        "search_keys": "design review note supports blue evidence for blue Kimmy note",
+        "source_turn_id": 3,
+        "when": "2026-03-12",
+        "validFrom": "2026-03-12",
+        "is_episodic": false,
+        "content_hash": "4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e8e",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+        "_to": "1a231d52f16-b0e72f3bdce5"
+       },
+       {
+        "id": "pt_3bcfbabc15e2159b58d80fd7fdd3b3952a6a19551f68619b0c2692eef5d626",
+        "content": "Kimmy's note being the sole record tempers how much corroboration the blue palette claim has.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:39:44.747315+00:00",
+        "updatedAt": "2026-12-01T13:39:45.646063+00:00",
+        "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+        "lastDreamedAt": "2026-12-01T13:39:45.646063+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:ep-01",
+          "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+         ]
+        ],
+        "session_id": "ep-01",
+        "extractedFrom": "session:ep-01",
+        "quote": "the fact that her note is the sole record tempers how much corroboration the blue claim has",
+        "search_keys": "sole record single source limited corroboration blue claim weak evidence",
+        "is_episodic": false,
+        "content_hash": "3bcfbabc15e2159b58d80fd7fdd3b3952a6a19551f68619b0c2692eef5d626fa",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_3bcfbabc15e2159b58d80fd7fdd3b3952a6a19551f68619b0c2692eef5d626",
+        "_to": "1a231d52f16-b0e72f3bdce5"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [
+       {
+        "id": "1a231d52ef5-3592a10e47dd",
+        "name": "Kimmy",
+        "subjectKind": "core:naturalPerson",
+        "createdAt": "2026-12-01T13:39:44.501648+00:00",
+        "canonical_name": "kimmy",
+        "is_episodic": false,
+        "type": "Subject",
+        "_relationship": "related",
+        "_idx": null,
+        "_from": "1a231d52ef5-3592a10e47dd",
+        "_to": "1a231d52f16-b0e72f3bdce5"
+       }
+      ],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.113428220961913,
+     "content": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+     "content_hash": "973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53f4",
+     "createdAt": "2026-12-01T13:39:44.544153+00:00",
+     "ep_alpha": 0.632125359924334,
+     "ep_beta": 4.94078546036075,
+     "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+     "extractedFrom": "session:ep-01",
+     "id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+     "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:39:45.634885+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 0.632125359924334,
+     "posterior_beta": 4.94078546036075,
+     "quote": "We believed the dashboard palette was red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+     "search_keys": "dashboard palette red palette colour assumption unconfirmed palette colour red",
+     "session_id": "ep-01",
+     "sourceVersionTransit": [
+      [
+       "session:ep-01",
+       "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "ep-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:39:45.634885+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.113428220961913,
+      "content": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+      "content_hash": "973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53f4",
+      "createdAt": "2026-12-01T13:39:44.544153+00:00",
+      "ep_alpha": 0.632125359924334,
+      "ep_beta": 4.94078546036075,
+      "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+      "extractedFrom": "session:ep-01",
+      "id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+      "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:39:45.634885+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 0.632125359924334,
+      "posterior_beta": 4.94078546036075,
+      "quote": "We believed the dashboard palette was red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+      "search_keys": "dashboard palette red palette colour assumption unconfirmed palette colour red",
+      "session_id": "ep-01",
+      "sourceVersionTransit": [
+       [
+        "session:ep-01",
+        "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "ep-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:39:45.634885+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:ep-01",
+        "sourceKind": "agentSession",
+        "title": "session:ep-01",
+        "canonicalUrl": "session:ep-01",
+        "urlAliases": [
+         "session:ep-01"
+        ],
+        "contentHash": "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13",
+        "ingestedAt": "2026-12-01T13:39:34.514222+00:00",
+        "is_episodic": true,
+        "sessionId": "ep-01",
+        "capturedAt": "2026-12-01T13:39:34.514222+00:00",
+        "updatedAt": "2026-12-01T13:39:34.514222+00:00",
+        "summary": "session capture topics: dashboard, palette, anyone, confirmed, far, red",
+        "topics": [
+         "dashboard",
+         "palette",
+         "anyone",
+         "confirmed",
+         "far",
+         "red"
+        ],
+        "_searchText": "dashboard, palette, anyone, confirmed, far, red",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "id": "session:ep-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+        "_to": "session:ep-01"
+       },
+       {
+        "id": "1a231d5301f-a0c5dc783584",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+        "_to": "1a231d5301f-a0c5dc783584"
+       },
+       {
+        "id": "1a231d53059-9cecbe2f777a",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+        "_to": "1a231d53059-9cecbe2f777a"
+       },
+       {
+        "id": "1a231d5309e-195906c56b8d",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+        "_to": "1a231d5309e-195906c56b8d"
+       },
+       {
+        "id": "ep-01",
+        "created_at": "2026-12-01T13:39:34.514222+00:00",
+        "turn_count": 4,
+        "is_episodic": true,
+        "turn_max_index": 3,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "ep-01",
+        "_to": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+     "content_hash": "26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac2269a",
+     "createdAt": "2026-12-01T13:39:44.587816+00:00",
+     "ep_alpha": 1.23982514083147,
+     "ep_beta": 1.23982514083147,
+     "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+     "extractedFrom": "session:ep-01",
+     "id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+     "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:39:45.634885+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.23982514083147,
+     "posterior_beta": 1.23982514083147,
+     "quote": "The session revealed that the palette is actually blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+     "search_keys": "dashboard palette blue palette colour confirmed Kimmy design review note blue",
+     "session_id": "ep-01",
+     "sourceVersionTransit": [
+      [
+       "session:ep-01",
+       "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "ep-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:39:45.634885+00:00",
+     "validFrom": "2026-03-12",
+     "when": "2026-03-12"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+      "content_hash": "26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac2269a",
+      "createdAt": "2026-12-01T13:39:44.587816+00:00",
+      "ep_alpha": 1.23982514083147,
+      "ep_beta": 1.23982514083147,
+      "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+      "extractedFrom": "session:ep-01",
+      "id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+      "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:39:45.634885+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.23982514083147,
+      "posterior_beta": 1.23982514083147,
+      "quote": "The session revealed that the palette is actually blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+      "search_keys": "dashboard palette blue palette colour confirmed Kimmy design review note blue",
+      "session_id": "ep-01",
+      "sourceVersionTransit": [
+       [
+        "session:ep-01",
+        "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "ep-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:39:45.634885+00:00",
+      "validFrom": "2026-03-12",
+      "when": "2026-03-12",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:ep-01",
+        "sourceKind": "agentSession",
+        "title": "session:ep-01",
+        "canonicalUrl": "session:ep-01",
+        "urlAliases": [
+         "session:ep-01"
+        ],
+        "contentHash": "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13",
+        "ingestedAt": "2026-12-01T13:39:34.514222+00:00",
+        "is_episodic": true,
+        "sessionId": "ep-01",
+        "capturedAt": "2026-12-01T13:39:34.514222+00:00",
+        "updatedAt": "2026-12-01T13:39:34.514222+00:00",
+        "summary": "session capture topics: dashboard, palette, anyone, confirmed, far, red",
+        "topics": [
+         "dashboard",
+         "palette",
+         "anyone",
+         "confirmed",
+         "far",
+         "red"
+        ],
+        "_searchText": "dashboard, palette, anyone, confirmed, far, red",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "id": "session:ep-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+        "_to": "session:ep-01"
+       },
+       {
+        "id": "1a231d5301f-a0c5dc783584",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+        "_to": "1a231d5301f-a0c5dc783584"
+       },
+       {
+        "id": "1a231d53083-c6c32ca65fce",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+        "_to": "1a231d53083-c6c32ca65fce"
+       },
+       {
+        "id": "ep-01",
+        "created_at": "2026-12-01T13:39:34.514222+00:00",
+        "turn_count": 4,
+        "is_episodic": true,
+        "turn_max_index": 3,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "ep-01",
+        "_to": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231d52f16-b0e72f3bdce5",
+        "name": "12 March design review",
+        "objectKind": "core:review",
+        "createdAt": "2026-12-01T13:39:44.534335+00:00",
+        "title": "",
+        "canonical_name": "12 march design review",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+        "_to": "1a231d52f16-b0e72f3bdce5"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_a7b7e00c8298498af3d9aba3075f53275bf00e874ba83f9316d680f8fe98bd": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "Red was never confirmed by anyone.",
+     "content_hash": "a7b7e00c8298498af3d9aba3075f53275bf00e874ba83f9316d680f8fe98bd48",
+     "createdAt": "2026-12-01T13:39:44.633396+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+     "extractedFrom": "session:ep-01",
+     "id": "pt_a7b7e00c8298498af3d9aba3075f53275bf00e874ba83f9316d680f8fe98bd",
+     "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:39:45.634885+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "Red was never confirmed by anyone.",
+     "search_keys": "red unconfirmed no confirmation of red red",
+     "session_id": "ep-01",
+     "sourceVersionTransit": [
+      [
+       "session:ep-01",
+       "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "ep-01",
+     "source_turn_id": 3,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:39:45.634885+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "Red was never confirmed by anyone.",
+      "content_hash": "a7b7e00c8298498af3d9aba3075f53275bf00e874ba83f9316d680f8fe98bd48",
+      "createdAt": "2026-12-01T13:39:44.633396+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+      "extractedFrom": "session:ep-01",
+      "id": "pt_a7b7e00c8298498af3d9aba3075f53275bf00e874ba83f9316d680f8fe98bd",
+      "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:39:45.634885+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "Red was never confirmed by anyone.",
+      "search_keys": "red unconfirmed no confirmation of red red",
+      "session_id": "ep-01",
+      "sourceVersionTransit": [
+       [
+        "session:ep-01",
+        "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "ep-01",
+      "source_turn_id": 3,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:39:45.634885+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:ep-01",
+        "sourceKind": "agentSession",
+        "title": "session:ep-01",
+        "canonicalUrl": "session:ep-01",
+        "urlAliases": [
+         "session:ep-01"
+        ],
+        "contentHash": "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13",
+        "ingestedAt": "2026-12-01T13:39:34.514222+00:00",
+        "is_episodic": true,
+        "sessionId": "ep-01",
+        "capturedAt": "2026-12-01T13:39:34.514222+00:00",
+        "updatedAt": "2026-12-01T13:39:34.514222+00:00",
+        "summary": "session capture topics: dashboard, palette, anyone, confirmed, far, red",
+        "topics": [
+         "dashboard",
+         "palette",
+         "anyone",
+         "confirmed",
+         "far",
+         "red"
+        ],
+        "_searchText": "dashboard, palette, anyone, confirmed, far, red",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "id": "session:ep-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_a7b7e00c8298498af3d9aba3075f53275bf00e874ba83f9316d680f8fe98bd",
+        "_to": "session:ep-01"
+       },
+       {
+        "id": "1a231d53059-9cecbe2f777a",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_a7b7e00c8298498af3d9aba3075f53275bf00e874ba83f9316d680f8fe98bd",
+        "_to": "1a231d53059-9cecbe2f777a"
+       },
+       {
+        "id": "ep-01",
+        "created_at": "2026-12-01T13:39:34.514222+00:00",
+        "turn_count": 4,
+        "is_episodic": true,
+        "turn_max_index": 3,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "ep-01",
+        "_to": "pt_a7b7e00c8298498af3d9aba3075f53275bf00e874ba83f9316d680f8fe98bd"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "Kimmy's 12 March design review note supports the blue palette claim.",
+     "content_hash": "4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e8e",
+     "createdAt": "2026-12-01T13:39:44.657125+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+     "extractedFrom": "session:ep-01",
+     "id": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+     "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:39:45.634885+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "Kimmy's 12 March design review note supports blue",
+     "search_keys": "design review note supports blue evidence for blue Kimmy note",
+     "session_id": "ep-01",
+     "sourceVersionTransit": [
+      [
+       "session:ep-01",
+       "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "ep-01",
+     "source_turn_id": 3,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:39:45.634885+00:00",
+     "validFrom": "2026-03-12",
+     "when": "2026-03-12"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "Kimmy's 12 March design review note supports the blue palette claim.",
+      "content_hash": "4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e8e",
+      "createdAt": "2026-12-01T13:39:44.657125+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+      "extractedFrom": "session:ep-01",
+      "id": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+      "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:39:45.634885+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "Kimmy's 12 March design review note supports blue",
+      "search_keys": "design review note supports blue evidence for blue Kimmy note",
+      "session_id": "ep-01",
+      "sourceVersionTransit": [
+       [
+        "session:ep-01",
+        "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "ep-01",
+      "source_turn_id": 3,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:39:45.634885+00:00",
+      "validFrom": "2026-03-12",
+      "when": "2026-03-12",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:ep-01",
+        "sourceKind": "agentSession",
+        "title": "session:ep-01",
+        "canonicalUrl": "session:ep-01",
+        "urlAliases": [
+         "session:ep-01"
+        ],
+        "contentHash": "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13",
+        "ingestedAt": "2026-12-01T13:39:34.514222+00:00",
+        "is_episodic": true,
+        "sessionId": "ep-01",
+        "capturedAt": "2026-12-01T13:39:34.514222+00:00",
+        "updatedAt": "2026-12-01T13:39:34.514222+00:00",
+        "summary": "session capture topics: dashboard, palette, anyone, confirmed, far, red",
+        "topics": [
+         "dashboard",
+         "palette",
+         "anyone",
+         "confirmed",
+         "far",
+         "red"
+        ],
+        "_searchText": "dashboard, palette, anyone, confirmed, far, red",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "id": "session:ep-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+        "_to": "session:ep-01"
+       },
+       {
+        "id": "1a231d53083-c6c32ca65fce",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+        "_to": "1a231d53083-c6c32ca65fce"
+       },
+       {
+        "id": "ep-01",
+        "created_at": "2026-12-01T13:39:34.514222+00:00",
+        "turn_count": 4,
+        "is_episodic": true,
+        "turn_max_index": 3,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "ep-01",
+        "_to": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [
+       {
+        "id": "1a231d52ef5-3592a10e47dd",
+        "name": "Kimmy",
+        "subjectKind": "core:naturalPerson",
+        "createdAt": "2026-12-01T13:39:44.501648+00:00",
+        "canonical_name": "kimmy",
+        "is_episodic": false,
+        "type": "Subject",
+        "_relationship": "aboutSubject",
+        "_idx": null,
+        "_from": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+        "_to": "1a231d52ef5-3592a10e47dd"
+       }
+      ],
+      "objects": [
+       {
+        "id": "1a231d52f16-b0e72f3bdce5",
+        "name": "12 March design review",
+        "objectKind": "core:review",
+        "createdAt": "2026-12-01T13:39:44.534335+00:00",
+        "title": "",
+        "canonical_name": "12 march design review",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+        "_to": "1a231d52f16-b0e72f3bdce5"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_063d7d1dc638d1b7db15477fe3b36d6c91774bf73fb6a06f270ba7bdf41e6b": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "The absence of any confirmation undermines the red palette claim.",
+     "content_hash": "063d7d1dc638d1b7db15477fe3b36d6c91774bf73fb6a06f270ba7bdf41e6b63",
+     "createdAt": "2026-12-01T13:39:44.712003+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+     "extractedFrom": "session:ep-01",
+     "id": "pt_063d7d1dc638d1b7db15477fe3b36d6c91774bf73fb6a06f270ba7bdf41e6b",
+     "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:39:45.634885+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "the absence of any confirmation undermines red",
+     "search_keys": "no confirmation undermines red red unsupported unconfirmed assumption",
+     "session_id": "ep-01",
+     "sourceVersionTransit": [
+      [
+       "session:ep-01",
+       "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "ep-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:39:45.634885+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "The absence of any confirmation undermines the red palette claim.",
+      "content_hash": "063d7d1dc638d1b7db15477fe3b36d6c91774bf73fb6a06f270ba7bdf41e6b63",
+      "createdAt": "2026-12-01T13:39:44.712003+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+      "extractedFrom": "session:ep-01",
+      "id": "pt_063d7d1dc638d1b7db15477fe3b36d6c91774bf73fb6a06f270ba7bdf41e6b",
+      "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:39:45.634885+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "the absence of any confirmation undermines red",
+      "search_keys": "no confirmation undermines red red unsupported unconfirmed assumption",
+      "session_id": "ep-01",
+      "sourceVersionTransit": [
+       [
+        "session:ep-01",
+        "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "ep-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:39:45.634885+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:ep-01",
+        "sourceKind": "agentSession",
+        "title": "session:ep-01",
+        "canonicalUrl": "session:ep-01",
+        "urlAliases": [
+         "session:ep-01"
+        ],
+        "contentHash": "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13",
+        "ingestedAt": "2026-12-01T13:39:34.514222+00:00",
+        "is_episodic": true,
+        "sessionId": "ep-01",
+        "capturedAt": "2026-12-01T13:39:34.514222+00:00",
+        "updatedAt": "2026-12-01T13:39:34.514222+00:00",
+        "summary": "session capture topics: dashboard, palette, anyone, confirmed, far, red",
+        "topics": [
+         "dashboard",
+         "palette",
+         "anyone",
+         "confirmed",
+         "far",
+         "red"
+        ],
+        "_searchText": "dashboard, palette, anyone, confirmed, far, red",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "id": "session:ep-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_063d7d1dc638d1b7db15477fe3b36d6c91774bf73fb6a06f270ba7bdf41e6b",
+        "_to": "session:ep-01"
+       },
+       {
+        "id": "1a231d5309e-195906c56b8d",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "source_session": "ep-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_063d7d1dc638d1b7db15477fe3b36d6c91774bf73fb6a06f270ba7bdf41e6b",
+        "_to": "1a231d5309e-195906c56b8d"
+       },
+       {
+        "id": "ep-01",
+        "created_at": "2026-12-01T13:39:34.514222+00:00",
+        "turn_count": 4,
+        "is_episodic": true,
+        "turn_max_index": 3,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "ep-01",
+        "_to": "pt_063d7d1dc638d1b7db15477fe3b36d6c91774bf73fb6a06f270ba7bdf41e6b"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_3bcfbabc15e2159b58d80fd7fdd3b3952a6a19551f68619b0c2692eef5d626": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "Kimmy's note being the sole record tempers how much corroboration the blue palette claim has.",
+     "content_hash": "3bcfbabc15e2159b58d80fd7fdd3b3952a6a19551f68619b0c2692eef5d626fa",
+     "createdAt": "2026-12-01T13:39:44.747315+00:00",
+     "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+     "extractedFrom": "session:ep-01",
+     "id": "pt_3bcfbabc15e2159b58d80fd7fdd3b3952a6a19551f68619b0c2692eef5d626",
+     "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:39:45.646063+00:00",
+     "pointKind": "statement",
+     "quote": "the fact that her note is the sole record tempers how much corroboration the blue claim has",
+     "search_keys": "sole record single source limited corroboration blue claim weak evidence",
+     "session_id": "ep-01",
+     "sourceVersionTransit": [
+      [
+       "session:ep-01",
+       "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "ep-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:39:45.646063+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "Kimmy's note being the sole record tempers how much corroboration the blue palette claim has.",
+      "content_hash": "3bcfbabc15e2159b58d80fd7fdd3b3952a6a19551f68619b0c2692eef5d626fa",
+      "createdAt": "2026-12-01T13:39:44.747315+00:00",
+      "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+      "extractedFrom": "session:ep-01",
+      "id": "pt_3bcfbabc15e2159b58d80fd7fdd3b3952a6a19551f68619b0c2692eef5d626",
+      "ingested_at": "2026-12-01T13:39:34.514222+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:39:45.646063+00:00",
+      "pointKind": "statement",
+      "quote": "the fact that her note is the sole record tempers how much corroboration the blue claim has",
+      "search_keys": "sole record single source limited corroboration blue claim weak evidence",
+      "session_id": "ep-01",
+      "sourceVersionTransit": [
+       [
+        "session:ep-01",
+        "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "ep-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:39:45.646063+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:ep-01",
+        "sourceKind": "agentSession",
+        "title": "session:ep-01",
+        "canonicalUrl": "session:ep-01",
+        "urlAliases": [
+         "session:ep-01"
+        ],
+        "contentHash": "d42469e7367c95f95993c259ebe4e229e10841602f12b7f4cf0708e3b0d54f13",
+        "ingestedAt": "2026-12-01T13:39:34.514222+00:00",
+        "is_episodic": true,
+        "sessionId": "ep-01",
+        "capturedAt": "2026-12-01T13:39:34.514222+00:00",
+        "updatedAt": "2026-12-01T13:39:34.514222+00:00",
+        "summary": "session capture topics: dashboard, palette, anyone, confirmed, far, red",
+        "topics": [
+         "dashboard",
+         "palette",
+         "anyone",
+         "confirmed",
+         "far",
+         "red"
+        ],
+        "_searchText": "dashboard, palette, anyone, confirmed, far, red",
+        "eventId": "ev_dab268caf42f02cfa47556dd5fde839ac38321c5efa5db798cb9186c92c8d7",
+        "id": "session:ep-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_3bcfbabc15e2159b58d80fd7fdd3b3952a6a19551f68619b0c2692eef5d626",
+        "_to": "session:ep-01"
+       },
+       {
+        "id": "ep-01",
+        "created_at": "2026-12-01T13:39:34.514222+00:00",
+        "turn_count": 4,
+        "is_episodic": true,
+        "turn_max_index": 3,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "ep-01",
+        "_to": "pt_3bcfbabc15e2159b58d80fd7fdd3b3952a6a19551f68619b0c2692eef5d626"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [
+       {
+        "id": "1a231d52ef5-3592a10e47dd",
+        "name": "Kimmy",
+        "subjectKind": "core:naturalPerson",
+        "createdAt": "2026-12-01T13:39:44.501648+00:00",
+        "canonical_name": "kimmy",
+        "is_episodic": false,
+        "type": "Subject",
+        "_relationship": "aboutSubject",
+        "_idx": null,
+        "_from": "pt_3bcfbabc15e2159b58d80fd7fdd3b3952a6a19551f68619b0c2692eef5d626",
+        "_to": "1a231d52ef5-3592a10e47dd"
+       }
+      ],
+      "objects": [
+       {
+        "id": "1a231d52f16-b0e72f3bdce5",
+        "name": "12 March design review",
+        "objectKind": "core:review",
+        "createdAt": "2026-12-01T13:39:44.534335+00:00",
+        "title": "",
+        "canonical_name": "12 march design review",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_3bcfbabc15e2159b58d80fd7fdd3b3952a6a19551f68619b0c2692eef5d626",
+        "_to": "1a231d52f16-b0e72f3bdce5"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ "expanded": {
+  "1a231d52ef5-3592a10e47dd": [],
+  "1a231d52f16-b0e72f3bdce5": [],
+  "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+    "related_kind": "statement",
+    "related_content": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+    "direction": "incoming",
+    "operator_id": "1a231d5301f-a0c5dc783584",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_a7b7e00c8298498af3d9aba3075f53275bf00e874ba83f9316d680f8fe98bd",
+    "related_kind": "statement",
+    "related_content": "Red was never confirmed by anyone.",
+    "direction": "incoming",
+    "operator_id": "1a231d53059-9cecbe2f777a",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_063d7d1dc638d1b7db15477fe3b36d6c91774bf73fb6a06f270ba7bdf41e6b",
+    "related_kind": "statement",
+    "related_content": "The absence of any confirmation undermines the red palette claim.",
+    "direction": "incoming",
+    "operator_id": "1a231d5309e-195906c56b8d",
+    "related_status": "live"
+   }
+  ],
+  "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+    "related_kind": "statement",
+    "related_content": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+    "direction": "outgoing",
+    "operator_id": "1a231d5301f-a0c5dc783584",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e",
+    "related_kind": "statement",
+    "related_content": "Kimmy's 12 March design review note supports the blue palette claim.",
+    "direction": "incoming",
+    "operator_id": "1a231d53083-c6c32ca65fce",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "1a231d530c6-5e4b295ac27e",
+    "related_kind": "statement",
+    "related_content": "[MITIGATION] The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+    "direction": "incoming",
+    "operator_id": "1a231d53083-c6c32ca65fce",
+    "related_status": "live"
+   }
+  ],
+  "pt_a7b7e00c8298498af3d9aba3075f53275bf00e874ba83f9316d680f8fe98bd": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+    "related_kind": "statement",
+    "related_content": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+    "direction": "outgoing",
+    "operator_id": "1a231d53059-9cecbe2f777a",
+    "related_status": "live"
+   }
+  ],
+  "pt_4f9c68033fbe0db9e8c8eb1fb8e8dfcce8e63d83fd13a0adac2ea4389fdb5e": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_26fb23b27faed8336cceb95fe2193b14e893edc9fa9aaab3fce589306ac226",
+    "related_kind": "statement",
+    "related_content": "The dashboard palette is blue, per Kimmy's note from the 12 March design review, which is the only record we have.",
+    "direction": "outgoing",
+    "operator_id": "1a231d53083-c6c32ca65fce",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "1a231d530c6-5e4b295ac27e",
+    "related_kind": "statement",
+    "related_content": "[MITIGATION] The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+    "direction": "outgoing",
+    "operator_id": "1a231d53083-c6c32ca65fce",
+    "related_status": "live"
+   }
+  ],
+  "pt_063d7d1dc638d1b7db15477fe3b36d6c91774bf73fb6a06f270ba7bdf41e6b": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_973de58ddffd73202c7ca9ea4db7bb5451ea9250498d86d68b8f504132cc53",
+    "related_kind": "statement",
+    "related_content": "The dashboard palette was believed to be red, but with no recorded rationale \u2014 an unconfirmed assumption.",
+    "direction": "outgoing",
+    "operator_id": "1a231d5309e-195906c56b8d",
+    "related_status": "live"
+   }
+  ],
+  "pt_3bcfbabc15e2159b58d80fd7fdd3b3952a6a19551f68619b0c2692eef5d626": []
+ },
+ "sources": [
+  {
+   "url": "session:ep-01",
+   "sourceKind": "agentSession",
+   "points": 6
+  }
+ ],
+ "taxonomy_final": {
+  "Point": 15,
+  "Event": 2,
+  "Subject": 1,
+  "Object": 1,
+  "Source": 1
+ },
+ "ok": true,
+ "wall_s": 15.7,
+ "usage": {
+  "prompt_tokens": 22584,
+  "completion_tokens": 1963,
+  "calls": 3,
+  "calls_without_cost": 0,
+  "cost_usd": 0.001429
+ }
+}

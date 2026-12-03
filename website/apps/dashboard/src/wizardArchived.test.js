@@ -18,6 +18,210 @@ import { dirname, join } from 'node:path'
 // here would drift from the probe's `plugins`.
 import { parseModule } from './wizardRenderedCopy.js'
 
+// Comments MUST go: a `/* … */` inside the JSX can otherwise satisfy a source
+// pin while the code beside it does something else — measured at review cycle 6.
+//
+// ⛔ #14918 review cycle 10: that first fix removed `/* … */` and whole-LINE
+// `//` only, a spelling over from the hole it closed — a TRAILING `//` comment
+// still satisfied every occurrence assertion below. Measured GREEN with both
+// halves of the archived payload hardcoded to `claude` and the pinned text
+// parked in a trailing `//` comment inside the block's own tab-row handler.
+//
+// So comments are now cut from the PARSER's own ranges: Babel returns every
+// comment's [start, end), and there is no lexer to fool — a `//` inside
+// `https://…` sits in no comment range and survives, and no comment is code.
+// (A `//` in JSX TEXT is likewise not a comment: Babel reports no comment there,
+// so it is left alone — and it should be, because the browser renders it.)
+// Ranges are BLANKED rather than deleted (newlines kept) so the text keeps its
+// line structure. (wizardConnectTripwire.test.js keeps its own whole-line
+// stripper, whose narrower scope is stated in its `slice()` comment; unifying
+// the two is #3102's, not this pin's.)
+function stripCommentsExact(source) {
+  const comments = (parseModule(source).comments || []).slice().sort((a, b) => a.start - b.start)
+  // Fail CLOSED: an empty list turns this into a no-op, which would silently
+  // re-open the hole above (main.jsx carries thousands of comments).
+  assert.ok(comments.length > 0,
+    'the parser returned no comment ranges — every pin below would scan comment text as code')
+  let out = ''
+  let at = 0
+  for (const c of comments) {
+    if (c.start < at) continue // never walk backwards over an overlapping range
+    out += source.slice(at, c.start) + source.slice(c.start, c.end).replace(/[^\n]/g, ' ')
+    at = c.end
+  }
+  return out + source.slice(at)
+}
+
+// ⛔ #14918 review cycle 4. `wizardHarness` starts NULL now (nothing is
+// pre-selected) and #14907 deleted the mount effect that used to re-seat it.
+// The archived rollback block is the ONE place that dereferences it as a KEY —
+// `HARNESS_INSTALL[null](harnessKey)` THROWS, and with the flag on plus a key in
+// hand the `!harnessKey && !HARNESS_OAUTH.includes(...)` guard is false, so the
+// throw lands before a tab can be clicked: a white screen on the A0 rollback
+// path this whole file exists to protect. Measured at `48b16901b1`:
+// `HARNESS_INSTALL[null] === undefined` and calling it throws TypeError.
+test('#14918: the archived block never dereferences the potentially-null wizard harness', () => {
+  // ⛔ review cycle 6: a LINE-comment strip was not enough — a BLOCK comment
+  // inside the JSX still counted toward the occurrence assertions below, so a
+  // mutant could hardcode one half of the copied payload behind a `/* … */` that
+  // satisfied the count while the code disagreed with itself. Strip both, with
+  // the same helper the sibling pin uses.
+  const raw = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'main.jsx'), 'utf8')
+  const src = stripCommentsExact(raw)
+  // The two sites that THROW: `HARNESS_INSTALL[null]` is undefined, so calling
+  // it is a TypeError. (Measured for the neighbours: `HARNESS_SKILLS(null)`
+  // returns its normal string, every other table read is undefined behind a
+  // `&&` guard, and `HARNESS_OAUTH.includes(null)` is false — so those are
+  // safe and must NOT be "fixed" into noise.)
+  assert.equal((src.match(/HARNESS_INSTALL\[wizardHarness \|\| 'claude'\]\(harnessKey\)/g) || []).length, 2,
+    'both HARNESS_INSTALL call sites must fall back to a real leaf on a null pick')
+  // …and the COPY site specifically: a count anywhere in 14k lines cannot see
+  // that the two halves of the payload a user copies disagree. review cycle 6
+  // measured exactly that mutant surviving (display half on the shared leaf, the
+  // `wizardCopy(...)` half hardcoded).
+  // ⛔ review cycle 7: anchoring only the PREFIX left the payload's ONE
+  // conditional part — the persist clause — unpinned, so the copied text could
+  // gain a line the displayed text lacks (measured: a copy-only `welcomeKey`
+  // guard change appended `export TORTOISE_API_KEY=null` to the copied block
+  // with the whole suite green). Rather than extend a regex over a 4-clause
+  // ternary, assert EQUALITY: the copied expression must BE the displayed one,
+  // clause for clause. Two expressions that must agree are pinned as agreeing.
+  const preStart = src.indexOf('<pre className="snippet"', src.indexOf('LEGACY_WIZARD_ARCHIVED && welcomeOriented'))
+  const preEnd = src.indexOf('</pre>', preStart)
+  assert.ok(preStart > -1 && preEnd > preStart, 'the archived snippet block must resolve')
+  // The <pre> renders its children CONCATENATED, so the display side is those
+  // child expressions joined by '+' — collect them with a brace scanner (no
+  // regex can do this: the persist clause nests braces and parens).
+  const preBody = src.slice(preStart, preEnd).replace(/<pre[^>]*>/, '')
+  const children = []
+  let depth = 0
+  let from = -1
+  for (let i = 0; i < preBody.length; i += 1) {
+    const ch = preBody[i]
+    if (ch === '{') { if (depth === 0) from = i + 1; depth += 1 }
+    else if (ch === '}') { depth -= 1; if (depth === 0 && from > -1) { children.push(preBody.slice(from, i)) } }
+  }
+  assert.ok(children.length >= 3, 'the archived snippet must have its three expressions')
+  const displayed = children.map((c) => c.trim()).join('+')
+  const copyStart = src.indexOf('wizardCopy(', preEnd)
+  assert.ok(copyStart > -1, 'the archived copy control must resolve')
+  const copyEnd = src.indexOf(", 'harness')", copyStart)
+  assert.ok(copyEnd > copyStart, 'the copy control must pass its payload and label')
+  // ⛔ review cycle 8: this used to collapse ALL whitespace, which also collapsed
+  // it INSIDE string literals — so changing the copied separator from '\n\n' to
+  // '\n \n' was invisible. Join the lines (the expression spans them) and let the
+  // PARSER normalise the rest: whitespace between tokens is spelling, whitespace
+  // in a literal is value.
+  const copied = src.slice(copyStart + 'wizardCopy('.length, copyEnd)
+    .split('\n').map((l) => l.trim()).filter(Boolean).join(' ')
+  // ⛔ review cycle 8: clause-wise TEXT comparison with "redundant" parens removed
+  // was wrong twice over — the parens around the copy site's ternary are
+  // LOAD-BEARING (`+` binds tighter than `&&`, so deleting them silently changes
+  // the copied payload), and normalising whitespace also normalised it INSIDE
+  // string literals (`'\n\n'` -> `'\n \n'`). Both mutants survived. Compare
+  // PARSED EXPRESSIONS instead: equal ASTs, so punctuation and literals matter
+  // and formatting does not.
+  const exprOf = (code, label) => {
+    const ast = parseModule(`const __v = ${code}`)
+    const decl = ast.program.body[0]
+    assert.ok(decl && decl.declarations, `${label}: the extracted text must parse as an expression`)
+    return decl.declarations[0].init
+  }
+  // The display side concatenates its JSX children, so build the same shape.
+  const asts = (code, label) => JSON.stringify(exprOf(code, label), (k, v) => (['start', 'end', 'loc', 'range', 'extra'].includes(k) ? undefined : v))
+  const displayCode = children.map((c) => `(${c.trim()})`).join(' + ')
+  assert.equal(asts(copied, 'copy site'), asts(displayCode, 'display site'),
+    'the payload a user COPIES must be the payload displayed — as PARSED expressions, persist clause and its literals included')
+  assert.doesNotMatch(src, /HARNESS_INSTALL\[wizardHarness\]\(/,
+    'a bare table lookup on the raw state throws (a white screen on rollback)')
+
+  // ⛔ review cycle 5: "does not throw" is NOT "is safe" on a copy-to-clipboard
+  // surface. `HARNESS_SKILLS(null)` returns its normal string — with
+  // `--harness null` in it — so the install half and the skills half of the SAME
+  // copied payload disagreed (measured: `… --harness null`). Every per-harness
+  // read in the archived block must share ONE leaf.
+  assert.equal((src.match(/HARNESS_SKILLS\(wizardHarness \|\| 'claude'\)/g) || []).length, 2,
+    'the skills half must use the same leaf as the install half')
+  assert.doesNotMatch(src, /HARNESS_SKILLS\(wizardHarness\)/,
+    'a bare HARNESS_SKILLS(raw state) emits `--harness null` into the copied command')
+  for (const tbl of ['HARNESS_SKILLLESS', 'HARNESS_SKILLS_IN_PROMPT', 'HARNESS_SKILLS_IN_STEPS']) {
+    assert.doesNotMatch(src, new RegExp(tbl + '\\.includes\\(wizardHarness\\)'),
+      `${tbl} must read the same leaf (a null membership test silently drops the skills note)`)
+  }
+
+  // ⛔ review cycle 6: the CONTENT reads all shared the leaf while the AFFORDANCE
+  // still read the raw state — so on rollback the block rendered the 'claude'
+  // payload under a tab row with NOTHING selected, reviving the silent default
+  // #14907 removed ("the whole connect page rendered at once — instructions for a
+  // harness the user had not chosen"). Measured: a mutant making every legacy tab
+  // render ' active' left the whole suite green before this pin.
+  assert.match(src,
+    /className=\{'harness-tab' \+ \(\(wizardHarness \|\| 'claude'\) === h \? ' active' : ''\)\}/,
+    'the legacy tab row must mark the SAME leaf the payload is built from')
+  assert.doesNotMatch(src, /\('harness-tab' \+ \(wizardHarness === h \? ' active' : ''\)\)/,
+    'a tab row reading the raw state shows no selection while showing claude copy')
+})
+
+/**
+ * The `{LEGACY_WIZARD_ARCHIVED && welcomeOriented && ( … )}` container, brace-matched
+ * over the comment-stripped source (so a brace in a comment cannot close it early).
+ *
+ * Marker-guarded BOTH ways: a lost marker fails, and an unbalanced region fails rather
+ * than slicing to EOF — a slice to the end of the file makes an EXCLUSION pin pass for
+ * the wrong reason (it scans every other region and finds nothing).
+ */
+function archivedBlock(text) {
+  const marker = '{LEGACY_WIZARD_ARCHIVED && welcomeOriented && ('
+  const start = text.indexOf(marker)
+  assert.notEqual(start, -1, `the archived block marker is gone (${marker})`)
+  let depth = 0
+  for (let i = start; i < text.length; i += 1) {
+    if (text[i] === '{') depth += 1
+    else if (text[i] === '}') { depth -= 1; if (depth === 0) return text.slice(start, i + 1) }
+  }
+  assert.fail('the archived block braces are unbalanced — refusing a slice to EOF')
+}
+
+// ⛔ #14918 review cycle 10: the "ONE leaf" claim above was pinned for
+// HARNESS_INSTALL, HARNESS_SKILLS and the three skills-membership tables — and NOT
+// for the block's other per-harness reads (HARNESS_STEPS, HARNESS_INTRO,
+// HARNESS_COPY_LABEL, HARNESS_CONTINUE_LABEL). Measured: reverting ALL FOUR to the
+// RAW state left the whole suite green, while the comment above asserts that
+// "every per-harness read in the archived block must share ONE leaf". A claim wider
+// than its pin is the same defect class this file exists to catch, so the pin is
+// now CENSUSED over the archived block itself instead of sampled:
+//
+//   · which tables are read WITH a harness is pinned, so dropping a read reds
+//     (an exclusion-only pin passes by ABSENCE — the deleted read it would have
+//     caught is simply not there any more), and adding a read reds until classified;
+//   · every one of those reads must be passed the LEAF, not the raw state.
+//
+// `HARNESS_OAUTH.includes(wizardHarness)` is the ONE deliberate raw read and is
+// exempt by name, with its reason: `includes(null)` is FALSE, so the OAuth caution
+// arm still renders on rollback — the neighbour assertion above already states that
+// this read "must NOT be 'fixed' into noise".
+test('#14918: every per-harness read in the archived block shares ONE leaf (censused, not sampled)', () => {
+  const raw = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'main.jsx'), 'utf8')
+  const region = archivedBlock(stripCommentsExact(raw))
+  // `HARNESS_X(…)` / `HARNESS_X[…]`, and the `.method(…)` chain form
+  // (`HARNESS_SKILLLESS.includes(…)`). The match stops AT `wizardHarness`, so what
+  // follows it in the source decides leaf vs raw.
+  const reads = [...region.matchAll(/HARNESS_[A-Z_]+(?:\s*\.\s*\w+)*\s*(?:\(|\[)\s*wizardHarness/g)]
+    .map((m) => ({ name: m[0].match(/HARNESS_[A-Z_]+/)[0], rest: region.slice(m.index + m[0].length) }))
+  assert.deepEqual([...new Set(reads.map((r) => r.name))].sort(), [
+    'HARNESS_CONTINUE_LABEL', 'HARNESS_COPY_LABEL', 'HARNESS_INSTALL', 'HARNESS_INTRO',
+    'HARNESS_OAUTH', 'HARNESS_SKILLLESS', 'HARNESS_SKILLS', 'HARNESS_SKILLS_IN_PROMPT',
+    'HARNESS_SKILLS_IN_STEPS', 'HARNESS_STEPS',
+  ], 'the archived block reads a different set of per-harness tables — classify the new read, never re-pin silently')
+  const RAW_LEAF_EXEMPT = new Set(['HARNESS_OAUTH'])
+  assert.deepEqual(
+    reads.filter((r) => !RAW_LEAF_EXEMPT.has(r.name) && !/^\s*\|\|\s*'claude'/.test(r.rest)).map((r) => r.name),
+    [],
+    'a per-harness read in the archived block takes the RAW `wizardHarness` — on the A0 rollback path that is '
+    + 'null, so the read disagrees with the payload rendered beside it (measured: `HARNESS_SKILLS(null)` emits '
+    + '`--harness null`). Pass `wizardHarness || \'claude\'`.')
+})
+
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const src = readFileSync(join(__dirname, 'main.jsx'), 'utf8')
 // #3726 cycle 5: main.jsx (12k lines) is parsed ONCE for every AST pin below, and
@@ -666,7 +870,10 @@ test('live wizard renders WIZARD_STEPS (the 5 human steps), not legacy labels', 
     paused: 'effectivelyPaused',
     connected: 'serverHarnessConnected',
     buildFork: 'isBuildFork',
-  }, 'the org-holding, paused, #3428 not-connected and cycle-4 build-fork overrides are all passed to wizardStageLabel')
+    // #14907: the done step's "Finish connecting in <harness>" arm names the
+    // harness, and the name is a HOISTED derivation so it can legally be a dep.
+    harnessName: 'doneHarnessHeadingName',
+  }, 'the org-holding, paused, #3428 not-connected, cycle-4 build-fork and #14907 harness-name overrides are all passed to wizardStageLabel')
   // The NEGATIVE pin's region: the live welcome card, from the card element to the
   // archived block that legitimately keeps the in-card label. The bounds are derived
   // ONCE, by a helper that asserts both ends, and shared with the ready-copy pin
@@ -1470,17 +1677,51 @@ const COPY_READ_CENSUS = Object.freeze({
   CAPTURE_OPT_IN_LINE: [4, 0],
   HARNESS_CAPTURE_INSTALL: [1, 0],
   HARNESS_CAPTURE_REASON: [1, 0],
-  HARNESS_CAPTURE_REQUIRES_OPT_IN: [1, 0],
+  // #14918 c16: 1 → 2. Block 4 now names the extra opt-in for the leaves that
+  // require it (`HARNESS_CAPTURE_REQUIRES_OPT_IN[wizardConnectHarness]`), which is
+  // a SECOND live read alongside the done step's `doneCaptureClaim` clause. This
+  // is the deliberate update the census's own message asks for — the constant is
+  // still read live on both sites, so nothing became reference-only.
+  HARNESS_CAPTURE_REQUIRES_OPT_IN: [2, 0],
   HARNESS_CAPTURE_SUPPORT: [1, 0],
   HARNESS_CONTINUE_LABEL: [1, 1],
   HARNESS_COPY_LABEL: [1, 1],
   HARNESS_FAMILIES: [2, 0],
   HARNESS_INSTALL: [0, 2],
   HARNESS_INTRO: [1, 2],
-  HARNESS_NAMES: [2, 1],
+  // #14907 stage 4: 2 → 3 live reads. The Settings row's Copy control carries an
+  // `aria-label` that NAMES its own harness (`Copy — … (Claude Code)`), because
+  // four rows must not announce four identical controls; that is a new live read
+  // in `harnessStatusCard.jsx`, which this census sums with main.jsx's reads. No
+  // read became reference-only, which is what this pin exists to detect.
+  HARNESS_NAMES: [3, 1],
   HARNESS_OAUTH: [3, 1],
-  HARNESS_ORDER: [1, 1],
+  // #14907 stage 4: 1 → 2 live reads. The rows list still maps `HARNESS_ORDER`
+  // to render them, and the legend under the list now asks
+  // `HARNESS_ORDER.some(...)` whether ANY row offered an action before rendering
+  // (a legend over a list with nothing to copy promises a control that is not
+  // there). Both are live; nothing became reference-only.
+  HARNESS_ORDER: [2, 1],
   HARNESS_PERSIST: [0, 2],
+  // #14907: the harness page renders block 4 ("Extract agent sessions into
+  // memory") only where a REAL recorder exists — `HARNESS_RECORDER` is that
+  // map, so it is read live. (It was `HARNESS_SELF_INSTALL` until review found
+  // that gate drops `codexDesktop`, the one leaf whose install IS a recorder:
+  // `HARNESS_SELF_INSTALL` is back to zero reads in this module and the map is
+  // the single live read.)
+  // #14918 c18: 1 → 3. The two opt-in clauses (block 4 and the done screen) now
+  // index the SEAM-keyed `HARNESS_CAPTURE_REQUIRES_OPT_IN` through
+  // `HARNESS_RECORDER[<leaf>]`, because a bare leaf index is `undefined` for
+  // `codexDesktop` — the one leaf whose recorder IS the gated `codex` seam. Both
+  // are LIVE reads (they decide a shipped sentence), so this is the deliberate
+  // update the census's own message asks for.
+  // #14918 c20: 3 → 4. The capture claim now resolves the chooser LEAF to its
+  // recorder SEAM (`const captureHarness = HARNESS_RECORDER[wizardHarness] ||
+  // wizardHarness`) before asking `captureStatusForHarness`, because that function
+  // builds `session_capture_receipt_${harness}` and the server never writes a
+  // `codexDesktop` key — a bare leaf froze the done screen at
+  // "Session capture is not yet observed." forever.
+  HARNESS_RECORDER: [4, 0],
   HARNESS_SKILLLESS: [0, 2],
   HARNESS_SKILLS: [0, 2],
   HARNESS_SKILLS_IN_PROMPT: [0, 2],
@@ -1496,8 +1737,9 @@ const COPY_READ_CENSUS = Object.freeze({
   analyticsHarnessOf: [1, 0],
   harnessDisplayName: [1, 0],
   harnessFamilyOf: [1, 0],
-  knownHarnessName: [1, 0],
-  preferredSurface: [1, 0],
+  // #14907: +1 live read — the hoisted `doneHarnessHeadingName` derivation
+  // (the done step's "Finish connecting in <harness>" heading arm).
+  knownHarnessName: [2, 0],
   wizardPromptText: [3, 0],
   wizardWorkflowsText: [1, 0],
 })
@@ -1528,7 +1770,9 @@ test('#3802: every imported copy constant is READ somewhere (no constant that on
   // An import with zero reads is the same defect one step earlier than a
   // reference-only constant: the name is in the module graph, so a reader assumes
   // it is wired, while nothing consumes it. `HARNESS_SELF_INSTALL` was exactly
-  // that (imported at main.jsx:17, never read) until #3802 dropped the import.
+  // that (imported at main.jsx:17, never read) until #3802 dropped the import —
+  // and #14907's review returned it there: the block-4 gate moved to
+  // `HARNESS_RECORDER`, so the self-install list is no longer imported.
   const unread = classified.rows.filter((r) => r.live + r.archived === 0).map((r) => r.name)
   assert.deepEqual(unread, [], 'imported but never read — drop the import or render it')
 })

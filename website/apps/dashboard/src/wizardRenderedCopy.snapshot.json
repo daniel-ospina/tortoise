@@ -36,7 +36,12 @@
       "\"codex\"",
       "\"cursor\"",
       "\"pi\"",
-      "\"chatgpt\""
+      "\"chatgpt\"",
+      "null"
+    ],
+    "doneHarnessName": [
+      "\"Claude Code\"",
+      "\"your agent\""
     ],
     "harnessKey": [
       "\"tk_snapshot\""
@@ -206,17 +211,6 @@
       ]
     },
     {
-      "family": "wizard-caption",
-      "kind": "inline",
-      "renders": [
-        {
-          "label": "",
-          "text": "Two minutes, all inside ChatGPT — no API key and nothing to install on this machine.",
-          "tags": []
-        }
-      ]
-    },
-    {
       "family": "wizard-note",
       "kind": "inline",
       "renders": [
@@ -364,6 +358,17 @@
       ]
     },
     {
+      "family": "wizard-caption",
+      "kind": "inline",
+      "renders": [
+        {
+          "label": "",
+          "text": "Success. Your agent called Tortoise.",
+          "tags": []
+        }
+      ]
+    },
+    {
       "family": "snippet",
       "kind": "inline",
       "renders": [
@@ -394,12 +399,17 @@
         },
         {
           "label": "wizardHarness=\"pi\",harnessKey=\"tk_snapshot\",welcomeKey=\"tk_snapshot\"",
-          "text": "Set up Tortoise for this project:\n1. Add TORTOISE_API_KEY=tk_snapshot to my shell profile (~/.zshrc or ~/.bashrc).\n2. Create or merge .mcp.json in this project with:\n{\n  \"mcpServers\": {\n    \"tortoise\": {\n      \"url\": \"https://api.premiselabs.co/mcp/\",\n      \"headers\": {\n        \"Authorization\": \"Bearer ${TORTOISE_API_KEY}\"\n      }\n    }\n  }\n}\n3. Run: curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness pi\n   (Onboarding is NOT a skill — it is not installed. Your agent follows the\n   instructions at https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md.)\n\n# Session capture for Pi (#1727 T1, #3575) — install the in-repo capture extension\n# Installing this extension IS the opt-in: unlike the Claude Code, Codex and\n# Cursor hooks it reads no TORTOISE_CAPTURE opt-in, so the shipped capture\n# step can never silently do nothing.\n# Your Organization's Agent sessions toggle is default-ON (ToS-covered) and can\n# only refuse a file — the server answers 409 while it is off (Memory sources >\n# Agent sessions). It never enables capture.\n# The extension probes on load (harness + timestamp only, no content) and files\n# each session on exit. Install from your Tortoise checkout\n# (github.com/daniel-ospina/tortoise):\nmkdir -p ~/.pi/agent/extensions\n# #3713 collision guard: Pi's loader treats a top-level tortoise-capture.ts\n# AND a tortoise-capture/index.ts as TWO extensions (no basename dedupe).\n# A pre-existing agent-infra tortoise-capture/ registers its own agent_end\n# capture, so both POST the same session_id — doubled work, and the loser can\n# 409. Disable the legacy entry before installing this one. NON-DESTRUCTIVE:\n# unlink a symlink (the agent-infra checkout is untouched), or move a real\n# directory to a dot-prefixed name Pi's loader SKIPS (it ignores dotfiles) —\n# never a recursive delete.\nif [ -L ~/.pi/agent/extensions/tortoise-capture ]; then\n  rm ~/.pi/agent/extensions/tortoise-capture\nelif [ -d ~/.pi/agent/extensions/tortoise-capture ]; then\n  mv ~/.pi/agent/extensions/tortoise-capture ~/.pi/agent/extensions/.tortoise-capture.disabled\nfi\ncp <path-to-tortoise>/tortoise/pi-hooks/tortoise-capture.ts ~/.pi/agent/extensions/tortoise-capture.ts\n# Backfill past Pi sessions with (the EXTENSION files automatically; this\n# import command is a separate, consent-gated path — it needs TORTOISE_CAPTURE=1):\ntortoise sessions import --harness pi --file <session.jsonl>\n\n4. Restart Pi from a NEW terminal — quit Pi fully, open a new terminal\n   window, and start Pi there. A \"/reload\" is NOT enough: Pi reads the key\n   from the environment of the shell that LAUNCHED it, so a reload (or a\n   restart in the same old terminal) silently keeps the stale or empty\n   value. You get a 401, or connect to a previous organization with no\n   warning at all. ('/reload' re-scans configs, skills, and MCP\n   registrations, and tortoise connects eagerly at startup — the config\n   doesn't mark it lazy — so no separate connect step is needed.)\n   Then call tortoise_health — when it passes, tell me \"Tortoise is\n   connected\". The first time you write a memory or file a decision,\n   onboarding auto-completes (no separate ceremony needed).",
+          "text": "Set up Tortoise for this project:\n1. Add TORTOISE_API_KEY=tk_snapshot to my shell profile (~/.zshrc or ~/.bashrc).\n2. Create or merge .mcp.json in this project with:\n{\n  \"mcpServers\": {\n    \"tortoise\": {\n      \"url\": \"https://api.premiselabs.co/mcp/\",\n      \"headers\": {\n        \"Authorization\": \"Bearer ${TORTOISE_API_KEY}\"\n      }\n    }\n  }\n}\n3. Run: curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness pi\n   (Onboarding is NOT a skill — it is not installed. Your agent follows the\n   instructions at https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md.)\n\n# Session capture for Pi (#1727 T1, #3575) — install the in-repo capture extension\n# Installing this extension IS the opt-in: unlike the Claude Code, Codex and\n# Cursor hooks it reads no TORTOISE_CAPTURE opt-in, so the shipped capture\n# step can never silently do nothing.\n# Your Organization's Agent sessions toggle is default-ON (ToS-covered) and can\n# only refuse a file — the server answers 409 while it is off (Memory sources >\n# Agent sessions). It never enables capture.\n# The extension probes on load (harness + timestamp only, no content) and files\n# each session on exit. Install it with your Tortoise checkout's CLI:\n# The installer copies tortoise/pi-hooks/tortoise-capture.ts and\n# tortoise/pi-hooks/tortoise-volunteer.ts into ~/.pi/agent/extensions/,\n# then retires the producers that would double-capture.\n# The SUPPORTED install — the product's own seam installer, which VERIFIES the\n# end state and refuses (naming what it found) rather than reporting success\n# while two producers stay registered. It copies the extensions, THEN retires\n# the legacy entry point, THEN the second producer's — that order is the safety\n# property, so no failure can leave the box with no producer at all.\n# ⛔ A hand-copied duplicate of it shipped here until #14342 round 9, and it was\n# REMOVED rather than patched: it renamed a reflect-hook.ts DIRECTORY to a name\n# Pi still loads, edited THROUGH a symlinked .tortoise-capture.disabled into a\n# foreign checkout, and unlinked the legacy producer symlink BEFORE the copies.\n# The installer is the surface with the tests; a shell copy of its shape\n# analysis is a second implementation that drifts silently.\ntortoise install pi\n# Backfill past Pi sessions with (the EXTENSION files automatically; this\n# import command is a separate, consent-gated path — it needs TORTOISE_CAPTURE=1):\ntortoise sessions import --harness pi --file <session.jsonl>\n\n4. Restart Pi from a NEW terminal — quit Pi fully, open a new terminal\n   window, and start Pi there. A \"/reload\" is NOT enough: Pi reads the key\n   from the environment of the shell that LAUNCHED it, so a reload (or a\n   restart in the same old terminal) silently keeps the stale or empty\n   value. You get a 401, or connect to a previous organization with no\n   warning at all. ('/reload' re-scans configs, skills, and MCP\n   registrations, and tortoise connects eagerly at startup — the config\n   doesn't mark it lazy — so no separate connect step is needed.)\n   Then call tortoise_health — when it passes, tell me \"Tortoise is\n   connected\". The first time you write a memory or file a decision,\n   onboarding auto-completes (no separate ceremony needed).",
           "tags": []
         },
         {
           "label": "wizardHarness=\"chatgpt\",harnessKey=\"tk_snapshot\",welcomeKey=\"tk_snapshot\"",
           "text": "You have Tortoise connected (the 'tortoise' MCP tools). Follow these workflows — the Tortoise skills, served as documents:\n\n- Using Tortoise (read this one first): https://app.premiselabs.co/skills/how-to-use-tortoise/SKILL.md\n- Running a decision: https://app.premiselabs.co/skills/tortoise-decide/SKILL.md\n- Filing a research finding: https://app.premiselabs.co/skills/tortoise-file-finding/SKILL.md\n\nOpen and follow each one before you use the tools. They are the source of truth for how to write to the graph, run a decision, and file a research finding — do not improvise those workflows from the tool names. If you cannot open a link, say so and I will paste the document instead.",
+          "tags": []
+        },
+        {
+          "label": "wizardHarness=null,harnessKey=\"tk_snapshot\",welcomeKey=\"tk_snapshot\"",
+          "text": "claude mcp add --transport http tortoise https://api.premiselabs.co/mcp/ --header \"Authorization: Bearer tk_snapshot\"\n\n# Session capture (#1727 T1)\n# Filing is OFF until this machine opts in — `export TORTOISE_CAPTURE=1`\n# (truthy: 1/true/yes/on), and a credential alone never enables capture.\n# Without that opt-in these hooks file no session to Tortoise Cloud.\n# Transcripts stay on this machine (spooled under ~/.tortoise/capture-spool/).\n# Your Organization's Agent sessions toggle is default-ON (ToS-covered) and can\n# only refuse a file — the server answers 409 while it is off (Memory sources >\n# Agent sessions). It never enables capture.\n# The SessionStart hook separately sends an install probe — harness + timestamp\n# only, no content. It is NOT consent-gated (it is install telemetry, not a\n# session), so \"no session\" above is exact and this line is the disclosure.\n# Install from your\n# Tortoise checkout (github.com/daniel-ospina/tortoise):\nmkdir -p .claude/hooks\ncp <path-to-tortoise>/tortoise/claude-hooks/session-start.sh .claude/hooks/session-start.sh\ncp <path-to-tortoise>/tortoise/claude-hooks/session-end.sh .claude/hooks/session-end.sh\ncp <path-to-tortoise>/tortoise/claude-hooks/session-turn.sh .claude/hooks/session-turn.sh\nchmod +x .claude/hooks/session-start.sh .claude/hooks/session-end.sh .claude/hooks/session-turn.sh\n# then merge into .claude/settings.json:\n# #3754: the explicit timeout is load-bearing — Claude Code cancels a SessionEnd\n# hook at its 1.5s default; the budget rises to the highest per-hook timeout (60\n# is the documented ceiling). session-end.sh measured 9.26s on a real run.\n# { \"hooks\": { \"SessionStart\": [{ \"matcher\": \"\", \"hooks\": [{ \"type\": \"command\", \"command\": \".claude/hooks/session-start.sh\", \"timeout\": 60 }] }], \"SessionEnd\": [{ \"matcher\": \"\", \"hooks\": [{ \"type\": \"command\", \"command\": \".claude/hooks/session-end.sh\", \"timeout\": 60 }] }], \"UserPromptSubmit\": [{ \"matcher\": \"\", \"hooks\": [{ \"type\": \"command\", \"command\": \".claude/hooks/session-turn.sh\", \"timeout\": 30 }] }] } }\n\n# Install the Tortoise skills (how-to-use-tortoise, tortoise-decide, tortoise-file-finding):\ncurl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness claude\n\n# Persist the key for future sessions — add this line to your shell profile (~/.zshrc, ~/.bashrc, or equivalent):\nexport TORTOISE_API_KEY=tk_snapshot",
           "tags": []
         }
       ]

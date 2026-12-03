@@ -178,6 +178,17 @@ export const HARNESS_CAPTURE_SUPPORT = {
   // surface, not encoded as a false here.
   cursor: CAPTURE_SEAM_HARNESSES.has('cursor'),
   pi: CAPTURE_SEAM_HARNESSES.has('pi'),
+  // #14918 review cycle 19: `codexDesktop` was MISSING here while this PR's new
+  // `HARNESS_RECORDER` declares it recordable (`codexDesktop: 'codex'`). The two
+  // maps then disagreed: block 4 rendered the recording control for that leaf,
+  // and `captureClaimForHarness` — whose FIRST line is this map — returned 'none'
+  // for it in every state, so the done screen printed no capture sentence at all
+  // (not even the honest `install-pending` line every other recorder leaf gets).
+  // DERIVED from the seam, never asserted, exactly as `cursor` above and per the
+  // #3575 rule: the recorder this leaf installs IS the codex seam, so whether
+  // that seam can capture is the answer, and it cannot drift from the seam's own
+  // registration.
+  codexDesktop: CAPTURE_SEAM_HARNESSES.has('codex'),
   // #2120: installing the OpenClaw plugin IS the opt-in (same class as Pi's
   // extension — the installer writes it and nothing auto-registers), so the
   // seam is registered in the map and the per-machine gate does not apply.
@@ -419,29 +430,30 @@ export const CLAUDE_CAPTURE_NOTE = `${captureInstallNote({
 // POST with a 409 while the organization has agent sessions switched off
 // (Memory sources > Agent sessions). The extension fires an install-probe on
 // load (harness + timestamp only, no content) and files the session when it
-// ends. It has no agent-infra dependency and needs no local tortoise CLI.
+// ends. It has no agent-infra dependency; the INSTALL step uses the local
+// `tortoise` CLI, and the record names that command rather than scripting a
+// second copy of the installer's shape analysis (#14342 round 9).
 export const PI_CAPTURE_INSTALL = `${captureInstallNote({
   heading: 'Session capture for Pi (#1727 T1, #3575) — install the in-repo capture extension',
   optIn: false,
 })}
 # The extension probes on load (harness + timestamp only, no content) and files
-# each session on exit. Install from your Tortoise checkout
-# (github.com/daniel-ospina/tortoise):
-mkdir -p ~/.pi/agent/extensions
-# #3713 collision guard: Pi's loader treats a top-level tortoise-capture.ts
-# AND a tortoise-capture/index.ts as TWO extensions (no basename dedupe).
-# A pre-existing agent-infra tortoise-capture/ registers its own agent_end
-# capture, so both POST the same session_id — doubled work, and the loser can
-# 409. Disable the legacy entry before installing this one. NON-DESTRUCTIVE:
-# unlink a symlink (the agent-infra checkout is untouched), or move a real
-# directory to a dot-prefixed name Pi's loader SKIPS (it ignores dotfiles) —
-# never a recursive delete.
-if [ -L ~/.pi/agent/extensions/tortoise-capture ]; then
-  rm ~/.pi/agent/extensions/tortoise-capture
-elif [ -d ~/.pi/agent/extensions/tortoise-capture ]; then
-  mv ~/.pi/agent/extensions/tortoise-capture ~/.pi/agent/extensions/.tortoise-capture.disabled
-fi
-cp <path-to-tortoise>/tortoise/pi-hooks/tortoise-capture.ts ~/.pi/agent/extensions/tortoise-capture.ts
+# each session on exit. Install it with your Tortoise checkout's CLI:
+# The installer copies tortoise/pi-hooks/tortoise-capture.ts and
+# tortoise/pi-hooks/tortoise-volunteer.ts into ~/.pi/agent/extensions/,
+# then retires the producers that would double-capture.
+# The SUPPORTED install — the product's own seam installer, which VERIFIES the
+# end state and refuses (naming what it found) rather than reporting success
+# while two producers stay registered. It copies the extensions, THEN retires
+# the legacy entry point, THEN the second producer's — that order is the safety
+# property, so no failure can leave the box with no producer at all.
+# ⛔ A hand-copied duplicate of it shipped here until #14342 round 9, and it was
+# REMOVED rather than patched: it renamed a reflect-hook.ts DIRECTORY to a name
+# Pi still loads, edited THROUGH a symlinked .tortoise-capture.disabled into a
+# foreign checkout, and unlinked the legacy producer symlink BEFORE the copies.
+# The installer is the surface with the tests; a shell copy of its shape
+# analysis is a second implementation that drifts silently.
+tortoise install pi
 # Backfill past Pi sessions with (the EXTENSION files automatically; this
 # import command is a separate, consent-gated path — it needs TORTOISE_CAPTURE=1):
 tortoise sessions import --harness pi --file <session.jsonl>`
@@ -530,10 +542,11 @@ tortoise install cursor
 //     only render site is the Settings mount's collapsed `details.manual-install`
 //     disclosure in `harnessStatusCard.jsx` (the row itself lives there, not in
 //     `main.jsx`) — NOT the copy a user pastes for capture any more (#3513 §2).
-//     The wizard mount renders `CAPTURE_INSTALL_POINTER` instead, and the
-//     install itself runs in the agent prompt (`wizardPromptText` →
-//     `ONBOARDING_INSTRUCTIONS` → the served `tortoise-onboarding/SKILL.md` §5,
-//     `tortoise install <harness>`; #1728 / #3754 / #3517);
+//     The row hands the user the local verb instead (`tortoise record on|off
+//     --harness <h>`, #14907 stage 5), and the install itself runs in the agent
+//     prompt (`wizardPromptText` → `ONBOARDING_INSTRUCTIONS` → the served
+//     `tortoise-onboarding/SKILL.md` §5, `tortoise install <harness>`;
+//     #1728 / #3754 / #3517);
 //   * `website/docs.html` — the public install commands for a manual setup.
 // So an edit to a SHIPPED behavior in this block must be mirrored to the
 // carrier above, and the test asserting that behavior must assert the carrier
@@ -714,13 +727,12 @@ export const HARNESS_CONTINUE_LABEL = {
 // (extracted from HARNESS_INSTALL so a reader sees only the capture step, not
 // the full MCP setup). claude = in-repo hooks install; pi = extension
 // copy-install.
-// #3513 §2: these are NO LONGER rendered INLINE in the Memory-sources row. The
-// shared row renders the POINTER on every surface, and only the SETTINGS mount
-// renders these steps, collapsed, inside its `details.manual-install`
-// disclosure (a Settings-first user has no other path to them). A reader who
-// never opens it is not pointed at the recipe at all — the agent prompt
-// installs the recorder (epic #1714 decision #2; see captureStatus.js
-// CAPTURE_INSTALL_POINTER for the live carrier).
+// #3513 §2: these are NO LONGER rendered INLINE in the Memory-sources row. Only
+// the SETTINGS mount renders these steps, collapsed, inside its
+// `details.manual-install` disclosure (a Settings-first user has no other path
+// to them); the row itself gives the user the local verb
+// (`tortoise record on|off --harness <h>`, #14907 stage 5) and the agent prompt
+// installs the recorder (epic #1714 decision #2).
 export const HARNESS_CAPTURE_INSTALL = {
   claude: `${CLAUDE_CAPTURE_NOTE}
 # Install from your Tortoise checkout:
@@ -779,28 +791,34 @@ export const HARNESS_CAPTURE_REASON = {
 // Either way the harness is a caller declaration. No credential→harness binding
 // exists (a `tt_`/`tk_` key carries no harness), so the server never OBSERVES
 // which harness captured or installed; it observes that a credential reached
-// it. So the attribution is NOT baked into these state words — it is rendered
-// by `harnessAttributionForHarness` (captureStatus.js) next to the harness name,
-// which is where a self-reported harness belongs. The state VOCABULARY, the key
-// spellings and these state words are unchanged.
+// it — which is why these state words claim nothing about the harness, and why
+// they stay plain.
 //
 // `install-pending` is not in this group: it is the fall-through when NEITHER
 // per-harness STATE key (`session_capture_receipt_<h>` / `install_probe_<h>`) is
-// present, so its LABEL carries no attribution — and, #5450, it must not assert
-// NON-installation either. "not installed yet" claimed a fact the server never
-// observed and cannot observe: the browser cannot stat the user's filesystem,
-// so the ONLY install signals are the credential-bearing beacon and the capture
-// receipt, and this state means neither arrived. The label states what was
-// observed (nothing), not a conclusion drawn from its absence. A row in this
-// state can still disclose one: a recorded per-harness FAILURE
-// (`session_capture_last_error_<h>`) is itself a per-harness signal, and
-// `harnessAttributionForHarness` attributes the row for it.
-export const HARNESS_ATTRIBUTION = 'harness reported by your agent'
+// present. #5450: it must not assert NON-installation either. "not installed
+// yet" claimed a fact the server never observed and cannot observe: the browser
+// cannot stat the user's filesystem, so the ONLY install signals are the
+// credential-bearing beacon and the capture receipt, and this state means
+// neither arrived. The label states what was observed (nothing), never a
+// conclusion drawn from its absence.
+//
+// ⛔ #14907 stage 4 (owner ruling) — THE WORDS ARE NOW PLAIN, AND THE
+// ATTRIBUTION IS GONE. The owner's complaint about this screen was the jargon
+// itself: "the harness shouldn't have random text like 'not observed' (no idea
+// wtf that means)". So `install-pending` and `waiting` both read
+// `No sessions yet` (both are the same fact to a user — nothing has been filed
+// from this harness yet), and `active` reads `Recording`. The
+// `harness reported by your agent` fragment that used to sit beside the name is
+// DELETED with its derivation (`harnessAttributionForHarness`) and its two test
+// files, not disabled: each row now carries one real ACTION
+// (`tortoise record on|off --harness <h>`), and an action that names the machine
+// it acts on supersedes a caveat that only disclaimed an attribution.
 export const HARNESS_CAPTURE_STATUS_LABEL = {
-  off: 'off',
-  'install-pending': 'not yet observed',
-  waiting: 'installed — waiting for first capture',
-  active: 'active',
+  off: 'Off',
+  'install-pending': 'No sessions yet',
+  waiting: 'No sessions yet',
+  active: 'Recording',
 }
 
 // #3700: the per-harness FAILURE sub-line's wording — the sibling of the labels
@@ -809,16 +827,13 @@ export const HARNESS_CAPTURE_STATUS_LABEL = {
 // attribution here: this sentence renders inside a `role="alert"` live region,
 // where an assertive announcement must carry only the failure the user has to
 // act on, and where a trailing caveat would collide with server detail that
-// itself ends in a parenthesis or a full stop. The row already carries the
-// attribution (see above).
+// itself ends in a parenthesis or a full stop.
 //
 // The sentence deliberately names no HARNESS either, even though an assertive
 // announcement then reaches the screen reader without the row it belongs to:
 // the harness is the caller's own declaration, so naming it here would restate
-// a declared label OUTSIDE the disclosure above, in a region that cannot carry
-// it — re-creating the #3700 misreading the disclosure exists to prevent. The
-// alert is a child of the row, so its harness is the row's, named in the
-// head beside that disclosure.
+// a declared label in a region that cannot carry that qualification. The alert
+// is a child of the row, so its harness is the row's, named in the head.
 export const HARNESS_CAPTURE_LAST_ATTEMPT = (detail) =>
   `Last attempt — ${detail}`
 
@@ -899,6 +914,11 @@ export function harnessFamilyOf(leaf) {
 // already picked when it belongs to the new family (re-clicking a family is
 // non-destructive), else the family's preferred default — the terminal/CLI
 // surface first (self-install, no manual connector steps).
+// #3802 note: this is exported VOCABULARY with no live reader in the render
+// modules since #14907's progressive reveal replaced the family-switch landing
+// (the wizard reveals a clicked family's surfaces without selecting one), so
+// `harnesses.test.js` is its only caller. It is kept because a family switch
+// still has to answer this question if the reveal ever selects again.
 export function preferredSurface(family, current) {
   if (!family) return current
   if (family.surfaces.some((s) => s.id === current)) return current
@@ -914,15 +934,25 @@ export function preferredSurface(family, current) {
 // stops looking like a beacon that never fired). The wizard's own vocabulary
 // has grown past that set in two directions:
 //
-//   * `codexDesktop` (#2912) is a SURFACE leaf, not a capture harness. It is
-//     the Codex Desktop GUI, which shares ~/.codex/config.toml with the CLI
-//     and whose copy hands the user the `--harness codex` install — so its
-//     copy is attributed to `codex`. The server Literal is NOT widened for it:
-//     the RECORDED decision on #1701 (docs/scoping/2026-09-10-1701-remaining-
-//     slice-scoping.md, "Do NOT 'fix' the missing beacon by widening a
-//     Literal") is that the capture and copy-attribution value sets stay ONE
-//     set, and the session Literal mints a per-harness receipt key per member
-//     — widening it would mint one for a surface that files no session.
+//   * `codexDesktop` (#2912) is a SURFACE leaf of the `codex` HARNESS, and its
+//     copy hands the user the `--harness codex` install — so its copy is
+//     attributed to `codex`. It DOES file sessions: Codex Desktop shares
+//     `$CODEX_HOME` with the CLI, so the `SessionEnd` recorder that
+//     `tortoise install codex` merges into `$CODEX_HOME/hooks.json` fires for
+//     Desktop threads too (Codex's own hooks reference documents
+//     `$CODEX_HOME/hooks.json` as the user hook source and fires `SessionEnd`
+//     on thread archival / clean app-server shutdown). ⛔ This bullet used to
+//     say the opposite — that codexDesktop "files no session" — which
+//     contradicted `HARNESS_RECORDER`'s own `codexDesktop: 'codex'` entry
+//     ninety lines below (#14918 review cycle 11); the falsifiable fact is the
+//     HOOK SOURCE, and it is shared. What is NOT done, and must not be, is
+//     WIDENING the server Literal: the RECORDED decision on #1701
+//     (docs/scoping/2026-09-10-1701-remaining-slice-scoping.md, "Do NOT 'fix'
+//     the missing beacon by widening a Literal") keeps the capture and
+//     copy-attribution value sets ONE set, and the session Literal mints a
+//     per-harness receipt key per member — a new member would mint a SECOND
+//     receipt key for sessions that already file under `codex`. The mapping,
+//     never a new member, is how a second surface joins a family.
 //   * `chatgpt` is key-less OAuth with no local skills and no capture lane, and
 //     `tests/test_onboarding_analytics_patch.py` pins that the server stays
 //     inert for it. #2698/#2912 keep it out of the live chooser, but the
@@ -1003,6 +1033,34 @@ export function analyticsHarnessOf(leaf) {
 // #1643 wizard render + Memory-sources capture rows depend on them; A0 rollback
 // path).
 export const HARNESS_SELF_INSTALL = ['claude', 'codex', 'cursor', 'pi']
+
+// #14907 BLOCK 4's visibility gate — the REAL recorder map the spec names
+// ("Block 4's visibility is driven by the real recorder map, so OpenClaw later
+// is one line"). Keyed by the wizard LEAF the chooser can select; the value is
+// the harness whose recorder that leaf's install puts on the machine. An absent
+// key means no recorder, so the block must not render.
+//
+// It is NOT `HARNESS_SELF_INSTALL`, and the two differ on exactly one leaf:
+// `codexDesktop` is excluded there (the agent does not install that surface for
+// you — the human pastes the TOML), yet it is the leaf whose recorder EXISTS.
+// Codex Desktop shares `$CODEX_HOME`, its hooks and its session store with the
+// CLI, so `tortoise install codex`'s SessionEnd recorder files Desktop sessions
+// too — which is also why the copy-attribution alias below maps it to `codex`.
+// Gating the switch on the self-install list therefore left the one leaf that
+// installs a recorder with NO recording control anywhere in onboarding (the
+// pre-#14907 data-sources panel was the only one it had).
+//
+// Every value must be a capture seam (`HARNESS_CAPTURE_SEAM`) — pinned in
+// harnesses.test.js, so a leaf cannot claim a recorder nothing files.
+// `openclaw` is deliberately absent: it is not a chooser leaf yet (the spec's
+// "one line" is this entry, added when it joins the chooser).
+export const HARNESS_RECORDER = Object.freeze({
+  claude: 'claude',
+  codex: 'codex',
+  codexDesktop: 'codex',
+  cursor: 'cursor',
+  pi: 'pi',
+})
 
 export const HARNESS_TEACH_HUMAN = ['claude-desktop', 'claude-web', 'chatgpt']
 

@@ -241,6 +241,23 @@
 #      measured, attempts no filing (so no "conditional write rejected" — the
 #      message that sent the operator after Cloudflare instead of a missing
 #      binary), and STILL RUNS THE SWEEP, which is the only hourly backup trigger
+#  123. #14981: the direct leg's freshness accounting is scoped to the DR-COVERED
+#      pool. A pool /status reports as `per_team: not_eligible` is measured and
+#      logged but NOT asserted — pre-fix it red the whole pool for ever (measured
+#      2026-12-02: 77 declared stale against 28 eligible orgs in the same run, so
+#      POOL_MEASURED_FRESH was unreachable and the recovery window INERT)
+#  124. #14981: the pooled title/body name ONLY the DR-covered tenants, and the
+#      body discloses how many were excluded and why
+#  125. #14981 fail-open toward alerting: no `not_eligible` labels (an old app, a
+#      schema drift — NOT a dead watcher: its labels are present and REJECTED by
+#      the liveness clause, which is case 129's half) ⇒ the WHOLE pool is
+#      asserted, exactly as before #14981 — an unconfirmed eligibility read can
+#      never silence the leg
+#  126. #14981: an out-of-scope prefix with NO default archive is logged, not
+#      counted (pre-fix it set POOL_STALE for a pool the sweep never serves)
+#  127. #14981: an out-of-scope UNPARSEABLE stamp is logged, not asserted (it is
+#      a corrupt-metadata defect, not a DR failure of a pool nobody writes)
+#
 #  119. #12135: the declaration side — the workflow's ensure-aws-cli.sh is a
 #      strict no-op when a working `aws` is present (no network on GitHub-hosted
 #      runners) and carries a well-formed pinned version + 64-hex digests
@@ -613,7 +630,7 @@ reset_case() {
         GH_ISSUE_POOL_STALE \
         GH_ISSUE_PURGE_FAILED GH_ISSUE_RECONCILE_FAILED \
         STUB_COMMENTS_JSON STUB_COMMENT_FAIL STUB_COMMENT_CODE \
-        BACKUP_POOL_RESOLVE_STREAK || true
+        BACKUP_POOL_RESOLVE_STREAK BACKUP_WATCHER_STALE_MIN || true
   export R2_FLAT_LIST="[]"
 }
 
@@ -673,6 +690,24 @@ run_driver
 assert_eq "$RC" 1 "3. off-while-stale exits RED (1)"
 assert_filed "$(cat "$LOG")" SWEEP_OFF_STALE "3. off-while-stale files SWEEP_OFF_STALE"
 assert_contains "$OUT" "newest archive" "3. direct leg still reports the measured age"
+
+# ── 3b. #14981 round-14 F3: the OFF-while-stale body names the population it JUDGES ─
+# Every arm that can set `POOL_STALE` is gated on `org_scoped = 1`, so the finding
+# can only come from a DR-covered prefix — but the body said "among
+# ${R2_TEAM_COUNT} team prefix(es)", the whole measured pool. Here 2 prefixes are
+# measured and 1 is `not_eligible`, so the arm judges ONE; the old body announced
+# two, overstating the population the same way the pool-freshness leg used to.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":false,"config_error":null,"storage_error":null,"per_team":{"teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+run_driver
+assert_eq "$RC" 1 "3b. off + a stale IN-SCOPE pool still reds"
+assert_filed "$(cat "$LOG")" SWEEP_OFF_STALE "3b. … and still files SWEEP_OFF_STALE"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*among 1 team prefix\(es\) inside the sweep.s eligible set \(1 more are outside it' \
+  "3b. the body names the population the arm judges, and the excluded count beside it"
+assert_not_match "$(cat "$LOG")" 'among 2 team prefix\(es\)' \
+  "3b. … so the whole measured pool is never reported as the asserted population"
 
 # ── 4. off because storage is down → R2_UNLISTABLE + RED ────────────────────
 # #3147: the app ANSWERED and reports broken storage — the listing/measurement
@@ -1454,6 +1489,28 @@ export SIMULATE_APP_DOWN=true
 run_driver
 assert_eq "$RC" 1 "43. APP_DOWN exits RED (1)"
 assert_filed "$(cat "$LOG")" APP_DOWN "43. APP_DOWN is filed"
+
+# ── 43b. #14981: a SIMULATED app-down must not consult /status at all ──────
+# The scope probe short-circuits on SIMULATE_APP_DOWN BEFORE it reads /status,
+# because the drill is the one rehearsal for "the app-independent leg still
+# asserts the pool when the app is down". During a drill the app IS up, so a
+# live watcher makes the labels look trustworthy — the drill would then assert
+# only the DR-covered population, while a REAL app-down run (no /status at all)
+# asserts the WHOLE pool, and the drill would report silence for an out-of-scope
+# stale prefix a real outage files. Deleting that short-circuit is invisible
+# unless a TRUSTWORTHY-LOOKING body is supplied here: case 43's stub is `{}`,
+# which is untrusted whatever the probe does (round-4 review finding 1).
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export SIMULATE_APP_DOWN=true
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"stale","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+run_driver
+assert_eq "$RC" 1 "43b. a simulated app-down run is still RED"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (simulate_app_down)" \
+  "43b. … the drill never reads /status, so its labels cannot scope the leg"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
+  "43b. … so BOTH tenants stay asserted, exactly as a real app-down run would"
 
 # ── 44. an index read failure is unmeasured, not "no index" ──────────────
 # STUB_INDEX_FAIL makes the classification-index get-object fail with a
@@ -2308,6 +2365,30 @@ assert_not_match "$(cat "$DRIVER")" 'curl[^|]*-m 600' "78d. no literal 600s ceil
 # workflow edit could silently disconnect ops' documented variable.
 assert_file_match "$SCRIPT_DIR/../workflows/registry-backup-cron.yml" 'SWEEP_TIMEOUT_S: \$\{\{ vars\.SWEEP_TIMEOUT_S \}\}' "78d. the workflow BINDS the knob (Actions passes only what env: enumerates)"
 assert_file_match "$SCRIPT_DIR/../workflows/registry-backup-cron.yml" 'timeout-minutes: 45' "78d. the job ceiling is 45 min (the knob's 1800s upper bound fits inside it)"
+# #14981 review P2 (round 5): the watcher-staleness bound the runbook now documents
+# is reachable only because the WORKFLOW binds it — Actions passes only what `env:`
+# enumerates (#3146, #10234: the same lesson the two bindings above record). Without
+# that line an operator sets the documented knob during an incident and the driver
+# silently reads the default, which is the failure #3146 was filed about.
+assert_file_match "$SCRIPT_DIR/../workflows/registry-backup-cron.yml" '^[[:space:]]+BACKUP_WATCHER_STALE_MIN: \$\{\{ vars\.BACKUP_WATCHER_STALE_MIN \}\}' "78d. the workflow BINDS the watcher-staleness knob (#14981)"
+# #14981 round-9 review P2: that match is FILE-WIDE, so it also passes when the
+# binding is moved into a STEP's `env:` — which the driver does not inherit, i.e.
+# exactly the "operator sets the documented knob and the driver silently reads the
+# default" failure the pin exists to close (measured: relocating the line into the
+# `ensure-aws-cli` step's env: left both assertions green). Anchor to the JOB:
+# everything from the `drive:` job key up to its first `steps:`. The witness line
+# keeps the scan from passing vacuously when the anchor matches nothing.
+WATCHER_ENV_BLOCK="$(awk '/^  drive:[[:space:]]*$/{f=1} f&&/^    steps:[[:space:]]*$/{exit} f' "$SCRIPT_DIR/../workflows/registry-backup-cron.yml")"
+assert_contains "$WATCHER_ENV_BLOCK" "SWEEP_TIMEOUT_S: \${{ vars.SWEEP_TIMEOUT_S }}" \
+  "78d. … the driver-JOB env: block scan found the job (a vacuous scan cannot pass)"
+assert_contains "$WATCHER_ENV_BLOCK" "BACKUP_WATCHER_STALE_MIN: \${{ vars.BACKUP_WATCHER_STALE_MIN }}" \
+  "78d. … and the watcher bound sits in the JOB's env:, not a test step's (a step-scoped env: is not inherited)"
+# round-5 review P3: the pin above was a bare `grep -qE`, which a COMMENTED-OUT
+# binding satisfies — measured: commenting the line out left the pin green while
+# YAML env no longer carried it, i.e. the exact defect the pin exists to catch.
+# The `^[[:space:]]+` anchor requires a real indented env key, and this second
+# assertion names the comment shape so the hole cannot reopen silently.
+assert_not_match "$(cat "$SCRIPT_DIR/../workflows/registry-backup-cron.yml")" '^[[:space:]]*#.*BACKUP_WATCHER_STALE_MIN:' "78d. … and that binding is NOT merely commented out (a '#' line satisfies a bare grep)"
 
 # ── 78d-ii. #10234 review P2: a non-numeric knob must not go green ─────────
 # A bad value reaches `curl -m` and curl rejects the option (rc=2) with NO
@@ -4126,6 +4207,790 @@ else
   assert_contains "$(cat "$RGP")" "$RBIN" \
     "122. … and its bin dir reaches GITHUB_PATH, without which every later job reds"
 fi  # reuse guard
+
+
+# ── 123. #14981: an out-of-scope pool is MEASURED but not ASSERTED ──────────
+# The sweep only archives orgs its eligibility gate selects (#655/#3658), so a
+# `backups/<org>/` prefix that outlives those org's eligibility is never written
+# again and ages for ever BY DESIGN. Counting it as a DR failure made the pool
+# permanently unfresh: measured 2026-12-02, 77 pools declared stale against 28
+# eligible orgs in the same run, so `POOL_MEASURED_FRESH` could never hold and
+# `resolve_global POOL_STALE`'s recovery window could never fire — an enforcer
+# that appeared to protect the pool and could not. Same class as #3658, one leg
+# over (there: NEVER_BACKED_UP over the whole org census).
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST_A="$TS_RECENT"
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"ok","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_eq "$RC" 0 "123. an out-of-scope stale pool does NOT red the run"
+assert_not_match "$(cat "$LOG")" '\[DR\] POOL_STALE' \
+  "123. no POOL_STALE is filed for a pool the sweep does not serve"
+assert_contains "$OUT" "team teamB: newest archive" \
+  "123. the out-of-scope pool is still MEASURED (its age stays in the log)"
+assert_contains "$OUT" "outside the sweep's eligible set (not DR-covered), not counted" \
+  "123. … and the exclusion is named, not silent"
+assert_contains "$OUT" "2 prefix(es) measured, 1 outside the sweep's eligible set" \
+  "123. the population is stated beside the counts"
+assert_contains "$OUT" "eligibility scope: CONFIRMED — 1 org(s) outside the sweep's eligible set" \
+  "123. the scope probe reports what /status declared"
+
+# ── 124. #14981: the pooled incident names ONLY the DR-covered tenants ──────
+# The discriminating row: with one eligible and one out-of-scope stale pool, the
+# pre-fix driver titled the incident "2 team default archive(s)" and named both.
+# The count an operator triages must be the population that can be repaired.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"stale","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "124. an ELIGIBLE stale pool still reds (the scope is not a blindfold)"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
+  "124. the pooled title counts ONLY the DR-covered tenant"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*teamA — newest archive' \
+  "124. the body names the DR-covered tenant"
+assert_not_match "$(cat "$LOG")" 'GH POST .*/issues .*teamB — newest archive' \
+  "124. … and does NOT name the out-of-scope one"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*Scoped to the DR-covered population: 1 more team prefix' \
+  "124. the body discloses the excluded population and why"
+
+# ── 125. #14981 fail-open: no eligibility labels ⇒ assert the WHOLE pool ────
+# #3658 chose fail-open-toward-alerting for the watcher, and this leg inherits
+# it: an unconfirmed eligibility read (an older app without the label, no
+# `per_team` object, no read at all) must measure EVERYTHING. Silencing a real
+# stale pool because the scope could not be read is the failure mode this pins
+# against. NOTE a dead watcher is NOT in this list: /status keeps serving its
+# last poll's labels, which is why the probe gates on `watcher.running` and
+# `age_minutes` — case 129 pins that half.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(status_body false null null)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "125. with no eligibility labels the stale pool reds (fail-open)"
+assert_contains "$OUT" "eligibility scope: CONFIRMED — 0 org(s) outside the sweep's eligible set" \
+  "125. … and the leg reports there was nothing to exclude (not a broken read)"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
+  "125. … so BOTH tenants are counted (pre-#14981 behaviour, byte for byte)"
+
+# 125 (b). #14981: an ABSENT `per_team` is UNKNOWN, never a CONFIRMED zero.
+# The probe's second arm exists so a /status payload without the object cannot
+# fall through to the id extraction and report "CONFIRMED — 0 org(s) outside the
+# sweep's eligible set": that is the "unknown reads as empty" shape the #3658
+# fail-open direction exists to prevent, and it is precisely what an operator
+# reads to decide the labels were verified. Round-4 mutation sweep: replacing
+# that jq test with `true` left the whole suite green before this case existed.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "125b. a /status with no per_team still reds on a stale pool"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (no per_team object in /status)" \
+  "125b. … the scope is reported UNKNOWN, never a CONFIRMED zero"
+assert_not_contains "$OUT" "eligibility scope: CONFIRMED — 0 org(s)" \
+  "125b. … so a never-read classification is never published as a verified one"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
+  "125b. … and the whole pool is asserted (fail-open)"
+
+# ── 126. #14981: an out-of-scope ARCHIVE-LESS prefix is not a stale pool ────
+# `POOL_STALE=1` for an archive-less prefix exists so a DISABLED sweep cannot
+# read a dump-less pool as fresh (#2796 R5) — that flag is what files
+# SWEEP_OFF_STALE. For a pool the sweep never writes, "no fresh dump" is the
+# expected state, so counting it turned a deliberate pause into a false
+# stale incident. The enabled=false arm is where the flag is consumed, which is
+# why this case runs there and not on a healthy enabled run.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamZ/'
+export R2_DEFAULT_LIST_A="$TS_RECENT"
+export R2_DEFAULT_LIST=""
+export STUB_STATUS_BODY="$(printf '{"enabled":false,"config_error":null,"storage_error":null,"per_team":{"teamA":"ok","teamZ":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+run_driver
+assert_eq "$RC" 0 "126. a deliberate pause with an out-of-scope archive-less prefix stays silent"
+assert_not_match "$(cat "$LOG")" '\[DR\] SWEEP_OFF_STALE' \
+  "126. … no SWEEP_OFF_STALE for a pool the sweep never serves"
+assert_contains "$OUT" "prefix present but no default archive — outside the sweep's eligible set" \
+  "126. … while still logging what it measured"
+
+# ── 126b. #14981 round-2 review F1: the AGE arm of the same guard ───────────
+# `POOL_STALE=1` under the scope guard has TWO causes: a prefix with NO default
+# archive, and a prefix whose newest archive is older than
+# BACKUP_DRIVER_DOWN_THRESHOLD_MIN. Case 126 pins only the first, so deleting
+# the second's `&& [ "$org_scoped" = "1" ]` left every assertion in this file
+# green (measured by the round-2 reviewer with exactly that mutant) while a
+# paused run false-REDs for ever on an archive nobody will ever refresh. Same
+# probe as 126, with the out-of-scope prefix holding an OLD archive instead of
+# none — this is the deliberate-pause false red #14981 exists to remove.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST_A="$TS_RECENT"
+export R2_DEFAULT_LIST="$TS_STALE"
+# The bound is exported HERE rather than inherited: case 78n deliberately unsets it to
+# pin the driver's default, so a later case that only IMPLIES 240 would stop crossing
+# the bound if anyone re-exports a wider window above, and stay green while the guard
+# it exists to protect is deleted (round-3 review finding 2). Self-contained, like 78n.
+export BACKUP_DRIVER_DOWN_THRESHOLD_MIN=240
+export STUB_STATUS_BODY="$(printf '{"enabled":false,"config_error":null,"storage_error":null,"per_team":{"teamA":"ok","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+run_driver
+assert_eq "$RC" 0 "126b. a pause whose only >240m archive is OUT OF SCOPE stays silent"
+assert_not_match "$(cat "$LOG")" '\[DR\] SWEEP_OFF_STALE' \
+  "126b. … no SWEEP_OFF_STALE from an age the sweep will never refresh"
+assert_contains "$OUT" "team teamB: newest archive" \
+  "126b. … while the out-of-scope age is still measured and stays in the log"
+assert_contains "$OUT" "outside the sweep's eligible set (not DR-covered), not counted" \
+  "126b. … and named as excluded rather than asserted"
+
+# ── 127. #14981: an out-of-scope UNPARSEABLE stamp is not asserted either ───
+# An unparseable LastModified is the one pool-stale cause with no healthy
+# reading (#10234), so it reds the pool even when no tenant is "stale". That
+# rule is about the DR population; a corrupt stamp on a prefix the sweep will
+# never touch stays in the log for an operator but does not red the check.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamZ/'
+export R2_DEFAULT_LIST_A="$TS_RECENT"
+export R2_DEFAULT_LIST_Z="not-a-timestamp"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"ok","teamZ":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_eq "$RC" 0 "127. an out-of-scope unparseable stamp does not red"
+assert_not_match "$(cat "$LOG")" '\[DR\] POOL_STALE' \
+  "127. … and files nothing"
+assert_contains "$OUT" "unparseable archive timestamp" \
+  "127. … while still naming the corrupt stamp in the log"
+assert_contains "$OUT" "outside the sweep's eligible set (not DR-covered), not asserted" \
+  "127. … and saying explicitly that it was not asserted"
+assert_not_contains "$OUT" "— treating pool as stale" \
+  "127. … without ALSO claiming the pool was treated as stale"
+
+
+# ── 128. #14981 review P2: an app-supplied KEY cannot un-assert a real team ──
+# `per_team` KEYS are app-controlled strings, and the set is newline-delimited.
+# A key carrying a newline would fabricate two ids — one of which can be a REAL
+# team — and silently stop the leg asserting that team's freshness. The driver
+# already rejects non-team-shaped R2 prefixes; the same shape rule applies here.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"ok","evil\\nteamA":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "128. a newline-bearing key does not hide a stale eligible team"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
+  "128. … the pooled incident is still filed for it"
+
+# ── 128b. #14981 round-4 review F2: the TRAILING-newline shape of the same key ─
+# The filter's end anchor was `$`, and in jq `$` ALSO matches immediately before
+# a final newline — so `teamA\n` passed it. jq -r then emitted the key, command
+# substitution stripped the trailing newline, and `NOT_ELIGIBLE_IDS` became the
+# real, eligible, stale team: measured (jq-1.7) before the `\A…\z` anchor, this
+# fixture produced `pool: 0 … asserted stale` and NO incident, i.e. exactly the
+# silent un-assertion case 128 exists to stop. The interior-newline fixture 128
+# uses cannot see it, so this row is the only thing that can redden it.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"ok","teamA\\n":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "128b. a TRAILING-newline key cannot un-assert the real team either"
+# #14981 round-10 review N2: this used to assert `CONFIRMED — 0 org(s)`, i.e. it
+# pinned the hazard. The ONLY `not_eligible` key here was REFUSED by the shape
+# filter, so "0 org(s) outside" is a VERIFIED claim about a classification the
+# run just judged unreadable; the corrected arm refuses it and says how many
+# keys it refused. What 128b still exists for is below: no fabricated id
+# survives, so the real team stays asserted and its POOL_STALE is filed.
+assert_contains "$OUT" "eligibility scope: UNKNOWN (every not_eligible key failed the id-shape filter (1 refused, 0 measured)" \
+  "128b. … a refused key is never published as a confirmed zero"
+assert_not_contains "$OUT" "eligibility scope: CONFIRMED" \
+  "128b. … nothing is CONFIRMED when the only label was refused"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
+  "128b. … and the stale eligible team is filed"
+
+# ── 128d. #14981 round-10 review N2: a REFUSED key is surfaced, never dropped ─
+# `select(test(...))` drops a refused key and jq still exits 0, so before this
+# case a payload whose keys ALL failed the shape filter fell through to
+# `CONFIRMED — 0 org(s) outside the sweep's eligible set (the whole pool is a DR
+# target)` — measured on jq-1.7 with the fixture below, i.e. a VERIFIED claim
+# about a classification the run never read, reached through the shape filter
+# instead of through any of the flag arms. And with SOME keys refused the printed
+# count was silently short of the payload and nothing said so. Each mutant the
+# case pins, measured: reverting the extraction to the bare `select(test(...))`
+# makes row 128d-1 red (the CONFIRMED-zero it publishes is asserted against),
+# and dropping the `refused` note from the verdict line makes row 128d-2 red.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"team A":"not_eligible","team B":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "128d-1. an all-refused label set still reds on the stale pool"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (every not_eligible key failed the id-shape filter (2 refused, 0 measured)" \
+  "128d-1. … and it reports UNKNOWN naming how many keys were refused"
+assert_not_contains "$OUT" "CONFIRMED — 0 org(s)" \
+  "128d-1. … never 'CONFIRMED — 0 org(s) … the whole pool is a DR target'"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
+  "128d-1. … so the whole pool is asserted (fail-open)"
+# The MIXED shape: one refused key, one usable one. The classification stands for
+# the key that WAS read, and the refusal is published beside it so the count is
+# never silently short.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"ok","team B":"not_eligible","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "128d-2. a partially-refused label set still scopes what it CAN read"
+assert_contains "$OUT" "eligibility scope: CONFIRMED — 1 org(s) outside the sweep's eligible set; measured, not asserted (not DR-covered); 1 not_eligible key(s) failed the id-shape filter (asserted as in-scope, not counted)" \
+  "128d-2. … and the refused key is surfaced on the verdict line, not dropped"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
+  "128d-2. … teamB is excluded and the refused team stays asserted"
+
+# ── 128c. #14981 round-9 review P2: membership is EXACT and not first-only ──
+# `org_in_scope` is a new primitive and every fixture in this block carried at
+# most ONE `not_eligible` label, so two wrong implementations stayed green both
+# ways (measured on a scratch copy, 822 passed 0 failed each time):
+#   (a) consult only the FIRST excluded id (`${NOT_ELIGIBLE_IDS%%$'\n'*}`) —
+#       re-creates the permanent false red for every id after the first, i.e.
+#       this issue's own defect; and
+#   (b) loosen membership to a substring (`*"$1"*`) — an IN-SCOPE org whose id
+#       is a substring of an excluded one stops being asserted, which is a
+#       SILENCING regression on the one leg built to survive an app fault.
+# Production is the opposite shape: 77 prefixes against 28 eligible orgs.
+# So: TWO excluded ids, the SECOND of them listed FIRST in the pool, plus a
+# `teamA` / `teamA2` substring pair. Only `teamA` may be asserted.
+reset_case
+export R2_TEAMS=$'backups/teamZ/\tbackups/teamA2/\tbackups/teamA/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA2":"not_eligible","teamZ":"not_eligible","teamA":"ok"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "128c. one in-scope stale team among two excluded ones is still a red"
+assert_contains "$OUT" "eligibility scope: CONFIRMED — 2 org(s)" \
+  "128c. … the COUNT names both excluded ids (it is derived from per_team, not from org_in_scope — the first-id-only mutant leaves THIS row green)"
+assert_contains "$OUT" "pool: 3 prefix(es) measured, 2 outside the sweep's eligible set (not DR-covered, not asserted), 1 asserted stale" \
+  "128c. … both excluded prefixes are counted and exactly ONE is asserted"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
+  "128c. … and the incident is filed for the one DR-covered team (a substring match un-asserts teamA via teamA2; a first-only read asserts teamZ too)"
+
+# ── 129. #14981 review P1: labels are trusted only while their PRODUCER is live ─
+# /status serves `per_team` from the watcher's LAST poll with no liveness check,
+# so a dead thread keeps republishing a frozen classification for ever. Trusting
+# a frozen `not_eligible` would silently un-assert a paying org on the one leg
+# meant to survive an app fault — so the scope must fail OPEN when the watcher
+# is not demonstrably running and recent.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"stale","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":false,"age_minutes":900}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "129. a dead watcher's frozen labels do not scope the leg"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher not demonstrably live" \
+  "129. … and the reason names the liveness gate"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
+  "129. … so BOTH tenants stay asserted (fail-open)"
+# #14981 round-5 review F4: `SCOPED_OUT_COUNT` is 0 on every UNSCOPED run, so
+# printing it on the summary line states a classification the run never read —
+# the "unknown reads as zero" shape this block refuses for the pool counts. The
+# scope verdict, not the counter, decides which note is printed.
+assert_not_contains "$OUT" "0 outside the sweep's eligible set" \
+  "129. … the summary never prints an unread scope as '0 outside'"
+assert_contains "$OUT" "scope UNKNOWN, so every org in the pool is asserted (none excluded)" \
+  "129. … it names the scope as UNKNOWN on the same line as the counts"
+# #14981 round-10 review F3: the note used to add "(nothing out of scope)", a
+# claim about the POPULATION — and the whole point of this arm is that the
+# population was NOT measured. What is true is the gate's behaviour: nothing is
+# excluded from the assertion.
+assert_not_contains "$OUT" "nothing out of scope" \
+  "129. … without asserting a population the run never measured"
+# (b) a watcher that reports a real boolean but no measurable age is the same
+# case: an unknown age is not a recent one.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"stale","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":null}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "129. an UNMEASURABLE watcher age is not a recent one"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
+  "129. … so the labels are not trusted on it either"
+
+# 129 (c). A DEAD producer whose age still LOOKS recent — the exact window the
+# `watcher.running` test exists for, and the only fixture that isolates it: (a)
+# has running:false but age 900 (fails BOTH halves) and (b) has running:true but a
+# null age (fails the age halves), so dropping just the `running == true` conjunct
+# left every assertion green (measured, round-4 mutation sweep). It is load-bearing:
+# `age_minutes` is the LAST POLL's age, so a thread that died 10 minutes ago reports
+# running:false with age_minutes:10 — inside the 30m bound — and without this half
+# its frozen `not_eligible` labels would be trusted for up to half an hour, silently
+# un-asserting a paying org on the one leg built to survive an app fault.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"stale","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":false,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "129. a dead watcher with a RECENT age is not trusted either"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher not demonstrably live" \
+  "129. … the liveness gate names itself as the reason"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
+  "129. … so BOTH tenants stay asserted (fail-open)"
+
+# 129 (d). The band BETWEEN the two bounds (#14981 round-4 review F1). The scope
+# gate originally reused DRIVER_DOWN_MIN (240m) for its liveness half while §2
+# of the SAME run files WATCHER_DOWN past 30m — one /status ENDPOINT read twice
+# (separate GETs on purpose: the shared thing is the BOUND, never a payload; see
+# the driver's own §0a comment), two
+# opposite verdicts for any age in (30, 240], and the labels of a watcher the
+# run itself declares dead were trusted to un-assert paying orgs. Nothing in the
+# suite sat in that band, so no mutant could tell the two bounds apart. Both
+# halves are asserted here from ONE body: the supervision leg files WATCHER_DOWN
+# (30m) AND the scope leg stays UNKNOWN, so the two legs cannot disagree again.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"stale","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":120}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "129. a 120m-old classification is not a live one"
+assert_filed "$(cat "$LOG")" WATCHER_DOWN \
+  "129. … the run's own supervision leg declares that watcher dead (30m bound)"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher not demonstrably live" \
+  "129. … and the scope leg agrees with it instead of trusting the frozen labels"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
+  "129. … so BOTH tenants stay asserted"
+
+# 129 (c2). #14981 round-9 review P3: ONE bound must give ONE verdict at the
+# BOUNDARY, not only at integers. The scope gate compared the RAW float while §2
+# truncated it (`${WATCHER_AGE%.*}`), so §2's effective threshold was 31 against
+# the gate's 30 and age 30.5 published two OPPOSITE verdicts from one endpoint
+# read: UNKNOWN for the scope while §2 filed nothing. 129(e) pins 30/31 (both
+# integers), so it cannot see the fractional band. Both legs now floor, so
+# 30.5 is inside the bound for BOTH: the classification is trusted AND no
+# WATCHER_DOWN is filed. A mutant restoring the raw compare in the scope gate
+# reddens the first row; one that makes §2 fire early (a ceiling) reddens the
+# second.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":30.5}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_contains "$OUT" "eligibility scope: CONFIRMED — 1 org(s)" \
+  "129c2. a fractional age INSIDE the bound is trusted by the scope gate (integer minutes are the granule)"
+assert_not_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] WATCHER_DOWN' \
+  "129c2. … and §2 does not call the SAME payload dead — the two legs agree at the boundary"
+
+# 129 (c3). #14981 round-11 review P3: a FUTURE-DATED heartbeat is not freshness.
+# `hosted_api.py` derives `age_minutes` as `now - last_poll_at`, so clock skew
+# between instances, a restored snapshot or a corrupted heartbeat yields a large
+# NEGATIVE number — and `-4200000000 <= 30` is TRUE, so without a floor the scope
+# gate would trust a dead watcher's frozen `not_eligible` labels indefinitely and
+# §2 would file nothing. Both legs now treat an age below -5m (the 300 s skew grace
+# the driver already applies to a future-dated `last_sweep_at`, in minutes) as
+# untrustworthy/dead.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":-4200000000}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher age is negative" \
+  "129c3. a heartbeat stamped in the FUTURE is not a live classification"
+assert_filed "$(cat "$LOG")" WATCHER_DOWN \
+  "129c3. … and §2 calls the same stamp dead, so the two legs agree here too"
+
+# 129 (c4). #14981 round-14 review F2: the legs must agree in the FRACTIONAL
+# future-dated band too. `-4200000000` above is an INTEGER, so truncation and floor
+# agree on it and the divergence was invisible. `${WATCHER_AGE%.*}` truncates
+# toward zero, so `-5.5` became `-5`, `[ "-5" -lt -5 ]` was FALSE, and §2 filed
+# NOTHING while the scope gate's `|floor` refused (`-6 < -5`): one stamp, two
+# opposite verdicts, with the silence on the alerting leg. §2 now reads the same
+# floored value, so this row is red under the pre-fix code on the §2 assertion.
+# The `-5` arm is the other side of the grace, kept so the fix cannot be a blanket
+# "any negative age reds": -5.0 floors to -5, which is INSIDE the 300 s skew grace.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":-5.5}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher age is negative" \
+  "129c4. a -5.5m age is refused by the scope gate (floor(-5.5) = -6 < -5)"
+assert_filed "$(cat "$LOG")" WATCHER_DOWN \
+  "129c4. … and §2 files WATCHER_DOWN for it (truncation used to keep §2 silent here)"
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":-5.0}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_not_contains "$OUT" "watcher age is negative" \
+  "129c4. -5.0m is INSIDE the 300 s skew grace, so the scope gate still trusts it"
+assert_not_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] WATCHER_DOWN' \
+  "129c4. … and §2 does not call it dead (the fix is not a blanket negative-age red)"
+
+# 129 (e). The VALUE of the shared bound, from both sides (#14981 round-6 review F1).
+# 129(d) pins that the two legs read ONE variable; case 132 pins that a malformed
+# value is coerced. Neither constrains the NUMBER: every other watcher fixture in
+# this file uses `age_minutes:1`, so `:-30` -> `:-90` left the suite green while
+# tripling the window in which a frozen `not_eligible` may un-assert a paying org —
+# the very 8x overstatement round 4 filed as a P2. 30/31 is that boundary, probed
+# from both sides so a WIDENING and a NARROWING mutant each redden:
+#   `:-90` reddens the 31m rows;  `:-29` reddens the 30m rows AND the 30.5m row
+#   129c2 added. Direction only — do NOT quote counts here: they were stated as
+#   "measured at <head>" in two earlier rounds and were wrong in both (a round-11
+#   review measured that no committed head on this branch ever produced them: the
+#   suite is 828 at 298c86c6, 836 at f8f6d8d0, 846 at 63a8dc43). Re-run the mutants
+#   and restate, or cite the direction.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"stale","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":30}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "129e. an age AT the bound is still inside it"
+assert_not_match "$(cat "$LOG")" '\[DR\] WATCHER_DOWN' \
+  "129e. … so 30m is not a dead watcher"
+assert_contains "$OUT" "eligibility scope: CONFIRMED — 1 org(s)" \
+  "129e. … and the classification is trusted at exactly the bound"
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"stale","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":31}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_filed "$(cat "$LOG")" WATCHER_DOWN \
+  "129e. … and one minute past it the watcher is dead"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher not demonstrably live" \
+  "129e. … so the classification stops being trusted there too"
+
+# ── 130. #14981 review P3: the scope disclosure SURVIVES a partial listing ──
+# Two sequential assignments to one note would drop the scope disclosure on
+# exactly the runs where the asserted count is most easily misread as the
+# measurement. Both notes must appear.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_FLAT_FAIL=1
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"stale","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "130. a partial listing with a scoped-out pool stays RED"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*Scoped to the DR-covered population: 1 more team prefix' \
+  "130. … the scope disclosure is still in the body"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*pool listing did NOT complete' \
+  "130. … beside the partial-measurement warning (append, never overwrite)"
+# Round-2 review F3: the `pool: PARTIAL` summary branch's whole point is that a
+# partial listing never reports the full-measurement shape, and nothing pinned
+# it — mutating the summary log back to `pool: ${R2_TEAM_COUNT} prefix(es) measured …`
+# left the suite green. The line has been cited as :1547, :1560 and :1563 across
+# rounds, every one of them stale by the next edit (this branch has moved it four
+# times): re-locate it by the quoted text, never by the number. This run IS a
+# partial listing (STUB_FLAT_FAIL=1).
+assert_contains "$OUT" "pool: PARTIAL (R2_LIST_OK=0)" \
+  "130. … and the summary itself names the partial measurement (never the full shape)"
+assert_not_contains "$OUT" "pool: 2 prefix(es) measured," \
+  "130. … so a partial listing is never printed as a full measurement"
+
+# ── 130b. #14981 review F9: a CONFIRMED scope is not overridden by a 0-prefix run ──
+# `SCOPE_TRUSTED=1` and `R2_TEAM_COUNT=0` hold TOGETHER: the scope probe reads
+# `/status`, the census reads R2. So the top-level listing failing (STUB_LIST_FAIL)
+# while the classification is trusted reaches the 0-reached PARTIAL branch with
+# `POOL_SCOPE_NOTE` already saying "1 outside the sweep's eligible set (not
+# DR-covered, not asserted)". The old note REPLACED that with "every org the pool
+# would have named is asserted" — a sentence the line above it refutes, one line
+# under a disclosure it dropped. Deleting the whole `R2_TEAM_COUNT = 0` branch
+# left the suite green, so nothing could see it.
+reset_case
+export STUB_LIST_FAIL=1
+# R2_TEAMS is irrelevant (the top-level listing never answers) — the census is 0
+# by construction, which is the shape under test.
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"stale","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_contains "$OUT" "eligibility scope: CONFIRMED — 1 org(s)" \
+  "130b. the scope IS trusted on this run (the premise of the case)"
+assert_contains "$OUT" "pool: PARTIAL (R2_LIST_OK=0) — 0 prefix(es) reached" \
+  "130b. … and the census never ran, so the PARTIAL branch is the one under test"
+assert_contains "$OUT" "prefix population UNKNOWN (0 reached)" \
+  "130b. the unmeasured census is named, not read as an empty pool"
+assert_contains "$OUT" "1 org(s) are outside the sweep's eligible set and are NOT asserted by this run" \
+  "130b. … and the scope disclosure SURVIVES (it used to be replaced)"
+assert_not_contains "$OUT" "0 outside the sweep's eligible set" \
+  "130b. … without turning the loop-counted counter into a measurement"
+assert_not_contains "$OUT" "every org the pool would have named is asserted" \
+  "130b. … and the note never claims an assertion the line above refutes"
+
+# The untrusted twin: same 0-reached census, but the scope is UNKNOWN, so the note
+# must not pretend a confirmed disclosure it never read.
+reset_case
+export STUB_LIST_FAIL=1
+export STUB_STATUS_BODY='{"enabled":true,"config_error":null,"storage_error":null,"per_team":{},"unknown":true,"last_sweep":{"last_sweep_at":"2026-08-09T23:30:00Z","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}'
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_contains "$OUT" "eligibility scope: UNKNOWN" \
+  "130c. the scope is UNKNOWN on this run (the premise of the case)"
+assert_contains "$OUT" "the scope is UNKNOWN, so nothing is excluded from the assertion" \
+  "130c. … so the note states the UNKNOWN scope instead of a confirmed count"
+assert_not_contains "$OUT" "are outside the sweep's eligible set and are NOT asserted" \
+  "130c. … and it invents no confirmed disclosure for an unread classification"
+
+# ── 131. #14981 review P3: the summary never reports an UNMEASURED pool ─────
+# Every counter stays 0 when the preflight fails and the listing legs are
+# skipped, so a bare "0 prefixes measured, 0 asserted stale" line would be the
+# "unknown reads as empty" shape R2_LIST_OK exists to prevent.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_R2_DOWN=1
+export STUB_STATUS_BODY="$(status_body true null null)"
+run_driver
+assert_contains "$OUT" "pool: NOT MEASURED (R2_OK=0) — freshness UNKNOWN, which is not an empty pool" \
+  "131. an unprobed pool is named as UNKNOWN, never counted"
+assert_not_contains "$OUT" "pool: 0 prefix(es) measured" \
+  "131. … and no zero-count summary is printed for it"
+
+# ── 132. #14981 review P2: a non-numeric watcher bound must not disarm §2 ───
+# `WATCHER_STALE_MIN` feeds two DIFFERENT tests: a jq comparison in the scope gate
+# (a bad value makes jq exit 2 ⇒ UNKNOWN ⇒ over-alert, harmless) and a `[ -gt ]` in
+# the §2 `WATCHER_DOWN` age arm, where a bad value simply ERRORS behind `2>/dev/null`
+# and the arm NEVER FIRES — silently disarming the supervision leg while the job
+# stays green. The asymmetry is the whole defect: the same bad input is safe on one
+# leg and mute on the other. The value is coerced ONCE (to the 30m default, the
+# tighter/alerting-side bound) and the coercion is logged rather than swallowed.
+reset_case
+export BACKUP_WATCHER_STALE_MIN=abc
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 3000)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_filed "$(cat "$LOG")" WATCHER_DOWN \
+  "132. a non-numeric bound still lets the §2 age arm fire (it was silent before)"
+assert_contains "$OUT" "BACKUP_WATCHER_STALE_MIN='abc' is not whole minutes" \
+  "132. … and the coercion is SAID, not swallowed"
+unset BACKUP_WATCHER_STALE_MIN
+
+# ── 132b. #14981 round-10 review P2: an ALL-DIGIT bound is bounded by WIDTH too ─
+# The digit test at :118 is necessary and not sufficient: a value wider than the
+# shell's integer passes it, and then the two legs diverge in the SILENCING
+# direction — `[ "3000" -gt "999…" ]` errors (rc=2 ⇒ FALSE ⇒ no WATCHER_DOWN)
+# while jq compares fine and trusts a 3000-minute-old snapshot as live, un-asserting
+# a paying org. Deleting the width/range guard left the suite green (836 passed, 0
+# failed) before this case, so nothing pinned the one thing standing between that
+# value and the divergence.
+reset_case
+export BACKUP_WATCHER_STALE_MIN=9999999999999999999999
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"ok","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":3000}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_contains "$OUT" "is above the 0-1440 minute range" \
+  "132b. a wider-than-integer bound is refused by the WIDTH arm, and the refusal is logged"
+assert_filed "$(cat "$LOG")" WATCHER_DOWN \
+  "132b. … so §2's age arm still fires (the raw `[ -gt ]` would error silently)"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher not demonstrably live" \
+  "132b. … and the scope gate does not trust a 3000m-old classification"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
+  "132b. … so BOTH tenants stay asserted (without the guard the out-of-scope one is un-asserted)"
+unset BACKUP_WATCHER_STALE_MIN
+
+# 132c. The UPPER range arm, and the low end that is deliberately ACCEPTED.
+reset_case
+export BACKUP_WATCHER_STALE_MIN=1441
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 5000)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_contains "$OUT" "is above the 0-1440 minute range" \
+  "132c. an out-of-range numeric bound is refused and logged, not silently used"
+# …and the SUBSTITUTED value is 30, not the rejected one. A 45m age is the only
+# test that separates those two: with the substitution it is over the bound (so it
+# reds and is untrusted), and if the range arm only LOGGED while honouring 1441 it
+# would be trusted. A guard that substituted 60 instead of 30 reddens here too.
+reset_case
+export BACKUP_WATCHER_STALE_MIN=1441
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 45)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_filed "$(cat "$LOG")" WATCHER_DOWN \
+  "132c. … and the bound really became 30 (a 45m age reds; honouring 1441 or substituting 60 would not)"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher not demonstrably live" \
+  "132c. … on both legs"
+unset BACKUP_WATCHER_STALE_MIN
+# `0` is the TIGHTEST legal bound, so substituting 30 for it would LOOSEN both legs
+# (at 0, a 5m age is stale and the scope is UNKNOWN; at the substituted 30, neither
+# holds) — the one direction this gate exists to refuse. It must be HONOURED.
+reset_case
+export BACKUP_WATCHER_STALE_MIN=0
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 5)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_not_contains "$OUT" "is above the 0-1440 minute range" \
+  "132c. a bound of 0 is accepted, not replaced (replacing it would loosen both legs)"
+assert_filed "$(cat "$LOG")" WATCHER_DOWN \
+  "132c. … and at bound 0 a 5m-old heartbeat IS stale"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher not demonstrably live" \
+  "132c. … and its classification is not trusted either — the tightest bound is honoured on both legs"
+unset BACKUP_WATCHER_STALE_MIN
+# …and the PADDED spelling of the same bound is the same bound. The width test
+# counts characters, so `00000` tripped it and was replaced by 30 — turning an
+# operator's `0` into the 30-minute window, the loosening direction this gate must
+# never take (round-11 review measured it).
+reset_case
+export BACKUP_WATCHER_STALE_MIN=00000
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 5)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_not_contains "$OUT" "is above the 0-1440 minute range" \
+  "132c. a ZERO-PADDED bound is stripped to its significant digits, not rejected by width"
+assert_filed "$(cat "$LOG")" WATCHER_DOWN \
+  "132c. … so `00000` still means 0, and a 5m-old heartbeat is still stale"
+unset BACKUP_WATCHER_STALE_MIN
+
+
+# ── 133. #14984: a DEGRADED eligibility read does not scope ─────────────────
+# `_eligible_set` catches ANY exception, sets `eligible_degraded`, and returns
+# the LAST-KNOWN-GOOD set (backup_watcher.py:603-613, the `except Exception` ->
+# `resolved = None` -> `cached = self._known_eligible` path). The poll still
+# completes and writes the heartbeat, so `running` and `age_minutes` are perfectly
+# healthy: every liveness arm above passes while `per_team` is a cached
+# classification, and an org that became eligible inside that window reads
+# `not_eligible` and is silently un-asserted. The producer put the flag on its
+# heartbeat long ago (:967) and in `_last_status` (:927) but never in /status's
+# `watcher` block, so the driver could not require it — published now
+# (hosted_api.py) and required here. Absent is not degraded: a producer that
+# predates the publish must keep scoping exactly as before, or the gate would
+# silently revert to whole-pool assertion for a reason no log line states.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+# teamA is FRESH on purpose (round-6 review P3): with a stale teamA the run was
+# RC=1 whether or not the clause fired, so this row could not move with the guard
+# it names. Now teamB's staleness is the ONLY thing that reds the run, and only
+# when the degraded flag keeps teamB IN scope:
+export R2_DEFAULT_LIST_A="$TS_RECENT"
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"stale","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1,"eligible_degraded":true}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "133. a DEGRADED eligibility read does not scope the leg"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher.eligible_degraded is true or not exactly false" \
+  "133. … and the reason names the flag it refused"
+assert_contains "$OUT" "a degraded/cached set, or a malformed flag" \
+  "133. … and both causes it covers, so the operator is not sent to the wrong system"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
+  "133. … so the out-of-scope tenant is still asserted (fail-open)"
+# The mirror row, so the clause cannot be satisfied by ignoring the field: a
+# CONFIRMED (`false`) read scopes exactly as it did before this clause existed.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST_A="$TS_RECENT"
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"ok","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1,"eligible_degraded":false}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_eq "$RC" 0 "133. a CONFIRMED eligibility read still scopes the leg"
+assert_contains "$OUT" "eligibility scope: CONFIRMED — 1 org(s) outside the sweep's eligible set" \
+  "133. … so the clause is not a blanket disable"
+
+# ── 133b. #14981 round-7 review P3: a MALFORMED flag must not scope the leg ─
+# The clause form `(.watcher.eligible_degraded != true)` treated any non-`true`
+# value as CONFIRMED, so a string `"true"` or a number `1` SCOPED the leg — the
+# silencing direction — while the correct form refuses both. Nothing pinned that
+# difference: reverting to `!= true` left every assertion green, so the hardening
+# was unobservable and could be undone silently. Both shapes are exercised here,
+# and each must behave exactly like the boolean `true` arm above (fail open: the
+# out-of-scope tenant is still asserted).
+for bad_flag in '"true"' '1'; do
+  reset_case
+  export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+  export R2_DEFAULT_LIST_A="$TS_RECENT"
+  export R2_DEFAULT_LIST="$TS_STALE"
+  export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"ok","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1,"eligible_degraded":%s}}' "$TS_RECENT" "$bad_flag")"
+  export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+  run_driver
+  assert_eq "$RC" 1 "133b. a MALFORMED eligible_degraded ($bad_flag) does not scope the leg"
+  assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher.eligible_degraded is true or not exactly false" \
+    "133b. … it is refused as untrusted, not read as CONFIRMED ($bad_flag)"
+  # #14981 round-10 review F6: this arm is reachable from a MALFORMED flag, where
+  # no degraded read happened at all. The old sentence said the read "was
+  # DEGRADED (a cached set, not this poll's census)" in BOTH cases, i.e. it sent
+  # the operator to the watcher's eligibility provider for an app-side encoding
+  # fault. The message must name the flag shape as well as the degraded read.
+  assert_contains "$OUT" "a malformed flag" \
+    "133b. … and the reason says the flag may be malformed, not only that the read was degraded ($bad_flag)"
+  assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
+    "133b. … so the out-of-scope tenant stays asserted (fail-open, $bad_flag)"
+done
+
+# ── 133c. #14981 round-10 review P3: `unknown:true` is not a classification ──
+# The producer publishes `{"unknown": true, "r2_ok": false}` when a poll produced
+# no classification at all, and it can still show a HEALTHY heartbeat: `last_poll_at`
+# is an R2 object shared across instances, so a restarted app reads a recent stamp
+# (backup_watcher.py sets `_last_status` with `unknown:True` and returns). Every
+# liveness clause passes, `per_team` defaults to `{}`, and without this arm the gate
+# publishes "CONFIRMED — 0 org(s) outside the sweep's eligible set" — a VERIFIED
+# claim about a classification the run never read. No fixture carried an `unknown`
+# key, so neutering the clause left the suite green (836 passed, 0 failed).
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{},"unknown":true,"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_contains "$OUT" "eligibility scope: UNKNOWN (the watcher published no classification this poll" \
+  "133c. unknown:true is reported as UNKNOWN, not as a confirmed empty exclusion set"
+assert_not_contains "$OUT" "CONFIRMED — 0 org(s)" \
+  "133c. … so the run never publishes a verified claim about a classification it did not read"
+
+# ── 133d. #14981 round-10 review N4: EVERY non-false `unknown` shape refuses ──
+# The clause was `(.unknown // false) != true`, i.e. the PRE-hardening form this
+# file already replaced one arm below. `//` substitutes only on null/false, so
+# `1`, `"true"`, `"yes"` and `0` all compare `!= true` as TRUE — jq compares
+# TYPES, not truthiness — and every one of them was read as a CONFIRMED
+# classification. Measured on jq-1.7: all four published
+# `CONFIRMED — 0 org(s) outside the sweep's eligible set`, the same verified
+# claim 133c exists to prevent, one token away from the sibling form. Both flag
+# clauses now use ONE form, so a malformed flag cannot be hardened on one leg and
+# trusted on the other.
+for bad_unknown in '1' '0' '"true"' '"yes"'; do
+  reset_case
+  export R2_TEAMS=$'backups/teamA/'
+  export R2_DEFAULT_LIST="$TS_RECENT"
+  export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{},"unknown":%s,"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$bad_unknown" "$TS_RECENT")"
+  export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+  run_driver
+  assert_contains "$OUT" "eligibility scope: UNKNOWN (the watcher published no classification this poll" \
+    "133d. a MALFORMED unknown ($bad_unknown) is not a classification"
+  assert_not_contains "$OUT" "CONFIRMED — 0 org(s)" \
+    "133d. … so it never publishes a confirmed zero for it ($bad_unknown)"
+done
+# The mirror row, so the clause cannot be satisfied by ignoring the field
+# altogether: an ABSENT `unknown` is a producer that predates the publish and is
+# still trusted, exactly as this clause's own comment claims.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_contains "$OUT" "eligibility scope: CONFIRMED — 0 org(s)" \
+  "133d. an ABSENT unknown is still trusted (a producer that predates the publish)"
 
 echo ""
 echo "registry-cron.test.sh: $PASS passed, $FAIL failed"

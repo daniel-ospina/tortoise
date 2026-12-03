@@ -410,6 +410,26 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # already exists, i.e. exactly the already-migrated container.
     (REPO_ROOT / "supabase" / "migrations"
      / "20261117000001_record_object_subject_embedding.sql", None),
+    # #13094 steps 1–2 — the change feed's RECORD HOME (`public.graph_event`).
+    # NOT `creates`-conditional, and that is the point: every statement in it is
+    # idempotent by construction (`CREATE TABLE/INDEX IF NOT EXISTS`, `DROP POLICY
+    # IF EXISTS` before each `CREATE POLICY`, an unconditional `ENABLE ROW LEVEL
+    # SECURITY`, `COMMENT ON`, plus role-guarded `DO` blocks for the grants and the
+    # app-role policy), so re-applying is a no-op on a container that already took
+    # it. Two reasons it must be re-applied rather than skipped:
+    #
+    #   · the READERS PARSE THE FILES — `record_projection.table_columns()` now
+    #     reports the eight `graph_event` columns, and `event_record.INSERT_SQL`
+    #     binds seven of them by NAME, so a container without the table answers
+    #     every mirror with `42P01 UndefinedRelation` -> a REFUSED row -> a
+    #     coverage hole that a cutover must not cross;
+    #   · the app-role POLICY is what makes the write possible at all. Measured on
+    #     a real Postgres while building this: a grant WITHOUT a policy is
+    #     `InsufficientPrivilege: new row violates row-level security policy`, and
+    #     a `creates`-conditional entry would never re-reach it on a container
+    #     whose first pass ran the older file.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261201000001_record_graph_event.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
@@ -807,15 +827,50 @@ def test_the_schema_resolves_without_the_repo_checkout(monkeypatch, tmp_path):
     packaged.mkdir(parents=True)
     for name in record_projection.RECORD_MIGRATIONS:
         shutil.copy(repo_dir / name, packaged / name)
+    # ⛔ THE TWO COPIES MUST DIFFER, or this pin cannot tell which one was read
+    # (#4625 review, F2). With byte-identical trees a read that silently answered
+    # from the repo checkout — or from a resident entry resolved before the
+    # monkeypatch — returns the same columns and the assertion passes for the wrong
+    # reason. A column that exists ONLY in the wheel's copy makes the resolution
+    # observable.
+    wheel_only = packaged / record_projection.RECORD_MIGRATIONS[-1]
+    wheel_only.write_text(
+        wheel_only.read_text(encoding="utf-8")
+        + "ALTER TABLE public.point ADD COLUMN wheel_probe_column text;\n",
+        encoding="utf-8")
 
     monkeypatch.setattr(record_projection, "REPO_ROOT", site)
     monkeypatch.setattr(record_projection, "PACKAGED_MIGRATIONS", packaged)
     assert record_projection._migrations_dir() == packaged
-    columns = record_projection.table_columns()
-    assert "point" in columns and "props" in columns["point"], sorted(columns)
+    # ⛔ THE RESIDENT ENTRY MUST BE DROPPED FIRST (#4625). `table_columns()` on a
+    # process whose schema was already resolved answers from `_RESIDENT_SCHEMA`,
+    # which is never revalidated by design — so without this release the monkeypatch
+    # above is INERT (the pin passes off the repo tree and stops proving that a
+    # wheel can read its own copy at all), and if this WERE the first consult the
+    # resolution would bind the resident entry to `tmp_path` and hand every later
+    # schema read in the process a directory that no longer exists. The release is
+    # what makes the read below a real resolution of the patched tree.
+    record_projection._release_schema_cache()
+    try:
+        columns = record_projection.table_columns()
+        assert "point" in columns and "props" in columns["point"], sorted(columns)
+        assert "wheel_probe_column" in columns["point"], (
+            "`table_columns()` answered without the column that exists ONLY in the "
+            "installed copy, so the parse came from somewhere else — the repo "
+            "checkout, or a resident entry resolved before this test patched the "
+            "resolver. Either way a wheel install would ship a writer that cannot "
+            "read its own schema.")
+    finally:
+        # …and the `tmp_path` resolution does not outlive this test either: the
+        # cache is process-global, and a leaked entry is a silent state leak into
+        # every later schema read in this shard.
+        record_projection._release_schema_cache()
 
-    # The CHECKOUT still wins where it is complete: a migration edit must be
-    # read as edited, never as the copy an install happens to carry.
+    # The CHECKOUT still WINS at RESOLUTION time — it is what gets read ONCE and
+    # then served for the life of the process. ⛔ It is no longer a per-call
+    # freshness guarantee: since #4625 the resident schema is not re-read, so an
+    # edit to these files is seen only after `_release_schema_cache()`. The
+    # assertion below checks the RESOLUTION ORDER, which is all it ever checked.
     monkeypatch.setattr(record_projection, "REPO_ROOT", REPO_ROOT)
     assert record_projection._migrations_dir() == repo_dir
 
@@ -3161,8 +3216,11 @@ def test_the_public_subject_door_writes_the_semantic_layers_subject_half(
       `record_projection` asserts `set(RECORD_MUTATIONS) ==
       set(JOURNAL_EVENT_TYPES)` at import, so the whole module fails at
       COLLECTION. Only a two-edit deletion (both the dict and the type set)
-      surfaces as `UnknownJournalRecordType`, counted as `write_failed`, and
-      reds at the `lost == 0` delta below;
+      surfaces as `UnknownJournalRecordType` — counted as `plan_refused` since
+      #11783 split the plan-build half out of `write_failed`, so it reds at the
+      row-count assertions BELOW (`subjects`/`points`), NOT at the `write_failed`
+      delta — reading that delta as the witness would be a check that cannot
+      fire;
     * BY CONSTRUCTION — a producer that journals nothing leaves NO journal file
       (the SDK creates `event_log_path` lazily), so the `journal_path.exists()`
       guard reads that as an empty record list and `assert subjects` fires with

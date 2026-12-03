@@ -6425,3 +6425,51 @@ def test_a_recorded_header_dict_is_redacted_by_construction(tmp_path) -> None:
     assert headers["X-Api-Key"] == "[REDACTED]", headers
     # the matrix parameter is single-token, so it goes in FREE text too
     assert "[REDACTED]" in written["steps"][0]["detail"], written["steps"][0]
+
+
+def test_the_walk_knows_the_advance_the_harness_step_actually_renders() -> None:
+    """#14918 review cycle 6 — the walk must try the control the page renders.
+
+    #14907 removed the PRE-SELECTED harness and renamed the connect step's
+    advance: a keyed leaf now reads "Done — continue to data sources", a
+    key-less OAuth leaf reads its own `HARNESS_CONTINUE_LABEL` ("I've connected
+    it — Continue →"). Neither was in the label tuple, so the walk stalled on
+    the harness step and step 5 recorded `INCOMPLETE_NO_SURFACE` — the
+    instrument stopped measuring what it ships to measure. Nothing reddened,
+    because no test read the tuple. This is that test.
+    """
+    source = _inspect.getsource(_mod)
+    assert "labels = (" in source, "the walk's label tuple moved — re-derive this pin"
+    labels_block = source[source.index("labels = ("):]
+    labels_block = labels_block[:labels_block.index(")")]
+
+    assert "Done — continue to data sources" in labels_block, (
+        "the walk must try the KEYED leaf's advance label — without it the walk "
+        "stalls on the harness step and reports no surface (INCOMPLETE_NO_SURFACE)")
+    assert "I've connected it — Continue →" in labels_block, (
+        "the tuple must name the KEY-LESS OAuth leaf's advance literal "
+        "(HARNESS_CONTINUE_LABEL) explicitly. NOTE: this is REDUNDANT for the "
+        "walk — `'Continue →'` already matches it, because Playwright's "
+        "`:has-text()` is a case-insensitive SUBSTRING match — so this pin "
+        "guards the literal's presence, NOT a stall it prevents. Cycle 11 "
+        "claimed the latter and was wrong (#14918 review cycle 13)")
+    assert "I've set it up — Continue →" in labels_block, (
+        "the walk must keep the single-block advance label")
+    assert "Skip for now" in labels_block, (
+        "the walk must keep the skip: the BUILD fork and the mint-cap remedy render "
+        "NO advance button at all (measured: ['← Back', 'Skip for now']), so the "
+        "skip is the only way forward on those arms")
+
+    # The advance is `disabled` until a harness is picked, and a multi-surface
+    # family needs TWO clicks (the family reveals its surfaces; the SURFACE
+    # click is the selection). A label loop cannot express that, so the pick has
+    # to happen on the picker's own affordances — and BEFORE the labels are tried.
+    assert "button.harness-family" in source, (
+        "the walk must click a family: nothing is pre-selected, so the advance "
+        "stays disabled and no label can ever match")
+    assert "button.harness-surface" in source, (
+        "the walk must click the SURFACE of a multi-surface family — the family "
+        "click only reveals it, it does not select")
+    assert source.index("button.harness-family") < source.index("for label in labels:"), (
+        "the picker must be clicked BEFORE the label loop, or the disabled advance "
+        "is tried on a step with no selection")

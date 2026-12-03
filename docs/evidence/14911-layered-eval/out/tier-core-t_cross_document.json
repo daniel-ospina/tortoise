@@ -1,0 +1,4941 @@
+{
+ "issue": 14911,
+ "profile": "core",
+ "profile_label": "core vocabulary only \u2014 no business pack installed",
+ "tier": "T-cross-document",
+ "isolates": "the both-new + reuse case: the product is named ONLY in doc A, its capability ONLY in doc B \u2014 the product id must be REUSED, not re-created",
+ "graph": "t14911_core_t_cross_document",
+ "docs": [
+  "xdoc-a",
+  "xdoc-b"
+ ],
+ "started_at": 1796072456.0474727,
+ "empty_before": {
+  "taxonomy": {
+   "Point": 0,
+   "Event": 0,
+   "Subject": 0,
+   "Object": 0,
+   "Source": 0
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 0,
+   "operators": 0,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [],
+  "tags": [],
+  "sources": [],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "total_entities": 0
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 0,
+   "edge_count": 0,
+   "checks": [],
+   "summary": {
+    "total_issues": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "clean": true
+   },
+   "exit_code": 0
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": null,
+   "last_pass_output": 0,
+   "last_belief_write_count": null,
+   "no_op_reason": null,
+   "coverage_pct": 0.0,
+   "failure_rate": 0.0,
+   "operator_counts": 0,
+   "per_mode_counts": {},
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 0,
+    "ep_reachable_claims": 0,
+    "belief_present": 0,
+    "no_belief": 0,
+    "belief_coverage_pct": 0.0,
+    "stamped": 0,
+    "operator_less_claims": 0,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": null,
+    "last_pass_reason": "no_pass_observed_by_this_sdk"
+   }
+  }
+ },
+ "pack_pinning": {
+  "requested": [],
+  "resolved": {
+   "namespaces": [],
+   "revision": 1,
+   "configured": true
+  },
+  "installs": []
+ },
+ "taxonomy_before_tier": {
+  "Point": 0,
+  "Event": 0,
+  "Subject": 0,
+  "Object": 0,
+  "Source": 0
+ },
+ "receipts": [
+  {
+   "doc_id": "xdoc-a",
+   "title": "Positioning memo",
+   "turns": 2,
+   "chars": 168,
+   "taxonomy_before": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "started_at": 1796072456.2175946,
+   "ok": true,
+   "result": {
+    "protocol_version": "memory_write_v1",
+    "status": "ok",
+    "provenance": {
+     "source_session": "xdoc-a",
+     "source_harness": "unknown",
+     "ingested_at": "2026-11-30T21:00:56.217776+00:00"
+    },
+    "points": [
+     {
+      "id": "pt_5a6428ea317251fd8995c6bc36316e71f5512dc55301f75c10d51ab99a9b1b",
+      "kind": "statement",
+      "text": "Tortoise's buyer is the platform team already running agents in production \u2014 the ones whose pain is memory that doesn't survive a redeploy.",
+      "props": {
+       "quote": "We believed Tortoise's buyer was the platform team already running agents in production \u2014 the ones whose pain is memory that doesn't survive a redeploy.",
+       "search_keys": [
+        "Tortoise buyer",
+        "target customer",
+        "platform team",
+        "agents in production"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_5a6428ea317251fd8995c6bc36316e71f5512dc55301f75c10d51ab99a9b1b",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_f62584883b9d229a874c2371f35ebac755a02d919d6a1180c92efee2660655",
+      "kind": "statement",
+      "text": "Tortoise is an agent-memory product whose value proposition is durable memory across redeploys, aimed at teams operating agents in production rather than those still experimenting.",
+      "props": {
+       "quote": "Tortoise is an agent-memory product, and its value proposition is durable memory across redeploys, aimed at teams operating agents in production rather than those still experimenting.",
+       "search_keys": [
+        "value proposition",
+        "durable memory",
+        "survive redeploy",
+        "agent memory product"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_f62584883b9d229a874c2371f35ebac755a02d919d6a1180c92efee2660655",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_d42b385efff0c513a57abd97af81b433a80ea811c22952ae845cd1b14e60a9",
+      "kind": "statement",
+      "text": "No new evidence, competitor fact, or customer signal arrived to support, undermine, or temper the positioning that Tortoise is for platform teams running agents in production.",
+      "props": {
+       "quote": "No new evidence, competitor fact, or customer signal arrived to support, undermine, or temper that positioning \u2014 it stands as the recorded understanding of who the product is for.",
+       "search_keys": [
+        "no new evidence",
+        "positioning unchanged",
+        "no customer signal"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_d42b385efff0c513a57abd97af81b433a80ea811c22952ae845cd1b14e60a9",
+      "status": "live",
+      "ep_updated": false
+     }
+    ],
+    "error": null,
+    "session_id": "xdoc-a",
+    "turns": 2,
+    "extracted": 3,
+    "extraction_mode": "llm:deepseek-direct",
+    "ok": true,
+    "errors": [],
+    "warnings": [
+     "point 'Tortoise's buyer is the platform team al' has no resolvable source turn (no quote match)",
+     "point 'Tortoise is an agent-memory product whos' has no resolvable source turn (no quote match)",
+     "point 'No new evidence, competitor fact, or cus' has no resolvable source turn (no quote match)",
+     "UnapprovedKindNamespace: entity write failed for Tortoise: refused objectKind='product-strategy:product': it names the ontology pack namespace 'product-strategy', which this graph has not approved \u2014 the write was NOT stored. Why: kinds are namespaced by ontology pack, and this graph's approved set is mined from the kind values it already holds, so a write naming an unapproved namespace would install the pack by writing it \u2014 any caller could grant itself any pack, and the namespace/kind vocabulary would balloon until it no longer names anything. Next steps: pick one \u2014 write a kind from the core vocabulary, or from a pack this graph HAS approved (none); with user approval, add the 'product-strategy' ontology pack for this graph (PUT /v1/graphs/{graph_id}/packs). A kind you cannot classify is never blocked: the bare general kind 'other' names no pack and always writes.",
+     "UnapprovedKindNamespace: entity write failed for platform teams running agents in production: refused objectKind='product-strategy:customerSegment': it names the ontology pack namespace 'product-strategy', which this graph has not approved \u2014 the write was NOT stored. Why: kinds are namespaced by ontology pack, and this graph's approved set is mined from the kind values it already holds, so a write naming an unapproved namespace would install the pack by writing it \u2014 any caller could grant itself any pack, and the namespace/kind vocabulary would balloon until it no longer names anything. Next steps: pick one \u2014 write a kind from the core vocabulary, or from a pack this graph HAS approved (none); with user approval, add the 'product-strategy' ontology pack for this graph (PUT /v1/graphs/{graph_id}/packs). A kind you cannot classify is never blocked: the bare general kind 'other' names no pack and always writes.",
+     "UnapprovedKindNamespace: entity write failed for durable memory across redeploys: refused objectKind='product-strategy:valueProposition': it names the ontology pack namespace 'product-strategy', which this graph has not approved \u2014 the write was NOT stored. Why: kinds are namespaced by ontology pack, and this graph's approved set is mined from the kind values it already holds, so a write naming an unapproved namespace would install the pack by writing it \u2014 any caller could grant itself any pack, and the namespace/kind vocabulary would balloon until it no longer names anything. Next steps: pick one \u2014 write a kind from the core vocabulary, or from a pack this graph HAS approved (none); with user approval, add the 'product-strategy' ontology pack for this graph (PUT /v1/graphs/{graph_id}/packs). A kind you cannot classify is never blocked: the bare general kind 'other' names no pack and always writes.",
+     "UnapprovedKindNamespace: entity write failed for memory that does not survive a redeploy: refused objectKind='product-strategy:customerProblem': it names the ontology pack namespace 'product-strategy', which this graph has not approved \u2014 the write was NOT stored. Why: kinds are namespaced by ontology pack, and this graph's approved set is mined from the kind values it already holds, so a write naming an unapproved namespace would install the pack by writing it \u2014 any caller could grant itself any pack, and the namespace/kind vocabulary would balloon until it no longer names anything. Next steps: pick one \u2014 write a kind from the core vocabulary, or from a pack this graph HAS approved (none); with user approval, add the 'product-strategy' ontology pack for this graph (PUT /v1/graphs/{graph_id}/packs). A kind you cannot classify is never blocked: the bare general kind 'other' names no pack and always writes.",
+     "4 extracted entit(y/ies) failed to write",
+     "narrative relation not written (#11237): addresses 'Tortoise' \u2192 'platform teams running agents in production' \u2014 the endpoint 'Tortoise' names no entity this capture wrote \u2014 an edge to nothing is not written (#11237)",
+     "narrative relation not written (#11237): addresses 'durable memory across redeploys' \u2192 'memory that does not survive a redeploy' \u2014 the endpoint 'durable memory across redeploys' names no entity this capture wrote \u2014 an edge to nothing is not written (#11237)"
+    ],
+    "diagnostics": [],
+    "stats": {
+     "entities": 4,
+     "events": 0,
+     "points": 3,
+     "operators": 1,
+     "operator_endpoints_minted": 0,
+     "held": 0,
+     "held_entities": 0,
+     "held_entity_refs_stripped": 0,
+     "held_entity_operators_dropped": 0,
+     "held_reasons": {},
+     "held_drained": 0,
+     "held_drain_attempted": 0,
+     "tier_a_points": 0,
+     "noops": 0,
+     "merges": 0,
+     "deletions": 0,
+     "search_queries": 10,
+     "search_degraded": false,
+     "chain_notes": 0,
+     "supersessions": 0,
+     "relations": 2,
+     "relations_dropped": 0,
+     "mentions_recorded": 0,
+     "mentions_attached": 0,
+     "mentions_unresolved": 0,
+     "elapsed_s": 7.8,
+     "chunks": 1,
+     "failed_chunks": 0,
+     "edus": 2,
+     "s4_merge": {},
+     "renarrate": {
+      "fired": false
+     },
+     "s4_delta": true,
+     "s4_delta_empty": 1,
+     "llm": {
+      "calls": 3,
+      "retries": 0,
+      "truncated": 0,
+      "deadline_aborts": 0,
+      "prompt_tokens": 21627,
+      "completion_tokens": 1323,
+      "prompt_cache_hit_tokens": 16256,
+      "prompt_cache_miss_tokens": 5371,
+      "cost_usd": 0.001167,
+      "calls_without_cost": 0,
+      "calls_priced_from_table": 3,
+      "calls_metered": 3,
+      "cost_source": "table",
+      "cost_complete": true,
+      "calls_without_usage": 0,
+      "by_stage": {
+       "s1": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 1641,
+          "completion_tokens": 110,
+          "prompt_cache_hit_tokens": 1408,
+          "prompt_cache_miss_tokens": 233,
+          "cost_usd": 6.7e-05,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s2": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 9729,
+          "completion_tokens": 1173,
+          "prompt_cache_hit_tokens": 9216,
+          "prompt_cache_miss_tokens": 513,
+          "cost_usd": 0.000426,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s4": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 10257,
+          "completion_tokens": 40,
+          "prompt_cache_hit_tokens": 5632,
+          "prompt_cache_miss_tokens": 4625,
+          "cost_usd": 0.000674,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       }
+      },
+      "route_cost_overflows": 0,
+      "calls_without_tokens": 0,
+      "rate_table": "tortoise.token_rates.PRICING_MAP",
+      "rate_table_version": "2026-10-25"
+     },
+     "recovery": {
+      "s2_out_tokens": 1173,
+      "s4_out_tokens": 40
+     },
+     "step_witness": {
+      "reader": {
+       "edus": 2,
+       "chunks": 1
+      },
+      "story": {
+       "by_stage_s1": true,
+       "story_arc_chars": 579
+      },
+      "map": {
+       "items": {
+        "entities": 4,
+        "events": 0,
+        "points": 3,
+        "operators": 1
+       }
+      },
+      "vet": {
+       "enabled": true,
+       "s2": {
+        "candidates": 7,
+        "by_outcome": {
+         "KEEP": 7
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       },
+       "union": {
+        "candidates": 7,
+        "by_outcome": {
+         "KEEP": 7
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       }
+      },
+      "classify_later": {
+       "enabled": false,
+       "s2": {},
+       "union": {}
+      },
+      "search": {
+       "mode": "real",
+       "degraded": false,
+       "reason": null,
+       "queries_run": 10,
+       "hits": {
+        "entities": 0,
+        "points": 0,
+        "events": 0
+       }
+      },
+      "merge": {
+       "merged_items": null,
+       "s2_items": null,
+       "s4_items": null
+      },
+      "commit": {
+       "payload_produced": true,
+       "entities": 4,
+       "events": 0,
+       "points": 3,
+       "operators": 1,
+       "committed": 3
+      }
+     }
+    },
+    "capture_redactions": 0,
+    "extraction_provider": "deepseek-direct",
+    "relation_write": {
+     "edges": [],
+     "drops": [
+      {
+       "src": "Tortoise",
+       "dst": "platform teams running agents in production",
+       "predicate": "addresses",
+       "reason": "the endpoint 'Tortoise' names no entity this capture wrote \u2014 an edge to nothing is not written (#11237)"
+      },
+      {
+       "src": "durable memory across redeploys",
+       "dst": "memory that does not survive a redeploy",
+       "predicate": "addresses",
+       "reason": "the endpoint 'durable memory across redeploys' names no entity this capture wrote \u2014 an edge to nothing is not written (#11237)"
+      }
+     ],
+     "collapsed": [],
+     "written": 0,
+     "dropped": 2,
+     "folded": 0,
+     "write_paths": {},
+     "reoriented": 0
+    },
+    "surfaced": [
+     {
+      "point_id": "pt_5a6428ea317251fd8995c6bc36316e71f5512dc55301f75c10d51ab99a9b1b",
+      "label": "Tortoise's buyer is the platform team"
+     },
+     {
+      "point_id": "pt_f62584883b9d229a874c2371f35ebac755a02d919d6a1180c92efee2660655",
+      "label": "Tortoise is an agent-memory product whose"
+     },
+     {
+      "point_id": "pt_d42b385efff0c513a57abd97af81b433a80ea811c22952ae845cd1b14e60a9",
+      "label": "No new evidence, competitor fact, or"
+     }
+    ],
+    "graph_ops": {
+     "total": 342,
+     "read": 304,
+     "write": 38,
+     "by_phase": {
+      "session_store": {
+       "read": 21,
+       "write": 10,
+       "total": 31
+      },
+      "extraction": {
+       "read": 152,
+       "write": 0,
+       "total": 152
+      },
+      "commit": {
+       "read": 0,
+       "write": 19,
+       "total": 19
+      },
+      "belief": {
+       "read": 131,
+       "write": 9,
+       "total": 140
+      }
+     }
+    }
+   },
+   "wall_s": 8.33,
+   "taxonomy_after": {
+    "Point": 6,
+    "Event": 1,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 1
+   }
+  },
+  {
+   "doc_id": "xdoc-b",
+   "title": "Engineering note \u2014 nightly job",
+   "turns": 2,
+   "chars": 190,
+   "taxonomy_before": {
+    "Point": 6,
+    "Event": 1,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 1
+   },
+   "started_at": 1796072464.5586286,
+   "ok": true,
+   "result": {
+    "protocol_version": "memory_write_v1",
+    "status": "ok",
+    "provenance": {
+     "source_session": "xdoc-b",
+     "source_harness": "unknown",
+     "ingested_at": "2026-11-30T21:01:04.558743+00:00"
+    },
+    "points": [
+     {
+      "id": "pt_53bbbc03af2e74ab1047546e83df286c52a8bdacb65a77f3446fbbc6e18f4d",
+      "kind": "statement",
+      "text": "The nightly job was believed to be just routine maintenance.",
+      "props": {
+       "quote": "We believed the nightly job was just routine maintenance.",
+       "search_keys": [
+        "nightly job routine maintenance",
+        "housekeeping belief",
+        "nightly job purpose assumption"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_53bbbc03af2e74ab1047546e83df286c52a8bdacb65a77f3446fbbc6e18f4d",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138",
+      "kind": "statement",
+      "text": "The nightly job performs hot-region compaction, rewriting the hot region of the store.",
+      "props": {
+       "quote": "it performs **hot-region compaction**, rewriting the hot region of the store",
+       "search_keys": [
+        "hot-region compaction",
+        "rewrites hot region",
+        "nightly job actual purpose"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_6b45339f6b0a2d326dacc9a3096745278f77e9cfe998aa17d205b82670ace4",
+      "kind": "statement",
+      "text": "Hot-region compaction exists to keep the read path under 50 milliseconds.",
+      "props": {
+       "quote": "rewriting the hot region of the store specifically to keep the read path under **50 milliseconds**",
+       "search_keys": [
+        "50 milliseconds",
+        "read path latency target",
+        "sub-50ms guarantee",
+        "latency SLO"
+       ],
+       "source_turn_id": 1
+      },
+      "dedup": "new",
+      "point_id": "pt_6b45339f6b0a2d326dacc9a3096745278f77e9cfe998aa17d205b82670ace4",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b63",
+      "kind": "statement",
+      "text": "The 50 millisecond latency target is the reason the compaction capability exists \u2014 it is a performance mechanism bound to a concrete SLO, not housekeeping.",
+      "props": {
+       "quote": "That latency target is the reason the capability exists \u2014 the compaction is a performance mechanism bound to a concrete SLO, not housekeeping.",
+       "search_keys": [
+        "performance mechanism",
+        "concrete SLO",
+        "not housekeeping",
+        "reason capability exists"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b63",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_a16992f5d6138a4ad6aee92163718fc564bea693508068e6ea8c9395b3bc4d",
+      "kind": "statement",
+      "text": "The nightly job is load-bearing for read performance: if it fails or is disabled, the read path's sub-50ms guarantee is at stake.",
+      "props": {
+       "quote": "This reframes the nightly job as load-bearing for read performance: if it fails or is disabled, the read path's sub-50ms guarantee is what's at stake.",
+       "search_keys": [
+        "load-bearing for read performance",
+        "nightly job failure risk",
+        "sub-50ms guarantee at stake",
+        "disable compaction risk"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_a16992f5d6138a4ad6aee92163718fc564bea693508068e6ea8c9395b3bc4d",
+      "status": "live",
+      "ep_updated": true
+     }
+    ],
+    "error": null,
+    "session_id": "xdoc-b",
+    "turns": 2,
+    "extracted": 5,
+    "extraction_mode": "llm:deepseek-direct",
+    "ok": true,
+    "errors": [],
+    "warnings": [
+     "point 'The nightly job was believed to be just ' has no resolvable source turn (no quote match)",
+     "point 'The nightly job performs hot-region comp' has no resolvable source turn (no quote match)",
+     "value-bearing point 'Hot-region compaction exists to keep the read path under 50 ' resolved to turn 1 by the token-overlap band, not a verbatim anchor \u2014 it carries no source span (the value cannot be re-read verbatim)",
+     "point 'The 50 millisecond latency target is the' has no resolvable source turn (no quote match)",
+     "point 'The nightly job is load-bearing for read' has no resolvable source turn (no quote match)",
+     "value-normalizer: 3 point(s) carried an amount that was not typed \u2014 no_currency_anchor \u00d73 (prose only \u2014 each value is a drop, never a guess)"
+    ],
+    "diagnostics": [],
+    "stats": {
+     "entities": 4,
+     "events": 0,
+     "points": 5,
+     "operators": 4,
+     "operator_endpoints_minted": 0,
+     "held": 0,
+     "held_entities": 0,
+     "held_entity_refs_stripped": 0,
+     "held_entity_operators_dropped": 0,
+     "held_reasons": {},
+     "held_drained": 0,
+     "held_drain_attempted": 0,
+     "tier_a_points": 0,
+     "noops": 0,
+     "merges": 0,
+     "deletions": 0,
+     "search_queries": 13,
+     "search_degraded": false,
+     "chain_notes": 0,
+     "supersessions": 0,
+     "relations": 2,
+     "relations_dropped": 0,
+     "mentions_recorded": 0,
+     "mentions_attached": 0,
+     "mentions_unresolved": 0,
+     "elapsed_s": 9.2,
+     "chunks": 1,
+     "failed_chunks": 0,
+     "edus": 2,
+     "s4_merge": {
+      "s2_items": 13,
+      "s4_items": 0,
+      "merged_items": 13,
+      "corrected_by_s4": 0,
+      "verbatim_reemissions": 0,
+      "kept_from_s2": 13,
+      "added_by_s4": 0
+     },
+     "renarrate": {
+      "fired": false
+     },
+     "s4_delta": true,
+     "llm": {
+      "calls": 3,
+      "retries": 0,
+      "truncated": 0,
+      "deadline_aborts": 0,
+      "prompt_tokens": 22204,
+      "completion_tokens": 1716,
+      "prompt_cache_hit_tokens": 16256,
+      "prompt_cache_miss_tokens": 5948,
+      "cost_usd": 0.00136,
+      "calls_without_cost": 0,
+      "calls_priced_from_table": 3,
+      "calls_metered": 3,
+      "cost_source": "table",
+      "cost_complete": true,
+      "calls_without_usage": 0,
+      "by_stage": {
+       "s1": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 1645,
+          "completion_tokens": 105,
+          "prompt_cache_hit_tokens": 1408,
+          "prompt_cache_miss_tokens": 237,
+          "cost_usd": 6.7e-05,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s2": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 9724,
+          "completion_tokens": 1517,
+          "prompt_cache_hit_tokens": 9216,
+          "prompt_cache_miss_tokens": 508,
+          "cost_usd": 0.000522,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s4": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 10835,
+          "completion_tokens": 94,
+          "prompt_cache_hit_tokens": 5632,
+          "prompt_cache_miss_tokens": 5203,
+          "cost_usd": 0.000771,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       }
+      },
+      "route_cost_overflows": 0,
+      "calls_without_tokens": 0,
+      "rate_table": "tortoise.token_rates.PRICING_MAP",
+      "rate_table_version": "2026-10-25"
+     },
+     "recovery": {
+      "s2_out_tokens": 1517,
+      "s4_out_tokens": 94
+     },
+     "step_witness": {
+      "reader": {
+       "edus": 2,
+       "chunks": 1
+      },
+      "story": {
+       "by_stage_s1": true,
+       "story_arc_chars": 534
+      },
+      "map": {
+       "items": {
+        "entities": 4,
+        "events": 0,
+        "points": 5,
+        "operators": 4
+       }
+      },
+      "vet": {
+       "enabled": true,
+       "s2": {
+        "candidates": 9,
+        "by_outcome": {
+         "KEEP": 9
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       },
+       "union": {
+        "candidates": 9,
+        "by_outcome": {
+         "KEEP": 9
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       }
+      },
+      "classify_later": {
+       "enabled": false,
+       "s2": {},
+       "union": {}
+      },
+      "search": {
+       "mode": "real",
+       "degraded": false,
+       "reason": null,
+       "queries_run": 13,
+       "hits": {
+        "entities": 0,
+        "points": 2,
+        "events": 0
+       }
+      },
+      "merge": {
+       "merged_items": 13,
+       "s2_items": 13,
+       "s4_items": 0
+      },
+      "commit": {
+       "payload_produced": true,
+       "entities": 4,
+       "events": 0,
+       "points": 5,
+       "operators": 4,
+       "committed": 5
+      }
+     }
+    },
+    "capture_redactions": 0,
+    "extraction_provider": "deepseek-direct",
+    "relation_write": {
+     "edges": [
+      {
+       "src_id": "1a22e4304af-8e86848a7c4b",
+       "dst_id": "1a22e4304a5-119b3ddb5c85",
+       "predicate": "related",
+       "write_path": "structural",
+       "stated_predicate": "related",
+       "declared_by": null,
+       "mechanism": null,
+       "label": null,
+       "direction": null,
+       "orientation": null,
+       "folded": []
+      },
+      {
+       "src_id": "1a22e4304a5-119b3ddb5c85",
+       "dst_id": "1a22e4304be-f7123f57113a",
+       "predicate": "related",
+       "write_path": "structural",
+       "stated_predicate": "related",
+       "declared_by": null,
+       "mechanism": null,
+       "label": null,
+       "direction": null,
+       "orientation": null,
+       "folded": []
+      }
+     ],
+     "drops": [],
+     "collapsed": [],
+     "written": 2,
+     "dropped": 0,
+     "folded": 0,
+     "write_paths": {
+      "structural": 2
+     },
+     "reoriented": 0
+    },
+    "surfaced": [
+     {
+      "point_id": "pt_53bbbc03af2e74ab1047546e83df286c52a8bdacb65a77f3446fbbc6e18f4d",
+      "label": "The nightly job was believed to"
+     },
+     {
+      "point_id": "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138",
+      "label": "The nightly job performs hot-region compaction"
+     },
+     {
+      "point_id": "pt_6b45339f6b0a2d326dacc9a3096745278f77e9cfe998aa17d205b82670ace4",
+      "label": "Hot-region compaction exists to keep the"
+     },
+     {
+      "point_id": "pt_e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b63",
+      "label": "The 50 millisecond latency target is"
+     },
+     {
+      "point_id": "pt_a16992f5d6138a4ad6aee92163718fc564bea693508068e6ea8c9395b3bc4d",
+      "label": "The nightly job is load-bearing for"
+     }
+    ],
+    "graph_ops": {
+     "total": 596,
+     "read": 524,
+     "write": 72,
+     "by_phase": {
+      "session_store": {
+       "read": 20,
+       "write": 8,
+       "total": 28
+      },
+      "extraction": {
+       "read": 342,
+       "write": 0,
+       "total": 342
+      },
+      "commit": {
+       "read": 0,
+       "write": 45,
+       "total": 45
+      },
+      "belief": {
+       "read": 162,
+       "write": 19,
+       "total": 181
+      }
+     }
+    }
+   },
+   "wall_s": 9.97,
+   "taxonomy_after": {
+    "Point": 17,
+    "Event": 2,
+    "Subject": 0,
+    "Object": 4,
+    "Source": 2
+   }
+  }
+ ],
+ "taxonomy_series": [
+  {
+   "Point": 6,
+   "Event": 1,
+   "Subject": 0,
+   "Object": 0,
+   "Source": 1
+  },
+  {
+   "Point": 17,
+   "Event": 2,
+   "Subject": 0,
+   "Object": 4,
+   "Source": 2
+  }
+ ],
+ "probes": {
+  "Positioning memo": [
+   {
+    "id": "pt_d42b385efff0c513a57abd97af81b433a80ea811c22952ae845cd1b14e60a9",
+    "content": "No new evidence, competitor fact, or customer signal arrived to support, undermine, or temper the positioning that Tortoise is for platform teams running agents in production.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "xdoc-a",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 3.0,
+    "snippet": "No new evidence, competitor fact, or customer signal arrived to support, undermine, or temper the positioning that Tortoise is for platform teams running agents in production.",
+    "scores": {
+     "fts": 3.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 3.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "No new evidence, competitor fact, or customer signal arrived to support, undermine, or temper that positioning \u2014 it stands as the recorded understanding of who the product is for."
+   }
+  ],
+  "Engineering note \u2014 nightly job": [
+   {
+    "id": "xdoc-b_t1",
+    "content": "[assistant] Every night a job rewrites the hot region of the store. The capability is called hot-region compaction and it exists to keep the read path under 50 milliseconds.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "xdoc-b",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.5,
+    "snippet": "[assistant] Every night a job rewrites the hot region of the store. The capability is called hot-region compaction and it exists to keep the read path under 50 milliseconds.",
+    "scores": {
+     "fts": 0.5,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.5
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138",
+    "content": "The nightly job performs hot-region compaction, rewriting the hot region of the store.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a22e4305a3-c00f14c00af5",
+      "related_id": "pt_6b45339f6b0a2d326dacc9a3096745278f77e9cfe998aa17d205b82670ace4",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_6b45339f6b0a2d326dacc9a3096745278f77e9cfe998aa17d205b82670ace4",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.070911,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-11-30T21:01:13.882007+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a22e4305fe-771c20ac9974",
+      "related_id": "pt_53bbbc03af2e74ab1047546e83df286c52a8bdacb65a77f3446fbbc6e18f4d",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_53bbbc03af2e74ab1047546e83df286c52a8bdacb65a77f3446fbbc6e18f4d",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.329393,
+       "variance": 0.073856,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-11-30T21:01:13.798360+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "xdoc-b",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The nightly job performs hot-region compaction, rewriting the hot region of the store.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 1,
+      "total": 1
+     },
+     "contention": 1.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "it performs **hot-region compaction**, rewriting the hot region of the store"
+   },
+   {
+    "id": "pt_a16992f5d6138a4ad6aee92163718fc564bea693508068e6ea8c9395b3bc4d",
+    "content": "The nightly job is load-bearing for read performance: if it fails or is disabled, the read path's sub-50ms guarantee is at stake.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a22e4305e3-8674788506ed",
+      "related_id": "pt_e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b63",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b63",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.07062,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-11-30T21:01:13.927328+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "xdoc-b",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The nightly job is load-bearing for read performance: if it fails or is disabled, the read path's sub-50ms guarantee is at stake.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 1,
+      "nand_count": 0,
+      "total": 1
+     },
+     "contention": 0.0,
+     "variance": 0.070613,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "This reframes the nightly job as load-bearing for read performance: if it fails or is disabled, the read path's sub-50ms guarantee is what's at stake."
+   },
+   {
+    "id": "pt_53bbbc03af2e74ab1047546e83df286c52a8bdacb65a77f3446fbbc6e18f4d",
+    "content": "The nightly job was believed to be just routine maintenance.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a22e4305fe-771c20ac9974",
+      "related_id": "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-11-30T21:01:13.835590+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "xdoc-b",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The nightly job was believed to be just routine maintenance.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.3294,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 1,
+      "total": 1
+     },
+     "contention": 1.0,
+     "variance": 0.073856,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "We believed the nightly job was just routine maintenance."
+   },
+   {
+    "id": "xdoc-b_t0",
+    "content": "[user] What does the nightly job do?",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "xdoc-b",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[user] What does the nightly job do?",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   }
+  ]
+ },
+ "gaps": [],
+ "overview": {
+  "taxonomy": {
+   "Point": 17,
+   "Event": 2,
+   "Subject": 0,
+   "Object": 4,
+   "Source": 2
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 12,
+   "operators": 5,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 8,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 4,
+    "pack": ""
+   }
+  ],
+  "tags": [],
+  "sources": [
+   {
+    "url": "session:xdoc-b",
+    "sourceKind": "agentSession",
+    "points": 5
+   },
+   {
+    "url": "session:xdoc-a",
+    "sourceKind": "agentSession",
+    "points": 3
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 17,
+    "Event": 2,
+    "Subject": 0,
+    "Object": 4,
+    "Source": 2
+   },
+   "total_entities": 25
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 17,
+   "edge_count": 10,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 7,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:xdoc-a",
+       "detail": "Source 'session:xdoc-a' (backing evidence 'Tortoise's buyer is the platform team already running agents in production \u2014 the ones whose pain is memory that doesn't survive a redeploy.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xdoc-a', tier='T0'..'T4') or tortoise_register_source('session:xdoc-a', kind, tier=...)"
+      },
+      {
+       "node_id": "session:xdoc-a",
+       "detail": "Source 'session:xdoc-a' (backing evidence 'Tortoise is an agent-memory product whose value proposition is durable memory across redeploys, aimed at teams operating agents in production rather than those still experimenting.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xdoc-a', tier='T0'..'T4') or tortoise_register_source('session:xdoc-a', kind, tier=...)"
+      },
+      {
+       "node_id": "session:xdoc-b",
+       "detail": "Source 'session:xdoc-b' (backing evidence 'The nightly job was believed to be just routine maintenance.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xdoc-b', tier='T0'..'T4') or tortoise_register_source('session:xdoc-b', kind, tier=...)"
+      },
+      {
+       "node_id": "session:xdoc-b",
+       "detail": "Source 'session:xdoc-b' (backing evidence 'The nightly job performs hot-region compaction, rewriting the hot region of the store.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xdoc-b', tier='T0'..'T4') or tortoise_register_source('session:xdoc-b', kind, tier=...)"
+      },
+      {
+       "node_id": "session:xdoc-b",
+       "detail": "Source 'session:xdoc-b' (backing evidence 'Hot-region compaction exists to keep the read path under 50 milliseconds.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xdoc-b', tier='T0'..'T4') or tortoise_register_source('session:xdoc-b', kind, tier=...)"
+      },
+      {
+       "node_id": "session:xdoc-b",
+       "detail": "Source 'session:xdoc-b' (backing evidence 'The 50 millisecond latency target is the reason the compaction capability exists \u2014 it is a performance mechanism bound to a concrete SLO, not housekeeping.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xdoc-b', tier='T0'..'T4') or tortoise_register_source('session:xdoc-b', kind, tier=...)"
+      },
+      {
+       "node_id": "session:xdoc-b",
+       "detail": "Source 'session:xdoc-b' (backing evidence 'The nightly job is load-bearing for read performance: if it fails or is disabled, the read path's sub-50ms guarantee is at stake.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xdoc-b', tier='T0'..'T4') or tortoise_register_source('session:xdoc-b', kind, tier=...)"
+      }
+     ]
+    },
+    {
+     "id": "impl_instead_of_nand",
+     "severity": "low",
+     "count": 2,
+     "legacy": false,
+     "capped": true,
+     "samples": [
+      {
+       "node_id": "1a22e4305c8-d58023adbe2c",
+       "detail": "IMPL edge 1a22e4305c8-d58023adbe2c \u2192 'The 50 millisecond latency target is the reason the compaction capability exists' (keyword: 'not') \u2014 verify whether NAND applies",
+       "fix": "Verify semantic contradiction BEFORE converting \u2014 if confirmed: tortoise_link_entities('NAND', '1a22e4305c8-d58023adbe2c', ['pt_e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b63'])"
+      },
+      {
+       "node_id": "1a22e4305e3-8674788506ed",
+       "detail": "IMPL edge 1a22e4305e3-8674788506ed \u2192 'The 50 millisecond latency target is the reason the compaction capability exists' (keyword: 'not') \u2014 verify whether NAND applies",
+       "fix": "Verify semantic contradiction BEFORE converting \u2014 if confirmed: tortoise_link_entities('NAND', '1a22e4305e3-8674788506ed', ['pt_e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b63'])"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 9,
+    "high": 0,
+    "medium": 7,
+    "low": 2,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": "2026-11-30T21:01:14.527031+00:00",
+   "last_pass_output": 5,
+   "last_belief_write_count": 5,
+   "no_op_reason": null,
+   "coverage_pct": 1.0,
+   "failure_rate": 0.0,
+   "operator_counts": 4,
+   "per_mode_counts": {
+    "local": 2
+   },
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 8,
+    "ep_reachable_claims": 7,
+    "belief_present": 7,
+    "no_belief": 0,
+    "belief_coverage_pct": 1.0,
+    "stamped": 8,
+    "operator_less_claims": 1,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": {
+     "mode": "local",
+     "max_hops": 2,
+     "affected": 5,
+     "window_reachable": 5,
+     "graph_ep_reachable": 7
+    },
+    "last_pass_reason": null
+   }
+  }
+ },
+ "overview_sections": {
+  "topics": {
+   "error": "ValueError: graph_overview(section='topics') requires entity_id= \u2014 name the entity whose topics to read"
+  },
+  "sources": [
+   {
+    "url": "session:xdoc-b",
+    "sourceKind": "agentSession",
+    "points": 5
+   },
+   {
+    "url": "session:xdoc-a",
+    "sourceKind": "agentSession",
+    "points": 3
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "audit": {
+   "node_count": 17,
+   "edge_count": 10,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 7,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:xdoc-a",
+       "detail": "Source 'session:xdoc-a' (backing evidence 'Tortoise's buyer is the platform team already running agents in production \u2014 the ones whose pain is memory that doesn't survive a redeploy.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xdoc-a', tier='T0'..'T4') or tortoise_register_source('session:xdoc-a', kind, tier=...)"
+      },
+      {
+       "node_id": "session:xdoc-a",
+       "detail": "Source 'session:xdoc-a' (backing evidence 'Tortoise is an agent-memory product whose value proposition is durable memory across redeploys, aimed at teams operating agents in production rather than those still experimenting.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xdoc-a', tier='T0'..'T4') or tortoise_register_source('session:xdoc-a', kind, tier=...)"
+      },
+      {
+       "node_id": "session:xdoc-b",
+       "detail": "Source 'session:xdoc-b' (backing evidence 'The nightly job was believed to be just routine maintenance.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xdoc-b', tier='T0'..'T4') or tortoise_register_source('session:xdoc-b', kind, tier=...)"
+      },
+      {
+       "node_id": "session:xdoc-b",
+       "detail": "Source 'session:xdoc-b' (backing evidence 'The nightly job performs hot-region compaction, rewriting the hot region of the store.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xdoc-b', tier='T0'..'T4') or tortoise_register_source('session:xdoc-b', kind, tier=...)"
+      },
+      {
+       "node_id": "session:xdoc-b",
+       "detail": "Source 'session:xdoc-b' (backing evidence 'Hot-region compaction exists to keep the read path under 50 milliseconds.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xdoc-b', tier='T0'..'T4') or tortoise_register_source('session:xdoc-b', kind, tier=...)"
+      },
+      {
+       "node_id": "session:xdoc-b",
+       "detail": "Source 'session:xdoc-b' (backing evidence 'The 50 millisecond latency target is the reason the compaction capability exists \u2014 it is a performance mechanism bound to a concrete SLO, not housekeeping.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xdoc-b', tier='T0'..'T4') or tortoise_register_source('session:xdoc-b', kind, tier=...)"
+      },
+      {
+       "node_id": "session:xdoc-b",
+       "detail": "Source 'session:xdoc-b' (backing evidence 'The nightly job is load-bearing for read performance: if it fails or is disabled, the read path's sub-50ms guarantee is at stake.') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xdoc-b', tier='T0'..'T4') or tortoise_register_source('session:xdoc-b', kind, tier=...)"
+      }
+     ]
+    },
+    {
+     "id": "impl_instead_of_nand",
+     "severity": "low",
+     "count": 2,
+     "legacy": false,
+     "capped": true,
+     "samples": [
+      {
+       "node_id": "1a22e4305c8-d58023adbe2c",
+       "detail": "IMPL edge 1a22e4305c8-d58023adbe2c \u2192 'The 50 millisecond latency target is the reason the compaction capability exists' (keyword: 'not') \u2014 verify whether NAND applies",
+       "fix": "Verify semantic contradiction BEFORE converting \u2014 if confirmed: tortoise_link_entities('NAND', '1a22e4305c8-d58023adbe2c', ['pt_e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b63'])"
+      },
+      {
+       "node_id": "1a22e4305e3-8674788506ed",
+       "detail": "IMPL edge 1a22e4305e3-8674788506ed \u2192 'The 50 millisecond latency target is the reason the compaction capability exists' (keyword: 'not') \u2014 verify whether NAND applies",
+       "fix": "Verify semantic contradiction BEFORE converting \u2014 if confirmed: tortoise_link_entities('NAND', '1a22e4305e3-8674788506ed', ['pt_e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b63'])"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 9,
+    "high": 0,
+    "medium": 7,
+    "low": 2,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "taxonomy": {
+   "Point": 17,
+   "Event": 2,
+   "Subject": 0,
+   "Object": 4,
+   "Source": 2
+  },
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 8,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 4,
+    "pack": ""
+   }
+  ],
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 12,
+   "operators": 5,
+   "gate_total": 0
+  },
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 17,
+    "Event": 2,
+    "Subject": 0,
+    "Object": 4,
+    "Source": 2
+   },
+   "total_entities": 25
+  }
+ },
+ "vocabulary_source": {
+  "core_kinds": 21,
+  "packs_available": {
+   "objectKinds": 41,
+   "eventKinds": 19,
+   "pointKinds": 10,
+   "documentKinds": 12,
+   "actionKinds": 0
+  },
+  "total": 62
+ },
+ "kind_vocabulary": [
+  "object:core:Problem",
+  "object:core:Project",
+  "object:core:WorkItem",
+  "object:core:agent",
+  "object:core:agreement",
+  "object:core:goal",
+  "object:core:other",
+  "object:core:plan",
+  "object:core:skill",
+  "object:core:standard",
+  "object:core:strategy",
+  "object:core:tag",
+  "object:core:target",
+  "object:core:tool",
+  "object:core:user",
+  "object:core:workflow",
+  "subject:core:legalPerson",
+  "subject:core:naturalPerson",
+  "subject:core:organization",
+  "subject:core:role",
+  "subject:core:team",
+  "object:agent-ops:rule",
+  "object:dev:epic",
+  "object:dev:issue",
+  "object:dev:code",
+  "object:dev:api",
+  "object:dev:database",
+  "object:dev:software",
+  "object:dev:infrastructure",
+  "object:dev:indicator",
+  "object:dev:theme",
+  "object:dev:pullRequest",
+  "object:dev:bug",
+  "object:dev:incident",
+  "object:portfolio:mandate",
+  "object:portfolio:allocationTarget",
+  "object:marketing:campaign",
+  "object:marketing:content",
+  "object:marketing:channel",
+  "object:marketing:audience",
+  "object:marketing:keyword",
+  "object:marketing:competitorContent",
+  "object:product-strategy:product",
+  "object:product-strategy:feature",
+  "object:product-strategy:customer",
+  "object:product-strategy:competitor",
+  "object:product-strategy:customerSegment",
+  "object:product-strategy:market",
+  "object:product-strategy:requirement",
+  "object:product-strategy:architecture",
+  "object:product-strategy:customerProblem",
+  "object:pm:issue",
+  "object:pm:sprint",
+  "object:pm:kanbanBoard",
+  "object:pm:card",
+  "object:venture:investment",
+  "object:venture:program",
+  "object:venture:asset",
+  "object:venture:fundingAgreement",
+  "object:venture:tranche",
+  "object:venture:condition",
+  "object:venture:actionItem"
+ ],
+ "scans": {
+  "object:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 2,
+   "rows": [
+    {
+     "id": "1a22e4304af-8e86848a7c4b",
+     "content": "the nightly job",
+     "point_kind": "core:workflow",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "the nightly job",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    },
+    {
+     "id": "1a22e4304a5-119b3ddb5c85",
+     "content": "hot-region compaction",
+     "point_kind": "core:workflow",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "hot-region compaction",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    }
+   ]
+  },
+  "subject:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  }
+ },
+ "entities": [
+  {
+   "id": "1a22e4304af-8e86848a7c4b",
+   "kind": "core:workflow",
+   "layer": "object",
+   "name": "the nightly job",
+   "row": {
+    "id": "1a22e4304af-8e86848a7c4b",
+    "content": "the nightly job",
+    "point_kind": "core:workflow",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "the nightly job",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  },
+  {
+   "id": "1a22e4304a5-119b3ddb5c85",
+   "kind": "core:workflow",
+   "layer": "object",
+   "name": "hot-region compaction",
+   "row": {
+    "id": "1a22e4304a5-119b3ddb5c85",
+    "content": "hot-region compaction",
+    "point_kind": "core:workflow",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "hot-region compaction",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  }
+ ],
+ "neighbours": {
+  "1a22e4304af-8e86848a7c4b": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "nightly job",
+     "createdAt": "2026-11-30T21:01:13.776011+00:00",
+     "id": "1a22e4304af-8e86848a7c4b",
+     "is_episodic": false,
+     "name": "the nightly job",
+     "objectKind": "core:workflow",
+     "title": ""
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "nightly job",
+      "createdAt": "2026-11-30T21:01:13.776011+00:00",
+      "id": "1a22e4304af-8e86848a7c4b",
+      "is_episodic": false,
+      "name": "the nightly job",
+      "objectKind": "core:workflow",
+      "title": "",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_53bbbc03af2e74ab1047546e83df286c52a8bdacb65a77f3446fbbc6e18f4d",
+        "content": "The nightly job was believed to be just routine maintenance.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:01:13.798360+00:00",
+        "updatedAt": "2026-11-30T21:01:14.474010+00:00",
+        "ep_beta": 1.33507810943185,
+        "lastDreamedAt": "2026-11-30T21:01:14.474010+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:xdoc-b",
+          "34bde03bb521b117523f0edef9090014541188d193653af5461fd118c55910f4"
+         ]
+        ],
+        "session_id": "xdoc-b",
+        "extractedFrom": "session:xdoc-b",
+        "quote": "We believed the nightly job was just routine maintenance.",
+        "search_keys": "nightly job routine maintenance housekeeping belief nightly job purpose assumption",
+        "is_episodic": false,
+        "content_hash": "53bbbc03af2e74ab1047546e83df286c52a8bdacb65a77f3446fbbc6e18f4d33",
+        "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+        "source_session": "xdoc-b",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+        "confidence": 0.329393311783515,
+        "posterior_alpha": 0.655773059951151,
+        "posterior_beta": 1.33507810943185,
+        "ep_alpha": 0.655773059951151,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_53bbbc03af2e74ab1047546e83df286c52a8bdacb65a77f3446fbbc6e18f4d",
+        "_to": "1a22e4304af-8e86848a7c4b"
+       },
+       {
+        "id": "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138",
+        "content": "The nightly job performs hot-region compaction, rewriting the hot region of the store.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:01:13.835590+00:00",
+        "updatedAt": "2026-11-30T21:01:14.474010+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-11-30T21:01:14.474010+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:xdoc-b",
+          "34bde03bb521b117523f0edef9090014541188d193653af5461fd118c55910f4"
+         ]
+        ],
+        "session_id": "xdoc-b",
+        "extractedFrom": "session:xdoc-b",
+        "quote": "it performs **hot-region compaction**, rewriting the hot region of the store",
+        "search_keys": "hot-region compaction rewrites hot region nightly job actual purpose",
+        "is_episodic": false,
+        "content_hash": "b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f13862",
+        "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+        "source_session": "xdoc-b",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138",
+        "_to": "1a22e4304af-8e86848a7c4b"
+       },
+       {
+        "id": "pt_a16992f5d6138a4ad6aee92163718fc564bea693508068e6ea8c9395b3bc4d",
+        "content": "The nightly job is load-bearing for read performance: if it fails or is disabled, the read path's sub-50ms guarantee is at stake.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:01:13.976259+00:00",
+        "updatedAt": "2026-11-30T21:01:14.474010+00:00",
+        "ep_beta": 1.27021564800434,
+        "lastDreamedAt": "2026-11-30T21:01:14.474010+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:xdoc-b",
+          "34bde03bb521b117523f0edef9090014541188d193653af5461fd118c55910f4"
+         ]
+        ],
+        "session_id": "xdoc-b",
+        "extractedFrom": "session:xdoc-b",
+        "quote": "This reframes the nightly job as load-bearing for read performance: if it fails or is disabled, the read path's sub-50ms guarantee is what's at stake.",
+        "search_keys": "load-bearing for read performance nightly job failure risk sub-50ms guarantee at stake disable compaction risk",
+        "is_episodic": false,
+        "content_hash": "a16992f5d6138a4ad6aee92163718fc564bea693508068e6ea8c9395b3bc4dfe",
+        "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+        "source_session": "xdoc-b",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.27021564800434,
+        "posterior_beta": 1.27021564800434,
+        "ep_alpha": 1.27021564800434,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_a16992f5d6138a4ad6aee92163718fc564bea693508068e6ea8c9395b3bc4d",
+        "_to": "1a22e4304af-8e86848a7c4b"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a22e4304a5-119b3ddb5c85",
+        "name": "hot-region compaction",
+        "objectKind": "core:workflow",
+        "createdAt": "2026-11-30T21:01:13.765747+00:00",
+        "title": "",
+        "canonical_name": "hot region compaction",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "related",
+        "_idx": null,
+        "_from": "1a22e4304af-8e86848a7c4b",
+        "_to": "1a22e4304a5-119b3ddb5c85"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "1a22e4304a5-119b3ddb5c85": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "hot region compaction",
+     "createdAt": "2026-11-30T21:01:13.765747+00:00",
+     "id": "1a22e4304a5-119b3ddb5c85",
+     "is_episodic": false,
+     "name": "hot-region compaction",
+     "objectKind": "core:workflow",
+     "title": ""
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "hot region compaction",
+      "createdAt": "2026-11-30T21:01:13.765747+00:00",
+      "id": "1a22e4304a5-119b3ddb5c85",
+      "is_episodic": false,
+      "name": "hot-region compaction",
+      "objectKind": "core:workflow",
+      "title": "",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138",
+        "content": "The nightly job performs hot-region compaction, rewriting the hot region of the store.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:01:13.835590+00:00",
+        "updatedAt": "2026-11-30T21:01:14.474010+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-11-30T21:01:14.474010+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:xdoc-b",
+          "34bde03bb521b117523f0edef9090014541188d193653af5461fd118c55910f4"
+         ]
+        ],
+        "session_id": "xdoc-b",
+        "extractedFrom": "session:xdoc-b",
+        "quote": "it performs **hot-region compaction**, rewriting the hot region of the store",
+        "search_keys": "hot-region compaction rewrites hot region nightly job actual purpose",
+        "is_episodic": false,
+        "content_hash": "b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f13862",
+        "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+        "source_session": "xdoc-b",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138",
+        "_to": "1a22e4304a5-119b3ddb5c85"
+       },
+       {
+        "id": "pt_6b45339f6b0a2d326dacc9a3096745278f77e9cfe998aa17d205b82670ace4",
+        "content": "Hot-region compaction exists to keep the read path under 50 milliseconds.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:01:13.882007+00:00",
+        "updatedAt": "2026-11-30T21:01:14.474010+00:00",
+        "ep_beta": 1.26277016838889,
+        "lastDreamedAt": "2026-11-30T21:01:14.474010+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:xdoc-b",
+          "34bde03bb521b117523f0edef9090014541188d193653af5461fd118c55910f4"
+         ]
+        ],
+        "session_id": "xdoc-b",
+        "extractedFrom": "session:xdoc-b",
+        "quote": "rewriting the hot region of the store specifically to keep the read path under **50 milliseconds**",
+        "search_keys": "50 milliseconds read path latency target sub-50ms guarantee latency SLO",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "6b45339f6b0a2d326dacc9a3096745278f77e9cfe998aa17d205b82670ace459",
+        "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+        "source_session": "xdoc-b",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+        "confidence": 0.499999999999998,
+        "posterior_alpha": 1.26277016838888,
+        "posterior_beta": 1.26277016838889,
+        "ep_alpha": 1.26277016838888,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_6b45339f6b0a2d326dacc9a3096745278f77e9cfe998aa17d205b82670ace4",
+        "_to": "1a22e4304a5-119b3ddb5c85"
+       },
+       {
+        "id": "pt_e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b63",
+        "content": "The 50 millisecond latency target is the reason the compaction capability exists \u2014 it is a performance mechanism bound to a concrete SLO, not housekeeping.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:01:13.927328+00:00",
+        "updatedAt": "2026-11-30T21:01:14.474010+00:00",
+        "ep_beta": 1.2700461354175,
+        "lastDreamedAt": "2026-11-30T21:01:14.474010+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:xdoc-b",
+          "34bde03bb521b117523f0edef9090014541188d193653af5461fd118c55910f4"
+         ]
+        ],
+        "session_id": "xdoc-b",
+        "extractedFrom": "session:xdoc-b",
+        "quote": "That latency target is the reason the capability exists \u2014 the compaction is a performance mechanism bound to a concrete SLO, not housekeeping.",
+        "search_keys": "performance mechanism concrete SLO not housekeeping reason capability exists",
+        "is_episodic": false,
+        "content_hash": "e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b6339",
+        "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+        "source_session": "xdoc-b",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+        "confidence": 0.499999999999998,
+        "posterior_alpha": 1.27004613541749,
+        "posterior_beta": 1.2700461354175,
+        "ep_alpha": 1.27004613541749,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b63",
+        "_to": "1a22e4304a5-119b3ddb5c85"
+       },
+       {
+        "id": "pt_a16992f5d6138a4ad6aee92163718fc564bea693508068e6ea8c9395b3bc4d",
+        "content": "The nightly job is load-bearing for read performance: if it fails or is disabled, the read path's sub-50ms guarantee is at stake.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:01:13.976259+00:00",
+        "updatedAt": "2026-11-30T21:01:14.474010+00:00",
+        "ep_beta": 1.27021564800434,
+        "lastDreamedAt": "2026-11-30T21:01:14.474010+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:xdoc-b",
+          "34bde03bb521b117523f0edef9090014541188d193653af5461fd118c55910f4"
+         ]
+        ],
+        "session_id": "xdoc-b",
+        "extractedFrom": "session:xdoc-b",
+        "quote": "This reframes the nightly job as load-bearing for read performance: if it fails or is disabled, the read path's sub-50ms guarantee is what's at stake.",
+        "search_keys": "load-bearing for read performance nightly job failure risk sub-50ms guarantee at stake disable compaction risk",
+        "is_episodic": false,
+        "content_hash": "a16992f5d6138a4ad6aee92163718fc564bea693508068e6ea8c9395b3bc4dfe",
+        "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+        "source_session": "xdoc-b",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.27021564800434,
+        "posterior_beta": 1.27021564800434,
+        "ep_alpha": 1.27021564800434,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_a16992f5d6138a4ad6aee92163718fc564bea693508068e6ea8c9395b3bc4d",
+        "_to": "1a22e4304a5-119b3ddb5c85"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a22e4304be-f7123f57113a",
+        "name": "the store",
+        "objectKind": "other",
+        "createdAt": "2026-11-30T21:01:13.790081+00:00",
+        "title": "",
+        "canonical_name": "store",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "related",
+        "_idx": null,
+        "_from": "1a22e4304a5-119b3ddb5c85",
+        "_to": "1a22e4304be-f7123f57113a"
+       },
+       {
+        "id": "1a22e4304af-8e86848a7c4b",
+        "name": "the nightly job",
+        "objectKind": "core:workflow",
+        "createdAt": "2026-11-30T21:01:13.776011+00:00",
+        "title": "",
+        "canonical_name": "nightly job",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "related",
+        "_idx": null,
+        "_from": "1a22e4304af-8e86848a7c4b",
+        "_to": "1a22e4304a5-119b3ddb5c85"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_5a6428ea317251fd8995c6bc36316e71f5512dc55301f75c10d51ab99a9b1b": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.499999999999998,
+     "content": "Tortoise's buyer is the platform team already running agents in production \u2014 the ones whose pain is memory that doesn't survive a redeploy.",
+     "content_hash": "5a6428ea317251fd8995c6bc36316e71f5512dc55301f75c10d51ab99a9b1b3c",
+     "createdAt": "2026-11-30T21:01:04.065527+00:00",
+     "ep_alpha": 1.26273808803625,
+     "ep_beta": 1.26273808803626,
+     "eventId": "ev_6f336330c5adddd35c5ee4960d3f14f4264c1183056cfc95b390653080c166",
+     "extractedFrom": "session:xdoc-a",
+     "id": "pt_5a6428ea317251fd8995c6bc36316e71f5512dc55301f75c10d51ab99a9b1b",
+     "ingested_at": "2026-11-30T21:00:56.217776+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-11-30T21:01:04.497967+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.26273808803625,
+     "posterior_beta": 1.26273808803626,
+     "quote": "We believed Tortoise's buyer was the platform team already running agents in production \u2014 the ones whose pain is memory that doesn't survive a redeploy.",
+     "search_keys": "Tortoise buyer target customer platform team agents in production",
+     "session_id": "xdoc-a",
+     "sourceVersionTransit": [
+      [
+       "session:xdoc-a",
+       "1d9d310b5090d84b50e4b7351e90b0264b8cda36b9d301b69923905458502514"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xdoc-a",
+     "status": "live",
+     "updatedAt": "2026-11-30T21:01:04.497967+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.499999999999998,
+      "content": "Tortoise's buyer is the platform team already running agents in production \u2014 the ones whose pain is memory that doesn't survive a redeploy.",
+      "content_hash": "5a6428ea317251fd8995c6bc36316e71f5512dc55301f75c10d51ab99a9b1b3c",
+      "createdAt": "2026-11-30T21:01:04.065527+00:00",
+      "ep_alpha": 1.26273808803625,
+      "ep_beta": 1.26273808803626,
+      "eventId": "ev_6f336330c5adddd35c5ee4960d3f14f4264c1183056cfc95b390653080c166",
+      "extractedFrom": "session:xdoc-a",
+      "id": "pt_5a6428ea317251fd8995c6bc36316e71f5512dc55301f75c10d51ab99a9b1b",
+      "ingested_at": "2026-11-30T21:00:56.217776+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-11-30T21:01:04.497967+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.26273808803625,
+      "posterior_beta": 1.26273808803626,
+      "quote": "We believed Tortoise's buyer was the platform team already running agents in production \u2014 the ones whose pain is memory that doesn't survive a redeploy.",
+      "search_keys": "Tortoise buyer target customer platform team agents in production",
+      "session_id": "xdoc-a",
+      "sourceVersionTransit": [
+       [
+        "session:xdoc-a",
+        "1d9d310b5090d84b50e4b7351e90b0264b8cda36b9d301b69923905458502514"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xdoc-a",
+      "status": "live",
+      "updatedAt": "2026-11-30T21:01:04.497967+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xdoc-a",
+        "sourceKind": "agentSession",
+        "title": "session:xdoc-a",
+        "canonicalUrl": "session:xdoc-a",
+        "urlAliases": [
+         "session:xdoc-a"
+        ],
+        "contentHash": "1d9d310b5090d84b50e4b7351e90b0264b8cda36b9d301b69923905458502514",
+        "ingestedAt": "2026-11-30T21:00:56.217776+00:00",
+        "is_episodic": true,
+        "sessionId": "xdoc-a",
+        "capturedAt": "2026-11-30T21:00:56.217776+00:00",
+        "updatedAt": "2026-11-30T21:00:56.217776+00:00",
+        "summary": "session capture topics: tortoise, agent-memory, agents, already, bought, memory",
+        "topics": [
+         "tortoise",
+         "agent-memory",
+         "agents",
+         "already",
+         "bought",
+         "memory"
+        ],
+        "_searchText": "tortoise, agent-memory, agents, already, bought, memory",
+        "eventId": "ev_6f336330c5adddd35c5ee4960d3f14f4264c1183056cfc95b390653080c166",
+        "id": "session:xdoc-a",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_5a6428ea317251fd8995c6bc36316e71f5512dc55301f75c10d51ab99a9b1b",
+        "_to": "session:xdoc-a"
+       },
+       {
+        "id": "1a22e42df30-d2b302ba20c5",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_6f336330c5adddd35c5ee4960d3f14f4264c1183056cfc95b390653080c166",
+        "source_session": "xdoc-a",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:00:56.217776+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_5a6428ea317251fd8995c6bc36316e71f5512dc55301f75c10d51ab99a9b1b",
+        "_to": "1a22e42df30-d2b302ba20c5"
+       },
+       {
+        "id": "xdoc-a",
+        "created_at": "2026-11-30T21:00:56.217776+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xdoc-a",
+        "_to": "pt_5a6428ea317251fd8995c6bc36316e71f5512dc55301f75c10d51ab99a9b1b"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_f62584883b9d229a874c2371f35ebac755a02d919d6a1180c92efee2660655": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "Tortoise is an agent-memory product whose value proposition is durable memory across redeploys, aimed at teams operating agents in production rather than those still experimenting.",
+     "content_hash": "f62584883b9d229a874c2371f35ebac755a02d919d6a1180c92efee26606558b",
+     "createdAt": "2026-11-30T21:01:04.110634+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_6f336330c5adddd35c5ee4960d3f14f4264c1183056cfc95b390653080c166",
+     "extractedFrom": "session:xdoc-a",
+     "id": "pt_f62584883b9d229a874c2371f35ebac755a02d919d6a1180c92efee2660655",
+     "ingested_at": "2026-11-30T21:00:56.217776+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-11-30T21:01:04.497967+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "Tortoise is an agent-memory product, and its value proposition is durable memory across redeploys, aimed at teams operating agents in production rather than those still experimenting.",
+     "search_keys": "value proposition durable memory survive redeploy agent memory product",
+     "session_id": "xdoc-a",
+     "sourceVersionTransit": [
+      [
+       "session:xdoc-a",
+       "1d9d310b5090d84b50e4b7351e90b0264b8cda36b9d301b69923905458502514"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xdoc-a",
+     "status": "live",
+     "updatedAt": "2026-11-30T21:01:04.497967+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "Tortoise is an agent-memory product whose value proposition is durable memory across redeploys, aimed at teams operating agents in production rather than those still experimenting.",
+      "content_hash": "f62584883b9d229a874c2371f35ebac755a02d919d6a1180c92efee26606558b",
+      "createdAt": "2026-11-30T21:01:04.110634+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_6f336330c5adddd35c5ee4960d3f14f4264c1183056cfc95b390653080c166",
+      "extractedFrom": "session:xdoc-a",
+      "id": "pt_f62584883b9d229a874c2371f35ebac755a02d919d6a1180c92efee2660655",
+      "ingested_at": "2026-11-30T21:00:56.217776+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-11-30T21:01:04.497967+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "Tortoise is an agent-memory product, and its value proposition is durable memory across redeploys, aimed at teams operating agents in production rather than those still experimenting.",
+      "search_keys": "value proposition durable memory survive redeploy agent memory product",
+      "session_id": "xdoc-a",
+      "sourceVersionTransit": [
+       [
+        "session:xdoc-a",
+        "1d9d310b5090d84b50e4b7351e90b0264b8cda36b9d301b69923905458502514"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xdoc-a",
+      "status": "live",
+      "updatedAt": "2026-11-30T21:01:04.497967+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xdoc-a",
+        "sourceKind": "agentSession",
+        "title": "session:xdoc-a",
+        "canonicalUrl": "session:xdoc-a",
+        "urlAliases": [
+         "session:xdoc-a"
+        ],
+        "contentHash": "1d9d310b5090d84b50e4b7351e90b0264b8cda36b9d301b69923905458502514",
+        "ingestedAt": "2026-11-30T21:00:56.217776+00:00",
+        "is_episodic": true,
+        "sessionId": "xdoc-a",
+        "capturedAt": "2026-11-30T21:00:56.217776+00:00",
+        "updatedAt": "2026-11-30T21:00:56.217776+00:00",
+        "summary": "session capture topics: tortoise, agent-memory, agents, already, bought, memory",
+        "topics": [
+         "tortoise",
+         "agent-memory",
+         "agents",
+         "already",
+         "bought",
+         "memory"
+        ],
+        "_searchText": "tortoise, agent-memory, agents, already, bought, memory",
+        "eventId": "ev_6f336330c5adddd35c5ee4960d3f14f4264c1183056cfc95b390653080c166",
+        "id": "session:xdoc-a",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_f62584883b9d229a874c2371f35ebac755a02d919d6a1180c92efee2660655",
+        "_to": "session:xdoc-a"
+       },
+       {
+        "id": "1a22e42df30-d2b302ba20c5",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_6f336330c5adddd35c5ee4960d3f14f4264c1183056cfc95b390653080c166",
+        "source_session": "xdoc-a",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:00:56.217776+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_f62584883b9d229a874c2371f35ebac755a02d919d6a1180c92efee2660655",
+        "_to": "1a22e42df30-d2b302ba20c5"
+       },
+       {
+        "id": "xdoc-a",
+        "created_at": "2026-11-30T21:00:56.217776+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xdoc-a",
+        "_to": "pt_f62584883b9d229a874c2371f35ebac755a02d919d6a1180c92efee2660655"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_d42b385efff0c513a57abd97af81b433a80ea811c22952ae845cd1b14e60a9": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "No new evidence, competitor fact, or customer signal arrived to support, undermine, or temper the positioning that Tortoise is for platform teams running agents in production.",
+     "content_hash": "d42b385efff0c513a57abd97af81b433a80ea811c22952ae845cd1b14e60a9a2",
+     "createdAt": "2026-11-30T21:01:04.150625+00:00",
+     "eventId": "ev_6f336330c5adddd35c5ee4960d3f14f4264c1183056cfc95b390653080c166",
+     "extractedFrom": "session:xdoc-a",
+     "id": "pt_d42b385efff0c513a57abd97af81b433a80ea811c22952ae845cd1b14e60a9",
+     "ingested_at": "2026-11-30T21:00:56.217776+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-11-30T21:01:04.505199+00:00",
+     "pointKind": "statement",
+     "quote": "No new evidence, competitor fact, or customer signal arrived to support, undermine, or temper that positioning \u2014 it stands as the recorded understanding of who the product is for.",
+     "search_keys": "no new evidence positioning unchanged no customer signal",
+     "session_id": "xdoc-a",
+     "sourceVersionTransit": [
+      [
+       "session:xdoc-a",
+       "1d9d310b5090d84b50e4b7351e90b0264b8cda36b9d301b69923905458502514"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xdoc-a",
+     "status": "live",
+     "updatedAt": "2026-11-30T21:01:04.505199+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "No new evidence, competitor fact, or customer signal arrived to support, undermine, or temper the positioning that Tortoise is for platform teams running agents in production.",
+      "content_hash": "d42b385efff0c513a57abd97af81b433a80ea811c22952ae845cd1b14e60a9a2",
+      "createdAt": "2026-11-30T21:01:04.150625+00:00",
+      "eventId": "ev_6f336330c5adddd35c5ee4960d3f14f4264c1183056cfc95b390653080c166",
+      "extractedFrom": "session:xdoc-a",
+      "id": "pt_d42b385efff0c513a57abd97af81b433a80ea811c22952ae845cd1b14e60a9",
+      "ingested_at": "2026-11-30T21:00:56.217776+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-11-30T21:01:04.505199+00:00",
+      "pointKind": "statement",
+      "quote": "No new evidence, competitor fact, or customer signal arrived to support, undermine, or temper that positioning \u2014 it stands as the recorded understanding of who the product is for.",
+      "search_keys": "no new evidence positioning unchanged no customer signal",
+      "session_id": "xdoc-a",
+      "sourceVersionTransit": [
+       [
+        "session:xdoc-a",
+        "1d9d310b5090d84b50e4b7351e90b0264b8cda36b9d301b69923905458502514"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xdoc-a",
+      "status": "live",
+      "updatedAt": "2026-11-30T21:01:04.505199+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xdoc-a",
+        "sourceKind": "agentSession",
+        "title": "session:xdoc-a",
+        "canonicalUrl": "session:xdoc-a",
+        "urlAliases": [
+         "session:xdoc-a"
+        ],
+        "contentHash": "1d9d310b5090d84b50e4b7351e90b0264b8cda36b9d301b69923905458502514",
+        "ingestedAt": "2026-11-30T21:00:56.217776+00:00",
+        "is_episodic": true,
+        "sessionId": "xdoc-a",
+        "capturedAt": "2026-11-30T21:00:56.217776+00:00",
+        "updatedAt": "2026-11-30T21:00:56.217776+00:00",
+        "summary": "session capture topics: tortoise, agent-memory, agents, already, bought, memory",
+        "topics": [
+         "tortoise",
+         "agent-memory",
+         "agents",
+         "already",
+         "bought",
+         "memory"
+        ],
+        "_searchText": "tortoise, agent-memory, agents, already, bought, memory",
+        "eventId": "ev_6f336330c5adddd35c5ee4960d3f14f4264c1183056cfc95b390653080c166",
+        "id": "session:xdoc-a",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_d42b385efff0c513a57abd97af81b433a80ea811c22952ae845cd1b14e60a9",
+        "_to": "session:xdoc-a"
+       },
+       {
+        "id": "xdoc-a",
+        "created_at": "2026-11-30T21:00:56.217776+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xdoc-a",
+        "_to": "pt_d42b385efff0c513a57abd97af81b433a80ea811c22952ae845cd1b14e60a9"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "1a22e4304be-f7123f57113a": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "store",
+     "createdAt": "2026-11-30T21:01:13.790081+00:00",
+     "id": "1a22e4304be-f7123f57113a",
+     "is_episodic": false,
+     "name": "the store",
+     "objectKind": "other",
+     "title": ""
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "store",
+      "createdAt": "2026-11-30T21:01:13.790081+00:00",
+      "id": "1a22e4304be-f7123f57113a",
+      "is_episodic": false,
+      "name": "the store",
+      "objectKind": "other",
+      "title": "",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138",
+        "content": "The nightly job performs hot-region compaction, rewriting the hot region of the store.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-11-30T21:01:13.835590+00:00",
+        "updatedAt": "2026-11-30T21:01:14.474010+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-11-30T21:01:14.474010+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:xdoc-b",
+          "34bde03bb521b117523f0edef9090014541188d193653af5461fd118c55910f4"
+         ]
+        ],
+        "session_id": "xdoc-b",
+        "extractedFrom": "session:xdoc-b",
+        "quote": "it performs **hot-region compaction**, rewriting the hot region of the store",
+        "search_keys": "hot-region compaction rewrites hot region nightly job actual purpose",
+        "is_episodic": false,
+        "content_hash": "b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f13862",
+        "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+        "source_session": "xdoc-b",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138",
+        "_to": "1a22e4304be-f7123f57113a"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a22e4304a5-119b3ddb5c85",
+        "name": "hot-region compaction",
+        "objectKind": "core:workflow",
+        "createdAt": "2026-11-30T21:01:13.765747+00:00",
+        "title": "",
+        "canonical_name": "hot region compaction",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "related",
+        "_idx": null,
+        "_from": "1a22e4304a5-119b3ddb5c85",
+        "_to": "1a22e4304be-f7123f57113a"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_53bbbc03af2e74ab1047546e83df286c52a8bdacb65a77f3446fbbc6e18f4d": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.329393311783515,
+     "content": "The nightly job was believed to be just routine maintenance.",
+     "content_hash": "53bbbc03af2e74ab1047546e83df286c52a8bdacb65a77f3446fbbc6e18f4d33",
+     "createdAt": "2026-11-30T21:01:13.798360+00:00",
+     "ep_alpha": 0.655773059951151,
+     "ep_beta": 1.33507810943185,
+     "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+     "extractedFrom": "session:xdoc-b",
+     "id": "pt_53bbbc03af2e74ab1047546e83df286c52a8bdacb65a77f3446fbbc6e18f4d",
+     "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-11-30T21:01:14.474010+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 0.655773059951151,
+     "posterior_beta": 1.33507810943185,
+     "quote": "We believed the nightly job was just routine maintenance.",
+     "search_keys": "nightly job routine maintenance housekeeping belief nightly job purpose assumption",
+     "session_id": "xdoc-b",
+     "sourceVersionTransit": [
+      [
+       "session:xdoc-b",
+       "34bde03bb521b117523f0edef9090014541188d193653af5461fd118c55910f4"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xdoc-b",
+     "status": "live",
+     "updatedAt": "2026-11-30T21:01:14.474010+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.329393311783515,
+      "content": "The nightly job was believed to be just routine maintenance.",
+      "content_hash": "53bbbc03af2e74ab1047546e83df286c52a8bdacb65a77f3446fbbc6e18f4d33",
+      "createdAt": "2026-11-30T21:01:13.798360+00:00",
+      "ep_alpha": 0.655773059951151,
+      "ep_beta": 1.33507810943185,
+      "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+      "extractedFrom": "session:xdoc-b",
+      "id": "pt_53bbbc03af2e74ab1047546e83df286c52a8bdacb65a77f3446fbbc6e18f4d",
+      "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-11-30T21:01:14.474010+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 0.655773059951151,
+      "posterior_beta": 1.33507810943185,
+      "quote": "We believed the nightly job was just routine maintenance.",
+      "search_keys": "nightly job routine maintenance housekeeping belief nightly job purpose assumption",
+      "session_id": "xdoc-b",
+      "sourceVersionTransit": [
+       [
+        "session:xdoc-b",
+        "34bde03bb521b117523f0edef9090014541188d193653af5461fd118c55910f4"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xdoc-b",
+      "status": "live",
+      "updatedAt": "2026-11-30T21:01:14.474010+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xdoc-b",
+        "sourceKind": "agentSession",
+        "title": "session:xdoc-b",
+        "canonicalUrl": "session:xdoc-b",
+        "urlAliases": [
+         "session:xdoc-b"
+        ],
+        "contentHash": "34bde03bb521b117523f0edef9090014541188d193653af5461fd118c55910f4",
+        "ingestedAt": "2026-11-30T21:01:04.558743+00:00",
+        "is_episodic": true,
+        "sessionId": "xdoc-b",
+        "capturedAt": "2026-11-30T21:01:04.558743+00:00",
+        "updatedAt": "2026-11-30T21:01:04.558743+00:00",
+        "summary": "session capture topics: job, called, capability, compaction, every, exists",
+        "topics": [
+         "job",
+         "called",
+         "capability",
+         "compaction",
+         "every",
+         "exists"
+        ],
+        "_searchText": "job, called, capability, compaction, every, exists",
+        "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+        "id": "session:xdoc-b",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_53bbbc03af2e74ab1047546e83df286c52a8bdacb65a77f3446fbbc6e18f4d",
+        "_to": "session:xdoc-b"
+       },
+       {
+        "id": "1a22e4305fe-771c20ac9974",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+        "source_session": "xdoc-b",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_53bbbc03af2e74ab1047546e83df286c52a8bdacb65a77f3446fbbc6e18f4d",
+        "_to": "1a22e4305fe-771c20ac9974"
+       },
+       {
+        "id": "xdoc-b",
+        "created_at": "2026-11-30T21:01:04.558743+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xdoc-b",
+        "_to": "pt_53bbbc03af2e74ab1047546e83df286c52a8bdacb65a77f3446fbbc6e18f4d"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a22e4304af-8e86848a7c4b",
+        "name": "the nightly job",
+        "objectKind": "core:workflow",
+        "createdAt": "2026-11-30T21:01:13.776011+00:00",
+        "title": "",
+        "canonical_name": "nightly job",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_53bbbc03af2e74ab1047546e83df286c52a8bdacb65a77f3446fbbc6e18f4d",
+        "_to": "1a22e4304af-8e86848a7c4b"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "The nightly job performs hot-region compaction, rewriting the hot region of the store.",
+     "content_hash": "b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f13862",
+     "createdAt": "2026-11-30T21:01:13.835590+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+     "extractedFrom": "session:xdoc-b",
+     "id": "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138",
+     "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-11-30T21:01:14.474010+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "it performs **hot-region compaction**, rewriting the hot region of the store",
+     "search_keys": "hot-region compaction rewrites hot region nightly job actual purpose",
+     "session_id": "xdoc-b",
+     "sourceVersionTransit": [
+      [
+       "session:xdoc-b",
+       "34bde03bb521b117523f0edef9090014541188d193653af5461fd118c55910f4"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xdoc-b",
+     "status": "live",
+     "updatedAt": "2026-11-30T21:01:14.474010+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "The nightly job performs hot-region compaction, rewriting the hot region of the store.",
+      "content_hash": "b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f13862",
+      "createdAt": "2026-11-30T21:01:13.835590+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+      "extractedFrom": "session:xdoc-b",
+      "id": "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138",
+      "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-11-30T21:01:14.474010+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "it performs **hot-region compaction**, rewriting the hot region of the store",
+      "search_keys": "hot-region compaction rewrites hot region nightly job actual purpose",
+      "session_id": "xdoc-b",
+      "sourceVersionTransit": [
+       [
+        "session:xdoc-b",
+        "34bde03bb521b117523f0edef9090014541188d193653af5461fd118c55910f4"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xdoc-b",
+      "status": "live",
+      "updatedAt": "2026-11-30T21:01:14.474010+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xdoc-b",
+        "sourceKind": "agentSession",
+        "title": "session:xdoc-b",
+        "canonicalUrl": "session:xdoc-b",
+        "urlAliases": [
+         "session:xdoc-b"
+        ],
+        "contentHash": "34bde03bb521b117523f0edef9090014541188d193653af5461fd118c55910f4",
+        "ingestedAt": "2026-11-30T21:01:04.558743+00:00",
+        "is_episodic": true,
+        "sessionId": "xdoc-b",
+        "capturedAt": "2026-11-30T21:01:04.558743+00:00",
+        "updatedAt": "2026-11-30T21:01:04.558743+00:00",
+        "summary": "session capture topics: job, called, capability, compaction, every, exists",
+        "topics": [
+         "job",
+         "called",
+         "capability",
+         "compaction",
+         "every",
+         "exists"
+        ],
+        "_searchText": "job, called, capability, compaction, every, exists",
+        "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+        "id": "session:xdoc-b",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138",
+        "_to": "session:xdoc-b"
+       },
+       {
+        "id": "1a22e4305a3-c00f14c00af5",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+        "source_session": "xdoc-b",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138",
+        "_to": "1a22e4305a3-c00f14c00af5"
+       },
+       {
+        "id": "1a22e4305fe-771c20ac9974",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+        "source_session": "xdoc-b",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138",
+        "_to": "1a22e4305fe-771c20ac9974"
+       },
+       {
+        "id": "xdoc-b",
+        "created_at": "2026-11-30T21:01:04.558743+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xdoc-b",
+        "_to": "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a22e4304a5-119b3ddb5c85",
+        "name": "hot-region compaction",
+        "objectKind": "core:workflow",
+        "createdAt": "2026-11-30T21:01:13.765747+00:00",
+        "title": "",
+        "canonical_name": "hot region compaction",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138",
+        "_to": "1a22e4304a5-119b3ddb5c85"
+       },
+       {
+        "id": "1a22e4304af-8e86848a7c4b",
+        "name": "the nightly job",
+        "objectKind": "core:workflow",
+        "createdAt": "2026-11-30T21:01:13.776011+00:00",
+        "title": "",
+        "canonical_name": "nightly job",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138",
+        "_to": "1a22e4304af-8e86848a7c4b"
+       },
+       {
+        "id": "1a22e4304be-f7123f57113a",
+        "name": "the store",
+        "objectKind": "other",
+        "createdAt": "2026-11-30T21:01:13.790081+00:00",
+        "title": "",
+        "canonical_name": "store",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138",
+        "_to": "1a22e4304be-f7123f57113a"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_6b45339f6b0a2d326dacc9a3096745278f77e9cfe998aa17d205b82670ace4": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.499999999999998,
+     "content": "Hot-region compaction exists to keep the read path under 50 milliseconds.",
+     "content_hash": "6b45339f6b0a2d326dacc9a3096745278f77e9cfe998aa17d205b82670ace459",
+     "createdAt": "2026-11-30T21:01:13.882007+00:00",
+     "ep_alpha": 1.26277016838888,
+     "ep_beta": 1.26277016838889,
+     "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+     "extractedFrom": "session:xdoc-b",
+     "id": "pt_6b45339f6b0a2d326dacc9a3096745278f77e9cfe998aa17d205b82670ace4",
+     "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-11-30T21:01:14.474010+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.26277016838888,
+     "posterior_beta": 1.26277016838889,
+     "quote": "rewriting the hot region of the store specifically to keep the read path under **50 milliseconds**",
+     "search_keys": "50 milliseconds read path latency target sub-50ms guarantee latency SLO",
+     "session_id": "xdoc-b",
+     "sourceVersionTransit": [
+      [
+       "session:xdoc-b",
+       "34bde03bb521b117523f0edef9090014541188d193653af5461fd118c55910f4"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xdoc-b",
+     "source_turn_id": 1,
+     "status": "live",
+     "updatedAt": "2026-11-30T21:01:14.474010+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.499999999999998,
+      "content": "Hot-region compaction exists to keep the read path under 50 milliseconds.",
+      "content_hash": "6b45339f6b0a2d326dacc9a3096745278f77e9cfe998aa17d205b82670ace459",
+      "createdAt": "2026-11-30T21:01:13.882007+00:00",
+      "ep_alpha": 1.26277016838888,
+      "ep_beta": 1.26277016838889,
+      "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+      "extractedFrom": "session:xdoc-b",
+      "id": "pt_6b45339f6b0a2d326dacc9a3096745278f77e9cfe998aa17d205b82670ace4",
+      "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-11-30T21:01:14.474010+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.26277016838888,
+      "posterior_beta": 1.26277016838889,
+      "quote": "rewriting the hot region of the store specifically to keep the read path under **50 milliseconds**",
+      "search_keys": "50 milliseconds read path latency target sub-50ms guarantee latency SLO",
+      "session_id": "xdoc-b",
+      "sourceVersionTransit": [
+       [
+        "session:xdoc-b",
+        "34bde03bb521b117523f0edef9090014541188d193653af5461fd118c55910f4"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xdoc-b",
+      "source_turn_id": 1,
+      "status": "live",
+      "updatedAt": "2026-11-30T21:01:14.474010+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xdoc-b",
+        "sourceKind": "agentSession",
+        "title": "session:xdoc-b",
+        "canonicalUrl": "session:xdoc-b",
+        "urlAliases": [
+         "session:xdoc-b"
+        ],
+        "contentHash": "34bde03bb521b117523f0edef9090014541188d193653af5461fd118c55910f4",
+        "ingestedAt": "2026-11-30T21:01:04.558743+00:00",
+        "is_episodic": true,
+        "sessionId": "xdoc-b",
+        "capturedAt": "2026-11-30T21:01:04.558743+00:00",
+        "updatedAt": "2026-11-30T21:01:04.558743+00:00",
+        "summary": "session capture topics: job, called, capability, compaction, every, exists",
+        "topics": [
+         "job",
+         "called",
+         "capability",
+         "compaction",
+         "every",
+         "exists"
+        ],
+        "_searchText": "job, called, capability, compaction, every, exists",
+        "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+        "id": "session:xdoc-b",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_6b45339f6b0a2d326dacc9a3096745278f77e9cfe998aa17d205b82670ace4",
+        "_to": "session:xdoc-b"
+       },
+       {
+        "id": "1a22e4305a3-c00f14c00af5",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+        "source_session": "xdoc-b",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_6b45339f6b0a2d326dacc9a3096745278f77e9cfe998aa17d205b82670ace4",
+        "_to": "1a22e4305a3-c00f14c00af5"
+       },
+       {
+        "id": "1a22e4305c8-d58023adbe2c",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+        "source_session": "xdoc-b",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_6b45339f6b0a2d326dacc9a3096745278f77e9cfe998aa17d205b82670ace4",
+        "_to": "1a22e4305c8-d58023adbe2c"
+       },
+       {
+        "id": "xdoc-b",
+        "created_at": "2026-11-30T21:01:04.558743+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xdoc-b",
+        "_to": "pt_6b45339f6b0a2d326dacc9a3096745278f77e9cfe998aa17d205b82670ace4"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a22e4304a5-119b3ddb5c85",
+        "name": "hot-region compaction",
+        "objectKind": "core:workflow",
+        "createdAt": "2026-11-30T21:01:13.765747+00:00",
+        "title": "",
+        "canonical_name": "hot region compaction",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_6b45339f6b0a2d326dacc9a3096745278f77e9cfe998aa17d205b82670ace4",
+        "_to": "1a22e4304a5-119b3ddb5c85"
+       },
+       {
+        "id": "1a22e4304b7-455eb10502bb",
+        "name": "the read path",
+        "objectKind": "other",
+        "createdAt": "2026-11-30T21:01:13.783244+00:00",
+        "title": "",
+        "canonical_name": "read path",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_6b45339f6b0a2d326dacc9a3096745278f77e9cfe998aa17d205b82670ace4",
+        "_to": "1a22e4304b7-455eb10502bb"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b63": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.499999999999998,
+     "content": "The 50 millisecond latency target is the reason the compaction capability exists \u2014 it is a performance mechanism bound to a concrete SLO, not housekeeping.",
+     "content_hash": "e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b6339",
+     "createdAt": "2026-11-30T21:01:13.927328+00:00",
+     "ep_alpha": 1.27004613541749,
+     "ep_beta": 1.2700461354175,
+     "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+     "extractedFrom": "session:xdoc-b",
+     "id": "pt_e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b63",
+     "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-11-30T21:01:14.474010+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.27004613541749,
+     "posterior_beta": 1.2700461354175,
+     "quote": "That latency target is the reason the capability exists \u2014 the compaction is a performance mechanism bound to a concrete SLO, not housekeeping.",
+     "search_keys": "performance mechanism concrete SLO not housekeeping reason capability exists",
+     "session_id": "xdoc-b",
+     "sourceVersionTransit": [
+      [
+       "session:xdoc-b",
+       "34bde03bb521b117523f0edef9090014541188d193653af5461fd118c55910f4"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xdoc-b",
+     "status": "live",
+     "updatedAt": "2026-11-30T21:01:14.474010+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.499999999999998,
+      "content": "The 50 millisecond latency target is the reason the compaction capability exists \u2014 it is a performance mechanism bound to a concrete SLO, not housekeeping.",
+      "content_hash": "e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b6339",
+      "createdAt": "2026-11-30T21:01:13.927328+00:00",
+      "ep_alpha": 1.27004613541749,
+      "ep_beta": 1.2700461354175,
+      "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+      "extractedFrom": "session:xdoc-b",
+      "id": "pt_e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b63",
+      "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-11-30T21:01:14.474010+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.27004613541749,
+      "posterior_beta": 1.2700461354175,
+      "quote": "That latency target is the reason the capability exists \u2014 the compaction is a performance mechanism bound to a concrete SLO, not housekeeping.",
+      "search_keys": "performance mechanism concrete SLO not housekeeping reason capability exists",
+      "session_id": "xdoc-b",
+      "sourceVersionTransit": [
+       [
+        "session:xdoc-b",
+        "34bde03bb521b117523f0edef9090014541188d193653af5461fd118c55910f4"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xdoc-b",
+      "status": "live",
+      "updatedAt": "2026-11-30T21:01:14.474010+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xdoc-b",
+        "sourceKind": "agentSession",
+        "title": "session:xdoc-b",
+        "canonicalUrl": "session:xdoc-b",
+        "urlAliases": [
+         "session:xdoc-b"
+        ],
+        "contentHash": "34bde03bb521b117523f0edef9090014541188d193653af5461fd118c55910f4",
+        "ingestedAt": "2026-11-30T21:01:04.558743+00:00",
+        "is_episodic": true,
+        "sessionId": "xdoc-b",
+        "capturedAt": "2026-11-30T21:01:04.558743+00:00",
+        "updatedAt": "2026-11-30T21:01:04.558743+00:00",
+        "summary": "session capture topics: job, called, capability, compaction, every, exists",
+        "topics": [
+         "job",
+         "called",
+         "capability",
+         "compaction",
+         "every",
+         "exists"
+        ],
+        "_searchText": "job, called, capability, compaction, every, exists",
+        "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+        "id": "session:xdoc-b",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b63",
+        "_to": "session:xdoc-b"
+       },
+       {
+        "id": "1a22e4305c8-d58023adbe2c",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+        "source_session": "xdoc-b",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b63",
+        "_to": "1a22e4305c8-d58023adbe2c"
+       },
+       {
+        "id": "1a22e4305e3-8674788506ed",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+        "source_session": "xdoc-b",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b63",
+        "_to": "1a22e4305e3-8674788506ed"
+       },
+       {
+        "id": "xdoc-b",
+        "created_at": "2026-11-30T21:01:04.558743+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xdoc-b",
+        "_to": "pt_e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b63"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a22e4304a5-119b3ddb5c85",
+        "name": "hot-region compaction",
+        "objectKind": "core:workflow",
+        "createdAt": "2026-11-30T21:01:13.765747+00:00",
+        "title": "",
+        "canonical_name": "hot region compaction",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b63",
+        "_to": "1a22e4304a5-119b3ddb5c85"
+       },
+       {
+        "id": "1a22e4304b7-455eb10502bb",
+        "name": "the read path",
+        "objectKind": "other",
+        "createdAt": "2026-11-30T21:01:13.783244+00:00",
+        "title": "",
+        "canonical_name": "read path",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b63",
+        "_to": "1a22e4304b7-455eb10502bb"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_a16992f5d6138a4ad6aee92163718fc564bea693508068e6ea8c9395b3bc4d": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "The nightly job is load-bearing for read performance: if it fails or is disabled, the read path's sub-50ms guarantee is at stake.",
+     "content_hash": "a16992f5d6138a4ad6aee92163718fc564bea693508068e6ea8c9395b3bc4dfe",
+     "createdAt": "2026-11-30T21:01:13.976259+00:00",
+     "ep_alpha": 1.27021564800434,
+     "ep_beta": 1.27021564800434,
+     "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+     "extractedFrom": "session:xdoc-b",
+     "id": "pt_a16992f5d6138a4ad6aee92163718fc564bea693508068e6ea8c9395b3bc4d",
+     "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-11-30T21:01:14.474010+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.27021564800434,
+     "posterior_beta": 1.27021564800434,
+     "quote": "This reframes the nightly job as load-bearing for read performance: if it fails or is disabled, the read path's sub-50ms guarantee is what's at stake.",
+     "search_keys": "load-bearing for read performance nightly job failure risk sub-50ms guarantee at stake disable compaction risk",
+     "session_id": "xdoc-b",
+     "sourceVersionTransit": [
+      [
+       "session:xdoc-b",
+       "34bde03bb521b117523f0edef9090014541188d193653af5461fd118c55910f4"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xdoc-b",
+     "status": "live",
+     "updatedAt": "2026-11-30T21:01:14.474010+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "The nightly job is load-bearing for read performance: if it fails or is disabled, the read path's sub-50ms guarantee is at stake.",
+      "content_hash": "a16992f5d6138a4ad6aee92163718fc564bea693508068e6ea8c9395b3bc4dfe",
+      "createdAt": "2026-11-30T21:01:13.976259+00:00",
+      "ep_alpha": 1.27021564800434,
+      "ep_beta": 1.27021564800434,
+      "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+      "extractedFrom": "session:xdoc-b",
+      "id": "pt_a16992f5d6138a4ad6aee92163718fc564bea693508068e6ea8c9395b3bc4d",
+      "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-11-30T21:01:14.474010+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.27021564800434,
+      "posterior_beta": 1.27021564800434,
+      "quote": "This reframes the nightly job as load-bearing for read performance: if it fails or is disabled, the read path's sub-50ms guarantee is what's at stake.",
+      "search_keys": "load-bearing for read performance nightly job failure risk sub-50ms guarantee at stake disable compaction risk",
+      "session_id": "xdoc-b",
+      "sourceVersionTransit": [
+       [
+        "session:xdoc-b",
+        "34bde03bb521b117523f0edef9090014541188d193653af5461fd118c55910f4"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xdoc-b",
+      "status": "live",
+      "updatedAt": "2026-11-30T21:01:14.474010+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xdoc-b",
+        "sourceKind": "agentSession",
+        "title": "session:xdoc-b",
+        "canonicalUrl": "session:xdoc-b",
+        "urlAliases": [
+         "session:xdoc-b"
+        ],
+        "contentHash": "34bde03bb521b117523f0edef9090014541188d193653af5461fd118c55910f4",
+        "ingestedAt": "2026-11-30T21:01:04.558743+00:00",
+        "is_episodic": true,
+        "sessionId": "xdoc-b",
+        "capturedAt": "2026-11-30T21:01:04.558743+00:00",
+        "updatedAt": "2026-11-30T21:01:04.558743+00:00",
+        "summary": "session capture topics: job, called, capability, compaction, every, exists",
+        "topics": [
+         "job",
+         "called",
+         "capability",
+         "compaction",
+         "every",
+         "exists"
+        ],
+        "_searchText": "job, called, capability, compaction, every, exists",
+        "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+        "id": "session:xdoc-b",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_a16992f5d6138a4ad6aee92163718fc564bea693508068e6ea8c9395b3bc4d",
+        "_to": "session:xdoc-b"
+       },
+       {
+        "id": "1a22e4305e3-8674788506ed",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_0de8f9f81a1317ced281bb0a2a36db0377afce6845d34818b576a7dda8e22c",
+        "source_session": "xdoc-b",
+        "source_harness": "unknown",
+        "ingested_at": "2026-11-30T21:01:04.558743+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_a16992f5d6138a4ad6aee92163718fc564bea693508068e6ea8c9395b3bc4d",
+        "_to": "1a22e4305e3-8674788506ed"
+       },
+       {
+        "id": "xdoc-b",
+        "created_at": "2026-11-30T21:01:04.558743+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xdoc-b",
+        "_to": "pt_a16992f5d6138a4ad6aee92163718fc564bea693508068e6ea8c9395b3bc4d"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a22e4304a5-119b3ddb5c85",
+        "name": "hot-region compaction",
+        "objectKind": "core:workflow",
+        "createdAt": "2026-11-30T21:01:13.765747+00:00",
+        "title": "",
+        "canonical_name": "hot region compaction",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_a16992f5d6138a4ad6aee92163718fc564bea693508068e6ea8c9395b3bc4d",
+        "_to": "1a22e4304a5-119b3ddb5c85"
+       },
+       {
+        "id": "1a22e4304af-8e86848a7c4b",
+        "name": "the nightly job",
+        "objectKind": "core:workflow",
+        "createdAt": "2026-11-30T21:01:13.776011+00:00",
+        "title": "",
+        "canonical_name": "nightly job",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_a16992f5d6138a4ad6aee92163718fc564bea693508068e6ea8c9395b3bc4d",
+        "_to": "1a22e4304af-8e86848a7c4b"
+       },
+       {
+        "id": "1a22e4304b7-455eb10502bb",
+        "name": "the read path",
+        "objectKind": "other",
+        "createdAt": "2026-11-30T21:01:13.783244+00:00",
+        "title": "",
+        "canonical_name": "read path",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_a16992f5d6138a4ad6aee92163718fc564bea693508068e6ea8c9395b3bc4d",
+        "_to": "1a22e4304b7-455eb10502bb"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ "expanded": {
+  "pt_5a6428ea317251fd8995c6bc36316e71f5512dc55301f75c10d51ab99a9b1b": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_f62584883b9d229a874c2371f35ebac755a02d919d6a1180c92efee2660655",
+    "related_kind": "statement",
+    "related_content": "Tortoise is an agent-memory product whose value proposition is durable memory across redeploys, aimed at teams operating agents in production rather than those still experimenting.",
+    "direction": "incoming",
+    "operator_id": "1a22e42df30-d2b302ba20c5",
+    "related_status": "live"
+   }
+  ],
+  "pt_f62584883b9d229a874c2371f35ebac755a02d919d6a1180c92efee2660655": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_5a6428ea317251fd8995c6bc36316e71f5512dc55301f75c10d51ab99a9b1b",
+    "related_kind": "statement",
+    "related_content": "Tortoise's buyer is the platform team already running agents in production \u2014 the ones whose pain is memory that doesn't survive a redeploy.",
+    "direction": "outgoing",
+    "operator_id": "1a22e42df30-d2b302ba20c5",
+    "related_status": "live"
+   }
+  ],
+  "pt_d42b385efff0c513a57abd97af81b433a80ea811c22952ae845cd1b14e60a9": [],
+  "1a22e4304af-8e86848a7c4b": [],
+  "1a22e4304a5-119b3ddb5c85": [],
+  "1a22e4304be-f7123f57113a": [],
+  "pt_53bbbc03af2e74ab1047546e83df286c52a8bdacb65a77f3446fbbc6e18f4d": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138",
+    "related_kind": "statement",
+    "related_content": "The nightly job performs hot-region compaction, rewriting the hot region of the store.",
+    "direction": "incoming",
+    "operator_id": "1a22e4305fe-771c20ac9974",
+    "related_status": "live"
+   }
+  ],
+  "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_6b45339f6b0a2d326dacc9a3096745278f77e9cfe998aa17d205b82670ace4",
+    "related_kind": "statement",
+    "related_content": "Hot-region compaction exists to keep the read path under 50 milliseconds.",
+    "direction": "outgoing",
+    "operator_id": "1a22e4305a3-c00f14c00af5",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_53bbbc03af2e74ab1047546e83df286c52a8bdacb65a77f3446fbbc6e18f4d",
+    "related_kind": "statement",
+    "related_content": "The nightly job was believed to be just routine maintenance.",
+    "direction": "outgoing",
+    "operator_id": "1a22e4305fe-771c20ac9974",
+    "related_status": "live"
+   }
+  ],
+  "pt_6b45339f6b0a2d326dacc9a3096745278f77e9cfe998aa17d205b82670ace4": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_b28dd62967283216893252f7c458280dc019e26d19de0efb59f2fe7bb2f138",
+    "related_kind": "statement",
+    "related_content": "The nightly job performs hot-region compaction, rewriting the hot region of the store.",
+    "direction": "incoming",
+    "operator_id": "1a22e4305a3-c00f14c00af5",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b63",
+    "related_kind": "statement",
+    "related_content": "The 50 millisecond latency target is the reason the compaction capability exists \u2014 it is a performance mechanism bound to a concrete SLO, not housekeeping.",
+    "direction": "outgoing",
+    "operator_id": "1a22e4305c8-d58023adbe2c",
+    "related_status": "live"
+   }
+  ],
+  "pt_e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b63": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_6b45339f6b0a2d326dacc9a3096745278f77e9cfe998aa17d205b82670ace4",
+    "related_kind": "statement",
+    "related_content": "Hot-region compaction exists to keep the read path under 50 milliseconds.",
+    "direction": "incoming",
+    "operator_id": "1a22e4305c8-d58023adbe2c",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_a16992f5d6138a4ad6aee92163718fc564bea693508068e6ea8c9395b3bc4d",
+    "related_kind": "statement",
+    "related_content": "The nightly job is load-bearing for read performance: if it fails or is disabled, the read path's sub-50ms guarantee is at stake.",
+    "direction": "outgoing",
+    "operator_id": "1a22e4305e3-8674788506ed",
+    "related_status": "live"
+   }
+  ],
+  "pt_a16992f5d6138a4ad6aee92163718fc564bea693508068e6ea8c9395b3bc4d": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_e590e94c613f0115767a76575b80ff89a992e9b37fe113915d8e2bfe9d2b63",
+    "related_kind": "statement",
+    "related_content": "The 50 millisecond latency target is the reason the compaction capability exists \u2014 it is a performance mechanism bound to a concrete SLO, not housekeeping.",
+    "direction": "incoming",
+    "operator_id": "1a22e4305e3-8674788506ed",
+    "related_status": "live"
+   }
+  ]
+ },
+ "sources": [
+  {
+   "url": "session:xdoc-b",
+   "sourceKind": "agentSession",
+   "points": 5
+  },
+  {
+   "url": "session:xdoc-a",
+   "sourceKind": "agentSession",
+   "points": 3
+  }
+ ],
+ "taxonomy_final": {
+  "Point": 17,
+  "Event": 2,
+  "Subject": 0,
+  "Object": 4,
+  "Source": 2
+ },
+ "ok": true,
+ "wall_s": 19.52,
+ "usage": {
+  "prompt_tokens": 43831,
+  "completion_tokens": 3039,
+  "calls": 6,
+  "calls_without_cost": 0,
+  "cost_usd": 0.002527
+ }
+}

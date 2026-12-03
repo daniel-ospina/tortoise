@@ -149,7 +149,6 @@ import json
 import logging
 import re
 import threading
-import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -162,6 +161,7 @@ __all__ = [
     "NARRATIVE_RECORD_TYPE",
     "NARRATIVE_TABLE",
     "PACKAGED_MIGRATIONS",
+    "PLAN_BUILD_PHASE_ATTR",
     "RECORD_MUTATIONS",
     "RECORD_ONLY_TIER",
     "ROLE_POSTURE_SQL",
@@ -332,6 +332,17 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # `chk_subject_props_no_derived` still refuse `embedding` (and `status`) in the
     # props tail.
     "20261117000001_record_object_subject_embedding.sql",
+    # #13094 steps 1–2 — the change feed's RECORD HOME: `public.graph_event`,
+    # one row per `:GraphEvent` node, mirroring the node's five properties. It is
+    # listed for the registry reason this tuple's header states (the filename is
+    # the only total partition of "is this the record's schema"), AND because
+    # `table_columns()` must see the table: the mirror's INSERT binds `seq`, `ts`,
+    # `type`, `event_id` and `payload`, so a reader stuck on the CREATE TABLE
+    # before this file would hand the coverage census a column set the database
+    # does not have. ⛔ It is deliberately NOT a `NODE_TABLES` entry: this is a
+    # STORE, not a projection, and a record view of it would resurrect the shape
+    # on a rebuild — the `#4664` invariant the table's own COMMENT states.
+    "20261201000001_record_graph_event.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -379,8 +390,8 @@ TENANT_GUC_SQL = f"SELECT set_config('{TENANT_GUC}', %s, true)"
 #: 4. TABLE OWNERSHIP (or membership of the owning role). Owners bypass RLS
 #:    unless `FORCE ROW LEVEL SECURITY` is set, which is exactly why the
 #:    `postgres` DSN in R1's documented pre-change shape was rejected — it is
-#:    the owner of every record table (`THE_RECORD_TABLES` — eleven since #12894 added `record_cursor`,
-#:    ten before it from #9555).
+#:    the owner of every record table (`THE_RECORD_TABLES` — twelve since #13094 added `graph_event`,
+#:    eleven before it from #12894's `record_cursor`).
 #:
 #: `current_setting(...)` keeps the GUC read-back and the role posture in ONE
 #: statement rather than two round trips, so the seam executes exactly TWO
@@ -466,6 +477,16 @@ THE_RECORD_TABLES: tuple[str, ...] = (
     # names, and the narrative columns must be readable as COLUMNS (PRIMARY,
     # §3) rather than pushed into a props tail the schema does not keep.
     "session_narrative",
+    # NOT a node table either, and NOT a projection: the change feed's record
+    # home (#13094, migration 20261201000001). It is here because everything this
+    # tuple drives must know about it — the dump and the manifest column pin
+    # (`record_backup`), the RLS posture read, the pre-backup counts and the
+    # tenancy census (`TENANT_SCOPE_SQL`) — and because `table_columns()` parses
+    # `CREATE TABLE` only for the tables named here, while the mirror's INSERT
+    # binds its five columns by name. Leaving it out is the `#12894` round-1 B3
+    # shape one level over: a backup would return a tenant's record rows with the
+    # feed's home silently absent, and no reader would say so.
+    "graph_event",
 )
 
 #: The per-layer node tables, and the canonical key column each one pins
@@ -759,6 +780,24 @@ class RecordProjectionError(Exception):
     """Base class — a record projection failure is loud, never a warning."""
 
 
+#: The attribute :func:`replay` stamps on an exception raised while the PLAN was
+#: being built — i.e. BEFORE any statement ran (#11783).
+#:
+#: It exists because the exception CLASS cannot answer that question: the base
+#: :class:`RecordProjectionError` is also what a STORE or CONFIG refusal raises
+#: after the connection is up (the tenant-GUC read-back, a bypassing role, the
+#: cutover guard), and :class:`RecordStatementError` covers a statement that
+#: executed and failed. ⚠️ A schema that is NOT ON DISK is the one such refusal
+#: that lands on the OTHER side (`table_columns()` runs inside the plan build),
+#: so it is stamped like any other plan-build refusal — the operator line names
+#: the redeploy for it rather than pretending one bucket fits every cause.
+#: `record_writer` counts a
+#: plan-build refusal apart from `write_failed`, and the phase is the fact that
+#: separates them — see the marking site in :func:`replay` for why it is an
+#: attribute set at ONE call site rather than a new class raised at many.
+PLAN_BUILD_PHASE_ATTR = "record_plan_phase"
+
+
 class RecordStatementError(RecordProjectionError):
     """One PLAN statement failed to execute — naming WHICH one, and why (#10620).
 
@@ -950,7 +989,8 @@ class JournalPositionCollision(RecordProjectionError):
     `event_type`/`payload`/`recorded_at` with what it was about to write, and
     that comparison is NECESSARY but not sufficient for a refusal: a difference
     it can read as this record's own drift (same type, same capture, moved
-    payload) is silent, and a capture-time difference alone IS a refusal even
+    payload, and no contradicting identity — see below) is silent, and a
+    capture-time difference alone IS a refusal even
     though the content matches. A guard that turned every replay into an error
     would be a worse defect than the one it fixes, which is why the comparison
     is content AND capture, not merely "the key was taken".
@@ -965,11 +1005,13 @@ class JournalPositionCollision(RecordProjectionError):
     claimed that once the key carries the journal "this guard simply never fires"
     — that is backwards (#12904 review P1-4). After `#12894` a conflict IS
     same-journal-same-seq, so a payload difference there is necessarily THIS
-    record's own DERIVATION DRIFT — which the drift arm absorbs SILENTLY
-    (reported to NOBODY: no exception, no counter, no log line), so the guard
-    does not speak to that case at all. What it would still REFUSE is everything
+    record's own DERIVATION DRIFT — and a drift whose identities still AGREE (or
+    are one-sided / absent) is absorbed SILENTLY (reported to NOBODY: no
+    exception, no counter, no log line), so the guard does not speak to that
+    case. What it would still REFUSE is everything
     the drift split does not absorb: a capture time this record's OWN derivation
-    moved, and every difference a `ts`-less write cannot compare at all — i.e.
+    moved, an identity value that derivation re-keyed at the same instant, and
+    every difference a `ts`-less write cannot compare at all — i.e.
     legitimate replays of ONE journal, turned into refusals by a guard the key
     change has made unnecessary.
     And it could not even produce a coherent refusal —
@@ -1002,52 +1044,73 @@ class JournalPositionCollision(RecordProjectionError):
     (`_journal_row` binds
     `COALESCE(%s::timestamptz, now())`), so a re-derivation of the payload
     preserves it, while a second write normally brings its own. ⚠️ "Mostly" is
-    load-bearing: an equal instant does not PROVE one record — the mirror
-    residual below is the shape where it does not — it is only the coordinate
-    the drift reading rests on. The verdict is therefore:
+    load-bearing: an equal instant does not PROVE one record — the "⚠️ RESIDUAL —
+    WHAT THE VERDICT STILL CANNOT SEE" section below is where it does not — it is only the
+    coordinate the drift reading rests on. The verdict is therefore:
 
-    * same `event_type` AND same `recorded_at`, different payload ⇒ **READ AS
-      DRIFT**: the same record, re-derived. Reported to NOBODY — no exception, no
-      counter, no log line. The POSITION row was already consumed and stays as
-      the first derivation wrote it (the table is append-only by trigger); the
-      LAYER rows this write re-derives do LAND — the guard returns without
-      raising, so the write reaches its own commit and the record is repaired to
-      the new derivation. That is the repair story, and it is why this arm is
-      silent rather than fatal;
+    * same `event_type`, same `recorded_at`, different payload, AND an identity
+      reading in `_SILENT_IDENTITY_STATES` (`agrees`/`one_sided`/`none` — the
+      allow-list, never "not `disagrees`") ⇒ **READ AS DRIFT**: the same record,
+      re-derived. Reported to
+      NOBODY — no exception, no counter, no log line. The POSITION row was
+      already consumed and stays as the first derivation wrote it (the table is
+      append-only by trigger); the LAYER rows this write re-derives do LAND —
+      the guard returns without raising, so the write reaches its own commit and
+      the record is repaired to the new derivation. That is the repair story,
+      and it is why this arm is silent rather than fatal;
     * anything else ⇒ a COLLISION, and this class.
 
     ⛔ THE POLARITY THAT DECIDES THE TIE: silence is EARNED, never defaulted.
     The guard is silent on ONE piece of POSITIVE evidence that the position
-    holds THIS record — the conflict query returning NO row, i.e. identical type,
-    identical payload AND identical capture (a replay) — and on ONE
-    DELIBERATE ADMISSION, made with its cost stated below: identical type AND
-    identical capture time, which is the DRIFT reading and NOT evidence of
-    identity (an identical `recorded_at` says only that two writes named one
-    instant, and `ts` is a per-record value the emission path supplies, not one
-    the position derives). ⚠️ A content match at a DIFFERENT capture is NOT
-    silent: the `recorded_at` arm selects it and it refuses (that is the shape
-    `#9318` names). A difference it cannot attribute to
-    drift is NOT silently absorbed: when this write carries no `ts` its capture
-    time cannot be compared, so that difference refuses (the false-red residual
-    at the end of this section).
+    holds THIS record — the conflict query returning NO row: identical type AND
+    payload, which for a `ts`-bearing write is also an identical capture, while a
+    `ts`-less write's capture disjunct is INERT (it compares nothing, so the
+    instant went unexamined — see `capture_state="unknown"`) — and on ONE GATED
+    READING: identical type AND identical capture time, which is the DRIFT
+    reading and NOT evidence of identity, taken ONLY when the two payloads do
+    not name contradicting identities (`_identity_evidence`). ⚠️ A content match
+    at a DIFFERENT capture is NOT silent: the `recorded_at` arm selects it and
+    it refuses (that is the shape `#9318` names). A difference it cannot
+    attribute to drift is NOT silently absorbed. Besides the capture-time
+    difference named just above there are TWO of them, and neither is a content
+    difference in the SQL sense:
+    (1) this write carrying no `ts`, so its capture time cannot be compared, and
+    (2) a pair at one instant whose payloads name CONTRADICTING identities
+    (`disagrees` — the drift shape is one record with its own identities intact,
+    so a contradiction rules it out). ⛔ There is no third: the complement of
+    `_SILENT_IDENTITY_STATES` is exactly `disagrees` today, so an unenumerated
+    state a later edit adds would join (2)'s arm, not form a new one.
+    Both refuse, and BOTH carry a false-red cost:
+    the first is residual shape (a), and a SUBSET of the second is shape (c) — a
+    one-record re-derivation that re-keyed a shared identity value, which the
+    durable line cannot tell from a second journal. The three shapes are listed at
+    the end of this section.
 
     ⛔ AND WHAT THE REFUSAL MAY STILL NOT DO: assert ONE cause. What reaches
     this class is a different `event_type` at the row, a different capture time,
-    or a comparison this write cannot make for want of a `ts` — and each admits
+    a payload pair whose identities CONTRADICT at one capture instant, or a
+    comparison this write cannot make for want of a `ts` — and each admits
     more than one story: a second durable journal, a
     restore, a rotation or a rebuild numbering below the high-water mark on one
-    reading; a derivation that moved a record's own `ts`, or a write with none
-    to compare, on another. The message therefore states the possibilities ONCE
+    reading; a derivation that moved a record's own `ts`, re-keyed its identity,
+    or a write with none to compare, on another. The message therefore states
+    the possibilities ONCE
     and appends only the MECHANICAL reading of the two payloads
     (:func:`_identity_evidence`) — what identities they both carry, whether they
     agree, disagree, exist on one side only, or are not comparable. That reading
-    is a fact about the payloads and supports no cause on its own, which is why
-    it may not choose one: the durable payload carries no record id at all
+    is a fact about the payloads and supports no cause on its own, so it may not
+    CHOOSE one for the diagnosis: the durable payload carries no record id at all
     (`event_id` is stripped by `ENVELOPE_KEYS`, and there is no journal column),
     and `id`/`node_key`/`session_id` are COORDINATES a record shares with its
     neighbours. Three earlier cuts of this class let the reading DECIDE the
     diagnosis — "the SAME record", "two DIFFERENT records", "two records about
     one node" — and each was falsified in review for exactly that reason.
+    ⛔ IT DOES DECIDE ONE THING (#9318): whether a same-type/same-capture payload
+    difference is absorbed as drift or refused as a collision. That is a use of
+    the FACT (`disagrees` rules out the drift shape: one record re-derived with
+    its own identities intact), not a cause — the
+    refusal's message still names both causes, because a contradiction is
+    undecidable between a second journal and a re-keyed record.
 
     ⚠️ RESIDUAL — WHAT THE VERDICT STILL CANNOT SEE, stated rather than implied
     (#12904 P0-2, restated after the `recorded_at` arm). `_journal_row` builds
@@ -1062,48 +1125,59 @@ class JournalPositionCollision(RecordProjectionError):
     guard now compares it, which is why the reachable #9318 shape — two durable
     journals ingesting the SAME document, apart only in capture time — is
     REFUSED rather than absorbed.
-    ⛔ THE MIRROR RESIDUAL, in the SILENT direction, named because the drift arm
-    above is an admission and not identity evidence: **same `event_type` AND
-    same `recorded_at`, but two DIFFERENT records, are absorbed as one.** The
-    capture arm compares `recorded_at`, so a pair differing only in payload
-    lands on the drift reading; `_identity_evidence` is never consulted before
-    that early return, and where it would have answered `disagrees` (the durable
-    row naming `obj-a` against this write's `obj-b`) the refuting evidence is
-    discarded. Two different records CAN share one instant: `ts` is a per-record
-    value the EMISSION path supplies (`_journal_row` binds `record.get("ts")`,
-    and `_emit_event` accepts a `recorded_ts`, minting `now_iso()` only when
-    none is given — `sdk.py`), so nothing ties the instant to the record's
-    identity — a caller of that seam may
-    hand one clock reading to several records, and two independent mints can also
-    land on the same microsecond. The code does not exclude the shape, and it
-    never asks whether an equal instant means one record. `main` (post-#12904)
-    REFUSED this pair — payload
-    differs ⇒ collision — so the drift split widens the silent window by exactly
-    this shape. ⚠️ AND ITS COST IS NOT ONLY THE MISSING ERROR: the POSITION row
-    is absorbed (append-only, it keeps the first record's content), but the
-    second record's LAYER rows are applied and COMMITTED — the guard returns
-    without raising, so the write reaches its own `commit()` — i.e. its content
-    lands at the first record's position, which is the mis-index shape `#9318`
-    exists to stop. It is ADMITTED, not detected, not counted, not repaired, and
-    it is PINNED AS ADMITTED (`tests/test_9318_journal_collision.py`,
-    `test_a_same_capture_instant_pair_is_ADMITTED_not_detected`), so a later
-    reader cannot mistake this silence for coverage.
-    ⚠️ Why it is admitted rather than closed HERE: closing it means requiring
-    that `_identity_evidence` did not answer `disagrees` before taking the drift
-    reading, which is a SEMANTICS change to this verdict — it belongs to a
-    recorded decision on `#9318` (open; `#12904` is MERGED and closed, so it
-    cannot carry one), not to the round that measured the window. That decision
-    is stated in full, with its measurement, on `#9318`. `#12894`'s
-    journal IDENTITY in the key removes it with the rest of the residual,
-    because two journals can then no longer meet at one position at all.
-    ⛔ The remaining false-red subset, named rather than implied — and it has TWO
-    shapes, not one. (a) A write with NO `ts` whose payload derivation has changed
+    ⛔ THE MIRROR SHAPE, AND WHY IT IS NOW REFUSED (#9318). A pair differing only
+    in payload at ONE capture instant used to land on the drift reading with
+    `_identity_evidence` never consulted — so where it would have answered
+    `disagrees` (the durable row naming `obj-a` against this write's `obj-b`) the
+    refuting evidence was discarded and TWO DIFFERENT RECORDS were absorbed as
+    one. Two different records CAN share an instant: `ts` is a per-record value
+    the EMISSION path supplies (`_journal_row` binds `record.get("ts")`, and
+    `_emit_event` accepts a `recorded_ts`, minting `now_iso()` only when none is
+    given — `sdk.py`), so nothing ties the instant to the record's identity — a
+    caller of that seam may hand one clock reading to several records, and two
+    independent mints can also land on the same microsecond. ⚠️ ITS COST WAS NOT
+    ONLY THE MISSING ERROR: the POSITION row was absorbed (append-only, it keeps
+    the first record's content) while the second record's LAYER rows were applied
+    and COMMITTED — the guard returned without raising, so the write reached its
+    own `commit()` — i.e. its content landed at the first record's position,
+    which is the mis-index shape `#9318` exists to stop.
+    ⛔ THE DRIFT READING IS THEREFORE GATED ON THE IDENTITY EVIDENCE (the option
+    B recommended on `#9318`, and the one taken): `disagrees` refuses; `agrees`
+    (the common re-derivation — same node id, moved payload), `one_sided` and
+    `none` keep the silent repair path, because refusing THOSE is what made every
+    position written before a payload-derivation change un-replayable (#12904
+    P0-1). The boundary is pinned in both directions by
+    `tests/test_9318_journal_collision.py`
+    (`test_a_same_capture_instant_pair_is_REFUSED_when_the_identities_disagree`,
+    `test_a_re_derived_record_replays_SILENTLY`,
+    `test_a_same_capture_pair_with_no_comparable_identity_stays_SILENT`,
+    `test_a_ONE_SIDED_identity_at_one_instant_stays_SILENT` — one leg per state,
+    so a future tightening that would break the state a reader expects to survive
+    reds on ITS leg rather than on the unit reads alone).
+    ⚠️ WHAT STILL CANNOT BE SEEN: a pair that shares an instant AND whose
+    identities do not CONTRADICT — `agrees` (a shared node coordinate, moved
+    payload), `one_sided` (exactly one side writes an identity) or `none` (no
+    COMMON comparable identity — neither side names one, each names only keys the
+    other does not, or both name one in scopes that cannot be paired, e.g. a
+    snapshot section on one side and the top level on the other)
+    — reads as drift, because a coordinate cannot identify a record and a
+    pairing that never happens cannot contradict. `#12894`'s journal IDENTITY in
+    the key removes that with the rest of the residual, because two journals can
+    then no longer meet at one position at all.
+    ⛔ The remaining false-red subset, named rather than implied — and it has THREE
+    shapes, not two. (a) A write with NO `ts` whose payload derivation has changed
     at a position an earlier derivation wrote: `COALESCE(..., now())` gives such a
     row a real `recorded_at` while this write has none to compare against, so the
     difference cannot be attributed to drift and is refused. (b) A record whose
     derivation MOVED its own `ts`: that takes the `recorded_at` arm and is
-    REFUSED, although it is one record re-derived, because the capture time is the
-    only signature a second journal has (P0-2). Refusing is the deliberate direction:
+    REFUSED, although it is one record re-derived, because before #9318's identity
+    gate the capture time was the only signature a second journal had (P0-2) —
+    and a moved `ts` is still refused on that ground alone, since a contradicting
+    identity needs a pair that AGREES on the instant to be seen at all. (c) A one-record re-derivation
+    that RE-KEYED a shared identity value at the SAME capture instant (#9318's
+    identity gate): `disagrees` refuses it, and the gate cannot separate a
+    re-keyed record from a second journal — the recorded line is the only
+    evidence, and it is the same evidence in both stories. Refusing is the deliberate direction:
     the alternative — treating an unexplained difference as drift — is the silent
     absorption this class was built to end. `#12894`'s journal IDENTITY in the
     key removes the whole residual, because two journals can then no longer meet
@@ -1121,9 +1195,17 @@ class JournalPositionCollision(RecordProjectionError):
                  event_type: Any, payload_digest: str, payload_bytes: int,
                  stored_event_type: Any, stored_payload_digest: str,
                  stored_payload_bytes: int,
-                 identity_state: str = "none",
-                 identity_detail: str | None = None,
-                 capture_state: str = "unknown") -> None:
+                 # ⛔ REQUIRED, no defaults (#9318 round 16). Both defaults used
+                 # to sit on states that RENDER A MEASURED FACT — `unknown`
+                 # prints "This write carries no `ts`" and `none` prints "no
+                 # identity key is comparable" — so a construction that omitted
+                 # them asserted a measurement nobody took (measured: a bare
+                 # construction about a record WITH a `ts` printed the `ts`-less
+                 # clause). A caller that genuinely could not read the state says
+                 # so; it cannot inherit one.
+                 identity_state: str,
+                 identity_detail: str | None,
+                 capture_state: str) -> None:
         self.org_id = org_id
         self.graph_id = graph_id
         self.seq = seq
@@ -1136,34 +1218,63 @@ class JournalPositionCollision(RecordProjectionError):
         #: ``agrees`` / ``disagrees`` / ``one_sided`` / ``none`` — what the
         #: identities both payloads carry say (:func:`_identity_evidence`). A
         #: mechanical FACT about the two payloads, appended to a diagnosis that
-        #: names both possible causes unconditionally. Never decides the refusal:
-        #: a content difference this write CANNOT attribute to drift refuses, and
-        #: this only says what the ids look
-        #: like. `agrees` does NOT mean "one record" — a shared `id` is a node
-        #: coordinate (see the class docstring).
+        #: names both possible causes unconditionally. ⛔ It decides ONE thing and
+        #: not the cause: `disagrees` is the gate on the DRIFT arm (#9318), so a
+        #: same-instant pair naming different identities refuses rather than
+        #: absorbing. It still does not name WHICH cause applies — a shared `id`
+        #: is a node coordinate, and even a contradiction is undecidable between
+        #: "a second journal" and "this record re-keyed since". `agrees` does NOT
+        #: mean "one record" — a shared `id` is a node coordinate (see the class
+        #: docstring).
         self.identity_state = identity_state
         #: ``differs`` / ``matches`` / ``unknown`` — whether the two sides were
         #: CAPTURED at the same instant (`recorded_at`, stamped by the journal, so
         #: a payload re-derivation preserves it). The mechanical half of the
         #: drift-vs-second-write split (#12904 P0-1), printed because it is what
-        #: makes the refusal checkable: `differs` is the shape of a second journal,
-        #: `unknown` is a write carrying no `ts` at all. Like ``identity_state`` it
-        #: is a FACT, never a cause.
+        #: makes the refusal checkable: `differs` says the surviving row names an
+        #: instant this write does not (a second journal's record there, or this
+        #: record's own `ts` moved by a derivation — see the class's false-red
+        #: shapes); `matches` says it names the SAME instant, so the capture-time
+        #: story cannot explain the refusal (a second record there, or this record
+        #: re-keyed); `unknown` is a write carrying no `ts` at all. Like
+        #: ``identity_state`` it is a FACT about the comparison; it does not choose
+        #: between the stories it lists.
         self.capture_state = capture_state
+        # ⛔ EVERY BRANCH GUARDS ITS DETAIL (#9318 round 18). `identity_detail` is
+        # typed `str | None`, and interpolating a missing one printed
+        # "they share None" / "they disagree on None" — a claim about the payloads
+        # that nobody measured, which is the sentence class the branch below was
+        # fixed for. A caller with no detail gets a statement about the READING.
         if identity_state == "agrees":
-            evidence = f"they share {identity_detail}"
+            evidence = (f"they share {identity_detail}" if identity_detail
+                        else "the identity readings agree")
         elif identity_state == "disagrees":
-            evidence = f"they disagree on {identity_detail}"
+            evidence = (f"they disagree on {identity_detail}" if identity_detail
+                        else "the identity readings contradict")
         elif identity_state == "one_sided":
             evidence = identity_detail or "only one side carries an identity"
-        else:
+        elif identity_state == "none":
             evidence = "no identity key is comparable between them"
+        # ⛔ NO DEFAULT SENTENCE FOR A STATE NOBODY ENUMERATED (#9318 round 17).
+        # The `else` this replaces printed `none`'s sentence for ANY other state
+        # and discarded the caller's detail — i.e. it asserted "no identity key is
+        # comparable" while the measurement it was handed said otherwise. That is
+        # the same defect the required-keyword constructor closes one level up, and
+        # the state it hits is exactly the one the gate's allow-list exists to
+        # refuse. So the caller's own reading is printed, and only a caller that
+        # supplied none gets a statement ABOUT the reading rather than a claim
+        # about the payloads.
+        else:
+            evidence = (identity_detail
+                        or f"the identity reading is {identity_state!r}")
         diagnosis = (
             f"either a DIFFERENT record claimed this position — a second "
             f"durable journal, a restore, a rotation, or a rebuild numbering "
             f"below the high-water mark — or this record's own derivation no "
-            f"longer produces what that row holds (a capture time it moved, or "
-            f"a payload written when this write carried no `ts`). The durable "
+            f"longer produces what that row holds (a derivation can move its "
+            f"capture time, re-key an identity, omit keys this write would "
+            f"carry, or produce a payload this write has no capture time to "
+            f"compare against). The durable "
             f"payload carries no record id, so the record cannot tell which; "
             f"{evidence}"
         )
@@ -1178,6 +1289,18 @@ class JournalPositionCollision(RecordProjectionError):
                 "This write and the surviving row were CAPTURED at different "
                 "times (`recorded_at`), which a re-derivation of the payload "
                 "alone does not change. "),
+            # ⛔ `matches` HAS A CLAUSE OF ITS OWN (#9318). Two things changed
+            # with the identity gate: this state became REACHABLE for a
+            # same-type refusal (before it, a same-type, same-instant pair always
+            # took the drift return), and for that pair the capture-time story is
+            # the ONLY one a reader would otherwise supply — while the arm's own
+            # facts exclude it. So the clause says what this state rules OUT; it
+            # names no cause in, which is why it does not choose between the two
+            # the diagnosis holds open.
+            "matches": (
+                "This write and the surviving row were CAPTURED at the same "
+                "instant (`recorded_at`), so a capture-time difference cannot "
+                "explain it. "),
             "unknown": (
                 "This write carries no `ts`, so its capture time cannot be "
                 "compared with the surviving row's. "),
@@ -1903,17 +2026,22 @@ def _complete(path: Path) -> bool:
 def _migrations_dir() -> Path:
     """The record's schema directory — the checkout first, the wheel second.
 
-    The repo checkout is the source of truth (a migration edit must be read as
-    edited), and the packaged copy is what an INSTALLED `tortoise` has: a wheel
-    ships no `supabase/` tree, so without the second location `table_columns()`
-    raised `RecordProjectionError` before a single statement and every armed
-    live write failed — the record empty, the gate green (#9231 review P2).
+    The repo checkout is PREFERRED, and the packaged copy is what an INSTALLED
+    `tortoise` has: a wheel ships no `supabase/` tree, so without the second
+    location `table_columns()` raised `RecordProjectionError` before a single
+    statement and every armed live write failed — the record empty, the gate
+    green (#9231 review P2). ⚠️ Since #4625 "preferred" is a RESOLUTION order,
+    not a per-call freshness guarantee: the resident schema is read once per
+    process, so an edit to these files is seen by the next RESOLUTION (a
+    redeploy, or `_release_schema_cache()`), not by the next record write — the
+    deployed image bakes them in (`migrations_source: "checkout"`).
 
     ⛔ ZERO ARGUMENTS, deliberately: `tests/test_health_build_identity_10447.py`
     patches this NAME with a zero-arg callable, and patch-by-name is the
     documented seam for "the migrations moved". Giving it parameters would make
     that seam raise `TypeError` from inside a plan build, so the freshness
-    question is answered elsewhere (see `jsonb_columns`) rather than here.
+    question is answered elsewhere (`_resident_entry` / `_release_schema_cache`)
+    rather than here.
     """
     repo = REPO_ROOT / "supabase" / "migrations"
     if _complete(repo):
@@ -1926,12 +2054,35 @@ def _migrations_dir() -> Path:
 
 
 def _read_migrations(migrations_dir: Path | None = None) -> str:
+    """The concatenated SQL only — `_read_migrations_state` carries the completeness."""
+    return _read_migrations_state(migrations_dir)[0]
+
+
+def _read_migrations_state(
+        migrations_dir: Path | None = None) -> tuple[str, bool]:
+    """The concatenated SQL, and whether EVERY registered migration was read.
+
+    ⛔ THE COMPLETENESS IS DECIDED BY THE SAME `exists()` THAT DECIDES WHETHER TO
+    READ (#4625 review, F1a). A separate `_complete()` call AFTER the read is a
+    check of a LATER instant than the read it certifies: one file appearing in
+    between makes it return True for a join that is still short. Measured on that
+    shape: nineteen files read, the twentieth copied in mid-call, `_complete()`
+    True — and the nineteen-file join was memoised as the process's schema,
+    freezing a column map missing that migration's columns with no error and no
+    production caller of the refresh verb (the row-drop class #9548 exists to
+    end). Deciding it here, per file, from the stat the read already performs,
+    costs nothing extra and cannot disagree with the bytes returned.
+    """
     base = migrations_dir or _migrations_dir()
-    return "\n".join(
-        (base / name).read_text(encoding="utf-8")
-        for name in RECORD_MIGRATIONS
-        if (base / name).exists()
-    )
+    parts: list[str] = []
+    complete = True
+    for name in RECORD_MIGRATIONS:
+        path = base / name
+        if not path.exists():
+            complete = False
+            continue
+        parts.append(path.read_text(encoding="utf-8"))
+    return "\n".join(parts), complete
 
 
 #: How many distinct migration fingerprints the parsed-schema cache holds.
@@ -1939,10 +2090,16 @@ def _read_migrations(migrations_dir: Path | None = None) -> str:
 #: Bounded because the process is long-lived and a test suite builds dozens of
 #: temporary migration trees; on overflow the whole cache is dropped rather than
 #: evicted one entry at a time, which is enough because the live set is tiny.
-#: ⛔ The population is NOT static: the key is `(tree, fingerprint)`, so a
-#: production process holds ONE entry while the migration files are unchanged and
-#: gains one more per distinct FILE STATE it observes — an edit, an addition, a
-#: removal. Stale states are exactly what the wholesale drop clears (#9558).
+#: ⛔ PRODUCTION HOLDS **ZERO** ENTRIES HERE (#4625). This map is reachable only by
+#: a caller that names an EXPLICIT migrations directory: the record write path
+#: (`migrations_dir=None`) reads the process's own schema from
+#: :data:`_RESIDENT_SCHEMA` and never touches this cache at all, so it gains no
+#: entry per file state — that per-file-state growth is exactly what #4625 removed
+#: from the serving thread.
+#: For those explicit-directory callers the population is NOT static: the key is
+#: `(tree, fingerprint)`, so one tree holds one entry per distinct FILE STATE it
+#: observes — an edit, an addition, a removal. Stale states are exactly what the
+#: wholesale drop clears (#9558).
 _SCHEMA_CACHE_LIMIT = 8
 
 #: `{(base, fingerprint): {"sql": str | None, "parsed": {name: result}}}` —
@@ -1951,17 +2108,100 @@ _SCHEMA_CACHE_LIMIT = 8
 _SCHEMA_CACHE: dict[tuple[str, tuple], dict[str, Any]] = {}
 _SCHEMA_CACHE_LOCK = threading.Lock()
 
+#: The process's RESIDENT schema — the ONE entry a record write reads (#4625).
+#:
+#: `{"entry": {"base": Path, "sql": …, "parsed": {…}}}` while resolved, empty
+#: before the first consult and after a refresh. Resolved ONCE and never
+#: revalidated per call, so a warm process pays ZERO filesystem operations on the
+#: migration files — not a `read_text`, not an `open`, not even a `stat` — for
+#: every record it writes. ⛔ THE KEY IS NOT A FINGERPRINT, on purpose: a
+#: fingerprint IS a `stat` pass, and #4625's production record is a write path
+#: that touched the filesystem at all — all TWENTY registered `.sql` files read
+#: inside a `replay_plan` on the single serving thread, inside a 52.406 s block
+#: (`RECORD_MIGRATIONS` is 20 entries at the deployed sha `e74cf1d13d`, measured).
+#: The freshness argument that used to justify the per-call cost — and how it is
+#: answered now — is at :func:`_schema_entry`.
+_RESIDENT_SCHEMA: dict[str, dict[str, Any]] = {}
+
 
 def _release_schema_cache() -> None:
-    """Drop the parsed-schema cache. The refresh the S6 pin needs (#9558).
+    """Drop every parsed schema, resident included. THE refresh verb (#9558).
 
-    The cache is invalidated by the migration FILES themselves (see
-    :func:`_schema_entry`), so nothing in production needs this: it exists so a
-    long-lived process that must PROVE a fresh read — and the test that asserts
-    a schema edit is seen — has a verb instead of a `del` on a private dict.
+    Two callers, one verb. A caller that names an explicit directory is
+    revalidated by the migration FILES themselves (see :func:`_schema_entry`),
+    so it needs nothing — but the RESIDENT entry that every production record
+    write reads is resolved once by design (#4625), so a long-lived process that
+    must PROVE a fresh read has to say so here. That is also what the pins that
+    assert a schema edit is seen use.
     """
     with _SCHEMA_CACHE_LOCK:
         _SCHEMA_CACHE.clear()
+        _RESIDENT_SCHEMA.clear()
+
+
+def _resident_entry() -> dict[str, Any]:
+    """The schema entry for the migrations THIS PROCESS serves, resolved once.
+
+    The single entry the record write path reads (#4625). It holds the resolved
+    directory, the concatenated SQL and every parse of it, exactly like a
+    fingerprint entry — the only difference is that nothing re-checks the files
+    after the first consult.
+
+    ⚠️ `_migrations_dir()` is called INSIDE the lock and exactly once per
+    RESOLUTION (not once per process, and never per record): it walks the
+    candidate locations IN ORDER and stops at the first complete one
+    (:func:`_complete` is an `exists()` per registered migration — measured, 20 on
+    a checkout deployment, which never probes the packaged copy because the repo
+    tree answers first), so calling it per record was itself part of the measured
+    cost. Other callers
+    resolve it independently — `tortoise/hosted_api.py` does at IMPORT time for
+    `/health`'s `migrations_source`/head pair (#10447), `column_types(None)`,
+    `_read_migrations(None)` and both `RecordProjectionError` message paths do at
+    their own call sites — which is fine (it is a cheap resolution, and none of
+    them is the record write), but "exactly once per process" was simply false. It stays a zero-argument, patch-by-name seam for
+    `tests/test_health_build_identity_10447.py`; a patched resolver is honoured
+    by the NEXT resolution, i.e. after :func:`_release_schema_cache`.
+
+    ⚠️ AN ABSENT-OR-INCOMPLETE SCHEMA DOES SELF-HEAL HERE, and the cost of that is
+    BOUNDED PER CONSULT BUT NOT PER PLAN — stated no wider than the code, because
+    an earlier revision of this paragraph said "bounded" and that read as though a
+    whole plan paid it once. `_entry_sql_state` memoises a read only when every registered
+    migration was actually read, so neither a total absence nor a
+    PARTIALLY-present tree is frozen — a partial tree is the silent shape (the
+    read SKIPS absent files, so the join is non-empty and simply short), and
+    freezing it would hand the record write a column map missing the absent
+    migration's columns, the row-drop class #9548 exists to end. An
+    absence→appear (or incomplete→complete) transition **within the directory this
+    entry resolved** is therefore seen by the very next consult, kept because the
+    alternative is a permanent, self-inflicted `RecordProjectionError` (or a
+    silently short map) on the record write path with no production caller for the
+    refresh verb to cure it (#4625 review).
+    ⛔ STATED NO WIDER THAN THE CODE: the DIRECTORY is bound once, at the first
+    consult (`_migrations_dir()` below), so this is NOT the pre-#4625 self-heal in
+    full — that re-resolved the directory per consult. A process whose first
+    consult found NEITHER location complete is bound to the repo path until a
+    refresh, so a packaged copy that becomes complete later is not picked up (and
+    the process keeps re-reading per consult while the repo tree stays incomplete).
+    No production shape is known to reach it — both resolver candidates are
+    rebuilt/installed before a process consults them — and it is disclosed rather
+    than closed because closing it means a per-consult resolver probe, which is the
+    `stat` pass #4625 exists to remove.
+    While the tree is not complete the process pays one read per CONSULT, and a
+    consult is not one per plan: `table_columns`/`refused_props_names` are read
+    once per plan, while `jsonb_columns` is read once per BOUND STRING PARAMETER
+    (`_jsonb_or_scalar`) — so on a degraded tree that leg re-reads the present
+    files per parameter. Its PARSE is cached per SQL text (see
+    :func:`jsonb_columns`), which is what keeps an incomplete tree from
+    re-parsing once per parameter, but the READ is not avoided: this branch trades
+    it for the self-heal. Once a COMPLETE set is readable the read stops too and
+    the zero-filesystem-operations property holds from then on.
+    """
+    with _SCHEMA_CACHE_LOCK:
+        entry = _RESIDENT_SCHEMA.get("entry")
+        if entry is None:
+            entry = {"base": _migrations_dir(), "sql": None, "parsed": {}}
+            _RESIDENT_SCHEMA["entry"] = entry
+        return entry
 
 
 def _migrations_fingerprint(base: Path) -> tuple:
@@ -1971,6 +2211,13 @@ def _migrations_fingerprint(base: Path) -> tuple:
     `RECORD_MIGRATIONS` order. This is what makes the cache below safe to keep:
     the parse is reused only while every file it was built from is, as far as the
     filesystem can cheaply say, the file that is there now.
+
+    ⛔ IT IS ONLY CONSULTED FOR AN EXPLICITLY NAMED DIRECTORY (#4625). The
+    process's own RESIDENT schema (:func:`_resident_entry`) is never
+    fingerprinted, because the fingerprint is itself a `stat` of every file — and
+    the defect measured was a write path that touched the filesystem at all, not
+    one that touched it expensively. See :func:`_schema_entry` for what carries
+    freshness there and what was given up.
 
     WHY IT IS SUFFICIENT — and exactly how far it reaches. The surface this
     reader can be invalidated BY is the CONTENT of the files it parses: the
@@ -2010,7 +2257,9 @@ def _migrations_fingerprint(base: Path) -> tuple:
     rejected — with the arithmetic quoted from the SAME measurement, because an
     earlier revision of this docstring compared the digest against one pass
     instead of against the win: one fingerprint pass is 0.160–0.169 ms (`fingerprint-cost.json`),
-    blake2b over the same fifteen files (129,355 bytes) is 0.543–0.592 ms
+    blake2b over the same files is 0.543–0.592 ms (measured over the FIFTEEN
+    registered at the #9558 head, 129,355 bytes; `RECORD_MIGRATIONS` is twenty at
+    this head, so both sides of the comparison scale with the population)
     (`fingerprint-cost.json` — min and mean, the same convention as the pass's
     0.160–0.169), and the cached read it
     would guard saves ~1.2 ms PER CONSULT (uncached `table_columns()` 1.546–1.588
@@ -2038,9 +2287,14 @@ def _migrations_fingerprint(base: Path) -> tuple:
         try:
             info = (base / name).stat()
         except OSError:
-            # Absent is a fact worth fingerprinting: `table_columns` raises on a
-            # missing schema and must re-raise on every call, never serve a
-            # cached "complete" map after a file disappears.
+            # Absent is a fact worth fingerprinting: an EXPLICIT-directory entry
+            # keyed on this fingerprint must MISS when a file disappears, so a
+            # caller that sees a removal never serves a cached "complete" map.
+            # ⚠️ That is the explicit-directory mode only. The RESIDENT entry is
+            # resolved once and NEVER revalidated (`_RESIDENT_SCHEMA`), so a file
+            # disappearing under it is NOT observed — by design, and the reason
+            # every resident reader gates its memo on a completeness flag and
+            # `table_columns` re-reads while the tree is incomplete.
             entries.append((name, None))
             continue
         entries.append((name, info.st_mtime_ns, info.st_size, info.st_ino,
@@ -2049,13 +2303,44 @@ def _migrations_fingerprint(base: Path) -> tuple:
 
 
 def _schema_entry(migrations_dir: Path | None) -> dict[str, Any]:
-    """The cache entry for `migrations_dir`'s CURRENT contents (#9558).
+    """The cache entry for the schema being read (#9558, #4625).
+
+    TWO KINDS OF READER, TWO INVALIDATION COSTS, AND THE SPLIT IS THE FIX.
+
+    * `migrations_dir is None` — "the schema THIS PROCESS serves", which is what
+      every production record write asks for. Resolved ONCE
+      (:func:`_resident_entry`) and never revalidated per call, so the write path
+      performs NO filesystem operation on the migration files at all: no
+      `read_text`, no `open`, no `stat`, no directory probe. The deployed image
+      bakes these files in (`migrations_source: "checkout"` in the same
+      `/health` payload), so re-reading them per record buys only the promise of
+      seeing an edit that a redeploy would deliver anyway.
+    * an EXPLICIT directory — a caller asking about THAT tree, now. Every test
+      and every tool. Keyed on the file fingerprint, so an edit, an addition or
+      a removal is a cache MISS with no refresh verb needed. This is the mode
+      the S6 pins drive and their guarantee is unchanged (#9558).
+
+    ⛔ WHAT USED TO CARRY THE FRESHNESS, AND WHY IT IS NOW A VERB. The promise
+    "a migration landing underneath a running process is seen without a restart"
+    was carried by a 5 s TTL on the `jsonb` map and by the fingerprint pass on
+    this one. Both ran ON THE WRITE PATH; #4625 is the production record of what
+    that costs — the TTL arm was caught reading `.sql` files inside a
+    `replay_plan` on the single serving thread, inside a 52.406 s loop block,
+    with customers refused in the same window. A refresh is therefore something
+    a caller ASKS for, and there is exactly ONE verb for seeing an edit:
+    `_release_schema_cache()`. ⛔ `_jsonb_cache_clear()` is NOT its second
+    spelling — every resident reader parses the entry's memoised SQL, so popping
+    the `jsonb` view re-parses THE SAME BYTES and an edit stays invisible. What is
+    lost is bounded and stated: an edit to the files of a RUNNING process is seen
+    by its next resolution, not by its next record.
 
     One stat pass (:func:`_migrations_fingerprint`) replaces "read and
-    regex-parse fifteen migration files" — measured at 1.546–1.588 ms per call
-    (median) against a warm page cache, which the live record door paid ONCE PER JOURNAL RECORD
+    regex-parse twenty migration files" — measured at 1.546–1.588 ms per call
+    (median, when the population was fifteen) against a warm page cache — which the live record door paid ONCE PER PLAN
     (`replay_plan` calls :func:`table_columns` and :func:`refused_props_names`
-    for every record).
+    once, BEFORE its record loop — `record_projection.py`'s `columns = table_columns()`
+    / `refused = refused_props_names()`). It is still exactly that for an explicit
+    directory; it is now zero for the resident one.
 
     ⚠️ The lock guards the DICT, not the entries. `entry["sql"]` and
     `entry["parsed"][…]` are filled OUTSIDE it — deliberately, and only because
@@ -2068,7 +2353,9 @@ def _schema_entry(migrations_dir: Path | None) -> dict[str, Any]:
     this comment is the reason the omission is safe today, not a licence to
     copy it.
     """
-    base = migrations_dir or _migrations_dir()
+    if migrations_dir is None:
+        return _resident_entry()
+    base = migrations_dir
     key = (str(base), _migrations_fingerprint(base))
     with _SCHEMA_CACHE_LOCK:
         entry = _SCHEMA_CACHE.get(key)
@@ -2080,13 +2367,70 @@ def _schema_entry(migrations_dir: Path | None) -> dict[str, Any]:
         return entry
 
 
-def _entry_sql(entry: dict[str, Any]) -> str:
-    """The concatenated migration SQL for `entry`, read at most once per file set."""
-    sql = entry["sql"]
-    if sql is None:
-        sql = _read_migrations(entry["base"])
-        entry["sql"] = sql
-    return sql
+def _entry_sql_state(entry: dict[str, Any]) -> tuple[str, bool]:
+    """The concatenated migration SQL for `entry`, and whether it is COMPLETE.
+
+    ⛔ ONLY A COMPLETE READ IS MEMOISED, AND THAT IS THE ONLY THING THE CACHE
+    TRUSTS (#4625 review, F1). ⚠️ `complete` is NOT "a property of this call's own
+    read" — on a cache hit there is no read here at all, and the flag is `True`
+    because `entry["sql"]` is only ever ASSIGNED on the complete branch; see "THE
+    FLAG CERTIFIES THE BYTES RETURNED" below, which is the corrected statement.
+    `_read_migrations_state` skips every
+    absent file, so the read is lossy in two directions: total absence yields
+    `""`, and a tree that is PARTIALLY present yields a non-empty join of only the
+    files that happened to be there. An entry that memoised either would freeze it
+    for the life of the process — every later `table_columns()` raising without
+    touching the disk (total absence), or answering a map silently short of the
+    migrations that were missing (partial), which is the row-drop class #9548
+    exists to end. The only cure would be `_release_schema_cache()`, which has no
+    production caller, and pre-#4625 the next consult healed because the entry was
+    keyed on a fingerprint that MOVED.
+
+    ⛔ THE FLAG CERTIFIES THE BYTES RETURNED, NOT WHO READ THEM. When this call
+    performs the read it is that read's completeness; when the entry already holds
+    the SQL it is `True` because a COMPLETE read is the only thing ever memoised
+    there — so the bytes returned are the certified ones, which is exactly what a
+    caller deriving an answer FROM THEM needs. (An earlier revision of this
+    paragraph claimed the flag was "this call's, not the entry's", which is FALSE
+    for the memoised branch: no read happens there at all.)
+    ⛔ AND EVERY RESIDENT READER PARSES THESE SAME BYTES — not merely the same
+    FILES. What is stored here is the COMMENT-STRIPPED text
+    (:func:`_strip_sql_comments`), and the column map, the refusal carve-out and
+    the `jsonb` name set all parse that one string. ⛔ Stripping at the STORE, not
+    at each parser, is load-bearing: a record migration carries its DOWN direction
+    in comments, and `_ALTER_ADD_COLUMN_RE` is `re.S`, so a commented
+    `-- ALTER TABLE public.point ADD COLUMN … jsonb;` is a live match for a parser
+    that reads raw text and not for one that strips. Measured on that shape:
+    `table_columns()` kept the column while `jsonb_columns()` had no such name and
+    `_jsonb_or_scalar` bound the value as a RAW string — the `22P02` row-drop
+    class, from two readers disagreeing about PRE-PROCESSING rather than about the
+    tree. Nothing else reads `entry["sql"]`, and on the current tree the parse
+    payloads are identical either way (verified), so this removes the class without
+    moving an answer.
+
+    The healthy path is untouched: a first read that finds a complete tree still
+    memoises, so a warm process keeps its zero-filesystem-operations property.
+    The explicit-directory mode is unaffected in the direction that matters: its
+    entry is keyed on the migration fingerprint (`_schema_entry`), so an
+    edit/addition/removal is a cache MISS there whether or not this is memoised.
+    """
+    memoised = entry["sql"]
+    if memoised is not None:
+        return memoised, True
+    sql, complete = _read_migrations_state(entry["base"])
+    # ⛔ STRIP ON BOTH BRANCHES, and return exactly what a warm call would return.
+    # Two divergences hide here and both were measured: returning the RAW read
+    # while storing the stripped form made the cold parse differ from every warm
+    # one, and returning raw on the INCOMPLETE branch gave the partially-present
+    # tree a different TEXT than the complete one — on that path a commented
+    # `-- ALTER TABLE … ADD COLUMN … jsonb;` (a record migration's DOWN direction,
+    # and `_ALTER_ADD_COLUMN_RE` is `re.S`) was read as its UP, by all three
+    # readers at once. Pre-#4625 the `jsonb` reader stripped per file and did not
+    # have this bug; the partial path must not reintroduce it.
+    stripped = _strip_sql_comments(sql)
+    if complete:
+        entry["sql"] = stripped
+    return stripped, complete
 
 
 def _parse_record_tables(sql: str) -> dict[str, frozenset[str]]:
@@ -2255,39 +2599,115 @@ _ALTER_COLUMN_TYPE_RE = re.compile(
     re.S | re.I)
 
 
-#: How long a parsed jsonb map may be reused, in seconds. `_jsonb_or_scalar`
-#: runs once per string parameter of EVERY statement, so an un-memoised parse
-#: measured 2.71 ms and made a 50-record `replay_plan` take 1182 ms instead of
-#: 5.8 ms — a ~200x regression on the SYNCHRONOUS capture path, which §17 forbids
-#: the seam from adding.
-#:
-#: ⛔ TWO CACHES, TWO INVALIDATION COSTS, CHOSEN BY CALL FREQUENCY (#9558).
-#: `table_columns()` / `refused_props_names()` are read ONCE PER RECORD by
-#: `replay_plan`, so they are keyed on the migration files' own fingerprint
-#: (:func:`_schema_entry`) — exact invalidation, no window, at the price of one
-#: `stat` pass per call, which a per-record read can afford. This map is read
-#: ONCE PER STRING PARAMETER, where even that `stat` pass would be a regression,
-#: so it is BOUNDED by a TTL instead: a migration landing while the process runs
-#: is seen within :data:`_JSONB_CACHE_TTL_SECONDS` at the cost of a clock read.
-#: The invariant both keep is the one that matters (`supabase/migrations` is
-#: applied by a workflow separate from the app deploy, so a long-lived process
-#: must never keep answering a map it parsed before a migration landed): a NEW
-#: `jsonb` column would re-open the 22P02 row drops, and a `jsonb→text`
-#: NARROWING would JSON-quote strings bound to a now-`text` column with no error
-#: and no counter.
+#: ⛔ THREE READERS, ONE RESIDENT ENTRY (#9558, #4625). `table_columns()` / `refused_props_names()` are read ONCE PER BATCH by
+#: `replay_plan`, and `jsonb_columns()` is read once per string PARAMETER — but
+#: all three answer from the process's RESIDENT schema
+#: (:func:`_resident_entry`): resolved once, then zero filesystem operations per
+#: call. ⛔ WHAT FRESHNESS REMAINS, STATED NO WIDER THAN THE CODE (#4625 review):
+#: an edit to the migration FILES of a running process is NEVER seen by that
+#: process — there is no per-call `stat` and no TTL left to notice it, so an
+#: already-resolved entry answers from its first parse for the life of the
+#: process. What is guaranteed is narrower and is the reason that is acceptable:
+#: (a) the migrations are baked into the deployed image (`migrations_source:
+#: "checkout"`), so an edit is a redeploy there; (b) an ABSENT or
+#: PARTIALLY-PRESENT schema is not memoised, so absence→appear AND
+#: incomplete→complete heal on the next consult (:func:`_entry_sql_state` /
+#: :func:`_read_migrations_state` gate the SQL memo on a per-FILE completeness
+#: flag — every registered migration actually read — so a PARTIAL tree is re-read
+#: per consult instead of freezing a silently SHORT map; and
+#: :func:`table_columns` / :func:`refused_props_names` / :func:`jsonb_columns`
+#: each gate their own memo on the completeness of the read behind it);
+#: and (c) a caller that must SEE an edit has a verb — `_release_schema_cache()`,
+#: which drops the SQL, the column map and every parse together. ⛔
+#: `_jsonb_cache_clear()` is NOT an interchangeable spelling of it, and since the
+#: resident `jsonb` reader parses the SAME memoised SQL as the other two it no
+#: longer even refreshes its own view: popping that memo forces a RE-PARSE OF THE
+#: SAME BYTES, so after an edit it returns the unchanged answer with no signal that
+#: nothing was refreshed (measured: after an `ADD COLUMN … jsonb` and an
+#: `_jsonb_cache_clear()`, both the name set AND the column map still lack the
+#: column, while `_declared_types_for_dir(tree)` has it; only
+#: `_release_schema_cache()` makes either see it). It exists so a test or tool can
+#: re-derive the encoding view without disturbing anything else; anything that must
+#: RE-RESOLVE the schema calls `_release_schema_cache()`. The earlier wording in this block ("The map cannot go stale
+#: mid-process") was wider than the code and is corrected here rather than
+#: deleted, because the invariant it once carried is worth answering in place:
+#: *"`supabase/migrations` is applied by a workflow separate from the app deploy,
+#: so a long-lived process must never keep answering a map it parsed before a
+#: migration landed"*. Both halves now measure differently — the DEPLOY half is
+#: real (`.github/workflows/supabase-deploy.yml` does apply migrations in a run
+#: separate from `deploy-hosted.yml`), but the SKEW it describes is between the
+#: database and the files this reader parses, and those files come from the
+#: process's own IMAGE (`migrations_source: "checkout"` names the image, not the
+#: DB). A migration landing in Postgres cannot rewrite the image's files under a
+#: running process, so this cache does not widen that skew: it is a code-level
+#: read of code-shipped DDL either way. A deployment that mounts a mutable
+#: checkout is the one shape where that stops holding, and it refreshes by
+#: redeploying like the image does.
+#: ⚠️ IT USED TO BE A 5 s TTL, and #4625 is the measurement that retired it: the
+#: TTL expiring under load put a 20-file `read_text` sweep inside `replay_plan`
+#: on the single serving thread. A "cheap" expiry is not cheap when the work
+#: behind it is a file read.
 #:
 #: ⛔ NOT A `ContextVar` PER PLAN BUILD, which would have no window at all: this
 #: module is FORBIDDEN an ambient carrier — `tests/test_record_projection.py::
 #: test_this_module_has_no_ambient_tenant_READER` reads `contextvars` itself as
 #: ambient state, because a value that outlives a call is one value for every
 #: tenant the process serves.
-_JSONB_CACHE_TTL_SECONDS = 5.0
-_JSONB_CACHE: dict = {"at": float("-inf"), "names": frozenset()}
 
 
 def _jsonb_cache_clear() -> None:
-    """Drop the TTL memo (for a caller that changed the migrations under us)."""
-    _JSONB_CACHE.update({"at": float("-inf"), "names": frozenset()})
+    """Drop the memoised `jsonb` name map. NOT a refresh verb — see below.
+
+    ⛔ THIS DOES NOT MAKE AN EDIT VISIBLE. Every resident reader parses the schema
+    entry's memoised SQL, so dropping the `jsonb` view makes `jsonb_columns()`
+    RE-PARSE THE SAME BYTES and answer what it answered before (measured: after
+    `ADD COLUMN … jsonb` and a clear, the column is absent from BOTH
+    `jsonb_columns()` and `table_columns()`, while `_declared_types_for_dir(tree)`
+    has it; only :func:`_release_schema_cache` makes either see it). The one verb
+    for seeing an edit is that one.
+
+    The map is memoised on the RESIDENT entry, so that is what this drops; the
+    loop over `_SCHEMA_CACHE` is belt-and-braces for an explicit-directory entry
+    that ever memoises one. ⚠️ None does today, and the reason is NOT a fingerprint
+    key: `jsonb_columns(dir)` parses the directory directly on every call
+    (`_jsonb_columns_for_dir`), never touching `_schema_entry` or
+    `_migrations_fingerprint` — measured: with `_migrations_fingerprint` stubbed
+    to raise, `jsonb_columns(dir)` still answers while `table_columns(dir)` raises.
+    So the loop is defensive in the strict sense: there is no such entry to find.
+    Cheap and idempotent: it removes computed results, never the file state they
+    were derived from.
+
+    ⚠️ LAST-WRITER-WINS, unlike :func:`_release_schema_cache`. A reader that
+    computed the map outside the lock re-assigns it after this `pop`, so a clear
+    racing a reader can resurrect the pre-clear parse; `_release_schema_cache`
+    cannot, because it DETACHES the entry the reader is filling. Neither verb has
+    a production caller, so this is a tests-and-pins cost — but the two verbs are
+    not equally safe and pretending otherwise is how a test verb becomes a
+    production promise.
+
+    Nothing in production calls it (the deployed schema is immutable); it is a
+    RESET for pins, so that dropping the derived view does not have to be a `del`
+    on a private dict. ⛔ A process — or a pin — that must PROVE a fresh read asks
+    :func:`_release_schema_cache`, the one verb that can see an edit; this one
+    re-parses the same certified bytes and cannot. The pin that asserts an edit is
+    seen is `tests/test_9548_record_search_keys_shape.py::test_a_synthetic_tree_reaches_the_forward_and_fail_closed_arms`,
+    which drives the EXPLICIT-DIRECTORY path's per-call re-read and never calls
+    this function at all — this function is only a `finally:` reset in the
+    parse-CONT pin beside it, which makes no edit-visibility assertion — and
+    `tests/test_4625_schema_reads_off_write_path.py::test_the_jsonb_reset_cannot_make_an_edit_visible`
+    pins that difference on the RESIDENT path, so the sentence above is
+    executable rather than asserted.
+    """
+    with _SCHEMA_CACHE_LOCK:
+        resident = _RESIDENT_SCHEMA.get("entry")
+        if resident is not None:
+            resident["parsed"].pop("jsonb_columns", None)
+            # …and the SQL-keyed memo the incomplete branch uses (#4625): leaving
+            # it behind would let the next consult sit on a stale answer.
+            resident["parsed"].pop("jsonb_columns_partial", None)
+        for entry in _SCHEMA_CACHE.values():
+            entry["parsed"].pop("jsonb_columns", None)
+            entry["parsed"].pop("jsonb_columns_partial", None)
 
 
 def _scan_sql(sql: str):
@@ -2439,11 +2859,21 @@ def _strip_sql_comments(sql: str) -> str:
 def _declared_types_for_dir(migrations_dir: Path) -> dict[str, dict[str, str]]:
     """`{table: {column: declared_type}}` for ONE migrations directory.
 
-    THE one parse. Every reader of a column's DECLARED type answers through this
-    function — `column_types()` (the whole map, for the #11075 contract pin) and
-    `jsonb_columns()` (the `jsonb` names, for the #9548 encoding rule) are two
-    VIEWS of it, so the encoding and the pin can never disagree about what the
-    schema says.
+    THE one parse over the MIGRATIONS DIRECTORY. `column_types()` (the whole map,
+    for the #11075 contract pin) and `jsonb_columns(migrations_dir=…)` (the
+    explicit-directory mode) answer through it, and its result is what
+    :func:`_declared_types_from_chunks` produces from one chunk per file.
+
+    ⛔ IT IS NOT "the one parse every reader answers through": the RESIDENT readers
+    parse the schema entry's memoised, comment-stripped SQL through
+    :func:`_declared_types_from_chunks` instead, and that is deliberate — all three
+    must parse the SAME text or they can disagree. The consequence is stated rather
+    than denied: this function RE-READS the files on every call, so on a resolved
+    resident entry an edit can be visible here and not there until
+    `_release_schema_cache()`. That is the documented trade (`_schema_entry`), and
+    `#11075`'s pin is a per-call CONTRACT read, not the encoder's source of truth;
+    the encoder and the column map, which must never disagree, both come from the
+    certified SQL.
 
     Three statement shapes, in file order (append-only history: the LAST
     declaration wins, which is the rule `key_properties()` applies):
@@ -2472,13 +2902,49 @@ def _declared_types_for_dir(migrations_dir: Path) -> dict[str, dict[str, str]]:
 
     Comments are stripped first (:func:`_strip_sql_comments`), so a migration's
     recorded DOWN direction cannot be read as its UP.
+
+    ⚠️ NO COMPLETENESS FLAG IS RETURNED, and that is deliberate (#4625 review):
+    this reader has NO memo, so there is nothing a short answer could be stored
+    under. The completeness the F2 argument is about is the RESIDENT path's, and
+    it is decided AND consumed there — :func:`_entry_sql_state` returns
+    `(sql, complete)` from the same `exists()` that decided whether to read, so a
+    partial tree is never memoised as a short join. A `(map, complete)` tuple
+    here would have no consumer: both call sites of this view take the map alone.
     """
-    found: dict[str, dict[str, str]] = {}
+    chunks: list[str] = []
     for name in RECORD_MIGRATIONS:
         path = migrations_dir / name
         if not path.exists():
             continue
-        sql = _strip_sql_comments(path.read_text(encoding="utf-8"))
+        chunks.append(_strip_sql_comments(path.read_text(encoding="utf-8")))
+    return _declared_types_from_chunks(chunks)
+
+
+def _declared_types_from_chunks(chunks: list[str]) -> dict[str, dict[str, str]]:
+    """THE parse, over already comment-stripped SQL chunks in file order.
+
+    One implementation serves the DIRECTORY reader and the RESIDENT one (#4625
+    review, fourth round). The resident `jsonb_columns()` cannot afford a second,
+    independent parse: it and `table_columns()`/`refused_props_names()` would then
+    read DIFFERENT things — the others answer from the schema entry's memoised
+    SQL, while a re-reading jsonb reader sees an edited or removed file — and the
+    two could disagree about a column's declared type with nothing red. That
+    disagreement is the `22P02` row-drop class this module documents: the column
+    map keeps the column (so the writer puts the value in a column) while the
+    `jsonb` name set has lost it (so the value is bound UNENCODED).
+
+    ⛔ `chunks` is a LIST so the caller controls the boundaries: the directory
+    reader passes ONE CHUNK PER FILE (comments stripped per file, which is what a
+    migration's DOWN direction requires), the resident reader passes the whole
+    certified SQL as ONE chunk (already joined, stripped once). The two are
+    equivalent for the append-only history here — a comment cannot span a file
+    boundary, and a global position ordering is the file ordering the loop below
+    already relies on — and `tests/test_4625_schema_reads_off_write_path.py` pins
+    them EQUAL on the real tree, so a future divergence reds instead of
+    silently changing how one column is encoded.
+    """
+    found: dict[str, dict[str, str]] = {}
+    for sql in chunks:
         # (position, table, column, type-or-None-for-a-drop)
         ops: list[tuple[int, str, str, str | None]] = []
         for match in _TABLE_RE.finditer(sql):
@@ -2551,8 +3017,16 @@ def column_types(migrations_dir: Path | None = None) -> dict[str, dict[str, str]
     type has now refused its producer's value twice (#9264 `jsonb` ← integer,
     #10593 `jsonb` ← the graph's flat string), both times dropping the row while
     the journal stayed intact and `/health` read `ok: true`. This function is
-    what a pin compares the writer's BOUND VALUE against, and it answers from
-    the same parse the writer's own `jsonb` encoding uses.
+    what a pin compares the writer's BOUND VALUE against. ⛔ It does NOT answer
+    from the same parse the writer's `jsonb` encoding uses on the default path:
+    this one RE-READS the directory per call, while the writer's map comes from the
+    resident entry's memoised SQL. Both run the SAME parser
+    (:func:`_declared_types_from_chunks`), so the ANSWERS cannot differ for one
+    tree state — but on a process whose entry is already resolved, an edit is
+    visible here and not there until `_release_schema_cache()` (measured: append
+    `ALTER TABLE … ADD COLUMN delta_probe jsonb` and this reports it while the
+    encoder does not). That is the documented trade, and it is where a contract pin
+    and the encoder can part company.
     Parsed, never restated — a hand-copied type table is a second declaration of
     the schema, and the second declaration is the one that goes stale. The three
     shapes (CREATE TABLE, ADD COLUMN, ALTER COLUMN … TYPE) and the widened
@@ -2561,12 +3035,14 @@ def column_types(migrations_dir: Path | None = None) -> dict[str, dict[str, str]
 
     ⛔ NOT CACHED, and that is a CALL-FREQUENCY decision rather than an oversight
     (#9558): this is a contract read a pin performs, not a per-record read. The
-    two readers `replay_plan` drives once per record — `table_columns()` and
-    `refused_props_names()` — ARE cached on the migration files' fingerprint
-    (:func:`_schema_entry`); the map that runs once per string PARAMETER
-    (`jsonb_columns`) is TTL-bounded by `_JSONB_CACHE_TTL_SECONDS`. Caching this
-    one would buy nothing measured and add a third invalidation rule to keep
-    correct.
+    readers `replay_plan` drives per batch — `table_columns()` and
+    `refused_props_names()` — and the map that runs once per string PARAMETER
+    (`jsonb_columns`) all answer from the process's RESIDENT schema
+    (:func:`_resident_entry`), resolved once and never re-read ONCE THAT READ
+    FOUND A COMPLETE TREE — an ABSENT or PARTIALLY-present tree is re-read on
+    every consult so it can self-heal (:func:`_resident_entry`'s own note, and the
+    two `…_heals_without_the_refresh_verb` pins). Caching this one would buy
+    nothing measured and add a third invalidation rule to keep correct.
     """
     return _declared_types_for_dir(migrations_dir or _migrations_dir())
 
@@ -2592,21 +3068,64 @@ def jsonb_columns(migrations_dir: Path | None = None) -> frozenset[str]:
 
     ⛔ RE-PARSING PER PARAMETER IS NOT AN OPTION: `_jsonb_or_scalar` runs once per
     string parameter of every statement, so an un-memoised parse is the whole
-    cost of a plan build. The answer is memoised for
-    :data:`_JSONB_CACHE_TTL_SECONDS` — long enough that a plan (or a burst of
-    writes) parses once, short enough that a migration landing while the process
-    runs is seen without a restart. `table_columns()` is CACHED on the same
-    migration fingerprint (:func:`_schema_entry`) — it is a per-RECORD read, so
-    it pays a stat pass — while this one is TTL-bounded; two caches, two
-    invalidation costs, stated at the constant rather than implied.
+    cost of a plan build. The answer is memoised ON THE PROCESS'S RESIDENT SCHEMA
+    (:func:`_resident_entry`) — parsed at most once per process, then zero
+    filesystem operations per call ONCE A COMPLETE SET WAS READABLE (an ABSENT or
+    PARTIALLY-present tree is re-READ per consult so it can self-heal — the PARSE
+    is reused while the bytes are unchanged, keyed on the SQL text — pinned by
+    `test_a_partial_jsonb_read_does_not_freeze_the_name_set`). ⛔ `_jsonb_cache_clear()`
+    drops ONLY this memo, and because this reader now parses the schema entry's
+    certified SQL, dropping it re-parses THE SAME BYTES: it is not a way to see an
+    edit. `_release_schema_cache()` is. ⛔ IT WAS A 5 s TTL UNTIL #4625, and the TTL is the defect: an expiry
+    under load re-read and re-parsed TWENTY `.sql` files INSIDE `replay_plan`, on
+    the single serving thread, which is what the production stack caught
+    (`_jsonb_or_scalar` → `jsonb_columns` → `_jsonb_columns_for_dir` →
+    `_declared_types_for_dir` → `pathlib.read_text`). A bounded window is only
+    cheap when the work behind it is cheap; this work is a file read.
     """
     if migrations_dir is not None:
         return _jsonb_columns_for_dir(migrations_dir)
-    now = time.monotonic()
-    if now - float(_JSONB_CACHE["at"]) < _JSONB_CACHE_TTL_SECONDS:
-        return _JSONB_CACHE["names"]
-    names = _jsonb_columns_for_dir(_migrations_dir())
-    _JSONB_CACHE.update({"at": now, "names": names})
+    entry = _resident_entry()
+    names = entry["parsed"].get("jsonb_columns")
+    if names is not None:
+        return names
+    # ⛔ THE PARSE IS CACHED PER SQL TEXT, NOT ONLY PER COMPLETE ENTRY (#4625
+    # review). This reader is consulted once per BOUND STRING PARAMETER
+    # (`_jsonb_or_scalar`), and on an ABSENT/PARTIAL tree the SQL is deliberately
+    # NOT memoised — so without this the parse ran once per parameter, per record,
+    # inside `replay_plan`. Measured on a tree missing one migration: 0.854 s for
+    # 20 records against 0.025 s on the complete tree (~34x), 40 parses for 20
+    # records — the stack shape #4625 exists to remove, reintroduced on the branch
+    # that self-heals. Keying on the SQL STRING keeps the self-heal: a new read
+    # yields a new string, so the cache misses and the answer is recomputed.
+    sql, complete = _entry_sql_state(entry)
+    # ⛔ `sql` is already comment-stripped by `_entry_sql_state`, and the other two
+    # readers parse that same string — do NOT strip again here, or this reader sees
+    # different TEXT than they do (the divergence the freshness block measures).
+    partial_memo = entry["parsed"].get("jsonb_columns_partial")
+    if sql and partial_memo is not None and partial_memo[0] == sql:
+        return partial_memo[1]
+    declared = _declared_types_from_chunks([sql]) if sql else {}
+    if not declared:
+        raise RecordProjectionError(
+            "the record schema is not on disk — no CREATE TABLE for any "
+            f"record table was found in {entry['base']}. The jsonb encoding "
+            "rule reads the DECLARED column types from those files, and an "
+            "empty answer would silently stop serialising a scalar bound to a "
+            "jsonb column — the row-drop class #9548 exists to end.")
+    names = frozenset(
+        column
+        for table, columns in declared.items()
+        for column, type_name in columns.items()
+        if type_name == "jsonb"
+    )
+    if complete:
+        entry["parsed"]["jsonb_columns"] = names
+    else:
+        # …the incomplete answer is cached against the bytes it came from, so a
+        # partial tree pays ONE parse per plan instead of one per bound parameter,
+        # and heals as soon as the read yields different bytes.
+        entry["parsed"]["jsonb_columns_partial"] = (sql, names)
     return names
 
 
@@ -2621,19 +3140,40 @@ def table_columns(migrations_dir: Path | None = None) -> dict[str, frozenset[str
     unioned over it, because append-only history means a landed table can only
     gain a column that way (#2782, the same rule as `refused_props_names`).
 
-    CACHED, AND INVALIDATED BY THE FILES THEMSELVES (#9558 / R10). This used to
-    be deliberately uncached "so a migration edit can never be read stale" —
-    correct about the risk, wrong about the price: the live record door calls it
-    once per journal record, so every record re-read and re-regex-parsed all
-    fifteen migration files (`record_writer` priced it at "~4 ms of plan
-    materialization"). The cache keeps the correctness property and drops the
-    price by keying on each migration file's `(name, mtime_ns, size, inode, ctime_ns)`
+    CACHED, AND THE TWO MODES DIFFER ON PURPOSE (#9558 / R10, #4625). This used
+    to be deliberately uncached "so a migration edit can never be read stale" —
+    correct about the risk, wrong about the price. The price was measured when the
+    door called it once per JOURNAL RECORD: every record re-read and
+    re-regex-parsed the migration files — FIFTEEN of them at that head, twenty now
+    (`record_writer` priced it at "~4 ms of plan materialization"). ⚠️ Both frequencies are true and they are the
+    SAME call: one `replay_plan` is one batch, and the door calls it once per plan
+    (before the record loop), so the pre-#9558 cost was paid once per BATCH — what
+    #9558 removed was the per-RECORD read, and what #4625 removed is the re-read at
+    that unchanged frequency. It is now served from
+    the process's RESIDENT schema
+    (:func:`_resident_entry`) — resolved once, zero filesystem operations per
+    call ONCE THAT RESOLUTION READ A COMPLETE TREE — because the deployed image
+    bakes those files in. ⚠️ An ABSENT or PARTIALLY-present tree is re-read on
+    every consult instead, and that is the self-heal
+    `test_an_absent_schema_heals_without_the_refresh_verb` /
+    `test_a_partially_present_schema_heals_without_the_refresh_verb` pin: the
+    memoised answer is never a short join (:func:`_entry_sql_state`). A caller
+    that names
+    an EXPLICIT directory keeps exact file-level invalidation: the entry is keyed
+    on each migration file's `(name, mtime_ns, size, inode, ctime_ns)`
     (:func:`_migrations_fingerprint`), so an edit, an addition or a removal is a
     cache MISS — the S6 surface's requirement that a cached column map cannot
-    diverge from the live schema silently. Refreshing costs one stat pass
-    (0.160–0.169 ms of pure `stat` for the fifteen files; the whole cached call,
-    which also copies the map, measures 0.460–0.583 ms) versus the read+parse+regex
-    1.582–1.651 ms it replaces.
+    diverge from the live schema silently. Refreshing an explicit tree costs one
+    stat pass (0.160–0.169 ms of pure `stat`, measured over the FIFTEEN files
+    registered at the #9558 head — `RECORD_MIGRATIONS` is twenty at this head, so
+    the pass scales with the population; the whole cached call, which also copies
+    the map, measures 0.460–0.583 ms at that population)
+    versus the read+parse+regex 1.582–1.651 ms it replaces. For the resident
+    schema the refresh is a VERB (`_release_schema_cache()`), not a per-batch
+    `stat`: #4625 measured that the WRITE PATH paid filesystem work on the serving
+    thread (the TTL arm re-reading twenty `.sql` files); the fingerprint/stat pass
+    was on that path too and is what the resident entry removes, but ⛔ do not
+    attribute the 52.406 s stack to it — that chain never reached it.
 
     ⚠️ The returned dict is a fresh copy on every call, exactly as before: a
     caller that edits the map it was handed mutates its own copy, never the
@@ -2644,7 +3184,7 @@ def table_columns(migrations_dir: Path | None = None) -> dict[str, frozenset[str
     cached = entry["parsed"].get("table_columns")
     if cached is not None:
         return dict(cached)
-    sql = _entry_sql(entry)
+    sql, complete = _entry_sql_state(entry)
     tables = _parse_record_tables(sql)
     for table, added in _parse_added_columns(sql).items():
         if table in tables:
@@ -2669,7 +3209,18 @@ def table_columns(migrations_dir: Path | None = None) -> dict[str, frozenset[str
             f"{PACKAGED_MIGRATIONS} (installed package — a wheel ships the "
             "record's migrations there)."
         )
-    entry["parsed"]["table_columns"] = tables
+    # ⛔ THE SAME RULE AS `_entry_sql_state` (#4625 review): `complete` certifies
+    # the BYTES THIS CALL PARSED — its own read's flag, or, on a hit, the fact
+    # that `entry["sql"]` is assigned ONLY on the complete branch — so a map
+    # parsed from a SHORT read is never stored, not even when another thread has
+    # since memoised a complete read onto the same entry. ⚠️ Do NOT restate this
+    # as "this call's own read": on a hit there is no read here to have a flag.
+    # Memoising a short column map is invisible (every record table is
+    # present, so the `missing` guard above cannot fire) and it would let the
+    # record write a row without the absent migration's columns, which is the
+    # row-drop class `#9548` exists to end.
+    if complete:
+        entry["parsed"]["table_columns"] = tables
     return dict(tables)
 
 
@@ -2727,17 +3278,38 @@ def refused_props_names(migrations_dir: Path | None = None) -> dict[str, frozens
     and the projection drops them **by name** rather than relying on the CHECK
     to catch it later.
 
-    Cached on the same fingerprint as :func:`table_columns`, for the same reason
-    and with the same invalidation (#9558 / R10): `replay_plan` calls this next
-    to `table_columns` for every journal record, so an uncached parse here is
-    the other half of the per-record migration read. The copy-on-return rule is
-    the same too.
+    Cached on the process's RESIDENT schema, the same entry as
+    :func:`table_columns` and with the same invalidation (#9558 / R10, #4625):
+    `replay_plan` calls this next to `table_columns` once per batch, so an
+    uncached parse here is the other half of the per-batch migration read, and a
+    per-call `stat` to revalidate it is one of the filesystem costs #4625 took off
+    the serving thread (the one its production stack actually caught was the TTL
+    arm's re-read; the `stat` pass is removed for the same reason, not because it
+    appears in that stack). The copy-on-return rule is the same too.
+
+    ⛔ AN EMPTY READ IS NOT MEMOISED — the same rule, and the same reason, as
+    :func:`_entry_sql_state` (#4625 review): `{}` is not `None`, so a parse of an
+    ABSENT schema stored here would satisfy the probe below for the life of the
+    process. The reader would then never see an absence→appear transition and
+    would answer "no name is refused" forever, which is not a slow path: the
+    derived/EP-scalar names stop being dropped BY NAME and the row is instead
+    rejected by `chk_*_props_no_derived` — the row-loss class the carve-out at
+    :func:`table_columns` exists to prevent.
+    ⛔ NOTHING HERE CAN MEMOISE AN ABSENCE, and no reader is the exception: this
+    one returns before its memo when the read was not complete (below), and
+    `_entry_sql_state` assigns `entry["sql"]` only on its `complete` branch, so
+    there is never a stored empty or short SQL for a reader to be certified
+    against. The resident `jsonb_columns()` shares that rule through the same
+    flag; `_jsonb_columns_for_dir`'s fail-closed raise is the EXPLICIT-directory
+    path, not this one (the poison pin at
+    `tests/test_4625_schema_reads_off_write_path.py` shows the resident read stays
+    silent while the explicit-directory read raises).
     """
     entry = _schema_entry(migrations_dir)
     cached = entry["parsed"].get("refused_props_names")
     if cached is not None:
         return dict(cached)
-    sql = _entry_sql(entry)
+    sql, complete = _entry_sql_state(entry)
     out: dict[str, frozenset[str]] = {}
     # Bound each table to ITS OWN `CREATE TABLE … );` body (`_TABLE_RE`, the
     # same regex `table_columns` uses). Splitting on the CREATE headers alone
@@ -2760,6 +3332,36 @@ def refused_props_names(migrations_dir: Path | None = None) -> dict[str, frozens
             continue
         extra = frozenset(n.strip().strip("'") for n in arr.split(",") if n.strip())
         out[table] = out[table] | extra
+    # ⛔ THE MEMO IS TAKEN ONLY OVER CERTIFIED BYTES — this call's read's flag, or,
+    # on a cache hit, SQL that a PREVIOUS COMPLETE read stored — never over a short
+    # or absent join (#4625 review, F1). ⚠️ Do NOT restate it as "this call's own
+    # read": `replay_plan` calls `table_columns()` and then `refused_props_names()`,
+    # so the first plan already reaches this block on the HIT branch, where no read
+    # happens (the paragraph below is the long form). `_entry_sql_state` refuses to
+    # store an ABSENT or PARTIALLY-PRESENT read, but the answer derived FROM that
+    # read would store just as permanently: `cached` at the top is tested with
+    # `is not None`, so an
+    # empty (or SHORT) map memoised on the unfinished path is returned FOREVER
+    # without reading again — the §17.5 carve-out this function IS would be
+    # silently disabled for the life of the process (refused names land in the
+    # `props` tail, and `chk_*_props_no_derived` then rejects the row), cured only
+    # by `_release_schema_cache()`, which has no production caller. Measured at
+    # an earlier head: with `_migrations_dir()` pointed at an empty tree,
+    # `refused_props_names()` returned `{}` and still returned `{}` after every
+    # migration file was copied in, while `table_columns()` healed — it RAISES
+    # before its memo, and that asymmetry is what made this invisible.
+    # ⛔ `complete` certifies the bytes this call RETURNED: this call's own read's
+    # flag, or — on a cache hit — the fact that `entry["sql"]` was stored by a
+    # PREVIOUS COMPLETE read (that is `_entry_sql_state`'s memo branch, which
+    # answers `True`). ⚠️ Do NOT restate that as "the LOCAL flag, not
+    # `entry["sql"] is not None`": on a hit the flag IS that expression, and there
+    # is no read here to have a local flag. What makes the hit safe is WHERE THE
+    # WRITE IS — `entry["sql"]` is assigned only on `_entry_sql_state`'s `complete`
+    # branch, so no ABSENT and no SHORT join is ever stored, and therefore no
+    # reader can be certified `True` over one. A schema that is present and
+    # genuinely refuses nothing still memoises normally.
+    if not complete:
+        return dict(out)
     entry["parsed"]["refused_props_names"] = out
     return dict(out)
 
@@ -3187,6 +3789,7 @@ def _split_properties(
     columns: Mapping[str, frozenset[str]],
     refused: Mapping[str, frozenset[str]],
     drop: frozenset[str] = frozenset(),
+    patch: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Split a journal property dict into `(columns, props_tail)`.
 
@@ -3209,6 +3812,23 @@ def _split_properties(
     An explicit ``drop`` set carries the RECORD-ONLY keys — journal keys that
     describe the record rather than the node (`previousContentHash`,
     `previousValidTo`, a snapshot's identity keys).
+
+    ``patch`` says the statement this split is FOR is a PATCH (`UPDATE … SET
+    col = %s`), not a create-or-update upsert. It reaches exactly one rule — a
+    Mapping-valued ``_POINT_FLATTEN_COLUMNS`` key, whose two graph doors differ
+    and whose record half must match the door it shares a record type with
+    (#11783, measured: see `_record_column_value`). ⛔ WHICH RECORDS IT CAN
+    REACH: `patch=True` is passed by the whole `NodePatch` feed and by the
+    `EntityMutated` patch arm, so EIGHT record types reach it — `PointRevised`,
+    `EntityMutated`, `OperatorAnnotated`, `BatchIdStamped`, `PointRetracted`,
+    `PointSuperseded`, `PointInvalidated`, `ObjectSuperseded`. Only THREE can
+    carry a MAPPING-valued flatten key: `PointRevised` and `OperatorAnnotated`
+    (both `from_payload=None`, so the caller's props ride verbatim) and
+    `EntityMutated` (the whole applied `state` map).
+    `OperatorAnnotated` rides the same `from_payload is None` branch but its
+    fold writes annotator dims by direct `SET`, so there this CLEARS what the
+    node keeps; the other five declare their keys (`from_payload` / `renames` /
+    `literals`) and none of them is a flatten column.
     """
     cols = columns[table]
     refused_here = refused.get(table, frozenset())
@@ -3245,7 +3865,7 @@ def _split_properties(
             # carried one would make a recomputed value authority (§2.4/§17.5).
             continue
         elif column in cols:
-            resolved = _record_column_value(table, column, value)
+            resolved = _record_column_value(table, column, value, patch=patch)
             if resolved is _OMIT:
                 # A blank derived form contributes no column — see `_OMIT`.
                 continue
@@ -3314,53 +3934,126 @@ _OMIT = _Omit()
 _POINT_FLATTEN_COLUMNS: frozenset = frozenset({"search_keys", "quote"})
 
 
-def _record_column_value(table: str, column: str, value: Any) -> Any:
+def _record_column_value(table: str, column: str, value: Any, *,
+                         patch: bool = False) -> Any:
     """The value the RECORD's column takes, for the properties that have a rule.
 
     Two rules, both about ONE datum having ONE representation: a list form of any
     ``_POINT_FLATTEN_COLUMNS`` key is space-joined exactly as the graph's
-    ``flatten_search_keys_prop`` joins it, and a MAPPING form of the same key is
-    refused rather than serialized into a text column.
+    ``flatten_search_keys_prop`` joins it, and a MAPPING form of the same key
+    contributes no column — never a JSON serialization of it — and, since
+    #11783, never a refusal that takes the whole record write with it.
+
+    ``patch`` selects which of the graph's TWO doors this record type shares a
+    write with, because they disagree about a Mapping and this module's whole
+    job is to hold the same value as the door that just wrote:
+
+    * ``patch=False`` — a CREATE/UPSERT record (`PointAdded`): the graph's fold
+      filters the Mapping out (`_is_persistable_prop_value` refuses it,
+      `_persist_extra_props` `continue`s), so `SET n += $props` never carries the
+      key and a map-merge leaves an existing property ALONE. Addressed here by
+      ``_OMIT`` (writes nothing, not NULL).
+    * ``patch=True`` — a PATCH record (`PointRevised`): `update_point` binds the
+      caller's whole props bag into `SET n += $props` (`sdk.py`), the transport
+      gate `_journal_safe_params` DEGRADES the unwritable Mapping to ``null``,
+      and a null inside a map-merge REMOVES the property. Addressed here by
+      ``None`` — the column is CLEARED, because the graph cleared its property.
+      ⛔ The two are not interchangeable: omitting on a patch would leave the
+      record holding a value the node no longer has, i.e. the same divergence in
+      the opposite direction.
+
+    ⚠️ THAT SECOND ARM MIRRORS THE LIVE DOOR — not the graph's `PointRevised` REPLAY
+    fold, which differs here for a PRE-EXISTING reason (`#2946`/`#2795`: that fold is an
+    explicit allow-list — annotator dims, `BELIEF_PROPS`, `tags`, validity, provenance,
+    embedding text — carrying NO generic props). Measured 2026-11-26: the live
+    `_update_point(pid, quote={...})` leaves no `quote`, while replaying
+    `PointRevised{quote: ...}` leaves the previous one intact. ⛔ `search_keys` is NOT
+    simply that case: with `new_content` and not `skip_content` (a superseding
+    creation sets it) the fold RE-DERIVES it (#10203, `identifier_tokens_enabled()`
+    ON by default), so a record-sourced NULL and a replayed alias differ by that
+    derivation. But a `search_keys`-only revision carries no content, so there the
+    fold keeps the old alias and this IS the missing-prop case. So the two stores
+    disagree — pre-existing WITHOUT this arm, and `#2946`'s question. This arm
+    guarantees the narrower thing: the record holds what the write left behind — for `PointRevised`/`EntityMutated`, NOT for `OperatorAnnotated`, which shares `patch=True` but folds annotator dims only (see `_split_properties`).
     """
     if table == "point" and column in _POINT_FLATTEN_COLUMNS and isinstance(
             value, Mapping):
-        # ⚠️ A DELIBERATE DIVERGENCE from the graph, and it is stated rather than
-        # hidden: `flatten_search_keys_prop` has no Mapping arm (it flattens only
-        # list/tuple), so the fold leaves a dict-valued flattened key in the PAYLOAD
-        # as-is while this boundary REFUSES the record — and the live write doors
-        # then degrade that value to null rather than storing it (`#7369`), so what
-        # diverges is the RECORD's fate, not the node's. The reasons are asymmetric
-        # on purpose — `_jsonb_or_scalar` would `json.dumps` the dict into the
-        # now-`text` column, which is the SECOND representation #10620 exists to
-        # remove, and this module's standing rule is that a disagreement stays
-        # visible rather than being coerced.
+        # ⛔ A MAPPING NEVER REFUSES THE RECORD (#11783), and WHICH COLUMN VALUE
+        # it produces depends on the door — see this function's docstring. The
+        # raise this replaced dropped the WHOLE RECORD WRITE, and that is
+        # measured, not hypothetical (2026-11-26, hosted `tortoise-y4mjjq`):
+        # `/health` reported `record.degraded_reasons.write_failed` climbing
+        # 0 → 34 → 46 → 182 in ~24 h while `record_writes_applied` reached 3190 and
+        # the database was healthy (2.5–3.6 ms). One property's VALUE SHAPE was
+        # taking its whole row — and every other property in it — out of the
+        # record, while the graph committed the same write. A value shape must not
+        # drop a write: store what can be stored, DECLARE what could not
+        # (docs/ax/ax-principles.md, #10183), and let the rest of the row land.
         #
-        # ⚠️ The Mapping form IS REACHABLE, and this comment said otherwise until
-        # the #11706 re-record review measured it: `update_point` carries its props
-        # into the journal VERBATIM and `flatten_search_keys_prop` flattens
-        # ``list``/``tuple`` only, so ``update_point(pid, quote={"a": 1})`` arrives
-        # here (as does a producer-supplied payload). ⛔ `create_point` does NOT
-        # reach this arm — its snapshot is built through
-        # `_journal_snapshot_from_create_map`, which runs every value through
-        # `_stored_prop_value` and OMITS a Mapping, so the create's record write
-        # SUCCEEDS without the key. What the GRAPH does with that value is NOT
-        # "keep it" —
-        # the writers filter a value the engine cannot persist before dispatch
-        # (`_is_persistable_prop_value` refuses a Mapping, `_persist_extra_props`
-        # skips it, and the `#7369` "degraded … to null" warning fires on the live
-        # doors), so the node carries no value. This boundary refuses the WHOLE
-        # record write instead (`write_failed`, warned, journaled — and a replay
-        # of the same snapshot meets the same refusal, so it heals only once this
-        # arm changes). Whether that bigger divergence is worth it, or the arm
-        # should instead OMIT the column (exact parity with a write that stores
-        # nothing), is a design decision tracked in #11783 — not taken here.
-        raise RecordProjectionError(
-            f"point.{column} arrived as a MAPPING — the graph's form is the flat "
-            "space-joined string (projection/entities.py::"
-            "flatten_search_keys_prop flattens list/tuple only and leaves a dict "
-            "as-is, which this boundary will not copy into a text column as JSON). "
-            "Refusing rather than serializing a second representation."
+        # ⛔ THE UPDATE ARM IS MEASURED, NOT ASSUMED (2026-11-26, the lane's own
+        # FalkorDB): `_create_point(…, quote="the stored span")` then
+        # `_update_point(pid, quote={"a": 1})` logs `#7369: degraded 1 parameter
+        # value(s) FalkorDB cannot write (props.quote) to null before dispatch;
+        # statement='MATCH (n:Point {id:$id}) SET n += $props …'` and the node
+        # goes from `quote='the stored span'` to `quote=None` (the key is gone
+        # from `keys(n)`). Its pre-fix record half KEPT the old value — `_OMIT` —
+        # which is why `patch` exists rather than a single `_OMIT` for both.
+        # ⚠️ The add/create half is the other way round and equally reachable:
+        # `EventAPI.add_point` splats `**fields` verbatim, and its graph fold
+        # SKIPS the Mapping (so the node keeps an existing value) — `_OMIT`
+        # matches it. ⛔ `create_point` reaches NEITHER: its snapshot is built
+        # through `_journal_snapshot_from_create_map`, which runs every value
+        # through `_stored_prop_value` and OMITS a Mapping, so a create's record
+        # write already succeeded without the key.
+        #
+        # THE DECLARATION is the WARNING below — the column and the value's TYPE,
+        # never the value itself (a `quote` is the user's own text). It is emitted
+        # per occurrence on purpose: the graph's own `#7369` warning fires once per
+        # STATEMENT (naming up to eight degraded keys), so neither store is
+        # silent about the key and the record's line stays attributable per write.
+        #
+        # ⛔ SUPERSESSION NOTE — `20261102000002_record_point_search_keys_text.sql`
+        # (#11783 review round 1, P2). That migration's header was written when
+        # this arm REFUSED the value, and it still says so in three places that
+        # this arm's change makes FALSE:
+        #
+        #   * its "WHERE THE CONVERSION IS DELIBERATELY BROADER THAN THE WRITE
+        #     PATH" section states that `_record_column_value("point",
+        #     "search_keys", <dict>)` REFUSES (`RecordProjectionError`);
+        #   * it concludes from that "the write path's refusal is what keeps that
+        #     lenience from becoming a second representation going forward";
+        #   * it says `tests/test_record_searchkeys_10620.py` "executes each one
+        #     (**plus the writer's refusal of the object shape**)".
+        #
+        # At this head the arm never refuses: it OMITS the column on a
+        # create/upsert (`_OMIT`) and CLEARS it on a patch (`None`), per the two
+        # doors' measured behaviour above, and that test asserts THE OUTCOME
+        # (omitted/cleared), not a refusal. The migration file CANNOT be
+        # corrected in place — `.github/scripts/check-migration-append-only`
+        # refuses any `M` of a base-tree migration ("migrations are append-only
+        # history"), which its own header repeats — so the correction lives HERE,
+        # at the write rule the header mis-describes and where a reader sent to
+        # that section lands. What survives of its reasoning unchanged: this arm
+        # is still why no NEW row can arrive as an object, and the value is still
+        # never serialized (no second representation, #10620). What changed is
+        # only the FATE of the rest of the row.
+        _LOGGER.warning(
+            "record column point.%s %s: the value arrived as a %s, which no "
+            "property can hold. The graph's %s, and %s — never "
+            "serialized into a text column as a second representation (#10620) "
+            "and never a reason to drop the rest of the row (#11783). Fix the "
+            "PRODUCER if this value is meant to persist.",
+            column, "CLEARED" if patch else "omitted",
+            type(value).__name__,
+            ("`SET n += $props` cannot carry it, so the transport degrades it to "
+             "null and a null in a map-merge REMOVES the property")
+            if patch else
+            ("fold SKIPS it (`_is_persistable_prop_value` refuses a Mapping, so "
+             "`SET n += $props` never carries the key), leaving any previous "
+             "value alone"),
+            ("the column follows the node" if patch else "the column is left as it was"),
         )
+        return None if patch else _OMIT
     if table == "point" and column in _POINT_FLATTEN_COLUMNS and isinstance(
             value, (list, tuple)):
         flat = " ".join(str(item).strip() for item in value if str(item).strip())
@@ -4760,6 +5453,12 @@ def _op_dispatch_statements(
             # replay strips it (`_META_KEYS`) — the two rebuild routes diverging
             # on a property, which is the class this change exists to close.
             drop=dispatch.never_store.get(table, frozenset()) | {"cache_tier"},
+            # This arm ends in `_patch_statement`, and the graph's
+            # `EntityMutated` fold writes `state` through the same
+            # `SET n += $props` an update does — so a Mapping-valued flatten
+            # column is CLEARED on both sides, not kept (#11783, measured: see
+            # `_record_column_value`).
+            patch=True,
         )
         # ⛔ A RENAME THAT APPLIES NO NAME IS THE SILENT-KEEP DEFECT (#9881).
         #
@@ -6297,7 +6996,16 @@ def _declared_mutations(
             if source_key in record:
                 props[column] = record[source_key]
         col_values, tail = _split_properties(node.table, props, columns=columns,
-                                            refused=refused)
+                                            refused=refused,
+                                            # The UPDATE door: `PointRevised` is
+                                            # what `update_point` journals, and
+                                            # its graph write binds the raw
+                                            # props into `SET n += $props` — a
+                                            # Mapping degrades to null there and
+                                            # a null in a map-merge REMOVES the
+                                            # property, so the column must
+                                            # clear too (#11783, measured). ⛔ `OperatorAnnotated` ALSO rides this branch but folds annotator dims only — on it the column clears while the node keeps its value (round 27 P3).
+                                            patch=True)
         return [_patch_statement(org_id, graph_id, node, key, col_values, tail)]
     if isinstance(effect, NodeDelete):
         node = effect.node
@@ -6616,8 +7324,9 @@ def _journal_row(record: Mapping[str, Any], seq: int, org_id: str,
     that tells a REPLAY from a COLLISION reads the cursor's affected-row count
     and, only when it is zero, asks the database whether the surviving row's
     content OR CAPTURE TIME differs — a content difference with the same type and
-    the same instant is drift and stays silent
-    (:func:`_refuse_a_journal_collision`). Rewriting this INSERT
+    the same instant is drift and stays silent, UNLESS the two payloads name
+    contradicting identities, which refuses (#9318's gate on that arm —
+    :func:`_refuse_a_journal_collision`). Rewriting this INSERT
     (a `RETURNING`, a `DO UPDATE`, a probe in the `VALUES` list) would change the
     plan every replay, seam and PGlite caller materializes — and the `#9187`
     snapshot pin (`tests/test_record_writer_seam.py`) exists to notice exactly
@@ -6653,6 +7362,16 @@ def _journal_row(record: Mapping[str, Any], seq: int, org_id: str,
 #: side, a numeric coercion, a key-order guess, an offset read as a difference) is
 #: a second opinion about the same bytes, and its failure mode is the one a guard
 #: like this may never have: a RE-APPLIED SAME POSITION reported as a collision.
+#: ⛔ THAT RULE GOVERNS THE CONTENT AND CAPTURE COMPARISON — NOT THE IDENTITY
+#: READ (#9318). `_identity_evidence` compares the two payloads in PYTHON, after
+#: this query returns them, and that comparison DECIDES refuse-vs-silent for a
+#: same-type/same-capture pair. It is not a re-normalisation of the equality
+#: above and cannot produce that failure mode: a genuine replay never reaches it
+#: (this query selects no row). Its four answers split by `_SILENT_IDENTITY_STATES`:
+#: the three IN that tuple (`agrees`, `one_sided`, `none`) keep the drift arm, so
+#: a pair whose identities cannot be compared is not turned into a collision by a
+#: comparison that never happened; `disagrees` — and any state a later edit adds
+#: — refuses, because silence here is an allow-list.
 #: `IS DISTINCT FROM` (not `<>`) because the row's columns are `NOT NULL` but the
 #: CAST parameters are not, so a NULL-vs-something comparison must still answer
 #: "different" instead of "unknown" (PostgreSQL §9.2.2: `1 IS DISTINCT FROM
@@ -6849,6 +7568,13 @@ def _identity_pairs(payload: Any) -> list[tuple[str, str, str, Any]]:
     return pairs
 
 
+#: The ONLY `_identity_evidence` states the drift arm may read as drift
+#: (#9318). A tuple rather than a `!= "disagrees"` test on purpose: this guard's
+#: polarity is "silence is EARNED, never defaulted", so a state nobody enumerated
+#: must REFUSE rather than be absorbed by a comparison that happens to read false.
+_SILENT_IDENTITY_STATES: tuple[str, ...] = ("agrees", "one_sided", "none")
+
+
 def _identity_evidence(attempted: Any, stored: Any) -> tuple[str, str | None]:
     """``(state, detail)`` — a MECHANICAL reading of two payloads (#9318).
 
@@ -6863,7 +7589,13 @@ def _identity_evidence(attempted: Any, stored: Any) -> tuple[str, str | None]:
     unsupportable whichever way it is phrased.
 
     So the states are FACTS about the payload pair, and the caller's message
-    names both possible causes unconditionally:
+    names both possible causes unconditionally. ⛔ ONE of them ALSO decides:
+    `disagrees` is the gate `_refuse_a_journal_collision` puts on its drift arm
+    (#9318) — a pair whose payloads CONTRADICT cannot be the drift shape (one
+    record, re-derived, its own identities intact), so it refuses instead of
+    absorbing. That is a use of the FACT, not a verdict from it: the refusal's
+    message still names both causes, because `disagrees` alone cannot tell a
+    second journal from a record this tree re-keyed:
 
     * ``agrees`` — every identity both payloads carry agrees. A shared node id,
       i.e. the same node seen twice; whether that is one record re-derived or two
@@ -6944,30 +7676,37 @@ def _refuse_a_journal_collision(cursor: Any, statement: Statement, index: int,
     FOUR OUTCOMES, and the distinction is the whole point of the change:
 
     * the INSERT affected a row ⇒ nothing to decide, return;
-    * the conflict query returns NO row ⇒ nothing differs (same type, same
-      payload, same capture) ⇒ a genuine REPLAY. Return in SILENCE — no
+    * the conflict query returns NO row ⇒ nothing it compares differs (same type
+      and payload, plus the same capture WHEN this write carries a `ts`; a
+      `ts`-less write's capture disjunct is inert, so its instant went
+      unexamined) ⇒ a genuine REPLAY. Return in SILENCE — no
       exception, no counter, no log line. The schema's *"applying a position
       twice is a no-op"* is preserved exactly. ⚠️ A content match at a DIFFERENT
       capture does NOT reach this arm: the `recorded_at` arm selects it and it is
       REFUSED (#12904 P0-2), which is the shape #9318 names;
-    * it affected none, the `event_type` matches and `recorded_at` matches, and
-      only the payload differs ⇒ READ AS DERIVATION DRIFT: the same record
-      re-derived since that row was written. Also SILENT (#12904 P0-1) —
-      refusing it made every position written before a payload-derivation
-      change un-replayable, which inverts the rule this guard protects.
-      ⚠️ This arm is a READING on two equal coordinates, not identity evidence;
-      `JournalPositionCollision`'s mirror residual names what that admits;
+    * it affected none, the `event_type` matches, `recorded_at` matches, and the
+      identity reading is IN `_SILENT_IDENTITY_STATES` (`agrees` / `one_sided` /
+      `none` — an allow-list, never "not `disagrees`") ⇒ READ AS DERIVATION
+      DRIFT: the same record re-derived since that row was written. Also SILENT
+      (#12904 P0-1) — refusing it made every position written before a
+      payload-derivation change un-replayable, which inverts the rule this guard
+      protects. ⚠️ This arm is a READING on two equal coordinates, GATED on
+      `_identity_evidence` (#9318): where the identities DISAGREE it is not a
+      re-derivation and the pair falls through to the refusal below;
     * anything else ⇒ a COLLISION. Raise :class:`JournalPositionCollision`.
 
     ⛔ SILENCE IS EARNED. It is returned on ONE piece of POSITIVE evidence that
-    the position holds THIS record — the conflict query returning NO row, i.e.
-    identical type, identical payload AND identical capture (a replay) — and on
-    ONE DELIBERATE ADMISSION with its cost stated: identical type AND capture, which
-    is the drift reading and NOT evidence of identity (an equal `recorded_at`
-    says only that two writes named one instant). A difference this function
-    cannot attribute to drift (a `ts`-less write has no capture time to compare)
-    is refused, because defaulting to silence is exactly the silent absorption
-    #9318 exists to end. A cursor that
+    the position holds THIS record — the conflict query returning NO row:
+    identical type AND payload, which for a `ts`-bearing write is also an
+    identical capture, while a `ts`-less write's capture disjunct is INERT and the
+    instant went unexamined — and on ONE GATED READING: identical type AND
+    capture, which is the drift reading and
+    NOT evidence of identity (an equal `recorded_at` says only that two writes
+    named one instant), taken only where the identity evidence does not
+    contradict (`agrees`/`one_sided`/`none`). A difference this function cannot
+    attribute to drift (a `ts`-less write has no capture time to compare, or a
+    payload pair whose identities DISAGREE) is refused, because defaulting to
+    silence is exactly the silent absorption #9318 exists to end. A cursor that
     cannot report ``rowcount``, or a conflict query that returns no row, still
     returns silently: the guard may only fire on evidence it can read.
 
@@ -7046,6 +7785,9 @@ def _refuse_a_journal_collision(cursor: Any, statement: Statement, index: int,
     else:
         stored_type, stored_payload = stored[0], stored[1]
         same_type, same_capture = stored[2], stored[3]
+    # ⛔ THE IDENTITY READING COMES FIRST (#9318), because the drift arm below
+    # needs it and used to run WITHOUT it. See the gate on that arm.
+    identity_state, identity_detail = _identity_evidence(payload, stored_payload)
     # ⛔ DRIFT IS NOT A COLLISION (#12904 P0-1). Same record type AND the same
     # capture instant, only the payload differs ⇒ this is READ as the same
     # record, whose derivation moved since that row was written. Silent: the
@@ -7054,26 +7796,45 @@ def _refuse_a_journal_collision(cursor: Any, statement: Statement, index: int,
     # returns without raising, so the write commits) — that is the repair
     # story (`replay` heals the record), and it must not be version-pinned to the
     # tree that wrote it.
-    # ⛔ AND IT IS A READING, NOT EVIDENCE OF IDENTITY — do not restore the
-    # stronger claim. Identical `recorded_at` says only that two writes named
-    # the same instant, and `ts` is a per-record value the EMISSION path supplies
+    # ⛔ BUT THE READING IS A COORDINATE MATCH, NOT IDENTITY EVIDENCE — and it is
+    # therefore GATED ON THE IDENTITY (#9318, the option B RECOMMENDED on that
+    # issue — the recommendation is the one this lane took, and the issue carries
+    # no ruling beyond it). Identical `recorded_at` says only that two writes named the same
+    # instant, and `ts` is a per-record value the EMISSION path supplies
     # (`_journal_row` binds `record.get("ts")`; `_emit_event` accepts a
-    # `recorded_ts`, minting `now_iso()` only when none is given), so TWO
-    # DIFFERENT RECORDS sharing an instant land here and are absorbed — with
-    # `_identity_evidence` never consulted, even where it would have answered
-    # `disagrees`. That shape is the mirror residual the class docstring names,
-    # and it is PINNED AS ADMITTED (`tests/test_9318_journal_collision.py`,
-    # `test_a_same_capture_instant_pair_is_ADMITTED_not_detected`), so the
-    # silence cannot be mistaken for coverage. `main` (post-#12904) refused it
-    # (payload differs ⇒ collision); closing it here would mean refusing on
-    # `disagrees`, a semantics change to this verdict that belongs to a recorded
-    # decision on `#9318` (open; `#12904` is merged and closed and cannot carry
-    # one), and #12894's journal identity in the key retires it outright.
+    # `recorded_ts`, minting `now_iso()` only when none is given), so nothing
+    # ties an instant to a record's identity: two independent mints on one
+    # microsecond, or a caller handing ONE clock reading to several records, both
+    # land here with different content. ⚠️ NOT "two corpus roots mining one
+    # document carry its frontmatter date as `ts`": a document's date rides the
+    # PAYLOAD (`createdAt`, caller-owned) and is in NEITHER envelope set — so it
+    # SURVIVES `journal_payload`'s `ENVELOPE_KEYS` filter instead of becoming a
+    # `ts` — while the envelope `ts` is a clock mint on every producer. Where the two payloads
+    # name DIFFERENT identities (`disagrees`) the drift reading is no longer
+    # available: the identities this record would write are not the identities
+    # the row holds, so either a second record claimed the position or this tree
+    # RE-KEYED this one — and in both stories the LAYER rows would be committed
+    # under a position row that names different identities. That is exactly the
+    # silent mis-index #9318 exists to
+    # stop. So `disagrees` FALLS THROUGH to the refusal below.
+    # ⚠️ THE OTHER THREE STATES KEEP THE DRIFT ARM, deliberately: `agrees` is the
+    # common re-derivation (same node id, moved payload); `one_sided` is a
+    # derivation that ADDED or DROPPED an identity field (one side carries one,
+    # so a comparison exists on that side only), and `none` is a pair with no
+    # COMMON comparable identity at all — refusing those
+    # would make every pre-derivation-change position un-replayable, which is
+    # #12904 P0-1 over again. A CONTRADICTION refuses — and so does any state
+    # this gate does not recognise (below), because silence is EARNED here.
     # ⚠️ `ts is not None` is written out even though a NULL bind can never read as
     # `same_capture` (`recorded_at` is NOT NULL, so `IS NOT DISTINCT FROM NULL`
     # is false): the two facts live in different places, and a reader must not
     # have to infer the second to trust the first.
-    if same_type and same_capture and ts is not None:
+    # ⛔ AN ALLOW-LIST, not `identity_state != "disagrees"` (#9318 review round
+    # 9). A deny-list grants silence to any fifth state a later edit adds, to a
+    # spelling drift, and to a `None` — the fail-open default the class forbids.
+    # `_SILENT_IDENTITY_STATES` is the whole silent set, named.
+    if (same_type and same_capture and ts is not None
+            and identity_state in _SILENT_IDENTITY_STATES):
         return
     if ts is None:
         capture_state = "unknown"
@@ -7083,7 +7844,6 @@ def _refuse_a_journal_collision(cursor: Any, statement: Statement, index: int,
         capture_state = "differs"
     digest, size = _payload_digest(payload)
     stored_digest, stored_size = _payload_digest(stored_payload)
-    identity_state, identity_detail = _identity_evidence(payload, stored_payload)
     raise JournalPositionCollision(
         org_id=org_id, graph_id=graph_id, seq=seq,
         event_type=event_type, payload_digest=digest, payload_bytes=size,
@@ -8300,11 +9060,50 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
     if allocate:
         from . import record_allocator as ra
 
-    plan = replay_plan(records, org_id=org_id, graph_id=graph_id,
-                       start_seq=start_seq, position=position,
-                       allocate=allocate,
-                       carried_positions=carried_positions,
-                       derived=derived)
+    try:
+        plan = replay_plan(records, org_id=org_id, graph_id=graph_id,
+                           start_seq=start_seq, position=position,
+                           allocate=allocate,
+                           carried_positions=carried_positions,
+                           derived=derived)
+    except Exception as exc:
+        # ⛔ MARK THE PHASE, NOT THE TYPE (#11783). Everything `replay_plan`
+        # raises is raised BEFORE a single statement runs — that is what the
+        # call above IS — while the errors raised further down (`_apply_tenant_
+        # scope`, `_refuse_an_enumerated_replay`) come from statements that DID
+        # run, and the statement loop below raises `RecordStatementError` for the
+        # same reason. `record_writer` needs that distinction to count a refusal
+        # of the record apart from a store failure, and it must not derive it
+        # from the exception's CLASS: `RecordProjectionError` is the base of
+        # exactly those execution failures (`RecordStatementError`) AND of
+        # store/config refusals raised after the connection is up (the
+        # tenant-GUC read-back, a bypassing role, the cutover guard), so a class
+        # test would fold a broken role into "check the producer".
+        # ⚠️ A schema that is NOT ON DISK is the opposite case and is called out
+        # ABOVE, in `PLAN_BUILD_PHASE_ATTR`'s own note: `table_columns()` runs
+        # inside the plan build, so it is stamped like any other plan-build
+        # refusal and its remedy is a REDEPLOY.
+        #
+        # The marker is an ATTRIBUTE rather than a re-raise, deliberately: the
+        # concrete class carries meaning its own callers depend on
+        # (`UnknownJournalRecordType` / `RefusedJournalOperation` are asserted by
+        # type in `tests/` and by tools), and re-wrapping would erase it. It is
+        # set at the ONE call site instead of on ~24 `raise` sites because a
+        # phase boundary cannot be forgotten by a raise site added later — the
+        # next refusal to be added inside `replay_plan` is classified correctly
+        # with no edit at all.
+        # ⛔ `Exception`, NOT `RecordProjectionError` (review round 2, measured):
+        # the phase is not total over one class either. `_upsert_statement`/
+        # `_patch_statement` call `json.dumps(tail)` INSIDE the plan build, so a
+        # payload carrying an un-serializable value raises `TypeError` here —
+        # before any statement — and narrowing to the projection's own base left
+        # that one counted `write_failed`, i.e. told the operator a replay heals
+        # a record that re-raises. `KeyboardInterrupt`/`SystemExit` are not
+        # `Exception` and are never stamped.
+        if not isinstance(exc, (RecordStatementError,
+                                JournalPositionCollision)):
+            setattr(exc, PLAN_BUILD_PHASE_ATTR, True)
+        raise
     # ⛔ THE ISOLATION GUARD RUNS INSIDE THE CALLER'S TRANSACTION, before any
     # statement: the allocator's "allocation order = commit order" is a READ
     # COMMITTED property, and under REPEATABLE READ/SERIALIZABLE the counter's

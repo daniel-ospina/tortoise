@@ -1,0 +1,5223 @@
+{
+ "issue": 14911,
+ "profile": "product-strategy",
+ "profile_label": "core + the product-strategy business pack",
+ "tier": "T-same-name-different-parent",
+ "isolates": "THE OVER-MERGE GUARD \u2014 two products, each with a feature called `login`; they must remain TWO entities with TWO edges",
+ "graph": "t14911_product_strategy_t_same_name_different_parent",
+ "docs": [
+  "samename-01"
+ ],
+ "started_at": 1796131693.0564811,
+ "empty_before": {
+  "taxonomy": {
+   "Point": 0,
+   "Event": 0,
+   "Subject": 0,
+   "Object": 0,
+   "Source": 0
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 0,
+   "operators": 0,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [],
+  "tags": [],
+  "sources": [],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "total_entities": 0
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 0,
+   "edge_count": 0,
+   "checks": [],
+   "summary": {
+    "total_issues": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "clean": true
+   },
+   "exit_code": 0
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": null,
+   "last_pass_output": 0,
+   "last_belief_write_count": null,
+   "no_op_reason": null,
+   "coverage_pct": 0.0,
+   "failure_rate": 0.0,
+   "operator_counts": 0,
+   "per_mode_counts": {},
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 0,
+    "ep_reachable_claims": 0,
+    "belief_present": 0,
+    "no_belief": 0,
+    "belief_coverage_pct": 0.0,
+    "stamped": 0,
+    "operator_less_claims": 0,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": null,
+    "last_pass_reason": "no_pass_observed_by_this_sdk"
+   }
+  }
+ },
+ "pack_pinning": {
+  "requested": [
+   {
+    "namespace": "product-strategy",
+    "status": "active"
+   }
+  ],
+  "resolved": {
+   "namespaces": [
+    "product-strategy"
+   ],
+   "revision": 1,
+   "configured": true
+  },
+  "installs": [
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "version": "0.3.0",
+    "tier": "free",
+    "description": "Product strategy concepts \u2014 products, features, customers, competitors, markets",
+    "status": "active",
+    "source": "starter",
+    "installed_at": "2026-12-01T13:28:13.249652+00:00"
+   }
+  ]
+ },
+ "taxonomy_before_tier": {
+  "Point": 0,
+  "Event": 0,
+  "Subject": 0,
+  "Object": 0,
+  "Source": 0
+ },
+ "receipts": [
+  {
+   "doc_id": "samename-01",
+   "title": "Two products, two sign-in paths",
+   "turns": 2,
+   "chars": 294,
+   "taxonomy_before": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "started_at": 1796131693.2725554,
+   "ok": true,
+   "result": {
+    "protocol_version": "memory_write_v1",
+    "status": "ok",
+    "provenance": {
+     "source_session": "samename-01",
+     "source_harness": "unknown",
+     "ingested_at": "2026-12-01T13:28:13.272714+00:00"
+    },
+    "points": [
+     {
+      "id": "pt_91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19",
+      "kind": "statement",
+      "text": "Alpha and Beta are two separate products with separate roadmaps whose authentication models diverge by design",
+      "props": {
+       "quote": "the session revealed they are two separate products with separate roadmaps whose authentication models diverge by design",
+       "search_keys": [
+        "separate products",
+        "separate roadmaps",
+        "auth models diverge by design",
+        "Alpha and Beta"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_c835f97323cbbf7445c5c4048272a9c067fe7705e8d06976a105174a8707b2",
+      "kind": "statement",
+      "text": "Alpha's login is passwordless: it sends a magic link and never stores a password",
+      "props": {
+       "quote": "Alpha's login is passwordless \u2014 it sends a magic link and never stores a password.",
+       "search_keys": [
+        "passwordless login",
+        "magic link",
+        "never stores a password",
+        "Alpha sign-in"
+       ],
+       "source_turn_id": 1
+      },
+      "dedup": "new",
+      "point_id": "pt_c835f97323cbbf7445c5c4048272a9c067fe7705e8d06976a105174a8707b2",
+      "status": "live",
+      "ep_updated": false
+     },
+     {
+      "id": "pt_2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f",
+      "kind": "statement",
+      "text": "Beta's login is SSO-only and refuses a magic link on purpose",
+      "props": {
+       "quote": "Beta's login is SSO-only and refuses a magic link on purpose, because Beta is sold into regulated buyers.",
+       "search_keys": [
+        "SSO-only",
+        "refuses magic link",
+        "Beta sign-in",
+        "regulated buyers"
+       ],
+       "source_turn_id": 1
+      },
+      "dedup": "new",
+      "point_id": "pt_2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_50e983541d5f2cad90096081183dcb5dba0b172ea6fddfa5e3686fd8ecc096",
+      "kind": "statement",
+      "text": "Beta is sold into regulated buyers",
+      "props": {
+       "quote": "because Beta is sold into regulated buyers",
+       "search_keys": [
+        "regulated buyers",
+        "Beta market",
+        "compliance buyers"
+       ],
+       "source_turn_id": 1
+      },
+      "dedup": "new",
+      "point_id": "pt_50e983541d5f2cad90096081183dcb5dba0b172ea6fddfa5e3686fd8ecc096",
+      "status": "live",
+      "ep_updated": false
+     },
+     {
+      "id": "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd",
+      "kind": "statement",
+      "text": "Beta's regulated-buyer market supports SSO-only and undermines any move to add magic-link sign-in there",
+      "props": {
+       "quote": "Beta's regulated-buyer market supports SSO-only and undermines any move to add magic-link sign-in there",
+       "search_keys": [
+        "regulated buyers support SSO",
+        "undermines magic link",
+        "no magic link in Beta"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c2",
+      "kind": "statement",
+      "text": "Alpha's passwordless model is a distinct product decision, not a shared platform default",
+      "props": {
+       "quote": "Alpha's passwordless model is a distinct product decision, not a shared platform default.",
+       "search_keys": [
+        "distinct product decision",
+        "not a platform default",
+        "Alpha passwordless"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c2",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+      "kind": "statement",
+      "text": "The divergence between Alpha's and Beta's sign-in flows is intentional, not drift, which tempers any future attempt to unify them",
+      "props": {
+       "quote": "This tempers any future attempt to unify the two sign-in flows \u2014 the divergence is intentional, not drift.",
+       "search_keys": [
+        "divergence is intentional",
+        "not drift",
+        "unify sign-in flows",
+        "temper unification"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+      "status": "live",
+      "ep_updated": true
+     }
+    ],
+    "error": null,
+    "session_id": "samename-01",
+    "turns": 2,
+    "extracted": 7,
+    "extraction_mode": "llm:deepseek-direct",
+    "ok": true,
+    "errors": [],
+    "warnings": [
+     "entity 'the unified sign-in story for Alpha and Beta' lifecycle=superseded with no supersedes ref is not expressible in the Layer-1 payload \u2014 set supersedes=<existing id/name> for the supersession to ride payload['supersessions']",
+     "point 'Alpha and Beta are two separate products' has no resolvable source turn (no quote match)",
+     "source_turn_id 0 contradicts the quote's turn 1 \u2014 deterministic match wins",
+     "source_turn_id 0 contradicts the quote's turn 1 \u2014 deterministic match wins",
+     "point 'Beta's regulated-buyer market supports S' has no resolvable source turn (no quote match)",
+     "point 'Alpha's passwordless model is a distinct' has no resolvable source turn (no quote match)",
+     "point 'The divergence between Alpha's and Beta'' has no resolvable source turn (no quote match)",
+     "retraction content 'Alpha and Beta could be discussed as one sign-in story' matches no S3 prior or same-session point \u2014 skipped (fail-open)",
+     "S3 identity partial: part of the lookup did not run or did not complete, but every candidate's own query ran \u2014 no candidate was left unchecked"
+    ],
+    "diagnostics": [],
+    "stats": {
+     "entities": 6,
+     "events": 1,
+     "points": 7,
+     "operators": 4,
+     "operator_endpoints_minted": 0,
+     "held": 0,
+     "held_entities": 0,
+     "held_entity_refs_stripped": 0,
+     "held_entity_operators_dropped": 0,
+     "held_reasons": {},
+     "held_drained": 0,
+     "held_drain_attempted": 0,
+     "tier_a_points": 0,
+     "noops": 0,
+     "merges": 0,
+     "deletions": 0,
+     "search_queries": 15,
+     "search_degraded": false,
+     "chain_notes": 0,
+     "supersessions": 0,
+     "relations": 3,
+     "relations_dropped": 0,
+     "mentions_recorded": 0,
+     "mentions_attached": 0,
+     "mentions_unresolved": 0,
+     "elapsed_s": 11.6,
+     "chunks": 1,
+     "failed_chunks": 0,
+     "edus": 2,
+     "s4_merge": {},
+     "renarrate": {
+      "fired": false
+     },
+     "s4_delta": true,
+     "s4_delta_empty": 1,
+     "llm": {
+      "calls": 3,
+      "retries": 0,
+      "truncated": 0,
+      "deadline_aborts": 0,
+      "prompt_tokens": 23274,
+      "completion_tokens": 2479,
+      "prompt_cache_hit_tokens": 16637,
+      "prompt_cache_miss_tokens": 6637,
+      "cost_usd": 0.00167,
+      "calls_without_cost": 0,
+      "calls_priced_from_table": 3,
+      "calls_metered": 3,
+      "cost_source": "table",
+      "cost_complete": true,
+      "calls_without_usage": 0,
+      "by_stage": {
+       "s1": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 1667,
+          "completion_tokens": 142,
+          "prompt_cache_hit_tokens": 1533,
+          "prompt_cache_miss_tokens": 134,
+          "cost_usd": 6.3e-05,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s2": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 9783,
+          "completion_tokens": 2297,
+          "prompt_cache_hit_tokens": 9472,
+          "prompt_cache_miss_tokens": 311,
+          "cost_usd": 0.000713,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s4": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 11824,
+          "completion_tokens": 40,
+          "prompt_cache_hit_tokens": 5632,
+          "prompt_cache_miss_tokens": 6192,
+          "cost_usd": 0.000894,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       }
+      },
+      "route_cost_overflows": 0,
+      "calls_without_tokens": 0,
+      "rate_table": "tortoise.token_rates.PRICING_MAP",
+      "rate_table_version": "2026-10-25"
+     },
+     "recovery": {
+      "s2_out_tokens": 2297,
+      "s4_out_tokens": 40
+     },
+     "step_witness": {
+      "reader": {
+       "edus": 2,
+       "chunks": 1
+      },
+      "story": {
+       "by_stage_s1": true,
+       "story_arc_chars": 699
+      },
+      "map": {
+       "items": {
+        "entities": 6,
+        "events": 1,
+        "points": 7,
+        "operators": 4
+       }
+      },
+      "vet": {
+       "enabled": true,
+       "s2": {
+        "candidates": 14,
+        "by_outcome": {
+         "KEEP": 14
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       },
+       "union": {
+        "candidates": 14,
+        "by_outcome": {
+         "KEEP": 14
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       }
+      },
+      "classify_later": {
+       "enabled": false,
+       "s2": {},
+       "union": {}
+      },
+      "search": {
+       "mode": "real",
+       "degraded": false,
+       "reason": null,
+       "queries_run": 15,
+       "hits": {
+        "entities": 0,
+        "points": 0,
+        "events": 0
+       }
+      },
+      "merge": {
+       "merged_items": null,
+       "s2_items": null,
+       "s4_items": null
+      },
+      "commit": {
+       "payload_produced": true,
+       "entities": 6,
+       "events": 1,
+       "points": 7,
+       "operators": 4,
+       "committed": 7
+      }
+     }
+    },
+    "capture_redactions": 0,
+    "extraction_provider": "deepseek-direct",
+    "relation_write": {
+     "edges": [
+      {
+       "src_id": "1a231cad062-dd2f96c7094b",
+       "dst_id": "1a231cad0a3-3fabd5d50849",
+       "predicate": "hasPart",
+       "write_path": "structural",
+       "stated_predicate": "hasPart",
+       "declared_by": "product-strategy",
+       "mechanism": null,
+       "label": null,
+       "direction": null,
+       "orientation": null,
+       "folded": []
+      },
+      {
+       "src_id": "1a231cad083-64c324a8bd07",
+       "dst_id": "1a231cad0ba-508625f53f60",
+       "predicate": "hasPart",
+       "write_path": "structural",
+       "stated_predicate": "hasPart",
+       "declared_by": "product-strategy",
+       "mechanism": null,
+       "label": null,
+       "direction": null,
+       "orientation": null,
+       "folded": []
+      },
+      {
+       "src_id": "1a231cad083-64c324a8bd07",
+       "dst_id": "1a231cad0ce-9e7fabb2af9f",
+       "predicate": "related",
+       "write_path": "structural",
+       "stated_predicate": "related",
+       "declared_by": null,
+       "mechanism": null,
+       "label": null,
+       "direction": null,
+       "orientation": null,
+       "folded": []
+      }
+     ],
+     "drops": [],
+     "collapsed": [],
+     "written": 3,
+     "dropped": 0,
+     "folded": 0,
+     "write_paths": {
+      "structural": 3
+     },
+     "reoriented": 0
+    },
+    "surfaced": [
+     {
+      "point_id": "pt_91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19",
+      "label": "Alpha and Beta are two separate"
+     },
+     {
+      "point_id": "pt_c835f97323cbbf7445c5c4048272a9c067fe7705e8d06976a105174a8707b2",
+      "label": "Alpha's login is passwordless: it sends"
+     },
+     {
+      "point_id": "pt_2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f",
+      "label": "Beta's login is SSO-only and refuses"
+     },
+     {
+      "point_id": "pt_50e983541d5f2cad90096081183dcb5dba0b172ea6fddfa5e3686fd8ecc096",
+      "label": "Beta is sold into regulated buyers"
+     },
+     {
+      "point_id": "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd",
+      "label": "Beta's regulated-buyer market supports SSO-only "
+     },
+     {
+      "point_id": "pt_2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c2",
+      "label": "Alpha's passwordless model is a distinct"
+     },
+     {
+      "point_id": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+      "label": "The divergence between Alpha's and Beta's"
+     }
+    ],
+    "graph_ops": {
+     "total": 714,
+     "read": 623,
+     "write": 91,
+     "by_phase": {
+      "session_store": {
+       "read": 21,
+       "write": 10,
+       "total": 31
+      },
+      "extraction": {
+       "read": 442,
+       "write": 0,
+       "total": 442
+      },
+      "commit": {
+       "read": 0,
+       "write": 58,
+       "total": 58
+      },
+      "belief": {
+       "read": 160,
+       "write": 23,
+       "total": 183
+      }
+     }
+    }
+   },
+   "wall_s": 12.8,
+   "taxonomy_after": {
+    "Point": 13,
+    "Event": 2,
+    "Subject": 0,
+    "Object": 6,
+    "Source": 1
+   }
+  }
+ ],
+ "taxonomy_series": [
+  {
+   "Point": 13,
+   "Event": 2,
+   "Subject": 0,
+   "Object": 6,
+   "Source": 1
+  }
+ ],
+ "probes": {
+  "Two products, two sign-in paths": [
+   {
+    "id": "pt_2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c2",
+    "content": "Alpha's passwordless model is a distinct product decision, not a shared platform default",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cad2b6-69e8cadb207e",
+      "related_id": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.057916,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:28:25.395780+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "samename-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.6,
+    "snippet": "Alpha's passwordless model is a distinct product decision, not a shared platform default",
+    "scores": {
+     "fts": 0.6,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.6
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "Alpha's passwordless model is a distinct product decision, not a shared platform default."
+   },
+   {
+    "id": "pt_91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19",
+    "content": "Alpha and Beta are two separate products with separate roadmaps whose authentication models diverge by design",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cad295-1d9458a31096",
+      "related_id": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.057916,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:28:25.395780+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "samename-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.5,
+    "snippet": "Alpha and Beta are two separate products with separate roadmaps whose authentication models diverge by design",
+    "scores": {
+     "fts": 0.5,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.5
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "the session revealed they are two separate products with separate roadmaps whose authentication models diverge by design"
+   },
+   {
+    "id": "samename-01_t1",
+    "content": "[assistant] Alpha and Beta are two separate products with separate roadmaps. Alpha's login is passwordless: it sends a magic link and never stores a password. Beta's login is SSO-only and refuses a magic link on purpose, because Beta is sold into regulated buyers.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "samename-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.333333333333333,
+    "snippet": "[assistant] Alpha and Beta are two separate products with separate roadmaps. Alpha's login is passwordless: it sends a magic link and never stores a password. Beta's login is SSO-only and refuses a ma",
+    "scores": {
+     "fts": 0.333333333333333,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.333333333333333
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "pt_c835f97323cbbf7445c5c4048272a9c067fe7705e8d06976a105174a8707b2",
+    "content": "Alpha's login is passwordless: it sends a magic link and never stores a password",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "samename-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Alpha's login is passwordless: it sends a magic link and never stores a password",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "Alpha's login is passwordless \u2014 it sends a magic link and never stores a password.",
+    "source_turn_id": 1
+   },
+   {
+    "id": "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd",
+    "content": "Beta's regulated-buyer market supports SSO-only and undermines any move to add magic-link sign-in there",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cad26d-e76718dcbd79",
+      "related_id": "pt_2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.070912,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:28:25.193630+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cad2d8-745cb7eeebab",
+      "related_id": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.057916,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:28:25.395780+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "samename-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Beta's regulated-buyer market supports SSO-only and undermines any move to add magic-link sign-in there",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "Beta's regulated-buyer market supports SSO-only and undermines any move to add magic-link sign-in there"
+   },
+   {
+    "id": "pt_2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f",
+    "content": "Beta's login is SSO-only and refuses a magic link on purpose",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cad26d-e76718dcbd79",
+      "related_id": "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:28:25.294517+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "samename-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Beta's login is SSO-only and refuses a magic link on purpose",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 1,
+      "nand_count": 0,
+      "total": 1
+     },
+     "contention": 0.0,
+     "variance": 0.070912,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "Beta's login is SSO-only and refuses a magic link on purpose, because Beta is sold into regulated buyers.",
+    "source_turn_id": 1
+   },
+   {
+    "id": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+    "content": "The divergence between Alpha's and Beta's sign-in flows is intentional, not drift, which tempers any future attempt to unify them",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cad295-1d9458a31096",
+      "related_id": "pt_91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:28:25.094734+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cad2b6-69e8cadb207e",
+      "related_id": "pt_2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c2",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c2",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:28:25.342273+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cad2d8-745cb7eeebab",
+      "related_id": "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:28:25.294517+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "samename-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The divergence between Alpha's and Beta's sign-in flows is intentional, not drift, which tempers any future attempt to unify them",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 3,
+      "nand_count": 0,
+      "total": 3
+     },
+     "contention": 0.0,
+     "variance": 0.057916,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "This tempers any future attempt to unify the two sign-in flows \u2014 the divergence is intentional, not drift."
+   },
+   {
+    "id": "samename-01_t0",
+    "content": "[user] Where do Alpha and Beta differ on sign-in?",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "samename-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[user] Where do Alpha and Beta differ on sign-in?",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   }
+  ]
+ },
+ "gaps": [],
+ "overview": {
+  "taxonomy": {
+   "Point": 13,
+   "Event": 2,
+   "Subject": 0,
+   "Object": 6,
+   "Source": 1
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 9,
+   "operators": 4,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 7,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 2,
+    "pack": ""
+   }
+  ],
+  "tags": [],
+  "sources": [
+   {
+    "url": "session:samename-01",
+    "sourceKind": "agentSession",
+    "points": 7
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 13,
+    "Event": 2,
+    "Subject": 0,
+    "Object": 6,
+    "Source": 1
+   },
+   "total_entities": 22
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 13,
+   "edge_count": 8,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 5,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:samename-01",
+       "detail": "Source 'session:samename-01' (backing evidence 'Alpha and Beta are two separate products with separate roadmaps whose authentication models diverge by design') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:samename-01', tier='T0'..'T4') or tortoise_register_source('session:samename-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:samename-01",
+       "detail": "Source 'session:samename-01' (backing evidence 'Beta's login is SSO-only and refuses a magic link on purpose') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:samename-01', tier='T0'..'T4') or tortoise_register_source('session:samename-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:samename-01",
+       "detail": "Source 'session:samename-01' (backing evidence 'Beta's regulated-buyer market supports SSO-only and undermines any move to add magic-link sign-in there') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:samename-01', tier='T0'..'T4') or tortoise_register_source('session:samename-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:samename-01",
+       "detail": "Source 'session:samename-01' (backing evidence 'Alpha's passwordless model is a distinct product decision, not a shared platform default') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:samename-01', tier='T0'..'T4') or tortoise_register_source('session:samename-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:samename-01",
+       "detail": "Source 'session:samename-01' (backing evidence 'The divergence between Alpha's and Beta's sign-in flows is intentional, not drift, which tempers any future attempt to unify them') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:samename-01', tier='T0'..'T4') or tortoise_register_source('session:samename-01', kind, tier=...)"
+      }
+     ]
+    },
+    {
+     "id": "impl_instead_of_nand",
+     "severity": "low",
+     "count": 4,
+     "legacy": false,
+     "capped": true,
+     "samples": [
+      {
+       "node_id": "1a231cad2b6-69e8cadb207e",
+       "detail": "IMPL edge 1a231cad2b6-69e8cadb207e \u2192 'Alpha's passwordless model is a distinct product decision, not a shared platform' (keyword: 'not') \u2014 verify whether NAND applies",
+       "fix": "Verify semantic contradiction BEFORE converting \u2014 if confirmed: tortoise_link_entities('NAND', '1a231cad2b6-69e8cadb207e', ['pt_2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c2'])"
+      },
+      {
+       "node_id": "1a231cad295-1d9458a31096",
+       "detail": "IMPL edge 1a231cad295-1d9458a31096 \u2192 'The divergence between Alpha's and Beta's sign-in flows is intentional, not drif' (keyword: 'not') \u2014 verify whether NAND applies",
+       "fix": "Verify semantic contradiction BEFORE converting \u2014 if confirmed: tortoise_link_entities('NAND', '1a231cad295-1d9458a31096', ['pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff'])"
+      },
+      {
+       "node_id": "1a231cad2b6-69e8cadb207e",
+       "detail": "IMPL edge 1a231cad2b6-69e8cadb207e \u2192 'The divergence between Alpha's and Beta's sign-in flows is intentional, not drif' (keyword: 'not') \u2014 verify whether NAND applies",
+       "fix": "Verify semantic contradiction BEFORE converting \u2014 if confirmed: tortoise_link_entities('NAND', '1a231cad2b6-69e8cadb207e', ['pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff'])"
+      },
+      {
+       "node_id": "1a231cad2d8-745cb7eeebab",
+       "detail": "IMPL edge 1a231cad2d8-745cb7eeebab \u2192 'The divergence between Alpha's and Beta's sign-in flows is intentional, not drif' (keyword: 'not') \u2014 verify whether NAND applies",
+       "fix": "Verify semantic contradiction BEFORE converting \u2014 if confirmed: tortoise_link_entities('NAND', '1a231cad2d8-745cb7eeebab', ['pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff'])"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 9,
+    "high": 0,
+    "medium": 5,
+    "low": 4,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": "2026-12-01T13:28:26.069941+00:00",
+   "last_pass_output": 7,
+   "last_belief_write_count": 5,
+   "no_op_reason": null,
+   "coverage_pct": 1.0,
+   "failure_rate": 0.0,
+   "operator_counts": 4,
+   "per_mode_counts": {
+    "local": 1
+   },
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 7,
+    "ep_reachable_claims": 5,
+    "belief_present": 5,
+    "no_belief": 0,
+    "belief_coverage_pct": 1.0,
+    "stamped": 7,
+    "operator_less_claims": 2,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": {
+     "mode": "local",
+     "max_hops": 2,
+     "affected": 7,
+     "window_reachable": 7,
+     "graph_ep_reachable": 5
+    },
+    "last_pass_reason": null
+   }
+  }
+ },
+ "overview_sections": {
+  "topics": {
+   "error": "ValueError: graph_overview(section='topics') requires entity_id= \u2014 name the entity whose topics to read"
+  },
+  "sources": [
+   {
+    "url": "session:samename-01",
+    "sourceKind": "agentSession",
+    "points": 7
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "audit": {
+   "node_count": 13,
+   "edge_count": 8,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 5,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:samename-01",
+       "detail": "Source 'session:samename-01' (backing evidence 'Alpha and Beta are two separate products with separate roadmaps whose authentication models diverge by design') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:samename-01', tier='T0'..'T4') or tortoise_register_source('session:samename-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:samename-01",
+       "detail": "Source 'session:samename-01' (backing evidence 'Beta's login is SSO-only and refuses a magic link on purpose') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:samename-01', tier='T0'..'T4') or tortoise_register_source('session:samename-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:samename-01",
+       "detail": "Source 'session:samename-01' (backing evidence 'Beta's regulated-buyer market supports SSO-only and undermines any move to add magic-link sign-in there') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:samename-01', tier='T0'..'T4') or tortoise_register_source('session:samename-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:samename-01",
+       "detail": "Source 'session:samename-01' (backing evidence 'Alpha's passwordless model is a distinct product decision, not a shared platform default') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:samename-01', tier='T0'..'T4') or tortoise_register_source('session:samename-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:samename-01",
+       "detail": "Source 'session:samename-01' (backing evidence 'The divergence between Alpha's and Beta's sign-in flows is intentional, not drift, which tempers any future attempt to unify them') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:samename-01', tier='T0'..'T4') or tortoise_register_source('session:samename-01', kind, tier=...)"
+      }
+     ]
+    },
+    {
+     "id": "impl_instead_of_nand",
+     "severity": "low",
+     "count": 4,
+     "legacy": false,
+     "capped": true,
+     "samples": [
+      {
+       "node_id": "1a231cad2b6-69e8cadb207e",
+       "detail": "IMPL edge 1a231cad2b6-69e8cadb207e \u2192 'Alpha's passwordless model is a distinct product decision, not a shared platform' (keyword: 'not') \u2014 verify whether NAND applies",
+       "fix": "Verify semantic contradiction BEFORE converting \u2014 if confirmed: tortoise_link_entities('NAND', '1a231cad2b6-69e8cadb207e', ['pt_2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c2'])"
+      },
+      {
+       "node_id": "1a231cad295-1d9458a31096",
+       "detail": "IMPL edge 1a231cad295-1d9458a31096 \u2192 'The divergence between Alpha's and Beta's sign-in flows is intentional, not drif' (keyword: 'not') \u2014 verify whether NAND applies",
+       "fix": "Verify semantic contradiction BEFORE converting \u2014 if confirmed: tortoise_link_entities('NAND', '1a231cad295-1d9458a31096', ['pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff'])"
+      },
+      {
+       "node_id": "1a231cad2b6-69e8cadb207e",
+       "detail": "IMPL edge 1a231cad2b6-69e8cadb207e \u2192 'The divergence between Alpha's and Beta's sign-in flows is intentional, not drif' (keyword: 'not') \u2014 verify whether NAND applies",
+       "fix": "Verify semantic contradiction BEFORE converting \u2014 if confirmed: tortoise_link_entities('NAND', '1a231cad2b6-69e8cadb207e', ['pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff'])"
+      },
+      {
+       "node_id": "1a231cad2d8-745cb7eeebab",
+       "detail": "IMPL edge 1a231cad2d8-745cb7eeebab \u2192 'The divergence between Alpha's and Beta's sign-in flows is intentional, not drif' (keyword: 'not') \u2014 verify whether NAND applies",
+       "fix": "Verify semantic contradiction BEFORE converting \u2014 if confirmed: tortoise_link_entities('NAND', '1a231cad2d8-745cb7eeebab', ['pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff'])"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 9,
+    "high": 0,
+    "medium": 5,
+    "low": 4,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "taxonomy": {
+   "Point": 13,
+   "Event": 2,
+   "Subject": 0,
+   "Object": 6,
+   "Source": 1
+  },
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 7,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 2,
+    "pack": ""
+   }
+  ],
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 9,
+   "operators": 4,
+   "gate_total": 0
+  },
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 13,
+    "Event": 2,
+    "Subject": 0,
+    "Object": 6,
+    "Source": 1
+   },
+   "total_entities": 22
+  }
+ },
+ "vocabulary_source": {
+  "core_kinds": 21,
+  "packs_available": {
+   "objectKinds": 41,
+   "eventKinds": 19,
+   "pointKinds": 10,
+   "documentKinds": 12,
+   "actionKinds": 0
+  },
+  "total": 62
+ },
+ "kind_vocabulary": [
+  "object:core:Problem",
+  "object:core:Project",
+  "object:core:WorkItem",
+  "object:core:agent",
+  "object:core:agreement",
+  "object:core:goal",
+  "object:core:other",
+  "object:core:plan",
+  "object:core:skill",
+  "object:core:standard",
+  "object:core:strategy",
+  "object:core:tag",
+  "object:core:target",
+  "object:core:tool",
+  "object:core:user",
+  "object:core:workflow",
+  "subject:core:legalPerson",
+  "subject:core:naturalPerson",
+  "subject:core:organization",
+  "subject:core:role",
+  "subject:core:team",
+  "object:agent-ops:rule",
+  "object:dev:epic",
+  "object:dev:issue",
+  "object:dev:code",
+  "object:dev:api",
+  "object:dev:database",
+  "object:dev:software",
+  "object:dev:infrastructure",
+  "object:dev:indicator",
+  "object:dev:theme",
+  "object:dev:pullRequest",
+  "object:dev:bug",
+  "object:dev:incident",
+  "object:portfolio:mandate",
+  "object:portfolio:allocationTarget",
+  "object:marketing:campaign",
+  "object:marketing:content",
+  "object:marketing:channel",
+  "object:marketing:audience",
+  "object:marketing:keyword",
+  "object:marketing:competitorContent",
+  "object:product-strategy:product",
+  "object:product-strategy:feature",
+  "object:product-strategy:customer",
+  "object:product-strategy:competitor",
+  "object:product-strategy:customerSegment",
+  "object:product-strategy:market",
+  "object:product-strategy:requirement",
+  "object:product-strategy:architecture",
+  "object:product-strategy:customerProblem",
+  "object:pm:issue",
+  "object:pm:sprint",
+  "object:pm:kanbanBoard",
+  "object:pm:card",
+  "object:venture:investment",
+  "object:venture:program",
+  "object:venture:asset",
+  "object:venture:fundingAgreement",
+  "object:venture:tranche",
+  "object:venture:condition",
+  "object:venture:actionItem"
+ ],
+ "scans": {
+  "object:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 1,
+   "rows": [
+    {
+     "id": "1a231cad0f4-285a80b73ac3",
+     "content": "the unified sign-in story for Alpha and Beta",
+     "point_kind": "core:strategy",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "the unified sign-in story for Alpha and Beta",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    }
+   ]
+  },
+  "subject:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 2,
+   "rows": [
+    {
+     "id": "1a231cad083-64c324a8bd07",
+     "content": "Beta",
+     "point_kind": "product-strategy:product",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "Beta",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    },
+    {
+     "id": "1a231cad062-dd2f96c7094b",
+     "content": "Alpha",
+     "point_kind": "product-strategy:product",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "Alpha",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    }
+   ]
+  },
+  "subject:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 2,
+   "rows": [
+    {
+     "id": "1a231cad0ba-508625f53f60",
+     "content": "Beta's SSO-only sign-in",
+     "point_kind": "product-strategy:feature",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "Beta's SSO-only sign-in",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    },
+    {
+     "id": "1a231cad0a3-3fabd5d50849",
+     "content": "Alpha's passwordless sign-in",
+     "point_kind": "product-strategy:feature",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "Alpha's passwordless sign-in",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    }
+   ]
+  },
+  "subject:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 1,
+   "rows": [
+    {
+     "id": "1a231cad0ce-9e7fabb2af9f",
+     "content": "Beta's regulated-buyer market",
+     "point_kind": "product-strategy:market",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "Beta's regulated-buyer market",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    }
+   ]
+  },
+  "subject:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  }
+ },
+ "entities": [
+  {
+   "id": "1a231cad0f4-285a80b73ac3",
+   "kind": "core:strategy",
+   "layer": "object",
+   "name": "the unified sign-in story for Alpha and Beta",
+   "row": {
+    "id": "1a231cad0f4-285a80b73ac3",
+    "content": "the unified sign-in story for Alpha and Beta",
+    "point_kind": "core:strategy",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "the unified sign-in story for Alpha and Beta",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  },
+  {
+   "id": "1a231cad083-64c324a8bd07",
+   "kind": "product-strategy:product",
+   "layer": "object",
+   "name": "Beta",
+   "row": {
+    "id": "1a231cad083-64c324a8bd07",
+    "content": "Beta",
+    "point_kind": "product-strategy:product",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "Beta",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  },
+  {
+   "id": "1a231cad062-dd2f96c7094b",
+   "kind": "product-strategy:product",
+   "layer": "object",
+   "name": "Alpha",
+   "row": {
+    "id": "1a231cad062-dd2f96c7094b",
+    "content": "Alpha",
+    "point_kind": "product-strategy:product",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "Alpha",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  },
+  {
+   "id": "1a231cad0ba-508625f53f60",
+   "kind": "product-strategy:feature",
+   "layer": "object",
+   "name": "Beta's SSO-only sign-in",
+   "row": {
+    "id": "1a231cad0ba-508625f53f60",
+    "content": "Beta's SSO-only sign-in",
+    "point_kind": "product-strategy:feature",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "Beta's SSO-only sign-in",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  },
+  {
+   "id": "1a231cad0a3-3fabd5d50849",
+   "kind": "product-strategy:feature",
+   "layer": "object",
+   "name": "Alpha's passwordless sign-in",
+   "row": {
+    "id": "1a231cad0a3-3fabd5d50849",
+    "content": "Alpha's passwordless sign-in",
+    "point_kind": "product-strategy:feature",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "Alpha's passwordless sign-in",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  },
+  {
+   "id": "1a231cad0ce-9e7fabb2af9f",
+   "kind": "product-strategy:market",
+   "layer": "object",
+   "name": "Beta's regulated-buyer market",
+   "row": {
+    "id": "1a231cad0ce-9e7fabb2af9f",
+    "content": "Beta's regulated-buyer market",
+    "point_kind": "product-strategy:market",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "Beta's regulated-buyer market",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  }
+ ],
+ "neighbours": {
+  "1a231cad0f4-285a80b73ac3": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "unified sign in story for alpha and beta",
+     "createdAt": "2026-12-01T13:28:25.076311+00:00",
+     "id": "1a231cad0f4-285a80b73ac3",
+     "is_episodic": false,
+     "name": "the unified sign-in story for Alpha and Beta",
+     "objectKind": "core:strategy",
+     "title": ""
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "unified sign in story for alpha and beta",
+      "createdAt": "2026-12-01T13:28:25.076311+00:00",
+      "id": "1a231cad0f4-285a80b73ac3",
+      "is_episodic": false,
+      "name": "the unified sign-in story for Alpha and Beta",
+      "objectKind": "core:strategy",
+      "title": "",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+        "content": "The divergence between Alpha's and Beta's sign-in flows is intentional, not drift, which tempers any future attempt to unify them",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:25.395780+00:00",
+        "updatedAt": "2026-12-01T13:28:26.007465+00:00",
+        "ep_beta": 1.65828836186998,
+        "lastDreamedAt": "2026-12-01T13:28:26.007465+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:samename-01",
+          "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+         ]
+        ],
+        "session_id": "samename-01",
+        "extractedFrom": "session:samename-01",
+        "quote": "This tempers any future attempt to unify the two sign-in flows \u2014 the divergence is intentional, not drift.",
+        "search_keys": "divergence is intentional not drift unify sign-in flows temper unification",
+        "is_episodic": false,
+        "content_hash": "2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bffeb",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "source_session": "samename-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+        "confidence": 0.499999999999997,
+        "posterior_alpha": 1.65828836186996,
+        "posterior_beta": 1.65828836186998,
+        "ep_alpha": 1.65828836186996,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+        "_to": "1a231cad0f4-285a80b73ac3"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "1a231cad083-64c324a8bd07": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "beta",
+     "createdAt": "2026-12-01T13:28:24.978109+00:00",
+     "id": "1a231cad083-64c324a8bd07",
+     "is_episodic": false,
+     "name": "Beta",
+     "objectKind": "product-strategy:product",
+     "title": ""
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "beta",
+      "createdAt": "2026-12-01T13:28:24.978109+00:00",
+      "id": "1a231cad083-64c324a8bd07",
+      "is_episodic": false,
+      "name": "Beta",
+      "objectKind": "product-strategy:product",
+      "title": "",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19",
+        "content": "Alpha and Beta are two separate products with separate roadmaps whose authentication models diverge by design",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:25.094734+00:00",
+        "updatedAt": "2026-12-01T13:28:26.007465+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:28:26.007465+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:samename-01",
+          "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+         ]
+        ],
+        "session_id": "samename-01",
+        "extractedFrom": "session:samename-01",
+        "quote": "the session revealed they are two separate products with separate roadmaps whose authentication models diverge by design",
+        "search_keys": "separate products separate roadmaps auth models diverge by design Alpha and Beta",
+        "is_episodic": false,
+        "content_hash": "91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19ec",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "source_session": "samename-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19",
+        "_to": "1a231cad083-64c324a8bd07"
+       },
+       {
+        "id": "pt_2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f",
+        "content": "Beta's login is SSO-only and refuses a magic link on purpose",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:25.193630+00:00",
+        "updatedAt": "2026-12-01T13:28:26.007465+00:00",
+        "ep_beta": 1.26273808803626,
+        "lastDreamedAt": "2026-12-01T13:28:26.007465+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:samename-01",
+          "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+         ]
+        ],
+        "session_id": "samename-01",
+        "extractedFrom": "session:samename-01",
+        "quote": "Beta's login is SSO-only and refuses a magic link on purpose, because Beta is sold into regulated buyers.",
+        "search_keys": "SSO-only refuses magic link Beta sign-in regulated buyers",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f4c",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "source_session": "samename-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+        "confidence": 0.499999999999998,
+        "posterior_alpha": 1.26273808803625,
+        "posterior_beta": 1.26273808803626,
+        "ep_alpha": 1.26273808803625,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f",
+        "_to": "1a231cad083-64c324a8bd07"
+       },
+       {
+        "id": "pt_50e983541d5f2cad90096081183dcb5dba0b172ea6fddfa5e3686fd8ecc096",
+        "content": "Beta is sold into regulated buyers",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:25.244511+00:00",
+        "updatedAt": "2026-12-01T13:28:26.021151+00:00",
+        "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+        "lastDreamedAt": "2026-12-01T13:28:26.021151+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:samename-01",
+          "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+         ]
+        ],
+        "session_id": "samename-01",
+        "extractedFrom": "session:samename-01",
+        "quote": "because Beta is sold into regulated buyers",
+        "search_keys": "regulated buyers Beta market compliance buyers",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "50e983541d5f2cad90096081183dcb5dba0b172ea6fddfa5e3686fd8ecc096e3",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "source_session": "samename-01",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_50e983541d5f2cad90096081183dcb5dba0b172ea6fddfa5e3686fd8ecc096",
+        "_to": "1a231cad083-64c324a8bd07"
+       },
+       {
+        "id": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+        "content": "The divergence between Alpha's and Beta's sign-in flows is intentional, not drift, which tempers any future attempt to unify them",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:25.395780+00:00",
+        "updatedAt": "2026-12-01T13:28:26.007465+00:00",
+        "ep_beta": 1.65828836186998,
+        "lastDreamedAt": "2026-12-01T13:28:26.007465+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:samename-01",
+          "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+         ]
+        ],
+        "session_id": "samename-01",
+        "extractedFrom": "session:samename-01",
+        "quote": "This tempers any future attempt to unify the two sign-in flows \u2014 the divergence is intentional, not drift.",
+        "search_keys": "divergence is intentional not drift unify sign-in flows temper unification",
+        "is_episodic": false,
+        "content_hash": "2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bffeb",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "source_session": "samename-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+        "confidence": 0.499999999999997,
+        "posterior_alpha": 1.65828836186996,
+        "posterior_beta": 1.65828836186998,
+        "ep_alpha": 1.65828836186996,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+        "_to": "1a231cad083-64c324a8bd07"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231cad0ba-508625f53f60",
+        "name": "Beta's SSO-only sign-in",
+        "objectKind": "product-strategy:feature",
+        "createdAt": "2026-12-01T13:28:25.027591+00:00",
+        "title": "",
+        "canonical_name": "beta s sso only sign in",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "hasPart",
+        "_idx": null,
+        "_from": "1a231cad083-64c324a8bd07",
+        "_to": "1a231cad0ba-508625f53f60"
+       },
+       {
+        "id": "1a231cad0ce-9e7fabb2af9f",
+        "name": "Beta's regulated-buyer market",
+        "objectKind": "product-strategy:market",
+        "createdAt": "2026-12-01T13:28:25.055509+00:00",
+        "title": "",
+        "canonical_name": "beta s regulated buyer market",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "related",
+        "_idx": null,
+        "_from": "1a231cad083-64c324a8bd07",
+        "_to": "1a231cad0ce-9e7fabb2af9f"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "1a231cad062-dd2f96c7094b": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "alpha",
+     "createdAt": "2026-12-01T13:28:24.945550+00:00",
+     "id": "1a231cad062-dd2f96c7094b",
+     "is_episodic": false,
+     "name": "Alpha",
+     "objectKind": "product-strategy:product",
+     "title": ""
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "alpha",
+      "createdAt": "2026-12-01T13:28:24.945550+00:00",
+      "id": "1a231cad062-dd2f96c7094b",
+      "is_episodic": false,
+      "name": "Alpha",
+      "objectKind": "product-strategy:product",
+      "title": "",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19",
+        "content": "Alpha and Beta are two separate products with separate roadmaps whose authentication models diverge by design",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:25.094734+00:00",
+        "updatedAt": "2026-12-01T13:28:26.007465+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:28:26.007465+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:samename-01",
+          "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+         ]
+        ],
+        "session_id": "samename-01",
+        "extractedFrom": "session:samename-01",
+        "quote": "the session revealed they are two separate products with separate roadmaps whose authentication models diverge by design",
+        "search_keys": "separate products separate roadmaps auth models diverge by design Alpha and Beta",
+        "is_episodic": false,
+        "content_hash": "91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19ec",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "source_session": "samename-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19",
+        "_to": "1a231cad062-dd2f96c7094b"
+       },
+       {
+        "id": "pt_c835f97323cbbf7445c5c4048272a9c067fe7705e8d06976a105174a8707b2",
+        "content": "Alpha's login is passwordless: it sends a magic link and never stores a password",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:25.145733+00:00",
+        "updatedAt": "2026-12-01T13:28:26.021151+00:00",
+        "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+        "lastDreamedAt": "2026-12-01T13:28:26.021151+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:samename-01",
+          "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+         ]
+        ],
+        "session_id": "samename-01",
+        "extractedFrom": "session:samename-01",
+        "quote": "Alpha's login is passwordless \u2014 it sends a magic link and never stores a password.",
+        "search_keys": "passwordless login magic link never stores a password Alpha sign-in",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "c835f97323cbbf7445c5c4048272a9c067fe7705e8d06976a105174a8707b2a4",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "source_session": "samename-01",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_c835f97323cbbf7445c5c4048272a9c067fe7705e8d06976a105174a8707b2",
+        "_to": "1a231cad062-dd2f96c7094b"
+       },
+       {
+        "id": "pt_2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c2",
+        "content": "Alpha's passwordless model is a distinct product decision, not a shared platform default",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:25.342273+00:00",
+        "updatedAt": "2026-12-01T13:28:26.007465+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:28:26.007465+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:samename-01",
+          "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+         ]
+        ],
+        "session_id": "samename-01",
+        "extractedFrom": "session:samename-01",
+        "quote": "Alpha's passwordless model is a distinct product decision, not a shared platform default.",
+        "search_keys": "distinct product decision not a platform default Alpha passwordless",
+        "is_episodic": false,
+        "content_hash": "2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c291",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "source_session": "samename-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c2",
+        "_to": "1a231cad062-dd2f96c7094b"
+       },
+       {
+        "id": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+        "content": "The divergence between Alpha's and Beta's sign-in flows is intentional, not drift, which tempers any future attempt to unify them",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:25.395780+00:00",
+        "updatedAt": "2026-12-01T13:28:26.007465+00:00",
+        "ep_beta": 1.65828836186998,
+        "lastDreamedAt": "2026-12-01T13:28:26.007465+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:samename-01",
+          "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+         ]
+        ],
+        "session_id": "samename-01",
+        "extractedFrom": "session:samename-01",
+        "quote": "This tempers any future attempt to unify the two sign-in flows \u2014 the divergence is intentional, not drift.",
+        "search_keys": "divergence is intentional not drift unify sign-in flows temper unification",
+        "is_episodic": false,
+        "content_hash": "2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bffeb",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "source_session": "samename-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+        "confidence": 0.499999999999997,
+        "posterior_alpha": 1.65828836186996,
+        "posterior_beta": 1.65828836186998,
+        "ep_alpha": 1.65828836186996,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+        "_to": "1a231cad062-dd2f96c7094b"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231cad0a3-3fabd5d50849",
+        "name": "Alpha's passwordless sign-in",
+        "objectKind": "product-strategy:feature",
+        "createdAt": "2026-12-01T13:28:25.007048+00:00",
+        "title": "",
+        "canonical_name": "alpha s passwordless sign in",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "hasPart",
+        "_idx": null,
+        "_from": "1a231cad062-dd2f96c7094b",
+        "_to": "1a231cad0a3-3fabd5d50849"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "1a231cad0ba-508625f53f60": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "beta s sso only sign in",
+     "createdAt": "2026-12-01T13:28:25.027591+00:00",
+     "id": "1a231cad0ba-508625f53f60",
+     "is_episodic": false,
+     "name": "Beta's SSO-only sign-in",
+     "objectKind": "product-strategy:feature",
+     "title": ""
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "beta s sso only sign in",
+      "createdAt": "2026-12-01T13:28:25.027591+00:00",
+      "id": "1a231cad0ba-508625f53f60",
+      "is_episodic": false,
+      "name": "Beta's SSO-only sign-in",
+      "objectKind": "product-strategy:feature",
+      "title": "",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f",
+        "content": "Beta's login is SSO-only and refuses a magic link on purpose",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:25.193630+00:00",
+        "updatedAt": "2026-12-01T13:28:26.007465+00:00",
+        "ep_beta": 1.26273808803626,
+        "lastDreamedAt": "2026-12-01T13:28:26.007465+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:samename-01",
+          "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+         ]
+        ],
+        "session_id": "samename-01",
+        "extractedFrom": "session:samename-01",
+        "quote": "Beta's login is SSO-only and refuses a magic link on purpose, because Beta is sold into regulated buyers.",
+        "search_keys": "SSO-only refuses magic link Beta sign-in regulated buyers",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f4c",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "source_session": "samename-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+        "confidence": 0.499999999999998,
+        "posterior_alpha": 1.26273808803625,
+        "posterior_beta": 1.26273808803626,
+        "ep_alpha": 1.26273808803625,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f",
+        "_to": "1a231cad0ba-508625f53f60"
+       },
+       {
+        "id": "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd",
+        "content": "Beta's regulated-buyer market supports SSO-only and undermines any move to add magic-link sign-in there",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:25.294517+00:00",
+        "updatedAt": "2026-12-01T13:28:26.007465+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:28:26.007465+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:samename-01",
+          "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+         ]
+        ],
+        "session_id": "samename-01",
+        "extractedFrom": "session:samename-01",
+        "quote": "Beta's regulated-buyer market supports SSO-only and undermines any move to add magic-link sign-in there",
+        "search_keys": "regulated buyers support SSO undermines magic link no magic link in Beta",
+        "is_episodic": false,
+        "content_hash": "475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dda1",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "source_session": "samename-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd",
+        "_to": "1a231cad0ba-508625f53f60"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231cad083-64c324a8bd07",
+        "name": "Beta",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-12-01T13:28:24.978109+00:00",
+        "title": "",
+        "canonical_name": "beta",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "hasPart",
+        "_idx": null,
+        "_from": "1a231cad083-64c324a8bd07",
+        "_to": "1a231cad0ba-508625f53f60"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "1a231cad0a3-3fabd5d50849": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "alpha s passwordless sign in",
+     "createdAt": "2026-12-01T13:28:25.007048+00:00",
+     "id": "1a231cad0a3-3fabd5d50849",
+     "is_episodic": false,
+     "name": "Alpha's passwordless sign-in",
+     "objectKind": "product-strategy:feature",
+     "title": ""
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "alpha s passwordless sign in",
+      "createdAt": "2026-12-01T13:28:25.007048+00:00",
+      "id": "1a231cad0a3-3fabd5d50849",
+      "is_episodic": false,
+      "name": "Alpha's passwordless sign-in",
+      "objectKind": "product-strategy:feature",
+      "title": "",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_c835f97323cbbf7445c5c4048272a9c067fe7705e8d06976a105174a8707b2",
+        "content": "Alpha's login is passwordless: it sends a magic link and never stores a password",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:25.145733+00:00",
+        "updatedAt": "2026-12-01T13:28:26.021151+00:00",
+        "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+        "lastDreamedAt": "2026-12-01T13:28:26.021151+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:samename-01",
+          "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+         ]
+        ],
+        "session_id": "samename-01",
+        "extractedFrom": "session:samename-01",
+        "quote": "Alpha's login is passwordless \u2014 it sends a magic link and never stores a password.",
+        "search_keys": "passwordless login magic link never stores a password Alpha sign-in",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "c835f97323cbbf7445c5c4048272a9c067fe7705e8d06976a105174a8707b2a4",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "source_session": "samename-01",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_c835f97323cbbf7445c5c4048272a9c067fe7705e8d06976a105174a8707b2",
+        "_to": "1a231cad0a3-3fabd5d50849"
+       },
+       {
+        "id": "pt_2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c2",
+        "content": "Alpha's passwordless model is a distinct product decision, not a shared platform default",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:25.342273+00:00",
+        "updatedAt": "2026-12-01T13:28:26.007465+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:28:26.007465+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:samename-01",
+          "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+         ]
+        ],
+        "session_id": "samename-01",
+        "extractedFrom": "session:samename-01",
+        "quote": "Alpha's passwordless model is a distinct product decision, not a shared platform default.",
+        "search_keys": "distinct product decision not a platform default Alpha passwordless",
+        "is_episodic": false,
+        "content_hash": "2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c291",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "source_session": "samename-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c2",
+        "_to": "1a231cad0a3-3fabd5d50849"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231cad062-dd2f96c7094b",
+        "name": "Alpha",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-12-01T13:28:24.945550+00:00",
+        "title": "",
+        "canonical_name": "alpha",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "hasPart",
+        "_idx": null,
+        "_from": "1a231cad062-dd2f96c7094b",
+        "_to": "1a231cad0a3-3fabd5d50849"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "1a231cad0ce-9e7fabb2af9f": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "beta s regulated buyer market",
+     "createdAt": "2026-12-01T13:28:25.055509+00:00",
+     "id": "1a231cad0ce-9e7fabb2af9f",
+     "is_episodic": false,
+     "name": "Beta's regulated-buyer market",
+     "objectKind": "product-strategy:market",
+     "title": ""
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "beta s regulated buyer market",
+      "createdAt": "2026-12-01T13:28:25.055509+00:00",
+      "id": "1a231cad0ce-9e7fabb2af9f",
+      "is_episodic": false,
+      "name": "Beta's regulated-buyer market",
+      "objectKind": "product-strategy:market",
+      "title": "",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_50e983541d5f2cad90096081183dcb5dba0b172ea6fddfa5e3686fd8ecc096",
+        "content": "Beta is sold into regulated buyers",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:25.244511+00:00",
+        "updatedAt": "2026-12-01T13:28:26.021151+00:00",
+        "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+        "lastDreamedAt": "2026-12-01T13:28:26.021151+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:samename-01",
+          "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+         ]
+        ],
+        "session_id": "samename-01",
+        "extractedFrom": "session:samename-01",
+        "quote": "because Beta is sold into regulated buyers",
+        "search_keys": "regulated buyers Beta market compliance buyers",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "50e983541d5f2cad90096081183dcb5dba0b172ea6fddfa5e3686fd8ecc096e3",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "source_session": "samename-01",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_50e983541d5f2cad90096081183dcb5dba0b172ea6fddfa5e3686fd8ecc096",
+        "_to": "1a231cad0ce-9e7fabb2af9f"
+       },
+       {
+        "id": "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd",
+        "content": "Beta's regulated-buyer market supports SSO-only and undermines any move to add magic-link sign-in there",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:28:25.294517+00:00",
+        "updatedAt": "2026-12-01T13:28:26.007465+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:28:26.007465+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:samename-01",
+          "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+         ]
+        ],
+        "session_id": "samename-01",
+        "extractedFrom": "session:samename-01",
+        "quote": "Beta's regulated-buyer market supports SSO-only and undermines any move to add magic-link sign-in there",
+        "search_keys": "regulated buyers support SSO undermines magic link no magic link in Beta",
+        "is_episodic": false,
+        "content_hash": "475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dda1",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "source_session": "samename-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd",
+        "_to": "1a231cad0ce-9e7fabb2af9f"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231cad083-64c324a8bd07",
+        "name": "Beta",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-12-01T13:28:24.978109+00:00",
+        "title": "",
+        "canonical_name": "beta",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "related",
+        "_idx": null,
+        "_from": "1a231cad083-64c324a8bd07",
+        "_to": "1a231cad0ce-9e7fabb2af9f"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "Alpha and Beta are two separate products with separate roadmaps whose authentication models diverge by design",
+     "content_hash": "91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19ec",
+     "createdAt": "2026-12-01T13:28:25.094734+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+     "extractedFrom": "session:samename-01",
+     "id": "pt_91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19",
+     "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:28:26.007465+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "the session revealed they are two separate products with separate roadmaps whose authentication models diverge by design",
+     "search_keys": "separate products separate roadmaps auth models diverge by design Alpha and Beta",
+     "session_id": "samename-01",
+     "sourceVersionTransit": [
+      [
+       "session:samename-01",
+       "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "samename-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:28:26.007465+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "Alpha and Beta are two separate products with separate roadmaps whose authentication models diverge by design",
+      "content_hash": "91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19ec",
+      "createdAt": "2026-12-01T13:28:25.094734+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+      "extractedFrom": "session:samename-01",
+      "id": "pt_91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19",
+      "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:28:26.007465+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "the session revealed they are two separate products with separate roadmaps whose authentication models diverge by design",
+      "search_keys": "separate products separate roadmaps auth models diverge by design Alpha and Beta",
+      "session_id": "samename-01",
+      "sourceVersionTransit": [
+       [
+        "session:samename-01",
+        "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "samename-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:28:26.007465+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:samename-01",
+        "sourceKind": "agentSession",
+        "title": "session:samename-01",
+        "canonicalUrl": "session:samename-01",
+        "urlAliases": [
+         "session:samename-01"
+        ],
+        "contentHash": "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa",
+        "ingestedAt": "2026-12-01T13:28:13.272714+00:00",
+        "is_episodic": true,
+        "sessionId": "samename-01",
+        "capturedAt": "2026-12-01T13:28:13.272714+00:00",
+        "updatedAt": "2026-12-01T13:28:13.272714+00:00",
+        "summary": "session capture topics: beta, alpha, link, login, magic, separate",
+        "topics": [
+         "beta",
+         "alpha",
+         "link",
+         "login",
+         "magic",
+         "separate"
+        ],
+        "_searchText": "beta, alpha, link, login, magic, separate",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "id": "session:samename-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19",
+        "_to": "session:samename-01"
+       },
+       {
+        "id": "1a231cad295-1d9458a31096",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "source_session": "samename-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19",
+        "_to": "1a231cad295-1d9458a31096"
+       },
+       {
+        "id": "samename-01",
+        "created_at": "2026-12-01T13:28:13.272714+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "samename-01",
+        "_to": "pt_91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231cad062-dd2f96c7094b",
+        "name": "Alpha",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-12-01T13:28:24.945550+00:00",
+        "title": "",
+        "canonical_name": "alpha",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19",
+        "_to": "1a231cad062-dd2f96c7094b"
+       },
+       {
+        "id": "1a231cad083-64c324a8bd07",
+        "name": "Beta",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-12-01T13:28:24.978109+00:00",
+        "title": "",
+        "canonical_name": "beta",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19",
+        "_to": "1a231cad083-64c324a8bd07"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_c835f97323cbbf7445c5c4048272a9c067fe7705e8d06976a105174a8707b2": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "Alpha's login is passwordless: it sends a magic link and never stores a password",
+     "content_hash": "c835f97323cbbf7445c5c4048272a9c067fe7705e8d06976a105174a8707b2a4",
+     "createdAt": "2026-12-01T13:28:25.145733+00:00",
+     "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+     "extractedFrom": "session:samename-01",
+     "id": "pt_c835f97323cbbf7445c5c4048272a9c067fe7705e8d06976a105174a8707b2",
+     "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:28:26.021151+00:00",
+     "pointKind": "statement",
+     "quote": "Alpha's login is passwordless \u2014 it sends a magic link and never stores a password.",
+     "search_keys": "passwordless login magic link never stores a password Alpha sign-in",
+     "session_id": "samename-01",
+     "sourceVersionTransit": [
+      [
+       "session:samename-01",
+       "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "samename-01",
+     "source_turn_id": 1,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:28:26.021151+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "Alpha's login is passwordless: it sends a magic link and never stores a password",
+      "content_hash": "c835f97323cbbf7445c5c4048272a9c067fe7705e8d06976a105174a8707b2a4",
+      "createdAt": "2026-12-01T13:28:25.145733+00:00",
+      "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+      "extractedFrom": "session:samename-01",
+      "id": "pt_c835f97323cbbf7445c5c4048272a9c067fe7705e8d06976a105174a8707b2",
+      "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:28:26.021151+00:00",
+      "pointKind": "statement",
+      "quote": "Alpha's login is passwordless \u2014 it sends a magic link and never stores a password.",
+      "search_keys": "passwordless login magic link never stores a password Alpha sign-in",
+      "session_id": "samename-01",
+      "sourceVersionTransit": [
+       [
+        "session:samename-01",
+        "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "samename-01",
+      "source_turn_id": 1,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:28:26.021151+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:samename-01",
+        "sourceKind": "agentSession",
+        "title": "session:samename-01",
+        "canonicalUrl": "session:samename-01",
+        "urlAliases": [
+         "session:samename-01"
+        ],
+        "contentHash": "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa",
+        "ingestedAt": "2026-12-01T13:28:13.272714+00:00",
+        "is_episodic": true,
+        "sessionId": "samename-01",
+        "capturedAt": "2026-12-01T13:28:13.272714+00:00",
+        "updatedAt": "2026-12-01T13:28:13.272714+00:00",
+        "summary": "session capture topics: beta, alpha, link, login, magic, separate",
+        "topics": [
+         "beta",
+         "alpha",
+         "link",
+         "login",
+         "magic",
+         "separate"
+        ],
+        "_searchText": "beta, alpha, link, login, magic, separate",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "id": "session:samename-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_c835f97323cbbf7445c5c4048272a9c067fe7705e8d06976a105174a8707b2",
+        "_to": "session:samename-01"
+       },
+       {
+        "id": "samename-01",
+        "created_at": "2026-12-01T13:28:13.272714+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "samename-01",
+        "_to": "pt_c835f97323cbbf7445c5c4048272a9c067fe7705e8d06976a105174a8707b2"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231cad062-dd2f96c7094b",
+        "name": "Alpha",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-12-01T13:28:24.945550+00:00",
+        "title": "",
+        "canonical_name": "alpha",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_c835f97323cbbf7445c5c4048272a9c067fe7705e8d06976a105174a8707b2",
+        "_to": "1a231cad062-dd2f96c7094b"
+       },
+       {
+        "id": "1a231cad0a3-3fabd5d50849",
+        "name": "Alpha's passwordless sign-in",
+        "objectKind": "product-strategy:feature",
+        "createdAt": "2026-12-01T13:28:25.007048+00:00",
+        "title": "",
+        "canonical_name": "alpha s passwordless sign in",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_c835f97323cbbf7445c5c4048272a9c067fe7705e8d06976a105174a8707b2",
+        "_to": "1a231cad0a3-3fabd5d50849"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.499999999999998,
+     "content": "Beta's login is SSO-only and refuses a magic link on purpose",
+     "content_hash": "2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f4c",
+     "createdAt": "2026-12-01T13:28:25.193630+00:00",
+     "ep_alpha": 1.26273808803625,
+     "ep_beta": 1.26273808803626,
+     "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+     "extractedFrom": "session:samename-01",
+     "id": "pt_2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f",
+     "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:28:26.007465+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.26273808803625,
+     "posterior_beta": 1.26273808803626,
+     "quote": "Beta's login is SSO-only and refuses a magic link on purpose, because Beta is sold into regulated buyers.",
+     "search_keys": "SSO-only refuses magic link Beta sign-in regulated buyers",
+     "session_id": "samename-01",
+     "sourceVersionTransit": [
+      [
+       "session:samename-01",
+       "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "samename-01",
+     "source_turn_id": 1,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:28:26.007465+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.499999999999998,
+      "content": "Beta's login is SSO-only and refuses a magic link on purpose",
+      "content_hash": "2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f4c",
+      "createdAt": "2026-12-01T13:28:25.193630+00:00",
+      "ep_alpha": 1.26273808803625,
+      "ep_beta": 1.26273808803626,
+      "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+      "extractedFrom": "session:samename-01",
+      "id": "pt_2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f",
+      "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:28:26.007465+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.26273808803625,
+      "posterior_beta": 1.26273808803626,
+      "quote": "Beta's login is SSO-only and refuses a magic link on purpose, because Beta is sold into regulated buyers.",
+      "search_keys": "SSO-only refuses magic link Beta sign-in regulated buyers",
+      "session_id": "samename-01",
+      "sourceVersionTransit": [
+       [
+        "session:samename-01",
+        "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "samename-01",
+      "source_turn_id": 1,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:28:26.007465+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:samename-01",
+        "sourceKind": "agentSession",
+        "title": "session:samename-01",
+        "canonicalUrl": "session:samename-01",
+        "urlAliases": [
+         "session:samename-01"
+        ],
+        "contentHash": "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa",
+        "ingestedAt": "2026-12-01T13:28:13.272714+00:00",
+        "is_episodic": true,
+        "sessionId": "samename-01",
+        "capturedAt": "2026-12-01T13:28:13.272714+00:00",
+        "updatedAt": "2026-12-01T13:28:13.272714+00:00",
+        "summary": "session capture topics: beta, alpha, link, login, magic, separate",
+        "topics": [
+         "beta",
+         "alpha",
+         "link",
+         "login",
+         "magic",
+         "separate"
+        ],
+        "_searchText": "beta, alpha, link, login, magic, separate",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "id": "session:samename-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f",
+        "_to": "session:samename-01"
+       },
+       {
+        "id": "1a231cad26d-e76718dcbd79",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "source_session": "samename-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f",
+        "_to": "1a231cad26d-e76718dcbd79"
+       },
+       {
+        "id": "samename-01",
+        "created_at": "2026-12-01T13:28:13.272714+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "samename-01",
+        "_to": "pt_2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231cad083-64c324a8bd07",
+        "name": "Beta",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-12-01T13:28:24.978109+00:00",
+        "title": "",
+        "canonical_name": "beta",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f",
+        "_to": "1a231cad083-64c324a8bd07"
+       },
+       {
+        "id": "1a231cad0ba-508625f53f60",
+        "name": "Beta's SSO-only sign-in",
+        "objectKind": "product-strategy:feature",
+        "createdAt": "2026-12-01T13:28:25.027591+00:00",
+        "title": "",
+        "canonical_name": "beta s sso only sign in",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f",
+        "_to": "1a231cad0ba-508625f53f60"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_50e983541d5f2cad90096081183dcb5dba0b172ea6fddfa5e3686fd8ecc096": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "Beta is sold into regulated buyers",
+     "content_hash": "50e983541d5f2cad90096081183dcb5dba0b172ea6fddfa5e3686fd8ecc096e3",
+     "createdAt": "2026-12-01T13:28:25.244511+00:00",
+     "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+     "extractedFrom": "session:samename-01",
+     "id": "pt_50e983541d5f2cad90096081183dcb5dba0b172ea6fddfa5e3686fd8ecc096",
+     "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:28:26.021151+00:00",
+     "pointKind": "statement",
+     "quote": "because Beta is sold into regulated buyers",
+     "search_keys": "regulated buyers Beta market compliance buyers",
+     "session_id": "samename-01",
+     "sourceVersionTransit": [
+      [
+       "session:samename-01",
+       "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "samename-01",
+     "source_turn_id": 1,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:28:26.021151+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "Beta is sold into regulated buyers",
+      "content_hash": "50e983541d5f2cad90096081183dcb5dba0b172ea6fddfa5e3686fd8ecc096e3",
+      "createdAt": "2026-12-01T13:28:25.244511+00:00",
+      "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+      "extractedFrom": "session:samename-01",
+      "id": "pt_50e983541d5f2cad90096081183dcb5dba0b172ea6fddfa5e3686fd8ecc096",
+      "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:28:26.021151+00:00",
+      "pointKind": "statement",
+      "quote": "because Beta is sold into regulated buyers",
+      "search_keys": "regulated buyers Beta market compliance buyers",
+      "session_id": "samename-01",
+      "sourceVersionTransit": [
+       [
+        "session:samename-01",
+        "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "samename-01",
+      "source_turn_id": 1,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:28:26.021151+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:samename-01",
+        "sourceKind": "agentSession",
+        "title": "session:samename-01",
+        "canonicalUrl": "session:samename-01",
+        "urlAliases": [
+         "session:samename-01"
+        ],
+        "contentHash": "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa",
+        "ingestedAt": "2026-12-01T13:28:13.272714+00:00",
+        "is_episodic": true,
+        "sessionId": "samename-01",
+        "capturedAt": "2026-12-01T13:28:13.272714+00:00",
+        "updatedAt": "2026-12-01T13:28:13.272714+00:00",
+        "summary": "session capture topics: beta, alpha, link, login, magic, separate",
+        "topics": [
+         "beta",
+         "alpha",
+         "link",
+         "login",
+         "magic",
+         "separate"
+        ],
+        "_searchText": "beta, alpha, link, login, magic, separate",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "id": "session:samename-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_50e983541d5f2cad90096081183dcb5dba0b172ea6fddfa5e3686fd8ecc096",
+        "_to": "session:samename-01"
+       },
+       {
+        "id": "samename-01",
+        "created_at": "2026-12-01T13:28:13.272714+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "samename-01",
+        "_to": "pt_50e983541d5f2cad90096081183dcb5dba0b172ea6fddfa5e3686fd8ecc096"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231cad083-64c324a8bd07",
+        "name": "Beta",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-12-01T13:28:24.978109+00:00",
+        "title": "",
+        "canonical_name": "beta",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_50e983541d5f2cad90096081183dcb5dba0b172ea6fddfa5e3686fd8ecc096",
+        "_to": "1a231cad083-64c324a8bd07"
+       },
+       {
+        "id": "1a231cad0ce-9e7fabb2af9f",
+        "name": "Beta's regulated-buyer market",
+        "objectKind": "product-strategy:market",
+        "createdAt": "2026-12-01T13:28:25.055509+00:00",
+        "title": "",
+        "canonical_name": "beta s regulated buyer market",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_50e983541d5f2cad90096081183dcb5dba0b172ea6fddfa5e3686fd8ecc096",
+        "_to": "1a231cad0ce-9e7fabb2af9f"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "Beta's regulated-buyer market supports SSO-only and undermines any move to add magic-link sign-in there",
+     "content_hash": "475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dda1",
+     "createdAt": "2026-12-01T13:28:25.294517+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+     "extractedFrom": "session:samename-01",
+     "id": "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd",
+     "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:28:26.007465+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "Beta's regulated-buyer market supports SSO-only and undermines any move to add magic-link sign-in there",
+     "search_keys": "regulated buyers support SSO undermines magic link no magic link in Beta",
+     "session_id": "samename-01",
+     "sourceVersionTransit": [
+      [
+       "session:samename-01",
+       "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "samename-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:28:26.007465+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "Beta's regulated-buyer market supports SSO-only and undermines any move to add magic-link sign-in there",
+      "content_hash": "475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dda1",
+      "createdAt": "2026-12-01T13:28:25.294517+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+      "extractedFrom": "session:samename-01",
+      "id": "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd",
+      "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:28:26.007465+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "Beta's regulated-buyer market supports SSO-only and undermines any move to add magic-link sign-in there",
+      "search_keys": "regulated buyers support SSO undermines magic link no magic link in Beta",
+      "session_id": "samename-01",
+      "sourceVersionTransit": [
+       [
+        "session:samename-01",
+        "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "samename-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:28:26.007465+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:samename-01",
+        "sourceKind": "agentSession",
+        "title": "session:samename-01",
+        "canonicalUrl": "session:samename-01",
+        "urlAliases": [
+         "session:samename-01"
+        ],
+        "contentHash": "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa",
+        "ingestedAt": "2026-12-01T13:28:13.272714+00:00",
+        "is_episodic": true,
+        "sessionId": "samename-01",
+        "capturedAt": "2026-12-01T13:28:13.272714+00:00",
+        "updatedAt": "2026-12-01T13:28:13.272714+00:00",
+        "summary": "session capture topics: beta, alpha, link, login, magic, separate",
+        "topics": [
+         "beta",
+         "alpha",
+         "link",
+         "login",
+         "magic",
+         "separate"
+        ],
+        "_searchText": "beta, alpha, link, login, magic, separate",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "id": "session:samename-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd",
+        "_to": "session:samename-01"
+       },
+       {
+        "id": "1a231cad26d-e76718dcbd79",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "source_session": "samename-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd",
+        "_to": "1a231cad26d-e76718dcbd79"
+       },
+       {
+        "id": "1a231cad2d8-745cb7eeebab",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "source_session": "samename-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd",
+        "_to": "1a231cad2d8-745cb7eeebab"
+       },
+       {
+        "id": "samename-01",
+        "created_at": "2026-12-01T13:28:13.272714+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "samename-01",
+        "_to": "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231cad0ba-508625f53f60",
+        "name": "Beta's SSO-only sign-in",
+        "objectKind": "product-strategy:feature",
+        "createdAt": "2026-12-01T13:28:25.027591+00:00",
+        "title": "",
+        "canonical_name": "beta s sso only sign in",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd",
+        "_to": "1a231cad0ba-508625f53f60"
+       },
+       {
+        "id": "1a231cad0ce-9e7fabb2af9f",
+        "name": "Beta's regulated-buyer market",
+        "objectKind": "product-strategy:market",
+        "createdAt": "2026-12-01T13:28:25.055509+00:00",
+        "title": "",
+        "canonical_name": "beta s regulated buyer market",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd",
+        "_to": "1a231cad0ce-9e7fabb2af9f"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c2": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "Alpha's passwordless model is a distinct product decision, not a shared platform default",
+     "content_hash": "2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c291",
+     "createdAt": "2026-12-01T13:28:25.342273+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+     "extractedFrom": "session:samename-01",
+     "id": "pt_2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c2",
+     "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:28:26.007465+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "Alpha's passwordless model is a distinct product decision, not a shared platform default.",
+     "search_keys": "distinct product decision not a platform default Alpha passwordless",
+     "session_id": "samename-01",
+     "sourceVersionTransit": [
+      [
+       "session:samename-01",
+       "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "samename-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:28:26.007465+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "Alpha's passwordless model is a distinct product decision, not a shared platform default",
+      "content_hash": "2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c291",
+      "createdAt": "2026-12-01T13:28:25.342273+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+      "extractedFrom": "session:samename-01",
+      "id": "pt_2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c2",
+      "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:28:26.007465+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "Alpha's passwordless model is a distinct product decision, not a shared platform default.",
+      "search_keys": "distinct product decision not a platform default Alpha passwordless",
+      "session_id": "samename-01",
+      "sourceVersionTransit": [
+       [
+        "session:samename-01",
+        "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "samename-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:28:26.007465+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:samename-01",
+        "sourceKind": "agentSession",
+        "title": "session:samename-01",
+        "canonicalUrl": "session:samename-01",
+        "urlAliases": [
+         "session:samename-01"
+        ],
+        "contentHash": "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa",
+        "ingestedAt": "2026-12-01T13:28:13.272714+00:00",
+        "is_episodic": true,
+        "sessionId": "samename-01",
+        "capturedAt": "2026-12-01T13:28:13.272714+00:00",
+        "updatedAt": "2026-12-01T13:28:13.272714+00:00",
+        "summary": "session capture topics: beta, alpha, link, login, magic, separate",
+        "topics": [
+         "beta",
+         "alpha",
+         "link",
+         "login",
+         "magic",
+         "separate"
+        ],
+        "_searchText": "beta, alpha, link, login, magic, separate",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "id": "session:samename-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c2",
+        "_to": "session:samename-01"
+       },
+       {
+        "id": "1a231cad2b6-69e8cadb207e",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "source_session": "samename-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c2",
+        "_to": "1a231cad2b6-69e8cadb207e"
+       },
+       {
+        "id": "samename-01",
+        "created_at": "2026-12-01T13:28:13.272714+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "samename-01",
+        "_to": "pt_2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c2"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231cad062-dd2f96c7094b",
+        "name": "Alpha",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-12-01T13:28:24.945550+00:00",
+        "title": "",
+        "canonical_name": "alpha",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c2",
+        "_to": "1a231cad062-dd2f96c7094b"
+       },
+       {
+        "id": "1a231cad0a3-3fabd5d50849",
+        "name": "Alpha's passwordless sign-in",
+        "objectKind": "product-strategy:feature",
+        "createdAt": "2026-12-01T13:28:25.007048+00:00",
+        "title": "",
+        "canonical_name": "alpha s passwordless sign in",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c2",
+        "_to": "1a231cad0a3-3fabd5d50849"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.499999999999997,
+     "content": "The divergence between Alpha's and Beta's sign-in flows is intentional, not drift, which tempers any future attempt to unify them",
+     "content_hash": "2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bffeb",
+     "createdAt": "2026-12-01T13:28:25.395780+00:00",
+     "ep_alpha": 1.65828836186996,
+     "ep_beta": 1.65828836186998,
+     "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+     "extractedFrom": "session:samename-01",
+     "id": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+     "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:28:26.007465+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.65828836186996,
+     "posterior_beta": 1.65828836186998,
+     "quote": "This tempers any future attempt to unify the two sign-in flows \u2014 the divergence is intentional, not drift.",
+     "search_keys": "divergence is intentional not drift unify sign-in flows temper unification",
+     "session_id": "samename-01",
+     "sourceVersionTransit": [
+      [
+       "session:samename-01",
+       "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "samename-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:28:26.007465+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.499999999999997,
+      "content": "The divergence between Alpha's and Beta's sign-in flows is intentional, not drift, which tempers any future attempt to unify them",
+      "content_hash": "2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bffeb",
+      "createdAt": "2026-12-01T13:28:25.395780+00:00",
+      "ep_alpha": 1.65828836186996,
+      "ep_beta": 1.65828836186998,
+      "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+      "extractedFrom": "session:samename-01",
+      "id": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+      "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:28:26.007465+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.65828836186996,
+      "posterior_beta": 1.65828836186998,
+      "quote": "This tempers any future attempt to unify the two sign-in flows \u2014 the divergence is intentional, not drift.",
+      "search_keys": "divergence is intentional not drift unify sign-in flows temper unification",
+      "session_id": "samename-01",
+      "sourceVersionTransit": [
+       [
+        "session:samename-01",
+        "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "samename-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:28:26.007465+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:samename-01",
+        "sourceKind": "agentSession",
+        "title": "session:samename-01",
+        "canonicalUrl": "session:samename-01",
+        "urlAliases": [
+         "session:samename-01"
+        ],
+        "contentHash": "000b70ba7773af3894532da33e88c68801ff68eeba90330be02df97372ca91aa",
+        "ingestedAt": "2026-12-01T13:28:13.272714+00:00",
+        "is_episodic": true,
+        "sessionId": "samename-01",
+        "capturedAt": "2026-12-01T13:28:13.272714+00:00",
+        "updatedAt": "2026-12-01T13:28:13.272714+00:00",
+        "summary": "session capture topics: beta, alpha, link, login, magic, separate",
+        "topics": [
+         "beta",
+         "alpha",
+         "link",
+         "login",
+         "magic",
+         "separate"
+        ],
+        "_searchText": "beta, alpha, link, login, magic, separate",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "id": "session:samename-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+        "_to": "session:samename-01"
+       },
+       {
+        "id": "1a231cad295-1d9458a31096",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "source_session": "samename-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+        "_to": "1a231cad295-1d9458a31096"
+       },
+       {
+        "id": "1a231cad2b6-69e8cadb207e",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "source_session": "samename-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+        "_to": "1a231cad2b6-69e8cadb207e"
+       },
+       {
+        "id": "1a231cad2d8-745cb7eeebab",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_7d28bd9bf1c492774ee9d0e2ab3baf1b602516cf82fb7ce17d696ded26581d",
+        "source_session": "samename-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:28:13.272714+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+        "_to": "1a231cad2d8-745cb7eeebab"
+       },
+       {
+        "id": "samename-01",
+        "created_at": "2026-12-01T13:28:13.272714+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "samename-01",
+        "_to": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231cad062-dd2f96c7094b",
+        "name": "Alpha",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-12-01T13:28:24.945550+00:00",
+        "title": "",
+        "canonical_name": "alpha",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+        "_to": "1a231cad062-dd2f96c7094b"
+       },
+       {
+        "id": "1a231cad083-64c324a8bd07",
+        "name": "Beta",
+        "objectKind": "product-strategy:product",
+        "createdAt": "2026-12-01T13:28:24.978109+00:00",
+        "title": "",
+        "canonical_name": "beta",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+        "_to": "1a231cad083-64c324a8bd07"
+       },
+       {
+        "id": "1a231cad0f4-285a80b73ac3",
+        "name": "the unified sign-in story for Alpha and Beta",
+        "objectKind": "core:strategy",
+        "createdAt": "2026-12-01T13:28:25.076311+00:00",
+        "title": "",
+        "canonical_name": "unified sign in story for alpha and beta",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+        "_to": "1a231cad0f4-285a80b73ac3"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ "expanded": {
+  "1a231cad062-dd2f96c7094b": [],
+  "1a231cad0a3-3fabd5d50849": [],
+  "1a231cad083-64c324a8bd07": [],
+  "1a231cad0ba-508625f53f60": [],
+  "1a231cad0ce-9e7fabb2af9f": [],
+  "pt_91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+    "related_kind": "statement",
+    "related_content": "The divergence between Alpha's and Beta's sign-in flows is intentional, not drift, which tempers any future attempt to unify them",
+    "direction": "outgoing",
+    "operator_id": "1a231cad295-1d9458a31096",
+    "related_status": "live"
+   }
+  ],
+  "pt_c835f97323cbbf7445c5c4048272a9c067fe7705e8d06976a105174a8707b2": [],
+  "pt_2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd",
+    "related_kind": "statement",
+    "related_content": "Beta's regulated-buyer market supports SSO-only and undermines any move to add magic-link sign-in there",
+    "direction": "incoming",
+    "operator_id": "1a231cad26d-e76718dcbd79",
+    "related_status": "live"
+   }
+  ],
+  "pt_50e983541d5f2cad90096081183dcb5dba0b172ea6fddfa5e3686fd8ecc096": [],
+  "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_2f3572e811497f86130d041f036e2baca779f5291a40a890eb91094fb9854f",
+    "related_kind": "statement",
+    "related_content": "Beta's login is SSO-only and refuses a magic link on purpose",
+    "direction": "outgoing",
+    "operator_id": "1a231cad26d-e76718dcbd79",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+    "related_kind": "statement",
+    "related_content": "The divergence between Alpha's and Beta's sign-in flows is intentional, not drift, which tempers any future attempt to unify them",
+    "direction": "outgoing",
+    "operator_id": "1a231cad2d8-745cb7eeebab",
+    "related_status": "live"
+   }
+  ],
+  "pt_2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c2": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff",
+    "related_kind": "statement",
+    "related_content": "The divergence between Alpha's and Beta's sign-in flows is intentional, not drift, which tempers any future attempt to unify them",
+    "direction": "outgoing",
+    "operator_id": "1a231cad2b6-69e8cadb207e",
+    "related_status": "live"
+   }
+  ],
+  "pt_2c0a92f6213908bdd7b3cf184bc5a9cd03fff2f8a2f601f32ff8a64b973bff": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_91c4cc9a94ba346b2182017eecfc81bd8d0e9145cd7472fdc8266c01f04d19",
+    "related_kind": "statement",
+    "related_content": "Alpha and Beta are two separate products with separate roadmaps whose authentication models diverge by design",
+    "direction": "incoming",
+    "operator_id": "1a231cad295-1d9458a31096",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_2dc67cc8408e0480d662083baf728190d48d35d87fd8696b9eed4558aa81c2",
+    "related_kind": "statement",
+    "related_content": "Alpha's passwordless model is a distinct product decision, not a shared platform default",
+    "direction": "incoming",
+    "operator_id": "1a231cad2b6-69e8cadb207e",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_475577e3522cf80e6b8c9ba6c352985d14055e868439511896f4e76b44e1dd",
+    "related_kind": "statement",
+    "related_content": "Beta's regulated-buyer market supports SSO-only and undermines any move to add magic-link sign-in there",
+    "direction": "incoming",
+    "operator_id": "1a231cad2d8-745cb7eeebab",
+    "related_status": "live"
+   }
+  ],
+  "1a231cad0f4-285a80b73ac3": []
+ },
+ "sources": [
+  {
+   "url": "session:samename-01",
+   "sourceKind": "agentSession",
+   "points": 7
+  }
+ ],
+ "taxonomy_final": {
+  "Point": 13,
+  "Event": 2,
+  "Subject": 0,
+  "Object": 6,
+  "Source": 1
+ },
+ "ok": true,
+ "wall_s": 14.4,
+ "usage": {
+  "prompt_tokens": 23274,
+  "completion_tokens": 2479,
+  "calls": 3,
+  "calls_without_cost": 0,
+  "cost_usd": 0.00167
+ }
+}

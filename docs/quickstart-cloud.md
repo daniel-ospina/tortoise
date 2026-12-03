@@ -23,42 +23,105 @@ Want to run it yourself instead? See [quickstart-selfhosted.md](quickstart-selfh
 
 ### Zero-email signup (CLI)
 
-No email or dashboard? `tortoise signup` mints a free hosted team + key in one command and saves it to `.tortoise` in the current directory:
+No email or dashboard? `tortoise signup` mints a free hosted team + key in one command and saves it to
+`~/.tortoise/credentials.json` (the user-global store — **not** a file in the current directory; #1708):
 
 ```bash
-tortoise signup
-# ✅ Free team created: agent-abc123
-#    API key: tt_...
-#    Config saved to .tortoise (shown once — store it)
+$ tortoise signup
+Signing up for a free hosted team (anonymous, no email)…
+✅ Free team created: agent-abc123
+   API key: tt_...                      # shown once — store it
+   Config saved to /home/you/.tortoise/credentials.json (shown once — store it)
+   Recovery token: st_...
+   RECOVERY TOKEN — save this: it is the only way back into this team if your key is lost.
+   Next: tortoise create-point "hello world" --kind statement
 ```
+
+Measured 2026-11-23: ~11 s end to end (`docs/evidence/14424-onboarding/`). Keep the recovery token:
+`tortoise recover` is the only way back into that team once the key is lost.
+> ⚠️ The PyPI artefact `tortoise-graph==0.2.0` (uploaded 2026-08-08) predates this verb — its CLI has **no**
+> `signup` command. Until a release is cut, the CLI path requires an install from source
+> (`pip install git+https://github.com/daniel-ospina/tortoise`); the dashboard path and the MCP door are
+> unaffected (tracked in #14424).
 
 2 free anonymous teams per IP per 24h (3rd → 429 with a retry window); on a shared network or need more? Contact <support@premiselabs.co>.
 
-## 2. Connect your agent (MCP over HTTP)
+## 2. Connect your agent (MCP over the stdio bridge)
 
-The hosted endpoint is `https://api.premiselabs.co/mcp/`. The transport is **Streamable HTTP**, and in
-client JSON config its value is `"http"`.
+The hosted endpoint is `https://api.premiselabs.co/mcp/`. Your agent reaches it through the **bridge**
+(`python3 -m tortoise.mcp_bridge`), which resolves your key on every request from `TORTOISE_API_KEY`,
+`./.tortoise` or `~/.tortoise/credentials.json`.
 
-> ⚠️ Never set an entry's `type` to `"streamable-http"`. That is a Claude Code alias for this
-> transport, not a second one: Cursor's CLI can silently drop a whole config file that uses it,
-> leaving you with no error and no connection. If your client requires a `type`, use `"http"`;
-> Cursor and Pi omit `type` entirely and infer the transport from `url`.
+> ⛔ **Never put the credential — or `${TORTOISE_API_KEY}` — in a config file.** An `${VAR}` in a
+> config is a *capture* of an environment variable your client read once, at spawn: unset, it expands
+> to `""`, the request goes out carrying an `Authorization: Bearer` header with an EMPTY token, and
+> the server can only answer `-32001 invalid or missing Bearer token` — a message about the key's
+> VALUE when the fault is that the client never had one. The bridge carries no credential, so there
+> is nothing to expand, and a missing key is a named `MCP-KEY-EMPTY` refusal instead of a silent
+> empty bearer.
 
-Auth is a Bearer header that reads your key from the environment — never paste the literal key into a
-config file, because config files get committed.
+One command writes the entry AND verifies it with a live call:
 
-**Claude Code** — add to `.mcp.json` in your project. Claude Code requires `"type": "http"` (a `url`
-entry with no `type` is read as stdio and the server is skipped):
+```bash
+# `pi`: writes the config of the loader that ACTUALLY RUNS on your box —
+# `.mcp.json` (project) / `~/.pi/agent/.mcp.json` (user) when the `mcp-client`
+# extension is installed, and `.pi/mcp.json` / `~/.pi/agent/mcp.json` when pi's
+# BUILT-IN loader is the one running. The output names the loader and the file.
+tortoise onboard --harness pi   # claude | codex | cursor | pi
+```
+
+> **`--harness pi` asks which loader runs before it writes** (#14904). pi ships with
+> its own MCP loader ON, and the `mcp-client` extension is a *second*, independent
+> one — they read different files, so a fixed path greens the wrong file on half the
+> boxes. The installer detects the loader, writes **its** layers with **its** eager
+> key (`lazy: false` + `timeoutMs` for the extension; `exposure: "direct"` +
+> `timeout` for the built-in, whose default `codemode` would leave the tools
+> reachable only from a script), and prints which loader it detected. `tortoise
+> mcp-status` refuses to green a file no running loader reads
+> (`loader-ignores-file`) or a project layer that is ignored until project trust
+> (`project-not-trusted` — which is an ABSTENTION, and is answered from pi's own
+> `~/.pi/agent/trust.json` rather than assumed). The loader NAME is not yet on the
+> `mcp-status` surface (#14939); the installer is what prints it. If you want the
+> layer pi reads on every session regardless of trust, `--scope user`; if you want
+> the reviewable project file, `--scope project` (and trust the project once in pi).
+>
+> The entry the installer writes **on `pi` when the `mcp-client` extension is the
+> running loader** carries **`"lazy": false`** and **`"timeoutMs": 60000`** (the
+> built-in's own eager pair is `exposure: "direct"` + `timeout: 60`, described two
+> paragraphs above). That is not decoration: the extension connects a
+> server at session start unless its entry says `lazy`, and it merges the files
+> with *the project's entry winning each field it SETS and inheriting each field it
+> OMITS* — so an entry that merely omits `lazy` inherits `true` from
+> `~/.pi/agent/.mcp.json` and the tools appear only after `mcp_load tortoise`. The
+> 60 s connect budget covers the hosted endpoint's measured cold start (~15–35 s),
+> against the client's 15 s default. `tortoise mcp-status --harness pi` reports
+> the tier in `--json` as `tier` / `tier_source`, and says it in prose on the
+> one line when the entry is **lazy** *and that line is loadable* (OK or
+> `resolves-unprobed`) — "this entry is `lazy` … the tools are NOT present at
+> session start". A DOWN class prints no tier clause, because the clause's
+> remedy (`mcp_load`) needs the entry to start; the tier is still in `--json`.
+> An EAGER entry prints no tier clause on that line at all — read `--json` when
+> you need the answer without restarting.
+
+By hand, the entry is below — `type` is `"stdio"`, there is **no** `headers` block, and the only
+`env` value is the endpoint.
+
+⛔ **If `pi` also reads the file you are about to paste into** (on `claude` the entry goes
+into the same project `.mcp.json` `pi`'s extension reads), this hand-written entry carries **no**
+tier field — so over a machine base that declares `"lazy": true` it inherits it and reproduces #14897
+for `pi`. Add `"lazy": false` (and `"timeoutMs": 60000`) to the block below in that case, or let
+`tortoise onboard --harness pi` write the entry instead.
+
+**Claude Code** — add to `.mcp.json` in your project:
 
 ```json
 {
   "mcpServers": {
     "tortoise": {
-      "type": "http",
-      "url": "https://api.premiselabs.co/mcp/",
-      "headers": {
-        "Authorization": "Bearer ${TORTOISE_API_KEY}"
-      }
+      "type": "stdio",
+      "command": "python3",
+      "args": ["-m", "tortoise.mcp_bridge"],
+      "env": { "TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/" }
     }
   }
 }
@@ -68,37 +131,38 @@ A project-scope `.mcp.json` stays **⏸ Pending approval** in Claude Code until 
 approve it once — start `claude` in the project and allow the prompt, or run
 `/mcp` (`claude mcp reset-project-choices` resets the choice).
 
-**Cursor** — add to `.cursor/mcp.json`. Cursor expands `${env:…}` and infers the transport from `url`,
-so the entry carries **no** `type`:
+**Cursor** — add to `.cursor/mcp.json`. Cursor infers the transport from the entry, so it carries
+**no** `type`:
 
 ```json
 {
   "mcpServers": {
     "tortoise": {
-      "url": "https://api.premiselabs.co/mcp/",
-      "headers": {
-        "Authorization": "Bearer ${env:TORTOISE_API_KEY}"
-      }
+      "command": "python3",
+      "args": ["-m", "tortoise.mcp_bridge"],
+      "env": { "TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/" }
     }
   }
 }
 ```
 
-Export the key you were shown in step 1 so the header resolves — the config file holds the *reference*,
-not the secret:
+Export the key you were shown in step 1 — it stays in your shell, and the bridge reads it from there
+on every request. It is never copied into a config file:
 
 ```bash
 export TORTOISE_API_KEY="tt_..."   # the key from step 1; add to your shell profile to persist
 ```
 
-**Codex** instead:
+**Codex** instead (Codex reads TOML, so its entry is a `[mcp_servers.tortoise]` table — `tortoise
+onboard` writes JSON configs only and REFUSES rather than writing a file Codex cannot parse):
 
 ```bash
-codex mcp add tortoise --url https://api.premiselabs.co/mcp/ --bearer-token-env-var TORTOISE_API_KEY
-# then export TORTOISE_API_KEY=tt_YOUR_KEY in your shell
+codex mcp add tortoise -- python3 -m tortoise.mcp_bridge
+# then export TORTOISE_API_KEY=tt_YOUR_KEY in your shell, and
+# TORTOISE_MCP_URL=https://api.premiselabs.co/mcp/ in the client's environment
 ```
 
-Restart your client. You should now have Tortoise's tools (create points, query the graph, run evidence propagation, capture sessions).
+Restart your client, then confirm the tools are actually there — `tortoise_*` in the client's MCP/tool list (create points, query the graph, run evidence propagation, capture sessions). A written config is not a loaded one: if the tools are missing, run `tortoise mcp-status` (and `tortoise mcp-status --live`) — it names the file it read and the class of the failure.
 
 Rate limit: **100 requests/min per key**.
 
@@ -216,9 +280,10 @@ is **per-surface**, not uniform (#3615):
   which its `SessionStart` counterpart runs in the background), `tortoise
   session capture` / `tortoise sessions import`, and the SDK's client
   transmission (`POST /v1/sessions/commit`, the hosted route — the SDK's `TortoiseSDK.commit_session` wrapper that used to call it was deleted by `#4282`).
-- **The hosted MCP tool `tortoise_session_capture` is not gated by this
+- **The hosted MCP tool `tortoise_mine_knowledge_from_session` is not gated by this
   variable** — it executes on the server, which cannot read the client host's
-  `TORTOISE_CAPTURE`. It carries the server-side recording policy
+  `TORTOISE_CAPTURE` (it is the live door `tortoise_session_capture` was retired
+  into, #11609). It carries the server-side recording policy
   (`session_recording`, default-ON) instead. This is **decided, not open**
   (#3662, Option 1): an explicit, agent-invoked capture is itself the agreement
   to record the session — the client's switch cannot travel with the request,
@@ -285,9 +350,14 @@ reports the current consent state.
 **Meeting transcripts:** the manual mining flow (transcript → meeting/decision/
 friction events + draft Points) is a local CLI/SDK path — see the
 meeting-transcripts section of [quickstart-selfhosted.md](quickstart-selfhosted.md).
-Over hosted HTTP the `tortoise_mine_conversations` tool is stdio-only for
-security (#1090); run `tortoise serve` locally and connect your agent to it
-(stdio) to use it, or mine with the CLI against a local DB.
+Over hosted HTTP, `tortoise_mine_knowledge_from_directory` is stdio-only
+(security #1090) — run `tortoise serve` locally and connect your agent to it (stdio)
+for a folder of transcripts, or mine it with the CLI against a local DB.
+`tortoise_mine_knowledge_from_session` **is** served over hosted HTTP, except on its
+raw-transcript arm (`conversation=` as a transcript string with `source_id=`), which
+keeps the retired `tortoise_mine_conversations`' tenant-HTTP exclusion per-arm
+(#11609); its session arms (`conversation=` as a turn list, and `items=`) are the
+hosted door the consent section above names.
 
 ### The saved backlog: sessions captured without a provider key
 
@@ -343,8 +413,9 @@ empty. One path does **not** write the ledger yet, so on it the report stays
 silent until the session is imported explicitly: the Pi capture extension.
 
 **This is a local record, not the server's verdict.** A session extracted by
-another path since it was deferred — the hosted MCP `tortoise_session_capture`,
-or `TortoiseSDK.capture_session` (deleted by #4282) — is not visible in the local ledger, so a
+another path since it was deferred — the hosted MCP `tortoise_mine_knowledge_from_session`
+(the successor to `tortoise_session_capture`, #11609), or `TortoiseSDK.capture_session`
+(deleted by #4282) — is not visible in the local ledger, so a
 `not-processed` entry can be stale until the next `--process` replays it.
 
 ## 4. Use the REST API
@@ -408,7 +479,7 @@ Running Tortoise yourself and moving to hosted? The primary path is **`tortoise 
    ```
 
    Re-importing the same artifact is idempotent (`{"imported":false,"already":true}`); a failed/tampered artifact is quarantined (422) and never touches the live graph.
-5. **Verify parity** — the import response's `restored` counts should match your source graph; `tortoise team info` and `tortoise context` confirm the team and its memory digest, and the MCP tools `tortoise_check_structure` (chain integrity) and `tortoise_graph_overview(section="structure")` (counts: total points + per-gate breakdown — `tortoise_summarize_structure` retired into it, #4282) confirm the imported graph. Once hosted reaches parity, decommission the daemon at your leisure.
+5. **Verify parity** — the import response's `restored` counts should match your source graph; `tortoise team info` and `tortoise context` confirm the team and its memory digest, and the MCP tool `tortoise_graph_overview` confirms the imported graph — `section="structure_check"` (chain integrity; `tortoise_check_structure` retired into it, #11609) and `section="structure"` (counts: total points + per-gate breakdown — `tortoise_summarize_structure` retired into it, #4282). Once hosted reaches parity, decommission the daemon at your leisure.
 
 ### Fallback: manual replay
 

@@ -2277,10 +2277,10 @@ def test_get_historical_knowledge_after_refusal_predecessor_window_intact(sdk):
 def test_supersede_refusal_message_survives_scrub(sdk):
     r"""The refusal must reach the MCP surface intact.
 
-    ``_safe`` scrubs every error through ``_scrub_error``, whose
-    ``(host=|at |to )[\w.-]+`` rule rewrites any word ending in ``at``/``to``
-    followed by a space.  A message that trips it loses the actionable hint
-    behind ``***``, so the template must avoid those forms entirely."""
+    ``_safe`` scrubs every error through ``_scrub_error``, which redacts
+    whatever follows ``at ``/``to `` unless that token is on its prose stoplist
+    (``tortoise/mcp_server._SCRUB_PROSE``). A message that trips it loses the
+    actionable hint behind ``***``, so the template must stay a fixed point."""
     from tortoise.mcp_server import _scrub_error
 
     old = _make_point(sdk, content="claim v1", validFrom="2026-06-10")

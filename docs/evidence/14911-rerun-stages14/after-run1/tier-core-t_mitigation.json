@@ -1,0 +1,4320 @@
+{
+ "issue": 14911,
+ "profile": "core",
+ "profile_label": "core vocabulary only \u2014 no business pack installed",
+ "tier": "T-mitigation",
+ "isolates": "an argument that weakens an EXISTING inference \u2014 it must land on the operator/claim with a strength, not float as an unconnected point",
+ "graph": "t14911_core_t_mitigation",
+ "docs": [
+  "mitig-01"
+ ],
+ "started_at": 1796131579.2649727,
+ "empty_before": {
+  "taxonomy": {
+   "Point": 0,
+   "Event": 0,
+   "Subject": 0,
+   "Object": 0,
+   "Source": 0
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 0,
+   "operators": 0,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [],
+  "tags": [],
+  "sources": [],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "total_entities": 0
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 0,
+   "edge_count": 0,
+   "checks": [],
+   "summary": {
+    "total_issues": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "clean": true
+   },
+   "exit_code": 0
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": null,
+   "last_pass_output": 0,
+   "last_belief_write_count": null,
+   "no_op_reason": null,
+   "coverage_pct": 0.0,
+   "failure_rate": 0.0,
+   "operator_counts": 0,
+   "per_mode_counts": {},
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 0,
+    "ep_reachable_claims": 0,
+    "belief_present": 0,
+    "no_belief": 0,
+    "belief_coverage_pct": 0.0,
+    "stamped": 0,
+    "operator_less_claims": 0,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": null,
+    "last_pass_reason": "no_pass_observed_by_this_sdk"
+   }
+  }
+ },
+ "pack_pinning": {
+  "requested": [],
+  "resolved": {
+   "namespaces": [],
+   "revision": 1,
+   "configured": true
+  },
+  "installs": []
+ },
+ "taxonomy_before_tier": {
+  "Point": 0,
+  "Event": 0,
+  "Subject": 0,
+  "Object": 0,
+  "Source": 0
+ },
+ "receipts": [
+  {
+   "doc_id": "mitig-01",
+   "title": "Churn review",
+   "turns": 4,
+   "chars": 404,
+   "taxonomy_before": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "started_at": 1796131579.467534,
+   "ok": true,
+   "result": {
+    "protocol_version": "memory_write_v1",
+    "status": "ok",
+    "provenance": {
+     "source_session": "mitig-01",
+     "source_harness": "unknown",
+     "ingested_at": "2026-12-01T13:26:19.467632+00:00"
+    },
+    "points": [
+     {
+      "id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e",
+      "kind": "statement",
+      "text": "Slow onboarding causes customer churn: every account that reached value inside a week renewed, and every account that took a month did not",
+      "props": {
+       "quote": "Every account that reached value inside a week renewed, and every account that took a month did not, so slow onboarding causes the churn.",
+       "search_keys": [
+        "onboarding causes churn",
+        "slow onboarding churn",
+        "time to value renewal",
+        "week vs month onboarding"
+       ],
+       "source_turn_id": 1
+      },
+      "dedup": "new",
+      "point_id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_e8af28d8ec722f77053117d019894d4031a880505aedd0392ade7766950117",
+      "kind": "statement",
+      "text": "The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+      "props": {
+       "quote": "The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+       "search_keys": [
+        "churn data partial",
+        "first quarter only",
+        "migrated cohort excluded",
+        "cohort coverage gap"
+       ],
+       "source_turn_id": 3
+      },
+      "dedup": "new",
+      "point_id": "pt_e8af28d8ec722f77053117d019894d4031a880505aedd0392ade7766950117",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb",
+      "kind": "statement",
+      "text": "The onboarding-causes-churn claim is weaker than it sounds because the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+      "props": {
+       "quote": "Less solid than it sounds. The churn figure covers only the first quarter and excludes the migrated cohort entirely, so the onboarding claim is weaker than the sentence suggests.",
+       "search_keys": [
+        "onboarding claim weaker",
+        "partial slice",
+        "churn correlation caveat",
+        "unproven driver"
+       ],
+       "source_turn_id": 3
+      },
+      "dedup": "new",
+      "point_id": "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851",
+      "kind": "statement",
+      "text": "The correlation between onboarding speed and churn is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strate",
+      "props": {
+       "quote": "the correlation is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strategy on",
+       "search_keys": [
+        "correlation real but partial",
+        "not safe for strategy",
+        "one quarter slice",
+        "migrated cohort missing"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_456fb47fa8aee2a432f034e94ad4eac487a61aa1d1e522b755a88da57ffe69",
+      "kind": "statement",
+      "text": "Onboarding speed is a plausible but unproven driver of churn, and any decision resting on it needs the migrated cohort and a longer window before it can be treated as established",
+      "props": {
+       "quote": "onboarding speed is a plausible but unproven driver of churn, and any decision resting on it needs the migrated cohort and a longer window before it can be treated as established",
+       "search_keys": [
+        "plausible but unproven",
+        "epistemic state of belief",
+        "needs longer window",
+        "migrated cohort needed"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_456fb47fa8aee2a432f034e94ad4eac487a61aa1d1e522b755a88da57ffe69",
+      "status": "live",
+      "ep_updated": true
+     }
+    ],
+    "error": null,
+    "session_id": "mitig-01",
+    "turns": 4,
+    "extracted": 5,
+    "extraction_mode": "llm:deepseek-direct",
+    "ok": true,
+    "errors": [],
+    "warnings": [
+     "point 'The correlation between onboarding speed' has no resolvable source turn (no quote match)",
+     "point 'Onboarding speed is a plausible but unpr' has no resolvable source turn (no quote match)",
+     "MITIGATES target edge materialized (#2552 mint-before-wire): the declared target IMPL ('pt_6796aeeccf1ee82723468f3e42362ba4c7db9' \u2192 'pt_456fb47fa8aee2a432f034e94ad4eac487a61') was not emitted as its own operator \u2014 added so the dampener has its target",
+     "MITIGATES dropped: the target pair ('pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb'\u2192'pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e') carries 'NAND', which a mitigation target cannot DECLARE (OperatorTarget.op_type is IMPL|coherence) \u2014 no bridge of the declared mechanism ('IMPL') exists to attach to",
+     "relations[0] endpoint 'onboarding speed' does not resolve to an entity this emission produced \u2014 dropped, NOT minted (#10999: an endpoint is never invented)",
+     "connections_incomplete (#10999): 1 narrative relation(s) dropped, 0 carried \u2014 the items still commit (S5 Job 1 fails open)",
+     "2 mention(s) typed into a kind the active packs do not declare were RESTORED as nodes because an item in this capture references them (Layer-1: `about_entities \u2286 entities`; dropping them would 422 the session or silently rewrite the S5 fusion decision): the first-quarter churn figure, the migrated cohort",
+     "admission test: 1 of 4 mention(s) typed into no declared kind and were kept as EVIDENCE, not nodes: onboarding speed",
+     "admission test: a NOT-TYPED demotion owes both Layer-1 reference sets and the operator mint guard (`about_entities \u2286 entities`) \u2014 stripped 4 point(s) / 0 event(s) and dropped 0 operator(s) that named one; each mention is in `evidence` with the quote it came from",
+     "UnapprovedKindNamespace: entity write failed for the migrated cohort: refused objectKind='product-strategy:customerSegment': it names the ontology pack namespace 'product-strategy', which this graph has not approved \u2014 the write was NOT stored. Why: kinds are namespaced by ontology pack, and this graph's approved set is mined from the kind values it already holds, so a write naming an unapproved namespace would install the pack by writing it \u2014 any caller could grant itself any pack, and the namespace/kind vocabulary would balloon until it no longer names anything. Next steps: pick one \u2014 write a kind from the core vocabulary, or from a pack this graph HAS approved (core); with user approval, add the 'product-strategy' ontology pack for this graph (PUT /v1/graphs/{graph_id}/packs). A kind you cannot classify is never blocked: the bare general kind 'other' names no pack and always writes.",
+     "UnapprovedKindNamespace: entity write failed for the first-quarter churn figure: refused objectKind='dev:indicator': it names the ontology pack namespace 'dev', which this graph has not approved \u2014 the write was NOT stored. Why: kinds are namespaced by ontology pack, and this graph's approved set is mined from the kind values it already holds, so a write naming an unapproved namespace would install the pack by writing it \u2014 any caller could grant itself any pack, and the namespace/kind vocabulary would balloon until it no longer names anything. Next steps: pick one \u2014 write a kind from the core vocabulary, or from a pack this graph HAS approved (core); with user approval, add the 'dev' ontology pack for this graph (PUT /v1/graphs/{graph_id}/packs). A kind you cannot classify is never blocked: the bare general kind 'other' names no pack and always writes.",
+     "2 extracted entit(y/ies) failed to write"
+    ],
+    "diagnostics": [],
+    "stats": {
+     "entities": 3,
+     "events": 1,
+     "points": 5,
+     "operators": 6,
+     "operator_endpoints_minted": 0,
+     "held": 0,
+     "held_entities": 0,
+     "held_entity_refs_stripped": 0,
+     "held_entity_operators_dropped": 0,
+     "held_reasons": {},
+     "held_drained": 0,
+     "held_drain_attempted": 0,
+     "tier_a_points": 0,
+     "noops": 0,
+     "merges": 0,
+     "deletions": 0,
+     "search_queries": 14,
+     "search_degraded": false,
+     "chain_notes": 0,
+     "supersessions": 0,
+     "relations": 0,
+     "relations_dropped": 1,
+     "mentions_recorded": 0,
+     "mentions_attached": 0,
+     "mentions_unresolved": 0,
+     "admission_admitted": 3,
+     "admission_demoted": 1,
+     "admission_applied": true,
+     "nand_contradictions": 3,
+     "connections_part_of": 0,
+     "connections_declared": 0,
+     "connections_impl": 0,
+     "connections_mitigation": 1,
+     "batch_norm_clusters": 4,
+     "batch_norm_in_batch_merges": 0,
+     "batch_norm_store_reuses": 0,
+     "batch_norm_scope_split": 0,
+     "batch_norm_scope_ambiguous": 0,
+     "elapsed_s": 10.5,
+     "chunks": 1,
+     "failed_chunks": 0,
+     "edus": 4,
+     "s4_merge": {},
+     "renarrate": {
+      "fired": false
+     },
+     "s4_delta": true,
+     "s4_delta_empty": 1,
+     "llm": {
+      "calls": 3,
+      "retries": 0,
+      "truncated": 0,
+      "deadline_aborts": 0,
+      "prompt_tokens": 22685,
+      "completion_tokens": 2041,
+      "prompt_cache_hit_tokens": 16640,
+      "prompt_cache_miss_tokens": 6045,
+      "cost_usd": 0.001465,
+      "calls_without_cost": 0,
+      "calls_priced_from_table": 3,
+      "calls_metered": 3,
+      "cost_source": "table",
+      "cost_complete": true,
+      "calls_without_usage": 0,
+      "by_stage": {
+       "s1": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 1692,
+          "completion_tokens": 164,
+          "prompt_cache_hit_tokens": 1536,
+          "prompt_cache_miss_tokens": 156,
+          "cost_usd": 7.2e-05,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s2": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 9828,
+          "completion_tokens": 1837,
+          "prompt_cache_hit_tokens": 9472,
+          "prompt_cache_miss_tokens": 356,
+          "cost_usd": 0.000591,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s4": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 11165,
+          "completion_tokens": 40,
+          "prompt_cache_hit_tokens": 5632,
+          "prompt_cache_miss_tokens": 5533,
+          "cost_usd": 0.000802,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       }
+      },
+      "route_cost_overflows": 0,
+      "calls_without_tokens": 0,
+      "rate_table": "tortoise.token_rates.PRICING_MAP",
+      "rate_table_version": "2026-10-25"
+     },
+     "recovery": {
+      "s2_out_tokens": 1837,
+      "s4_out_tokens": 40
+     },
+     "step_witness": {
+      "reader": {
+       "edus": 4,
+       "chunks": 1
+      },
+      "story": {
+       "by_stage_s1": true,
+       "story_arc_chars": 845
+      },
+      "map": {
+       "items": {
+        "entities": 4,
+        "events": 1,
+        "points": 5,
+        "operators": 2
+       }
+      },
+      "vet": {
+       "enabled": true,
+       "s2": {
+        "candidates": 10,
+        "by_outcome": {
+         "KEEP": 10
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       },
+       "union": {
+        "candidates": 10,
+        "by_outcome": {
+         "KEEP": 10
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       }
+      },
+      "classify_later": {
+       "enabled": false,
+       "s2": {},
+       "union": {}
+      },
+      "search": {
+       "mode": "real",
+       "degraded": false,
+       "reason": null,
+       "queries_run": 14,
+       "hits": {
+        "entities": 0,
+        "points": 0,
+        "events": 0
+       }
+      },
+      "merge": {
+       "merged_items": null,
+       "s2_items": null,
+       "s4_items": null
+      },
+      "commit": {
+       "payload_produced": true,
+       "entities": 3,
+       "events": 1,
+       "points": 5,
+       "operators": 6,
+       "committed": 5
+      }
+     }
+    },
+    "capture_redactions": 0,
+    "extraction_provider": "deepseek-direct",
+    "sources_attached": 0,
+    "admission": {
+     "stats": {
+      "entities": 4,
+      "admitted": 3,
+      "demoted": 1,
+      "not_typed": 1,
+      "not_declared": 0,
+      "abstained": null,
+      "restored_referenced": 2,
+      "points_refs_stripped": 4,
+      "events_refs_stripped": 0,
+      "operators_dropped": 0
+     },
+     "evidence": [
+      {
+       "name": "onboarding speed",
+       "kind": "core:other",
+       "verdict": "not_typed",
+       "quote": "Every account that reached value inside a week renewed, and every account that took a month did not, so slow onboarding causes the churn.",
+       "source": "session:mitig-01",
+       "supports": [
+        {
+         "section": "points",
+         "content": "Slow onboarding causes customer churn: every account that reached value inside a week renewed, and every account that took a month did not",
+         "point_id": null
+        },
+        {
+         "section": "points",
+         "content": "The onboarding-causes-churn claim is weaker than it sounds because the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+         "point_id": null
+        },
+        {
+         "section": "points",
+         "content": "The correlation between onboarding speed and churn is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strate",
+         "point_id": null
+        },
+        {
+         "section": "points",
+         "content": "Onboarding speed is a plausible but unproven driver of churn, and any decision resting on it needs the migrated cohort and a longer window before it can be treated as established",
+         "point_id": null
+        }
+       ]
+      }
+     ],
+     "warnings": [
+      "2 mention(s) typed into a kind the active packs do not declare were RESTORED as nodes because an item in this capture references them (Layer-1: `about_entities \u2286 entities`; dropping them would 422 the session or silently rewrite the S5 fusion decision): the first-quarter churn figure, the migrated cohort",
+      "admission test: 1 of 4 mention(s) typed into no declared kind and were kept as EVIDENCE, not nodes: onboarding speed",
+      "admission test: a NOT-TYPED demotion owes both Layer-1 reference sets and the operator mint guard (`about_entities \u2286 entities`) \u2014 stripped 4 point(s) / 0 event(s) and dropped 0 operator(s) that named one; each mention is in `evidence` with the quote it came from"
+     ],
+     "applied": true
+    },
+    "connection_dispatch": {
+     "stats": {
+      "entities": 3,
+      "no_candidate": 3,
+      "held": 0,
+      "restatement": 1,
+      "truncated": 0,
+      "cost_usd": 0.0,
+      "bands": {
+       "part_of": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "declared": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "mitigation": {
+        "band": 1,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "impl": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "nand": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 3,
+        "escalated": 0,
+        "scope": 3
+       }
+      },
+      "nand": {
+       "pairs": 6,
+       "scope": 3,
+       "jev": 0,
+       "escalated": 0,
+       "held": 3,
+       "contradiction": 3,
+       "baseline_flags": 1,
+       "baseline_misses": 3,
+       "cost_usd": 0.0
+      },
+      "families": {
+       "part_of": 0,
+       "declared": 0,
+       "impl": 0,
+       "mitigation": 1
+      }
+     },
+     "decisions": [
+      {
+       "family": "mitigation",
+       "src": "The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+       "dst": "Slow onboarding causes customer churn: every account that reached value inside a week renewed, and every account that took a month did not",
+       "predicate": "MITIGATES",
+       "band": "band",
+       "rung": "band",
+       "evidence": "attacks the operator 'The onboarding-causes-churn claim is weaker than it sounds because the churn figure covers only the first quarter and excludes the migrated cohort entirely' -> 'Slow onboarding causes customer churn: every account that reached value inside a week renewed, and every account that took a month did not' (NAND): names ['churn', 'cohort', 'covers', 'entirely', 'excludes', 'figure', 'first', 'migrated', 'only', 'quarter']; strength band evidence",
+       "candidates": [],
+       "choice": {},
+       "op_type": "MITIGATES",
+       "target_edge": {
+        "src": "The onboarding-causes-churn claim is weaker than it sounds because the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+        "dst": "Slow onboarding causes customer churn: every account that reached value inside a week renewed, and every account that took a month did not",
+        "op_type": "NAND"
+       },
+       "strength": 0.3,
+       "strength_band": "evidence",
+       "mitigation_content": "The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+       "operator_index": 0
+      }
+     ],
+     "nand": [
+      {
+       "subject": [
+        "customer churn",
+        "the first-quarter churn figure",
+        "the migrated cohort"
+       ],
+       "a": "The session revealed that the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+       "b": "The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+       "answers_differ": true,
+       "answer_overlap": [
+        "covers",
+        "entirely",
+        "excludes",
+        "first",
+        "only"
+       ],
+       "cosine": 0.9129,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": true,
+       "verdict": "held",
+       "label": null,
+       "band": "held",
+       "rung": "held",
+       "evidence": "the scope test is inconclusive and the triage returned no label \u2014 reported as unresolved, never as a clean negative",
+       "choice": {}
+      },
+      {
+       "subject": [
+        "customer churn",
+        "the first-quarter churn figure",
+        "the migrated cohort"
+       ],
+       "a": "The session revealed that the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+       "b": "The onboarding-causes-churn claim is weaker than it sounds because the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+       "answers_differ": true,
+       "answer_overlap": [
+        "covers",
+        "entirely",
+        "excludes",
+        "first",
+        "only"
+       ],
+       "cosine": 0.7217,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": false,
+       "verdict": "held",
+       "label": null,
+       "band": "held",
+       "rung": "held",
+       "evidence": "the scope test is inconclusive and the triage returned no label \u2014 reported as unresolved, never as a clean negative",
+       "choice": {}
+      },
+      {
+       "subject": [
+        "customer churn",
+        "the first-quarter churn figure",
+        "the migrated cohort"
+       ],
+       "a": "The session revealed that the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+       "b": "The correlation between onboarding speed and churn is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strategy on",
+       "answers_differ": true,
+       "answer_overlap": [],
+       "cosine": 0.2462,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": false,
+       "verdict": "contradiction",
+       "label": "contradiction",
+       "band": "scope",
+       "rung": "scope",
+       "evidence": "competing answers to one question (['covers', 'entirely', 'excludes', 'first', 'only', 'revealed', 'session'] vs ['between', 'build', 'conclusion', 'correlation', 'measured', 'missing', 'not', 'onboarding', 'one', 'partial', 'real', 'safe', 'slice', 'speed', 'strategy', 'within', 'yet']) with a refutation cue \u2014 mutually exclusive"
+      },
+      {
+       "subject": [
+        "customer churn",
+        "the first-quarter churn figure",
+        "the migrated cohort"
+       ],
+       "a": "The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+       "b": "The onboarding-causes-churn claim is weaker than it sounds because the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+       "answers_differ": true,
+       "answer_overlap": [
+        "covers",
+        "entirely",
+        "excludes",
+        "first",
+        "only"
+       ],
+       "cosine": 0.7906,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": false,
+       "verdict": "held",
+       "label": null,
+       "band": "held",
+       "rung": "held",
+       "evidence": "the scope test is inconclusive and the triage returned no label \u2014 reported as unresolved, never as a clean negative",
+       "choice": {}
+      },
+      {
+       "subject": [
+        "customer churn",
+        "the first-quarter churn figure",
+        "the migrated cohort"
+       ],
+       "a": "The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+       "b": "The correlation between onboarding speed and churn is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strategy on",
+       "answers_differ": true,
+       "answer_overlap": [],
+       "cosine": 0.2697,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": false,
+       "verdict": "contradiction",
+       "label": "contradiction",
+       "band": "scope",
+       "rung": "scope",
+       "evidence": "competing answers to one question (['covers', 'entirely', 'excludes', 'first', 'only'] vs ['between', 'build', 'conclusion', 'correlation', 'measured', 'missing', 'not', 'onboarding', 'one', 'partial', 'real', 'safe', 'slice', 'speed', 'strategy', 'within', 'yet']) with a refutation cue \u2014 mutually exclusive"
+      },
+      {
+       "subject": [
+        "customer churn",
+        "the first-quarter churn figure",
+        "the migrated cohort"
+       ],
+       "a": "The onboarding-causes-churn claim is weaker than it sounds because the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+       "b": "The correlation between onboarding speed and churn is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strategy on",
+       "answers_differ": true,
+       "answer_overlap": [],
+       "cosine": 0.2132,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": false,
+       "verdict": "contradiction",
+       "label": "contradiction",
+       "band": "scope",
+       "rung": "scope",
+       "evidence": "competing answers to one question (['claim', 'covers', 'entirely', 'excludes', 'first', 'onboarding-causes-churn', 'only', 'sounds', 'than', 'weaker'] vs ['between', 'build', 'conclusion', 'correlation', 'measured', 'missing', 'not', 'onboarding', 'one', 'partial', 'real', 'safe', 'slice', 'speed', 'strategy', 'within', 'yet']) with a refutation cue \u2014 mutually exclusive"
+      }
+     ],
+     "warnings": []
+    },
+    "surfaced": [
+     {
+      "point_id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e",
+      "label": "Slow onboarding causes customer churn: every"
+     },
+     {
+      "point_id": "pt_e8af28d8ec722f77053117d019894d4031a880505aedd0392ade7766950117",
+      "label": "The churn figure covers only the"
+     },
+     {
+      "point_id": "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb",
+      "label": "The onboarding-causes-churn claim is weaker than"
+     },
+     {
+      "point_id": "pt_8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851",
+      "label": "The correlation between onboarding speed and"
+     },
+     {
+      "point_id": "pt_456fb47fa8aee2a432f034e94ad4eac487a61aa1d1e522b755a88da57ffe69",
+      "label": "Onboarding speed is a plausible but"
+     }
+    ],
+    "graph_ops": {
+     "total": 652,
+     "read": 563,
+     "write": 89,
+     "by_phase": {
+      "session_store": {
+       "read": 23,
+       "write": 14,
+       "total": 37
+      },
+      "extraction": {
+       "read": 343,
+       "write": 0,
+       "total": 343
+      },
+      "commit": {
+       "read": 0,
+       "write": 54,
+       "total": 54
+      },
+      "belief": {
+       "read": 197,
+       "write": 21,
+       "total": 218
+      }
+     }
+    }
+   },
+   "wall_s": 11.51,
+   "taxonomy_after": {
+    "Point": 15,
+    "Event": 2,
+    "Subject": 0,
+    "Object": 1,
+    "Source": 1
+   }
+  }
+ ],
+ "taxonomy_series": [
+  {
+   "Point": 15,
+   "Event": 2,
+   "Subject": 0,
+   "Object": 1,
+   "Source": 1
+  }
+ ],
+ "probes": {
+  "Churn review": [
+   {
+    "id": "mitig-01_t0",
+    "content": "[user] Why are customers churning?",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "mitig-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 4.0,
+    "snippet": "[user] Why are customers churning?",
+    "scores": {
+     "fts": 4.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 4.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "pt_e8af28d8ec722f77053117d019894d4031a880505aedd0392ade7766950117",
+    "content": "The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231c910a6-e6acd45bb399",
+      "related_id": "pt_8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.116095,
+       "variance": 0.016206,
+       "contested": false,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:30.140371+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "mitig-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 1,
+      "total": 1
+     },
+     "contention": 1.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+    "source_turn_id": 3
+   },
+   {
+    "id": "pt_8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851",
+    "content": "The correlation between onboarding speed and churn is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strategy on",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231c910a6-e6acd45bb399",
+      "related_id": "pt_e8af28d8ec722f77053117d019894d4031a880505aedd0392ade7766950117",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_e8af28d8ec722f77053117d019894d4031a880505aedd0392ade7766950117",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:30.061996+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231c910cb-6c824e5e3343",
+      "related_id": "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:30.103103+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "mitig-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The correlation between onboarding speed and churn is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strate",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.1161,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 3,
+      "total": 3
+     },
+     "contention": 1.0,
+     "variance": 0.016206,
+     "contested": false,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "the correlation is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strategy on"
+   },
+   {
+    "id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e",
+    "content": "Slow onboarding causes customer churn: every account that reached value inside a week renewed, and every account that took a month did not",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231c91066-9f6dc04bb1fb",
+      "related_id": "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:30.103103+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231c910ef-6a8d27c2e829",
+      "related_id": "pt_456fb47fa8aee2a432f034e94ad4eac487a61aa1d1e522b755a88da57ffe69",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_456fb47fa8aee2a432f034e94ad4eac487a61aa1d1e522b755a88da57ffe69",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.451871,
+       "variance": 0.072891,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:30.192632+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "mitigated_by",
+      "operator_id": "1a231c910ef-6a8d27c2e829",
+      "related_id": "1a231c91116-a57d13ccb4f7",
+      "related_kind": "mitigation",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "1a231c91116-a57d13ccb4f7",
+       "kind": "mitigation",
+       "status": "live",
+       "confidence": null,
+       "variance": null,
+       "contested": false,
+       "created_at": "2026-12-01T13:26:30.422229+00:00"
+      },
+      "family_size": 0,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "mitig-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Slow onboarding causes customer churn: every account that reached value inside a week renewed, and every account that took a month did not",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.3294,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 1,
+      "total": 1
+     },
+     "contention": 1.0,
+     "variance": 0.073854,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "Every account that reached value inside a week renewed, and every account that took a month did not, so slow onboarding causes the churn.",
+    "source_turn_id": 1
+   },
+   {
+    "id": "pt_456fb47fa8aee2a432f034e94ad4eac487a61aa1d1e522b755a88da57ffe69",
+    "content": "Onboarding speed is a plausible but unproven driver of churn, and any decision resting on it needs the migrated cohort and a longer window before it can be treated as established",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231c910ef-6a8d27c2e829",
+      "related_id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.329372,
+       "variance": 0.073854,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:30.013424+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "mitigated_by",
+      "operator_id": "1a231c910ef-6a8d27c2e829",
+      "related_id": "1a231c91116-a57d13ccb4f7",
+      "related_kind": "mitigation",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "1a231c91116-a57d13ccb4f7",
+       "kind": "mitigation",
+       "status": "live",
+       "confidence": null,
+       "variance": null,
+       "contested": false,
+       "created_at": "2026-12-01T13:26:30.422229+00:00"
+      },
+      "family_size": 0,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "mitig-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Onboarding speed is a plausible but unproven driver of churn, and any decision resting on it needs the migrated cohort and a longer window before it can be treated as established",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.4519,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 1,
+      "nand_count": 0,
+      "total": 1
+     },
+     "contention": 0.0,
+     "variance": 0.072891,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "onboarding speed is a plausible but unproven driver of churn, and any decision resting on it needs the migrated cohort and a longer window before it can be treated as established"
+   },
+   {
+    "id": "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb",
+    "content": "The onboarding-causes-churn claim is weaker than it sounds because the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231c91066-9f6dc04bb1fb",
+      "related_id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.329372,
+       "variance": 0.073854,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:30.013424+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231c910cb-6c824e5e3343",
+      "related_id": "pt_8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.116095,
+       "variance": 0.016206,
+       "contested": false,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:30.140371+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "mitig-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The onboarding-causes-churn claim is weaker than it sounds because the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 2,
+      "total": 2
+     },
+     "contention": 1.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "Less solid than it sounds. The churn figure covers only the first quarter and excludes the migrated cohort entirely, so the onboarding claim is weaker than the sentence suggests.",
+    "source_turn_id": 3
+   },
+   {
+    "id": "1a231c91116-a57d13ccb4f7",
+    "content": "[MITIGATION] The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231c910ef-6a8d27c2e829",
+      "related_id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.329372,
+       "variance": 0.073854,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:30.013424+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231c910ef-6a8d27c2e829",
+      "related_id": "pt_456fb47fa8aee2a432f034e94ad4eac487a61aa1d1e522b755a88da57ffe69",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_456fb47fa8aee2a432f034e94ad4eac487a61aa1d1e522b755a88da57ffe69",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.451871,
+       "variance": 0.072891,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:30.192632+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "mitigated_by",
+      "operator_id": "1a231c910ef-6a8d27c2e829",
+      "related_id": "1a231c91116-a57d13ccb4f7",
+      "related_kind": "mitigation",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "1a231c91116-a57d13ccb4f7",
+       "kind": "mitigation",
+       "status": "live",
+       "confidence": null,
+       "variance": null,
+       "contested": false,
+       "created_at": "2026-12-01T13:26:30.422229+00:00"
+      },
+      "family_size": 0,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[MITIGATION] The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.75,
+     "ep_state": "baseline",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0375,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": true,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "mitig-01_t3",
+    "content": "[assistant] Less solid than it sounds. The churn figure covers only the first quarter and excludes the migrated cohort entirely, so the onboarding claim is weaker than the sentence suggests.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "mitig-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] Less solid than it sounds. The churn figure covers only the first quarter and excludes the migrated cohort entirely, so the onboarding claim is weaker than the sentence suggests.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "mitig-01_t1",
+    "content": "[assistant] Customers churn because onboarding is slow. Every account that reached value inside a week renewed, and every account that took a month did not, so slow onboarding causes the churn.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "mitig-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] Customers churn because onboarding is slow. Every account that reached value inside a week renewed, and every account that took a month did not, so slow onboarding causes the churn.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   }
+  ]
+ },
+ "gaps": [],
+ "overview": {
+  "taxonomy": {
+   "Point": 15,
+   "Event": 2,
+   "Subject": 0,
+   "Object": 1,
+   "Source": 1
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 10,
+   "operators": 5,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 6,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 4,
+    "pack": ""
+   }
+  ],
+  "tags": [],
+  "sources": [
+   {
+    "url": "session:mitig-01",
+    "sourceKind": "agentSession",
+    "points": 5
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 15,
+    "Event": 2,
+    "Subject": 0,
+    "Object": 1,
+    "Source": 1
+   },
+   "total_entities": 19
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 15,
+   "edge_count": 10,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 5,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:mitig-01",
+       "detail": "Source 'session:mitig-01' (backing evidence 'Slow onboarding causes customer churn: every account that reached value inside a week renewed, and every account that took a month did not') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:mitig-01', tier='T0'..'T4') or tortoise_register_source('session:mitig-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:mitig-01",
+       "detail": "Source 'session:mitig-01' (backing evidence 'The churn figure covers only the first quarter and excludes the migrated cohort entirely') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:mitig-01', tier='T0'..'T4') or tortoise_register_source('session:mitig-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:mitig-01",
+       "detail": "Source 'session:mitig-01' (backing evidence 'The onboarding-causes-churn claim is weaker than it sounds because the churn figure covers only the first quarter and excludes the migrated cohort entirely') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:mitig-01', tier='T0'..'T4') or tortoise_register_source('session:mitig-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:mitig-01",
+       "detail": "Source 'session:mitig-01' (backing evidence 'The correlation between onboarding speed and churn is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strategy on') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:mitig-01', tier='T0'..'T4') or tortoise_register_source('session:mitig-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:mitig-01",
+       "detail": "Source 'session:mitig-01' (backing evidence 'Onboarding speed is a plausible but unproven driver of churn, and any decision resting on it needs the migrated cohort and a longer window before it can be treated as established') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:mitig-01', tier='T0'..'T4') or tortoise_register_source('session:mitig-01', kind, tier=...)"
+      }
+     ]
+    },
+    {
+     "id": "impl_instead_of_nand",
+     "severity": "low",
+     "count": 1,
+     "legacy": false,
+     "capped": true,
+     "samples": [
+      {
+       "node_id": "1a231c910ef-6a8d27c2e829",
+       "detail": "IMPL edge 1a231c910ef-6a8d27c2e829 \u2192 'Slow onboarding causes customer churn: every account that reached value inside a' (keyword: 'not') \u2014 verify whether NAND applies",
+       "fix": "Verify semantic contradiction BEFORE converting \u2014 if confirmed: tortoise_link_entities('NAND', '1a231c910ef-6a8d27c2e829', ['pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e'])"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 6,
+    "high": 0,
+    "medium": 5,
+    "low": 1,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": "2026-12-01T13:26:30.972662+00:00",
+   "last_pass_output": 6,
+   "last_belief_write_count": 6,
+   "no_op_reason": null,
+   "coverage_pct": 0.8333333333333334,
+   "failure_rate": 0.0,
+   "operator_counts": 5,
+   "per_mode_counts": {
+    "local": 1
+   },
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 6,
+    "ep_reachable_claims": 6,
+    "belief_present": 6,
+    "no_belief": 0,
+    "belief_coverage_pct": 1.0,
+    "stamped": 5,
+    "operator_less_claims": 0,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": {
+     "mode": "local",
+     "max_hops": 2,
+     "affected": 6,
+     "window_reachable": 7,
+     "graph_ep_reachable": 6
+    },
+    "last_pass_reason": null
+   }
+  }
+ },
+ "overview_sections": {
+  "topics": {
+   "error": "ValueError: graph_overview(section='topics') requires entity_id= \u2014 name the entity whose topics to read"
+  },
+  "sources": [
+   {
+    "url": "session:mitig-01",
+    "sourceKind": "agentSession",
+    "points": 5
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "audit": {
+   "node_count": 15,
+   "edge_count": 10,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 5,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:mitig-01",
+       "detail": "Source 'session:mitig-01' (backing evidence 'Slow onboarding causes customer churn: every account that reached value inside a week renewed, and every account that took a month did not') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:mitig-01', tier='T0'..'T4') or tortoise_register_source('session:mitig-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:mitig-01",
+       "detail": "Source 'session:mitig-01' (backing evidence 'The churn figure covers only the first quarter and excludes the migrated cohort entirely') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:mitig-01', tier='T0'..'T4') or tortoise_register_source('session:mitig-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:mitig-01",
+       "detail": "Source 'session:mitig-01' (backing evidence 'The onboarding-causes-churn claim is weaker than it sounds because the churn figure covers only the first quarter and excludes the migrated cohort entirely') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:mitig-01', tier='T0'..'T4') or tortoise_register_source('session:mitig-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:mitig-01",
+       "detail": "Source 'session:mitig-01' (backing evidence 'The correlation between onboarding speed and churn is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strategy on') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:mitig-01', tier='T0'..'T4') or tortoise_register_source('session:mitig-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:mitig-01",
+       "detail": "Source 'session:mitig-01' (backing evidence 'Onboarding speed is a plausible but unproven driver of churn, and any decision resting on it needs the migrated cohort and a longer window before it can be treated as established') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:mitig-01', tier='T0'..'T4') or tortoise_register_source('session:mitig-01', kind, tier=...)"
+      }
+     ]
+    },
+    {
+     "id": "impl_instead_of_nand",
+     "severity": "low",
+     "count": 1,
+     "legacy": false,
+     "capped": true,
+     "samples": [
+      {
+       "node_id": "1a231c910ef-6a8d27c2e829",
+       "detail": "IMPL edge 1a231c910ef-6a8d27c2e829 \u2192 'Slow onboarding causes customer churn: every account that reached value inside a' (keyword: 'not') \u2014 verify whether NAND applies",
+       "fix": "Verify semantic contradiction BEFORE converting \u2014 if confirmed: tortoise_link_entities('NAND', '1a231c910ef-6a8d27c2e829', ['pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e'])"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 6,
+    "high": 0,
+    "medium": 5,
+    "low": 1,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "taxonomy": {
+   "Point": 15,
+   "Event": 2,
+   "Subject": 0,
+   "Object": 1,
+   "Source": 1
+  },
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 6,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 4,
+    "pack": ""
+   }
+  ],
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 10,
+   "operators": 5,
+   "gate_total": 0
+  },
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 15,
+    "Event": 2,
+    "Subject": 0,
+    "Object": 1,
+    "Source": 1
+   },
+   "total_entities": 19
+  }
+ },
+ "vocabulary_source": {
+  "core_kinds": 21,
+  "packs_available": {
+   "objectKinds": 41,
+   "eventKinds": 19,
+   "pointKinds": 10,
+   "documentKinds": 12,
+   "actionKinds": 0
+  },
+  "total": 62
+ },
+ "kind_vocabulary": [
+  "object:core:Problem",
+  "object:core:Project",
+  "object:core:WorkItem",
+  "object:core:agent",
+  "object:core:agreement",
+  "object:core:goal",
+  "object:core:other",
+  "object:core:plan",
+  "object:core:skill",
+  "object:core:standard",
+  "object:core:strategy",
+  "object:core:tag",
+  "object:core:target",
+  "object:core:tool",
+  "object:core:user",
+  "object:core:workflow",
+  "subject:core:legalPerson",
+  "subject:core:naturalPerson",
+  "subject:core:organization",
+  "subject:core:role",
+  "subject:core:team",
+  "object:agent-ops:rule",
+  "object:dev:epic",
+  "object:dev:issue",
+  "object:dev:code",
+  "object:dev:api",
+  "object:dev:database",
+  "object:dev:software",
+  "object:dev:infrastructure",
+  "object:dev:indicator",
+  "object:dev:theme",
+  "object:dev:pullRequest",
+  "object:dev:bug",
+  "object:dev:incident",
+  "object:portfolio:mandate",
+  "object:portfolio:allocationTarget",
+  "object:marketing:campaign",
+  "object:marketing:content",
+  "object:marketing:channel",
+  "object:marketing:audience",
+  "object:marketing:keyword",
+  "object:marketing:competitorContent",
+  "object:product-strategy:product",
+  "object:product-strategy:feature",
+  "object:product-strategy:customer",
+  "object:product-strategy:competitor",
+  "object:product-strategy:customerSegment",
+  "object:product-strategy:market",
+  "object:product-strategy:requirement",
+  "object:product-strategy:architecture",
+  "object:product-strategy:customerProblem",
+  "object:pm:issue",
+  "object:pm:sprint",
+  "object:pm:kanbanBoard",
+  "object:pm:card",
+  "object:venture:investment",
+  "object:venture:program",
+  "object:venture:asset",
+  "object:venture:fundingAgreement",
+  "object:venture:tranche",
+  "object:venture:condition",
+  "object:venture:actionItem"
+ ],
+ "scans": {
+  "object:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 1,
+   "rows": [
+    {
+     "id": "1a231c90f5c-74c9e757bed1",
+     "content": "customer churn",
+     "point_kind": "core:Problem",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "customer churn",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    }
+   ]
+  },
+  "subject:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  }
+ },
+ "entities": [
+  {
+   "id": "1a231c90f5c-74c9e757bed1",
+   "kind": "core:Problem",
+   "layer": "object",
+   "name": "customer churn",
+   "row": {
+    "id": "1a231c90f5c-74c9e757bed1",
+    "content": "customer churn",
+    "point_kind": "core:Problem",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "customer churn",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  }
+ ],
+ "neighbours": {
+  "1a231c90f5c-74c9e757bed1": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "customer churn",
+     "createdAt": "2026-12-01T13:26:29.980161+00:00",
+     "id": "1a231c90f5c-74c9e757bed1",
+     "is_episodic": false,
+     "name": "customer churn",
+     "objectKind": "core:Problem",
+     "title": ""
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "customer churn",
+      "createdAt": "2026-12-01T13:26:29.980161+00:00",
+      "id": "1a231c90f5c-74c9e757bed1",
+      "is_episodic": false,
+      "name": "customer churn",
+      "objectKind": "core:Problem",
+      "title": "",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e",
+        "content": "Slow onboarding causes customer churn: every account that reached value inside a week renewed, and every account that took a month did not",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:26:30.013424+00:00",
+        "updatedAt": "2026-12-01T13:26:30.888387+00:00",
+        "ep_beta": 1.33511899754039,
+        "lastDreamedAt": "2026-12-01T13:26:30.888387+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:mitig-01",
+          "d08bf3cd074b01c1e72e518c41dc12230ff5c3f4aaa081fda2e3f711b0cd9b19"
+         ]
+        ],
+        "session_id": "mitig-01",
+        "extractedFrom": "session:mitig-01",
+        "quote": "Every account that reached value inside a week renewed, and every account that took a month did not, so slow onboarding causes the churn.",
+        "search_keys": "onboarding causes churn slow onboarding churn time to value renewal week vs month onboarding",
+        "source_turn_id": 1,
+        "is_episodic": false,
+        "content_hash": "6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e3f",
+        "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+        "source_session": "mitig-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+        "confidence": 0.329372397718121,
+        "posterior_alpha": 0.655731055451032,
+        "posterior_beta": 1.33511899754039,
+        "ep_alpha": 0.655731055451032,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e",
+        "_to": "1a231c90f5c-74c9e757bed1"
+       },
+       {
+        "id": "pt_e8af28d8ec722f77053117d019894d4031a880505aedd0392ade7766950117",
+        "content": "The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:26:30.061996+00:00",
+        "updatedAt": "2026-12-01T13:26:30.888387+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:26:30.888387+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:mitig-01",
+          "d08bf3cd074b01c1e72e518c41dc12230ff5c3f4aaa081fda2e3f711b0cd9b19"
+         ]
+        ],
+        "session_id": "mitig-01",
+        "extractedFrom": "session:mitig-01",
+        "quote": "The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+        "search_keys": "churn data partial first quarter only migrated cohort excluded cohort coverage gap",
+        "source_turn_id": 3,
+        "is_episodic": false,
+        "content_hash": "e8af28d8ec722f77053117d019894d4031a880505aedd0392ade7766950117b7",
+        "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+        "source_session": "mitig-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_e8af28d8ec722f77053117d019894d4031a880505aedd0392ade7766950117",
+        "_to": "1a231c90f5c-74c9e757bed1"
+       },
+       {
+        "id": "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb",
+        "content": "The onboarding-causes-churn claim is weaker than it sounds because the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:26:30.103103+00:00",
+        "updatedAt": "2026-12-01T13:26:30.888387+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:26:30.888387+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:mitig-01",
+          "d08bf3cd074b01c1e72e518c41dc12230ff5c3f4aaa081fda2e3f711b0cd9b19"
+         ]
+        ],
+        "session_id": "mitig-01",
+        "extractedFrom": "session:mitig-01",
+        "quote": "Less solid than it sounds. The churn figure covers only the first quarter and excludes the migrated cohort entirely, so the onboarding claim is weaker than the sentence suggests.",
+        "search_keys": "onboarding claim weaker partial slice churn correlation caveat unproven driver",
+        "source_turn_id": 3,
+        "is_episodic": false,
+        "content_hash": "3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70ebd8",
+        "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+        "source_session": "mitig-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb",
+        "_to": "1a231c90f5c-74c9e757bed1"
+       },
+       {
+        "id": "pt_8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851",
+        "content": "The correlation between onboarding speed and churn is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strategy on",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:26:30.140371+00:00",
+        "updatedAt": "2026-12-01T13:26:30.888387+00:00",
+        "ep_beta": 4.71306459938995,
+        "lastDreamedAt": "2026-12-01T13:26:30.888387+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:mitig-01",
+          "d08bf3cd074b01c1e72e518c41dc12230ff5c3f4aaa081fda2e3f711b0cd9b19"
+         ]
+        ],
+        "session_id": "mitig-01",
+        "extractedFrom": "session:mitig-01",
+        "quote": "the correlation is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strategy on",
+        "search_keys": "correlation real but partial not safe for strategy one quarter slice migrated cohort missing",
+        "is_episodic": false,
+        "content_hash": "8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851c3",
+        "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+        "source_session": "mitig-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+        "confidence": 0.116094533949669,
+        "posterior_alpha": 0.619026648387873,
+        "posterior_beta": 4.71306459938995,
+        "ep_alpha": 0.619026648387873,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851",
+        "_to": "1a231c90f5c-74c9e757bed1"
+       },
+       {
+        "id": "pt_456fb47fa8aee2a432f034e94ad4eac487a61aa1d1e522b755a88da57ffe69",
+        "content": "Onboarding speed is a plausible but unproven driver of churn, and any decision resting on it needs the migrated cohort and a longer window before it can be treated as established",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:26:30.192632+00:00",
+        "updatedAt": "2026-12-01T13:26:30.888387+00:00",
+        "ep_beta": 1.31440745918272,
+        "lastDreamedAt": "2026-12-01T13:26:30.888387+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:mitig-01",
+          "d08bf3cd074b01c1e72e518c41dc12230ff5c3f4aaa081fda2e3f711b0cd9b19"
+         ]
+        ],
+        "session_id": "mitig-01",
+        "extractedFrom": "session:mitig-01",
+        "quote": "onboarding speed is a plausible but unproven driver of churn, and any decision resting on it needs the migrated cohort and a longer window before it can be treated as established",
+        "search_keys": "plausible but unproven epistemic state of belief needs longer window migrated cohort needed",
+        "is_episodic": false,
+        "content_hash": "456fb47fa8aee2a432f034e94ad4eac487a61aa1d1e522b755a88da57ffe690f",
+        "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+        "source_session": "mitig-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+        "confidence": 0.451871179922743,
+        "posterior_alpha": 1.08358259541331,
+        "posterior_beta": 1.31440745918272,
+        "ep_alpha": 1.08358259541331,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_456fb47fa8aee2a432f034e94ad4eac487a61aa1d1e522b755a88da57ffe69",
+        "_to": "1a231c90f5c-74c9e757bed1"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.329372397718121,
+     "content": "Slow onboarding causes customer churn: every account that reached value inside a week renewed, and every account that took a month did not",
+     "content_hash": "6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e3f",
+     "createdAt": "2026-12-01T13:26:30.013424+00:00",
+     "ep_alpha": 0.655731055451032,
+     "ep_beta": 1.33511899754039,
+     "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+     "extractedFrom": "session:mitig-01",
+     "id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e",
+     "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:26:30.888387+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 0.655731055451032,
+     "posterior_beta": 1.33511899754039,
+     "quote": "Every account that reached value inside a week renewed, and every account that took a month did not, so slow onboarding causes the churn.",
+     "search_keys": "onboarding causes churn slow onboarding churn time to value renewal week vs month onboarding",
+     "session_id": "mitig-01",
+     "sourceVersionTransit": [
+      [
+       "session:mitig-01",
+       "d08bf3cd074b01c1e72e518c41dc12230ff5c3f4aaa081fda2e3f711b0cd9b19"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "mitig-01",
+     "source_turn_id": 1,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:26:30.888387+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.329372397718121,
+      "content": "Slow onboarding causes customer churn: every account that reached value inside a week renewed, and every account that took a month did not",
+      "content_hash": "6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e3f",
+      "createdAt": "2026-12-01T13:26:30.013424+00:00",
+      "ep_alpha": 0.655731055451032,
+      "ep_beta": 1.33511899754039,
+      "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+      "extractedFrom": "session:mitig-01",
+      "id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e",
+      "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:26:30.888387+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 0.655731055451032,
+      "posterior_beta": 1.33511899754039,
+      "quote": "Every account that reached value inside a week renewed, and every account that took a month did not, so slow onboarding causes the churn.",
+      "search_keys": "onboarding causes churn slow onboarding churn time to value renewal week vs month onboarding",
+      "session_id": "mitig-01",
+      "sourceVersionTransit": [
+       [
+        "session:mitig-01",
+        "d08bf3cd074b01c1e72e518c41dc12230ff5c3f4aaa081fda2e3f711b0cd9b19"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "mitig-01",
+      "source_turn_id": 1,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:26:30.888387+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:mitig-01",
+        "sourceKind": "agentSession",
+        "title": "session:mitig-01",
+        "canonicalUrl": "session:mitig-01",
+        "urlAliases": [
+         "session:mitig-01"
+        ],
+        "contentHash": "d08bf3cd074b01c1e72e518c41dc12230ff5c3f4aaa081fda2e3f711b0cd9b19",
+        "ingestedAt": "2026-12-01T13:26:19.467632+00:00",
+        "is_episodic": true,
+        "sessionId": "mitig-01",
+        "capturedAt": "2026-12-01T13:26:19.467632+00:00",
+        "updatedAt": "2026-12-01T13:26:19.467632+00:00",
+        "summary": "session capture topics: churn, onboarding, account, customers, every, slow",
+        "topics": [
+         "churn",
+         "onboarding",
+         "account",
+         "customers",
+         "every",
+         "slow"
+        ],
+        "_searchText": "churn, onboarding, account, customers, every, slow",
+        "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+        "id": "session:mitig-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e",
+        "_to": "session:mitig-01"
+       },
+       {
+        "id": "1a231c91066-9f6dc04bb1fb",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+        "source_session": "mitig-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e",
+        "_to": "1a231c91066-9f6dc04bb1fb"
+       },
+       {
+        "id": "1a231c910ef-6a8d27c2e829",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+        "source_session": "mitig-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e",
+        "_to": "1a231c910ef-6a8d27c2e829"
+       },
+       {
+        "id": "mitig-01",
+        "created_at": "2026-12-01T13:26:19.467632+00:00",
+        "turn_count": 4,
+        "is_episodic": true,
+        "turn_max_index": 3,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "mitig-01",
+        "_to": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c90f5c-74c9e757bed1",
+        "name": "customer churn",
+        "objectKind": "core:Problem",
+        "createdAt": "2026-12-01T13:26:29.980161+00:00",
+        "title": "",
+        "canonical_name": "customer churn",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e",
+        "_to": "1a231c90f5c-74c9e757bed1"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_e8af28d8ec722f77053117d019894d4031a880505aedd0392ade7766950117": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+     "content_hash": "e8af28d8ec722f77053117d019894d4031a880505aedd0392ade7766950117b7",
+     "createdAt": "2026-12-01T13:26:30.061996+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+     "extractedFrom": "session:mitig-01",
+     "id": "pt_e8af28d8ec722f77053117d019894d4031a880505aedd0392ade7766950117",
+     "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:26:30.888387+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+     "search_keys": "churn data partial first quarter only migrated cohort excluded cohort coverage gap",
+     "session_id": "mitig-01",
+     "sourceVersionTransit": [
+      [
+       "session:mitig-01",
+       "d08bf3cd074b01c1e72e518c41dc12230ff5c3f4aaa081fda2e3f711b0cd9b19"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "mitig-01",
+     "source_turn_id": 3,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:26:30.888387+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+      "content_hash": "e8af28d8ec722f77053117d019894d4031a880505aedd0392ade7766950117b7",
+      "createdAt": "2026-12-01T13:26:30.061996+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+      "extractedFrom": "session:mitig-01",
+      "id": "pt_e8af28d8ec722f77053117d019894d4031a880505aedd0392ade7766950117",
+      "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:26:30.888387+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+      "search_keys": "churn data partial first quarter only migrated cohort excluded cohort coverage gap",
+      "session_id": "mitig-01",
+      "sourceVersionTransit": [
+       [
+        "session:mitig-01",
+        "d08bf3cd074b01c1e72e518c41dc12230ff5c3f4aaa081fda2e3f711b0cd9b19"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "mitig-01",
+      "source_turn_id": 3,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:26:30.888387+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:mitig-01",
+        "sourceKind": "agentSession",
+        "title": "session:mitig-01",
+        "canonicalUrl": "session:mitig-01",
+        "urlAliases": [
+         "session:mitig-01"
+        ],
+        "contentHash": "d08bf3cd074b01c1e72e518c41dc12230ff5c3f4aaa081fda2e3f711b0cd9b19",
+        "ingestedAt": "2026-12-01T13:26:19.467632+00:00",
+        "is_episodic": true,
+        "sessionId": "mitig-01",
+        "capturedAt": "2026-12-01T13:26:19.467632+00:00",
+        "updatedAt": "2026-12-01T13:26:19.467632+00:00",
+        "summary": "session capture topics: churn, onboarding, account, customers, every, slow",
+        "topics": [
+         "churn",
+         "onboarding",
+         "account",
+         "customers",
+         "every",
+         "slow"
+        ],
+        "_searchText": "churn, onboarding, account, customers, every, slow",
+        "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+        "id": "session:mitig-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_e8af28d8ec722f77053117d019894d4031a880505aedd0392ade7766950117",
+        "_to": "session:mitig-01"
+       },
+       {
+        "id": "1a231c910a6-e6acd45bb399",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+        "source_session": "mitig-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_e8af28d8ec722f77053117d019894d4031a880505aedd0392ade7766950117",
+        "_to": "1a231c910a6-e6acd45bb399"
+       },
+       {
+        "id": "mitig-01",
+        "created_at": "2026-12-01T13:26:19.467632+00:00",
+        "turn_count": 4,
+        "is_episodic": true,
+        "turn_max_index": 3,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "mitig-01",
+        "_to": "pt_e8af28d8ec722f77053117d019894d4031a880505aedd0392ade7766950117"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c90f5c-74c9e757bed1",
+        "name": "customer churn",
+        "objectKind": "core:Problem",
+        "createdAt": "2026-12-01T13:26:29.980161+00:00",
+        "title": "",
+        "canonical_name": "customer churn",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_e8af28d8ec722f77053117d019894d4031a880505aedd0392ade7766950117",
+        "_to": "1a231c90f5c-74c9e757bed1"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "The onboarding-causes-churn claim is weaker than it sounds because the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+     "content_hash": "3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70ebd8",
+     "createdAt": "2026-12-01T13:26:30.103103+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+     "extractedFrom": "session:mitig-01",
+     "id": "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb",
+     "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:26:30.888387+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "Less solid than it sounds. The churn figure covers only the first quarter and excludes the migrated cohort entirely, so the onboarding claim is weaker than the sentence suggests.",
+     "search_keys": "onboarding claim weaker partial slice churn correlation caveat unproven driver",
+     "session_id": "mitig-01",
+     "sourceVersionTransit": [
+      [
+       "session:mitig-01",
+       "d08bf3cd074b01c1e72e518c41dc12230ff5c3f4aaa081fda2e3f711b0cd9b19"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "mitig-01",
+     "source_turn_id": 3,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:26:30.888387+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "The onboarding-causes-churn claim is weaker than it sounds because the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+      "content_hash": "3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70ebd8",
+      "createdAt": "2026-12-01T13:26:30.103103+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+      "extractedFrom": "session:mitig-01",
+      "id": "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb",
+      "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:26:30.888387+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "Less solid than it sounds. The churn figure covers only the first quarter and excludes the migrated cohort entirely, so the onboarding claim is weaker than the sentence suggests.",
+      "search_keys": "onboarding claim weaker partial slice churn correlation caveat unproven driver",
+      "session_id": "mitig-01",
+      "sourceVersionTransit": [
+       [
+        "session:mitig-01",
+        "d08bf3cd074b01c1e72e518c41dc12230ff5c3f4aaa081fda2e3f711b0cd9b19"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "mitig-01",
+      "source_turn_id": 3,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:26:30.888387+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:mitig-01",
+        "sourceKind": "agentSession",
+        "title": "session:mitig-01",
+        "canonicalUrl": "session:mitig-01",
+        "urlAliases": [
+         "session:mitig-01"
+        ],
+        "contentHash": "d08bf3cd074b01c1e72e518c41dc12230ff5c3f4aaa081fda2e3f711b0cd9b19",
+        "ingestedAt": "2026-12-01T13:26:19.467632+00:00",
+        "is_episodic": true,
+        "sessionId": "mitig-01",
+        "capturedAt": "2026-12-01T13:26:19.467632+00:00",
+        "updatedAt": "2026-12-01T13:26:19.467632+00:00",
+        "summary": "session capture topics: churn, onboarding, account, customers, every, slow",
+        "topics": [
+         "churn",
+         "onboarding",
+         "account",
+         "customers",
+         "every",
+         "slow"
+        ],
+        "_searchText": "churn, onboarding, account, customers, every, slow",
+        "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+        "id": "session:mitig-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb",
+        "_to": "session:mitig-01"
+       },
+       {
+        "id": "1a231c91066-9f6dc04bb1fb",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+        "source_session": "mitig-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb",
+        "_to": "1a231c91066-9f6dc04bb1fb"
+       },
+       {
+        "id": "1a231c910cb-6c824e5e3343",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+        "source_session": "mitig-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb",
+        "_to": "1a231c910cb-6c824e5e3343"
+       },
+       {
+        "id": "mitig-01",
+        "created_at": "2026-12-01T13:26:19.467632+00:00",
+        "turn_count": 4,
+        "is_episodic": true,
+        "turn_max_index": 3,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "mitig-01",
+        "_to": "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c90f5c-74c9e757bed1",
+        "name": "customer churn",
+        "objectKind": "core:Problem",
+        "createdAt": "2026-12-01T13:26:29.980161+00:00",
+        "title": "",
+        "canonical_name": "customer churn",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb",
+        "_to": "1a231c90f5c-74c9e757bed1"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.116094533949669,
+     "content": "The correlation between onboarding speed and churn is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strategy on",
+     "content_hash": "8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851c3",
+     "createdAt": "2026-12-01T13:26:30.140371+00:00",
+     "ep_alpha": 0.619026648387873,
+     "ep_beta": 4.71306459938995,
+     "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+     "extractedFrom": "session:mitig-01",
+     "id": "pt_8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851",
+     "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:26:30.888387+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 0.619026648387873,
+     "posterior_beta": 4.71306459938995,
+     "quote": "the correlation is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strategy on",
+     "search_keys": "correlation real but partial not safe for strategy one quarter slice migrated cohort missing",
+     "session_id": "mitig-01",
+     "sourceVersionTransit": [
+      [
+       "session:mitig-01",
+       "d08bf3cd074b01c1e72e518c41dc12230ff5c3f4aaa081fda2e3f711b0cd9b19"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "mitig-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:26:30.888387+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.116094533949669,
+      "content": "The correlation between onboarding speed and churn is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strategy on",
+      "content_hash": "8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851c3",
+      "createdAt": "2026-12-01T13:26:30.140371+00:00",
+      "ep_alpha": 0.619026648387873,
+      "ep_beta": 4.71306459938995,
+      "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+      "extractedFrom": "session:mitig-01",
+      "id": "pt_8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851",
+      "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:26:30.888387+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 0.619026648387873,
+      "posterior_beta": 4.71306459938995,
+      "quote": "the correlation is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strategy on",
+      "search_keys": "correlation real but partial not safe for strategy one quarter slice migrated cohort missing",
+      "session_id": "mitig-01",
+      "sourceVersionTransit": [
+       [
+        "session:mitig-01",
+        "d08bf3cd074b01c1e72e518c41dc12230ff5c3f4aaa081fda2e3f711b0cd9b19"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "mitig-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:26:30.888387+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:mitig-01",
+        "sourceKind": "agentSession",
+        "title": "session:mitig-01",
+        "canonicalUrl": "session:mitig-01",
+        "urlAliases": [
+         "session:mitig-01"
+        ],
+        "contentHash": "d08bf3cd074b01c1e72e518c41dc12230ff5c3f4aaa081fda2e3f711b0cd9b19",
+        "ingestedAt": "2026-12-01T13:26:19.467632+00:00",
+        "is_episodic": true,
+        "sessionId": "mitig-01",
+        "capturedAt": "2026-12-01T13:26:19.467632+00:00",
+        "updatedAt": "2026-12-01T13:26:19.467632+00:00",
+        "summary": "session capture topics: churn, onboarding, account, customers, every, slow",
+        "topics": [
+         "churn",
+         "onboarding",
+         "account",
+         "customers",
+         "every",
+         "slow"
+        ],
+        "_searchText": "churn, onboarding, account, customers, every, slow",
+        "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+        "id": "session:mitig-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851",
+        "_to": "session:mitig-01"
+       },
+       {
+        "id": "1a231c91088-89aa250ff0e4",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+        "source_session": "mitig-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851",
+        "_to": "1a231c91088-89aa250ff0e4"
+       },
+       {
+        "id": "1a231c910a6-e6acd45bb399",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+        "source_session": "mitig-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851",
+        "_to": "1a231c910a6-e6acd45bb399"
+       },
+       {
+        "id": "1a231c910cb-6c824e5e3343",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+        "source_session": "mitig-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851",
+        "_to": "1a231c910cb-6c824e5e3343"
+       },
+       {
+        "id": "mitig-01",
+        "created_at": "2026-12-01T13:26:19.467632+00:00",
+        "turn_count": 4,
+        "is_episodic": true,
+        "turn_max_index": 3,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "mitig-01",
+        "_to": "pt_8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c90f5c-74c9e757bed1",
+        "name": "customer churn",
+        "objectKind": "core:Problem",
+        "createdAt": "2026-12-01T13:26:29.980161+00:00",
+        "title": "",
+        "canonical_name": "customer churn",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851",
+        "_to": "1a231c90f5c-74c9e757bed1"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_456fb47fa8aee2a432f034e94ad4eac487a61aa1d1e522b755a88da57ffe69": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.451871179922743,
+     "content": "Onboarding speed is a plausible but unproven driver of churn, and any decision resting on it needs the migrated cohort and a longer window before it can be treated as established",
+     "content_hash": "456fb47fa8aee2a432f034e94ad4eac487a61aa1d1e522b755a88da57ffe690f",
+     "createdAt": "2026-12-01T13:26:30.192632+00:00",
+     "ep_alpha": 1.08358259541331,
+     "ep_beta": 1.31440745918272,
+     "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+     "extractedFrom": "session:mitig-01",
+     "id": "pt_456fb47fa8aee2a432f034e94ad4eac487a61aa1d1e522b755a88da57ffe69",
+     "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:26:30.888387+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.08358259541331,
+     "posterior_beta": 1.31440745918272,
+     "quote": "onboarding speed is a plausible but unproven driver of churn, and any decision resting on it needs the migrated cohort and a longer window before it can be treated as established",
+     "search_keys": "plausible but unproven epistemic state of belief needs longer window migrated cohort needed",
+     "session_id": "mitig-01",
+     "sourceVersionTransit": [
+      [
+       "session:mitig-01",
+       "d08bf3cd074b01c1e72e518c41dc12230ff5c3f4aaa081fda2e3f711b0cd9b19"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "mitig-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:26:30.888387+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.451871179922743,
+      "content": "Onboarding speed is a plausible but unproven driver of churn, and any decision resting on it needs the migrated cohort and a longer window before it can be treated as established",
+      "content_hash": "456fb47fa8aee2a432f034e94ad4eac487a61aa1d1e522b755a88da57ffe690f",
+      "createdAt": "2026-12-01T13:26:30.192632+00:00",
+      "ep_alpha": 1.08358259541331,
+      "ep_beta": 1.31440745918272,
+      "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+      "extractedFrom": "session:mitig-01",
+      "id": "pt_456fb47fa8aee2a432f034e94ad4eac487a61aa1d1e522b755a88da57ffe69",
+      "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:26:30.888387+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.08358259541331,
+      "posterior_beta": 1.31440745918272,
+      "quote": "onboarding speed is a plausible but unproven driver of churn, and any decision resting on it needs the migrated cohort and a longer window before it can be treated as established",
+      "search_keys": "plausible but unproven epistemic state of belief needs longer window migrated cohort needed",
+      "session_id": "mitig-01",
+      "sourceVersionTransit": [
+       [
+        "session:mitig-01",
+        "d08bf3cd074b01c1e72e518c41dc12230ff5c3f4aaa081fda2e3f711b0cd9b19"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "mitig-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:26:30.888387+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:mitig-01",
+        "sourceKind": "agentSession",
+        "title": "session:mitig-01",
+        "canonicalUrl": "session:mitig-01",
+        "urlAliases": [
+         "session:mitig-01"
+        ],
+        "contentHash": "d08bf3cd074b01c1e72e518c41dc12230ff5c3f4aaa081fda2e3f711b0cd9b19",
+        "ingestedAt": "2026-12-01T13:26:19.467632+00:00",
+        "is_episodic": true,
+        "sessionId": "mitig-01",
+        "capturedAt": "2026-12-01T13:26:19.467632+00:00",
+        "updatedAt": "2026-12-01T13:26:19.467632+00:00",
+        "summary": "session capture topics: churn, onboarding, account, customers, every, slow",
+        "topics": [
+         "churn",
+         "onboarding",
+         "account",
+         "customers",
+         "every",
+         "slow"
+        ],
+        "_searchText": "churn, onboarding, account, customers, every, slow",
+        "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+        "id": "session:mitig-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_456fb47fa8aee2a432f034e94ad4eac487a61aa1d1e522b755a88da57ffe69",
+        "_to": "session:mitig-01"
+       },
+       {
+        "id": "1a231c910ef-6a8d27c2e829",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_9639f906d38c4feb29b459486df16315b2434445b936675e138f8fdba1462a",
+        "source_session": "mitig-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:19.467632+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_456fb47fa8aee2a432f034e94ad4eac487a61aa1d1e522b755a88da57ffe69",
+        "_to": "1a231c910ef-6a8d27c2e829"
+       },
+       {
+        "id": "mitig-01",
+        "created_at": "2026-12-01T13:26:19.467632+00:00",
+        "turn_count": 4,
+        "is_episodic": true,
+        "turn_max_index": 3,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "mitig-01",
+        "_to": "pt_456fb47fa8aee2a432f034e94ad4eac487a61aa1d1e522b755a88da57ffe69"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c90f5c-74c9e757bed1",
+        "name": "customer churn",
+        "objectKind": "core:Problem",
+        "createdAt": "2026-12-01T13:26:29.980161+00:00",
+        "title": "",
+        "canonical_name": "customer churn",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_456fb47fa8aee2a432f034e94ad4eac487a61aa1d1e522b755a88da57ffe69",
+        "_to": "1a231c90f5c-74c9e757bed1"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ "expanded": {
+  "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb",
+    "related_kind": "statement",
+    "related_content": "The onboarding-causes-churn claim is weaker than it sounds because the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+    "direction": "incoming",
+    "operator_id": "1a231c91066-9f6dc04bb1fb",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_456fb47fa8aee2a432f034e94ad4eac487a61aa1d1e522b755a88da57ffe69",
+    "related_kind": "statement",
+    "related_content": "Onboarding speed is a plausible but unproven driver of churn, and any decision resting on it needs the migrated cohort and a longer window before it can be treated as established",
+    "direction": "outgoing",
+    "operator_id": "1a231c910ef-6a8d27c2e829",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "1a231c91116-a57d13ccb4f7",
+    "related_kind": "statement",
+    "related_content": "[MITIGATION] The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+    "direction": "outgoing",
+    "operator_id": "1a231c910ef-6a8d27c2e829",
+    "related_status": "live"
+   }
+  ],
+  "pt_e8af28d8ec722f77053117d019894d4031a880505aedd0392ade7766950117": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851",
+    "related_kind": "statement",
+    "related_content": "The correlation between onboarding speed and churn is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strate",
+    "direction": "outgoing",
+    "operator_id": "1a231c910a6-e6acd45bb399",
+    "related_status": "live"
+   }
+  ],
+  "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e",
+    "related_kind": "statement",
+    "related_content": "Slow onboarding causes customer churn: every account that reached value inside a week renewed, and every account that took a month did not",
+    "direction": "outgoing",
+    "operator_id": "1a231c91066-9f6dc04bb1fb",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851",
+    "related_kind": "statement",
+    "related_content": "The correlation between onboarding speed and churn is real within the measured slice, but the slice is partial (one quarter, migrated cohort missing), so the conclusion is not yet safe to build strate",
+    "direction": "outgoing",
+    "operator_id": "1a231c910cb-6c824e5e3343",
+    "related_status": "live"
+   }
+  ],
+  "pt_8146850116578a8356289bc6b0c86f8af650aee64ead7698febd12e1bf2851": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "ev_651df1bdfdb55c55585ed036cbc80f070f217e56db2cab8af5a7d4d2e77b40",
+    "related_kind": "occurrence",
+    "related_content": "The session revealed that the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+    "direction": "incoming",
+    "operator_id": "1a231c91088-89aa250ff0e4",
+    "related_status": ""
+   },
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_e8af28d8ec722f77053117d019894d4031a880505aedd0392ade7766950117",
+    "related_kind": "statement",
+    "related_content": "The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+    "direction": "incoming",
+    "operator_id": "1a231c910a6-e6acd45bb399",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_3946eb19518c250ce8aba21b25bb0ee8d0981c30d94b6971324e058fae70eb",
+    "related_kind": "statement",
+    "related_content": "The onboarding-causes-churn claim is weaker than it sounds because the churn figure covers only the first quarter and excludes the migrated cohort entirely",
+    "direction": "incoming",
+    "operator_id": "1a231c910cb-6c824e5e3343",
+    "related_status": "live"
+   }
+  ],
+  "pt_456fb47fa8aee2a432f034e94ad4eac487a61aa1d1e522b755a88da57ffe69": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_6796aeeccf1ee82723468f3e42362ba4c7db93da2975aa13828f811ce0090e",
+    "related_kind": "statement",
+    "related_content": "Slow onboarding causes customer churn: every account that reached value inside a week renewed, and every account that took a month did not",
+    "direction": "incoming",
+    "operator_id": "1a231c910ef-6a8d27c2e829",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "1a231c91116-a57d13ccb4f7",
+    "related_kind": "statement",
+    "related_content": "[MITIGATION] The churn figure covers only the first quarter and excludes the migrated cohort entirely",
+    "direction": "incoming",
+    "operator_id": "1a231c910ef-6a8d27c2e829",
+    "related_status": "live"
+   }
+  ],
+  "1a231c90f5c-74c9e757bed1": []
+ },
+ "sources": [
+  {
+   "url": "session:mitig-01",
+   "sourceKind": "agentSession",
+   "points": 5
+  }
+ ],
+ "taxonomy_final": {
+  "Point": 15,
+  "Event": 2,
+  "Subject": 0,
+  "Object": 1,
+  "Source": 1
+ },
+ "ok": true,
+ "wall_s": 13.06,
+ "usage": {
+  "prompt_tokens": 22685,
+  "completion_tokens": 2041,
+  "calls": 3,
+  "calls_without_cost": 0,
+  "cost_usd": 0.001465
+ }
+}

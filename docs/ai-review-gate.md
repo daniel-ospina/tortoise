@@ -92,6 +92,197 @@ entry condition closes that path.
   regardless — that binding is the stronger, pre-#2982 claim, so its `diff=`
   field (if present) is never matched against the live diff.
 
+  **A third arm: the PATCH projection (#4255).** When neither rule above finds
+  an acceptable marker, the gate asks a narrower question — *is the change this
+  PR AUTHORED still the change a reviewer approved?* — and accepts a marker whose
+  **patch projection** equals this PR's live patch projection. The projection
+  keeps the `diff --git`/`---`/`+++` lines, every mode/rename/copy/similarity
+  line, every `+`/`-` line BYTE-EXACT (including whitespace), `\ No newline`
+  markers, and each hunk's frame with its enclosing-scope heading (`@@ def f():`)
+  — and drops blob `index` ids, hunk line numbers and counts, and hunk CONTEXT
+  lines. Those are exactly the fields a **base advance** rewrites while the
+  reviewed change is untouched, which is why a refreshed branch used to demand a
+  fresh 20–40 minute review for a diff nobody changed. Every field the arm
+  promises to KEEP is pinned as its own vector — `PP_NONL` (the
+  `\ No newline at end of file` marker), `PP_MODE` (a hunk-less mode/binary entry,
+  whose `index` line IS the content) and `PP_CRLF` (CRLF bytes) included — and
+  each is asserted to project to its OWN digest, so a refactor that drops a field
+  reddens instead of making two different changes project identically.
+
+  **It is entered when no ACCEPTABLE marker exists** — not when no marker-SHAPED
+  line exists. A PR-body line that merely matches the marker shape is a
+  *candidate* before its signature is checked, and the body is author-writable,
+  so it costs nothing to paste one whose 64-hex `sig=` does NOT verify (a pasted
+  marker, one signed with a rotated/personal key, one edited after signing).
+  Gating the arm on "no candidates" let one such head-bound line suppress the
+  whole arm and report an `HMAC mismatch` instead — sending you to fix a key that
+  is fine, for a review you were never owed. The guard is now "no candidate's
+  signature verifies": a local HMAC, no extra API call, and it can only ADD
+  evidence (harness case `(t27)`, both directions).
+
+  **The patch arm asks ONE question: is the change this PR AUTHORED still the change a
+  reviewer approved?** Since #14926 (owner ruling 2026-11-30) it does NOT require a base
+  advance: a **rebase**, a **force-push** and a **later push** are all carry-eligible, and
+  what accepts or refuses is the projection comparison. It never was a commit-identity
+  bound on the BINDING arm — see the #2982 note below — and the same reasoning was applied
+  to this arm after PR #14892 was reviewed CLEAN at `33f54ce`, pushed twice more (`f3ddb62`,
+  `05e7da9`) and charged three 20–40 minute reviews in one hour. The producer half had
+  already stopped charging for it: agent-infra's `record-review.sh`
+  `patch_dimension_carry` (#1377) carries a rebase with no ancestry read, and the local
+  rail carries on it — the server gate was the last half still refusing.
+
+  What the arm still checks, all fail-closed:
+
+  1. **The ANCHOR.** The reviewed side is fetched as
+     `compare/<current base>...<the marker's signed @ sha>` and must normalize to the
+     marker's own signed `diff=` before a single changed line is compared. A mismatch is
+     a refusal — never a guess about bytes of unknown provenance.
+  2. **The projection.** This PR's live patch projection must equal the reviewed one,
+     byte-exact (see the residual list for what a projection cannot see).
+  3. **If the graph cannot be read** (API failure, a page that lists fewer commits
+     than it claims, a count that does not match the number of SHAs actually
+     rendered, or an answer of a different SHAPE — absent or non-numeric counts, a
+     status outside `ahead`/`behind`/`diverged`/`identical`), the arm refuses and the
+     log says the read FAILED and to re-run — it does not guess.
+     ⛔ The SHAPE and ARITY halves are checked **before** the answer is interpreted:
+     the counts used to default to `0`, so a differently-shaped answer read as a
+     consistent page (`0 == 0`) and skipped the branch-side read and the history loop
+     entirely. `presence, then arity, then meaning` is what closes that — the reviewed
+     and branch-side SHA lists must each render exactly as many entries as their count
+     claims, so `0` always means an EMPTY list rather than a list that was never
+     rendered. A page that says `ahead`/`diverged` with ZERO commits between two
+     different shas is SELF-CONTRADICTORY (GitHub cannot render it) and is refused for
+     that reason too; the guard is scoped to those two statuses, because `behind` — a
+     force-push back to an earlier state — legitimately renders an EMPTY page (pinned by
+     `(t32i)`); and an unrecognised status is reported as an UNREADABLE graph, not as a
+     rewrite, which would send you to buy a 20–40 minute re-review for an API blip
+     (harness cases `(t32a)`–`(t33)`). The workflow header names, guard by guard, which
+     row pins it — and
+     which guards are NOT individually pinned at all: the numeric-presence check is MASKED
+     (removing it reddens nothing, and removing it together with the arity check reddens
+     `(t32d)` only, because a further guard still refuses), and the empty-parse arm, the
+     branch-side numeric-presence check and `[ -z "$p_bside" ]` are SUBSUMED — the last one
+     has no row of its own and is observable only inside `(t30)`'s joint mutation.
+     `(t32f)` strips five guards together for its own fixed fixture — only the reviewed-side
+     numeric presence has no row that pins it alone; the other four are pinned separately —
+     which is why a single deletion there LOOKS green. ⛔ The
+     ATTRIBUTION LIST quotes no tally and no PASS total — those drift as rows are added, so
+     it names guards and the mutation is re-runnable. (Prose elsewhere may still mention the
+     outcome of a specific one-off measurement; no such number is load-bearing here.)
+
+  ⛔ **WHAT #14926 REMOVED, AND WHY IT MUST NOT BE RE-ADDED WITHOUT REOPENING IT.** Two
+  history preconditions were added by #4255 in response to a real, measured false pass and
+  were removed by owner ruling:
+
+  - **Ancestry** — the reviewed commit had to be reachable from the head. Required because
+    a bare force-push could keep the reviewed `+`/`-` lines and MOVE them inside one scope.
+    It also refused the repo's own documented refresh path, `git rebase origin/main`.
+  - **Merge-commits-only** — every commit gained after the review had to be a merge commit.
+    Required because an ordinary commit could relocate the same lines inside one scope.
+
+  Both are now INFORMATIONAL: they set a flag the log prints as a `::notice::` when nothing
+  carried, so the operator can see what the history looked like — but they no longer refuse.
+  The history reads themselves stay, because an unreadable or truncated page is still a
+  fail-closed refusal. Harness `(t22)` and `(t23)` pin EACH removal in both directions
+  (a rewrite / authored commit with a matching patch carries; the same shape with one
+  edited authored byte refuses) and each carries a mutation that restores the `return 1`
+  and asserts the refusal comes back. `(t20b)` pins the residual this re-opens, in the
+  direction that must hold: it CARRIES.
+
+  ⛔ **The patch arm cannot mint evidence.** It is consulted only after the
+  marker's own signed `diff=` has been REPRODUCED by the gate: it fetches
+  `compare/<current base>...<the marker's signed @ sha>`, normalizes those bytes,
+  and requires the result to equal the marker's `diff=` (the **anchor**). A
+  patch match with a wrong anchor is a refusal. Nothing here relaxes the
+  sha-match or the diff-match arm, and the green path pays no extra API call.
+
+  **What the patch arm does NOT do.** Its residual is narrower than "position
+  blind" but it is not zero, and it is declared rather than hidden:
+
+  - **A relocation into a scope whose heading TEXT is unchanged** (a second function whose
+    signature text is identical, two identical letter-initial lines above two different
+    hunks, two letter-initial lines in a driverless text file) still projects identically
+    — the frame is a STRING, not a position, and every context line between the old and new
+    position is dropped. ⛔ A `## markdown heading` is NOT one of these: git derives the
+    funcname from the last preceding line matching `^[A-Za-z_$]` (see the over-block bullet
+    below), so a `##` line can never be a frame and duplicate markdown headings do not by
+    themselves create one — measured: across 2,307 hunk headers touching `docs/*.md`, ZERO
+    begin with `#`. It cannot approve a new, edited, deleted or renamed line; it can carry
+    a relocation of already-reviewed lines WITHIN a scope **or BETWEEN two scopes whose
+    heading text is equal**. ⛔ Meaured and pinned from both sides: one hunk per side at DIFFERENT line
+    ranges with the SAME heading text projects identically and carries end to end
+    (`(t20e)`), while the same move into a differently-NAMED scope refuses (`(t20)`).
+    ⛔ The boundary is the heading TEXT, not the hunk — an earlier revision of this bullet
+    narrowed it to "within one hunk" on the strength of a fixture that put TWO hunks in
+    ONE diff (a reordering, which refuses); a real relocation renders one hunk per side
+    and CARRIES, which is what the bullet above originally said. Do not re-narrow this
+    without re-measuring that shape. ⛔ **"Unchanged change" does NOT mean "no authored
+    lines moved".** The projection keeps every `+`/`-` line of the WHOLE PR diff
+    byte-exact, so a commit that ADDS one — including a comment line, or a reformat that
+    produces its own hunk — is a change and refuses. The shapes that carry are the
+    ZERO-NET-DIFF ones: a rebase, a force-push, a merge-forward, an empty commit, a
+    message-only edit. ⛔ **THIS BULLET IS WIDER SINCE #14926**: #4255 bounded
+    it with the ancestry and merge-commits-only preconditions, so a rewrite or a later
+    push refused; with those removed it now reaches a **rebase** and a **later push** as
+    well as a merge-forward whose conflict resolution moved the author's own lines.
+    `(t20b)` asserts that it DOES carry rather than claiming it does not, and pins the
+    counter-direction (one edited authored byte on the same pair still refuses); `(t20e)`
+    pins the shape the docs describe — one hunk on each side at DIFFERENT line ranges with
+    the SAME heading text carries end to end on a rewritten branch — plus its
+    counter-direction (the same line under a DIFFERENTLY-NAMED scope refuses).
+  - **A relocation whose hunk LINE NUMBERS are the only thing that moved** is carried
+    by **rule (b)**, not by this arm — the normalized binding digest drops hunk
+    numbers by design (#1362), so such a pair is diff-identical and rule (c) is never
+    consulted. That is a pre-existing property of the binding normalizer, unchanged
+    here, and it is NOT bounded by any rule-(c) guard. `(t20b)` deliberately MOVES the
+    authored line across context lines, so the binding digest moves with it and the row
+    tests rule (c) rather than passing through this path (a first version of it kept the
+    line in place and differed only in hunk numbers, so it stayed green with the patch
+    arm disabled — measured; a second kept it in place and differed in a context line,
+    which proved the projection drops context but constructed no relocation).
+  - **A base advance that rewrites the hunk's enclosing-scope heading** — git
+    derives the heading from the last preceding line matching its default
+    funcname pattern (`^[A-Za-z_$]` per gitattributes(5): a line beginning with a
+    letter, `_` or `$`), so inserting such a
+    line above the change (any markdown/text file, or a new `def` above the
+    edited one) changes it — **refuses** the carry. That is an **over-block**: a
+    false RED, never a pass, and it costs a fresh review on a diff nobody
+    changed. It is measured and pinned by `(t28)`, and its refusal is audible
+    (`the ANCHOR held`, pinned by `(t25)`) so the log does not read as a silently
+    changed diff. The same happens when a base advance re-groups the PR's hunks. The
+    heading is kept anyway because a position-blind projection accepts a change
+    that was **moved**, which is the direction a gate must not fail in. A relocation
+    whose heading TEXT changes is refused (pinned by `(t20)`); the unchanged-text case
+    is the first bullet above. No position-bearing frame can close that: each side
+    carries one hunk, so an ordinal matches too, and a pre-image line number is the
+    base-move-sensitive datum the projection exists to drop.
+  - A marker minted with the producer's **legacy raw** digest cannot be anchored
+    (the anchor reproduces the normalized digest) and is refused — fail-closed,
+    pre-change behaviour, and no harness fixture covers that population.
+
+  The pass message names which arm fired: `passed via PATCH match` (this one),
+  `passed via diff match` (the digest arm), or the head-bound message.
+
+  **The producer half is a cross-repo contract, and the harness measures it.**
+  The same projection is produced by agent-infra's
+  `scripts/lib/diff-normalize.py --patch-only` for `record-review.sh`'s
+  `patch_dimension_carry` — **once `agent-infra#4261` lands**: `main` today still
+  emits the frame-less shape, so until that PR merges the two sides disagree on
+  every hunk-bearing entry and this gate is the STRICTER half (see the workflow
+  header's declared divergence). Nothing in the fleet compares a producer digest
+  with a consumer digest at runtime, so drift between the two halves is invisible
+  until someone recomputes the pinned literals — which is how the position-bearing
+  frame could be quietly reverted. The harness therefore probes a local producer
+  (via `AGENT_INFRA_PATH` or `~/.pi/agent/scripts`) and reports five distinct
+  outcomes: agree is a PASS; a **producer that fails to run** is its own named
+  non-pass (its exit code is probed on every input the section reads — a crash
+  also emits no `@@` line, so absorbing it as "the old shape" would hide the
+  drift most worth seeing); a producer that **exits 0 and produces no output** is
+  named separately (a zero-byte projection is the empty-digest hazard, not an old
+  frame); the pre-#4261 frame-less shape is a named SKIP; and a
+  position-bearing mismatch is a FAIL. A box with no producer says agreement was
+  **not measured** and never claims a pass.
+
   **Two channels (#1224).** The marker is read from the PR body AND from the
   PR's issue comments, because the body is a mutable field any later legitimate
   edit rewrites — a body-only copy reddens this check on a review that genuinely
@@ -199,7 +390,8 @@ express it). Never use `git patch-id`: `--stable` and the default both
 forward (a false accept). sha256 over normalized bytes does not.
 
 The gate computes **both** digests from the same fetched bytes and accepts a
-marker whose signed `diff=` equals either:
+marker whose signed `diff=` equals either (the digest arms; the patch arm above
+is separate and additionally anchored on that same `diff=`):
 
 - `live_diff_hash_norm` — the normalized digest, for markers a post-#1362
   producer emits; and
@@ -230,6 +422,11 @@ current head: this repo's documented refresh path is `git rebase origin/main` +
 three-dot diff byte-identical whenever the rebase does not have to reconcile
 `main`'s changes into the PR's files. An ancestor bound would reject exactly
 the carry-forward case #2982 exists for and re-create the deadlock.
+⛔ This is not advice for the BINDING arm alone. The PATCH arm carried the same bound
+between #4255 and #14926 — ancestry plus merge-commits-only — and it re-created the
+deadlock inside the one arm whose whole job is to answer "did the AUTHORED change move?".
+The owner's 2026-11-30 ruling on #14926 removed both. A future reader who finds a carry
+refused must not reinstate them; reopen #14926 in its own home instead.
 
 ### Tests
 
@@ -273,11 +470,18 @@ record-review.sh <PR> <full-40-hex-head-sha> clean <owner/repo>
 ```
 
 The marker is HMAC-signed, so a body edit cannot forge it. If the PR head
-moves after a record because of new review-fix commits, re-run the code-review
-skill and re-record at the new head. If it moves only because the branch was
-updated against `main` — whether by a merge commit or by a rebase plus
-`--force-with-lease` — the three-dot diff is unchanged and the recorded
-evidence remains valid **for this check**.
+moves after a record **because of new review-fix commits that changed something a
+reviewer approved**, re-run the code-review skill and re-record at the new head.
+If it moves only because the branch was updated against `main` — whether by a merge
+commit or by a rebase plus `--force-with-lease` — the three-dot diff is unchanged and
+the recorded evidence remains valid **for this check**. ⛔ And if the head moved but the
+**authored change** did not — a rebase, a force-push, a later commit whose NET effect on
+the PR's diff is zero (an empty commit, a message-only edit) — the patch arm carries the
+record since #14926 and **no re-record and no fresh review is owed**; do not re-record one
+"to be safe", that is the tax the ruling removed. ⛔ **"It touched no line the reviewer
+saw" is NOT one of those shapes.** The projection keeps every `+`/`-` line of the WHOLE
+PR diff byte-exact, so a later commit that edits a line outside the reviewed hunk is still
+a change, and it refuses — correctly.
 
 > The local `review-enforcer` extension keeps its own, head-bound merge gate, so
 a plain local merge is still blocked after a merge-only update. That is tracked
@@ -296,7 +500,7 @@ is unambiguous:
 | `was found for <other>, not for <repo>` | marker is STALE **and** bound to a different repo | re-record for this repo |
 | `normalises to an empty value` | the configured secret is whitespace-only, so the HMAC key would be the empty (public) string | set a real `AI_REVIEW_GATE_KEY` |
 | `HMAC mismatch` | key or signed text differs; prints `sha256` prefixes of the text it checked | compare the prefix with the recording machine, then re-record |
-| `is stale` | marker is for another head sha, and its `diff=` is absent, could not be hashed live, or matches neither the normalized nor the raw digest | re-run the review, re-record at the new head |
+| `is stale` | marker is for another head sha, and its `diff=` is absent, could not be hashed live, matches neither the normalized nor the raw digest, AND its patch projection does not match this PR's — or one of rule (c)'s FAIL-CLOSED reads refused. Check the run log for `passed via PATCH match`: if that line is present the gate DID carry, and the red you are reading is from a different job | re-run the review and re-record at the new head. ⛔ Before treating a red here as a gate bug, read the log for what rule (c) emitted. **Three of the five are ACTIONABLE refusals or read failures**: **`the ANCHOR held`** — the reviewed bytes were reproduced but the authored change still differs, which is either new content (a fresh review IS owed) or the declared OVER-BLOCK where a base advance rewrote the hunk's enclosing-scope heading; **`could not READ this PR's commit graph`** — a FAIL-CLOSED refusal, not evidence the review is stale: **re-run the job first**, the carry may still apply; and the PROBE CAP — `stopped after N distinct SIGNED patch probes`, which can cost the carry on a PR with many recorded reviews. **The other two are NOTES and are never the reason** (since #14926 they do not refuse anything): **`is NOT an ancestor of this PR's head`** — the branch was force-pushed/rebased/amended, and **`gained a NON-MERGE commit after the reviewed sha`** — a later push. Both are now ACCEPTABLE on their own; if either is printed beside `the ANCHOR held`, the projection is what refused. ⛔ If NONE of them is present, **re-run the job first**: several failure arms are SILENT and fail-closed by design — the base-sha read (`p_base` not 40-hex), the reviewed-diff `compare` fetch (failed, empty, or no `diff --git`), an ANCHOR mismatch, and an empty projection all refuse without a warning, and a marker minted with the producer's legacy **raw** digest lands here too (refused by design, see the residual list above). Only a RE-RUN that still refuses, with nothing you authored changed, is a bug in this gate — not a missing review |
 | `NO marker in this PR's body[ or its admitted comments] is bound to <head>` | the stale verdict, stated as what it examined: `or its admitted comments` appears only when the comment channel was actually read. It prints `candidate marker(s): N` (with their shas), the channel the last candidate came from, the head it expected, and the provenance of BOTH sources (`body=<rest-live\|event-snapshot>`, `comments=<read\|NOT-READ>`) | if `body=event-snapshot` the run judged a body frozen at the event, so re-run the check before acting — a record posted afterwards is invisible to it; if `comments=NOT-READ` the comment side was never examined; otherwise re-record at the head |
 | `the LIVE body could not be used (…)` | the run fell back to the event payload: the REST read failed, or it succeeded and returned an empty body | re-run the check before acting on the verdict; the evidence may still be valid |
 | `live diff hash could not be computed` | the REST diff fetch failed; a `diff=` marker fails closed rather than carrying forward | re-run the job once the API is reachable — the evidence may still be valid |

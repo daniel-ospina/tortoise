@@ -10,7 +10,11 @@
 #      DIRECT R2 freshness (per-team,
 #      POOLED into ONE subject-less POOL_STALE incident naming the N stale
 #      tenants — #4994: one systemic fault is one issue, not one per tenant;
-#      per-tenant STALE stays watcher-owned)
+#      per-tenant STALE stays watcher-owned). #14981: the accounting is scoped
+#      to the DR-COVERED pool (the sweep's eligible set, read from `per_team:
+#      not_eligible`) — every prefix is still measured, and every NON-FRESH one
+#      logged, but a pool the sweep will never write again is not a DR failure.
+#      Fail-open: no eligibility label ⇒ assert the WHOLE pool, as before.
 #   2. GET /status (classify: connect-fail → APP_DOWN; app-503/429 → up)
 #   3. kill-switch check — a DISABLED sweep is NOT automatically intentional:
 #      config_error → SWEEP_CONFIG_ERROR; storage_error → R2_UNLISTABLE (#3147:
@@ -37,7 +41,8 @@
 #      the WATCHER's now, cleared by ITS next positive reachability read;
 #      `resolve_global` refuses a watcher-owned kind); WATCHER_DOWN on a fresh
 #      watcher heartbeat; SWEEP_NO_COVERAGE on a run that actually backed up;
-#      POOL_STALE on a WHOLE-POOL measured-fresh reading held for its declared
+#      POOL_STALE on a WHOLE DR-COVERED POOL measured-fresh reading held for its
+#      declared
 #      recovery window (N consecutive runs; #4994, generalized per kind by
 #      #3146 — see `recovery_streak_for`)
 set -euo pipefail
@@ -49,6 +54,26 @@ STALE_MIN="${BACKUP_STALE_THRESHOLD_MIN:-90}"
 # disabled-but-not-deliberate sweep. Same knob the daemon uses
 # (tortoise/backup_config.py); already exported by registry-backup-cron.yml.
 DRIVER_DOWN_MIN="${BACKUP_DRIVER_DOWN_THRESHOLD_MIN:-240}"
+# The watcher's own staleness bound (minutes): ONE definition, shared by the §2
+# supervision leg that FILES WATCHER_DOWN and the §0-scope gate that decides
+# whether `per_team` is fresh enough to trust (#14981 review F1). Both legs read
+# ONE DEFINITION of the bound, so the same watcher cannot be "not reporting" to
+# one and "demonstrably alive AND recent" to the other. They do NOT share a
+# payload: the §0a-scope probe below takes its OWN GET, deliberately (section 1
+# `finish`es on an APP_DOWN arm and belongs after this leg, and a cached body
+# would hide an app that died between the two reads) — what is shared is the
+# BOUND, which is what makes the two verdicts comparable. The
+# daemon polls every 600 s (`tortoise/backup_watcher.py`,
+# `WatcherThread.__init__`'s `interval_seconds: int = 600`), so 30 is 3 missed
+# polls — the conventional 2-3x heartbeat "suspect" threshold.
+# ⛔ CITED BY NAME, NOT BY LINE (#14981 review F8, twice in one session): this
+# anchor was `:1763`, then `:1770`, then `:1778` as comment blocks were added
+# above it — each edit reddened a cite that had just been re-measured, which is
+# the rot class `tests/test_docs_citation_refs.py` records ("cite the target by
+# NAME, never by line number"). The symbol cannot move.
+# Deliberately NOT DRIVER_DOWN_MIN (240 = 24 missed polls), which bounds a
+# different question: "has a sweep landed inside the driver-down window".
+WATCHER_STALE_MIN="${BACKUP_WATCHER_STALE_MIN:-30}"
 REPO="${GH_REPO:-daniel-ospina/tortoise}"
 GH_TOKEN="${GITHUB_TOKEN:-}"
 SIMULATE_APP_DOWN="${SIMULATE_APP_DOWN:-false}"
@@ -86,6 +111,52 @@ AWS_CLI_MISSING=0
 
 log() { echo "[backup-driver] $*"; }
 fail() { echo "[backup-driver] ERROR: $*" >&2; }
+# #14981 review P2: `WATCHER_STALE_MIN` is a numeric BOUND consumed by two very
+# different tests — a jq comparison in the scope gate (`--argjson max
+# "$WATCHER_STALE_MIN"`) and a `[` test in the §2 `WATCHER_DOWN` age arm
+# (`"$WATCHER_AGE_FLOOR" -gt "$WATCHER_STALE_MIN"`, floored to match the gate). A
+# non-numeric value is not symmetric:
+# jq exits 2 (⇒ scope gate UNKNOWN, over-alerting, harmless) while `[ -gt ]`
+# simply ERRORS behind `2>/dev/null` (⇒ the age arm NEVER FIRES, silently
+# disabling the supervision leg). Coerce once, here, so both readers get a
+# number; the coercion is toward the ALERTING side (30 is the tighter bound) and
+# it is logged rather than swallowed.
+case "$WATCHER_STALE_MIN" in
+  ''|*[!0-9]*)
+    log "WARNING: BACKUP_WATCHER_STALE_MIN='${WATCHER_STALE_MIN}' is not whole minutes — using the 30m default"
+    WATCHER_STALE_MIN=30
+    ;;
+esac
+# #14981 review P2 (round 9): the digit test above is necessary and NOT
+# sufficient — an all-digit value wider than the shell's integer still passes it
+# and reproduces the exact divergence the coercion was written to remove, from
+# the OTHER side: `[ "900" -gt "9999999999999999999999" ]` returns 2 (an
+# overflow operand), which is FALSE under `if`, so §2's `WATCHER_DOWN` arm goes
+# silent — while the scope gate's jq comparison compares fine and trusts a
+# 900-minute-old snapshot as "demonstrably live and recent". So the two legs
+# disagree AND neither logs anything. Bound the WIDTH before the range for the
+# reason the sibling `SWEEP_TIMEOUT_S` guard states (the `[ "${#SWEEP_TIMEOUT_S}" -gt 4 ]`
+# width test, #10234 round 3): four significant digits cannot overflow and covers
+# every value in range.
+#
+# #14981 round-11 review P3: ZERO-PAD first. The width test counts characters, so
+# a padded spelling of a legitimate bound (`00000`, `00030`) tripped it and was
+# replaced by 30 — turning an operator's `0` into the 30-minute window, i.e. a
+# LOOSENING (at bound 0 an age of 5 is stale and its classification is untrusted;
+# at the substituted 30, neither holds), which is the one direction this gate
+# must never take. Strip leading zeros, then measure width on the significant
+# digits.
+WATCHER_STALE_MIN="${WATCHER_STALE_MIN#"${WATCHER_STALE_MIN%%[!0]*}"}"
+WATCHER_STALE_MIN="${WATCHER_STALE_MIN:-0}"
+# Both arms below substitute 30, and BOTH SUBSTITUTIONS ARE TIGHTER THAN EVERY
+# VALUE THEY CATCH: the width arm only ever catches a value above the 4-digit
+# range (so above 1440), and the range arm catches only values above 1440. `0` is
+# therefore HONOURED — the tightest legal bound — and nothing is ever coerced
+# upward. Both arms log, so an operator can see the substitution.
+if [ "${#WATCHER_STALE_MIN}" -gt 4 ] || [ "$WATCHER_STALE_MIN" -gt 1440 ]; then
+  log "WARNING: BACKUP_WATCHER_STALE_MIN is above the 0-1440 minute range (or has more digits than the shell's integer can compare) — using the 30m default"
+  WATCHER_STALE_MIN=30
+fi
 # #2796 (review guidance P2-3): the job must be RED whenever the pipeline is
 # broken — i.e. whenever an incident was DETECTED this run, not only on the four
 # kill-switch/no-coverage states. `file_alert` sets LOUD and every terminal exit
@@ -301,7 +372,14 @@ recovery_streak_declared() { # kind -> the DECLARED window (no env overrides)
     # #3147 split R2 into two tiers — both are bounded measurements, so both
     # carry the window (R2_DOWN is the watcher-owned reachability tier,
     # R2_UNLISTABLE the driver-owned listing tier).
-    R2_DOWN|R2_UNLISTABLE|APP_DOWN|WATCHER_DOWN|SWEEP_CONFIG_ERROR|SWEEP_OFF_STALE|SWEEP_NO_COVERAGE|POOL_STALE|PURGE_FAILED|RECONCILE_FAILED|STALE|NEVER_BACKED_UP|METADATA_LOST|BACKUP_SET_MISSING|DRIVER_DOWN)
+    # #14407: the two abuse kinds a RULE EPISODE can file. Their recovery
+    # condition is R1/R2's bounded sliding-window measurement, which hovers at
+    # its threshold exactly like the DR plane above — so the engine needs
+    # consecutive clean observations, not one. These two rows are INERT here
+    # (this sweep never resolves an abuse kind; `notify.resolve_abuse_episode`
+    # does), mirrored only so the two declarations cannot drift and the
+    # cross-language contract test keeps ONE window policy.
+    R2_DOWN|R2_UNLISTABLE|APP_DOWN|WATCHER_DOWN|SWEEP_CONFIG_ERROR|SWEEP_OFF_STALE|SWEEP_NO_COVERAGE|POOL_STALE|PURGE_FAILED|RECONCILE_FAILED|STALE|NEVER_BACKED_UP|METADATA_LOST|BACKUP_SET_MISSING|DRIVER_DOWN|ABUSE_FLAG_RAISED|abuse_review_needed)
       echo 2 ;;
     # Everything else keeps the pre-#3146 behaviour (one healthy poll clears):
     # notably the human-triggered resolves and the app-owned kinds whose trigger
@@ -1063,6 +1141,26 @@ R2_TEAM_COUNT=0     # team prefixes present under backups/
 # the driver — which has no per-org probe — would strand open forever.
 STALE_TEAM_COUNT=0  # measured stale (> STALE_MIN) default archives this run
 STALE_TEAMS=""     # the same teams, one `- <org> — <age>m` line each
+# #14981: the freshness accounting is scoped to the DR-COVERED pool, and this
+# is the evidence for it. The sweep only ever archives orgs the eligibility
+# gate selects (`enumerate_eligible_orgs`: tier != 'free' AND backup_enabled —
+# #655/#3658), so a `backups/<org>/` prefix that outlives an org's eligibility
+# is never written again: its archive ages for ever BY DESIGN. Counting those
+# as DR failures made the pool permanently unfresh — measured 2026-12-02, 77
+# declared stale against 28 eligible orgs in the same run, so the incident
+# could never reach a `POOL_MEASURED_FRESH` reading and `resolve_global`'s
+# recovery window was INERT (never able to fire, while appearing to protect
+# the pool). Same defect class as #3658, one leg over: there it was
+# NEVER_BACKED_UP over the whole org census, here it is POOL_STALE.
+#
+# The population is read from /status `per_team`, whose `not_eligible` label
+# IS that gate (#3658 made the watcher classify the non-eligible tail instead
+# of alerting on it). Nothing is inferred: no label ⇒ no scoping. That is the
+# fail-open-toward-alerting direction #3658 chose — an unconfirmed eligibility
+# read measures the WHOLE pool, which can only over-alert, never silence.
+NOT_ELIGIBLE_IDS="" # newline-delimited org ids outside the sweep's eligible set
+SCOPED_OUT_COUNT=0   # pools measured but NOT asserted (not DR-covered, #14981)
+
 # #2796 (review P1): `aws --output text` renders a LIST as ONE tab-separated
 # line, so a bare `while read` measured only the LAST team. Split on tabs first
 # (process substitution keeps the current shell, so the counters propagate).
@@ -1072,6 +1170,235 @@ STALE_TEAMS=""     # the same teams, one `- <org> — <age>m` line each
 # fresh. R2_LIST_OK stays 1 only when the top-level AND every per-team listing
 # succeeded (the whole pool is genuinely measured).
 R2_LIST_OK=0
+
+# org_in_scope <org_id>: 0 when the org is a DR target (or the scope is
+# unknown), 1 when /status declared it outside the sweep's eligible set. A
+# `case` on a delimited string, not `grep`: this runs once per R2 prefix and
+# must not depend on the caller's PATH (`set -e` would kill the run on the
+# usual `grep -q` … `|| true` miss-shape too).
+org_in_scope() { # <org_id>
+  [ -n "$NOT_ELIGIBLE_IDS" ] || return 0
+  case $'\n'"$NOT_ELIGIBLE_IDS"$'\n' in
+    *$'\n'"$1"$'\n'*) return 1 ;;
+  esac
+  return 0
+}
+
+# ── 0a-scope. WHICH POOL the direct leg asserts freshness over (#14981) ─────
+# Best-effort and deliberately non-fatal: this probe decides a POPULATION, not
+# an outcome, so a failure here must never cost the run (the same rule as the
+# AWS-CLI install step in the workflow). An empty/failed read leaves the scope
+# UNKNOWN and the leg measures every prefix, exactly as before #14981.
+#
+# Why a second GET even though section 1 fetches /status: section 1 runs AFTER
+# this leg and its APP_DOWN arm `finish`es, so the direct leg's whole point —
+# "the only signal that covers an app-down crash-loop" — requires this leg to
+# complete before any app verdict is taken. Reordering the two would file no
+# POOL_STALE at all on an app-down run, which is the one run it exists for.
+# The payload is also NOT reused by section 1: an app that died between the two
+# reads must still file APP_DOWN, and a cached body would hide exactly that.
+SCOPE_TRUSTED=0
+SCOPE_REASON=""
+# Set by the id-shape filter below. 0 means "no `not_eligible` key was
+# REFUSED"; a positive count is published on the verdict line, because a
+# silently-dropped key makes the printed population short of the payload.
+SCOPE_REFUSED_COUNT=0
+if [ "$SIMULATE_APP_DOWN" = "true" ]; then
+  SCOPE_REASON="simulate_app_down"
+else
+  SCOPE_STATUS="$(curl -sS -m 20 -H "Authorization: Bearer $KEY" \
+    "${API}/v1/internal/backups/status" 2>/dev/null || true)"
+  if [ -z "$SCOPE_STATUS" ]; then
+    SCOPE_REASON="/status unreadable this run"
+  elif ! printf '%s' "$SCOPE_STATUS" | jq -e '(.per_team|type)=="object"' >/dev/null 2>&1; then
+    SCOPE_REASON="no per_team object in /status"
+  elif ! printf '%s' "$SCOPE_STATUS" | jq -e '(.unknown as $u | $u == null or $u == false)' >/dev/null 2>&1; then
+    # #14981 review P3 (round 9): the producer publishes `unknown: true` when the
+    # last poll produced NO classification at all (`backup_watcher` writes
+    # `{"unknown": True, "r2_ok": False}` and still completes the poll, so the
+    # heartbeat — and therefore every liveness clause below — reads healthy).
+    # That payload carries `per_team: {}` (`hosted_api.py` defaults it), so
+    # without this clause the gate reports "CONFIRMED — 0 org(s) outside the
+    # sweep's eligible set", i.e. a VERIFIED claim about a classification this
+    # run never read. The direction is fail-open either way (nothing is excluded,
+    # the whole pool is asserted); this arm is disclosure, exactly like the
+    # `SCOPE_TRUSTED` derive-first fix below.
+    # #14981 review P3 (round 10): the clause was `(.unknown // false) != true`,
+    # which is the PRE-hardening form this file already replaced one arm below.
+    # `//` only substitutes on null/false, so `{"unknown":1}`, `{"unknown":"true"}`
+    # and `{"unknown":"yes"}` all compare `!= true` as TRUE (jq compares types,
+    # not truthiness) and were read as a CONFIRMED classification — the exact
+    # silencing shape the arm exists to refuse, one token away from the sibling.
+    # Measured on jq-1.7. The form now matches the `eligible_degraded` clause:
+    # only ABSENT/null or exactly `false` is trusted.
+    SCOPE_REASON="the watcher published no classification this poll (/status unknown is true or not exactly false)"
+  elif printf '%s' "$SCOPE_STATUS" | jq -e \
+      '((.watcher.age_minutes|type) == "number") and ((.watcher.age_minutes|floor) < -5)' >/dev/null 2>&1; then
+    # #14981 review P3 (round 11): a NEGATIVE age is a heartbeat STAMPED IN THE
+    # FUTURE, and it must not read as freshness. `hosted_api.py` derives the age as
+    # `now - last_poll_at`, so clock skew between instances, a restored snapshot or
+    # a corrupted heartbeat object yields a large negative number — and without a
+    # floor `-4200000000 <= 30` is TRUE, so a dead watcher's frozen `not_eligible`
+    # labels would be trusted indefinitely. The 5-minute tolerance mirrors the
+    # 300 s skew grace the driver already applies to a future-dated `last_sweep_at`;
+    # more than that is corruption, not skew. This is a POSITIVE test (`< -5`) so an
+    # absent or non-numeric age does not land here — it falls to the liveness arm
+    # below, which names its own reason. §2 applies the same floor, so one stamp
+    # still gives one verdict on both legs.
+    SCOPE_REASON="watcher age is negative (a heartbeat stamped in the future — clock skew or corruption), so its classification cannot be called live"
+  elif ! printf '%s' "$SCOPE_STATUS" | jq -e --argjson max "$WATCHER_STALE_MIN" \
+      '(.watcher.running == true) and ((.watcher.age_minutes|type) == "number")
+       and ((.watcher.age_minutes|floor) <= $max)' >/dev/null 2>&1; then
+    # #14981 review P1: /status serves `per_team` from the watcher's LAST poll
+    # with no liveness check (hosted_api.py:51897/51985), so a dead thread keeps
+    # republishing a frozen classification for ever — and a frozen
+    # `not_eligible` would silently UN-ASSERT a paying org on the one leg that
+    # is supposed to survive an app fault. Trust the labels only when the
+    # producer is demonstrably alive AND recent; otherwise fail open.
+    # #14981 review P3 (round 9): `|floor` is NOT cosmetic — §2 compared the SAME
+    # bound after TRUNCATING the float (`${WATCHER_AGE%.*}`), so the raw compare
+    # here gave §2 an effective threshold of 31 against this one's 30 and the two
+    # legs published opposite verdicts for any age in (30, 31): this gate said
+    # UNKNOWN while §2 filed no WATCHER_DOWN. Flooring here makes ONE bound give
+    # ONE verdict at every value (integer minutes are the documented granule).
+    # ⛔ §2 now applies the same `|floor` (`WATCHER_AGE_FLOOR`), so the two legs
+    # are one test at every value the SHELL can compare — including the
+    # fractional band on the NEGATIVE side, where truncation toward zero used to
+    # make §2 silent while this gate refused (#14981 review round 14, F2).
+    # NOT a universal over every possible number (#14981 review rounds 15-17):
+    # the legs agree until the value stops fitting what `[` can COMPARE, and past
+    # that §2 errors behind its `2>/dev/null` and goes silent while this gate's
+    # jq comparison still refuses. What decides it is the RENDERED FORM, not a
+    # magnitude: `[` can compare the string iff it is plain decimal and fits an
+    # int64. jq switches to exponential for values where it chooses to — it never
+    # does so below `1e16`, but ABOVE that it is value-dependent (`1e16` renders
+    # `1e+16` while `1.2e16` renders `12000000000000000`), and a plain 19-20 digit
+    # rendering above 2^63 is unparseable too. So do not predict the boundary from
+    # the exponent, or from a digit count — read what jq printed.
+    # Measured rows on this tree, one value each, this driver's own expressions
+    # (`jq -r '.watcher.age_minutes|floor|tostring'`, then `[ "$v" -gt 30 ]` vs
+    # this gate's jq compare):
+    #   9007199254740994 (2^53+2) -> plain  -> §2 FILES  §1 refuses  (AGREE)
+    #   1e15                     -> plain  -> §2 FILES  §1 refuses  (AGREE)
+    #   1.2e16                   -> plain  -> §2 FILES  §1 refuses  (AGREE)
+    #   1e16                     -> 1e+16  -> §2 SILENT §1 refuses  (DIVERGE)
+    #   9.999e18 (plain, > 2^63) -> plain  -> §2 SILENT §1 refuses  (DIVERGE)
+    #   1e19                     -> 1e+19  -> §2 SILENT §1 refuses  (DIVERGE)
+    # ⛔ 2^53 is NOT this boundary — it is the float-precision limit, and both
+    # legs still agree clear across it (2^53, 2^54, 2^56, 2^60 all agree). Three
+    # earlier versions of this note said `2^53`, then "from `1e16` on", then "a
+    # 19-20 digit integer, which jq renders plainly"; each was falsified by
+    # measurement in the next cycle (rounds 16-17, R1), because each tried to NAME
+    # the boundary instead of naming the TEST. This version names the test.
+    # The band is unreachable from a real clock (the age is `now - last_poll_at`),
+    # it is PRE-EXISTING (the truncation mutant diverges inside the same band),
+    # and it fails OPEN — the direction this gate is allowed to fail inside.
+    SCOPE_REASON="watcher not demonstrably live (running/age_minutes > ${WATCHER_STALE_MIN}m) — its classification may be a frozen snapshot"
+  elif ! printf '%s' "$SCOPE_STATUS" | jq -e '(.watcher.eligible_degraded as $d | $d == null or $d == false)' >/dev/null 2>&1; then
+    # #14984 (raised by PR #14985's review): a DEGRADED eligibility poll
+    # classifies from the producer's last-known-good set
+    # (`backup_watcher._eligible_set` catches every exception and returns
+    # `_known_eligible`), not from this poll's census — and it still COMPLETES,
+    # so `running` and `age_minutes` look perfectly healthy and every liveness
+    # arm above passes. An org that became eligible inside that window is
+    # labelled `not_eligible` and this leg would silently un-assert it, which is
+    # the total-silence shape the review found unnamed in the residual.
+    # The flag already rode the watcher's heartbeat and `_last_status`; it is
+    # published in /status's `watcher` block precisely so this gate can require
+    # it (hosted_api.py). Fail open, as everywhere else here: an ABSENT field is
+    # a producer that predates the publish (trusted, exactly as before this
+    # clause), `true` is a classification this run cannot trust.
+    # #14981 review P3 (round 10): the sentence used to say the read "was
+    # DEGRADED (a cached set, not this poll's census)", but this arm is ALSO the
+    # one a merely MALFORMED flag reaches (`1`, `"true"`, `"yes"`), where no
+    # degraded read happened at all — the flag itself is unreadable, so the
+    # operator was told the wrong cause and sent to the wrong system. Name both
+    # possibilities, in the same vocabulary as the runbook ("not exactly false").
+    SCOPE_REASON="watcher.eligible_degraded is true or not exactly false (a degraded/cached set, or a malformed flag — not this poll's census)"
+  else
+    # Review P2: these KEYS are app-supplied, and the set is newline-delimited.
+    # A key carrying a newline would fabricate TWO ids — one of which can be a
+    # real team — and silently un-assert it. The shape filter therefore has to
+    # run in jq, on the WHOLE key, BEFORE anything is joined into lines: a shell
+    # filter downstream is too late, because the split has already happened
+    # (`evil\nteamA` yields the perfectly-shaped id `teamA`). Same rule the
+    # top-level listing applies to its own prefixes ("skipping unexpected team
+    # prefix"), applied to the one data path that trusts app-supplied strings.
+    # The end anchor is `\z`, NOT `$`: in jq `$` also matches immediately before
+    # a FINAL newline, so a `teamA\n` key passed the `$` form and — once jq -r
+    # emitted it and command substitution stripped the newline — became the real,
+    # eligible, stale id `teamA`, which the leg then measured and did NOT assert:
+    # byte-for-byte the outcome this filter exists to prevent (#14981 review F2,
+    # measured on jq-1.7).
+    #
+    # #14981 review P3: DERIVE FIRST, THEN TRUST. Assigning SCOPE_TRUSTED=1 before
+    # the extraction let a failed third `jq` (killed, OOM) publish
+    # "CONFIRMED — 0 org(s) outside the sweep's eligible set" — a VERIFIED claim
+    # about a classification the run never read, i.e. the same "unknown reads as
+    # zero" shape case 125b closes one step earlier. The pool is still asserted in
+    # full either way (fail-open), so this arm is disclosure only.
+    #
+    # #14981 review P3 (round 10): a REFUSAL was invisible, and that is a
+    # verified claim about an unread classification. `select(test(…))` drops a
+    # refused key while jq still exits 0, so with EVERY key refused the leg fell
+    # through to `CONFIRMED — 0 org(s) outside the sweep's eligible set` —
+    # measured on jq-1.7 with `{"team A":"not_eligible","team B":"not_eligible"}`,
+    # i.e. the very "the whole pool is a DR target" claim this block's own
+    # `unknown`/derive-first arms exist to prevent, reached through the shape
+    # filter instead. With SOME keys refused, the printed count was silently
+    # short of the payload and nothing said so. So ONE jq call returns the
+    # survivors AND the refusal count; a refusal is never dropped, and an
+    # all-refused payload is UNKNOWN rather than a confirmed zero. The direction
+    # is unchanged — a refused key is not in the exclusion set, so its prefix
+    # stays asserted (fail open).
+    if ! SCOPE_KEYS="$(printf '%s' "$SCOPE_STATUS" | jq -c \
+        'if (.per_team|type)=="object" then
+           [ (.per_team|to_entries[]|select(.value=="not_eligible")|.key) ] as $all
+           | { ids: [ $all[] | select(test("\\A[A-Za-z0-9_-]+\\z")) ],
+               refused: ([ $all[] | select(test("\\A[A-Za-z0-9_-]+\\z")|not) ] | length) }
+         else { ids: [], refused: 0 } end' \
+        2>/dev/null)"; then
+      NOT_ELIGIBLE_IDS=""
+      SCOPE_REASON="eligibility keys unreadable this run"
+    else
+      NOT_ELIGIBLE_IDS="$(printf '%s' "$SCOPE_KEYS" | jq -r '.ids[]' 2>/dev/null || true)"
+      SCOPE_REFUSED_COUNT="$(printf '%s' "$SCOPE_KEYS" | jq -r '.refused // empty' 2>/dev/null || true)"
+      case "$SCOPE_REFUSED_COUNT" in
+        ''|*[!0-9]*)
+          NOT_ELIGIBLE_IDS=""
+          SCOPE_REFUSED_COUNT=0
+          SCOPE_REASON="eligibility key counts unreadable this run"
+          ;;
+        *)
+          if [ "$SCOPE_REFUSED_COUNT" -gt 0 ] && [ -z "$NOT_ELIGIBLE_IDS" ]; then
+            SCOPE_REASON="every not_eligible key failed the id-shape filter (${SCOPE_REFUSED_COUNT} refused, 0 measured) — the labels were not readable as ids"
+          else
+            SCOPE_TRUSTED=1
+          fi
+          ;;
+      esac
+    fi
+  fi
+fi
+if [ "$SCOPE_TRUSTED" = "1" ]; then
+  # #14981 review P3 (round 10): a PARTIAL refusal is disclosed on the verdict
+  # line. "N org(s) outside" beside a key the filter dropped reads as the whole
+  # population when it is not; the refused prefix is still asserted, so the
+  # sentence has to say that too. The all-refused shape never reaches this arm
+  # (it is UNKNOWN above), so the zero branch needs no note.
+  SCOPE_REFUSED_NOTE=""
+  if [ "${SCOPE_REFUSED_COUNT:-0}" -gt 0 ]; then
+    SCOPE_REFUSED_NOTE="; ${SCOPE_REFUSED_COUNT} not_eligible key(s) failed the id-shape filter (asserted as in-scope, not counted)"
+  fi
+  if [ -n "$NOT_ELIGIBLE_IDS" ]; then
+    log "eligibility scope: CONFIRMED — $(printf '%s\n' "$NOT_ELIGIBLE_IDS" | wc -l | tr -d ' ') org(s) outside the sweep's eligible set; measured, not asserted (not DR-covered)${SCOPE_REFUSED_NOTE}"
+  else
+    log "eligibility scope: CONFIRMED — 0 org(s) outside the sweep's eligible set (the whole pool is a DR target)"
+  fi
+else
+  log "eligibility scope: UNKNOWN (${SCOPE_REASON}) — asserting freshness over the WHOLE pool (fail-open toward alerting)"
+fi
+
 # Bucket-scoped probe (head-bucket) — R2's S3 API does not reliably support
 # the account-level ListBuckets call from an object-scoped access key.
 if [ "$AWS_CLI_MISSING" = "1" ]; then
@@ -1138,6 +1465,16 @@ if [ "$R2_OK" = "1" ]; then
           ;;
       esac
       R2_TEAM_COUNT=$((R2_TEAM_COUNT + 1))
+      # #14981: is this prefix a DR target? Still MEASURED either way (the age
+      # is real evidence and an operator may need it), just not ASSERTED when
+      # the sweep does not serve the org. Skipping the measurement instead
+      # would also skip the listing calls, which is what keeps R2_LIST_OK
+      # honest on a genuine storage fault.
+      org_scoped=1
+      if ! org_in_scope "$org_id"; then
+        org_scoped=0
+        SCOPED_OUT_COUNT=$((SCOPED_OUT_COUNT + 1))
+      fi
       # #2375: DEFAULT-graph freshness ONLY — nested default segment
       # (backups/{org_id}/default/) + legacy flat (pre-#2313 default dumps;
       # flat keys start with the dump year "2xxx" so the 2-prefix never
@@ -1237,36 +1574,51 @@ if [ "$R2_OK" = "1" ]; then
           # the filed body (`UNPARSEABLE_TEAMS`, below). Same value, other
           # channel — an unredacted secret shape here is the leak 78q exists to
           # prevent, so scrub and bound BOTH channels or the fix is half a fix.
-          log "team ${org_id}: unparseable archive timestamp '$(redact_truncate "$newest" 80)' — treating pool as stale"
-          POOL_STALE=1
-          # #10234 review P2 (round 4): this is the ONLY pool-stale cause with no
-          # healthy reading. The other two are ambiguous — "team prefix present
-          # but no default archive" is exactly what a team whose DEFAULT graph is
-          # legitimately empty looks like while a CUSTOM graph archives (the
-          # driver's own `no_teams|no_work` arm resolves SWEEP_NO_COVERAGE on that
-          # reading, and #2375 keeps this leg DEFAULT-only). Gate on THIS flag, not
-          # on the pooled POOL_STALE, or a healthy custom-only team would red every
-          # timeout run forever.
-          POOL_UNPARSEABLE=1
-          # #4994: the pooled incident names its tenants. Record this one too, or
-          # an operator holding the incident cannot tell which LastModified to fix
-          # without the 90-day run log.
-          UNPARSEABLE_COUNT=$(( ${UNPARSEABLE_COUNT:-0} + 1 ))
-          UNPARSEABLE_TEAMS="${UNPARSEABLE_TEAMS}- ${org_id} — newest archive timestamp '$(redact_truncate "$newest" 80)' could not be parsed
+          # #14981: still LOGGED for an out-of-scope prefix (a corrupt stamp is a
+          # real defect an operator may want) but it does not red a pool the
+          # sweep never serves.
+          if [ "$org_scoped" = "1" ]; then
+            log "team ${org_id}: unparseable archive timestamp '$(redact_truncate "$newest" 80)' — treating pool as stale"
+            POOL_STALE=1
+            # #10234 review P2 (round 4): this is the ONLY pool-stale cause with no
+            # healthy reading. The other two are ambiguous — "team prefix present
+            # but no default archive" is exactly what a team whose DEFAULT graph is
+            # legitimately empty looks like while a CUSTOM graph archives (the
+            # driver's own `no_teams|no_work` arm resolves SWEEP_NO_COVERAGE on that
+            # reading, and #2375 keeps this leg DEFAULT-only). Gate on THIS flag,
+            # not on the pooled POOL_STALE, or a healthy custom-only team would red
+            # every timeout run forever.
+            POOL_UNPARSEABLE=1
+            # #4994: the pooled incident names its tenants. Record this one too,
+            # or an operator holding the incident cannot tell which LastModified
+            # to fix without the 90-day run log.
+            UNPARSEABLE_COUNT=$(( ${UNPARSEABLE_COUNT:-0} + 1 ))
+            UNPARSEABLE_TEAMS="${UNPARSEABLE_TEAMS}- ${org_id} — newest archive timestamp '$(redact_truncate "$newest" 80)' could not be parsed
 "
+          else
+            log "team ${org_id}: unparseable archive timestamp '$(redact_truncate "$newest" 80)' — outside the sweep's eligible set (not DR-covered), not asserted"
+          fi
         else
           age_min=$(( ($(date +%s) - newest_ts) / 60 ))
           if [ "$age_min" -gt "$STALE_MIN" ]; then
-            # #4994: ACCUMULATE, never file per tenant — the pooled incident is
-            # written once after the loop, naming every stale team. The tenants
-            # are also recorded in the log so a run's evidence survives even
-            # when the pooled create fails.
-            log "team ${org_id}: newest archive ${age_min}m old — pool stale (direct leg)"
-            STALE_TEAM_COUNT=$((STALE_TEAM_COUNT + 1))
-            STALE_TEAMS="${STALE_TEAMS}- ${org_id} — newest archive ${age_min}m old
+            if [ "$org_scoped" = "1" ]; then
+              # #4994: ACCUMULATE, never file per tenant — the pooled incident is
+              # written once after the loop, naming every stale team. The tenants
+              # are also recorded in the log so a run's evidence survives even
+              # when the pooled create fails.
+              log "team ${org_id}: newest archive ${age_min}m old — pool stale (direct leg)"
+              STALE_TEAM_COUNT=$((STALE_TEAM_COUNT + 1))
+              STALE_TEAMS="${STALE_TEAMS}- ${org_id} — newest archive ${age_min}m old
 "
+            else
+              # #14981: the age is REAL and stays in the log (an operator may
+              # need it), but the sweep will never write this org again, so it is
+              # not a DR failure. Counting it made the pool permanently unfresh
+              # and the recovery window unreachable.
+              log "team ${org_id}: newest archive ${age_min}m old — outside the sweep's eligible set (not DR-covered), not counted"
+            fi
           fi
-          if [ "$age_min" -gt "$DRIVER_DOWN_MIN" ]; then
+          if [ "$age_min" -gt "$DRIVER_DOWN_MIN" ] && [ "$org_scoped" = "1" ]; then
             POOL_STALE=1
           fi
         fi
@@ -1277,8 +1629,14 @@ if [ "$R2_OK" = "1" ]; then
           # disabled sweep must not read this as a fresh pool (#2796 review
           # R5). Only reachable when the listings ANSWERED (an empty prefix is
           # a measurement, not a failure — #3659).
-          log "team ${org_id}: team prefix present but no default archive — treating pool as stale"
-          POOL_STALE=1
+          # #14981: an out-of-scope prefix with no dump is the residue of an org
+          # that left the eligible set — it is measured and logged, not asserted.
+          if [ "$org_scoped" = "1" ]; then
+            log "team ${org_id}: team prefix present but no default archive — treating pool as stale"
+            POOL_STALE=1
+          else
+            log "team ${org_id}: prefix present but no default archive — outside the sweep's eligible set (not DR-covered), not counted"
+          fi
         else
           # An absence we could not confirm is NOT an absence (unknown != no
           # archive): a failed listing call leaves this org unmeasured, and
@@ -1330,13 +1688,75 @@ fi
 # (`recovery_streak_for POOL_STALE` + `alert_streak_*`), not a bespoke block —
 # one hysteresis implementation in the driver, with `BACKUP_POOL_RESOLVE_STREAK`
 # kept working as this kind's override.
-# "Measured fresh" is a POSITIVE measurement of the WHOLE pool: every listing
-# answered (R2_LIST_OK=1), the preflight passed (R2_OK=1), and no team is stale
-# or archive-less (STALE_TEAM_COUNT=0, POOL_STALE=0). An unmeasurable pool is
-# never read as fresh — the same rule as everywhere else in this driver.
+# "Measured fresh" is a POSITIVE measurement of the WHOLE DR-COVERED pool
+# (#14981): every listing answered (R2_LIST_OK=1), the preflight passed
+# (R2_OK=1), and no team IN SCOPE is stale or archive-less (STALE_TEAM_COUNT=0,
+# POOL_STALE=0) — a prefix the scope probe put outside the sweep's eligible set
+# is measured — and logged when stale, unparseable or archive-less — but
+# contributes to neither counter, which is exactly
+# what makes the recovery window reachable. An unmeasurable pool is never read
+# as fresh — the same rule as everywhere else in this driver.
 POOL_MEASURED_FRESH=0
 if [ "$R2_OK" = "1" ] && [ "$R2_LIST_OK" = "1" ] && [ "$STALE_TEAM_COUNT" = "0" ] && [ "$POOL_STALE" = "0" ]; then
   POOL_MEASURED_FRESH=1
+fi
+# #14981: name the population, not just the verdict. "the pool is fresh" over a
+# pool that is two thirds out of scope reads as a contradiction in the log
+# unless the scope is stated on the same line as the counts.
+# Review P3: and NEVER print the counts as a measurement when the pool was not
+# measured — an all-zero line from a skipped leg is the "unknown reads as empty"
+# shape R2_LIST_OK exists to prevent.
+# #14981 review F4: `SCOPED_OUT_COUNT` stays 0 on every run whose scope probe did
+# NOT confirm a population, so printing it unconditionally reports a
+# classification the run never read — the same "unknown reads as zero" shape this
+# block already refuses for the pool counts, and the reason the note is computed
+# from the scope verdict instead of from the counter.
+if [ "$SCOPE_TRUSTED" = "1" ]; then
+  POOL_SCOPE_NOTE="${SCOPED_OUT_COUNT} outside the sweep's eligible set (not DR-covered, not asserted)"
+else
+  # #14981 review P3 (round 10): this read "(nothing out of scope)", which is a
+  # claim about the POPULATION — and the scope is UNKNOWN, so no run measured
+  # it. What IS true is what the gate does: nothing is excluded from the
+  # assertion. Say the behaviour, not the unmeasured population.
+  POOL_SCOPE_NOTE="scope UNKNOWN, so every org in the pool is asserted (none excluded)"
+fi
+if [ "$R2_OK" = "1" ] && [ "$R2_LIST_OK" = "1" ]; then
+  log "pool: ${R2_TEAM_COUNT} prefix(es) measured, ${POOL_SCOPE_NOTE}, ${STALE_TEAM_COUNT} asserted stale (> ${STALE_MIN}m)"
+elif [ "$R2_OK" = "1" ]; then
+  # #14981 review P3 (round 11): `SCOPED_OUT_COUNT` is incremented INSIDE the
+  # per-prefix loop, so a run that reached ZERO prefixes publishes 0 by
+  # CONSTRUCTION — and the note would print '<0> outside the sweep's eligible
+  # set' as if the split had been measured, on the one run whose prefix census
+  # never ran. That is the same "unknown reads as zero" shape this block refuses
+  # for the pool counts, one counter over. When the census did not run, name the
+  # population as unmeasured and state only the BEHAVIOUR (nothing was
+  # excluded), which is all this run can know.
+  PARTIAL_SCOPE_NOTE="$POOL_SCOPE_NOTE"
+  if [ "${R2_TEAM_COUNT}" = "0" ]; then
+    # #14981 review F9 (round 13b): the previous sentence said "every org the pool
+    # would have named is asserted" — but `SCOPE_TRUSTED=1` and `R2_TEAM_COUNT=0`
+    # hold TOGETHER (the scope probe reads /status; the census reads R2), so a run
+    # with a CONFIRMED scope printed that sentence one line under
+    # "N org(s) outside … not asserted": two claims, one line apart, that refute
+    # each other.
+    #
+    # ⛔ It must NOT simply reuse `$POOL_SCOPE_NOTE` either: that note is built
+    # from `SCOPED_OUT_COUNT`, which is incremented INSIDE the per-prefix loop, so
+    # a 0-prefix run makes it "0 outside …" BY CONSTRUCTION — the "unknown reads
+    # as zero" shape this block exists to refuse. The confirmed count comes from
+    # the scope VERDICT instead (`NOT_ELIGIBLE_IDS`, measured independently of the
+    # census), so the disclosure survives WITHOUT turning an unmeasured counter
+    # into a measurement.
+    if [ "$SCOPE_TRUSTED" = "1" ]; then
+      CONFIRMED_OUT_COUNT="$(printf '%s\n' "$NOT_ELIGIBLE_IDS" | awk 'NF { n++ } END { print n+0 }')"
+      PARTIAL_SCOPE_NOTE="prefix population UNKNOWN (0 reached): the out-of-scope count is UNMEASURED and no prefix was excluded by this leg; ${CONFIRMED_OUT_COUNT} org(s) are outside the sweep's eligible set and are NOT asserted by this run (see the eligibility scope line)"
+    else
+      PARTIAL_SCOPE_NOTE="prefix population UNKNOWN (0 reached): the out-of-scope count is UNMEASURED and no prefix was excluded by this leg; the scope is UNKNOWN, so nothing is excluded from the assertion"
+    fi
+  fi
+  log "pool: PARTIAL (R2_LIST_OK=0) — ${R2_TEAM_COUNT} prefix(es) reached, ${PARTIAL_SCOPE_NOTE}, ${STALE_TEAM_COUNT} asserted stale; pool freshness UNKNOWN"
+else
+  log "pool: NOT MEASURED (R2_OK=0) — freshness UNKNOWN, which is not an empty pool"
 fi
 
 # #10234 review P2 (round 4): the pooled incident must also cover an UNPARSEABLE
@@ -1354,11 +1774,31 @@ if [ "$STALE_TEAM_COUNT" != "0" ] || [ "${POOL_UNPARSEABLE:-0}" = "1" ]; then
     STALE_TEAMS="${STALE_TEAMS}${UNPARSEABLE_TEAMS}- a team's newest-archive timestamp could not be parsed (AGE UNMEASURABLE, see the log for the specific team); fix the corrupt LastModified
 "
   fi
+  # #14981 round-9 review P2 — NOT APPLIED HERE, and the reason is recorded so it
+  # is not re-proposed: the `SWEEP_NO_COVERAGE` arm below asks the WHOLE-pool count
+  # a coverage question after the freshness leg stopped asking it whole-pool, so a
+  # residue-only pool with 0 teams backed up reds on a check that cannot resolve.
+  # That is a real shape, but it is PRE-EXISTING and DELIBERATE: assertions across
+  # cases 5, 8, 23, 27, 31b and 112-117 pin exactly this red, and the incident body
+  # glosses the same count ("all-empty_skipped means the enumerated graphs hold no
+  # data to write (the pool is residue)"). Reversing it is its own change, filed as
+  # **#15001** (a round-11 review measured that the earlier "filed separately" claim
+  # had no issue behind it — the filing is now real), and this arm keeps its
+  # whole-pool reading until that lands.
   POOL_LIST_NOTE=""
+  # #14981: the count above is the DR-COVERED population. Say that in the body,
+  # or the next reader compares it with the R2 prefix count and concludes the
+  # leg silently stopped measuring.
+  if [ "${SCOPED_OUT_COUNT:-0}" -gt 0 ]; then
+    POOL_LIST_NOTE="
+ℹ️ Scoped to the DR-covered population: ${SCOPED_OUT_COUNT} more team prefix(es) are OUTSIDE the sweep's eligible set (\`per_team: not_eligible\` — the sweep's eligibility gate does not include them), so the sweep will never write them again. The count is taken BEFORE the measurement, so such a prefix may hold an OLD ARCHIVE or NO ARCHIVE AT ALL: it is excluded whether or not its listing answered, and neither its age nor its emptiness is a DR failure (#14981). An excluded prefix is logged when it is stale, unparseable or archive-less — a FRESH one is counted here and appears nowhere else, which is not a gap in the evidence but the reason it is not asserted."
+  fi
   if [ "$R2_LIST_OK" != "1" ]; then
     # The tenants below WERE measured; the pool as a whole was not. Say so in
     # the body rather than letting a partial measurement read as the full pool.
-    POOL_LIST_NOTE="
+    # APPEND: assigning here discarded the #14981 scope note on exactly the runs
+    # where the asserted count is most likely to be misread (review P3).
+    POOL_LIST_NOTE="${POOL_LIST_NOTE}
 ⚠️ The pool listing did NOT complete this run (R2_LIST_OK=0), so this is what WAS measured, not the whole pool (see the R2_UNLISTABLE incident for the storage fault)."
   fi
   POOL_AGE_CAVEAT=""
@@ -1386,7 +1826,7 @@ elif [ "$POOL_MEASURED_FRESH" = "1" ]; then
   # #3146: the generic gate inside `resolve_global` counts this healthy reading
   # and closes only once the declared window of CONSECUTIVE measured-fresh runs
   # is reached.
-  resolve_global POOL_STALE "Resolved — the direct-R2 leg measured the WHOLE pool fresh on $(recovery_streak_for POOL_STALE) consecutive runs (a team's archive must not recover on one reading)."
+  resolve_global POOL_STALE "Resolved — the direct-R2 leg measured the WHOLE DR-covered pool fresh (every team prefix inside the sweep's eligible set) on $(recovery_streak_for POOL_STALE) consecutive runs (a team's archive must not recover on one reading)."
 else
   # Measured but NOT fresh (a team with no archive at all, or a pool the
   # listings could not measure). There is no recovery evidence here, so the
@@ -1597,9 +2037,24 @@ if [ "$ENABLED" != "true" ]; then
     exit 1
   fi
   if [ "$POOL_STALE" = "1" ]; then
+    # #14981 review round-14 F3: EVERY condition that can set `POOL_STALE` is
+    # gated on `org_scoped = 1` (the age arm, the no-archive arm, and the
+    # unparseable-stamp arm), so this finding can only come from a DR-covered
+    # prefix — yet the body named `${R2_TEAM_COUNT} team prefix(es)`, the WHOLE
+    # measured pool. On this PR's own measured shape (77 measured, >= 49
+    # excluded) that overstates the population ~2.75x, and it is the same
+    # "report a population wider than the one the verdict came from" class the
+    # scoping change closes everywhere else. Name the population the arm
+    # actually judges, and keep the excluded count in the sentence so the total
+    # is never silently short of the R2 prefix count.
+    if [ "$SCOPE_TRUSTED" = "1" ] && [ "${SCOPED_OUT_COUNT:-0}" -gt 0 ]; then
+      SWEEP_OFF_POPULATION="$(( R2_TEAM_COUNT - SCOPED_OUT_COUNT )) team prefix(es) inside the sweep's eligible set (${SCOPED_OUT_COUNT} more are outside it, not DR-covered and not asserted)"
+    else
+      SWEEP_OFF_POPULATION="${R2_TEAM_COUNT} team prefix(es)"
+    fi
     log "kill-switch while the R2 pool is stale (oldest > ${DRIVER_DOWN_MIN}m) — filing SWEEP_OFF_STALE (job red)"
     file_alert SWEEP_OFF_STALE "[DR] SWEEP_OFF_STALE — backups off and the pool is stale" \
-      "enabled=false with no config_error, but the direct-R2 leg found a default archive older than ${DRIVER_DOWN_MIN}m (or a team with none at all) among ${R2_TEAM_COUNT} team prefix(es). An intentional pause must not let the pool decay unnoticed: re-enable backups or declare a bounded pause." ""
+      "enabled=false with no config_error, but the direct-R2 leg found a default archive older than ${DRIVER_DOWN_MIN}m (or a team with none at all) among ${SWEEP_OFF_POPULATION}. An intentional pause must not let the pool decay unnoticed: re-enable backups or declare a bounded pause." ""
     fail "backups disabled while the R2 pool is stale (> ${DRIVER_DOWN_MIN}m)"
     exit 1
   fi
@@ -1647,11 +2102,24 @@ fi
 WATCHER_MEASURED="$(printf '%s' "$STATUS" | jq -r 'if (.watcher.running|type)=="boolean" then "1" else "0" end' 2>/dev/null || echo 0)"
 WATCHER_RUNNING="$(printf '%s' "$STATUS" | jq -r 'if (.watcher.running|type)=="boolean" then (.watcher.running|tostring) else "unknown" end' 2>/dev/null || echo unknown)"
 WATCHER_AGE="$(printf '%s' "$STATUS" | jq -r 'if (.watcher.age_minutes|type)=="number" then (.watcher.age_minutes|tostring) else "unknown" end' 2>/dev/null || echo unknown)"
+# #14981 review round 14, F2: the age the §2 tests COMPARE must be the `|floor`ed
+# one, because the scope gate compares `(.watcher.age_minutes|floor)`. Reading the
+# raw value here was not a cosmetic difference: `${WATCHER_AGE%.*}` TRUNCATES
+# TOWARD ZERO, so a future-dated `-5.5` became `-5`, `[ "-5" -lt -5 ]` was FALSE,
+# and §2 filed nothing while the scope gate's `|floor` refused (`-6 < -5`). One
+# `/status` stamp, two opposite verdicts, and the silence was on the ALERTING leg —
+# the direction this driver must never take (measured: `[ "-5" -lt -5 ]` → rc 1;
+# `jq -n --argjson a -5.5 '($a|floor) < -5'` → true). Flooring here leaves the
+# positive side untouched (floor == trunc there, so the (30, 31) agreement the
+# scope gate pinned in round 9 still holds) and closes the negative band.
+# `WATCHER_AGE` itself stays RAW for the log/body, so an operator still sees the
+# value the app published rather than a rounded one.
+WATCHER_AGE_FLOOR="$(printf '%s' "$STATUS" | jq -r 'if (.watcher.age_minutes|type)=="number" then (.watcher.age_minutes|floor|tostring) else "unknown" end' 2>/dev/null || echo unknown)"
 WATCHER_STALE=0
 if [ "$WATCHER_MEASURED" = "1" ]; then
   watcher_bad=0
   [ "$WATCHER_RUNNING" != "true" ] && watcher_bad=1
-  if [ "$WATCHER_AGE" != "unknown" ] && [ "${WATCHER_AGE%.*}" -gt 30 ] 2>/dev/null; then
+  if [ "$WATCHER_AGE_FLOOR" != "unknown" ] && { [ "$WATCHER_AGE_FLOOR" -gt "$WATCHER_STALE_MIN" ] 2>/dev/null || [ "$WATCHER_AGE_FLOOR" -lt -5 ] 2>/dev/null; }; then
     watcher_bad=1
   fi
   if [ "$watcher_bad" = "1" ]; then

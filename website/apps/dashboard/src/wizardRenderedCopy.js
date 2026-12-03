@@ -78,11 +78,27 @@ export const WORLD = Object.freeze({
   team: ['null', '{ max_api_keys: 1 }'],
   keys: ['[]', "[{ id: 'a' }]"],
   // The capture row's loop variable and the wizard's live harness selection.
-  // Every harness the app offers is an arm: the copy is harness-specific, so a
-  // single harness would leave the others unobserved (the wizard's default is
-  // 'claude', not 'pi').
+  // Every harness the app offers is an arm — the copy is harness-specific, so a
+  // single harness would leave the others unobserved.
   h: HARNESS_ORDER.map(jsSource),
-  wizardHarness: HARNESS_ORDER.map(jsSource),
+  // ⛔ #14918 review cycle 6: `null` is an arm because #14907 made it the state
+  // the wizard STARTS in (`useState(null)`), and this world used to enumerate
+  // only real leaves — so the payload the default state actually renders was
+  // observed by no rendered pin at all (which is how the archived block could
+  // emit `--harness null` with a green snapshot). The parenthetical that used to
+  // justify the enumeration — "the wizard's default is 'claude', not 'pi'" — was
+  // no longer true: nothing is selected until the user picks. The invariant is
+  // that the unpicked arm renders IDENTICALLY to the `claude` arm (the archived
+  // block's leaf fallback), pinned in wizardArchived.test.js.
+  wizardHarness: [...HARNESS_ORDER.map(jsSource), 'null'],
+  // #14907/#14918: `doneHarnessName`'s two readers are the done step's body
+  // (`Head back to {doneHarnessName}.` and `We haven't seen {doneHarnessName} call
+  // Tortoise yet`), both `<p className="dim">` — NOT one of the anchored prose
+  // families this gate enumerates, so no arm selection here reads it. The entry
+  // is kept as the world's documentation of the derivation and is DECLARED as
+  // read-outside-the-population by the projection census in
+  // `wizardRenderedCopy.test.js`, which reds on a world entry nothing reads.
+  doneHarnessName: [jsSource('Claude Code'), jsSource('your agent')],
   harnessKey: [jsSource('tk_snapshot')],
   welcomeKey: [jsSource('tk_snapshot')],
   snippetKey: [jsSource('tk_snapshot')],
@@ -114,8 +130,9 @@ export const IMPORTED_NAMES = Object.freeze([
   // whose population is "the prose written IN main.jsx" — no longer sees it, and
   // `importsFromMain` correctly refuses to certify a name main.jsx does not
   // import. That node's rendered copy is pinned instead by the DOM lane
-  // (`harnessDisclosureDom.test.jsx`), which is the stronger observation: it
-  // renders the shipped component and reads the text out of a real document.
+  // (`captureRowsDom.test.jsx`, added by #14907), which is the stronger
+  // observation: it renders the shipped component and reads the text out of a
+  // real document.
 ])
 
 // Module-scope literals main.jsx declares. Not imported, so the probe cannot
@@ -132,6 +149,92 @@ export function parseModule(source) {
 
 // Babel AST nodes carry `type`; `loc`/`start`/`end` do not.
 const isNode = (v) => v && typeof v === 'object' && typeof v.type === 'string'
+
+/**
+ * Every JSX ELEMENT named `tag` under `root`, each with the chain of nodes that
+ * ENCLOSE it (`ancestors`, root-first, `ancestors.at(-1)` being its parent).
+ *
+ * Exported because a CONTAINMENT pin needs an ancestor chain, and a text slice
+ * cannot give one: `indexOf('function X(props)')` to the next anchor of
+ * convenience over-reaches past `X`'s closing brace, so it claims "inside X"
+ * while testing "somewhere after X" (#14960 finding 1 — the bound ran to the
+ * `createRoot` call, 843 lines later and two components past the body).
+ *
+ * The selection is by TAG on an element, so it is insensitive to everything a
+ * text scan is sensitive to: attribute order, prettier wrapping, an added prop,
+ * a `{'X'}` spelling — and, decisively, a JSX COMMENT: a brace-delimited JSX
+ * comment holding the element's text parses to a `JSXEmptyExpression` inside a
+ * `JSXExpressionContainer`, never to a `JSXElement`, so comment text can never
+ * be counted as a mount.
+ */
+export function jsxElementsNamed(root, tag) {
+  const found = []
+  const path = []
+  const visit = (current) => {
+    if (Array.isArray(current)) { for (const child of current) visit(child); return }
+    if (!isNode(current)) return
+    if (current.type === 'JSXElement'
+      && current.openingElement.name.type === 'JSXIdentifier'
+      && current.openingElement.name.name === tag) {
+      found.push({ node: current, ancestors: [...path] })
+    }
+    path.push(current)
+    for (const key of Object.keys(current)) {
+      if (key === 'loc' || key === 'leadingComments' || key === 'trailingComments' || key === 'innerComments') continue
+      const value = current[key]
+      if (value && typeof value === 'object') visit(value)
+    }
+    path.pop()
+  }
+  visit(root)
+  return found
+}
+
+/**
+ * The NAME of the Program-level declaration enclosing a node with this ancestor
+ * chain (`jsxElementsNamed(…).ancestors`), or null when it is not inside one.
+ *
+ * This is the answer a CONTAINMENT pin needs: not "the literal occurs after the
+ * component's header" (a slice to any convenient later anchor over-reaches past
+ * the body, #14960 finding 1) but "the declaration that encloses this element IS
+ * the component". Both spellings a component CAN use — `function Name(props)`
+ * and `const Name = (props) => …` — resolve, INCLUDING when the declaration is
+ * wrapped in an `export` / `export default`, so a benign refactor between them
+ * cannot redden a pin that is not about spelling. (The export wrapper was
+ * measured missing at #14960 cycle 10: `export function MemorySources(props)`
+ * alone reddened the card-containment row with the wiring untouched.) ⛔ MEASURED, so the claim stays
+ * checkable: `main.jsx` declares all 18 of its top-level components with
+ * `function Name(…)` (the parameter shapes vary — `({…})` ×14, `(props)` ×3,
+ * `()` ×1) and it has ZERO capitalised arrow/function-expression declarators, so
+ * the arrow arm is not exercised by main.jsx today — it is pinned
+ * directly in `wizardRenderedCopy.test.js`'s lifted-helper case. A node inside a
+ * NESTED helper still resolves to the enclosing top-level component, while a
+ * helper lifted to module scope resolves to itself (the corpse shape).
+ */
+export function enclosingDeclarationName(ancestors) {
+  // ⛔ FILTER ON THE DECLARATION KIND, THEN ON ITS PARENT. Testing the parent
+  // alone selected the wrong node: `ancestors` runs ROOT-first, so for
+  // `export function Name(…)` the ExportNamedDeclaration itself (a direct child
+  // of Program) matched before the FunctionDeclaration under it and the function
+  // returned null — the export wrapper was still a false RED. A node qualifies
+  // only when it IS a top-level declaration, wrapped in an export or not.
+  const isTopLevelDeclaration = (i) => {
+    const node = ancestors[i]
+    const isDeclaration = node.type === 'FunctionDeclaration'
+      || (node.type === 'VariableDeclaration' && node.declarations.length === 1)
+    if (!isDeclaration) return false
+    const parent = ancestors[i - 1]
+    if (!parent) return false
+    if (parent.type === 'Program') return true
+    return (parent.type === 'ExportNamedDeclaration' || parent.type === 'ExportDefaultDeclaration')
+      && Boolean(ancestors[i - 2]) && ancestors[i - 2].type === 'Program'
+  }
+  const idx = ancestors.findIndex((n, i) => i > 0 && isTopLevelDeclaration(i))
+  if (idx < 0) return null
+  const node = ancestors[idx]
+  if (node.type === 'FunctionDeclaration') return node.id?.name ?? null
+  return node.declarations[0].id?.name ?? null
+}
 
 /** Visit every AST node reachable from `root`. */
 function walk(root, visit) {
@@ -174,17 +277,26 @@ export function readIdentifiers(node) {
 // The static class list of a JSX opening element, or null. Accepts a string
 // attribute or a string inside an expression container — the two spellings that
 // are the same JSX. Anything non-static is not an anchored prose node.
+//
+// ⛔ THE LAST OCCURRENCE, NOT THE FIRST. The JSX fold is LAST-WRITER-WINS, so a
+// duplicate `className` appended after the pinned one wins at runtime and a
+// FIRST-match read certifies a class the element does not have. Measured
+// (#14960 cycle 10): appending `className="not-sr-only"` to the wizard live
+// region, `className="integrations-list"` to the grid `<ul>`, or
+// `className="plain-panel"` to the dialog left the static suite 1206/0 GREEN
+// while the built bundle emitted the duplicate key last — the live region was no
+// longer visually hidden and every pin still read its selector. All three
+// element selectors in `integrationsGridRender.test.js` (`gridOpening()`,
+// `dialogNode()`, the sr-only filter) are built on this read.
 export function staticClassName(openingElement) {
-  for (const attr of openingElement.attributes) {
-    if (attr.type !== 'JSXAttribute') continue
-    if (!attr.name || attr.name.name !== 'className') continue
-    const value = attr.value
-    if (!value) return null
-    if (value.type === 'StringLiteral') return value.value
-    if (value.type === 'JSXExpressionContainer' && value.expression.type === 'StringLiteral') {
-      return value.expression.value
-    }
-    return null
+  const attr = openingElement.attributes
+    .filter((a) => a.type === 'JSXAttribute' && a.name && a.name.name === 'className')
+    .pop()
+  const value = attr && attr.value
+  if (!value) return null
+  if (value.type === 'StringLiteral') return value.value
+  if (value.type === 'JSXExpressionContainer' && value.expression.type === 'StringLiteral') {
+    return value.expression.value
   }
   return null
 }
@@ -329,6 +441,26 @@ export function pinnable(rendered) {
 }
 
 /**
+ * The identifiers a NODE reads: those in its JSX expressions, plus the
+ * dependencies of any module-scope literal it interpolates (`firstDataSnippet`
+ * reads `snippetKey`). ONE derivation, because two consumers sit on it —
+ * `renderNodes` selects arms from it, and the projection census in the test
+ * asserts every world entry is read by some node. A second copy could drift and
+ * certify a projection the renderer does not actually make.
+ */
+export function nodeIdentifiersRead(node, localSources) {
+  const codes = node.node.children
+    .filter((c) => c.type === 'JSXExpressionContainer')
+    .map((c) => c.expression)
+  const read = new Set()
+  for (const code of codes) for (const name of readIdentifiers(code)) read.add(name)
+  for (const name of LOCAL_LITERAL_NAMES.filter((n) => read.has(n))) {
+    for (const dep of readIdentifiers(parseExpression(localSources[name]))) read.add(dep)
+  }
+  return read
+}
+
+/**
  * Render every node. Imports come from main.jsx's OWN import map (so a shadowing
  * local fails instead of being certified); module-scope literals are extracted
  * from their declarator; each node × arm is compiled and RUN in ONE probe module,
@@ -344,17 +476,8 @@ export async function renderNodes(source, nodes, { probe, ast = parseModule(sour
   const expressions = []
   const plan = []
   for (const node of list) {
-    const codes = node.node.children
-      .filter((c) => c.type === 'JSXExpressionContainer')
-      .map((c) => c.expression)
-    const read = new Set()
-    for (const code of codes) for (const name of readIdentifiers(code)) read.add(name)
+    const read = nodeIdentifiersRead(node, localSources)
     const localNames = LOCAL_LITERAL_NAMES.filter((name) => read.has(name))
-    // A local literal's own dependencies (`snippetKey` inside `firstDataSnippet`)
-    // are part of what the node renders, so they select arms too.
-    for (const name of localNames) {
-      for (const dep of readIdentifiers(parseExpression(localSources[name]))) read.add(dep)
-    }
     const arms = armsFor(read)
     const locals = localNames.map((name) => `const ${name} = ${localSources[name]};`)
     const start = expressions.length

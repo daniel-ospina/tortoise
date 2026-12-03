@@ -24,9 +24,22 @@ import { dirname, join } from 'node:path'
 // for the copy whose route clause the fork decides), so the copy sweep reads
 // the constant itself rather than main.jsx's prose.
 import { GRAPH_MISSING_SELF_LEAD_IN } from './onboardingEmptyStateKeyNote.js'
+import { commentFreeSource } from './commentFreeSource.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const src = readFileSync(join(__dirname, 'main.jsx'), 'utf8')
+// ⛔ TWO VIEWS, ONE RULE (measured, #14907 rounds 4-5 and again here): `src` is
+// the raw file and supplies OFFSETS ONLY; every claim about what the app RENDERS
+// reads `mountCode`. A commented-out `<MemorySources … />` still supplied the
+// text, so commenting the live Settings mount out left the census at 3 and
+// 1205/1205 green while the screen rendered no rows. The same hole survived in
+// the pins that still read `src` — measured at this head: commenting out the
+// Settings nav button (main.jsx:11539) and the wizard's back-copy left 8/8 green,
+// while a CODE COMMENT mentioning "workspace" inside SettingsTab reddened the copy
+// sweep even though this file's own note says comments are out of its scope.
+// `commentFreeSource` is LENGTH-PRESERVING (measured: 854996 UTF-16 code units in,
+// 854996 out), so every `indexOf` anchor below stays valid against either view.
+const mountCode = commentFreeSource(src)
 
 const OVERVIEW_POPULATED = "(team.point_count ?? 0) > 0 && ("
 const SETTINGS_SECTION = "{tab === 'settings' && team && ("
@@ -59,7 +72,14 @@ const NEXT_TOP_DEF = 'function setClaimPendingMarker'
 // markup, that fails CLOSED (the list is no longer the three components) and
 // the fix is to say so here, never to widen the matcher back.
 const CARDS_OPEN = '<div className="cards">'
-function cardsBlock(source) {
+function cardsBlock(rawSource) {
+  // ⛔ STRIP INSIDE THE HELPER, not at the call sites (#14907 review round 5): this
+  // is also called on SCRATCH-MUTATED text by the whitelist test, so the strip has
+  // to travel with the text. Without it, `{/* <OverviewConnectionCard … /> */}`
+  // satisfied the three-cards pin with the Overview rendering no calm cards at all.
+  // Offsets are identical (the stripper is length-preserving), so every anchor
+  // below is stable against `rawSource`.
+  const source = commentFreeSource(rawSource)
   const ovStart = source.indexOf(OVERVIEW_POPULATED)
   const setStart = source.indexOf(SETTINGS_SECTION)
   assert.ok(ovStart > -1 && setStart > -1, 'overview + settings anchors present')
@@ -118,8 +138,11 @@ const OVERVIEW_FORBIDDEN = [
 ]
 
 test('DE2E-2: Settings nav tab exists (data-tab settings, tab-switch handler)', () => {
-  assert.ok(/data-tab="settings"/.test(src), 'Settings nav button with data-tab')
-  assert.ok(/onClick=\{\(\) => setTab\('settings'\)\}/.test(src), 'settings tab handler')
+  // ⛔ `mountCode`, not `src` (#14907 round 9): both pins read raw text and stayed
+  // green with the live nav button (main.jsx:11539) commented out — the tab was
+  // gone from the UI and the pin said it existed. Measured pre-fix: 8/8 green.
+  assert.ok(/data-tab="settings"/.test(mountCode), 'Settings nav button with data-tab')
+  assert.ok(/onClick=\{\(\) => setTab\('settings'\)\}/.test(mountCode), 'settings tab handler')
 })
 
 test('DE2E-2: populated Overview renders EXACTLY the 3 elements (zero toggles)', () => {
@@ -207,8 +230,12 @@ test('#3245: every Overview negative token is used ELSEWHERE in main.jsx (non-va
   // deleted from its real home, this fails FIRST and names the fix, instead of
   // the negative check silently degrading into a tautology (the `"Backups"`
   // defect #3245).
+  // ⛔ `mountCode`: a token that exists only in a COMMENT is not emitted by any
+  // reintroduction, so it cannot make the negative check falsifiable. Measured at
+  // this head: all seven tokens are present in the comment-free view, so this is
+  // a strictly stronger guard, not a re-baselining of it.
   for (const { token } of OVERVIEW_FORBIDDEN) {
-    assert.ok(src.includes(token),
+    assert.ok(mountCode.includes(token),
       `the forbidden token ${JSON.stringify(token)} must exist somewhere in main.jsx — ` +
       'a token that exists nowhere cannot be emitted by a reintroduction, which makes the ' +
       'Overview negative check a tautology (#3245). ' +
@@ -223,7 +250,10 @@ test('#3245: the BackupsCard has exactly ONE home — the API Keys branch, never
   // card moving is a product decision, so this pin is deliberately two-way: if
   // it is relocated or deleted, update this test in the SAME PR and say where
   // its replacement home is pinned instead.
-  const sites = [...src.matchAll(/<BackupsCard\b/g)].map((m) => m.index)
+  // read the comment-free source: a `{/* <BackupsCard … /> */}` used to keep the
+  // "exactly ONE home" pin green while the API Keys tab rendered no card at all
+  // (#14907 review round 5, measured).
+  const sites = [...mountCode.matchAll(/<BackupsCard\b/g)].map((m) => m.index)
   assert.equal(sites.length, 1,
     `expected exactly one <BackupsCard> render site, got ${sites.length} ` +
     '(the component DEFINITION is `function BackupsCard`, so a second match means a second mount)')
@@ -231,7 +261,7 @@ test('#3245: the BackupsCard has exactly ONE home — the API Keys branch, never
   const graphsStart = src.indexOf(GRAPHS_SECTION)
   assert.ok(keysStart > -1 && graphsStart > -1, 'keys + graphs branch anchors present')
   assert.ok(graphsStart > keysStart, 'the Graphs branch follows the API Keys branch (else the slice is empty)')
-  const keysText = src.slice(keysStart, graphsStart)
+  const keysText = mountCode.slice(keysStart, graphsStart)
   assert.ok(keysText.includes('<h2>API Keys</h2>'), 'the slice really is the API Keys branch (non-vacuity guard)')
   const [site] = sites
   assert.ok(site > keysStart && site < graphsStart,
@@ -250,7 +280,7 @@ test('#3245: the BackupsCard has exactly ONE home — the API Keys branch, never
 })
 
 test('DE2E-2/#3513: MemorySources is the SINGLE source-list presentation — Settings + the wizard step (archived block dead)', () => {
-  const sites = [...src.matchAll(/<MemorySources/g)].map((m) => m.index)
+  const sites = [...mountCode.matchAll(/<MemorySources/g)].map((m) => m.index)
   assert.equal(sites.length, 3,
     `expected 3 render sites (Settings + wizard data-sources step + ARCHIVED), got ${sites.length}`)
   const ovStart = src.indexOf(OVERVIEW_POPULATED)
@@ -264,12 +294,31 @@ test('DE2E-2/#3513: MemorySources is the SINGLE source-list presentation — Set
   // `memorySourcesProps` bundle (one order, one STATUS model), so the grid (not
   // a competing toggle list) is the single presentation at both. The two mounts
   // deliberately render DIFFERENT output on top of that bundle: `surface` IS
-  // read by the component (#3513 §2 — the wizard renders status + the pointer,
-  // the Settings mount adds the collapsed manual-install disclosure), and it is
-  // pinned at the mount sites by `integrationsGridRender.test.js` and by
-  // `harnessDisclosureTripwire.test.js` — NOT here, which is why only the two
-  // spread sites are counted below. The archived block stays dead.
-  assert.equal((src.match(/<MemorySources\s*\{\.\.\.memorySourcesProps\}/g) || []).length, 2,
+  // read by the component (#3513 §2 — the Settings mount adds the collapsed
+  // manual-install disclosure; #14907 made the row a plain state word plus ONE
+  // action and deleted the install pointer the wizard used to render), and it is
+  // pinned at the mount sites by `integrationsGridRender.test.js` — whose
+  // `<HarnessStatusCard … surface={surface}>` arm is what proves each mount
+  // FORWARDS it. Not by the DOM lane `captureRowsDom.test.jsx`: that one renders
+  // the component with a FABRICATED `surface`, so it can see the component's
+  // use of the prop but never a mount site. ⛔ Nor here, which is why only the
+  // two spread sites are counted below. The archived block stays dead.
+  // ⛔ TWO INDEPENDENT DEFECTS MET HERE, and both fixes are kept (#14960 ∪ #14907):
+  //   1. #14960 review P2 — ANY OTHER ATTRIBUTE IS ALLOWED: requiring the spread
+  //      IMMEDIATELY after the tag name refused a benign `data-testid` with both
+  //      mounts intact (measured 1 !== 2). `[^>]*?` cannot leave the opening tag,
+  //      so this still counts exactly the mounts that spread the bundle.
+  //      ⚠️ DECLARED RESIDUAL: an attribute whose VALUE contains a `>` BEFORE the
+  //      spread (`data-on={a > b}`) still defeats `[^>]*?` and reds this row with
+  //      the mounts intact. Neither live mount carries one; a brace-aware parse
+  //      would fix it, and this row's job is the population, not the formatting.
+  //   2. #14907 review rounds 4-5 — `mountCode`, NOT `src`: a `{/* <MemorySources
+  //      {...memorySourcesProps} /> */}` supplied this count with the Settings
+  //      mount commented out (measured 16/16 and 1205/1205 green while the screen
+  //      rendered no rows). A population count is a claim about CODE, so it reads
+  //      the comment-free source; `#14960` fixed the SPELLING this row tolerates
+  //      and left it reading raw text, which is why both halves are needed.
+  assert.equal((mountCode.match(/<MemorySources\b[^>]*?\{\.\.\.memorySourcesProps\}/g) || []).length, 2,
     'exactly two live mounts, both spreading the shared prop bundle')
   for (const pos of sites) {
     // never inside the populated-Overview branch (between overview and settings)
@@ -287,35 +336,52 @@ test('DE2E-2/6: SettingsTab has all FOUR homes (P3: Setup guide, GitHub connect,
   const tabDef = src.indexOf(SETTINGS_TAB_DEF)
   const nextDef = src.indexOf(NEXT_TOP_DEF, tabDef)
   assert.ok(tabDef > -1 && nextDef > tabDef, 'SettingsTab component span')
-  const tabText = src.slice(tabDef, nextDef)
+  // ⛔ AND THE HOMES THEMSELVES ARE MOUNTS (#14907 review round 5): with a raw
+  // `src` slice, a commented-out Memory sources home kept "Memory sources home
+  // renders the grid" green. Anchors are located in `src`, read from `mountCode`
+  // — the offsets are identical by construction.
+  const tabText = mountCode.slice(tabDef, nextDef)
   assert.ok(tabText.includes('id="settings-setup-guide-heading"'), 'Setup guide home')
   assert.ok(tabText.includes('id="settings-github-heading"'), 'GitHub connect home')
   assert.ok(tabText.includes('id="settings-memory-heading"'), 'Memory sources home')
   assert.ok(tabText.includes('id="settings-capture-heading"'), 'Captured sessions home (DE2E-11)')
   assert.ok(tabText.includes('SetupGuideCard state={state} loading={loading}'), 'Setup guide renders the graph-held state')
-  assert.ok(tabText.includes('<MemorySources {...memorySourcesProps} />'), 'Memory sources home renders the grid')
+  // ⛔ NOT A LAYOUT LITERAL (#14960 review P2): the exact string
+  // `'<MemorySources {...memorySourcesProps} />'` refused a correct edit —
+  // reflowing the spread onto its own line, or adding a benign `data-testid`,
+  // reddened this row with the mount intact (measured: 1205/1, the only red this
+  // row). Whitespace is flattened and any OTHER attribute is allowed; what the row
+  // is about is that the home renders the grid from the SHARED bundle.
+  assert.match(tabText.replace(/\s+/g, ' '), /<MemorySources\b[^>]*?\{\.\.\.memorySourcesProps\}/,
+    'Memory sources home renders the grid')
 })
 
 test('DE2E-2 copy sweep: new Overview/Settings copy says Organization, never workspace', () => {
   const tabDef = src.indexOf(SETTINGS_TAB_DEF)
   const ovStart = src.indexOf(OVERVIEW_POPULATED)
   const profStart = src.indexOf(PROFILE_SECTION, ovStart)
-  // user-facing copy on the touched surfaces
-  assert.ok(src.includes('Connect GitHub to bring issues and repo docs into your Organization as memory sources.'), 'GitHub home copy')
-  assert.ok(src.includes('Issues and docs index to this Organization'), 'GitHub connected copy')
-  assert.ok(src.includes('filed to this Organization as memory'), 'capture home copy')
+  // user-facing copy on the touched surfaces. ⛔ `mountCode` (#14907 round 9):
+  // read from `src`, every pin below was satisfied by a COMMENT — measured by
+  // commenting out all three `← Go back to the setup steps` occurrences, which
+  // left 8/8 green with the way-back gone from all three screens.
+  assert.ok(mountCode.includes('Connect GitHub to bring issues and repo docs into your Organization as memory sources.'), 'GitHub home copy')
+  assert.ok(mountCode.includes('Issues and docs index to this Organization'), 'GitHub connected copy')
+  assert.ok(mountCode.includes('filed to this Organization as memory'), 'capture home copy')
   // #3428/#2937 (lane B3): the done step's copy is DERIVED from the
   // server-observed connection — the owner-approved success screen when a
   // connection was observed, an honest not-observed body otherwise.
   // The old single sentence ("Your agent is connected — it files your
   // decisions and findings…") is gone: it was the claim the deleted human
   // writer used to manufacture from a click.
-  assert.ok(src.includes("You can ask your agent to query it, use it to make decisions, and embed it in your workflows."), 'wizard done copy (connected screen)')
+  assert.ok(mountCode.includes("You can ask your agent to query it, use it to make decisions, and embed it in your workflows."), 'wizard done copy (connected screen)')
   // review cycle 5 (item 6): the not-connected body states only the MISSING
   // OBSERVATION (a captured session can already have written points to the
   // graph while `harness-connected` is absent), never the graph fact.
-  assert.ok(src.includes("We haven't seen your agent's first write through its Tortoise tools yet"), 'wizard done copy (not-connected screen)')
-  assert.ok(src.includes('Settings → Setup guide'), 'wizard done copy points at Settings')
+  // #14907 slimmed that body to one line and added the way back; the words
+  // "Tortoise ORG-name" rule this sweep enforces is unchanged.
+  assert.ok(mountCode.includes("We haven't seen {doneHarnessName} call Tortoise yet"), 'wizard done copy (not-connected screen)')
+  assert.ok(mountCode.includes('← Go back to the setup steps'), 'wizard done copy offers the way back to the harness step')
+  assert.ok(mountCode.includes('Settings → Setup guide'), 'wizard done copy points at Settings')
   // #4637: this assertion is the DE2E-2 COPY sweep (vocabulary on the touched
   // surfaces), not the wiring pin — the literal moved into the note module when
   // the shared lead-ins were extracted, and `onboardingEmptyStateKeyNote.test.js`
@@ -329,8 +395,14 @@ test('DE2E-2 copy sweep: new Overview/Settings copy says Organization, never wor
   // the DE2E-2 Overview/Settings surface scope)
   const nextDef = src.indexOf(NEXT_TOP_DEF, tabDef)
   const setStart = src.indexOf(SETTINGS_SECTION, ovStart)
-  const tabText = src.slice(tabDef, nextDef)
-  const ovText = src.slice(ovStart, setStart)
+  // ⛔ anchors in `src`, READ from `mountCode` (#14907 round 9) — the same rule the
+  // SettingsTab homes pin above already uses. This is a NEGATIVE check over
+  // USER-FACING copy, and the note below puts code comments outside its scope, so
+  // reading raw text made it fire on comments: measured, a single `// … workspace
+  // …` line inside `SettingsTab` reddened this row with the copy clean (a false
+  // block, the opposite direction of the false pass fixed above).
+  const tabText = mountCode.slice(tabDef, nextDef)
+  const ovText = mountCode.slice(ovStart, setStart)
   assert.ok(!/workspace/i.test(tabText), 'no workspace in Settings copy')
   assert.ok(!/workspace/i.test(ovText), 'no workspace in Overview copy')
 })

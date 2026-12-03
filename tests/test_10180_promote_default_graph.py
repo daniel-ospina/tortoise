@@ -2757,8 +2757,15 @@ def _seed_onboarding(namespace: str, *, steps=_COMPLETE_STEPS,
         if fork is not None:
             # `ensure_onboarding_state_node` sets the flow keys ON CREATE only,
             # so seeding a fork into a graph that already holds a node (the
-            # second promotion of a chain) must go through the real set-once
-            # writer or the seed would silently be a no-op.
+            # second promotion of a chain) must go through the real fork WRITER
+            # or the seed would silently be a no-op. (#14907 stage 6 retired the
+            # word "set-once" — this writer is `CHANGEABLE_WHILE_OPEN` now; the
+            # seed relies on a narrower fact — the node carried into this chain has
+            # `fork = NULL`, so the writer's `set` arm always stores the value. Its
+            # CONFLICT arm persists no NEW value (the SET is still issued —
+            # `SET n.fork = CASE … ELSE n.fork END`, with the code's own note on why
+            # both non-null arms are spelled out), so "the writer always writes what
+            # you asked" would be the over-broad claim this correction replaced.)
             _os.write_fork(proj, TEAM, fork)
         for step in steps:
             _os.write_completed_step(proj, TEAM, step)
@@ -3033,9 +3040,11 @@ def test_the_repair_keeps_the_fork_choice_a_progress_tie_hides(sb):
     the earlier candidate, which along a promotion chain is the STALE one.
 
     This is that shape and nothing else: equal progress, `complete` in both, and
-    the only difference is the owner's ANSWERED fork (`write_fork` is set-once,
-    so the frozen census carries `None` while the live record carries
-    `'build'`). Pre-fix the picker returns the stale graph and `copy_org_state`
+    the only difference is the owner's ENGAGED fork question (the frozen census
+    carries neither key — it was never asked — while the live record carries
+    `'build'`; #14907 stage 6 retired set-once, so what the ranking orders is
+    engagement, not the answer's permanence). Pre-fix the picker returns the
+    stale graph and `copy_org_state`
     writes `fork = None` into the fresh default, i.e. the fork choice the carry
     exists to preserve is dropped.
     """
@@ -3062,6 +3071,43 @@ def test_the_repair_keeps_the_fork_choice_a_progress_tie_hides(sb):
     _seed_onboarding(_NEW_NS, steps=_COMPLETE_STEPS, status="complete",
                      fork="build")
     assert ha._pick_onboarding_source([_MID_NS, _NEW_NS], TEAM) == _MID_NS
+
+
+def test_the_ranking_orders_ENGAGEMENT_not_which_fork_key_is_set():
+    """#14907 stage 6: the fork ANSWER and the DEFERRAL are mutually clearing,
+    so the ranking must order the FACT of engagement — which is monotonic — and
+    must not claim an order between the two, because neither direction is later.
+
+    ⛔ WHY BOTH DIRECTIONS ARE ASSERTED EQUAL. The tempting fix for the stale
+    answer is to swap the two keys, and that only moves the stale win to the
+    other transition: with `(fork, unsure)` an older ANSWERED snapshot outranks
+    a newer DEFERRAL; with `(unsure, fork)` an older DEFERRAL outranks a newer
+    ANSWER. Both are wrong, because stage 6 makes both transitions legal (each
+    verb clears the other's key). So the pair is ONE bit here, and this test
+    reds if a future edit re-splits it in either order.
+
+    What stays monotonic — and what #10452 needs — is engagement: every legal
+    transition leaves at least one key set, so an engaged snapshot must still
+    beat an unengaged one.
+    """
+    answered = {"status": "active", "fork": "self"}
+    deferred = {"status": "active",
+                "fork_unsure_at": "2026-12-01T00:00:00+00:00"}
+    unengaged = {"status": "active"}
+    steps = ["team-named"]
+    key_answered = ha._onboarding_progress(answered, steps)
+    key_deferred = ha._onboarding_progress(deferred, steps)
+    key_unengaged = ha._onboarding_progress(unengaged, steps)
+    assert key_answered == key_deferred, (
+        "an ANSWERED and a DEFERRED snapshot must rank EQUAL: the two writers "
+        f"clear each other, so neither is provably later — got {key_answered} "
+        f"vs {key_deferred}. A ranking that separates them prefers a superseded "
+        "answer (or a superseded deferral) over the state that replaced it")
+    assert key_answered > key_unengaged, (
+        "engagement must still beat the UNENGAGED snapshot — that is #10452's "
+        f"premium, got {key_answered} vs {key_unengaged}")
+    assert key_deferred > key_unengaged, (
+        f"a deferral is engagement too — got {key_deferred} vs {key_unengaged}")
 
 
 def test_the_repair_reads_the_live_record_not_an_older_snapshot(

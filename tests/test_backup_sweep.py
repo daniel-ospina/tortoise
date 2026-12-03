@@ -182,15 +182,36 @@ def _seed_flat_for_sweep(storage, team: str, graph_name: str,
     return backup_id
 
 
-def _make_env(monkeypatch, proj) -> FalkorProjection:
-    """Seed the (shared) projection with a registry Team node + team graph."""
+def _make_env(monkeypatch, proj, *, seed_point: bool = True,
+              extra_orgs: tuple[str, ...] = ()) -> FalkorProjection:
+    """Seed the (shared) projection with a registry Team node + team graph.
+
+    `seed_point=False` leaves the team graph EMPTY (and without any baseline),
+    which is the shape of a brand-new org and of a graph that lost everything.
+    It exists so those two tests need no `DETACH DELETE` of their own: the
+    untyped-receiver ratchet counts `.query(` sites per source line, so a fixture
+    that reuses this one is free while a hand-rolled wipe is not.
+
+    `extra_orgs` adds further registry Team nodes for the SAME reason: the
+    ratchet counts `.query(` SOURCE LINES, so a caller's `for` loop that creates
+    24 orgs is one more site, and a test that needs N orgs at all would add one.
+    Routing every org through the single `registry.query` below is what keeps
+    such a test at ZERO net new sites. Graphs are not created here — call
+    `_seed_team_graph` for any org whose graph must exist.
+    """
     wipe(proj)
     registry = proj.db.select_graph(_REGISTRY_GRAPH)
-    registry.query("CREATE (t:Team {id:'team_x', tier:'pro'})")
-    team_g = proj.db.select_graph(_team_graph("team_x"))
-    team_g.query(
-        "CREATE (p:Point {id:'pt-0', content:'c', pointKind:'claim'})"
+    # ONE call site for every org, batched: `team_x` alone is the historical
+    # shape, and `UNWIND` over a one-element list is the same query.
+    registry.query(
+        "UNWIND $ids AS oid CREATE (t:Team {id: oid, tier:'pro'})",
+        params={"ids": ["team_x", *extra_orgs]},
     )
+    team_g = proj.db.select_graph(_team_graph("team_x"))
+    if seed_point:
+        team_g.query(
+            "CREATE (p:Point {id:'pt-0', content:'c', pointKind:'claim'})"
+        )
     return proj
 
 
@@ -396,6 +417,13 @@ def test_sweep_data_loss_candidate_on_transition(shared_proj):
         org_res = res2["results"]["team_x"]
         assert org_res["status"] == "data_loss_candidate"
         assert any(i["kind"] == "DATA_LOSS_CANDIDATE" for i in res2["incidents"])
+        # ⛔ The HEALTHY side of the `previous is None ⟺ previous_unreadable`
+        # invariant (#12136 review round 8): a readable >0 prior reports the real
+        # total and must NOT carry the "unknown prior" flag, or the operator is
+        # sent to re-baseline an incident whose prior total was measured.
+        inc = next(i for i in res2["incidents"] if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert inc["detail"] == {"previous": 1, "now": 0, "drop_pct": 100}, \
+            inc["detail"]
         # state.json NOT updated on fire (guard ordering).
         assert read_org_state(store, "team_x")["node_count"] == 1
 
@@ -1298,6 +1326,1560 @@ def test_sweep_legacy_baseline_without_updated_at_closes_the_window(shared_proj)
             res["results"]["team_x"]
 
 
+def test_split_structural_label_breaches_unit():
+    """#12136 (1): only LABEL-WIDE skip labels are structurally excluded.
+
+    The migration is limited to what the CURRENT predicate PROVES. A label in
+    `_EXPORT_SKIP_LABELS` can never appear in the census (the predicate excludes
+    any node carrying it), so a baseline that has one is provably pre-#8595 and
+    its `n → 0` is an artefact of the baseline's definition, not a loss. A
+    MIXED label such as `Meta` is NOT structural: the predicate drops `Meta`
+    only when its `key` is a skip key, so a legacy `Meta: 1` may have been real
+    content and must still fire.
+    """
+    structural, content = backup_sweep._split_structural_label_breaches({
+        "EpMeta": {"previous": 1, "now": 0},
+        "GraphEventMeta": {"previous": 2, "now": 0},
+        "TeamMeta": {"previous": 1, "now": 0},
+        "Meta": {"previous": 1, "now": 0},
+        "Point": {"previous": 5, "now": 1},
+    })
+    assert set(structural) == {"EpMeta", "GraphEventMeta", "TeamMeta"}
+    # `Meta` rides with the CONTENT labels — the withdrawn measurement is not
+    # resurrected by a migration rule (#12136 §1–§3).
+    assert set(content) == {"Meta", "Point"}
+    assert backup_sweep._split_structural_label_breaches({}) == ({}, {})
+
+
+def test_label_counts_provenance_digest_is_a_function_of_the_recorded_fields(
+        monkeypatch):
+    """#12136 (2): the provenance stamp names the content definition, and its
+    digest is reproducible FROM the record — not from process state.
+
+    A salted builtin `hash()` would differ between the writing process (the
+    sweep) and a later re-baseline in another worker for the SAME definition,
+    so every run would read a false definition change.
+
+    ⛔ The whitespace half is asserted on the IMPLEMENTATION's input (the module
+    global), not on a helper that normalises its own argument: that shape is
+    identity and would pass just as happily against a raw-hash implementation
+    (review P2 — the first version of this test had exactly that defect).
+    """
+    prov = backup_sweep._label_counts_provenance()
+    assert prov["digest"] == backup_sweep._label_counts_provenance()["digest"]
+    # Recomputed independently from the PERSISTED fields — the property a
+    # consumer relies on: same record ⇒ same digest.
+    canonical = json.dumps(
+        {"query": " ".join(prov["query"].split()),
+         "predicate": " ".join(prov["predicate"].split()),
+         "skip_labels": prov["skip_labels"],
+         "meta_keys": prov["meta_keys"]},
+        sort_keys=True, separators=(",", ":"),
+    )
+    assert prov["digest"] == hashlib.sha256(canonical.encode()).hexdigest()[:32]
+    from tortoise.hosted_api import _EXPORT_SKIP_LABELS, _EXPORT_SKIP_META_KEYS
+    assert prov["skip_labels"] == sorted(_EXPORT_SKIP_LABELS)
+    assert prov["meta_keys"] == sorted(_EXPORT_SKIP_META_KEYS)
+    assert "$skip_labels" in prov["predicate"]
+    # The QUERY is a second, independent definition of "content" (its UNWIND /
+    # grouping semantics are not in the predicate text) — so it must move the
+    # digest, or a filter added there would read as a loss and re-open the
+    # forever-firing class (review P3).
+    original_query = backup_sweep._LABEL_COUNT_QUERY
+    # …and it is hashed WHITESPACE-NORMALISED, like the predicate: a reflow must
+    # not buy a definition-change sweep. Asserted on the implementation's OWN
+    # input (the module global), so a raw-hash regression on the query half is
+    # caught — the query currently normalises to itself, so a helper-based
+    # assertion would be identity.
+    monkeypatch.setattr(
+        backup_sweep, "_LABEL_COUNT_QUERY",
+        "\n    " + original_query.replace(" ", "\n    ") + "\n")
+    assert backup_sweep._label_counts_provenance()["digest"] == prov["digest"], (
+        "a whitespace-only reflow of the census QUERY bought a "
+        "definition-change sweep — normalise before hashing")
+    monkeypatch.setattr(
+        backup_sweep, "_LABEL_COUNT_QUERY",
+        original_query.replace(
+            "UNWIND labels(n) AS lbl", "UNWIND labels(n) AS lbl WHERE lbl <> 'x'"))
+    assert backup_sweep._label_counts_provenance()["digest"] != prov["digest"], (
+        "a change to the census QUERY left the digest alone — that definition "
+        "change will read as data loss")
+    monkeypatch.setattr(backup_sweep, "_LABEL_COUNT_QUERY", original_query)
+
+    # A whitespace-only REFLOW of the multi-line literal is not a definition
+    # change, so it must NOT buy a definition-change sweep (which would skip the
+    # guard). Mutating the global the helper reads is what makes this a
+    # discriminator: a raw-hash implementation yields a different digest here.
+    raw = backup_sweep._CONTENT_NODE_PREDICATE
+    monkeypatch.setattr(
+        backup_sweep, "_CONTENT_NODE_PREDICATE",
+        "\n    " + raw.replace(" ", "\n    ") + "\n")
+    reflowed = backup_sweep._label_counts_provenance()
+    assert reflowed["digest"] == prov["digest"], (
+        "a whitespace-only reflow of the predicate bought a definition-change "
+        "sweep — normalise before hashing")
+    # …while the RECORD keeps the text exactly as declared (it is the
+    # human-readable half, and an operator must see what is really in the code).
+    assert reflowed["predicate"] == backup_sweep._CONTENT_NODE_PREDICATE
+    assert reflowed["predicate"] != raw
+
+
+def test_sweep_legacy_baseline_structural_label_breach_is_migrated(shared_proj):
+    """#12136 (1) — the concrete cause of the red `drive` check.
+
+    A baseline written by the pre-#8595 bare `MATCH (n)` counter carries the
+    projection's bookkeeping labels. The current census excludes them, so each
+    reads `n → 0` on EVERY sweep: the guard fires, deletes the just-uploaded
+    archive, and — because a fire does not write state — re-fires forever. Those
+    labels are structurally outside the predicate, so the archive is KEPT and
+    the baseline ADVANCES (item 1 of the diagnosis's remedy ordering).
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        # Legacy baseline: the org graph has 1 content node; the baseline
+        # additionally counted the projection's own bookkeeping, as the old
+        # per-label counter did. `node_count` itself was always the content
+        # count (a different query), so it is accurate here — this baseline
+        # trips ONLY the per-label guard.
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 1,
+                "label_counts": {"Point": 1, "EpMeta": 1,
+                                  "GraphEventMeta": 1, "TeamMeta": 1},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+
+        # (1) NOT a loss — no incident, no fire.
+        assert org_res["status"] == "backed_up", org_res
+        assert not any(i["kind"] == "DATA_LOSS_CANDIDATE"
+                       for i in res["incidents"])
+
+        # (2) The archive SURVIVES — the destructive re-fire is what made the
+        #     pool stale (the driver's `newest archive … pool stale`).
+        assert len(list_backups(store, "team_x", "default")) == 1
+
+        # (3) The baseline ADVANCED: the structural labels are gone from it, so
+        #     the SAME breach cannot re-fire next sweep.
+        state = read_graph_state(store, "team_x", "default")
+        assert state["label_counts"] == {"Point": 1}
+        assert org_res["label_drift_structural_migrated"]["EpMeta"]["now"] == 0
+
+        # (4) …and a SECOND sweep is accepted too (no recurrence).
+        res2 = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                                config=_config())
+        assert res2["results"]["team_x"]["status"] == "backed_up", \
+            res2["results"]["team_x"]
+        assert "label_drift_structural_migrated" not in res2["results"]["team_x"]
+        assert len(list_backups(store, "team_x", "default")) == 2
+
+
+def test_sweep_legacy_mixed_structural_breach_still_fires_content_drop(
+        shared_proj, caplog):
+    """#12136 (1): the migration must not MASK a real drop that lands in the
+    same sweep.
+
+    A legacy baseline can carry both a structural label and a content label
+    whose count genuinely fell. The fire must still happen, and
+    `label_breaches` must name only the content label — a phantom bookkeeping
+    entry is never the attributed loss, and its presence never becomes a
+    blanket acceptance.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        # `_make_env` leaves ONE content node (`{"Point": 1}`); the baseline
+        # below carries TWO, so the sweep sees a genuine 2 -> 1 fall without the
+        # test having to mutate the graph (`sdk_privatise`'s untyped-receiver
+        # ratchet counts `.query(` sites per source line, so a second cypher
+        # site here would red surface-guard for no coverage).
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 1,
+                "label_counts": {"Point": 2, "EpMeta": 1},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "data_loss_candidate", org_res
+        inc = next(i for i in res["incidents"]
+                   if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert set(inc["detail"]["label_breaches"]) == {"Point"}
+        assert (inc["detail"]["label_breaches"]["Point"]["previous"],
+                inc["detail"]["label_breaches"]["Point"]["now"]) == (2, 1)
+        # The migrated part is ATTRIBUTED additively, never left invisible: the
+        # triager must be able to see that one of the baseline's entries was
+        # pre-#8595 bookkeeping (and that the FIRING set is `Point` alone).
+        assert set(inc["detail"]["label_breaches_structural"]) == {"EpMeta"}
+        assert "label_breaches_structural" not in inc["detail"]["label_breaches"]
+        # A fire still deletes its archive and does NOT advance the baseline.
+        assert list_backups(store, "team_x", "default") == []
+        # …and the log must not say otherwise: the detection line runs before
+        # this outcome is decided, so the "migrated / archive kept / baseline
+        # advances" claim belongs to the accept path only (review P2). Without
+        # the split, this sweep logged a migration while deleting the archive.
+        assert not [r for r in caplog.records
+                    if "archive kept, baseline advances" in r.getMessage()]
+
+
+def test_sweep_legacy_meta_label_breach_still_fires(shared_proj):
+    """#12136 (3): the 6 `Meta` breaches are NOT migrated.
+
+    `Meta` is a MIXED label — the predicate excludes it only when the `key` is a
+    skip key, so a legacy `Meta: 1` may have been a real content node (a
+    `calibration_milestone` marker, or a `Meta` with no key: both CONTENT, per
+    the #4233 parity test). Auto-migrating it would advance the baseline past a
+    real loss, and the keyed markers the old counter inflated are unprovable
+    retroactively. It must keep firing; re-baseline is the operator path.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 2,
+                "label_counts": {"Point": 1, "Meta": 1},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "data_loss_candidate", org_res
+        inc = next(i for i in res["incidents"]
+                   if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert set(inc["detail"]["label_breaches"]) == {"Meta"}
+        assert "label_drift_structural_migrated" not in org_res
+
+
+def test_sweep_stamps_label_counts_provenance(shared_proj):
+    """#12136 (2): every accepted write records WHICH content definition
+    produced its `label_counts`, so the NEXT definition change is detectable
+    instead of being indistinguishable from a 100% loss."""
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "backed_up"
+        state = read_graph_state(store, "team_x", "default")
+        assert state[backup_sweep._LABEL_COUNTS_PROVENANCE_KEY] == \
+            backup_sweep._label_counts_provenance()
+        # The legacy org-level mirror carries the same stamp (same dict).
+        assert read_org_state(store, "team_x")[
+            backup_sweep._LABEL_COUNTS_PROVENANCE_KEY]["digest"] == \
+            state[backup_sweep._LABEL_COUNTS_PROVENANCE_KEY]["digest"]
+
+
+def test_sweep_unusable_provenance_stamp_reads_as_legacy(shared_proj,
+                                                          caplog):
+    """#12136 (review P3): a stamp the code cannot USE must read as LEGACY —
+    never grant the blanket definition-change reprieve.
+
+    A DICT with no usable digest (`{"digest": None}`, `{"digest": 0}`,
+    `{"predicate": …}`) is TRUTHY, so a bare `bool(stamp)` test reads it as a
+    DIFFERENT definition and grants the whole-breach-set reprieve: the archive
+    is kept but the baseline is re-established OVER a possible real loss. It must
+    instead resolve to "no provenance": the breach below is then migrated on the
+    STRUCTURAL path (the unstamped route) and `label_drift_provenance_changed` —
+    which needs a comparable digest — is absent.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 1,
+                "label_counts": {"Point": 1, "EpMeta": 1},
+                backup_sweep._LABEL_COUNTS_PROVENANCE_KEY: {"digest": None},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "backed_up", org_res
+        assert set(org_res["label_drift_structural_migrated"]) == {"EpMeta"}, org_res
+        assert "label_drift_provenance_changed" not in org_res, org_res
+        # The counterpart of the mixed-breach assertion: on the ACCEPT path the
+        # migration really happened, so the log says so (review P2 — the claim
+        # moved here from the detection site, which fires before the outcome).
+        assert [r for r in caplog.records
+                if "archive kept, baseline advances" in r.getMessage()]
+
+
+def test_sweep_non_dict_state_fields_do_not_error(shared_proj):
+    """#12136 (review P3): a truthy NON-DICT in either state field must not raise
+    out of the sweep.
+
+    `state.json` is operator-writable and `read_graph_state` does not type-check,
+    so `label_counts_provenance` and `label_counts` can be a string or a list.
+    Unhandled they raise BEFORE the dump (`.get` / `.items()`), and per-graph
+    isolation turns EVERY sweep of that graph into `status: error` with no state
+    write — a graph that never backs up again. Both are normalised instead: the
+    stamp to "no provenance", the census to "no baseline census" (so the
+    per-label guard has nothing to compare, which is all it can honestly do).
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 1,
+                "label_counts": [1],
+                backup_sweep._LABEL_COUNTS_PROVENANCE_KEY: "not-a-dict",
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "backed_up", org_res
+        assert "label_drift_provenance_changed" not in org_res, org_res
+        # The accepted sweep still re-stamps, so the defect cannot persist.
+        assert read_graph_state(store, "team_x", "default")[
+            backup_sweep._LABEL_COUNTS_PROVENANCE_KEY]["digest"] == \
+            backup_sweep._label_counts_provenance()["digest"]
+
+
+def test_sweep_uncoercible_state_fields_do_not_error(shared_proj):
+    """#12136 (review P3): corrupt LEAF values in `state.json` must not raise
+    either — the container being a dict is not enough.
+
+    `read_graph_state` type-checks nothing, so `node_count` can be `"abc"` or
+    `Infinity` (`int()` → ValueError / **OverflowError**, which the first guard
+    did not catch — the JSON decoder accepts `Infinity`), and a census can be a
+    dict of non-numbers (`_check_per_label_drift`'s `prev_n <= 0` → TypeError).
+    Either raise becomes `status: error` through per-graph isolation, with no
+    state write, so the corrupt value survives and every later sweep repeats it —
+    a graph that never backs up again. Both normalise to "no usable prior
+    count/census", and the accepted sweep re-stamps, so the corruption heals.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": float("inf"),
+                "label_counts": {"Point": "abc"},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "backed_up", org_res
+        state = read_graph_state(store, "team_x", "default")
+        assert state["node_count"] == 1, state
+        assert state["label_counts"] == {"Point": 1}, state
+
+
+def test_sweep_corrupt_node_count_still_accuses_the_census(shared_proj):
+    """#12136 (review P2): an unreadable `node_count` must not turn a real
+    per-label finding into a destroyed archive plus an error.
+
+    The prior COUNT and the prior CENSUS are coerced independently, so a
+    baseline can yield `prev_node_count = 0` with a perfectly usable census. That
+    combination used to divide by zero while building the incident detail —
+    AFTER `_delete_uploaded` had already destroyed this run's archive — so the
+    finding was swallowed, no incident was filed, no state was written, and the
+    next sweep repeated all of it. The archive is now deleted last and
+    `overall_drop_pct` is `None` when there is no prior count to divide by: the
+    per-label breach is still a breach.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": "abc",
+                "label_counts": {"Point": 10},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "data_loss_candidate", org_res
+        inc = next(i for i in res["incidents"]
+                   if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert inc["detail"]["overall_drop_pct"] is None, inc["detail"]
+        # ⛔ The prior TOTAL was unreadable, so it is reported UNKNOWN, never as
+        # the coerced `0` — `previous: 0` beside `now: 1` reads as growth from
+        # empty inside a DATA_LOSS_CANDIDATE (#12136 review round 3).
+        assert inc["detail"]["previous"] is None, inc["detail"]
+        assert inc["detail"]["previous_unreadable"] is True, inc["detail"]
+        assert (inc["detail"]["label_breaches"]["Point"]["previous"],
+                inc["detail"]["label_breaches"]["Point"]["now"]) == (10, 1)
+
+
+def test_sweep_unparsable_state_object_with_a_total_wipe_still_fires(shared_proj):
+    """#12136 (review round 3): the UNPARSABLE baseline is the shape that looks
+    ABSENT, and a total wipe behind it must not be skipped as steady-0.
+
+    `_read_json` collapses a truncated/partial `state.json` to `{}` — the same
+    value a graph with no baseline yields — so `node_count_unreadable` (a FIELD
+    test) is False for it. The `empty_skipped` arm returns before the state
+    write, so without this arm a wiped graph whose baseline is unparsable files
+    nothing on THIS sweep or on any later one, and `empty_skipped` is not
+    `error`, so `graph_error_streaks` / `status: degraded` do not carry it
+    either. `_state_object_present_but_unparsable` already distinguishes the two; the empty arm
+    must consult it.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        # EMPTY graph (`seed_point=False`) + a truncated write: PRESENT,
+        # non-empty, not JSON — no `DETACH DELETE` needed, and none added, since
+        # the untyped-receiver ratchet counts `.query(` sites per source line.
+        proj = _make_env(None, shared_proj, seed_point=False)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(_graph_state_key("team_x", "default"), b"{")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "data_loss_candidate", org_res
+        inc = next(i for i in res["incidents"]
+                   if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert inc["detail"]["now"] == 0, inc["detail"]
+        assert inc["detail"]["previous"] is None, inc["detail"]
+        assert inc["detail"]["drop_pct"] is None, inc["detail"]
+        assert inc["detail"]["previous_unreadable"] is True, inc["detail"]
+        # The corrupt object is left in place (a fire does not write state), so
+        # the operator's remedy is a re-baseline — the same contract as every
+        # other data-loss candidate.
+        assert store.download(_graph_state_key("team_x", "default")) == b"{"
+
+
+@pytest.mark.parametrize("bad_count", ["abc", None, [1], -3, True])
+def test_sweep_corrupt_node_count_with_a_total_wipe_still_fires(
+        shared_proj, caplog, bad_count):
+    """#12136 (review round 2): an UNREADABLE prior count must not silence a
+    total wipe.
+
+    `_coerce_state_count` reads a present-but-unusable value as
+    `prev_node_count == 0`, and the `>0 → 0` transition guard is gated on
+    `prev_node_count > 0` — so a corrupt count turned a total wipe into the
+    benign `empty_skipped` signal. That branch returns BEFORE the `state.json`
+    write, so the corrupt value is never replaced and the graph is skipped
+    silently on EVERY later sweep: `empty_skipped` is not `error`, so
+    `graph_error_streaks` / `status: degraded` do not carry it either.
+
+    PRESENT-but-unusable is not the same condition as ABSENT (a new org with no
+    baseline at all, which is legitimately steady-0 and stays silent): the first
+    is a possible 100% loss we cannot quantify, the second is a graph that has
+    never held anything.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": bad_count,
+                "label_counts": {"Point": 1},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        # The graph is EMPTY (`seed_point=False`) against a baseline that says it
+        # held a Point: the 100%-loss shape the guard exists for.
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "data_loss_candidate", org_res
+        inc = next(i for i in res["incidents"]
+                   if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert inc["detail"]["now"] == 0, inc["detail"]
+        assert inc["detail"]["previous_unreadable"] is True, inc["detail"]
+        # The prior total is UNKNOWN, so neither a fabricated 0 nor a
+        # fabricated 100% drop may be reported as if it were measured.
+        assert inc["detail"]["previous"] is None, inc["detail"]
+        assert inc["detail"]["drop_pct"] is None, inc["detail"]
+
+
+def test_sweep_census_only_baseline_counts_as_present(shared_proj):
+    """#12136 (review round 4): a census WITHOUT a `node_count` key is a baseline.
+
+    No writer in the tree omits `node_count` (sweep and re-baseline both write
+    it), so this is the out-of-band shape the coercion exists for — and it was
+    the one silent total wipe left: the count key is absent, so the
+    present-but-unreadable arm did not fire, the unparsable-state warning needs
+    `not prior`, and `empty_skipped` returns before the state write. Nothing at
+    all was reported for a graph whose baseline demonstrably recorded content.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "label_counts": {"Point": 10},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "data_loss_candidate", org_res
+        inc = next(i for i in res["incidents"]
+                   if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert inc["detail"]["previous_unreadable"] is True, inc["detail"]
+        assert inc["detail"]["previous"] is None, inc["detail"]
+
+
+def test_sweep_census_only_bookkeeping_baseline_counts_as_present(shared_proj):
+    """#12136: a census whose ONLY labels are bookkeeping is still recorded content.
+
+    FAIL VALUE: the `or bool(raw_census)` disjunct of `node_count_unreadable`
+    removed (`or False`).
+
+    THE FIXTURE REACHES IT, and it is the ONE shape that disjunct alone covers —
+    measured by mutating it. The sibling
+    `test_sweep_census_only_baseline_counts_as_present` uses `{"Point": 10}`,
+    which the SEPARATE `content_census_without_a_total` arm already reaches (any
+    label outside `content_labels` — `{EpMeta, GraphEventMeta, TeamMeta, Meta}` —
+    is a content label there), so that test stays green with the disjunct gone.
+    A census of ONLY `EpMeta` keeps every label inside `content_labels`, so
+    nothing else makes the prior total unreadable: without the disjunct a 0-node
+    sweep returns `empty_skipped` with NO incident and NO warning, and because
+    that branch returns before the state write the silence repeats forever.
+
+    The intent is the documented one — "ANY recorded census counts as content,
+    usable or not" — so the prior total is UNKNOWN (reported `previous: null`),
+    never a fabricated 0.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "label_counts": {"EpMeta": 1},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "data_loss_candidate", org_res
+        inc = next(i for i in res["incidents"]
+                   if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert inc["detail"]["previous_unreadable"] is True, inc["detail"]
+        assert inc["detail"]["previous"] is None, inc["detail"]
+
+
+@pytest.mark.parametrize("census", [None, [], 0, "", False])
+def test_sweep_falsy_census_is_still_a_recorded_baseline(shared_proj, census):
+    """#12136 (review round 8): a FALSY but PRESENT census is still a baseline.
+
+    The arm tested `bool(raw_census)`, so `{"label_counts": null | [] | 0 | ""
+    | false}` read as "no prior total": an empty graph returned
+    `empty_skipped` with no incident, forever (that branch returns before the
+    state write). Four of those shapes ALSO fired the `elif unusable_fields`
+    warning, whose closing line promises "An unreadable prior COUNT on a 0-node
+    sweep is reported as DATA_LOSS_CANDIDATE, never skipped as steady-0" — the
+    operator's signal contradicted the outcome, which is what makes this a
+    defect rather than a gap. Key presence is the rule the sibling test pins for
+    the truthy half.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({"label_counts": census}).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "data_loss_candidate", org_res
+        inc = next(i for i in res["incidents"]
+                   if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert inc["detail"]["previous"] is None, inc["detail"]
+        assert inc["detail"]["previous_unreadable"] is True, inc["detail"]
+        assert inc["detail"]["drop_pct"] is None, inc["detail"]
+
+
+def test_sweep_empty_census_object_is_silent_not_corrupt(shared_proj, caplog):
+    """#12136 (review round 9): `{"label_counts": {}}` is COMPLETE, not corrupt.
+
+    It differs from the falsy shapes above in the one way that matters: the
+    coercer returns `({}, [])` — zero usable entries AND zero dropped, i.e. a
+    readable census that records no content, exactly like an absent key. Key
+    PRESENCE as the test therefore manufactured a `DATA_LOSS_CANDIDATE` (with
+    `previous_unreadable`) on a healthy empty graph that re-fired hourly, while
+    the corruption warning called a complete census "not readable … dropped:
+    none". The shape no writer emits (both persist `node_count` alongside), so
+    this pins the out-of-band reading an operator would hand-write for "nothing
+    here".
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({"label_counts": {}}).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "empty_skipped", (
+            res["results"]["team_x"])
+        assert res["incidents"] == [], res["incidents"]
+        assert not [r for r in caplog.records if "not readable" in r.getMessage()]
+
+
+def test_sweep_unusable_census_only_baseline_counts_as_present(shared_proj):
+    """#12136 (review round 5): a CORRUPT census is still a recorded baseline.
+
+    `node_count_unreadable` first keyed the census arm on `prev_label_counts`
+    (the USABLE census), so `{"label_counts": ["Point"]}` with no `node_count`
+    key — a census that is present but uncountable — looked like no baseline at
+    all: an empty sweep returned `empty_skipped` with no incident, and, since
+    that arm returns before the state write, the corrupt object was never
+    replaced, so the graph was skipped on every later sweep as well. The
+    `elif unusable_fields` warning DID fire — and its closing line promised
+    exactly the incident the code then failed to file, which is what made this
+    shape worth a round: the operator's signal contradicted the outcome. `raw_census` (truthy for any recorded census, usable or not)
+    is what "the baseline recorded content" means.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({"label_counts": ["Point"]}).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "data_loss_candidate", (
+            res["results"]["team_x"])
+        inc = next(i for i in res["incidents"]
+                   if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert inc["detail"]["previous"] is None, inc["detail"]
+        assert inc["detail"]["previous_unreadable"] is True, inc["detail"]
+
+
+def test_sweep_empty_graph_with_no_baseline_stays_silent(shared_proj):
+    """The ABSENT case must stay `empty_skipped` (the corruption fix must not
+    turn every brand-new org into an incident)."""
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)  # EMPTY, no state
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store = MemoryStorage()
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "empty_skipped"
+        assert not any(i["kind"] == "DATA_LOSS_CANDIDATE"
+                       for i in res["incidents"])
+
+
+def test_sweep_empty_graph_with_a_healthy_zero_baseline_stays_silent(shared_proj):
+    """#12136 (review round 5): steady-0 with a READABLE `node_count: 0` is silent.
+
+    The 0-node path has two must-stay-silent shapes, and only the ABSENT one was
+    pinned: `test_sweep_empty_graph_with_no_baseline_stays_silent` covers a graph
+    with no `state.json`, while `test_sweep_zero_baseline_is_healthy_not_corrupt`
+    seeds `node_count: 0` on a graph that HAS a node — so it exits at `backed_up`
+    and never reaches the empty branch, pinning the warning's absence rather than
+    the silence.
+
+    This is exactly the baseline a re-baseline of an empty graph produces
+    (`count_data_nodes` → 0), so the arm that fires for a corrupt count must not
+    fire for a healthy zero — and it is the arm every review round of this PR has
+    been one edit away from breaking.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)  # EMPTY graph
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 0,
+                "label_counts": {},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "empty_skipped"
+        assert not any(i["kind"] == "DATA_LOSS_CANDIDATE"
+                       for i in res["incidents"])
+        # A fire would not have touched state; this is the accepted-path check
+        # that the sweep did not rewrite it either (empty_skipped returns first).
+        assert read_graph_state(store, "team_x", "default")["node_count"] == 0
+
+
+def test_sweep_meta_beside_a_zero_count_is_flagged_not_accused(shared_proj,
+                                                             caplog):
+    """#12136 (review round 12, P2): the `Meta` mask is traded for a signal.
+
+    A keyed FTS marker and a CONTENT `Meta` wiped while the census was read are
+    indistinguishable beside `node_count: 0` (the count and the census are two
+    round trips, count first), so the arm cannot accuse without re-minting an
+    hourly false incident on the chronic-empty legacy population. It therefore
+    stays silent AND warns, so a possibly-masked loss is greppable.
+    """
+    with tempfile.TemporaryDirectory():
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({"node_count": 0, "label_counts": {"Meta": 1}}).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "empty_skipped", (
+            res["results"]["team_x"])
+        assert [r for r in caplog.records
+                if "POSSIBLY MASKED" in r.getMessage()], (
+            [r.getMessage() for r in caplog.records])
+
+    # ⛔ …and NOT when the sweep accuses: the same baseline on a graph that has
+    # CONTENT breaches `Meta` 1 -> 0 through the per-label guard, which deletes
+    # this run's archive — a warning saying "accepts the graph as steady-0"
+    # would invert the signal in exactly that run (review round 13).
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        proj = _make_env(None, shared_proj)  # 1 content node -> Meta 1 -> 0
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({"node_count": 0, "label_counts": {"Meta": 1}}).encode(),
+        )
+        caplog.clear()
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "data_loss_candidate", (
+            res["results"]["team_x"])
+        assert not [r for r in caplog.records
+                    if "POSSIBLY MASKED" in r.getMessage()], (
+            [r.getMessage() for r in caplog.records])
+
+
+@pytest.mark.parametrize("census,expected", [
+    ({"Point": 10}, "data_loss_candidate"),
+    # ⛔ the exclusion is load-bearing: a chronic-empty legacy graph whose
+    # baseline carries ONLY bookkeeping labels must stay silent, or the fix
+    # re-mints the hourly false incident this PR exists to end.
+    ({"EpMeta": 1}, "empty_skipped"),
+    # `Meta` is the OTHER half of the same predicate (`_EXPORT_SKIP_META_KEYS`,
+    # keyed). It is NOT a proof — a content `Meta` written between the count and
+    # the census lands in exactly this shape — so the arm stays silent (the
+    # chronic-empty legacy population must not fire hourly) and WARNS instead;
+    # the masked case is greppable, not silent. See
+    # `test_sweep_meta_beside_a_zero_count_is_flagged_not_accused`.
+    ({"Meta": 1}, "empty_skipped"),
+    # A DROPPED content entry is recorded content: `{"Point": null}` coerces to
+    # `{}` with `dropped == ["Point"]`, so the shape must fire like the readable
+    # `{"Point": 1}` above — otherwise the coerced half reads as steady-0.
+    ({"Point": None}, "data_loss_candidate"),
+    # …but only an ENTRY-level refusal: a refused bookkeeping entry stays silent
+    # (the chronic-empty population), and a NON-OBJECT census is refused as a
+    # whole — its sentinel is not a label, and at a readable total of 0 there is
+    # no content to lose, so that shape is `steady-0` too.
+    ({"EpMeta": None}, "empty_skipped"),
+    (None, "empty_skipped"),
+])
+def test_sweep_zero_count_beside_a_content_census_is_unknown(shared_proj, census,
+                                                             expected):
+    """#12136 (review round 10, P3): `node_count: 0` beside content is corrupt.
+
+    `count_data_nodes` and `query_label_counts` are independent round trips, so
+    a re-baseline racing an import persists `node_count: 0` with a non-empty
+    census. The count is USABLE, so no other arm sees it: an empty sweep read
+    the baseline as `steady-0`, returned before the state write, and the miss
+    was permanent — a possible total wipe reported forever as nothing.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({"node_count": 0, "label_counts": census}).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == expected, (
+            res["results"]["team_x"], res["incidents"])
+        if expected == "data_loss_candidate":
+            inc = next(i for i in res["incidents"]
+                       if i["kind"] == "DATA_LOSS_CANDIDATE")
+            assert inc["detail"]["previous"] is None, inc["detail"]
+            assert inc["detail"]["previous_unreadable"] is True, inc["detail"]
+            # …and the derived percentage too: `drop_pct: 100` beside a null
+            # prior is the fabricated "wipe from empty" this arm exists to
+            # prevent, and it is the one field no other test pins.
+            assert inc["detail"]["drop_pct"] is None, inc["detail"]
+
+
+def test_sweep_parsed_empty_graph_key_does_not_mask_a_corrupt_mirror(shared_proj):
+    """#12136 (review P2 on `e3c8e5f9ee`): the probe must walk the READ's chain.
+
+    `read_graph_state` returns the first key that parses to a TRUTHY dict and
+    only THEN falls through to the org mirror. The probe returned on the first
+    key that merely DOWNLOADED, so this shape disagreed with the read:
+    `graph = b"{}"` (parsed-empty ⇒ the read falls through), `mirror = b"{"`
+    (truncated) ⇒ the read gets `{}` from the mirror and returns it, while the
+    probe stopped at the per-graph key and reported `False`. `prior` was falsy
+    with `unusable_fields` False, so a 0-node sweep took `empty_skipped` in
+    silence on every later sweep — that branch never writes state, so the
+    corrupt mirror was never replaced.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(_graph_state_key("team_x", "default"), b"{}")
+        store.upload(f"{backup_sweep._TEAM_STATE_PREFIX}team_x/state.json", b"{")
+        assert backup_sweep.read_graph_state(store, "team_x", "default") == {}
+        assert backup_sweep._state_object_present_but_unparsable(
+            store, "team_x", "default") is True
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "data_loss_candidate", (
+            res["results"]["team_x"])
+
+
+def test_state_object_probe_does_not_claim_presence_on_a_storage_fault(
+        shared_proj):
+    """#12136 (review round 5): presence-UNKNOWN must not be reported as PRESENT.
+
+    The probe used to answer `True` for any non-`KeyError` download
+    failure. That fed `state_object_unparsable` → `prior_total_unknown` → a
+    `DATA_LOSS_CANDIDATE` on a 0-node sweep, so ONE transient GET on the legacy
+    mirror minted a P0-class incident on a brand-new org — and because a fire does
+    not write state it re-filed on every sweep and needed a manual close. That is
+    the false-incident noise this change exists to end.
+    """
+    from tortoise import backup_sweep
+
+    class _FaultyStorage(MemoryStorage):
+        def download(self, key):
+            raise ConnectionError("transient")
+
+    assert backup_sweep._state_object_present_but_unparsable(
+        _FaultyStorage(), "team_x", "default") is False
+
+
+def test_sweep_absent_baseline_does_not_warn_about_corruption(shared_proj, caplog):
+    """#12136 (review P3): a graph with NO baseline is not a corrupt one.
+
+    `prior.get("node_count")` is `None` when there is no `state.json` at all
+    (every new org, and every graph whose sweeps have all fired so far), so a
+    bare `coerced != raw` test logged the corruption warning on every sweep of
+    every such graph — forever, since `empty_skipped` returns before the state
+    write. The runbook tells operators to grep that line as THE corruption
+    signal, so noise on clean runs is a real diagnostic failure.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        caplog.set_level("WARNING")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "backed_up"
+        assert not [r for r in caplog.records if "is not readable" in r.getMessage()], \
+            [r.getMessage() for r in caplog.records]
+
+
+@pytest.mark.parametrize("bad_count", [-1, 0])
+def test_sweep_nonpositive_census_entry_is_dropped_loudly(
+        shared_proj, caplog, bad_count):
+    """#12136 (review P3): a NON-POSITIVE census entry is corrupt, not a baseline.
+
+    `query_label_counts` only ever emits counts > 0, so a negative entry cannot
+    be real — and keeping it made `_check_per_label_drift` skip that label
+    silently (`if prev_n <= 0: continue`), the invisible variant of the blind
+    spot the coercion exists to make visible. The entry is DROPPED and the
+    condition routes through the same WARNING as any other unusable baseline; the
+    accepted sweep re-stamps a clean census.
+
+    This test's baseline carries ONLY the corrupt label, so the drop leaves no
+    census to compare and the sweep is accepted — the sibling test below pins the
+    other half of the rule, that a corrupt entry does not take a HEALTHY label's
+    comparison down with it (review round 2).
+
+    Both boundary values are pinned (`-1` and `0`): the rule is `<= 0`, and a
+    mutation to `< 0` would reinstate the silent skip for the LIKELIEST corrupt
+    shape — an out-of-band writer emitting `dict.get(label, 0)`.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 1,
+                "label_counts": {"Point": bad_count},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        caplog.set_level("WARNING")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "backed_up"
+        assert [r for r in caplog.records if "is not readable" in r.getMessage()], \
+            "a corrupt census must be reported, not silently un-compared"
+        assert read_graph_state(store, "team_x", "default")["label_counts"] == \
+            {"Point": 1}
+
+
+@pytest.mark.parametrize("bad_count", [-1, 0, "nope", None, True])
+def test_sweep_corrupt_census_entry_does_not_hide_a_healthy_labels_drop(
+        shared_proj, caplog, bad_count):
+    """#12136 (review round 2): one corrupt entry must not un-compare the rest.
+
+    The coercion used to drop the WHOLE census on the first bad entry, and an
+    accepted sweep re-stamps the post-drop census — so a single corrupt label
+    bought silence for a REAL drop on every healthy label in that same sweep.
+    Measured on the old code: `{"Point": 40, "X": 0}` with `Point` down to 1
+    backed up and advanced the baseline, accusing nothing.
+
+    Now the corrupt entry is dropped, the warning NAMES it, and `Point` is still
+    compared — so the drop fires. This test fails on the whole-census rule in
+    either direction (drop-everything keeps the archive; skipping the guard
+    silently loses the incident).
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 1,
+                "label_counts": {"Point": 40, "X": bad_count},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        caplog.set_level("WARNING")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+
+        # (1) The HEALTHY label's real drop is still accused.
+        assert org_res["status"] == "data_loss_candidate", org_res
+        incident = [i for i in res["incidents"]
+                    if i["kind"] == "DATA_LOSS_CANDIDATE"]
+        assert len(incident) == 1, res["incidents"]
+        assert "Point" in incident[0]["detail"]["label_breaches"]
+        assert "X" not in incident[0]["detail"]["label_breaches"]
+
+        # (2) …and the sweep SAYS the census was partial, naming the dropped
+        #     label — a partial comparison must not read as a clean one.
+        corruption = [r.getMessage() for r in caplog.records
+                      if "is not readable" in r.getMessage()]
+        assert corruption, "the corrupt entry must be reported"
+        assert "dropped: X" in corruption[0], corruption[0]
+
+        # (3) The archive is DELETED (a fire), i.e. the guard did not merely
+        #     warn while waving the drop through.
+        assert not list_backups(store, "team_x", "default")
+
+
+def test_sweep_non_object_census_is_named_in_the_warning(shared_proj, caplog):
+    """#12136 (review round 3): a non-object census must SAY the whole census went.
+
+    `label_counts` shaped as a list (or string/number) is handled — the coercion
+    drops it — but the call site re-derived the dropped names by set difference
+    over the raw value, which a non-object has none of, so the one line the
+    runbook tells operators to grep printed `dropped: none` beside `0 usable
+    label counts`. The helper now reports what it refused, sentinel included.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 1,
+                "label_counts": ["Point"],
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        caplog.set_level("WARNING")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "backed_up"
+        corruption = [r.getMessage() for r in caplog.records
+                      if "is not readable" in r.getMessage()]
+        assert corruption, "a non-object census must be reported"
+        assert "0 usable label counts" in corruption[0], corruption[0]
+        assert "dropped: <entire census: not an object>" in corruption[0], \
+            corruption[0]
+
+
+def test_sweep_absent_census_is_not_reported_as_a_corrupt_one(shared_proj, caplog):
+    """#12136 (review P3): an ABSENT census must not be described as a CORRUPT one.
+
+    `_coerce_state_label_counts` sees only the VALUE, so a baseline that records
+    no `label_counts` at all arrives as `None` — exactly like an explicit
+    `null` — and must be refused as "not an object" because the two cannot be
+    told apart there. Printed through that sentinel, the one WARNING the runbook
+    tells operators to grep said the census was PRESENT with the wrong type
+    (`label_counts=None … dropped: <entire census: not an object>`) when nothing
+    had been recorded at all. The call site still knows whether the key exists,
+    so it names the absent shape: `none — no census recorded`, distinct from a
+    COMPLETE-but-empty `{}` census, which prints `none`.
+
+    Behaviour is deliberately unchanged: an absent census is not an unreadable
+    PRIOR TOTAL, so the fire below comes from the unusable `node_count` alone.
+    The companion test (`…non_object_census_is_named…`) pins the other side, so
+    silencing the sentinel for a genuinely corrupt census is still RED.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": "abc",
+                # NO `label_counts` KEY: absent, not corrupt.
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        caplog.set_level("WARNING")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        # The unusable prior total still fires (the absent census is NOT read as
+        # "nothing was ever recorded here").
+        assert res["results"]["team_x"]["status"] == "data_loss_candidate", \
+            res["results"]["team_x"]
+        corruption = [r.getMessage() for r in caplog.records
+                      if "is not readable" in r.getMessage()]
+        assert corruption, "an unusable prior count must still be reported"
+        assert "no census recorded" in corruption[0], corruption[0]
+        assert "dropped: <entire census: not an object>" not in corruption[0], \
+            corruption[0]
+
+
+def test_sweep_parsed_empty_state_object_is_not_corruption(shared_proj, caplog):
+    """#12136 (review round 6): a `state.json` of `{}` PARSED — it is not corrupt.
+
+    The probe used to answer presence only, so an object that downloads fine and
+    parses to an empty dict was reported as "exists but does not parse as a JSON
+    object" — a cause the read had already disproved — and on a 0-node graph it
+    set `prior_total_unknown` and filed a `DATA_LOSS_CANDIDATE` with
+    `previous: null`, forever, on a surface that never held a node (a fire does
+    not write state, so nothing replaced it).
+
+    A parsed-empty object records no content: nothing was accused, so the sweep
+    must be silent, back up, and re-stamp.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)  # EMPTY graph
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(_graph_state_key("team_x", "default"), b"{}")
+        caplog.set_level("WARNING")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "empty_skipped", \
+            res["results"]["team_x"]
+        assert not any(i["kind"] == "DATA_LOSS_CANDIDATE"
+                       for i in res["incidents"]), res["incidents"]
+        assert not [r for r in caplog.records
+                    if "does not parse as a JSON object" in r.getMessage()], \
+            [r.getMessage() for r in caplog.records]
+
+
+def test_sweep_unparsable_state_object_is_reported(shared_proj, caplog):
+    """#12136 (review P3): PRESENT-but-unparsable state must not look like "no
+    baseline yet".
+
+    `_read_json` collapses a truncated/partial `state.json` (and a non-dict top
+    level) to `{}`, exactly as it does an absent one, so the field-level
+    present-ness gate cannot see it — and a partial write is the most plausible
+    real corruption there is. The sweep must still say so, because it runs the
+    guards blind on that sweep.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(_graph_state_key("team_x", "default"), b"{")
+        caplog.set_level("WARNING")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "backed_up", org_res
+        assert [r for r in caplog.records if "is not readable" in r.getMessage()], \
+            "a corrupt state object must be reported, not read as 'no baseline'"
+        assert read_graph_state(store, "team_x", "default")["label_counts"] == \
+            {"Point": 1}
+
+
+def test_coerce_state_fields_reject_bools_and_none():
+    """#12136 (review P3): a bool is not a count in EITHER field.
+
+    `int(True) == 1`, so `{"Point": true}` slipped past the census coercion as a
+    usable baseline of 1 — compared silently, with no "is not readable" record —
+    while the sibling `node_count` helper rejected bools explicitly. Both now
+    agree, and the shape is pinned directly (no sweep needed).
+    """
+    from tortoise.backup_sweep import (
+        _coerce_state_count,
+        _coerce_state_label_counts,
+    )
+
+    assert _coerce_state_label_counts({"Point": True}) == ({}, ["Point"])
+    assert _coerce_state_label_counts({"Point": False}) == ({}, ["Point"])
+    assert _coerce_state_label_counts({"Point": None}) == ({}, ["Point"])
+    assert _coerce_state_count(True) == (0, False)
+    assert _coerce_state_count(False) == (0, False)
+    assert _coerce_state_count(None) == (0, False)
+    # …while the shapes that DO encode a count stay usable.
+    assert _coerce_state_count(0) == (0, True)
+    assert _coerce_state_count("42") == (42, True)
+    assert _coerce_state_label_counts({"Point": "10"}) == ({"Point": 10}, [])
+    # A NON-OBJECT census drops everything and must SAY so: an empty `dropped`
+    # would print `dropped: none` beside `0 usable label counts`, the exact
+    # contradiction this contract exists to remove (#12136 review round 3).
+    assert _coerce_state_label_counts([1]) == (
+        {}, ["<entire census: not an object>"])
+    assert _coerce_state_label_counts(None) == (
+        {}, ["<entire census: not an object>"])
+    # A mixed census keeps the usable entries and names only the refused ones.
+    assert _coerce_state_label_counts({"Point": 40, "X": 0, "Y": "nope"}) == (
+        {"Point": 40}, ["X", "Y"])
+
+
+def test_state_object_probe_mirrors_the_baseline_read_order():
+    """#12136 (review P2): the probe must ask exactly what `read_graph_state`
+    reads — and (review round 6) must answer PARSABILITY, not mere presence.
+
+    `read_graph_state` falls back to the legacy ORG-level file only for the
+    `default` graph ("Custom graphs have no legacy file — empty dict"), and that
+    mirror is on disk for essentially every org (the default graph writes it). So
+    probing it for a custom graph makes a graph with NO baseline of its own look
+    "present but unparsable" — a permanent hourly warning on a clean graph, and a
+    false statement about what is wrong with it. The probe mirrors the read.
+
+    ⛔ PRESENCE ALONE WAS WRONG: a `{}` object downloads fine AND parses to a
+    dict, so a presence-only probe reported it as unparsable — a parse failure the
+    read had already disproved, and (on a 0-node graph) a never-closing
+    `DATA_LOSS_CANDIDATE` on a surface that never held a node. A valid object and
+    a parsed-empty object are both NOT unparsable; only bytes `json` rejects, or a
+    non-object top level, are.
+    """
+    from tortoise.backup_sweep import _write_json
+
+    store = MemoryStorage()
+    _write_json(store, "ops/teams/team_x/state.json",
+                {"node_count": 7, "label_counts": {"Point": 7}})
+    # The default graph legitimately reads that mirror, and it parses: nothing to
+    # accuse.
+    assert backup_sweep._state_object_present_but_unparsable(
+        store, "team_x", "default") is False
+    # A custom graph does NOT read the mirror, so the mirror must not make it look
+    # corrupt.
+    assert backup_sweep._state_object_present_but_unparsable(
+        store, "team_x", "g_c1") is False
+    assert backup_sweep._state_object_present_but_unparsable(
+        store, "team_absent", "default") is False
+
+    # A parsed-EMPTY object is readable, not corrupt (#12136 review round 6).
+    _write_json(store, _graph_state_key("team_x", "g_c1"), {})
+    assert backup_sweep._state_object_present_but_unparsable(
+        store, "team_x", "g_c1") is False
+
+    # Truncated bytes, and a non-object top level, ARE the corruption shape.
+    store.upload(_graph_state_key("team_x", "g_c1"), b"{")
+    assert backup_sweep._state_object_present_but_unparsable(
+        store, "team_x", "g_c1") is True
+    store.upload(_graph_state_key("team_x", "g_c1"), b"[1, 2]")
+    assert backup_sweep._state_object_present_but_unparsable(
+        store, "team_x", "g_c1") is True
+
+
+def test_state_object_probe_stops_at_a_truthy_graph_key():
+    """#12136: a TRUTHY per-graph baseline stops the walk before the legacy mirror.
+
+    FAIL VALUE: `_object_is_truthy_object` never stopping the walk (mutated to
+    `return False`), which reddened nothing before this test existed.
+
+    THE FIXTURE REACHES IT: a HEALTHY, non-empty per-graph `state.json` beside a
+    TRUNCATED org mirror. `read_graph_state` returns the first key that parses to
+    a truthy dict, so the read never consults the mirror — and the probe must
+    answer the same question.
+
+    ⛔ WHAT WALKING ON WOULD COST IS NARROWER THAN "a never-closing incident",
+    and this docstring said the wider thing until review round 1: the ONE
+    production call site gates the probe on the prior being FALSY
+    (`state_object_unparsable = bool(not unusable_fields and not prior and
+    _state_object_present_but_unparsable(...))`), and `prior` is the very same
+    `read_graph_state` result. So on THIS fixture — a truthy per-graph key — the
+    sweep short-circuits and never calls the probe at all: no hourly warning and
+    no `DATA_LOSS_CANDIDATE` can come from this shape. The reachable cost is a
+    probe that DISAGREES with the read it is documented to mirror, which the
+    sweep would then consult the moment the prior is falsy (a re-read race
+    between the `prior` read and the call site). This is a parity /
+    defence-in-depth pin, not a pin of a sweep-level incident.
+
+    The other half of the walk — a parsed-EMPTY per-graph object (`{}`), which
+    contributes nothing and DOES fall through to the mirror — is pinned by
+    `test_sweep_parsed_empty_graph_key_does_not_mask_a_corrupt_mirror` (per-graph
+    `{}` beside a truncated org mirror ⇒ the probe answers True and the sweep
+    files the incident). The sibling
+    `test_state_object_probe_mirrors_the_baseline_read_order` covers a parsed-empty
+    object for a graph with NO mirror, where no fall-through happens at all — it
+    pins "parsed-empty is readable, not corrupt", not the walk order. This test
+    covers the TRUTHY object, which must stop the walk.
+    """
+    from tortoise.backup_sweep import _write_json
+
+    store = MemoryStorage()
+    _write_json(store, _graph_state_key("team_x", "default"),
+                {"node_count": 7, "label_counts": {"Point": 7}})
+    # Derived, never hardcoded: a literal here would keep passing after a
+    # prefix change by landing the truncation on a key the probe never reads,
+    # so the pin would evaporate silently instead of reddening.
+    store.upload(f"{backup_sweep._TEAM_STATE_PREFIX}team_x/state.json", b"{")
+    assert backup_sweep._state_object_present_but_unparsable(
+        store, "team_x", "default") is False
+
+
+def test_sweep_numeric_string_state_is_compared_not_called_blind(
+        shared_proj, caplog):
+    """#12136 (review P3): a coercion that loses NOTHING must not be reported as
+    a blind spot.
+
+    Some out-of-band writers stringify numbers, so `{"node_count": 1,
+    "label_counts": {"Point": "10"}}` is a real shape — and it coerces to a fully
+    usable baseline (1, {"Point": 10}) that the guards DO compare. Warning "the
+    baseline guards do not compare … a drop landing in this sweep is NOT accused"
+    for it would invert an operator's conclusion about whether the drop was
+    measured, on the very line the runbook tells them to grep. The gate is
+    therefore the coercion's OUTCOME, not `coerced != raw`.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 1,
+                "label_counts": {"Point": "10"},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        caplog.set_level("WARNING")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        # The census WAS compared: the stringified "10" is the baseline for a
+        # graph that now holds one Point, so the breach fires.
+        assert org_res["status"] == "data_loss_candidate", org_res
+        inc = next(i for i in res["incidents"]
+                   if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert (inc["detail"]["label_breaches"]["Point"]["previous"],
+                inc["detail"]["label_breaches"]["Point"]["now"]) == (10, 1)
+        assert not [r for r in caplog.records if "is not readable" in r.getMessage()], \
+            [r.getMessage() for r in caplog.records]
+
+
+def test_sweep_zero_baseline_is_healthy_not_corrupt(shared_proj, caplog):
+    """#12136 (review P2): `node_count: 0` is a LEGITIMATE baseline.
+
+    The re-baseline endpoint writes one for an empty graph (`count_data_nodes`
+    returns 0), so classifying it unusable logged a permanent "is not readable"
+    warning on a CLEAN graph — and one that can never clear, because
+    `empty_skipped` returns before the state write. "Usable" therefore has to mean
+    "the count it encoded was recovered", not "positive".
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 0,
+                "label_counts": {},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        caplog.set_level("WARNING")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "backed_up", \
+            res["results"]["team_x"]
+        assert not [r for r in caplog.records if "is not readable" in r.getMessage()], \
+            [r.getMessage() for r in caplog.records]
+
+
+def test_sweep_definition_change_reestablishes_the_baseline_once(shared_proj):
+    """#12136 (2): a STAMPED baseline taken under a DIFFERENT content definition
+    must not be read as data loss — and the reprieve is exactly ONE sweep.
+
+    A baseline stamped with another definition is not comparable with this
+    sweep's census: the drop it shows may be the definition change itself. The
+    archive is kept and the baseline is re-established under the current
+    definition (a `label_drift_provenance_changed` record names both digests).
+    From the NEXT sweep on the baseline is stamped with today's definition, so a
+    genuine loss measured against it fires — the change is not a permanent free
+    pass.
+
+    This is scoped to a baseline that CARRIES a stamp: a legacy baseline (none)
+    compares normally, because absence of provenance must never license a
+    retroactive migration.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        _seed_team_graph(proj, "team_x", 4)  # 1 from _make_env -> {"Point": 5}
+        # A baseline stamped under a PREVIOUS definition (same census shape, so
+        # the only breach is the label the old definition still counted).
+        other = dict(backup_sweep._label_counts_provenance())
+        other["digest"] = "0" * 32
+        other["skip_labels"] = sorted(set(other["skip_labels"]) | {"RetiredMeta"})
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 5,
+                "label_counts": {"Point": 5, "RetiredMeta": 1},
+                backup_sweep._LABEL_COUNTS_PROVENANCE_KEY: other,
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "backed_up", org_res
+        assert not any(i["kind"] == "DATA_LOSS_CANDIDATE" for i in res["incidents"])
+        changed = org_res["label_drift_provenance_changed"]
+        assert changed["baseline"] == other["digest"]
+        assert changed["now"] == backup_sweep._label_counts_provenance()["digest"]
+        assert set(changed["label_breaches"]) == {"RetiredMeta"}
+        state = read_graph_state(store, "team_x", "default")
+        assert state["label_counts"] == {"Point": 5}
+        assert state[backup_sweep._LABEL_COUNTS_PROVENANCE_KEY]["digest"] == \
+            backup_sweep._label_counts_provenance()["digest"]
+
+        # ONE sweep only, asserted in two directions.
+        # (a) The reprieve does not recur: the baseline now carries today's
+        # definition, so the very next sweep of the SAME graph is a plain
+        # comparison — no breach, no record.
+        res2 = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                                config=_config())
+        org2 = res2["results"]["team_x"]
+        assert org2["status"] == "backed_up", org2
+        assert "label_drift_provenance_changed" not in org2, org2
+        # (b) The guard is ACTIVE again: a drop measured against that
+        # today-stamped baseline fires. The pre-drop baseline is written
+        # directly (the stamp is carried over untouched) because the only
+        # in-graph way to shrink a seeded FalkorDB graph is another cypher
+        # site, and `sdk_privatise`'s untyped-receiver ratchet counts those per
+        # source line — this hand-written entry is byte-shape-identical to what
+        # a sweep of a 9-Point graph would have persisted, and the digest it
+        # carries is the live one, so the sweep MUST compare rather than
+        # re-baseline.
+        state = read_graph_state(store, "team_x", "default")
+        state["label_counts"] = {"Point": 9}
+        store.upload(_graph_state_key("team_x", "default"),
+                     json.dumps(state).encode())
+        res3 = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                                config=_config())
+        org3 = res3["results"]["team_x"]
+        assert org3["status"] == "data_loss_candidate", org3
+        assert "label_drift_provenance_changed" not in org3, org3
+        inc3 = next(i for i in res3["incidents"]
+                    if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert (inc3["detail"]["label_breaches"]["Point"]["previous"],
+                inc3["detail"]["label_breaches"]["Point"]["now"]) == (9, 5)
+
+
+def test_sweep_definition_change_without_a_breach_is_silent(shared_proj, caplog):
+    """#12136 (review round 10): a definition change that breaches NOTHING must
+    report nothing — in the log as well as in the response.
+
+    `definition_changed` is computed from the provenance digests, before any
+    census comparison, so it is True on a sweep where no label moves past its
+    threshold. The accept-path WARNING was gated on it and therefore emitted
+    `per-label drift on <org>/<graph>: baseline re-established … — breaches not
+    accused:` with an EMPTY list — asserting a drift the guard never found, in
+    the grep surface the runbook points operators at, and contradicting this
+    module's own docstring ("a definition change that breaches nothing reports
+    nothing") and the response field, which is already gated on the breaches.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        # A stale stamp, but a census IDENTICAL to this sweep's: nothing moves
+        # past a threshold, so there is nothing to accuse.
+        other = dict(backup_sweep._label_counts_provenance())
+        other["digest"] = "0" * 32
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 1,
+                "label_counts": {"Point": 1},
+                backup_sweep._LABEL_COUNTS_PROVENANCE_KEY: other,
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        caplog.set_level("WARNING")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "backed_up", org_res
+        assert "label_drift_provenance_changed" not in org_res, org_res
+        assert not [r for r in caplog.records if "per-label drift" in r.getMessage()], \
+            [r.getMessage() for r in caplog.records]
+        # The re-stamp still happened: the NEXT change is measurable.
+        state = read_graph_state(store, "team_x", "default")
+        assert state[backup_sweep._LABEL_COUNTS_PROVENANCE_KEY]["digest"] == \
+            backup_sweep._label_counts_provenance()["digest"]
+
+
+def test_sweep_definition_change_outranks_the_structural_migration(shared_proj):
+    """#12136 (review P1): a DEFINITION change owns the breach set; the
+    structural migration must not swallow it first.
+
+    `_split_structural_label_breaches` infers "this entry is pre-#8595
+    bookkeeping" from the CURRENT skip set — trivially true for any label a
+    LATER definition change moved into it. Splitting before the provenance check
+    would report a real predicate change as `label_drift_structural_migrated`
+    ("pre-#8595 baseline") AND still emit `label_drift_provenance_changed`, which
+    is a false diagnosis of exactly the class the stamp exists to distinguish.
+
+    ⛔ The breached labels here MUST straddle the CURRENT `_EXPORT_SKIP_LABELS`
+    (`EpMeta`) and the content labels (`Invitation`) — the split reads only the
+    current set, so a breach on a label it does not know (`RetiredMeta`) is
+    identity for it and the test would pass on the pre-fix order too. Pinned as
+    a discriminator: on split-before-provenance, `label_drift_structural_migrated`
+    appears (with EpMeta) and this assertion fails.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        _seed_team_graph(proj, "team_x", 4)  # 1 from _make_env -> {"Point": 5}
+        # A baseline STAMPED with a FOREIGN definition, carrying a bookkeeping
+        # label AND a content label that is now gone.
+        other = dict(backup_sweep._label_counts_provenance())
+        other["digest"] = "0" * 32
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 5,
+                "label_counts": {"Point": 5, "EpMeta": 1, "Invitation": 3},
+                backup_sweep._LABEL_COUNTS_PROVENANCE_KEY: other,
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "backed_up", org_res
+        # The definition change is the RECORD — and it owns EVERY breach,
+        # including the one the split would have called structural.
+        assert set(org_res["label_drift_provenance_changed"]["label_breaches"]) == {
+            "EpMeta", "Invitation"}, org_res
+        assert "label_drift_structural_migrated" not in org_res, (
+            "the structural split ran first and swallowed the definition change")
+
+
 def test_sweep_repair_count_read_failure_leaves_a_legacy_baseline_legacy(monkeypatch, shared_proj):
     """#8660: a failed completed-repair count read must NOT persist a fabricated
     `completed_repairs: 0` on a legacy baseline.
@@ -1503,6 +3085,223 @@ def test_sweep_reports_resolved_source_in_ops_state(shared_proj):
     # ...and records THIS run's dialect separately, so /status can answer both
     # "which lane produced these totals?" and "which lane did the last run read?".
     assert rolled["last_run_source"] == "supabase", rolled
+
+
+def test_org_level_errors_reach_the_persisted_rollup(shared_proj, monkeypatch):
+    """#12136: an org-level failure must never persist as `"errors": 0`.
+
+    MEASURED (drive run 46300489223, sweep 2026-11-29T19:25:29Z): the driver
+    logged `error=68` beside `(graph_totals: attempted 47, backed up 10)`, and
+    the roll-up it published — read back by every later run as `last_sweep` —
+    carried `"graph_totals": {"attempted": 47, "backed_up": 10, "errors": 0}`
+    with `"graph_failures": []`. Sixty-eight of the 112 orgs the run enumerated
+    (`last_team_count` 112 on its own roll-up; the concurrent census read 116)
+    had failed, and the one persisted surface an operator reads said zero
+    errors.
+
+    The cause is the SHAPE of an org-level result: a failed graph-list
+    resolution, a busy per-org lock and a raised per-org sweep all return
+    `{"status": "error", ...}` with NO `graphs` map, and the roll-up loop
+    `continue`d on exactly that shape — so nothing counted them. The partial
+    case is the silent one: the every-org-failed case already has its own
+    flapping alarm (KIND_GRAPH_NAME_RESOLUTION_FAIL), so this test keeps one
+    healthy org beside the failing one.
+
+    Pinned rule: a no-graph-map error result increments the total `errors`, is
+    listed in `graph_failures` with `scope: "org"` (and NO invented graph id),
+    keeps its `resolution` marker, and adds `org_error_count` so the two scopes stay
+    distinguishable without changing the historical meaning of `errors`.
+    """
+    if shared_proj is None:
+        pytest.skip("shared_proj unavailable — no URI and no embedded backend")
+    # `team_y` is created through the fixture's ONE batched query site, not by a
+    # `reg.query` of this test's own: the untyped-receiver ratchet counts source
+    # lines, and a test that needs a second org must not add one.
+    proj = _make_env(None, shared_proj, extra_orgs=("team_y",))
+    store = MemoryStorage()
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    _seed_team_graph(proj, "team_y")
+    real = backup_sweep._sweep_org
+
+    def fake_sweep_org(*args, **kwargs):
+        if kwargs.get("org_id") == "team_y":
+            return {"status": "error", "org_id": "team_y",
+                    "error": "graph-name resolution failed",
+                    "resolution": True}
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(backup_sweep, "_sweep_org", fake_sweep_org)
+    res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                           config=_config())
+    assert res["results"]["team_x"]["status"] == "backed_up", res["results"]
+    assert res["results"]["team_y"]["status"] == "error"
+    # The headline is deliberately NOT degraded by an org-level failure — the
+    # claim is stated at the `status` gate itself (`backup_sweep.py`, "#12136
+    # (review P2 — the decision, stated where the gate is)"), so this test's
+    # docstring does not need to carry the argument: it pins the choice so it
+    # cannot drift quietly while `errors` says otherwise.
+    assert res["status"] == "backed_up", res["status"]
+    assert res["graph_totals"] == {"attempted": 1, "backed_up": 1,
+                                   "errors": 1, "org_error_count": 1,
+                                   "orgs_enumerated": 2}, res
+    org_failures = [f for f in res["graph_failures"] if f.get("scope") == "org"]
+    assert org_failures == [{"org_id": "team_y", "scope": "org",
+                             "error": "graph-name resolution failed",
+                             "resolution": True}], res["graph_failures"]
+    # The PERSISTED copy is the artifact every later run reads back.
+    rolled = json.loads(store.download(OPS_STATE_KEY))
+    assert rolled["graph_totals"]["errors"] == 1, rolled["graph_totals"]
+    assert rolled["graph_totals"]["org_error_count"] == 1, rolled["graph_totals"]
+    assert rolled["graph_totals"]["orgs_enumerated"] == 2, rolled["graph_totals"]
+    assert rolled["graph_failures"] == org_failures, rolled["graph_failures"]
+
+
+def test_org_scope_failures_never_displace_a_graph_cause_from_the_cap(
+        shared_proj, monkeypatch):
+    """#12136 (review P2): the 20-slot `graph_failures` cap must not be eaten by
+    org-scope entries.
+
+    `graph_failures` is persisted as a capped list, and an org-level entry is
+    high-cardinality — one per failed org — so in result order a partial
+    control-plane failure would fill every slot and push out each PER-GRAPH
+    cause. That is the only place a per-graph `error` survives for the arms that
+    return `_graph_read_error` without logging (the mirror leg and a raised
+    per-graph sweep are logged). ⛔ THIS TEST DOES NOT EXECUTE RESULT ORDER
+    (#14996 review round 5, item 3): it asserts the FIXED order and the real
+    20-slot cap. The counterfactual (`in result order a run with 24 org
+    failures plus one real graph failure persisted 20 org entries and no graph
+    cause at all, while graph_totals.errors still counted the graph failure`)
+    was measured by REVERTING the ordering on a copy of the tree — mutation
+    provenance, not an assertion made here. Stating it as pinned would credit
+    this test with evidence it does not produce.
+
+    This pins the fix: graph-scope entries sort ahead of org-scope ones, so no
+    number of org failures can displace a graph cause from the cap.
+    """
+    if shared_proj is None:
+        pytest.skip("shared_proj unavailable — no URI and no embedded backend")
+    # 24 extra orgs through the fixture's ONE batched query site — a per-org
+    # `reg.query` loop here is an untyped-receiver site the ratchet reds.
+    # `team_x` sorts last, so it is the worst case for a result-ordered cap.
+    proj = _make_env(None, shared_proj,
+                     extra_orgs=tuple(f"aaa{i:02d}" for i in range(24)))
+    store = MemoryStorage()
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+
+    def fake_sweep_org(*args, **kwargs):
+        org_id = kwargs.get("org_id")
+        if org_id == "team_x":
+            return {"status": "error", "org_id": org_id, "graphs": {
+                "default": {"status": "error", "org_id": org_id,
+                            "graph_id": "default", "error": "graph dump failed",
+                            "streak": 1}}}
+        return {"status": "error", "org_id": org_id,
+                "error": "team lock busy past the timeout"}
+
+    monkeypatch.setattr(backup_sweep, "_sweep_org", fake_sweep_org)
+    res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                           config=_config())
+    assert res["graph_totals"]["errors"] == 25, res["graph_totals"]
+    assert res["graph_totals"]["org_error_count"] == 24, res["graph_totals"]
+    rolled = json.loads(store.download(OPS_STATE_KEY))
+    persisted = rolled["graph_failures"]
+    assert len(persisted) == 20, len(persisted)
+    # The P2: the single graph cause must survive the cap.
+    graph_entries = [f for f in persisted if f.get("scope") != "org"]
+    assert [f.get("graph_id") for f in graph_entries] == ["default"], persisted
+    # R3: a per-graph entry keeps its shape — no `scope` key, `graph_id` present.
+    assert "scope" not in graph_entries[0], graph_entries[0]
+    assert graph_entries[0]["org_id"] == "team_x"
+    # #12136 review P3: the cap is a PERSISTENCE bound only, so the returned
+    # list is the persisted sequence, uncapped — one run, one order.
+    returned = res["graph_failures"]
+    assert len(returned) == 25, len(returned)
+    assert returned[:20] == persisted, returned[:20]
+
+
+def test_clean_sweep_rollup_shape_is_unchanged(shared_proj):
+    """The sibling rule: `org_error_count` is carried ONLY when it is non-zero.
+
+    `graph_totals` has historical fixtures and a documented meaning for
+    `errors`; a clean sweep must keep the exact shape it always had, or every
+    reader of `last_sweep` silently gains a key it does not know.
+    """
+    if shared_proj is None:
+        pytest.skip("shared_proj unavailable — no URI and no embedded backend")
+    proj = _make_env(None, shared_proj)
+    store = MemoryStorage()
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                           config=_config())
+    assert res["status"] == "backed_up", res
+    assert res["graph_totals"] == {"attempted": 1, "backed_up": 1,
+                                   "errors": 0}, res
+    rolled = json.loads(store.download(OPS_STATE_KEY))
+    assert rolled["graph_totals"] == {"attempted": 1, "backed_up": 1,
+                                      "errors": 0}, rolled["graph_totals"]
+
+
+def test_org_level_transport_teardowns_keep_their_cause_class(shared_proj,
+                                                             monkeypatch):
+    """#12136 (round-3 review): the org arm's `error_kind` pass-through must
+    have a PRODUCER, or it is dead code that reads as coverage.
+
+    #6977's rule is that a torn-down connection is a TRANSPORT failure, never a
+    finding about the data. The per-graph arm has classified itself since that
+    issue (`_graph_read_error`); the ORG arm — where nothing of the org was even
+    attempted — did not, so the roll-up's `error_kind` branch could never fire
+    and a teardown persisted as an unclassified org error. Both org producers
+    now classify:
+
+      * `_sweep_org`'s graph-list `except` (the read that resolves an org's
+        graphs — a network read, the likeliest teardown of all);
+      * the raised-per-org-sweep handler in `run_backup_sweep`.
+
+    Both are exercised here and asserted on the PERSISTED copy, because that is
+    what `/status` publishes and what an operator triages from.
+    """
+    if shared_proj is None:
+        pytest.skip("shared_proj unavailable — no URI and no embedded backend")
+    proj = _make_env(None, shared_proj, extra_orgs=("team_w", "team_y"))
+    store = MemoryStorage()
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    real_sweep_graph_list = backup_sweep._sweep_graph_list
+    real_sweep_org = backup_sweep._sweep_org
+
+    def torn_down_sweep_graph_list(registry, org_id):
+        if org_id == "team_w":
+            # FIXTURE FIDELITY (#14996 review round 3): the REAL
+            # `_sweep_graph_list` cannot raise a bare transport error — every
+            # read it makes (`org_graph_name`, `enumerate_org_graphs`) wraps the
+            # failure in `RuntimeError(...) from e`. So this arm's classifier is
+            # reached only through `is_instance_unavailable`'s `__cause__` walk;
+            # raising the bare exception here would keep the test green even if
+            # that walk regressed, i.e. even after the failure it exists to
+            # catch. Model the real raise.
+            raise RuntimeError(
+                f"team-graph enumeration failed for {org_id}: reset"
+            ) from ConnectionResetError(104, "Connection reset by peer")
+        return real_sweep_graph_list(registry, org_id)
+
+    def torn_down_sweep_org(*args, **kwargs):
+        if kwargs.get("org_id") == "team_y":
+            raise ConnectionResetError(104, "Connection reset by peer")
+        return real_sweep_org(*args, **kwargs)
+
+    monkeypatch.setattr(backup_sweep, "_sweep_graph_list",
+                        torn_down_sweep_graph_list)
+    monkeypatch.setattr(backup_sweep, "_sweep_org", torn_down_sweep_org)
+    res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                           config=_config())
+    assert res["graph_totals"] == {"attempted": 1, "backed_up": 1,
+                                   "errors": 2, "org_error_count": 2,
+                                   "orgs_enumerated": 3}, res
+    org_entries = [f for f in res["graph_failures"] if f.get("scope") == "org"]
+    assert [(e["org_id"], e.get("error_kind"), e.get("resolution"))
+            for e in org_entries] == [("team_w", "transport", True),
+                                      ("team_y", "transport", None)], org_entries
+    rolled = json.loads(store.download(OPS_STATE_KEY))
+    assert rolled["graph_failures"] == org_entries, rolled["graph_failures"]
 
 
 def test_sweep_wrong_dialect_is_loud_not_no_teams(shared_proj, monkeypatch):
@@ -3085,6 +4884,50 @@ def test_sweep_mirror_failure_is_loud_and_primary_survives(shared_proj):
         assert [k for k in prim_keys if k.endswith("dump.enc")]
         # and the streak is recorded so /status surfaces the breach
         assert res["graph_error_streaks"].get("team_x:default") == 1
+
+def test_sweep_mirror_failure_does_not_claim_the_baseline_advanced(shared_proj,
+                                                                 caplog):
+    """#12136 (review P2): "baseline advances" is a claim about PERSISTED state.
+
+    The accept-path migration/definition-change lines used to be logged before
+    the #2319 mirror leg, which returns `_graph_read_error` on a copy/verify
+    failure WITHOUT writing state. A legacy baseline carrying `EpMeta` plus a
+    dead mirror therefore logged "archive kept, baseline advances" hourly while
+    the baseline was untouched — so the same breach re-detected every sweep and
+    the log contradicted the response (`_graph_read_error` carries no
+    `label_drift_structural_migrated`).
+
+    The claim now sits after `_write_json`, so a mirror failure logs nothing
+    about advancing and the baseline still carries the structural entry.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store = MemoryStorage()
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 1,
+                "label_counts": {"Point": 1, "EpMeta": 1},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(
+            db=proj.db, registry=reg, storage=store, config=_config(),
+            mirror=_FailingMirrorStorage(),
+        )
+        assert res["results"]["team_x"]["graphs"]["default"]["status"] == "error"
+        assert not [r for r in caplog.records
+                    if "archive kept, baseline advances" in r.getMessage()], (
+            "the sweep abandoned before the state write and still claimed the "
+            "baseline advanced")
+        # …and the baseline is untouched, so the claim would have been false.
+        prior = json.loads(store.download(
+            _graph_state_key("team_x", "default")))
+        assert prior["label_counts"].get("EpMeta") == 1, prior
+
 
 # ── #2317 scheduled-restore-drill archive selection (pure storage) ──────────
 

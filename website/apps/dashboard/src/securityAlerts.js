@@ -24,17 +24,23 @@
 //                        the account's state changed, a human acted, or an
 //                        authenticated credential event (a new-country sign-in)
 //                        occurred. Only this register carries incident framing.
-//   * REGISTER_ACTIVITY — a detector MEASURED a rate and changed nothing.
-//                        Muted, no verb, no instruction.
+//   * REGISTER_ACTIVITY — a detector MEASURED a rate and DISABLED nothing.
+//                        It may still MARK what it measured (`flagged_at`,
+//                        which `/v1/team` renders as status "flagged") — #14687
+//                        moved `flag`/`review_needed` here, and a `flag` row
+//                        DOES write that column, so "changed nothing" is the
+//                        one claim this register cannot make. Muted, no verb,
+//                        no instruction.
 //
 // An entry with no (or an unknown) `register` is treated as ACTIVITY. That
 // default is fail-quiet on purpose: incident framing is a claim that something
 // happened, and an unrecognised row cannot support that claim.
 //
 // Kept as pure derivations so `node --test` can execute the decisions without a
-// React renderer; the panel that renders them is `securityAlertsPanel.jsx`
-// (vitest + jsdom) and the copy lives here, once, so the render and the tests
-// cannot disagree about it.
+// React renderer; the surface that renders them is `notificationPanel.jsx`
+// (#14686 — the notifications menu; before it, `securityAlertsPanel.jsx`), and
+// the copy lives here, once, so the render and the tests cannot disagree about
+// it.
 
 export const REGISTER_ALERT = 'alert'
 export const REGISTER_ACTIVITY = 'activity'
@@ -57,9 +63,21 @@ export const ACTIVITY_HEADING = 'Recent activity'
 // `suspend` row on an Organization that IS suspended — telling that customer
 // nothing was locked is the one thing the appeal flow exists to contradict
 // (round-23 review finding). "by them" is what makes the clause true.
+//
+// ⛔ #14687 removed "not actions taken on your account" and the clause is scoped
+// to ENFORCEMENT instead. That clause was TRUE while `flag`/`review_needed` were
+// rescued into the incident register (`INCIDENT_BY_DEFINITION` below) — no
+// state-writing row ever reached this one. The register split is what makes them
+// activity rows, and a `flag` row DOES write `organizations.flagged_at`
+// (`abuse.py::flag_org`), which `/v1/team` renders as `status: "flagged"` and
+// `main.jsx` draws as the "⚠ flagged" badge — on THIS screen. "Not actions taken
+// on your account" beside that badge denies a state the header displays, which is
+// the same false-claim class as "nothing was changed". What is true is narrower
+// and is what this says: nothing was disabled, throttled or locked.
 export const ACTIVITY_LEAD =
-  'Rate signals from our abuse detectors. These are measurements, not actions ' +
-  'taken on your account — nothing was disabled, changed or locked by them.'
+  'Rate signals from our abuse detectors. These are measurements, not ' +
+  'enforcement on your account — nothing was disabled, throttled or locked ' +
+  'by them.'
 
 export const ALERTS_HEADING = 'Security alerts'
 export const ALERTS_LEAD =
@@ -121,17 +139,27 @@ export const ALERTS_UNAVAILABLE = "Could not read this Organization's alert "
 //: BOTH lands in the quiet register, so a type added later is never
 //: incident-framed by accident. This list only rescues the types where the
 //: incident reading is certain.
+//:
+//: #14687 removed `flag` and `review_needed` from it, because the product's own
+//: definition of those two changed: they are re-derived rate MEASUREMENTS (see
+//: `ALERT_REGISTER_OF` in `tortoise/abuse.py`), nothing punitive has ever followed
+//: them, and the server now stamps them `activity`. Keeping the rescue here would
+//: have made the mixed-deploy window render a rate as an incident — the exact
+//: framing the register split exists to remove — and the quiet reading is TRUE for
+//: them in either version: nothing is DISABLED by them (`flagged_at` is set, which
+//: is why the lead below says "disabled, throttled or locked" and not "changed").
+//: `suspend` and `auth_ip` stay:
+//: an older API emitted those only for real state changes, and mis-framing one of
+//: those is the direction that must never happen.
 const INCIDENT_BY_DEFINITION = new Set([
   'suspend',
-  'flag',
-  'review_needed',
   'auth_ip',
 ])
 
 //: The reverse race is NOT covered and cannot be: when the API deploys first,
 //: the OLD dashboard reads the new feed and still renders its own heading and
-//: lead, so a row saying "This is informational; nothing was changed" can sit
-//: under "Revoke any key you don't recognize" until Pages catches up. Stated
+//: lead, so a row saying "This is informational; it did not change anything"
+//: can sit under "Revoke any key you don't recognize" until Pages catches up. Stated
 //: rather than hidden — the server copy is the half that can be fixed by
 //: shipping, and the window is self-healing (same merge, minutes).
 
@@ -221,6 +249,41 @@ export function episodeRangeLabel(alert) {
     ? `${time(first)} → ${time(last)}`
     : `${first.toLocaleDateString()} ${time(first)} → ${last.toLocaleDateString()} ${time(last)}`
 }
+
+// ── #14686: RESIDUE ────────────────────────────────────────────────────────
+//
+// ⛔ THE NAMES BELOW, NOT "everything below this line": `feedStateOf` sits below
+// too and is LIVE (`main.jsx` imports it and parses the feed with it). A blanket
+// positional claim in the one note whose purpose is to let a lane delete dead copy
+// is how live copy gets deleted.
+//
+// These exports lost their only production consumer when the
+// two-register panel (`securityAlertsPanel.jsx`, deleted) became the notifications
+// ledger: `ALERTS_HEADING`/`ALERTS_LEAD`/`ACTIVITY_HEADING`/`ACTIVITY_LEAD`,
+// `ACKED_CHIP`/`ACK_BUTTON`, `SHOW_OLDER`/`HIDE_OLDER`,
+// `NOTHING_RECENT`/`ALL_RECENT_ACKED`, `isCurrent`, `groupAlerts`, `isEmptyFeed`.
+// They are NOT reachable from any render — a reader looking for the copy a
+// customer sees must read `notificationLedger.js` (the ledger's copy) and the
+// server's `_alert_dict` (the per-row sentences), not this file's headings.
+//
+// ⛔ TWO CLASSES, SAID APART, because only one of them is safe to delete blind.
+// `ALERTS_HEADING`/`ALERTS_LEAD`/`ACTIVITY_HEADING`/`ACTIVITY_LEAD`, `isCurrent`,
+// `groupAlerts` and `isEmptyFeed` are still ASSERTED by this file's suite, so
+// deleting them reds a test and the deleter finds out.
+// `ACKED_CHIP`/`ACK_BUTTON`/`SHOW_OLDER`/`HIDE_OLDER`/`NOTHING_RECENT` and
+// `ALL_RECENT_ACKED` are referenced by NOTHING at all — no render and no test —
+// so they are deletable blind (verified: the only hits for each name in the repo
+// are its own declaration and this note). `ACK_PENDING` left this list entirely:
+// the ack button's pending label now imports it, so it has a live consumer.
+// A single sentence for both classes is how this note used to read — "kept only
+// because their tests still assert them" was false for the six a lane would act
+// on, which is the "export with coverage" illusion the note exists to dispel
+// (#14694 review P2).
+//
+// This note exists so a lane can tell DEAD COPY from live copy instead of
+// trusting that an export with passing tests is in use; deleting them is a copy
+// review (the register distinction they encode is now a per-row chip), not a
+// mechanical remove.
 
 /**
  * Split the feed into the two registers, each further split into what renders

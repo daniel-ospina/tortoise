@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
+import logging
 import os
 import threading
 import uuid
@@ -815,6 +816,59 @@ def test_the_divergence_guard_still_REFUSES_a_caller_held_ordinal(
     assert after.get("write_failed", 0) == before.get("write_failed", 0) + 1
 
 
+def test_the_record_only_divergence_names_nothing_to_compare_or_restore(
+        monkeypatch, caplog):
+    """#11783 review — the SKIP branch of the divergence WARN is pinned.
+
+    `journal_skipped` does NOT imply `seq is None` at the door: only `live_write`
+    enforces that (`live_write.py:650`). So a DIRECT caller can pass both and land
+    on this arm with no journal line in existence — and the WARN must then say
+    so, because "compare the two readings", `seed --journal` and "RESTORE THE
+    JOURNAL" all presuppose a line this write never had.
+
+    What this leg adds over
+    `test_record_searchkeys_10620.py::test_the_divergence_arm_prescribes_no_journal_repair_on_the_record_only_arm`
+    (which already reds if the branch is reverted) is the two phrases that
+    sibling does not pin: that the ordinal is stated NOT to be a journal position,
+    and that the journaled arm's "the journal holds the record at position" is
+    absent. It is a second, independent reader of the same behaviour, not the
+    only one.
+    """
+    monkeypatch.setattr(rw, "_live_write_verdict",
+                        lambda **_kw: (None, ("org", "graph"), None))
+    conn = _GuardConn()
+    monkeypatch.setattr(rw, "_default_connect", lambda _dsn: conn)
+
+    def _write_records(records, **kwargs):
+        # The counter issues 10 while the caller holds 9.
+        return SimpleNamespace(applied=True, first_seq=10, last_seq=10,
+                               connection=conn, statements=1, events=1,
+                               written_bytes=1, written_rows=1)
+    monkeypatch.setattr(rw, "write_records", _write_records)
+
+    with caplog.at_level(logging.WARNING, logger=rw.__name__):
+        result = rw.write_live_record(RECORD, durable=True, seq=9,
+                                      tenant=("org", "graph"),
+                                      journal_skipped=True)
+
+    assert result is not None and result.refusal == "write_failed", (
+        "a caller-held ordinal that disagrees with the counter still refuses on "
+        f"the skip arm — got {None if result is None else result.refusal!r}"
+    )
+    message = "\n".join(r.getMessage() for r in caplog.records)
+    assert "is not a journal position" in message, (
+        "on the record-only arm the passed ordinal is NOT a journal position "
+        f"and the WARN must say so — got: {message}"
+    )
+    assert "the journal holds the record at position" not in message, (
+        f"there is no line for it to hold: {message}"
+    )
+    assert "RESTORE THE JOURNAL" not in message, (
+        "RESTORE THE JOURNAL presupposes a journal this write never had — the "
+        f"repair path must be flag-conditioned too: {message}"
+    )
+
+
 def test_the_guard_still_COMPARES_on_the_source():
     """The supplement: the comparison is spelled with `seq is not None`.
 
@@ -1086,7 +1140,7 @@ def test_a_rebuild_is_refused_where_the_record_owns_the_ordinal(monkeypatch,
         "cut-over graph, so an operator sent looking for one finds nothing")
     # ⛔ AND THE INSTANT IT NAMES IS THE FLAG ROLL, NOT `arm` (PR #14081 review,
     # P2). `record_writer.record_owns_position` bails on `record_live_allocate()`
-    # BEFORE it reads the row (`record_writer.py:2852`; the row read is `:2870`),
+    # BEFORE it reads the row (`record_writer.record_live_allocate`, before the cursor row is read),
     # and the documented cutover order arms every graph FIRST and rolls the box
     # flag afterwards
     # (`live_write.py:105-109`) — so the arm→roll window is normal and the file
@@ -1174,7 +1228,7 @@ def test_every_surface_that_names_the_freeze_point_names_the_flag_roll():
     any site to `it stops at the cutover instant` (or the refusal to `as of the
     arming point`, or the evidence record to `a graph as of the arming point`)
     reds this leg. `record_owns_position` bails on `record_live_allocate()`
-    before it reads the row (`record_writer.py:2852`; the row read is `:2870`),
+    before it reads the row (`record_writer.record_live_allocate`, before the cursor row is read),
     and the documented order arms every graph first and rolls the flag
     afterwards (`live_write.py:105-109`), so the arm→roll window is normal and
     the file still grows in it.

@@ -71,6 +71,17 @@ ROUTED_NAMESPACES: dict[str, dict[str, str]] = {
     # `test_namespace_literals_guard_passing_or_routed` on the `test-slow (e)`
     # shard, which is how it was found (the module landed in `516af8e42`).
     "test_10180_promote_default_graph.py": {"registry": "prod-coupled"},
+    # #14593: `_seed_registry` (tests/test_14592_read_parity.py) builds a REAL
+    # embedded registry (`ha._make_sdk(namespace="registry")`) because every route
+    # in that module resolves its org through `get_current_org`'s REGISTRY branch
+    # — an org that exists nowhere is refused before any read, so the fixture has
+    # to mint the Team row in the store the resolver actually opens. The literal IS
+    # the namespace that branch resolves in production, so a `test_*` rename would
+    # seed a graph the resolver never reads and every route would 403/500 over
+    # nothing — the same `prod-coupled` class as the row above. The db_path is
+    # tmp_path-bound (`TORTOISE_DB_PATH` per test), so the shared-graph hazard is
+    # closed by the redirect's per-path derivation, not by a rename.
+    "test_14592_read_parity.py": {"registry": "prod-coupled"},
     # #10015 row 28: the account-read fixtures build a REAL embedded registry
     # (`TortoiseSDK(db_path=..., namespace="registry")`) because the behaviour
     # under test is `quota.resolve_org_limits`' REGISTRY resolution — the
@@ -87,6 +98,18 @@ ROUTED_NAMESPACES: dict[str, dict[str, str]] = {
     # `test_namespace_literals_guard_passing_or_routed` on the `test-slow (a)`
     # shard at lines 41/50/249/258, which is how it was found.
     "test_10015_organisation_account.py": {"registry": "prod-coupled"},
+    # #8694: the cascade file builds a REAL embedded registry
+    # (`TortoiseSDK(db_path=..., namespace="registry")`) because the behaviour under
+    # test IS the delegated-key lineage: it mints a parent, mints a child of it,
+    # revokes the parent and then drives the registry door (`_apikey_verify` /
+    # `get_current_org` / `DELETE /v1/team/keys`) to measure what the child can still
+    # reach. The chain lives in `created_by_key_id`, so the keys must sit in the SAME
+    # namespace the registry lane resolves in production — `hosted_api._make_sdk(
+    # namespace="registry")` — or the test seeds a graph nothing reads and passes over
+    # nothing. The `prod-coupled` class, same shape as the #10180 row above; the org and
+    # key ids are run-unique and the DB is `tmp_path`-bound, so the shared-graph hazard
+    # is closed by the redirect's per-path derivation rather than by a rename.
+    "test_key_revocation_cascade_8694.py": {"registry": "prod-coupled"},
     # #12943: the MCP-door test provisions the `:Team` node the MCP lane's quota
     # resolution reads. It MUST be the `registry` namespace: the tool refuses
     # `Team '<id>' not found in registry` before any SDK is built, and the graph
@@ -2260,20 +2283,33 @@ def test_ci_runs_the_embedded_only_marker_selection():
 # registry is a floor, not a proof.
 PLATFORM_GATED_TESTS: dict[str, str] = {
     "test_reap_redislite_orphans.py": (
-        "#10502. Two tests here are Linux-only (`sys.platform` skipif) because "
-        "they read `/proc/<pid>/comm` and `/proc/<pid>/cmdline` from a REAL child "
+        "#10502. Three tests here carry a `sys.platform` skipif, in two "
+        "dependency classes. Two are Linux-only because they read "
+        "`/proc/<pid>/comm` and `/proc/<pid>/cmdline` from a REAL child "
         "process — that is how the wrapper-exec'd `argc == 1` shape is proved "
         "end-to-end (`test_a_real_argv0_wrapper_process_is_enumerated`) and how a "
         "non-UTF-8 `comm` is proved not to abort the scan "
-        "(`test_a_non_utf8_process_name_cannot_kill_the_run`). Every CI job is "
-        "ubuntu-latest, so CI DOES execute both; what no CI job executes is the "
-        "same two shapes on a host without `/proc`, i.e. the `ps -eo "
-        "pid=,comm=,args=` identity branch. That branch has seam-level tests only "
+        "(`test_a_non_utf8_process_name_cannot_kill_the_run`). The third, "
+        "`test_argv0_stand_in_selection_rejects_both_hazards`, never reads "
+        "`/proc`: it pins the two guards of `_argv0_stand_in_source()`, which "
+        "needs a candidate that is BOTH a real shell and a plain ELF regular "
+        "file — macOS ships Mach-O and has no `/bin/dash`, so the helper would "
+        "refuse and red there, and the row skips instead. Every CI job is "
+        "ubuntu-latest, so CI DOES execute all three; what no CI job executes is "
+        "the same two shapes on a host without `/proc`, i.e. the `ps -eo "
+        "pid=,comm=,args=` identity branch — and, from the second class, the two "
+        "guards that row pins are pinned only on a box that can supply a "
+        "plain-ELF shell. That branch has seam-level tests only "
         "(`test_the_ps_branch_identifies_by_comm_and_parses_every_shape`, which "
         "forces `_iter_proc_inventory` onto it with a synthetic `ps` snapshot): "
         "the parsing and the census arithmetic are pinned, but the real macOS "
         "observation is not, so a green Linux leg says nothing about a macOS "
-        "runner's view of the same servers."
+        "runner's view of the same servers. (#14287 review: this entry read 'Two "
+        "tests here are Linux-only … because they read /proc', which the third, "
+        "non-`/proc` gate made false. The registry is keyed by FILE — a second "
+        "gated test in a registered file is covered by the entry already there — "
+        "so nothing scans the count or the reasons and this sentence is the only "
+        "place that carries them.)"
     ),
     "test_fork_safety_3845.py": (
         "#3845 producer + MUTATION PROOF. `_build_holder()` skips unless "

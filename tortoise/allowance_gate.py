@@ -234,6 +234,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from .cost_dimensions import by_name as _declared_dimension
+from .pricing import tier_display_name as _tier_display_name
 from .quota import (
     OrgNotFoundError,
     QuotaCheckError,
@@ -262,6 +263,7 @@ __all__ = [
     "carry_resolved_allowances",
     "clear_cache_fold_denial",
     "enforce_allowances",
+    "read_dimension",
     "reset_signal_state_for_tests",
     "unarmed_served_counts",
 ]
@@ -1763,6 +1765,40 @@ def _warn_at_cap(dim: AllowanceDimension, org_id: str, used: float,
         AT_CAP_WARNING, org_id, dim.dimension, used, allowance, refuse_at)
 
 
+def _plan_phrase(limits: Mapping[str, Any]) -> str:
+    """``" on the Builder plan"`` — the tier named as the CUSTOMER was sold it.
+
+    ⛔ THE IDENTIFIER IS NOT THE NAME (#4336, owner-filed, landed 2026-09-21):
+    *"The tier previously called **Pro** is presented to users as **Builder**.
+    The internal tier key stays ``pro``."* This refusal is the ONE sentence in
+    which a paying tenant reads its own plan's name, and it rendered the raw
+    identifier — measured on the deployed graph (#13526: *"102 MB **on the pro
+    plan**, used 329"*), i.e. exactly the drift
+    :func:`pricing.tier_display_name` exists to prevent. ``pro`` is a data value
+    in the control plane, not a word any customer bought.
+
+    ⚠️ A RESOLVER FAULT MUST NOT TURN THIS REFUSAL INTO A 500 (#3981). The
+    caller refuses the write either way; if the display-name map cannot be
+    resolved (``pricing.json`` declaring a tier that ``TIER_DISPLAY_NAMES`` does
+    not label, which ``tier_display_names`` raises for BY DESIGN so it cannot
+    ship as a rendered page), the plan clause is DROPPED and the fault is
+    reported to the operator — never a new user-facing failure over our own
+    artifact state, and never the raw identifier rendered as a plan name.
+    """
+    tier = limits.get("tier")
+    if not tier:
+        return ""
+    try:
+        name = _tier_display_name(str(tier))
+    except KeyError:
+        _logger.error(
+            "allowance refusal cannot name the plan: pricing declares a tier "
+            "with no display name (%r) — the plan clause is omitted (#4336)",
+            tier)
+        return ""
+    return f" on the {name} plan"
+
+
 def _reading(dim: AllowanceDimension, org_id: str,
              meters: Mapping[str, Callable[[str], MeterReading | None]] | None,
              *, observed_only: bool) -> MeterReading | None:
@@ -2004,6 +2040,81 @@ def enforce_allowances(
         raise
 
 
+def read_dimension(dimension: str, org_id: str) -> MeterReading | None:
+    """ONE declared dimension's metered reading for ``org_id`` — READ-ONLY.
+
+    The gate's own instrument, exposed for a consumer that must agree with the
+    gate WITHOUT gating anything: the capacity notices (#13998) report
+    "{n}% of the capacity included in your plan", and a second meter there would
+    be a second answer to one question — the disagreement that notice exists to
+    make impossible.
+
+    ⛔ NOT A GATING API. It never refuses, never raises for a meter failure, and
+    never signals: a caller that must not guess gets ``None`` and says so. It
+    also cannot be used to bypass a cap — enforcement stays in
+    :func:`enforce_allowances` and reads the meters through its own path.
+
+    ⛔ THE DIMENSION'S OWN AGE BOUND APPLIES (:func:`_stale`), because a reading
+    the gate itself will not act on must not be reported as a figure either. A
+    stale gauge describes a graph that may no longer exist — the gate treats it as
+    UNARMED (#13102 P0-1) — and a customer-facing notice built on it would state
+    "you are at 100 %" from a number nobody can defend, on a one-shot send that
+    cannot be corrected (#14038 review, P2: measured — a 5-day-old 110 MB reading
+    against a 102 MB allowance produced a 100 % notice while the gate's own
+    `_stale` verdict was True). An unterminated/unparseable `measured_at` counts
+    as stale, the same rule `_stale` applies.
+
+    ``None`` means NO USABLE READING, and it deliberately folds three states that
+    a *gating* decision must keep apart (``ABSENT`` — nobody has measured this
+    window yet / a meter fault / a dimension with no meter). A consumer that
+    needs the distinction asks the meter itself; one that must not guess does not
+    need it, because all three mean "do not state a figure".
+
+    Raises ``KeyError`` for an undeclared dimension name — the same loud failure
+    ``_dimension`` gives at import, so a typo cannot silently read nothing.
+    """
+    declared = {dim.dimension: dim for dim in DIMENSIONS}
+    dim = declared[dimension]
+    meter = dim.meter
+    if meter is None:
+        return None
+    try:
+        reading = meter(org_id)
+    except MeterUnavailable as e:
+        _logger.warning(
+            "allowance read (no refusal): team=%s dimension=%s has no usable "
+            "reading (%s)", org_id, dim.dimension, e)
+        return None
+    except Exception:
+        _logger.warning(
+            "allowance read (no refusal): team=%s dimension=%s meter raised",
+            org_id, dim.dimension, exc_info=True)
+        return None
+    if reading is None or reading is ABSENT:
+        return None
+    if not isinstance(reading, MeterReading):
+        # The SAME type gate the gating path carries (see `_enforce_each_dimension`):
+        # a meter returning anything else — a bare number, a SimpleNamespace missing
+        # a field — reaches `_stale` below and escapes as a bare `AttributeError`,
+        # which contradicts this function's own "never raises for a meter failure"
+        # and loses the `no-reading` reason the notices exist to log (#14038 review,
+        # P3: measured with the `graph_storage` meter replaced by
+        # `lambda org: 90.0` — `read_dimension` raised instead of returning None).
+        _logger.warning(
+            "allowance read (no refusal): team=%s dimension=%s meter returned "
+            "%s, not a reading — reporting NO reading",
+            org_id, dim.dimension, type(reading).__name__)
+        return None
+    if _stale(reading, dim):
+        _logger.warning(
+            "allowance read (no refusal): team=%s dimension=%s has a reading "
+            "older than its %ss bound (measured_at=%r) — reporting NO reading",
+            org_id, dim.dimension, dim.stale_after_seconds,
+            reading.measured_at)
+        return None
+    return reading
+
+
 def _enforce_each_dimension(
         limits: dict, *, org_id: str, resource: str,
         meters: Mapping[str, Callable[[str], MeterReading | None]] | None,
@@ -2119,8 +2230,7 @@ def _enforce_each_dimension(
                 # instrument measured its dispersion, the refusal states it and
                 # says why the threshold sits where it does; where it did not, the
                 # refusal says the error is UNMEASURED rather than inventing one.
-                tier = limits.get("tier")
-                plan = f" on the {tier} plan" if tier else ""
+                plan = _plan_phrase(limits)
                 if reading.low is None or reading.spread is None:
                     basis = ("this figure is an ESTIMATE whose sampling error is "
                              "UNMEASURED (the reading comes from a single "

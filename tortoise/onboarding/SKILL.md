@@ -101,7 +101,7 @@ Branch on what you find:
 | `completed_steps` already contains `harness-connected` | Tell the user their agent is already connected; stop (idempotent). Post-completion re-entry is a no-op — the onboarding tools retire from tools/list once the org completes. |
 | `restart_pending` is the boolean `true` (`completed_steps` has `connection-written` but not `harness-connected`) | The MCP config is already WRITTEN — the file is on disk; only the restart verification is outstanding. Do **NOT** re-walk §2–§3 (and do not re-litigate the collision protocol against a config that already holds the answer). Confirm the config is intact, tell the user to relaunch from a NEW shell, then proceed to §4. |
 | `restart_pending` is `'unavailable'` | The server could not read the graph. This is NEITHER "pending" NOR "not pending" — a graph outage must never be read as "the config is already written". Re-read before acting, and do not tell the user the config is written. |
-| `fork` is `null` (never chosen) | **Do NOT guess or persist a fork** — the fork card is a human decision, once per organization (presentation fork, never a billing gate). Tell the user the fork card is waiting in the dashboard wizard and re-read the state after they choose. |
+| `fork` is `null` (never chosen) | **Do NOT guess or persist a fork** — the fork card is a human decision (presentation fork, never a billing gate). Tell the user the fork card is waiting in the dashboard wizard and re-read the state after they choose. The answer is **changeable while setup is unfinished** (#14907 stage 6 — the server accepts a different value until the Organization is complete, and for any org that did not INHERIT its fork: a compact org's inherited answer is final), so if the user changes their mind, that is a normal edit on the card, not an error: point them at it rather than claiming the choice is permanent. |
 | `fork` is `'build'` | Connect as usual; the build fork completes on the two acts the server OBSERVES — `harness-connected` + `first-points-filed` — never on a catalog render, and not decide-based — so no decide nudge is required later. |
 | `fork` is `'self'` | Connect as usual; the decide nudge (section 4) applies later. |
 | First connect on a fresh org | Proceed to section 2. |
@@ -162,6 +162,55 @@ mode → teach-human fallback).
 > (daemon + FalkorDB sidecar); embedded without Docker is the EVAL-ONLY
 > fallback, never a setup you present as durable. **Hosted? Skip to §3b**
 > (the dashboard universal command + per-harness rows).
+
+### One command first (preferred — #14607)
+
+Before any of the hand-written steps below, try the installer. It does what the
+comparables do (installer + hooks + skill, with the MCP as the *deep* surface)
+and it **verifies with a live call** instead of leaving the agent to discover a
+broken config by failing to use it:
+
+```bash
+tortoise onboard --harness pi        # claude | cursor | pi  (codex: see below)
+```
+
+⚠️ `--harness codex` is **refused by name**, not silently botched: Codex reads
+TOML (`~/.codex/config.toml`), and this installer writes JSON configs only — a
+JSON document there would leave Codex unable to parse the file while the install
+reported success. The refusal prints the `[mcp_servers.tortoise]` table to paste,
+and the Codex sections below are the hand path.
+
+It registers the MCP as the **credential-free bridge**
+(`python3 -m tortoise.mcp_bridge`), so the config carries no `${VAR}` to expand
+and nothing to go stale; it installs the capture + per-turn recall seam; and it
+writes the two MCP-first sentences into `AGENTS.md`/`CLAUDE.md` — **as a diff you
+can see, idempotently, reversible with `--uninstall`**. It refuses to write those
+sentences while the MCP does not verify, because instructing an agent to use a
+door that does not open is the silent fallback they exist to end.
+
+Useful flags: `--verify` (change nothing, print the verdict), `--dry-run` (show
+every planned write), `--scope` — `auto` (the default: the layer the loader that
+ACTUALLY RUNS reads unconditionally; on `pi` that is `~/.pi/agent/mcp.json` for the
+built-in and `.mcp.json` / `~/.pi/agent/.mcp.json` for the `mcp-client` extension),
+`project` (force the repo's own file, reviewable in a diff), or `user` (force the
+harness's global catalog). ⛔ A green `--scope user` install on a pi whose built-in
+loader is the one running wrote `~/.pi/agent/.mcp.json`, which nothing reads — that
+is #14904, and why `auto` exists. Also `--no-hooks`, `--no-instructions`.
+
+**When the MCP does not load, ask the product why — not a search engine:**
+
+```bash
+tortoise mcp-status          # ONE line: the class, the layer, and the fix
+tortoise mcp-status --json   # {status, detail, fix, source, exit_code}
+```
+
+Exit `0` = proven loadable · `1` = down (the class names the layer) · `3` =
+abstention (unprobed, or the config format cannot be read — never a pass). The
+classes are closed and not collapsible: `entry-absent`, `env-unset`,
+`command-missing`, `cwd-missing`, `python-lacks-tortoise`, `no-credential`,
+`endpoint-unreachable`, `auth-rejected`, `server-error`, `resolves-unprobed`,
+`probe-unknown`. `endpoint-unreachable` is a TRANSPORT failure and must never be
+read as a credential problem.
 
 ### 3a. Self-hosted install: Docker Compose + FalkorDB first (the supported path)
 
@@ -266,6 +315,13 @@ and the dashboard wizard (`website/apps/dashboard/src/harnesses.js`).
 
 ### Claude Code (self-install)
 
+> **Prefer `tortoise onboard --harness claude`** — it registers the
+> credential-free stdio bridge and verifies with a live call. The recipe below is
+> the hand path when the installer cannot run, and it uses Claude Code's own
+> `${VAR}` expansion in a header: that value is captured when the client starts,
+> so a re-minted or rotated key is not picked up until a restart, and an unset one
+> expands to an empty bearer. The bridge has neither problem.
+
 ```bash
 export TORTOISE_API_KEY=tt_YOUR_KEY   # this shell
 claude mcp add --transport http tortoise https://api.premiselabs.co/mcp/ \
@@ -356,9 +412,13 @@ by walking **up from the current directory**. Both have silent failure modes.
 Follow these four steps in order — each one is load-bearing, the first two are
 yours to execute, step 3 is a handoff to the user, and step 4 is the check.
 
-**1. Export the key to your shell profile.** Pi expands `${VAR}` from
-`process.env` **at process start**, so a missing export produces an empty
-bearer token (`Authorization: Bearer`) and a 401 — not a config error:
+**1. Export the key to your shell profile.** The **bridge reads the key from the
+environment on every request**, and a missing one is its own named refusal
+(`MCP-KEY-EMPTY`, listing the sources it read) — not a silent empty bearer. The
+old `${VAR}`-in-a-header config DID capture it at process start and send
+`Authorization: Bearer` (empty), and that mechanism is why the recipe below no
+longer uses one. Export it because every entry point reads it, not because the
+config expands it:
 
 ```bash
 # Idempotent: a bare `>>` stacks a second export on every re-run.
@@ -376,11 +436,11 @@ that alias and is still OPEN, so it is landed by the #10605 fix in
 `tortoise/mcp_client.py` and not by a change of its own — because the fleet host
 exports that name; the recipes below do not rely on it, so nothing
 here changes. Giving the MCP credential a
-different name is a legitimate policy choice (#3615) — but the committable
-`.mcp.json` (project scope) expands `${TORTOISE_API_KEY}` from `process.env`, so a
-differently-named credential that is NOT also aliased sends an empty Bearer and
-401s while every entry point above goes unauthenticated — a config-name
-mismatch that reads as an auth failure (#5153). If the profile names it
+different name is a legitimate policy choice (#3615) — but `TORTOISE_API_KEY` is the
+name the client resolves (`mcp_client.py`), so a differently-named credential that
+is NOT also aliased is simply not found: the bridge refuses by name
+(`MCP-KEY-EMPTY`) while every entry point above goes unauthenticated — a
+config-name mismatch that reads as an auth failure (#5153). If the profile names it
 separately, alias it:
 
 ```bash
@@ -412,17 +472,72 @@ entry — even one that only lives in the home/base config — run the collision
 protocol below BEFORE writing):
 
 ```json
-{ "mcpServers": { "tortoise": { "url": "https://api.premiselabs.co/mcp/", "headers": { "Authorization": "Bearer ${TORTOISE_API_KEY}" } } } }
+{ "mcpServers": { "tortoise": { "command": "python3", "args": ["-m", "tortoise.mcp_bridge"], "env": { "TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/" } } } }
 ```
 
-Pi's mcp-client expands plain `${TORTOISE_API_KEY}` (no `env:` prefix).
+(`type` may be omitted here: the harness dispatches on `command`/`url` — a `type`
+field is an agreement constraint rather than a selector, and `tortoise mcp-status`
+grades the merge the same way. Note `tortoise onboard` DOES add a `type: stdio`
+field and a `_comment` to the entry it installs, so what it writes is this block
+plus those two fields — for EVERY harness, Cursor included. ⛔ ON `pi` IT ALSO
+WRITES **`"lazy": false`** AND **`"timeoutMs": 60000`**, and those are the two
+fields that matter: `pi`'s loader merges layers per field, so a block that omits
+`lazy` **inherits `lazy: true` from a machine-level base** and the tools never
+appear at session start — that is `#14897` exactly. Pasting the block above on a
+`pi` host is therefore only complete once those two fields are added:
 
-> **Resolution order — a project `.mcp.json` SHADOWS the home config.** Pi
-> walks up from the current directory (to the git top-level) and takes the
-> FIRST `.mcp.json` it finds, falling back to `~/.pi/agent/.mcp.json`
-> (`resolveMcpJsonPath`, agent-infra #104). Writing only
-> `~/.pi/agent/.mcp.json` is therefore a silent no-op inside any repo that
-> has its own `.mcp.json` — write the PROJECT file.
+```json
+{ "mcpServers": { "tortoise": { "command": "python3", "args": ["-m", "tortoise.mcp_bridge"], "env": { "TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/" }, "lazy": false, "timeoutMs": 60000 } } }
+```
+
+⛔ **AND WHICH LOADER RUNS DECIDES WHICH FILE AND WHICH KEYS (#14904).** The two
+fields above belong to the `mcp-client` EXTENSION. pi's **built-in** loader — ON by
+default, and NOT replaced by that extension — reads a different pair
+(`.pi/mcp.json` project, `~/.pi/agent/mcp.json` user; its project layer only after
+project trust) and has no `lazy` at all: its eager key is `"exposure": "direct"`
+(the built-in default, `codemode`, leaves the tools reachable only from a script or
+`tool_search`) plus `"timeout": 60`, in SECONDS. So do not hand-paste blindly:
+`tortoise onboard --harness pi` detects the loader, writes ITS file with ITS keys
+and prints both, and `tortoise mcp-status` now refuses to green a file no running
+loader reads (`loader-ignores-file`) or a project layer that is ignored until
+project trust (`project-not-trusted`).
+
+The 60 s budget is not decoration: the hosted endpoint's measured cold start is
+~15–35 s against the client's 15 s default. Better still, let
+`tortoise onboard --harness pi` write it — the block ABOVE (without
+`lazy`/`timeoutMs`) is the portable, non-`pi` shape, and it omits `type` because
+that is the entry by hand; the only harness-specific by-hand recipe that also
+omits it is the Cursor one in `docs/quickstart-cloud.md`.)
+
+⛔ **This is the entry `tortoise onboard --harness claude` installs (plus `type`
+and `_comment`); on `pi` the installer adds `lazy: false` and `timeoutMs` to it
+(see above), and it
+is deliberately credential-free.** The older recipe here expanded
+`${TORTOISE_API_KEY}` in an `Authorization` header; that is a **capture** — the
+value is frozen at the harness's process start, an unset variable expands to an
+empty bearer the server can only answer `-32001`, and a rotated key changes
+nothing until restart. The bridge resolves the key **per request** (env →
+`./.tortoise` → `~/.tortoise/credentials.json`) and refuses a missing one by name
+(`MCP-KEY-EMPTY`). Never re-introduce `${TORTOISE_API_KEY}` into a config file —
+`docs/quickstart-cloud.md` states the same prohibition, and `docs/evidence/14607-mcp-not-loaded.md`
+records the defect it came from.
+
+> **Resolution order — BOTH layers are read, and they MERGE PER FIELD.** Pi
+> walks up from the current directory to the git top-level for the repo's
+> `.mcp.json`, AND reads `~/.pi/agent/.mcp.json` as the hub's base layer
+> (`resolveMcpConfigPaths` + `mergeMcpLayers`, agent-infra #104/#3612 — the
+> older "first file wins" shim `resolveMcpJsonPath` is a BACK-COMPAT SHIM whose
+> own docstring says it is "exactly the shape that made the base inert").
+> **The repo wins each field it SETS and inherits each field it omits**, so a
+> repo entry that sets only `timeoutMs` keeps the base's `url`/`headers`/`env`.
+> Two rules follow: (a) writing only `~/.pi/agent/.mcp.json` IS inert inside a
+> repo that declares its own `tortoise` transport field — write the PROJECT
+> file; (b) declaring a transport drops the other transport's fields (a repo
+> entry with `command` deletes the base's `url`/`headers`/`oauth`), and an
+> entry that declares BOTH `url` and `command` is ignored whole **when it is a
+> delta over an existing entry; a repo-only entry is KEPT and runs over `url`**
+> (dropping it would zero a working server). `tortoise
+> mcp-status` grades exactly this merge.
 >
 > ⛔ **Collision protocol — a `tortoise` entry already exists.** `mcpServers`
 > is a JSON object, so writing the `tortoise` key over an existing `tortoise`
@@ -434,13 +549,14 @@ Pi's mcp-client expands plain `${TORTOISE_API_KEY}` (no `env:` prefix).
 > through these five steps before writing — step 1 can stop you early if the
 > entry is already correct:
 >
-> 1. **Detect** — resolve which `.mcp.json` is EFFECTIVE first (the first one
->    found walking up from cwd, else `~/.pi/agent/.mcp.json` — a project file
->    shadows the home config), then read that file's `tortoise` entry before
->    writing. Never write blind. An entry that looks right in a SHADOWED file
->    does not count: if the effective file has no `tortoise`, the connection
->    is absent. If the effective entry already matches the intended shape
->    (same `url` AND `Authorization: Bearer ${TORTOISE_API_KEY}`), report
+> 1. **Detect** — resolve the EFFECTIVE entry first: walk up from cwd to the git
+>    top-level for the repo's `.mcp.json` AND read `~/.pi/agent/.mcp.json` as the
+>    base, then MERGE them per field (the repo wins each field it sets, inherits
+>    each field it omits — see the resolution-order note). Never write blind. A
+>    field inherited from the base DOES count: an entry that looks empty in the
+>    repo file may still be complete once merged. If the effective entry already matches the intended shape
+>    (the same `TORTOISE_MCP_URL` AND a credential-free entry — the bridge, with no
+>    `${VAR}` in any `headers`), report
 >    "already correct — no repoint needed" and STOP: no confirm, no preserve,
 >    no rewrite. Same `url` with a DIFFERENT KEY VARIABLE (e.g.
 >    `${TORTOISE_MCP_API_KEY}`) is a **policy difference, not a defect**: a
@@ -458,8 +574,9 @@ Pi's mcp-client expands plain `${TORTOISE_API_KEY}` (no `env:` prefix).
 >    and 401s (#5153), so report which of the two states you found. Only a
 >    genuinely BROKEN entry (wrong `url`, missing or headerless
 >    `Authorization`) is yours to correct — and only after the confirm gate.
->    A home/base entry is left untouched and merely shadowed, so nothing is
->    overwritten and there is no preserve step.
+>    A home/base entry is left untouched and its FIELDS are inherited where the
+>    repo entry omits them, so nothing is overwritten and there is no preserve
+>    step.
 > 2. **Report** — tell the human the existing entry's backend (its `url`, or
 >    the local stdio `command`) and its graph size when that backend is
 >    reachable (local/self-hosted: query the node count). If it is
@@ -492,8 +609,9 @@ Pi's mcp-client expands plain `${TORTOISE_API_KEY}` (no `env:` prefix).
 >    entry.
 > 5. **Write** — only now add the hosted `tortoise` entry above. Prefer the
 >    PROJECT `.mcp.json`; write the home/base config only when no project file
->    is in play, since a project file always shadows it and a home write is
->    then a silent no-op (see the resolution-order note).
+>    is in play, since a repo entry declaring a transport field wins it over the
+>    base and a home-only write is then inert for that field (see the
+>    resolution-order note).
 >
 > Preserving the prior entry does **not** certify it: a preserved local stdio
 > entry can be broken in more than one way — a wrong port or password, and the
@@ -502,8 +620,8 @@ Pi's mcp-client expands plain `${TORTOISE_API_KEY}` (no `env:` prefix).
 
 **3. Restart Pi from a NEW shell** (hand this to the user — the running Pi
 process cannot restart itself). Not `/reload`, and not a restart of an
-already-open terminal: expansion reads the **launching shell's** env, so a
-reload (or a restart that reuses the old process env) silently keeps the
+already-open terminal: the bridge **child inherits the launching process's env**,
+so a reload (or a restart that reuses the old process env) silently keeps the
 stale or absent value. Tell the user: quit Pi, open a new terminal, and start
 Pi again from it.
 
@@ -794,6 +912,67 @@ rendered from there by both this prompt and the dashboard; the same file names
 the `settings-memory-heading` anchor so a UI rename cannot silently drift the
 sentence a user reads. **Do not re-type the path anywhere** — print the render.
 
+### Stopping: TWO different actions, and they are not interchangeable
+
+An agent asked to "stop recording" MUST ask (or work out from the request) WHICH
+of the two the user means. They are different acts with different reach, and
+doing the wrong one is a silent, org-wide or machine-local surprise:
+
+| the user means | the action | where it runs |
+|---|---|---|
+| stop for the WHOLE Organization — captures are refused for every machine | `tortoise_manage_sources(action="disable", source="agent_sessions")` (CLI on hosted: `PATCH /v1/onboarding/state` with `{"session_recording": false}`) | server-side; no terminal needed |
+| stop on THIS machine — the recorder is removed locally, the Organization's setting is untouched | `tortoise record off --harness <harness>` | in a shell on that machine |
+
+- **`tortoise record off --harness <harness>`** is the local act (#14907 stage
+  5). It removes the recorder this repo installed for that harness — the hook
+  scripts and their registration entries for `claude`, the HOME-scoped
+  `hooks.json` entries for `codex` / `cursor`, or the `tortoise-capture.ts`
+  extension for `pi` — and it is the MERGE-INVERSE of `tortoise install
+  <harness>`: a foreign hook in the same event, a file that does not look like
+  ours, and the MCP config are all left untouched. It is idempotent (a
+  second run reports there was nothing to stop) and it never removes the
+  per-turn READ hook (`volunteer-turn.sh` / `tortoise-volunteer.ts`), which is a
+  separate capability installed by its own verb.
+  ⛔ ON `claude` AND `cursor` THE SEAM ALSO CARRIES A SESSION-START MEMORY
+  INJECTION HOOK, and `record off` removes it, because those two ship as ONE
+  install contract (#2122 grades the pair as one generation) and the claude
+  `SessionStart` hook also DRAINS the capture spool — leaving it behind would
+  keep filing sessions. The CLI says so in its last line, and `tortoise install
+  <harness>` puts both halves back. Tell the user that, rather than claiming only
+  recording changed.
+- **`tortoise record on --harness <harness>`** is its inverse: the same
+  CAPTURE-SEAM call `tortoise install` makes (idempotent; a re-run is the upgrade
+  path) — it does **not** install the per-turn read hook, which is a separate
+  capability (`tortoise install pi` installs both). On
+  `claude`, `codex` and `cursor` it prints one more line, because the recorder
+  is not the whole gate there: the machine must also export `TORTOISE_CAPTURE=1`
+  (see §2's consent block). `pi`'s extension install IS its opt-in, so nothing
+  further gates it. `codex` also prints the TRUST requirement (Codex will not
+  RUN an untrusted hook) and `cursor` the IDE-only limitation — so do not shorten
+  either into "recording is on" when you report back.
+- **The Settings row keeps reading `Recording` after a local stop, and that is
+  not a bug to report as one.** That word is derived from the last CAPTURE
+  RECEIPT the server saw (`session_capture_receipt_<harness>`), and
+  `tortoise record off` is a local act that makes no API call — so the server's
+  last observation stands, and no new receipt is filed by this machine until
+  recording is turned back on. Say it that way — "stopped on this machine;
+  Settings still shows the last session the server saw" — and never tell the user
+  the row will flip on its own. If they ask what WOULD change it, there are
+  exactly two server-side conditions: the Organization's recording switch goes
+  off (the row reads `Off` before the receipt is even read), or the last captured
+  session for that harness is deleted (`DELETE /v1/sessions/{id}` recomputes the
+  bucket and clears an orphaned receipt). Anything else they try locally will
+  leave the row as it is, and that is the honest answer.
+- **These are NOT MCP tools** (#14907: "we don't add it to the MCP"). Stopping a
+  recorder is a local act that needs the shell, and the dashboard's Settings row
+  hands the user the sentence to give you rather than a button that cannot reach
+  their machine.
+- **Never claim the Organization switch stopped local recording**, and never
+  claim a local removal stopped the Organization: say which one you did, and if
+  the user's meaning was ambiguous, ask before acting. `tortoise hooks status` /
+  `tortoise hooks upgrade` are internal diagnostics — do not show them to the
+  user as the way to stop anything.
+
 ## 6. Choose what Tortoise remembers (data sources — #3513)
 
 The hosted wizard asks this at step 3, before `done`. The self-hosted prompt
@@ -964,7 +1143,7 @@ connection):
    explicit, provenance-recorded starting belief: omit `credibility` and the
    system applies its standard starting belief (medium = Beta(3,1), mean
    0.75, provenance `system-default` — visible per point in
-   `tortoise_calibrate_summary`). Pass `credibility="high"` (ladder: gold /
+   `tortoise_check_confidence(calibrate=True)`). Pass `credibility="high"` (ladder: gold /
    high / medium / low / unverified) when you have a real belief — it is
    recorded as `set-by-author`. The documented flow below ranks on the FIRST
    attempt with zero undocumented calls (0 CalibrationError).

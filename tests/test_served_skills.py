@@ -141,11 +141,41 @@ KNOWN_STALE_TOOL_NAMES = {
         # tracked in #13764 (which carries the three steps and names this row as
         # the expiry), rather than fixed in a red-clearing change.
         "tortoise_delete_point",  # → tortoise_delete(dry_run=True) then tortoise_delete(confirmation=...)
+        # #11609 lane P11 (the nine envelope doors) retired these THREE forward. The
+        # mirror's invocation map and prose still name them, and the map is sha-pinned,
+        # so they are RATCHETED for the reason stated above: an edit here DRIFTS the
+        # mirror and the next `--sync` reverts it. Each name still resolves through the
+        # #3883 warning shim, whose warning names the container; re-cutting the mirror
+        # upstream SHRINKS these rows out (`analyse-for-contradictions`, `research-domain`
+        # and `tortoise-onboarding` ARE authored here and were re-pointed in this change).
+        "tortoise_search",              # → tortoise_search_knowledge(query=...)
+        "tortoise_check_structure",     # → tortoise_graph_overview(section="structure_check")
+        "tortoise_suggest_entry_points",  # → tortoise_search_knowledge(mode="entry_points", ...)
+        # ⛔ #11609 lane P12 ARCHIVED `tortoise_query` — and an archive is NOT a forward
+        # retirement: the name resolves NOWHERE (no `RETIRED_USE_INSTEAD` pointer, no #3883
+        # shim), so the mirror's FOUR uses of it (SKILL.md:338, 348, 379, 690) are BROKEN
+        # rather than redirected — unlike every other row in this map. RATCHETED anyway, and
+        # for the reason the map exists: `how-to-use-tortoise` is sha-pinned in
+        # `config/served-skills-upstream.yml`, so re-pointing it HERE drifts the mirror
+        # (`tools/served_skills_parity.py --check-local` -> DRIFT) and the next `--sync`
+        # reverts the fix. The destinations its broken lines need are the archived door's
+        # own retired pointers' (`tortoise_search_knowledge(mode="full_text"|"tag")`);
+        # re-cutting the mirror upstream shrinks this row out. ⚠️ THE PROSE IS THE LIVE HALF
+        # (a reader is told to call a name `tools/list` does not carry); the FRONTMATTER half
+        # is its sibling's — this skill's own `allowed-tools:` grants no MCP name at all,
+        # while `tortoise-file-finding`'s grants `mcp__tortoise__tortoise_query` — tracked
+        # upstream in `daniel-ospina/tortoise-skills-and-integrations#10` (this skill) and
+        # `#9` (the sibling), measured 2026-12-02.
+        "tortoise_query",              # → tortoise_search_knowledge(mode="full_text", kind=...)
     },
     "research-domain": {
         # #4282 → tortoise_graph_overview(section=...) — see the note above.
         "tortoise_audit",
-        "tortoise_overview",
+        # ⛔ `tortoise_overview` LEFT this map with #11609 lane P11: the G4 sentence that
+        # named it (`tortoise_overview(section="structure_check")`) was re-pointed to
+        # `tortoise_graph_overview(section="structure_check")`, so the name is gone from
+        # the file and the ratchet shrinks by one. `tortoise_audit` stays — no section
+        # spelling for it is part of this change.
         # #11609 Phase 2 → tortoise_review_link_candidates(kind="connections"); the
         # mirror is upstream-authored (see the note above), and the retired name
         # still resolves through the #3883 warning shim.
@@ -172,11 +202,23 @@ KNOWN_STALE_TOOL_NAMES = {
         "tortoise_create_operator",     # → tortoise_link_entities(relation, from_id, target_ids=...)
         # → tortoise_create_entity(type="point", ...); see the note at the top.
         "tortoise_create_point",
+        # #11609 lane P11 retired these two forward; sha-pinned mirror, RATCHETED (see the
+        # note above). Each still resolves through the #3883 shim, whose warning names the
+        # container.
+        "tortoise_calibrate_summary",   # → tortoise_check_confidence(calibrate=True)
+        "tortoise_check_structure",     # → tortoise_graph_overview(section="structure_check")
     },
     "tortoise-file-finding": {
         # → tortoise_create_entity(type="point", ...); see the note above.
         "tortoise_create_point",
         "tortoise_list_sources",
+        # #11609 lane P12 ARCHIVED `tortoise_query`, so the reference here is BROKEN, not
+        # redirected (an archive resolves nowhere). Sha-pinned mirror, so RATCHETED for the
+        # reason stated at the top of this map; the destination is
+        # `tortoise_search_knowledge(mode="full_text", kind="statement")`. This one is in
+        # the skill's `allowed-tools:` frontmatter as well as its prose, which is the
+        # worse half of the row — see the note on the mirror above.
+        "tortoise_query",
     },
     # #4282: `tortoise/onboarding/SKILL.md` is the ONE served skill authored in THIS repo
     # (not the external mirror), so its `check_structure`/`overview` references were
@@ -282,7 +324,10 @@ def test_1652_served_skills_name_only_advertised_tools():
         f"  pinned: {KNOWN_STALE_TOOL_NAMES}\n"
         f"  advertised: {len(live)} tools, retired: {sorted(retired)}\n"
         "A fix (or an added stale name) must update KNOWN_STALE_TOOL_NAMES — "
-        "the map is a shrinking ratchet, never a growing allowlist.")
+        "the map shrinks by default, so a row is never added for this repo's own "
+        "text; the ONE declared exception is a sha-pinned external mirror, whose "
+        "row must name the file, the destination and the upstream issue carrying "
+        "the fix (see the `tortoise_query` rows for #9/#10).")
 
 
 def test_1652_tortoise_decide_names_the_research_domain_loop():

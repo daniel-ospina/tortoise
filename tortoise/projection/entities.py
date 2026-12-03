@@ -79,7 +79,8 @@ from tortoise.vector_write import (
 logger = logging.getLogger(__name__)
 
 
-def _derived_mirror_required(entity_type: str) -> bool:
+def _derived_mirror_required(entity_type: str, *,
+                             require_substantive: bool = False) -> bool:
     """Must this fold still write the GRAPH copy of the derived vector? (#13610)
 
     One question, asked through ONE function, and the answer is ``True`` in every
@@ -102,9 +103,9 @@ def _derived_mirror_required(entity_type: str) -> bool:
     in-graph `:Point` index) and re-writing it would undo a strip (`#13610` option 2's
     "write it back on the next call" race).
 
-    ⚠️ AND WHY THE LABEL AGGREGATE IS STILL THE TEST FOR THESE TWO, WHEN IT IS EXACTLY THE
-    TEST THAT IS WRONG FOR THE TWO THAT DO NOT ASK (#13971 review, P2) — the answer is
-    per-door, not a blanket claim that the record holds the row:
+    ⚠️ AND WHY THE LABEL AGGREGATE IS STILL THE TEST FOR THESE TWO DOORS, WHEN IT IS
+    EXACTLY THE TEST THAT WAS WRONG FOR THE TWO WRITERS `#14552` TOOK OFF IT (#13971 review,
+    P2) — the answer is per-door, not a blanket claim that the record holds the row:
 
       * `sdk::_update_entity` is a caller-prop write on the ENTITY path (not a capture
         lane), the record leg answers for that row, and it sets the property with
@@ -116,32 +117,66 @@ def _derived_mirror_required(entity_type: str) -> bool:
     That shape is `CREATE (n:{labels}) SET n = $p` into a required-empty graph, so a popped
     vector has no stored value behind it: once BOTH halves (`point`, and the `operator`
     conjunct) answer stop, an id the record has no row for loses its only copy, and `#5004`
-    forbids re-encoding it. Today the aggregate answers KEEP (≈37,099 record point vectors
-    against 37,158 in the graph, measured 2026-11-19), and the `operator` half is held back
-    STRUCTURALLY, not by luck: `record_vectors >= graph_vectors` is unreachable while any
-    plain point carries an embedding (its graph denominator is the whole `:Point` label and
-    its record numerator is the operator subset), pinned by
-    `test_13610_graph_vector_copy.py::test_the_operator_denominator_is_the_whole_Point_label_so_the_gate_can_never_verify`.
-    So `:Point`'s cut-over is an OPERATOR act — or a later, kind-aware denominator — not a
-    backfill that will eventually measure true. The correct fix is a PER-ID ask (does the
-    record hold THIS row), which is `#13971`'s remaining work,
-    recorded there with the measured shape; the gate stays where it is until it lands,
-    because the restore is the one writer whose mistake cannot be repaired afterwards.
+    forbids re-encoding it. ⛔ TWO THINGS HOLD THAT DOOR, and the second is the one `#14560`
+    had to install:
 
-    ⛔ TWO `:Point` DECLARED WRITERS DELIBERATELY DO NOT ASK (#13971 review, P1), and the
-    reason is the same test read honestly: on their lanes the copy is NOT redundant.
+      * the `point` conjunct's own answer (≈37,099 record point vectors against 37,158 in
+        the graph, measured 2026-11-19), and
+      * ``require_substantive`` on a TRIVIAL verdict — because `operator` is no longer
+        "held back STRUCTURALLY": `#14560` made the denominator KIND-AWARE, so the empty
+        operator slice now verifies (``0 >= 0``, marked ``trivial``), where before its
+        denominator was the whole `:Point` label and no count could ever satisfy it. A
+        vacuous count may not license an irreversible drop, so the door asks for evidence
+        (`record_vector.mirror_verdict`'s ``require_substantive``, `#13798`'s marker) rather
+        than inheriting a blocked comparison. ⚠️ That inheritance was an ACCIDENT, not a
+        rule: it protected `:Point` only because a different population was mis-counted.
+
+    The per-id ask this paragraph used to leave as `#13971`'s remaining work LANDED in
+    `#14552` (`record_read.point_vector_keys`, read by
+    `projection::_rebuild_all_replay`), so the restore door no longer has to choose between
+    the aggregate and the sole copy: it asks whether the record holds THIS id and keeps the
+    vector when it does not.
+
+    ⛔ TWO `:Point` DECLARED WRITERS ASK PER ROW RATHER THAN ONLY PER LABEL (`#14552`, on
+    `#13971` review P1's finding), IN TWO DIFFERENT SHAPES — and conflating them is how a lane
+    concludes the CAPTURE is protected by a per-turn record read, which it is NOT. On their
+    lanes the copy is NOT redundant unless the record holds that specific row:
     `sdk::_write_capture_turns` writes the graph batch on exactly the lanes where the record
     cannot hold the turn (no journal, no tenant, an open connect breaker, or a record write
     that REFUSED it), and `projection::_rebuild_all_replay` restores a snapshot vector only
-    for ids the journal wrote none for — gating either on the label aggregate put those
-    vectors in NEITHER store. `tools/strip_graph_entity_vectors.py` names both in its
-    census arm, so its plan refuses `:Point` rather than stripping into them — on the
-    coverage verdict today, on those two writers once coverage verifies.
+    for ids the journal wrote none for. Gating either on the label aggregate ALONE put those
+    vectors in NEITHER store, so neither does — but each asks in its own shape:
 
-    ⛔ AND THE JOURNAL FOLD IS A THIRD THAT DOES NOT ASK, outside that declared population:
-    `_upsert_point_props` is the journal's own record truth — its vector is what makes
+      * the PASS-1B SNAPSHOT RESTORE asks the RECORD per id — `record_read.point_vector_keys`,
+        "do you SERVE a vector for THIS id" — and only when it answers yes,
+        `mirror_required("point")` (a LABEL predicate, asked about the id the record
+        answered);
+      * the CAPTURE asks the LABEL predicate per ROW, on the lane where
+        `record_writer.record_holds_turns(...)` (a DEPLOYMENT predicate, not a per-turn one)
+        says the record is expected to hold the turns, and RE-ATTACHES the vector per turn
+        for any turn the record then REFUSES. It has NO per-turn record read, and does not
+        need one: on that lane the graph batch does not run, so the blank is only observable
+        through the rescue — which re-attaches.
+
+    `tools/strip_graph_entity_vectors.py`'s census is therefore EMPTY for `:Point` — the
+    writer arm no longer refuses it.
+
+    ⛔ AND THE JOURNAL FOLD IS THE ONE `:Point` WRITER THAT DOES NOT ASK, and it is OUTSIDE that
+    declared population, and still must not ask: `_upsert_point_props`
+    is the journal's own record truth — its vector is what makes
     `derived == replay(journal)` hold, and `MIRROR_RETIRED_LABELS` must not contain `point`
     so that fold keeps writing the dense leg a named fallback.
+
+    ⛔ ``require_substantive`` IS THE DESTRUCTIVE CALLER'S FORM (`#14560`), and only the DR
+    restore passes it: a TRIVIAL coverage verdict — the count compared two zeroes (`#13798`)
+    — is not evidence about any row, and the restore's dropped vector cannot be
+    re-encoded (`#5004`). Before this flag, `:Point` was protected on that door by an
+    ACCIDENT rather than by a rule: `operator`'s denominator was its parent `:Point`
+    label, so the `operator` conjunct could never answer stop. `#14560` made the
+    denominator kind-aware (the operator slice is now satisfiable, which is what lets
+    `:Point`'s strip gate open) and that accident went with it — so the door now asks for
+    evidence instead of inheriting a blocked comparison. The per-ID gap this door still has
+    (a restored vector for an id the record holds no row for) is `#13971`'s remaining work.
 
     ⛔ IT IS ALSO THE ASK FOR THE WRITERS OUTSIDE THIS MODULE (#13626), and that is
     why it is imported rather than re-spelled: `sdk::_update_entity`,
@@ -156,7 +191,8 @@ def _derived_mirror_required(entity_type: str) -> bool:
     try:
         from tortoise.record_vector import mirror_required
 
-        return bool(mirror_required(entity_type))
+        return bool(mirror_required(entity_type,
+                                    require_substantive=require_substantive))
     except Exception:  # noqa: BLE001, RUF100 — unarmed is the safe answer
         logger.debug(
             "#13610: the dense cutover's arming predicate could not be read — "
@@ -3034,7 +3070,14 @@ class _EntityHandlers:
         # `tools.strip_graph_entity_vectors.py` must be re-run after a rebuild. Two OTHER
         # `:Point` writers also keep their copy on lanes where it is the sole carrier — the
         # capture turn write, the pass-1b snapshot restore in `projection::_rebuild_all_replay`
-        # (`#13971` review P1) — while the SDK door and `restore_graph` DO ask.
+        # (`#13971` review P1) — and since `#14552` each asks the gate PER ROW rather than only
+        # per label, in two DIFFERENT shapes (conflating them is how a lane concludes the
+        # capture is protected by a per-turn record read, which it is NOT): the capture asks the
+        # LABEL predicate on the lane where `record_writer.record_holds_turns(...)` says the
+        # record is expected to hold the turns and re-attaches the vector per turn for any turn
+        # the record then REFUSES; the pass-1b restore asks the RECORD per ID (does the record
+        # SERVE a vector for THIS id). The SDK door and `restore_graph` keep asking about the
+        # label.
         elif not op and p.get("content"):
         # #5008: through the EMBED gate — an identifier-only text earns no vector.
             try:
@@ -7881,3 +7924,99 @@ def filter_source_props(props: dict) -> tuple[dict, list[str]]:
     denied = sorted(k for k in props if k not in _SOURCE_NODE_PROP_NAMES)
     kept = {k: v for k, v in props.items() if k in _SOURCE_NODE_PROP_NAMES}
     return kept, denied
+
+#: Which labels' WHOLE property map a read surface may publish. ⛔ Graded as a
+#: SET, never as a node's first label: a node may carry several
+#: (``(:Object:Source)``, ``(:Subject:Source)``, ``(:Object:Event)`` are named
+#: production shapes elsewhere in this tree), and the read side sees only the
+#: branch it resolved through — so a rule keyed on one label is only as strong as
+#: that label's position. Lives HERE, not in a route module, because the decision
+#: is shared by the REST by-id routes, the ``/belief`` provenance arm, the SDK
+#: entity accessor (``TortoiseSDK._get_entity``) and the MCP auto-detect arm
+#: (``mcp_server._get_auto_detect``); a second copy is a second rule.
+#: ⛔ NOT every door that can answer an entity: ``TortoiseSDK.get_entity`` on an
+#: ARMED ``prefer``/``record`` deployment takes ``_get_entity_served``, which
+#: returns the record row's map without calling this predicate —
+#: ``record_serve.ServedAnswer`` carries props but no label set to grade with. That
+#: arm is an open residual, so the list above names the doors that DO call it.
+#: ⛔ ``Session`` is in the set because it is a READ ROOT and its props are not a
+#: payload. ``navigation._ROOT_BRANCHES`` carries it as "the one deliberate
+#: addition (a legacy root outside ``_CANONICAL_ENTITY_ID_PROPS``)", so
+#: ``entityProfile`` / ``tortoise_traverse`` / ``entity_relations``' root preview
+#: all resolve through it — and while it was OUTSIDE this set a session root
+#: published ``{id, type}`` alone (measured: ``turn_count``, ``harness``,
+#: ``model``, ``machine_id`` and ``created_at`` dropped) while the SAME node as a
+#: NEIGHBOUR under a DIFFERENT root on the same surface came back whole, because the
+#: neighbour path (``_parse_node_with_identity``) filters ``:Source`` rather than
+#: allow-listing. The figures are not secret and are already served by the session
+#: doors themselves — ``hosted_api``'s ``GET /v1/sessions`` (``list_sessions``'
+#: query) and ``GET /v1/sessions/{id}`` (the detail query) both ``RETURN s.id,
+#: s.created_at, s.turn_count, …, s.harness, s.machine_id, s.model``, and
+#: ``activation_scorecard.FUNNEL_QUERY`` returns the same three scalar columns — so
+#: denying them here made one surface contradict the door beside it. ⛔ Cited by
+#: NAME, not by line: this very lane's review had to re-derive three rotted
+#: ``hosted_api.py:<n>`` cites, and a line number in a permanent rationale is the
+#: next one to rot. ⛔ NOT ``LIFETIME_MEMORY_QUERY``: that one aggregates
+#: (``min(s.created_at)``, ``count(DISTINCT s)``) and returns none of these columns;
+#: citing it here was a review finding against this comment's first cut.
+#: ⛔ This is NOT a widening beyond the pre-#14593
+#: behaviour: the root used to publish ANY label's map unfiltered, so including
+#: ``Session`` is strictly narrower than what shipped. And it opens no ``:Source``
+#: leak — the grading is a SET and deny-by-default, so a hybrid
+#: ``(:Session:Source)`` still fails on the ``Source`` half (measured).
+PUBLISHABLE_PAYLOAD_LABELS: frozenset = frozenset(
+    {"Point", "Object", "Subject", "Event", "Session"})
+
+
+def label_set_publishable(labels) -> bool:
+    """May a read surface publish this node's whole property map?
+
+    ⛔ DENY BY DEFAULT INCLUDES ABSENCE. An empty set is NOT publishable:
+    ``all(... for lbl in [])`` is vacuously True, which would let a label-less
+    node through — a mutant measured passing an earlier version of this rule.
+
+    Accepts the label list the resolution returns additively (``labels``), and
+    callers that only have the older single spelling pass a one-element list; the
+    pair is deliberately the same decision either way.
+    """
+    if not labels:
+        return False
+    if isinstance(labels, str):
+        labels = [labels]
+    kept = [lbl for lbl in labels if lbl]
+    if not kept:
+        return False
+    return all(lbl in PUBLISHABLE_PAYLOAD_LABELS for lbl in kept)
+
+
+def publishable_payload(props: dict, labels) -> dict:
+    """One property map under the ``#3998`` disclosure rule, graded as a SET.
+
+    The COMPOSITION of the two halves that live here — the decision
+    (:func:`label_set_publishable`) and the filter (:func:`filter_source_props`) —
+    so a read surface that publishes a resolved node's map has ONE call to make
+    and cannot get the pair wrong.
+
+    ⛔ THIS EXISTS BECAUSE THE PAIR WAS RE-ASSEMBLED PER DOOR AND ONE DOOR WAS
+    MISSED (#14593 review P1). By the time of that finding, four surfaces already
+    spelled out the same two lines (the REST by-id routes via
+    ``hosted_api._layer_payload``, the ``/belief`` provenance arm, the SDK entity
+    accessor, the MCP auto-detect arm) — and ``entity_reads.list_layer``, the
+    read behind ``GET /v1/objects`` and ``GET /v1/subjects``, spelled out neither,
+    so a hybrid ``(:Object:Source)`` / ``(:Subject:Source)`` published its stored
+    ``text``/``content`` on the LIST routes while the by-id routes withheld it.
+    A door that has to remember two calls is a door that can forget both; a door
+    that has to remember one is the shape this function makes possible.
+
+    ``labels`` is the label SET (``labels(n)``), never a single branch label — the
+    resolution's ``label`` field is the branch that MATCHED, which is only as
+    strong as that branch's position in the union. Callers holding solely the
+    older single spelling pass a one-element list and keep exactly the previous
+    behaviour.
+
+    Returns a NEW dict in both arms: a caller must not be able to mutate the
+    resolved entry's own map through this.
+    """
+    if label_set_publishable(labels):
+        return dict(props)
+    return filter_source_props(props)[0]

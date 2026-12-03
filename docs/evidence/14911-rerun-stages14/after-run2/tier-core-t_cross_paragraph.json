@@ -1,0 +1,3999 @@
+{
+ "issue": 14911,
+ "profile": "core",
+ "profile_label": "core vocabulary only \u2014 no business pack installed",
+ "tier": "T-cross-paragraph",
+ "isolates": "context carry across sections of ONE document \u2014 does the document scope still bind the parent?",
+ "graph": "t14911_core_t_cross_paragraph",
+ "docs": [
+  "xpara-01"
+ ],
+ "started_at": 1796131978.7559958,
+ "empty_before": {
+  "taxonomy": {
+   "Point": 0,
+   "Event": 0,
+   "Subject": 0,
+   "Object": 0,
+   "Source": 0
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 0,
+   "operators": 0,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [],
+  "tags": [],
+  "sources": [],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "total_entities": 0
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 0,
+   "edge_count": 0,
+   "checks": [],
+   "summary": {
+    "total_issues": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "clean": true
+   },
+   "exit_code": 0
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": null,
+   "last_pass_output": 0,
+   "last_belief_write_count": null,
+   "no_op_reason": null,
+   "coverage_pct": 0.0,
+   "failure_rate": 0.0,
+   "operator_counts": 0,
+   "per_mode_counts": {},
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 0,
+    "ep_reachable_claims": 0,
+    "belief_present": 0,
+    "no_belief": 0,
+    "belief_coverage_pct": 0.0,
+    "stamped": 0,
+    "operator_less_claims": 0,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": null,
+    "last_pass_reason": "no_pass_observed_by_this_sdk"
+   }
+  }
+ },
+ "pack_pinning": {
+  "requested": [],
+  "resolved": {
+   "namespaces": [],
+   "revision": 1,
+   "configured": true
+  },
+  "installs": []
+ },
+ "taxonomy_before_tier": {
+  "Point": 0,
+  "Event": 0,
+  "Subject": 0,
+  "Object": 0,
+  "Source": 0
+ },
+ "receipts": [
+  {
+   "doc_id": "xpara-01",
+   "title": "Quarterly product review",
+   "turns": 6,
+   "chars": 468,
+   "taxonomy_before": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "started_at": 1796131978.9744477,
+   "ok": true,
+   "result": {
+    "protocol_version": "memory_write_v1",
+    "status": "ok",
+    "provenance": {
+     "source_session": "xpara-01",
+     "source_harness": "unknown",
+     "ingested_at": "2026-12-01T13:32:58.974540+00:00"
+    },
+    "points": [
+     {
+      "id": "pt_d2f85b11a89d86c5b7c7950b808e81f9333431dee9166a2c7bc60f2bf9943a",
+      "kind": "statement",
+      "text": "Tortoise is the agent-memory product, sold to teams running long-lived agents",
+      "props": {
+       "quote": "Tortoise is the agent-memory product, sold to teams running long-lived agents \u2014 that is the customer definition we operate against.",
+       "search_keys": [
+        "what Tortoise is",
+        "agent-memory product",
+        "customer definition",
+        "long-lived agents"
+       ],
+       "source_turn_id": 1
+      },
+      "dedup": "new",
+      "point_id": "pt_d2f85b11a89d86c5b7c7950b808e81f9333431dee9166a2c7bc60f2bf9943a",
+      "status": "live",
+      "ep_updated": false
+     },
+     {
+      "id": "pt_686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a18400",
+      "kind": "statement",
+      "text": "The list price of Tortoise is 240 pounds per seat per year",
+      "props": {
+       "quote": "The list price is 240 pounds per seat per year, and renewals run on the anniversary of the first paid seat; that is the commercial model, not a placeholder.",
+       "search_keys": [
+        "list price",
+        "240 pounds per seat per year",
+        "pricing",
+        "commercial model"
+       ],
+       "source_turn_id": 3
+      },
+      "dedup": "new",
+      "point_id": "pt_686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a18400",
+      "status": "live",
+      "ep_updated": false
+     },
+     {
+      "id": "pt_01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459",
+      "kind": "statement",
+      "text": "Tortoise renewals run on the anniversary of the first paid seat",
+      "props": {
+       "quote": "The list price is 240 pounds per seat per year, and renewals run on the anniversary of the first paid seat; that is the commercial model, not a placeholder.",
+       "search_keys": [
+        "renewal date",
+        "anniversary of first paid seat",
+        "renewals",
+        "commercial model"
+       ],
+       "source_turn_id": 3
+      },
+      "dedup": "new",
+      "point_id": "pt_01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459",
+      "status": "live",
+      "ep_updated": false
+     },
+     {
+      "id": "pt_01a566c75a32d72c1d87c635222398ebd4f7881f8f1e49265a0847f1d70f7e",
+      "kind": "statement",
+      "text": "Graph compaction is the single capability driving most of this quarter's support load",
+      "props": {
+       "quote": "graph compaction is the single capability driving most of this quarter's support load.",
+       "search_keys": [
+        "support load",
+        "graph compaction",
+        "support pain",
+        "this quarter"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_01a566c75a32d72c1d87c635222398ebd4f7881f8f1e49265a0847f1d70f7e",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1",
+      "kind": "statement",
+      "text": "Graph compaction rewrites the hot region of the graph every night and occasionally drops a cached embedding",
+      "props": {
+       "quote": "it rewrites the hot region of the graph every night and occasionally drops a cached embedding.",
+       "search_keys": [
+        "hot region rewrite",
+        "dropped cached embedding",
+        "nightly rewrite",
+        "compaction mechanism"
+       ],
+       "source_turn_id": 5
+      },
+      "dedup": "new",
+      "point_id": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_a36da7ee66eeed9ead3ad36e4dff5afc83714d4cb2464950edeb772893a072",
+      "kind": "statement",
+      "text": "Graph compaction is the reliability liability in Tortoise and the likely target for any support-reduction or hardening work",
+      "props": {
+       "quote": "it identifies compaction as the reliability liability in the product and the likely target for any support-reduction or hardening work",
+       "search_keys": [
+        "reliability liability",
+        "hardening target",
+        "support reduction",
+        "compaction"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_a36da7ee66eeed9ead3ad36e4dff5afc83714d4cb2464950edeb772893a072",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_07de8979a9ed373dc01df4ea124c7a3a15a19fceb389eb2441626d3b2eaf73",
+      "kind": "statement",
+      "text": "Support load is not spread evenly across capabilities",
+      "props": {
+       "quote": "it tempers any assumption that support load is spread evenly across capabilities.",
+       "search_keys": [
+        "support load distribution",
+        "evenly spread",
+        "concentration of support load"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_07de8979a9ed373dc01df4ea124c7a3a15a19fceb389eb2441626d3b2eaf73",
+      "status": "live",
+      "ep_updated": true
+     }
+    ],
+    "error": null,
+    "session_id": "xpara-01",
+    "turns": 6,
+    "extracted": 7,
+    "extraction_mode": "llm:deepseek-direct",
+    "ok": true,
+    "errors": [],
+    "warnings": [
+     "value-bearing point 'The list price of Tortoise is 240 pounds per seat per year' resolved to turn 3 by the token-overlap band, not a verbatim anchor \u2014 it carries no source span (the value cannot be re-read verbatim)",
+     "value-bearing point 'Tortoise renewals run on the anniversary of the first paid s' resolved to turn 3 by the token-overlap band, not a verbatim anchor \u2014 it carries no source span (the value cannot be re-read verbatim)",
+     "point 'Graph compaction is the single capabilit' has no resolvable source turn (no quote match)",
+     "point 'Graph compaction is the reliability liab' has no resolvable source turn (no quote match)",
+     "point 'Support load is not spread evenly across' has no resolvable source turn (no quote match)",
+     "admission test abstained: no entity in this batch carried a declared concept kind, which is indistinguishable from an unreadable kind vocabulary \u2014 every entity was kept and the demotion share is reported",
+     "S3 identity partial: part of the lookup did not run or did not complete, but every candidate's own query ran \u2014 no candidate was left unchecked",
+     "UnapprovedKindNamespace: entity write failed for Tortoise: refused objectKind='product-strategy:product': it names the ontology pack namespace 'product-strategy', which this graph has not approved \u2014 the write was NOT stored. Why: kinds are namespaced by ontology pack, and this graph's approved set is mined from the kind values it already holds, so a write naming an unapproved namespace would install the pack by writing it \u2014 any caller could grant itself any pack, and the namespace/kind vocabulary would balloon until it no longer names anything. Next steps: pick one \u2014 write a kind from the core vocabulary, or from a pack this graph HAS approved (none); with user approval, add the 'product-strategy' ontology pack for this graph (PUT /v1/graphs/{graph_id}/packs). A kind you cannot classify is never blocked: the bare general kind 'other' names no pack and always writes.",
+     "UnapprovedKindNamespace: entity write failed for teams running long-lived agents: refused objectKind='product-strategy:customerSegment': it names the ontology pack namespace 'product-strategy', which this graph has not approved \u2014 the write was NOT stored. Why: kinds are namespaced by ontology pack, and this graph's approved set is mined from the kind values it already holds, so a write naming an unapproved namespace would install the pack by writing it \u2014 any caller could grant itself any pack, and the namespace/kind vocabulary would balloon until it no longer names anything. Next steps: pick one \u2014 write a kind from the core vocabulary, or from a pack this graph HAS approved (none); with user approval, add the 'product-strategy' ontology pack for this graph (PUT /v1/graphs/{graph_id}/packs). A kind you cannot classify is never blocked: the bare general kind 'other' names no pack and always writes.",
+     "UnapprovedKindNamespace: entity write failed for graph compaction: refused objectKind='product-strategy:feature': it names the ontology pack namespace 'product-strategy', which this graph has not approved \u2014 the write was NOT stored. Why: kinds are namespaced by ontology pack, and this graph's approved set is mined from the kind values it already holds, so a write naming an unapproved namespace would install the pack by writing it \u2014 any caller could grant itself any pack, and the namespace/kind vocabulary would balloon until it no longer names anything. Next steps: pick one \u2014 write a kind from the core vocabulary, or from a pack this graph HAS approved (none); with user approval, add the 'product-strategy' ontology pack for this graph (PUT /v1/graphs/{graph_id}/packs). A kind you cannot classify is never blocked: the bare general kind 'other' names no pack and always writes.",
+     "3 extracted entit(y/ies) failed to write",
+     "value-normalizer: 1 point(s) carried an amount that was not typed \u2014 no_currency_anchor \u00d71 (prose only \u2014 each value is a drop, never a guess)",
+     "narrative relation not written (#11237): hasPart 'graph compaction' \u2192 'Tortoise' \u2014 the endpoint 'graph compaction' names no entity this capture wrote \u2014 an edge to nothing is not written (#11237)",
+     "narrative relation not written (#11237): contains 'Tortoise' \u2192 'graph compaction' \u2014 the endpoint 'Tortoise' names no entity this capture wrote \u2014 an edge to nothing is not written (#11237)",
+     "narrative relation not written (#11237): targets 'Tortoise' \u2192 'teams running long-lived agents' \u2014 the endpoint 'Tortoise' names no entity this capture wrote \u2014 an edge to nothing is not written (#11237)"
+    ],
+    "diagnostics": [],
+    "stats": {
+     "entities": 3,
+     "events": 1,
+     "points": 7,
+     "operators": 7,
+     "operator_endpoints_minted": 0,
+     "held": 0,
+     "held_entities": 0,
+     "held_entity_refs_stripped": 0,
+     "held_entity_operators_dropped": 0,
+     "held_reasons": {},
+     "held_drained": 0,
+     "held_drain_attempted": 0,
+     "tier_a_points": 0,
+     "noops": 0,
+     "merges": 0,
+     "deletions": 0,
+     "search_queries": 15,
+     "search_degraded": false,
+     "chain_notes": 0,
+     "supersessions": 0,
+     "relations": 3,
+     "relations_dropped": 0,
+     "mentions_recorded": 0,
+     "mentions_attached": 0,
+     "mentions_unresolved": 0,
+     "admission_admitted": 0,
+     "admission_demoted": 3,
+     "admission_applied": false,
+     "nand_contradictions": 2,
+     "connections_part_of": 1,
+     "connections_declared": 1,
+     "connections_impl": 0,
+     "connections_mitigation": 2,
+     "batch_norm_clusters": 3,
+     "batch_norm_in_batch_merges": 0,
+     "batch_norm_store_reuses": 0,
+     "batch_norm_scope_split": 0,
+     "batch_norm_scope_ambiguous": 0,
+     "elapsed_s": 13.5,
+     "chunks": 1,
+     "failed_chunks": 0,
+     "edus": 6,
+     "s4_merge": {},
+     "renarrate": {
+      "fired": false
+     },
+     "s4_delta": true,
+     "s4_delta_empty": 1,
+     "llm": {
+      "calls": 3,
+      "retries": 0,
+      "truncated": 0,
+      "deadline_aborts": 0,
+      "prompt_tokens": 23001,
+      "completion_tokens": 1820,
+      "prompt_cache_hit_tokens": 16640,
+      "prompt_cache_miss_tokens": 6361,
+      "cost_usd": 0.001446,
+      "calls_without_cost": 0,
+      "calls_priced_from_table": 3,
+      "calls_metered": 3,
+      "cost_source": "table",
+      "cost_complete": true,
+      "calls_without_usage": 0,
+      "by_stage": {
+       "s1": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 1718,
+          "completion_tokens": 204,
+          "prompt_cache_hit_tokens": 1536,
+          "prompt_cache_miss_tokens": 182,
+          "cost_usd": 8.7e-05,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s2": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 9898,
+          "completion_tokens": 1576,
+          "prompt_cache_hit_tokens": 9472,
+          "prompt_cache_miss_tokens": 426,
+          "cost_usd": 0.000527,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s4": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 11385,
+          "completion_tokens": 40,
+          "prompt_cache_hit_tokens": 5632,
+          "prompt_cache_miss_tokens": 5753,
+          "cost_usd": 0.000832,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       }
+      },
+      "route_cost_overflows": 0,
+      "calls_without_tokens": 0,
+      "rate_table": "tortoise.token_rates.PRICING_MAP",
+      "rate_table_version": "2026-10-25"
+     },
+     "recovery": {
+      "s2_out_tokens": 1576,
+      "s4_out_tokens": 40
+     },
+     "step_witness": {
+      "reader": {
+       "edus": 6,
+       "chunks": 1
+      },
+      "story": {
+       "by_stage_s1": true,
+       "story_arc_chars": 1082
+      },
+      "map": {
+       "items": {
+        "entities": 3,
+        "events": 1,
+        "points": 7,
+        "operators": 3
+       }
+      },
+      "vet": {
+       "enabled": true,
+       "s2": {
+        "candidates": 11,
+        "by_outcome": {
+         "KEEP": 11
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       },
+       "union": {
+        "candidates": 11,
+        "by_outcome": {
+         "KEEP": 11
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       }
+      },
+      "classify_later": {
+       "enabled": false,
+       "s2": {},
+       "union": {}
+      },
+      "search": {
+       "mode": "real",
+       "degraded": false,
+       "reason": null,
+       "queries_run": 15,
+       "hits": {
+        "entities": 0,
+        "points": 0,
+        "events": 0
+       }
+      },
+      "merge": {
+       "merged_items": null,
+       "s2_items": null,
+       "s4_items": null
+      },
+      "commit": {
+       "payload_produced": true,
+       "entities": 3,
+       "events": 1,
+       "points": 7,
+       "operators": 7,
+       "committed": 7
+      }
+     }
+    },
+    "capture_redactions": 0,
+    "extraction_provider": "deepseek-direct",
+    "relation_write": {
+     "edges": [],
+     "drops": [
+      {
+       "src": "graph compaction",
+       "dst": "Tortoise",
+       "predicate": "hasPart",
+       "reason": "the endpoint 'graph compaction' names no entity this capture wrote \u2014 an edge to nothing is not written (#11237)"
+      },
+      {
+       "src": "Tortoise",
+       "dst": "graph compaction",
+       "predicate": "contains",
+       "reason": "the endpoint 'Tortoise' names no entity this capture wrote \u2014 an edge to nothing is not written (#11237)"
+      },
+      {
+       "src": "Tortoise",
+       "dst": "teams running long-lived agents",
+       "predicate": "targets",
+       "reason": "the endpoint 'Tortoise' names no entity this capture wrote \u2014 an edge to nothing is not written (#11237)"
+      }
+     ],
+     "collapsed": [],
+     "written": 0,
+     "dropped": 3,
+     "folded": 0,
+     "write_paths": {},
+     "reoriented": 0
+    },
+    "sources_attached": 0,
+    "admission": {
+     "stats": {
+      "entities": 3,
+      "admitted": 0,
+      "demoted": 3,
+      "not_typed": 0,
+      "not_declared": 3,
+      "abstained": "not one entity in this batch types into a declared kind"
+     },
+     "evidence": [],
+     "warnings": [
+      "admission test abstained: no entity in this batch carried a declared concept kind, which is indistinguishable from an unreadable kind vocabulary \u2014 every entity was kept and the demotion share is reported"
+     ],
+     "applied": false
+    },
+    "connection_dispatch": {
+     "stats": {
+      "entities": 3,
+      "no_candidate": 2,
+      "held": 0,
+      "restatement": 0,
+      "truncated": 0,
+      "cost_usd": 0.0,
+      "bands": {
+       "part_of": {
+        "band": 1,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "declared": {
+        "band": 1,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "mitigation": {
+        "band": 2,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "impl": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "nand": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 4,
+        "escalated": 0,
+        "scope": 2
+       }
+      },
+      "nand": {
+       "pairs": 6,
+       "scope": 2,
+       "jev": 0,
+       "escalated": 0,
+       "held": 4,
+       "contradiction": 2,
+       "baseline_flags": 0,
+       "baseline_misses": 2,
+       "cost_usd": 0.0
+      },
+      "families": {
+       "part_of": 1,
+       "declared": 1,
+       "impl": 0,
+       "mitigation": 2
+      }
+     },
+     "decisions": [
+      {
+       "family": "part_of",
+       "src": "Tortoise",
+       "dst": "graph compaction",
+       "predicate": "contains",
+       "band": "band",
+       "rung": "band",
+       "evidence": "declared containment relations:contains: product-strategy:product \u2283 product-strategy:feature; document context: 3 shared item(s)",
+       "candidates": [
+        {
+         "name": "Tortoise",
+         "kind": "product-strategy:product",
+         "container_kind": "product-strategy:product",
+         "part_kind": "product-strategy:feature",
+         "predicate": "contains",
+         "written_as": "container_first",
+         "declared_by": "relations:contains",
+         "shared_items": 3
+        }
+       ],
+       "choice": {},
+       "container": "Tortoise",
+       "written_as": "container_first"
+      },
+      {
+       "family": "declared",
+       "src": "Tortoise",
+       "dst": "teams running long-lived agents",
+       "predicate": "targets",
+       "band": "band",
+       "rung": "band",
+       "evidence": "declared for product-strategy:product -> product-strategy:customerSegment: targets; both named in one batch item",
+       "candidates": [],
+       "choice": {},
+       "declared": [
+        "targets"
+       ]
+      },
+      {
+       "family": "mitigation",
+       "src": "Support load is not spread evenly across capabilities",
+       "dst": "Graph compaction is the single capability driving most of this quarter's support load",
+       "predicate": "MITIGATES",
+       "band": "band",
+       "rung": "band",
+       "evidence": "attacks the operator 'Graph compaction rewrites the hot region of the graph every night and occasionally drops a cached embedding' -> \"Graph compaction is the single capability driving most of this quarter's support load\" (IMPL): names ['load', 'support']; strength band doubt",
+       "candidates": [],
+       "choice": {},
+       "op_type": "MITIGATES",
+       "target_edge": {
+        "src": "Graph compaction rewrites the hot region of the graph every night and occasionally drops a cached embedding",
+        "dst": "Graph compaction is the single capability driving most of this quarter's support load",
+        "op_type": "IMPL"
+       },
+       "strength": 0.1,
+       "strength_band": "doubt",
+       "mitigation_content": "Support load is not spread evenly across capabilities",
+       "operator_index": 0
+      },
+      {
+       "family": "mitigation",
+       "src": "Support load is not spread evenly across capabilities",
+       "dst": "Graph compaction is the reliability liability in Tortoise and the likely target for any support-reduction or hardening work",
+       "predicate": "MITIGATES",
+       "band": "band",
+       "rung": "band",
+       "evidence": "attacks the operator \"Graph compaction is the single capability driving most of this quarter's support load\" -> 'Graph compaction is the reliability liability in Tortoise and the likely target for any support-reduction or hardening work' (IMPL): names ['load', 'support']; strength band doubt",
+       "candidates": [],
+       "choice": {},
+       "op_type": "MITIGATES",
+       "target_edge": {
+        "src": "Graph compaction is the single capability driving most of this quarter's support load",
+        "dst": "Graph compaction is the reliability liability in Tortoise and the likely target for any support-reduction or hardening work",
+        "op_type": "IMPL"
+       },
+       "strength": 0.1,
+       "strength_band": "doubt",
+       "mitigation_content": "Support load is not spread evenly across capabilities",
+       "operator_index": 2
+      }
+     ],
+     "nand": [
+      {
+       "subject": [
+        "graph compaction",
+        "tortoise"
+       ],
+       "a": "Graph compaction is the single capability driving most of this quarter's support load",
+       "b": "Graph compaction is the reliability liability in Tortoise and the likely target for any support-reduction or hardening work",
+       "answers_differ": true,
+       "answer_overlap": [],
+       "cosine": 0.201,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": false,
+       "verdict": "held",
+       "label": null,
+       "band": "held",
+       "rung": "held",
+       "evidence": "the scope test is inconclusive and the triage returned no label \u2014 reported as unresolved, never as a clean negative",
+       "choice": {}
+      },
+      {
+       "subject": [
+        "graph compaction",
+        "tortoise"
+       ],
+       "a": "Graph compaction is the single capability driving most of this quarter's support load",
+       "b": "Support load is not spread evenly across capabilities",
+       "answers_differ": true,
+       "answer_overlap": [
+        "load",
+        "support"
+       ],
+       "cosine": 0.252,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": false,
+       "verdict": "contradiction",
+       "label": "contradiction",
+       "band": "scope",
+       "rung": "scope",
+       "evidence": "competing answers to one question (['capability', 'driving', 'load', 'most', \"quarter's\", 'single', 'support'] vs ['across', 'capabilities', 'evenly', 'load', 'not', 'spread', 'support']) with a refutation cue \u2014 mutually exclusive"
+      },
+      {
+       "subject": [
+        "graph compaction",
+        "tortoise"
+       ],
+       "a": "Graph compaction is the reliability liability in Tortoise and the likely target for any support-reduction or hardening work",
+       "b": "Support load is not spread evenly across capabilities",
+       "answers_differ": true,
+       "answer_overlap": [],
+       "cosine": 0.0,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": false,
+       "verdict": "contradiction",
+       "label": "contradiction",
+       "band": "scope",
+       "rung": "scope",
+       "evidence": "competing answers to one question (['any', 'hardening', 'liability', 'likely', 'reliability', 'support-reduction', 'target', 'work'] vs ['across', 'capabilities', 'evenly', 'load', 'not', 'spread', 'support']) with a refutation cue \u2014 mutually exclusive"
+      },
+      {
+       "subject": [
+        "tortoise"
+       ],
+       "a": "The core commercial and support picture of Tortoise was documented in sections: what we sell, how we price it, and where support pain comes from",
+       "b": "The list price of Tortoise is 240 pounds per seat per year",
+       "answers_differ": true,
+       "answer_overlap": [
+        "price"
+       ],
+       "cosine": 0.2041,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": false,
+       "verdict": "held",
+       "label": null,
+       "band": "held",
+       "rung": "held",
+       "evidence": "the scope test is inconclusive and the triage returned no label \u2014 reported as unresolved, never as a clean negative",
+       "choice": {}
+      },
+      {
+       "subject": [
+        "tortoise"
+       ],
+       "a": "The core commercial and support picture of Tortoise was documented in sections: what we sell, how we price it, and where support pain comes from",
+       "b": "Tortoise renewals run on the anniversary of the first paid seat",
+       "answers_differ": true,
+       "answer_overlap": [],
+       "cosine": 0.1091,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": false,
+       "verdict": "held",
+       "label": null,
+       "band": "held",
+       "rung": "held",
+       "evidence": "the scope test is inconclusive and the triage returned no label \u2014 reported as unresolved, never as a clean negative",
+       "choice": {}
+      },
+      {
+       "subject": [
+        "tortoise"
+       ],
+       "a": "The list price of Tortoise is 240 pounds per seat per year",
+       "b": "Tortoise renewals run on the anniversary of the first paid seat",
+       "answers_differ": true,
+       "answer_overlap": [
+        "seat"
+       ],
+       "cosine": 0.2673,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": false,
+       "verdict": "held",
+       "label": null,
+       "band": "held",
+       "rung": "held",
+       "evidence": "the scope test is inconclusive and the triage returned no label \u2014 reported as unresolved, never as a clean negative",
+       "choice": {}
+      }
+     ],
+     "warnings": []
+    },
+    "surfaced": [
+     {
+      "point_id": "pt_d2f85b11a89d86c5b7c7950b808e81f9333431dee9166a2c7bc60f2bf9943a",
+      "label": "Tortoise is the agent-memory product, sold"
+     },
+     {
+      "point_id": "pt_686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a18400",
+      "label": "The list price of Tortoise is"
+     },
+     {
+      "point_id": "pt_01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459",
+      "label": "Tortoise renewals run on the anniversary"
+     },
+     {
+      "point_id": "pt_01a566c75a32d72c1d87c635222398ebd4f7881f8f1e49265a0847f1d70f7e",
+      "label": "Graph compaction is the single capability"
+     },
+     {
+      "point_id": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1",
+      "label": "Graph compaction rewrites the hot region"
+     },
+     {
+      "point_id": "pt_a36da7ee66eeed9ead3ad36e4dff5afc83714d4cb2464950edeb772893a072",
+      "label": "Graph compaction is the reliability liability"
+     },
+     {
+      "point_id": "pt_07de8979a9ed373dc01df4ea124c7a3a15a19fceb389eb2441626d3b2eaf73",
+      "label": "Support load is not spread evenly"
+     }
+    ],
+    "graph_ops": {
+     "total": 670,
+     "read": 563,
+     "write": 107,
+     "by_phase": {
+      "session_store": {
+       "read": 25,
+       "write": 18,
+       "total": 43
+      },
+      "extraction": {
+       "read": 362,
+       "write": 0,
+       "total": 362
+      },
+      "commit": {
+       "read": 0,
+       "write": 66,
+       "total": 66
+      },
+      "belief": {
+       "read": 176,
+       "write": 23,
+       "total": 199
+      }
+     }
+    }
+   },
+   "wall_s": 14.79,
+   "taxonomy_after": {
+    "Point": 19,
+    "Event": 2,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 1
+   }
+  }
+ ],
+ "taxonomy_series": [
+  {
+   "Point": 19,
+   "Event": 2,
+   "Subject": 0,
+   "Object": 0,
+   "Source": 1
+  }
+ ],
+ "probes": {
+  "Quarterly product review": [
+   {
+    "id": "xpara-01_t1",
+    "content": "[assistant] Tortoise is our agent-memory product, sold to teams that run long-lived agents.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "xpara-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "[assistant] Tortoise is our agent-memory product, sold to teams that run long-lived agents.",
+    "scores": {
+     "fts": 1.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 1.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "pt_d2f85b11a89d86c5b7c7950b808e81f9333431dee9166a2c7bc60f2bf9943a",
+    "content": "Tortoise is the agent-memory product, sold to teams running long-lived agents",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "xpara-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.75,
+    "snippet": "Tortoise is the agent-memory product, sold to teams running long-lived agents",
+    "scores": {
+     "fts": 0.75,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.75
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "Tortoise is the agent-memory product, sold to teams running long-lived agents \u2014 that is the customer definition we operate against.",
+    "source_turn_id": 1
+   },
+   {
+    "id": "pt_01a566c75a32d72c1d87c635222398ebd4f7881f8f1e49265a0847f1d70f7e",
+    "content": "Graph compaction is the single capability driving most of this quarter's support load",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cf357a-7c5b0027df7c",
+      "related_id": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:33:12.831797+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "mitigated_by",
+      "operator_id": "1a231cf357a-7c5b0027df7c",
+      "related_id": "1a231cf362f-da4c4683f35c",
+      "related_kind": "mitigation",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "1a231cf362f-da4c4683f35c",
+       "kind": "mitigation",
+       "status": "live",
+       "confidence": null,
+       "variance": null,
+       "contested": false,
+       "created_at": "2026-12-01T13:33:13.135096+00:00"
+      },
+      "family_size": 0,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cf3599-c478d73b9a4b",
+      "related_id": "pt_07de8979a9ed373dc01df4ea124c7a3a15a19fceb389eb2441626d3b2eaf73",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_07de8979a9ed373dc01df4ea124c7a3a15a19fceb389eb2441626d3b2eaf73",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.33432,
+       "variance": 0.064664,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:33:12.906179+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cf35b7-b0869a16ccfa",
+      "related_id": "pt_a36da7ee66eeed9ead3ad36e4dff5afc83714d4cb2464950edeb772893a072",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_a36da7ee66eeed9ead3ad36e4dff5afc83714d4cb2464950edeb772893a072",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.071621,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:33:12.873014+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "mitigated_by",
+      "operator_id": "1a231cf35b7-b0869a16ccfa",
+      "related_id": "1a231cf3660-3154edddea9b",
+      "related_kind": "mitigation",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "1a231cf3660-3154edddea9b",
+       "kind": "mitigation",
+       "status": "live",
+       "confidence": null,
+       "variance": null,
+       "contested": false,
+       "created_at": "2026-12-01T13:33:13.185005+00:00"
+      },
+      "family_size": 0,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "xpara-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.75,
+    "snippet": "Graph compaction is the single capability driving most of this quarter's support load",
+    "scores": {
+     "fts": 0.75,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.75
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 1,
+      "nand_count": 0,
+      "total": 1
+     },
+     "contention": 0.0,
+     "variance": 0.071847,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "graph compaction is the single capability driving most of this quarter's support load."
+   },
+   {
+    "id": "xpara-01_t5",
+    "content": "[assistant] One capability has caused most of the support load this quarter: graph compaction, which rewrites the hot region of the graph every night and occasionally drops a cached embedding.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "xpara-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.333333333333333,
+    "snippet": "[assistant] One capability has caused most of the support load this quarter: graph compaction, which rewrites the hot region of the graph every night and occasionally drops a cached embedding.",
+    "scores": {
+     "fts": 0.333333333333333,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.333333333333333
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "pt_a36da7ee66eeed9ead3ad36e4dff5afc83714d4cb2464950edeb772893a072",
+    "content": "Graph compaction is the reliability liability in Tortoise and the likely target for any support-reduction or hardening work",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cf35b7-b0869a16ccfa",
+      "related_id": "pt_01a566c75a32d72c1d87c635222398ebd4f7881f8f1e49265a0847f1d70f7e",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_01a566c75a32d72c1d87c635222398ebd4f7881f8f1e49265a0847f1d70f7e",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.071847,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:33:12.790571+00:00"
+      },
+      "family_size": 3,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "mitigated_by",
+      "operator_id": "1a231cf35b7-b0869a16ccfa",
+      "related_id": "1a231cf3660-3154edddea9b",
+      "related_kind": "mitigation",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "1a231cf3660-3154edddea9b",
+       "kind": "mitigation",
+       "status": "live",
+       "confidence": null,
+       "variance": null,
+       "contested": false,
+       "created_at": "2026-12-01T13:33:13.185005+00:00"
+      },
+      "family_size": 0,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231cf35ff-37daaf5abe68",
+      "related_id": "pt_07de8979a9ed373dc01df4ea124c7a3a15a19fceb389eb2441626d3b2eaf73",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_07de8979a9ed373dc01df4ea124c7a3a15a19fceb389eb2441626d3b2eaf73",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.33432,
+       "variance": 0.064664,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:33:12.906179+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "xpara-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.2,
+    "snippet": "Graph compaction is the reliability liability in Tortoise and the likely target for any support-reduction or hardening work",
+    "scores": {
+     "fts": 0.2,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.2
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 1,
+      "nand_count": 1,
+      "total": 2
+     },
+     "contention": 0.5,
+     "variance": 0.071621,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "it identifies compaction as the reliability liability in the product and the likely target for any support-reduction or hardening work"
+   }
+  ]
+ },
+ "gaps": [
+  "entity scan resolved 0 rows \u2014 the entity population could not be enumerated through these doors on this graph"
+ ],
+ "overview": {
+  "taxonomy": {
+   "Point": 19,
+   "Event": 2,
+   "Subject": 0,
+   "Object": 0,
+   "Source": 1
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 15,
+   "operators": 4,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 9,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 6,
+    "pack": ""
+   }
+  ],
+  "tags": [],
+  "sources": [
+   {
+    "url": "session:xpara-01",
+    "sourceKind": "agentSession",
+    "points": 7
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 19,
+    "Event": 2,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 1
+   },
+   "total_entities": 22
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 19,
+   "edge_count": 10,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 4,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:xpara-01",
+       "detail": "Source 'session:xpara-01' (backing evidence 'Graph compaction is the single capability driving most of this quarter's support load') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xpara-01', tier='T0'..'T4') or tortoise_register_source('session:xpara-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:xpara-01",
+       "detail": "Source 'session:xpara-01' (backing evidence 'Graph compaction rewrites the hot region of the graph every night and occasionally drops a cached embedding') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xpara-01', tier='T0'..'T4') or tortoise_register_source('session:xpara-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:xpara-01",
+       "detail": "Source 'session:xpara-01' (backing evidence 'Graph compaction is the reliability liability in Tortoise and the likely target for any support-reduction or hardening work') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xpara-01', tier='T0'..'T4') or tortoise_register_source('session:xpara-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:xpara-01",
+       "detail": "Source 'session:xpara-01' (backing evidence 'Support load is not spread evenly across capabilities') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xpara-01', tier='T0'..'T4') or tortoise_register_source('session:xpara-01', kind, tier=...)"
+      }
+     ]
+    },
+    {
+     "id": "impl_instead_of_nand",
+     "severity": "low",
+     "count": 1,
+     "legacy": false,
+     "capped": true,
+     "samples": [
+      {
+       "node_id": "1a231cf3599-c478d73b9a4b",
+       "detail": "IMPL edge 1a231cf3599-c478d73b9a4b \u2192 'Support load is not spread evenly across capabilities' (keyword: 'not') \u2014 verify whether NAND applies",
+       "fix": "Verify semantic contradiction BEFORE converting \u2014 if confirmed: tortoise_link_entities('NAND', '1a231cf3599-c478d73b9a4b', ['pt_07de8979a9ed373dc01df4ea124c7a3a15a19fceb389eb2441626d3b2eaf73'])"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 5,
+    "high": 0,
+    "medium": 4,
+    "low": 1,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": "2026-12-01T13:33:13.757895+00:00",
+   "last_pass_output": 7,
+   "last_belief_write_count": 4,
+   "no_op_reason": null,
+   "coverage_pct": 0.7777777777777778,
+   "failure_rate": 0.0,
+   "operator_counts": 4,
+   "per_mode_counts": {
+    "local": 1
+   },
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 9,
+    "ep_reachable_claims": 6,
+    "belief_present": 6,
+    "no_belief": 0,
+    "belief_coverage_pct": 1.0,
+    "stamped": 7,
+    "operator_less_claims": 3,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": {
+     "mode": "local",
+     "max_hops": 2,
+     "affected": 7,
+     "window_reachable": 9,
+     "graph_ep_reachable": 6
+    },
+    "last_pass_reason": null
+   }
+  }
+ },
+ "overview_sections": {
+  "topics": {
+   "error": "ValueError: graph_overview(section='topics') requires entity_id= \u2014 name the entity whose topics to read"
+  },
+  "sources": [
+   {
+    "url": "session:xpara-01",
+    "sourceKind": "agentSession",
+    "points": 7
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "audit": {
+   "node_count": 19,
+   "edge_count": 10,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 4,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:xpara-01",
+       "detail": "Source 'session:xpara-01' (backing evidence 'Graph compaction is the single capability driving most of this quarter's support load') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xpara-01', tier='T0'..'T4') or tortoise_register_source('session:xpara-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:xpara-01",
+       "detail": "Source 'session:xpara-01' (backing evidence 'Graph compaction rewrites the hot region of the graph every night and occasionally drops a cached embedding') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xpara-01', tier='T0'..'T4') or tortoise_register_source('session:xpara-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:xpara-01",
+       "detail": "Source 'session:xpara-01' (backing evidence 'Graph compaction is the reliability liability in Tortoise and the likely target for any support-reduction or hardening work') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xpara-01', tier='T0'..'T4') or tortoise_register_source('session:xpara-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:xpara-01",
+       "detail": "Source 'session:xpara-01' (backing evidence 'Support load is not spread evenly across capabilities') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:xpara-01', tier='T0'..'T4') or tortoise_register_source('session:xpara-01', kind, tier=...)"
+      }
+     ]
+    },
+    {
+     "id": "impl_instead_of_nand",
+     "severity": "low",
+     "count": 1,
+     "legacy": false,
+     "capped": true,
+     "samples": [
+      {
+       "node_id": "1a231cf3599-c478d73b9a4b",
+       "detail": "IMPL edge 1a231cf3599-c478d73b9a4b \u2192 'Support load is not spread evenly across capabilities' (keyword: 'not') \u2014 verify whether NAND applies",
+       "fix": "Verify semantic contradiction BEFORE converting \u2014 if confirmed: tortoise_link_entities('NAND', '1a231cf3599-c478d73b9a4b', ['pt_07de8979a9ed373dc01df4ea124c7a3a15a19fceb389eb2441626d3b2eaf73'])"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 5,
+    "high": 0,
+    "medium": 4,
+    "low": 1,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "taxonomy": {
+   "Point": 19,
+   "Event": 2,
+   "Subject": 0,
+   "Object": 0,
+   "Source": 1
+  },
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 9,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 6,
+    "pack": ""
+   }
+  ],
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 15,
+   "operators": 4,
+   "gate_total": 0
+  },
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 19,
+    "Event": 2,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 1
+   },
+   "total_entities": 22
+  }
+ },
+ "vocabulary_source": {
+  "core_kinds": 21,
+  "packs_available": {
+   "objectKinds": 41,
+   "eventKinds": 19,
+   "pointKinds": 10,
+   "documentKinds": 12,
+   "actionKinds": 0
+  },
+  "total": 62
+ },
+ "kind_vocabulary": [
+  "object:core:Problem",
+  "object:core:Project",
+  "object:core:WorkItem",
+  "object:core:agent",
+  "object:core:agreement",
+  "object:core:goal",
+  "object:core:other",
+  "object:core:plan",
+  "object:core:skill",
+  "object:core:standard",
+  "object:core:strategy",
+  "object:core:tag",
+  "object:core:target",
+  "object:core:tool",
+  "object:core:user",
+  "object:core:workflow",
+  "subject:core:legalPerson",
+  "subject:core:naturalPerson",
+  "subject:core:organization",
+  "subject:core:role",
+  "subject:core:team",
+  "object:agent-ops:rule",
+  "object:dev:epic",
+  "object:dev:issue",
+  "object:dev:code",
+  "object:dev:api",
+  "object:dev:database",
+  "object:dev:software",
+  "object:dev:infrastructure",
+  "object:dev:indicator",
+  "object:dev:theme",
+  "object:dev:pullRequest",
+  "object:dev:bug",
+  "object:dev:incident",
+  "object:portfolio:mandate",
+  "object:portfolio:allocationTarget",
+  "object:marketing:campaign",
+  "object:marketing:content",
+  "object:marketing:channel",
+  "object:marketing:audience",
+  "object:marketing:keyword",
+  "object:marketing:competitorContent",
+  "object:product-strategy:product",
+  "object:product-strategy:feature",
+  "object:product-strategy:customer",
+  "object:product-strategy:competitor",
+  "object:product-strategy:customerSegment",
+  "object:product-strategy:market",
+  "object:product-strategy:requirement",
+  "object:product-strategy:architecture",
+  "object:product-strategy:customerProblem",
+  "object:pm:issue",
+  "object:pm:sprint",
+  "object:pm:kanbanBoard",
+  "object:pm:card",
+  "object:venture:investment",
+  "object:venture:program",
+  "object:venture:asset",
+  "object:venture:fundingAgreement",
+  "object:venture:tranche",
+  "object:venture:condition",
+  "object:venture:actionItem"
+ ],
+ "scans": {
+  "object:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  }
+ },
+ "entities": [],
+ "neighbours": {
+  "pt_d2f85b11a89d86c5b7c7950b808e81f9333431dee9166a2c7bc60f2bf9943a": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "Tortoise is the agent-memory product, sold to teams running long-lived agents",
+     "content_hash": "d2f85b11a89d86c5b7c7950b808e81f9333431dee9166a2c7bc60f2bf9943a40",
+     "createdAt": "2026-12-01T13:33:12.597248+00:00",
+     "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+     "extractedFrom": "session:xpara-01",
+     "id": "pt_d2f85b11a89d86c5b7c7950b808e81f9333431dee9166a2c7bc60f2bf9943a",
+     "ingested_at": "2026-12-01T13:32:58.974540+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:33:13.693740+00:00",
+     "pointKind": "statement",
+     "quote": "Tortoise is the agent-memory product, sold to teams running long-lived agents \u2014 that is the customer definition we operate against.",
+     "search_keys": "what Tortoise is agent-memory product customer definition long-lived agents",
+     "session_id": "xpara-01",
+     "sourceVersionTransit": [
+      [
+       "session:xpara-01",
+       "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xpara-01",
+     "source_turn_id": 1,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:33:13.693740+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "Tortoise is the agent-memory product, sold to teams running long-lived agents",
+      "content_hash": "d2f85b11a89d86c5b7c7950b808e81f9333431dee9166a2c7bc60f2bf9943a40",
+      "createdAt": "2026-12-01T13:33:12.597248+00:00",
+      "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+      "extractedFrom": "session:xpara-01",
+      "id": "pt_d2f85b11a89d86c5b7c7950b808e81f9333431dee9166a2c7bc60f2bf9943a",
+      "ingested_at": "2026-12-01T13:32:58.974540+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:33:13.693740+00:00",
+      "pointKind": "statement",
+      "quote": "Tortoise is the agent-memory product, sold to teams running long-lived agents \u2014 that is the customer definition we operate against.",
+      "search_keys": "what Tortoise is agent-memory product customer definition long-lived agents",
+      "session_id": "xpara-01",
+      "sourceVersionTransit": [
+       [
+        "session:xpara-01",
+        "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xpara-01",
+      "source_turn_id": 1,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:33:13.693740+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xpara-01",
+        "sourceKind": "agentSession",
+        "title": "session:xpara-01",
+        "canonicalUrl": "session:xpara-01",
+        "urlAliases": [
+         "session:xpara-01"
+        ],
+        "contentHash": "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7",
+        "ingestedAt": "2026-12-01T13:32:58.974540+00:00",
+        "is_episodic": true,
+        "sessionId": "xpara-01",
+        "capturedAt": "2026-12-01T13:32:58.974540+00:00",
+        "updatedAt": "2026-12-01T13:32:58.974540+00:00",
+        "summary": "session capture topics: section, graph, load, one, per, run",
+        "topics": [
+         "section",
+         "graph",
+         "load",
+         "one",
+         "per",
+         "run"
+        ],
+        "_searchText": "section, graph, load, one, per, run",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "id": "session:xpara-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_d2f85b11a89d86c5b7c7950b808e81f9333431dee9166a2c7bc60f2bf9943a",
+        "_to": "session:xpara-01"
+       },
+       {
+        "id": "xpara-01",
+        "created_at": "2026-12-01T13:32:58.974540+00:00",
+        "turn_count": 6,
+        "is_episodic": true,
+        "turn_max_index": 5,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xpara-01",
+        "_to": "pt_d2f85b11a89d86c5b7c7950b808e81f9333431dee9166a2c7bc60f2bf9943a"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a18400": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "The list price of Tortoise is 240 pounds per seat per year",
+     "content_hash": "686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a1840094",
+     "createdAt": "2026-12-01T13:33:12.677397+00:00",
+     "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+     "extractedFrom": "session:xpara-01",
+     "id": "pt_686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a18400",
+     "ingested_at": "2026-12-01T13:32:58.974540+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:33:13.693740+00:00",
+     "pointKind": "statement",
+     "quote": "The list price is 240 pounds per seat per year, and renewals run on the anniversary of the first paid seat; that is the commercial model, not a placeholder.",
+     "search_keys": "list price 240 pounds per seat per year pricing commercial model",
+     "session_id": "xpara-01",
+     "sourceVersionTransit": [
+      [
+       "session:xpara-01",
+       "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xpara-01",
+     "source_turn_id": 3,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:33:13.693740+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "The list price of Tortoise is 240 pounds per seat per year",
+      "content_hash": "686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a1840094",
+      "createdAt": "2026-12-01T13:33:12.677397+00:00",
+      "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+      "extractedFrom": "session:xpara-01",
+      "id": "pt_686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a18400",
+      "ingested_at": "2026-12-01T13:32:58.974540+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:33:13.693740+00:00",
+      "pointKind": "statement",
+      "quote": "The list price is 240 pounds per seat per year, and renewals run on the anniversary of the first paid seat; that is the commercial model, not a placeholder.",
+      "search_keys": "list price 240 pounds per seat per year pricing commercial model",
+      "session_id": "xpara-01",
+      "sourceVersionTransit": [
+       [
+        "session:xpara-01",
+        "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xpara-01",
+      "source_turn_id": 3,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:33:13.693740+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xpara-01",
+        "sourceKind": "agentSession",
+        "title": "session:xpara-01",
+        "canonicalUrl": "session:xpara-01",
+        "urlAliases": [
+         "session:xpara-01"
+        ],
+        "contentHash": "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7",
+        "ingestedAt": "2026-12-01T13:32:58.974540+00:00",
+        "is_episodic": true,
+        "sessionId": "xpara-01",
+        "capturedAt": "2026-12-01T13:32:58.974540+00:00",
+        "updatedAt": "2026-12-01T13:32:58.974540+00:00",
+        "summary": "session capture topics: section, graph, load, one, per, run",
+        "topics": [
+         "section",
+         "graph",
+         "load",
+         "one",
+         "per",
+         "run"
+        ],
+        "_searchText": "section, graph, load, one, per, run",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "id": "session:xpara-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a18400",
+        "_to": "session:xpara-01"
+       },
+       {
+        "id": "xpara-01",
+        "created_at": "2026-12-01T13:32:58.974540+00:00",
+        "turn_count": 6,
+        "is_episodic": true,
+        "turn_max_index": 5,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xpara-01",
+        "_to": "pt_686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a18400"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "Tortoise renewals run on the anniversary of the first paid seat",
+     "content_hash": "01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459db",
+     "createdAt": "2026-12-01T13:33:12.725803+00:00",
+     "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+     "extractedFrom": "session:xpara-01",
+     "id": "pt_01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459",
+     "ingested_at": "2026-12-01T13:32:58.974540+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:33:13.693740+00:00",
+     "pointKind": "statement",
+     "quote": "The list price is 240 pounds per seat per year, and renewals run on the anniversary of the first paid seat; that is the commercial model, not a placeholder.",
+     "search_keys": "renewal date anniversary of first paid seat renewals commercial model",
+     "session_id": "xpara-01",
+     "sourceVersionTransit": [
+      [
+       "session:xpara-01",
+       "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xpara-01",
+     "source_turn_id": 3,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:33:13.693740+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "Tortoise renewals run on the anniversary of the first paid seat",
+      "content_hash": "01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459db",
+      "createdAt": "2026-12-01T13:33:12.725803+00:00",
+      "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+      "extractedFrom": "session:xpara-01",
+      "id": "pt_01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459",
+      "ingested_at": "2026-12-01T13:32:58.974540+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:33:13.693740+00:00",
+      "pointKind": "statement",
+      "quote": "The list price is 240 pounds per seat per year, and renewals run on the anniversary of the first paid seat; that is the commercial model, not a placeholder.",
+      "search_keys": "renewal date anniversary of first paid seat renewals commercial model",
+      "session_id": "xpara-01",
+      "sourceVersionTransit": [
+       [
+        "session:xpara-01",
+        "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xpara-01",
+      "source_turn_id": 3,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:33:13.693740+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xpara-01",
+        "sourceKind": "agentSession",
+        "title": "session:xpara-01",
+        "canonicalUrl": "session:xpara-01",
+        "urlAliases": [
+         "session:xpara-01"
+        ],
+        "contentHash": "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7",
+        "ingestedAt": "2026-12-01T13:32:58.974540+00:00",
+        "is_episodic": true,
+        "sessionId": "xpara-01",
+        "capturedAt": "2026-12-01T13:32:58.974540+00:00",
+        "updatedAt": "2026-12-01T13:32:58.974540+00:00",
+        "summary": "session capture topics: section, graph, load, one, per, run",
+        "topics": [
+         "section",
+         "graph",
+         "load",
+         "one",
+         "per",
+         "run"
+        ],
+        "_searchText": "section, graph, load, one, per, run",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "id": "session:xpara-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459",
+        "_to": "session:xpara-01"
+       },
+       {
+        "id": "xpara-01",
+        "created_at": "2026-12-01T13:32:58.974540+00:00",
+        "turn_count": 6,
+        "is_episodic": true,
+        "turn_max_index": 5,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xpara-01",
+        "_to": "pt_01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_01a566c75a32d72c1d87c635222398ebd4f7881f8f1e49265a0847f1d70f7e": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "Graph compaction is the single capability driving most of this quarter's support load",
+     "content_hash": "01a566c75a32d72c1d87c635222398ebd4f7881f8f1e49265a0847f1d70f7ecd",
+     "createdAt": "2026-12-01T13:33:12.790571+00:00",
+     "ep_alpha": 1.23981051736035,
+     "ep_beta": 1.23981051736035,
+     "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+     "extractedFrom": "session:xpara-01",
+     "id": "pt_01a566c75a32d72c1d87c635222398ebd4f7881f8f1e49265a0847f1d70f7e",
+     "ingested_at": "2026-12-01T13:32:58.974540+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:33:13.671658+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.23981051736035,
+     "posterior_beta": 1.23981051736035,
+     "quote": "graph compaction is the single capability driving most of this quarter's support load.",
+     "search_keys": "support load graph compaction support pain this quarter",
+     "session_id": "xpara-01",
+     "sourceVersionTransit": [
+      [
+       "session:xpara-01",
+       "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xpara-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:33:13.671658+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "Graph compaction is the single capability driving most of this quarter's support load",
+      "content_hash": "01a566c75a32d72c1d87c635222398ebd4f7881f8f1e49265a0847f1d70f7ecd",
+      "createdAt": "2026-12-01T13:33:12.790571+00:00",
+      "ep_alpha": 1.23981051736035,
+      "ep_beta": 1.23981051736035,
+      "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+      "extractedFrom": "session:xpara-01",
+      "id": "pt_01a566c75a32d72c1d87c635222398ebd4f7881f8f1e49265a0847f1d70f7e",
+      "ingested_at": "2026-12-01T13:32:58.974540+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:33:13.671658+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.23981051736035,
+      "posterior_beta": 1.23981051736035,
+      "quote": "graph compaction is the single capability driving most of this quarter's support load.",
+      "search_keys": "support load graph compaction support pain this quarter",
+      "session_id": "xpara-01",
+      "sourceVersionTransit": [
+       [
+        "session:xpara-01",
+        "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xpara-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:33:13.671658+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xpara-01",
+        "sourceKind": "agentSession",
+        "title": "session:xpara-01",
+        "canonicalUrl": "session:xpara-01",
+        "urlAliases": [
+         "session:xpara-01"
+        ],
+        "contentHash": "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7",
+        "ingestedAt": "2026-12-01T13:32:58.974540+00:00",
+        "is_episodic": true,
+        "sessionId": "xpara-01",
+        "capturedAt": "2026-12-01T13:32:58.974540+00:00",
+        "updatedAt": "2026-12-01T13:32:58.974540+00:00",
+        "summary": "session capture topics: section, graph, load, one, per, run",
+        "topics": [
+         "section",
+         "graph",
+         "load",
+         "one",
+         "per",
+         "run"
+        ],
+        "_searchText": "section, graph, load, one, per, run",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "id": "session:xpara-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_01a566c75a32d72c1d87c635222398ebd4f7881f8f1e49265a0847f1d70f7e",
+        "_to": "session:xpara-01"
+       },
+       {
+        "id": "1a231cf357a-7c5b0027df7c",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "source_session": "xpara-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:32:58.974540+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_01a566c75a32d72c1d87c635222398ebd4f7881f8f1e49265a0847f1d70f7e",
+        "_to": "1a231cf357a-7c5b0027df7c"
+       },
+       {
+        "id": "1a231cf3599-c478d73b9a4b",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "source_session": "xpara-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:32:58.974540+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_01a566c75a32d72c1d87c635222398ebd4f7881f8f1e49265a0847f1d70f7e",
+        "_to": "1a231cf3599-c478d73b9a4b"
+       },
+       {
+        "id": "1a231cf35b7-b0869a16ccfa",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "source_session": "xpara-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:32:58.974540+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_01a566c75a32d72c1d87c635222398ebd4f7881f8f1e49265a0847f1d70f7e",
+        "_to": "1a231cf35b7-b0869a16ccfa"
+       },
+       {
+        "id": "xpara-01",
+        "created_at": "2026-12-01T13:32:58.974540+00:00",
+        "turn_count": 6,
+        "is_episodic": true,
+        "turn_max_index": 5,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xpara-01",
+        "_to": "pt_01a566c75a32d72c1d87c635222398ebd4f7881f8f1e49265a0847f1d70f7e"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "Graph compaction rewrites the hot region of the graph every night and occasionally drops a cached embedding",
+     "content_hash": "398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1d2",
+     "createdAt": "2026-12-01T13:33:12.831797+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+     "extractedFrom": "session:xpara-01",
+     "id": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1",
+     "ingested_at": "2026-12-01T13:32:58.974540+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:33:13.671658+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "it rewrites the hot region of the graph every night and occasionally drops a cached embedding.",
+     "search_keys": "hot region rewrite dropped cached embedding nightly rewrite compaction mechanism",
+     "session_id": "xpara-01",
+     "sourceVersionTransit": [
+      [
+       "session:xpara-01",
+       "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xpara-01",
+     "source_turn_id": 5,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:33:13.671658+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "Graph compaction rewrites the hot region of the graph every night and occasionally drops a cached embedding",
+      "content_hash": "398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1d2",
+      "createdAt": "2026-12-01T13:33:12.831797+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+      "extractedFrom": "session:xpara-01",
+      "id": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1",
+      "ingested_at": "2026-12-01T13:32:58.974540+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:33:13.671658+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "it rewrites the hot region of the graph every night and occasionally drops a cached embedding.",
+      "search_keys": "hot region rewrite dropped cached embedding nightly rewrite compaction mechanism",
+      "session_id": "xpara-01",
+      "sourceVersionTransit": [
+       [
+        "session:xpara-01",
+        "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xpara-01",
+      "source_turn_id": 5,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:33:13.671658+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xpara-01",
+        "sourceKind": "agentSession",
+        "title": "session:xpara-01",
+        "canonicalUrl": "session:xpara-01",
+        "urlAliases": [
+         "session:xpara-01"
+        ],
+        "contentHash": "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7",
+        "ingestedAt": "2026-12-01T13:32:58.974540+00:00",
+        "is_episodic": true,
+        "sessionId": "xpara-01",
+        "capturedAt": "2026-12-01T13:32:58.974540+00:00",
+        "updatedAt": "2026-12-01T13:32:58.974540+00:00",
+        "summary": "session capture topics: section, graph, load, one, per, run",
+        "topics": [
+         "section",
+         "graph",
+         "load",
+         "one",
+         "per",
+         "run"
+        ],
+        "_searchText": "section, graph, load, one, per, run",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "id": "session:xpara-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1",
+        "_to": "session:xpara-01"
+       },
+       {
+        "id": "1a231cf357a-7c5b0027df7c",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "source_session": "xpara-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:32:58.974540+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1",
+        "_to": "1a231cf357a-7c5b0027df7c"
+       },
+       {
+        "id": "xpara-01",
+        "created_at": "2026-12-01T13:32:58.974540+00:00",
+        "turn_count": 6,
+        "is_episodic": true,
+        "turn_max_index": 5,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xpara-01",
+        "_to": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_a36da7ee66eeed9ead3ad36e4dff5afc83714d4cb2464950edeb772893a072": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "Graph compaction is the reliability liability in Tortoise and the likely target for any support-reduction or hardening work",
+     "content_hash": "a36da7ee66eeed9ead3ad36e4dff5afc83714d4cb2464950edeb772893a072d0",
+     "createdAt": "2026-12-01T13:33:12.873014+00:00",
+     "ep_alpha": 1.24528988139676,
+     "ep_beta": 1.24528988139676,
+     "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+     "extractedFrom": "session:xpara-01",
+     "id": "pt_a36da7ee66eeed9ead3ad36e4dff5afc83714d4cb2464950edeb772893a072",
+     "ingested_at": "2026-12-01T13:32:58.974540+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:33:13.671658+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.24528988139676,
+     "posterior_beta": 1.24528988139676,
+     "quote": "it identifies compaction as the reliability liability in the product and the likely target for any support-reduction or hardening work",
+     "search_keys": "reliability liability hardening target support reduction compaction",
+     "session_id": "xpara-01",
+     "sourceVersionTransit": [
+      [
+       "session:xpara-01",
+       "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xpara-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:33:13.671658+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "Graph compaction is the reliability liability in Tortoise and the likely target for any support-reduction or hardening work",
+      "content_hash": "a36da7ee66eeed9ead3ad36e4dff5afc83714d4cb2464950edeb772893a072d0",
+      "createdAt": "2026-12-01T13:33:12.873014+00:00",
+      "ep_alpha": 1.24528988139676,
+      "ep_beta": 1.24528988139676,
+      "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+      "extractedFrom": "session:xpara-01",
+      "id": "pt_a36da7ee66eeed9ead3ad36e4dff5afc83714d4cb2464950edeb772893a072",
+      "ingested_at": "2026-12-01T13:32:58.974540+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:33:13.671658+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.24528988139676,
+      "posterior_beta": 1.24528988139676,
+      "quote": "it identifies compaction as the reliability liability in the product and the likely target for any support-reduction or hardening work",
+      "search_keys": "reliability liability hardening target support reduction compaction",
+      "session_id": "xpara-01",
+      "sourceVersionTransit": [
+       [
+        "session:xpara-01",
+        "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xpara-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:33:13.671658+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xpara-01",
+        "sourceKind": "agentSession",
+        "title": "session:xpara-01",
+        "canonicalUrl": "session:xpara-01",
+        "urlAliases": [
+         "session:xpara-01"
+        ],
+        "contentHash": "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7",
+        "ingestedAt": "2026-12-01T13:32:58.974540+00:00",
+        "is_episodic": true,
+        "sessionId": "xpara-01",
+        "capturedAt": "2026-12-01T13:32:58.974540+00:00",
+        "updatedAt": "2026-12-01T13:32:58.974540+00:00",
+        "summary": "session capture topics: section, graph, load, one, per, run",
+        "topics": [
+         "section",
+         "graph",
+         "load",
+         "one",
+         "per",
+         "run"
+        ],
+        "_searchText": "section, graph, load, one, per, run",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "id": "session:xpara-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_a36da7ee66eeed9ead3ad36e4dff5afc83714d4cb2464950edeb772893a072",
+        "_to": "session:xpara-01"
+       },
+       {
+        "id": "1a231cf35b7-b0869a16ccfa",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "source_session": "xpara-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:32:58.974540+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_a36da7ee66eeed9ead3ad36e4dff5afc83714d4cb2464950edeb772893a072",
+        "_to": "1a231cf35b7-b0869a16ccfa"
+       },
+       {
+        "id": "1a231cf35ff-37daaf5abe68",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "source_session": "xpara-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:32:58.974540+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_a36da7ee66eeed9ead3ad36e4dff5afc83714d4cb2464950edeb772893a072",
+        "_to": "1a231cf35ff-37daaf5abe68"
+       },
+       {
+        "id": "xpara-01",
+        "created_at": "2026-12-01T13:32:58.974540+00:00",
+        "turn_count": 6,
+        "is_episodic": true,
+        "turn_max_index": 5,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xpara-01",
+        "_to": "pt_a36da7ee66eeed9ead3ad36e4dff5afc83714d4cb2464950edeb772893a072"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_07de8979a9ed373dc01df4ea124c7a3a15a19fceb389eb2441626d3b2eaf73": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.334320242726751,
+     "content": "Support load is not spread evenly across capabilities",
+     "content_hash": "07de8979a9ed373dc01df4ea124c7a3a15a19fceb389eb2441626d3b2eaf7315",
+     "createdAt": "2026-12-01T13:33:12.906179+00:00",
+     "ep_alpha": 0.816292279968927,
+     "ep_beta": 1.62535550453602,
+     "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+     "extractedFrom": "session:xpara-01",
+     "id": "pt_07de8979a9ed373dc01df4ea124c7a3a15a19fceb389eb2441626d3b2eaf73",
+     "ingested_at": "2026-12-01T13:32:58.974540+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:33:13.671658+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 0.816292279968927,
+     "posterior_beta": 1.62535550453602,
+     "quote": "it tempers any assumption that support load is spread evenly across capabilities.",
+     "search_keys": "support load distribution evenly spread concentration of support load",
+     "session_id": "xpara-01",
+     "sourceVersionTransit": [
+      [
+       "session:xpara-01",
+       "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "xpara-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:33:13.671658+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.334320242726751,
+      "content": "Support load is not spread evenly across capabilities",
+      "content_hash": "07de8979a9ed373dc01df4ea124c7a3a15a19fceb389eb2441626d3b2eaf7315",
+      "createdAt": "2026-12-01T13:33:12.906179+00:00",
+      "ep_alpha": 0.816292279968927,
+      "ep_beta": 1.62535550453602,
+      "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+      "extractedFrom": "session:xpara-01",
+      "id": "pt_07de8979a9ed373dc01df4ea124c7a3a15a19fceb389eb2441626d3b2eaf73",
+      "ingested_at": "2026-12-01T13:32:58.974540+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:33:13.671658+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 0.816292279968927,
+      "posterior_beta": 1.62535550453602,
+      "quote": "it tempers any assumption that support load is spread evenly across capabilities.",
+      "search_keys": "support load distribution evenly spread concentration of support load",
+      "session_id": "xpara-01",
+      "sourceVersionTransit": [
+       [
+        "session:xpara-01",
+        "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "xpara-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:33:13.671658+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:xpara-01",
+        "sourceKind": "agentSession",
+        "title": "session:xpara-01",
+        "canonicalUrl": "session:xpara-01",
+        "urlAliases": [
+         "session:xpara-01"
+        ],
+        "contentHash": "55ab02ce4a0b016e22fad6793256cea15c6421dcb91a0b546d945fedba04b2b7",
+        "ingestedAt": "2026-12-01T13:32:58.974540+00:00",
+        "is_episodic": true,
+        "sessionId": "xpara-01",
+        "capturedAt": "2026-12-01T13:32:58.974540+00:00",
+        "updatedAt": "2026-12-01T13:32:58.974540+00:00",
+        "summary": "session capture topics: section, graph, load, one, per, run",
+        "topics": [
+         "section",
+         "graph",
+         "load",
+         "one",
+         "per",
+         "run"
+        ],
+        "_searchText": "section, graph, load, one, per, run",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "id": "session:xpara-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_07de8979a9ed373dc01df4ea124c7a3a15a19fceb389eb2441626d3b2eaf73",
+        "_to": "session:xpara-01"
+       },
+       {
+        "id": "1a231cf3599-c478d73b9a4b",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "source_session": "xpara-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:32:58.974540+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_07de8979a9ed373dc01df4ea124c7a3a15a19fceb389eb2441626d3b2eaf73",
+        "_to": "1a231cf3599-c478d73b9a4b"
+       },
+       {
+        "id": "1a231cf35ff-37daaf5abe68",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_0c7468186f842c91d9aa94ca429eff505378d7b5f36dd31708cb12f7ec5ace",
+        "source_session": "xpara-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:32:58.974540+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_07de8979a9ed373dc01df4ea124c7a3a15a19fceb389eb2441626d3b2eaf73",
+        "_to": "1a231cf35ff-37daaf5abe68"
+       },
+       {
+        "id": "xpara-01",
+        "created_at": "2026-12-01T13:32:58.974540+00:00",
+        "turn_count": 6,
+        "is_episodic": true,
+        "turn_max_index": 5,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "xpara-01",
+        "_to": "pt_07de8979a9ed373dc01df4ea124c7a3a15a19fceb389eb2441626d3b2eaf73"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  }
+ },
+ "expanded": {
+  "pt_d2f85b11a89d86c5b7c7950b808e81f9333431dee9166a2c7bc60f2bf9943a": [],
+  "pt_686970cf49fe63b804f6435668f8173cf94a2c36b910e748ec0c2953a18400": [],
+  "pt_01d1cd77dd6f8167e8abaeb8cdf84eee3ed74bdc194e6c614bdc9ff97b3459": [],
+  "pt_01a566c75a32d72c1d87c635222398ebd4f7881f8f1e49265a0847f1d70f7e": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1",
+    "related_kind": "statement",
+    "related_content": "Graph compaction rewrites the hot region of the graph every night and occasionally drops a cached embedding",
+    "direction": "incoming",
+    "operator_id": "1a231cf357a-7c5b0027df7c",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "1a231cf362f-da4c4683f35c",
+    "related_kind": "statement",
+    "related_content": "[MITIGATION] Support load is not spread evenly across capabilities",
+    "direction": "incoming",
+    "operator_id": "1a231cf357a-7c5b0027df7c",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_07de8979a9ed373dc01df4ea124c7a3a15a19fceb389eb2441626d3b2eaf73",
+    "related_kind": "statement",
+    "related_content": "Support load is not spread evenly across capabilities",
+    "direction": "outgoing",
+    "operator_id": "1a231cf3599-c478d73b9a4b",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_a36da7ee66eeed9ead3ad36e4dff5afc83714d4cb2464950edeb772893a072",
+    "related_kind": "statement",
+    "related_content": "Graph compaction is the reliability liability in Tortoise and the likely target for any support-reduction or hardening work",
+    "direction": "outgoing",
+    "operator_id": "1a231cf35b7-b0869a16ccfa",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "1a231cf3660-3154edddea9b",
+    "related_kind": "statement",
+    "related_content": "[MITIGATION] Support load is not spread evenly across capabilities",
+    "direction": "outgoing",
+    "operator_id": "1a231cf35b7-b0869a16ccfa",
+    "related_status": "live"
+   }
+  ],
+  "pt_398f4f5bbfbe1551ce3dcd24b401b2fea622993630dabd5834da1acc8796f1": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_01a566c75a32d72c1d87c635222398ebd4f7881f8f1e49265a0847f1d70f7e",
+    "related_kind": "statement",
+    "related_content": "Graph compaction is the single capability driving most of this quarter's support load",
+    "direction": "outgoing",
+    "operator_id": "1a231cf357a-7c5b0027df7c",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "1a231cf362f-da4c4683f35c",
+    "related_kind": "statement",
+    "related_content": "[MITIGATION] Support load is not spread evenly across capabilities",
+    "direction": "outgoing",
+    "operator_id": "1a231cf357a-7c5b0027df7c",
+    "related_status": "live"
+   }
+  ],
+  "pt_a36da7ee66eeed9ead3ad36e4dff5afc83714d4cb2464950edeb772893a072": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_01a566c75a32d72c1d87c635222398ebd4f7881f8f1e49265a0847f1d70f7e",
+    "related_kind": "statement",
+    "related_content": "Graph compaction is the single capability driving most of this quarter's support load",
+    "direction": "incoming",
+    "operator_id": "1a231cf35b7-b0869a16ccfa",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "1a231cf3660-3154edddea9b",
+    "related_kind": "statement",
+    "related_content": "[MITIGATION] Support load is not spread evenly across capabilities",
+    "direction": "incoming",
+    "operator_id": "1a231cf35b7-b0869a16ccfa",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_07de8979a9ed373dc01df4ea124c7a3a15a19fceb389eb2441626d3b2eaf73",
+    "related_kind": "statement",
+    "related_content": "Support load is not spread evenly across capabilities",
+    "direction": "outgoing",
+    "operator_id": "1a231cf35ff-37daaf5abe68",
+    "related_status": "live"
+   }
+  ],
+  "pt_07de8979a9ed373dc01df4ea124c7a3a15a19fceb389eb2441626d3b2eaf73": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_01a566c75a32d72c1d87c635222398ebd4f7881f8f1e49265a0847f1d70f7e",
+    "related_kind": "statement",
+    "related_content": "Graph compaction is the single capability driving most of this quarter's support load",
+    "direction": "incoming",
+    "operator_id": "1a231cf3599-c478d73b9a4b",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_a36da7ee66eeed9ead3ad36e4dff5afc83714d4cb2464950edeb772893a072",
+    "related_kind": "statement",
+    "related_content": "Graph compaction is the reliability liability in Tortoise and the likely target for any support-reduction or hardening work",
+    "direction": "incoming",
+    "operator_id": "1a231cf35ff-37daaf5abe68",
+    "related_status": "live"
+   }
+  ]
+ },
+ "sources": [
+  {
+   "url": "session:xpara-01",
+   "sourceKind": "agentSession",
+   "points": 7
+  }
+ ],
+ "taxonomy_final": {
+  "Point": 19,
+  "Event": 2,
+  "Subject": 0,
+  "Object": 0,
+  "Source": 1
+ },
+ "ok": true,
+ "wall_s": 18.59,
+ "usage": {
+  "prompt_tokens": 23001,
+  "completion_tokens": 1820,
+  "calls": 3,
+  "calls_without_cost": 0,
+  "cost_usd": 0.001446
+ }
+}

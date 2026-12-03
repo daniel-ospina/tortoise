@@ -237,10 +237,15 @@ __all__ = [
     "RecordWriteError",
     "RecordWriteOutcome",
     "RecordWriter",
+    "armed_but_uncut",
+    "armed_but_uncut_reasons",
+    "clear_uncut_graph",
     "current_record_tenant",
     "dsn_fingerprint",
     "is_usable_tenant",
     "live_write_refusal",
+    "note_uncut_graph",
+    "provision_graph_record",
     "record_dsn",
     "record_holds_turns",
     "record_live_allocate",
@@ -248,7 +253,9 @@ __all__ = [
     "record_tenant",
     "record_tenant_effective",
     "record_tenant_for",
+    "reset_uncut_graphs",
     "single_tenant_declared",
+    "uncut_graph_remedy",
     "use_record_tenant",
     "write_live_record",
     "write_records",
@@ -339,6 +346,21 @@ RECORD_ALLOCATE_ENV = "TORTOISE_RECORD_ALLOCATE"
 #: names its own ``connect_timeout`` WINS: the operator's explicit bound is not
 #: silently replaced by this one.
 CONNECT_TIMEOUT_SECONDS = 10
+
+#: How long the CREATION HOOK may spend connecting to the record, in seconds.
+#: ⛔ SHORTER THAN THE LIVE DOOR'S :data:`CONNECT_TIMEOUT_SECONDS` (10), on
+#: purpose: the hook runs on a graph-creation REQUEST, and in `hosted_api` that
+#: request calls a SYNC function from an `async` endpoint, so the wait blocks the
+#: worker's event loop (including a co-located `/health`). A record outage at
+#: creation must cost the user a bounded pause, not the live path's full budget —
+#: the graph is created either way and `/health` publishes the gap.
+#:
+#: ⛔ ITS OWN BLOCK, ABOVE THE PARKED-HANDLE BOUND (#14610 review F4). This was
+#: inserted between that bound's ``#:`` block and the constant it documents, so
+#: the ``idle_in_transaction_session_timeout`` explanation appeared to describe
+#: this 3 s provision timeout and its last clause dangled with its continuation
+#: cut. One comment per constant, in the same order as the constants.
+PROVISION_CONNECT_TIMEOUT_SECONDS = 3
 
 #: How long a POOLED handle may sit **idle in transaction** before the SERVER ends
 #: it, in seconds (#9558 review cycle 4, P1). ``0`` — the server default — is
@@ -527,42 +549,58 @@ class RecordWrite:
     #: ``monitoring.metrics()["record_write_failures"]`` / ``["record_non_journal_skips"]``
     #: is counted under (``malformed_dsn``, ``no_durable_journal``, ``no_tenant``,
     #: ``no_tenant_carried``, ``circuit_open``, ``write_failed``,
-    #: ``journal_collision``), else ``None``.
+    #: ``plan_refused``, ``journal_collision``), else ``None``.
     #: The SAME vocabulary as the counters on purpose (#8447): a caller that
     #: reports the refusal and an operator reading the metric are naming one
     #: thing, and a second word list is a second thing to drift.
     #:
     #: ⛔ ``journal_collision`` IS THE ONE POST-WRITE CONFLICT TOKEN (#9318, #12904).
-    #: Every other value is decided before a socket is opened
-    #: (`_live_write_verdict`) or by a failed statement; this one is a VERDICT on
-    #: a conflict: the position row holds a record this write does NOT continue —
-    #: a different record, or (with no `ts` for the capture time to be compared) a
-    #: payload whose derivation moved — which
+    #: Every other value is one of three earlier shapes: decided before a socket is
+    #: opened (`_live_write_verdict` — `malformed_dsn`, `no_tenant*`, `circuit_open`,
+    #: `no_durable_journal`), decided by the projection before a statement ran with the
+    #: connection up (`plan_refused`, #11783), or decided by the write itself: the store
+    #: unreachable, a statement that executed and failed, an allocator/position guard, or a
+    #: STORE/CONFIG refusal after the connection came up (tenant-scope read-back, a role
+    #: that bypasses RLS, a non-READ-COMMITTED transaction, the cutover guard) — all
+    #: `write_failed`. This one is none of those: it is a VERDICT on
+    #: a conflict: the position row holds a record this write cannot index —
+    #: a different `event_type`, a different capture time, an identity the
+    #: surviving row CONTRADICTS, or (with no `ts` for the capture time to be
+    #: compared) a payload whose derivation moved — which
     #: `record_projection.JournalPositionCollision` detected by comparing the
     #: surviving row's content AND its `recorded_at`. It is not in
     #: ``LIVE_WRITE_REFUSALS`` for that reason — that tuple is what the PRE-write
     #: verdict can return — and a consumer switching on this field must accept it.
-    #: ⛔ A same-capture re-derivation is NOT this token: it is DRIFT, it repairs
-    #: itself, and it reports `applied` with no counter (#12904 P0-1). ⚠️ NOR IS a
-    #: DIFFERENT record captured at the same instant — the split cannot tell it
-    #: from drift and admits it silently, which is the mirror residual named in
-    #: `record_projection.JournalPositionCollision`: do not read "a different
-    #: record" above as "every different record is caught". Nothing is lost (the
-    #: journal holds the record); what is refused is indexing it under a position
-    #: whose row this write does not CONTINUE (a different `event_type`, or a
-    #: different capture time), which the record cannot fix while its key carries
-    #: no journal identity (#12894).
+    #: ⛔ A same-capture re-derivation IS this token when its identities moved:
+    #: DRIFT is the same type, same capture and payloads whose identities do NOT
+    #: contradict (`agrees`/`one_sided`/`none`) — that repairs itself, reports
+    #: `applied` and counts nothing (#12904 P0-1) — while a re-keyed identity at
+    #: one instant is `disagrees` and refuses. ⛔ AND A
+    #: DIFFERENT record captured at the same instant IS this token when the two
+    #: payloads name CONTRADICTING identities — an equal instant is a coordinate,
+    #: not identity, so the drift arm is GATED on `_identity_evidence` (#9318);
+    #: the residual it cannot see is the pair that shares an instant AND whose
+    #: identities do NOT contradict — `agrees`, `one_sided` (one side names no
+    #: identity) or `none` — which keeps the silent repair path.
+    #: Nothing is lost (the journal holds the record); what is refused is indexing
+    #: it under a position this write does not CONTINUE (a different `event_type`,
+    #: a different capture time, an identity the surviving row contradicts, or —
+    #: for a write with no `ts` — a payload whose derivation moved), which the
+    #: record cannot fix while its key carries no journal identity (#12894).
     #:
     #: ⛔ ``no_tenant_carried`` IS A SEPARATE TOKEN ON PURPOSE (#10021 review P3).
     #: The live door splits the nil tenant from a MALFORMED CARRIED pair — one is
     #: "nobody said whose turns these are", the other is "the caller said, and
     #: the answer was unusable" — and both count on the ``no_tenant`` COUNTER.
     #: So the closed list above is the refusal vocabulary, and the counter is a
-    #: DIFFERENT set OF THE SAME SIZE — seven labels, not the same seven. The
-    #: door folds `no_tenant_carried` onto `no_tenant` and counts
-    #: `no_durable_journal` on the skip counter, while the counter separately
-    #: carries the SDK-only `no_journal` and `seam_unimportable`; deriving one
-    #: set from the other is wrong in BOTH directions. Listing only the
+    #: DIFFERENT set OF THE SAME SIZE — eight labels, not the same eight: it folds
+    #: `no_tenant_carried` onto `no_tenant`, it counts `no_durable_journal` on the
+    #: skip counter, and it separately carries the SDK-only
+    #: `no_journal`/`seam_unimportable`, while `no_tenant_carried` and
+    #: `no_durable_journal` are refusal words the counter never receives
+    #: (`plan_refused` is the one label BOTH sets gained with #11783, replacing
+    #: the `write_failed` half it split out of); deriving
+    #: one set from the other is wrong in BOTH directions. Listing only the
     #: counter words here is what made a consumer's closed list miss a value the
     #: door actually returns (:func:`write_live_record`'s ``LIVE_WRITE_REFUSALS``
     #: declares them together, and that set is authoritative).
@@ -575,13 +613,14 @@ class RecordWrite:
         The one check a caller needs. ``False`` means *nothing was written* —
         for ``NOT_ARMED`` it is not an error (an unarmed deployment is a
         supported state); a ``REFUSED`` call was armed and did not write, and
-        :attr:`refusal` says WHY, but the SEVEN refusal tokens are not one
+        :attr:`refusal` says WHY, but the EIGHT refusal tokens are not one
         severity: ``malformed_dsn`` / ``no_tenant`` / ``no_tenant_carried`` /
-        ``circuit_open`` / ``write_failed`` / ``journal_collision`` are
-        FAILURES, all six counted on ``record_write_failures`` (BOTH
-        ``no_tenant`` arms count — the nil tenant and the malformed CARRIED
-        pair, which is why the token list is one longer than the counter set),
-        while ``no_durable_journal`` is a
+        ``circuit_open`` / ``write_failed`` / ``plan_refused`` /
+        ``journal_collision`` are FAILURES, all SEVEN counted on
+        ``record_write_failures`` (BOTH ``no_tenant`` arms count — the nil tenant
+        and the malformed CARRIED pair, which is why the token list is one longer
+        than the counter set, and ``plan_refused`` (``#11783``) counts under
+        its own label there), while ``no_durable_journal`` is a
         healthy-armed DECLINE counted on ``record_non_journal_skips`` — that lane
         has no journal by design, so nothing a replay could restore is missing
         (#9231 review P2, and the vocabulary note in
@@ -605,20 +644,25 @@ class RecordWrite:
             return status_vocabulary.classify(configured=False, reached=False)
         if self.outcome is RecordWriteOutcome.REFUSED:
             # ARMED and nothing written. Only `circuit_open` is LITERALLY
-            # "configured, not reached" ⇒ `degraded`. The other six are near
+            # "configured, not reached" ⇒ `degraded`. The other seven are near
             # misses, and NOTHING here has its own term: `write_failed` covers an
-            # unreachable record AND a record that WAS reached and refused the
-            # projection; `journal_collision` (#9318) is a record that WAS reached
-            # and refused to file itself under a journal position it does not
-            # continue (a different record, OR — with no `ts` to compare — a
-            # payload whose derivation moved); `malformed_dsn` is a SET-UP defect (a value IS set and
+            # unreachable record OR a failed statement; `plan_refused`
+            # (#11783) is a record the projector could not BUILD a plan for at
+            # all — no statement ran, so the cause is the record's shape or its
+            # producer (a record schema that is not on disk lands here too, and
+            # that one is fixed by a REDEPLOY, not by the producer);
+            # `journal_collision` (#9318) is a record that WAS reached
+            # and refused to file itself under a journal position it cannot index
+            # (a different `event_type`, a different capture time, an identity the
+            # surviving row contradicts, or — for a write with no `ts` to compare
+            # — a payload whose derivation moved); `malformed_dsn` is a SET-UP defect (a value IS set and
             # is wrong, so not `unconfigured`, which is defined as no value at
             # all); `no_tenant` is a deployment/caller gap; `no_tenant_carried` is
             # the same gap one arm over (a CARRIED tenant pair that was unusable);
             # and `no_durable_journal` (the healthy M2 capture lane) never asks
             # the store at all. So `degraded` — which `status_vocabulary` defines
             # as "off by OUTAGE" — is the NEAREST of the four RECORDED terms for
-            # all seven, not a measured outage for the other six. There is
+            # all eight, not a measured outage for the other seven. There is
             # deliberately no fifth RECORDED term ("do not add a fifth term… a
             # condition the four do not cover is a contract change") — the count
             # above is the REFUSAL set, which is one longer than the recorded
@@ -647,7 +691,7 @@ class RecordWrite:
 def _refused(refusal: str, seq: int | None) -> RecordWrite:
     """The LIVE door's refusal report for an ARMED call that did not write.
 
-    ONE constructor for all seven refusal arms (#8447), for two reasons:
+    ONE constructor for all eight refusal arms (#8447), for two reasons:
 
     * the ARM decides the outcome, so no arm can drift back to ``return None``
       — the value this module reserves for NOT ARMED — by accident;
@@ -1051,7 +1095,8 @@ def _refused_tenant_env_note() -> str:
     )
 
 
-def _default_connect(dsn: str) -> Any:
+def _default_connect(dsn: str, *,
+                     connect_timeout: int | None = None) -> Any:
     """Open the record's connection. The ONE place a driver choice lives.
 
     Lazily imported so importing this module needs no driver (the DB-free pin,
@@ -1109,7 +1154,8 @@ def _default_connect(dsn: str) -> Any:
         # The operator bounded it already; do not replace their number.
         pass
     else:
-        connect_kwargs["connect_timeout"] = CONNECT_TIMEOUT_SECONDS
+        connect_kwargs["connect_timeout"] = (connect_timeout
+                                             or CONNECT_TIMEOUT_SECONDS)
     # ⛔ EVERY connect carries the parked-handle bound (#9558 review cycle 4,
     # P1), because the handle it opens can be PARKED later and the bound has to
     # be on the session, not on the call that happened to create it. `options`
@@ -1847,8 +1893,10 @@ def derived_embedding_columns(
       `_upsert_object`/`_upsert_subject` call `encode_for_row(name)`
       unconditionally, so the record derives from `name`; the split REFUSES a
       carried `embedding` (`DERIVED_COLUMNS`) and `_declared_mutations` BINDS the
-      derived value into its column after the split (`record_projection.py:6031-6032`:
-      "Bound AFTER the split and not merged into `props`") — the derived value is
+      derived value into its column after the split (``_declared_mutations`` in
+      ``record_projection.py``: "Bound AFTER the split and not merged into
+      ``props``" — the quoted FRAGMENT is the citation, never a line number);
+      the derived value is
       what the row holds, and it gets there by binding, never by overriding the
       snapshot;
     * nothing is derived where the graph suppresses the write — an `EventRecorded`
@@ -1921,8 +1969,10 @@ def derived_embedding_columns(
     derives nothing, so every row it CREATES lands `embedding` NULL. ⚠️ NOT
     "every row it folds", which an earlier cut said: `embedding` is absent from
     the node UPSERT's column list AND from `ON CONFLICT … DO UPDATE SET` (both
-    name only the BOUND columns — the SET list is built from `col_values`,
-    `record_projection.py:3446`), so a row that already HAS a vector keeps it
+    name only the BOUND columns — the SET list is `_upsert_statement`'s
+    `", ".join(f"{c} = EXCLUDED.{c}" for c in col_values)`, cited by SYMBOL since
+    a line number here had already rotted on `origin/main`, #11783 round 29),
+    so a row that already HAS a vector keeps it
     through a no-derived re-fold (measured: `payload_SURVIVED=t vec_SURVIVED=t`).
     The scope matters — it is the difference between "the backfill mints blank
     rows" and "the backfill wipes the population". The long form, with the
@@ -2615,18 +2665,28 @@ def _bounded_text(text: str, limit: int) -> str:
     return flat if len(flat) <= limit else f"{flat[:limit]}…({len(text)} chars)"
 
 
-def _count_write_failure(reason: str) -> None:
+def _count_write_failure(reason: str, *, lost: bool | None = None) -> None:
     """Count one lost record write. **Never raises** (#5148's rule, one frame on).
 
-    The caller's journal append is already committed, so nothing here may hand
-    the caller an exception for a write that persisted — not the import of
-    ``monitoring`` (a failing import hook) and not the metrics call itself. The
-    bare-``except`` swallow is deliberate and narrow: the RETURN VALUE of a
-    counter is nothing a caller can use.
+    An append may or may not exist — that is exactly what ``lost`` states — so
+    nothing here may hand the caller an exception for a write it already
+    decided: not the import of ``monitoring`` (a failing import hook) and not the
+    metrics call itself. The bare-``except`` swallow is deliberate and narrow:
+    the RETURN VALUE of a counter is nothing a caller can use.
+
+    ``lost`` is the DURABILITY fact, and it is answered HERE because this is the
+    one place that can see the whole write (#14860): ``True`` — this record's
+    write reached neither store (a cut-over graph: the caller did not append, so
+    no journal line exists and NO replay can heal it); ``False`` — the journal
+    holds the record and a replay heals it; ``None`` — this call site cannot
+    say, which is a fact worth publishing as its own class rather than guessing.
+    The mapping onto the closed label set lives in
+    :func:`monitoring.record_write_durability`, ONE home, so a caller here states
+    what it knows and never spells a label.
     """
     with contextlib.suppress(Exception):
         from . import monitoring
-        monitoring.record_record_write_failure(reason)
+        monitoring.record_record_write_failure(reason, lost=lost)
 
 
 def _count_non_journal_skip(reason: str = NON_DURABLE_JOURNAL_REFUSAL) -> None:
@@ -2884,7 +2944,654 @@ def record_owns_position(*, tenant: tuple[str, str] | None = None,
                 connection.commit()
             with contextlib.suppress(Exception):
                 connection.close()
-    return row is not None and row[1] == active
+    # ⛔ #14582: THIS READ IS ALSO THE OBSERVATION. It is the only per-write read
+    # of the graph's cursor row on an armed deployment, so a graph with no usable
+    # row is VISIBLE here without one extra statement — and it is exactly the
+    # population `/health` could not see (`record.ok: true` over a graph whose
+    # record leg was off). No tenant identifiers are published; see
+    # :func:`armed_but_uncut`.
+    usable = row is not None and row[1] == active
+    if usable:
+        # ⛔ THE SAME READ THAT OBSERVES THE GAP OBSERVES ITS REPAIR. Without
+        # this the registry is a LATCH: a graph an operator healed would keep
+        # `/health` non-`ok` for the life of the process (see
+        # :func:`clear_uncut_graph`).
+        clear_uncut_graph(resolved[0], resolved[1])
+    else:
+        reason = "no_cursor_row" if row is None else f"mode_{row[1]}"
+        note_uncut_graph(resolved[0], resolved[1], reason=reason)
+        _warn_uncut_graph(resolved[0], resolved[1], reason=reason)
+    return usable
+
+
+# ── #14582: the creation hook, and the gap it can leave ────────────────────
+#
+# TWO FACTS, ONE PLACE. A graph created on an armed deployment must come out of
+# creation with a `record_cursor` row in mode `active`, or its record leg
+# accumulates nothing while the fleet reads healthy (`write_live_record` is
+# fail-soft by contract, so the refusal is a counter and a WARNING, never an
+# exception a user sees). The hook closes the first fact; this registry makes the
+# SECOND fact — a graph the hook did not reach — impossible to hide.
+
+#: How many DISTINCT tenants the registry remembers by name. The set is PROCESS
+#: state fed from the write path, so it must be bounded: a per-graph label is
+#: unbounded cardinality (the same rule `cache_leg.cache_write_targets` states for
+#: the same reason). Past the cap the observation is still COUNTED
+#: (`armed_but_uncut_untracked_observations`, and `armed_but_halted_untracked_observations`
+#: for the halted population), so nothing is lost — only the distinctness is.
+UNCUT_GRAPH_CAP = 32
+
+_UNCUT_GRAPHS: dict[str, str] = {}
+#: Observations that could NOT be tracked because the map was full. ⛔ IT IS A
+#: LIFETIME DIAGNOSTIC AND IT IS NEVER FOLDED INTO `ok` (#14587 review P1).
+#:
+#: Both ways of making it safe to fold are wrong, which is why it is not folded at
+#: all. Leaving it monotone AND folded is a LATCH: a deployment every graph of
+#: which was healed still sums to > 0 and reads `ok: false` until a restart, which
+#: then reads `ok: true` regardless of the real state.
+#:
+#: Retracting it on the heal that restores room (the first fix attempted here) is
+#: the SAME defect inverted, and it is worse because it is silent: the retraction
+#: fires on the FIRST tracked graph healed, before anything is known about the
+#: graphs it was counting. With `UNCUT_GRAPH_CAP + 1` uncut graphs and only the 32
+#: TRACKED ones healed, the counter drops to 0, `armed_but_uncut` is honestly 0,
+#: the remaining graph is still uncut — and the payload has no longer ANY signal
+#: that the cap was ever exceeded. `ok` is then a false PASS over a real gap and
+#: the overflow evidence that would have prompted a `sweep` is gone.
+#:
+#: So `ok` follows ONLY :data:`_UNCUT_GRAPHS`, which is retractable PER GRAPH by
+#: the observation that repairs it (:func:`clear_uncut_graph`), and this counter
+#: is published beside it for the one thing it can honestly say: that the tracked
+#: count is a LOWER BOUND, because at least this many observations could not be
+#: distinguished. The authoritative population is a QUERY — `sweep` / `backfill`.
+_UNCUT_UNTRACKED = 0
+#: The same count for the halted population, which has its own bounded map. Past
+#: the cap a halted graph would otherwise stop being PUBLISHED with nothing
+#: saying how many were dropped (#14587 review P2), contradicting
+#: `armed_but_halted`'s own "still published, on its own key" contract. LIFETIME
+#: for the same reason as `_UNCUT_UNTRACKED` above — nothing here is ever folded
+#: into `ok`, so a retained count cannot pin the deployment red, and retracting it
+#: would erase the only evidence that the cap was exceeded.
+_UNCUT_HALTED_UNTRACKED = 0
+#: LIFETIME observation count — a DIAGNOSTIC, never folded into `ok` (the same
+#: division `record_write_failures` (lifetime) vs `record_refusing` (window) uses).
+_UNCUT_OBSERVATIONS = 0
+#: Graphs whose row exists but is `halted` — SEEN, reported, and deliberately NOT
+#: folded into `armed_but_uncut`. ⛔ The two are different populations and the
+#: difference decides whether a graph is losing anything: `halted` is the state an
+#: OPERATOR chose (`record_allocator.raise_named`'s remedy for a duplicate
+#: position), and in it `record_owns_position` returns False, so
+#: `live_write.write` KEEPS the JSONL append — the graph loses nothing. A graph
+#: with NO row is one the hook never reached, and that is the gap this registry
+#: exists for. Folding them together would report an operator's sanctioned action
+#: as a deployment-wide defect that never clears (the halt is deliberate and
+#: persists), i.e. a false red on `/health` for the life of the process.
+#:
+#: ⛔ "KEEPS ITS APPEND" IS NOT THE DISCRIMINATOR ON ITS OWN — a `seeded` graph
+#: keeps its append too, so that test does not separate the two modes (#14587
+#: review, reasoning note). The line that DOES separate them: `halted` is a
+#: decision an OPERATOR took on a graph whose row EXISTS, while an un-armed graph
+#: (`seeded`, `no_cursor_row`, a failed provision) is an incomplete CUTOVER — the
+#: gap this registry exists to surface. Both states stay visible on their own keys
+#: ('armed_but_halted' vs 'armed_but_uncut'), so nothing is hidden by the split;
+#: do NOT "fix" the asymmetry by folding `seeded` out of `armed_but_uncut`.
+#:
+#: ⛔ AND THE SPLIT IS A TRANSITION, NOT A CLASSIFICATION (#14624 review N1). A
+#: graph MOVES between the two maps — `halt` takes it out of the uncut population
+#: and `reopen` + `seed` puts it back — so :func:`note_uncut_graph` retracts the
+#: entry it is moving AWAY from. Recording both and never crossing them is what
+#: published one graph on BOTH keys after a `reopen`, and what left an uncut
+#: entry (with its now-false `provision_failed` reason) standing over a graph the
+#: operator had healed and then deliberately halted: `armed_but_uncut: 1`, a
+#: false reason, and `ok: false` — the permanent false red this split exists to
+#: prevent.
+_UNCUT_HALTED: dict[str, str] = {}
+_UNCUT_GUARD = threading.Lock()
+
+
+def note_uncut_graph(org_id: str, graph_id: str, *, reason: str) -> None:
+    """Record that `(org_id, graph_id)` was OBSERVED with no usable cursor row.
+
+    ⛔ NEVER RAISES, and that is a contract rather than politeness: this is called
+    from the live write path (`record_owns_position`) and from the creation hook,
+    and a monitoring counter that can fail a write or a graph creation is worse
+    than no counter. The whole body is guarded for that reason.
+
+    `reason` is one of `no_cursor_row` / `mode_<mode>` (observed on the write
+    path) or a provisioning outcome (`provision_failed`,
+    `provision_refused:<reason>`, `malformed_dsn`). A tenant already tracked has
+    its reason REPLACED — the newest observation is the current one.
+
+    ⛔ `mode_halted` DOES NOT LAND HERE. See :data:`_UNCUT_HALTED`: a halted graph
+    is an operator's decision, so it is published on its own key instead of being
+    reported as an uncut graph. ⛔ AND A HALTED GRAPH IS **NOT** UNHARMED
+    (#14610 review F2): it keeps its JSONL append — true of the journal LINE —
+    but its RECORD accumulates nothing, because a halted row refuses the
+    allocator's arm (`ALLOCATION_SQL` is scoped `mode = 'active'`) and, with the
+    writer flag off, refuses the enumerated replay too (the ROW, not the mode, is
+    the fact). An earlier cut of this docstring said "keeps the JSONL append, so
+    nothing is lost", which is the exact sentence that made the halt look free;
+    `/health` publishes the cost and the `reopen` -> `seed` -> `arm` chain
+    beside the count as `armed_but_halted_clears`.
+
+    ⛔ EACH OBSERVATION RETRACTS THE OTHER STATE'S ENTRY (#14624 review N1). The
+    two maps are populations of ONE graph, and the observation is the transition
+    between them, so a halted observation drops the uncut entry and an uncut one
+    drops the halted entry. Without both pops a graph is published on BOTH keys
+    after `reopen`, and an operator who healed an uncut graph and then halted it
+    keeps a stale uncut entry — with a reason that is no longer true — reddening
+    `/health` for the life of the process, which is exactly the false red the
+    split was introduced to avoid.
+    """
+    global _UNCUT_OBSERVATIONS, _UNCUT_UNTRACKED, _UNCUT_HALTED_UNTRACKED
+    try:
+        key = f"{org_id}\u0000{graph_id}"
+        if reason == f"mode_{record_projection.MODE_HALTED}":
+            with _UNCUT_GUARD:
+                # The halt moves this graph OUT of the uncut population: its row
+                # EXISTS and it keeps its append, so it is no longer a gap and
+                # the reason recorded there (a provisioning failure, say) is no
+                # longer a fact about it.
+                _UNCUT_GRAPHS.pop(key, None)
+                _UNCUT_HALTED[key] = reason
+                if len(_UNCUT_HALTED) > UNCUT_GRAPH_CAP:
+                    _UNCUT_HALTED.pop(next(iter(_UNCUT_HALTED)))
+                    # ⛔ COUNT THE DROP. The uncut arm below has always done this;
+                    # a bound that evicts silently is a bound that hides its own
+                    # overflow, and the contract on `armed_but_halted` is that the
+                    # population is still published on its own key.
+                    _UNCUT_HALTED_UNTRACKED += 1
+            return
+        with _UNCUT_GUARD:
+            _UNCUT_OBSERVATIONS += 1
+            # The mirror direction: a graph this registry last saw `halted` is an
+            # incomplete cutover again once an operator reopens and re-seeds it,
+            # so the halt entry must not survive beside the new uncut one.
+            _UNCUT_HALTED.pop(key, None)
+            if key in _UNCUT_GRAPHS or len(_UNCUT_GRAPHS) < UNCUT_GRAPH_CAP:
+                _UNCUT_GRAPHS[key] = reason
+            else:
+                _UNCUT_UNTRACKED += 1
+    except Exception:  # noqa: BLE001, RUF100 - observability must not fail a write
+        pass
+
+
+def clear_uncut_graph(org_id: str, graph_id: str) -> None:
+    """Forget `(org_id, graph_id)` — it was OBSERVED cut over (or provisioned).
+
+    ⛔ WITHOUT THIS THE REGISTRY IS A LATCH, AND A LATCH IS NOT A HEALTH SIGNAL.
+    Every entry is fed from an observation, so the SAME place that observes the
+    gap observes its repair: `record_owns_position` reads the row on every armed
+    write, so a graph an operator healed stops appearing uncut on its next write,
+    and :func:`provision_graph_record` clears it on success. A field that could
+    only ever be added to would pin `/health` non-`ok` for the life of the
+    process over a graph that was fixed an hour ago — the failure mode this
+    module's health contract names for cumulative counters, and it would turn the
+    compensation for best-effort provisioning into a permanent false red.
+
+    ⛔ IT RETRACTS THE ENTRY FOR THIS GRAPH AND NOTHING ELSE (#14587 review P1).
+    It must NOT retract `_UNCUT_UNTRACKED` / `_UNCUT_HALTED_UNTRACKED`: those
+    count observations the FULL map could not track, so this call knows nothing
+    about the graphs behind them — the graph it is healing may not be one of
+    theirs. Zeroing them here fires on the FIRST tracked graph healed and erases
+    the only evidence that the cap was ever exceeded, which turns `ok` into a
+    false PASS over the untracked graphs still uncut (measured: 33 uncut, heal
+    the 32 tracked, overflow evidence 0, graph 33 still uncut). Those counters
+    are therefore LIFETIME and are never folded into `ok`; `ok` follows only the
+    tracked map, which this method retracts per graph. `_UNCUT_OBSERVATIONS` is
+    retained on the same footing (the `record_write_failures` lifetime vs
+    `record_refusing` window division).
+    """
+    try:
+        key = f"{org_id}\u0000{graph_id}"
+        with _UNCUT_GUARD:
+            _UNCUT_GRAPHS.pop(key, None)
+            _UNCUT_HALTED.pop(key, None)
+    except Exception:  # noqa: BLE001, RUF100 - observability must not fail a write
+        pass
+
+
+def armed_but_uncut() -> dict[str, Any]:
+    """The uncut-graph observation, for `/health` (#14582).
+
+    ⛔ IT CARRIES NO TENANT IDENTIFIERS. `/health` is unauthenticated and a graph
+    id is a customer's own name for a tenant (`_change_feed_health` states the
+    same rule for the same reason: counts per stage, never names).
+
+    ⛔ IT IS NOT THE DEPLOYMENT'S POPULATION — it is what THIS PROCESS has
+    observed, on the write path or at creation. The org-wide population is a
+    QUERY and `/health` collects no I/O (#2850: an unreachable record must never
+    delay or fail a liveness probe), so the authoritative list is
+    `tools/record_allocator_cli.py sweep|backfill`.
+
+    `armed_but_uncut` is exact up to :data:`UNCUT_GRAPH_CAP` distinct graphs;
+    `armed_but_uncut_untracked_observations` counts the LIFETIME OBSERVATIONS
+    past that cap — ⛔ observations, not graphs, which is what its name says: it
+    increments once per write to an untracked graph, so reading it as a graph
+    count would size an incident wrongly. It is NOT retracted and NOT folded into
+    `ok`: a retraction would fire before anything is known about the graphs it
+    counts and would erase the only evidence that `armed_but_uncut` is a LOWER
+    BOUND. `ok` therefore follows only the tracked count, which a repair retracts
+    graph by graph — so a healed deployment goes green without a restart, and a
+    counter that no repair can shrink cannot pin it red (#14587 review P1).
+
+    `armed_but_uncut_observations` is the LIFETIME total — a diagnostic on its own
+    key, ⛔ NEVER folded into `ok`: a cumulative counter must not pin a deployment
+    degraded for the life of the process over a graph that was fixed an hour ago.
+
+    `armed_but_halted` is a SEPARATE population and is NOT part of
+    `armed_but_uncut`: a `halted` row is an operator's decision and that graph
+    keeps its JSONL append (`record_owns_position` → False), so it loses nothing.
+    `armed_but_halted_untracked_observations` is its overflow count (lifetime, not
+    folded, for the reasons above), so a population past the cap is still COUNTED
+    even where it cannot be named.
+
+    ⛔ WHAT CLEARS IT, AND WHAT CANNOT (#14610 review F3). This is PROCESS memory
+    fed from THIS process's observations, so only this process can retract an
+    entry: the graph's next armed write (:func:`record_owns_position` re-reads the
+    row and RETRACTS it — :func:`clear_uncut_graph` on the `active` arm, or
+    :func:`note_uncut_graph`'s own pop when the row is `halted`/`seeded`), a
+    successful provision, or a restart. `tools/record_allocator_cli.py backfill`
+    repairs the RECORD but runs in ANOTHER process and cannot retract this one's
+    entry — and on a QUIESCENT
+    graph, or with the allocator flag OFF (where `record_owns_position` returns
+    before its read), no later observation happens at all, so the entry — and the
+    `ok` it drives — clear only on a restart. `/health` therefore publishes that
+    sentence BESIDE the count (`record.armed_but_uncut_clears`) instead of
+    naming a remedy that leaves the field red.
+
+    ⛔ ONE SNAPSHOT, ONE LOCK (#14610 review F6). The reason breakdown travels in
+    THIS dict, derived under the same acquisition as the counts it describes.
+    `armed_but_uncut_reasons` used to take a SECOND lock, so a concurrent
+    `note_uncut_graph` between the two reads published `armed_but_uncut: 0`
+    beside `{"no_cursor_row": 1}` — the self-contradicting payload the reasons
+    key exists to remove.
+    """
+    with _UNCUT_GUARD:
+        reasons: dict[str, int] = {}
+        for reason in _UNCUT_GRAPHS.values():
+            reasons[reason] = reasons.get(reason, 0) + 1
+        return {
+            "armed_but_uncut": len(_UNCUT_GRAPHS),
+            "armed_but_uncut_untracked_observations": _UNCUT_UNTRACKED,
+            "armed_but_uncut_observations": _UNCUT_OBSERVATIONS,
+            "armed_but_halted": len(_UNCUT_HALTED),
+            "armed_but_halted_untracked_observations": _UNCUT_HALTED_UNTRACKED,
+            "armed_but_uncut_reasons": reasons,
+        }
+
+
+def armed_but_uncut_reasons() -> dict[str, int]:
+    """`{reason: count}` BEHIND :func:`armed_but_uncut`, for `/health`.
+
+    ⛔ DERIVED FROM THE TRACKED MAP, NOT ACCUMULATED (#14587 review P2). A dict
+    incremented per observation can never be retracted: after every graph was
+    healed it still published `{"no_cursor_row": 33}` beside a count of 0, so the
+    two keys of the same payload contradicted each other with no repair path for
+    this one. Deriving it makes the retraction automatic and gives the invariant
+    an operator can check: `sum(reasons.values()) == armed_but_uncut`.
+
+    The reason breakdown is therefore DISTINCT GRAPHS per reason; the lifetime
+    observation total is `armed_but_uncut_observations`.
+
+    ⛔ AND IT IS READ FROM THE SAME SNAPSHOT AS THE COUNT (#14610 review F6).
+    This is an alias for :func:`armed_but_uncut`'s own `armed_but_uncut_reasons`
+    key, NOT a second acquisition, so the two keys of one payload cannot
+    disagree. A path that publishes both takes the snapshot once.
+    """
+    return armed_but_uncut()["armed_but_uncut_reasons"]
+
+
+def reset_uncut_graphs() -> None:
+    """Zero the registry. For tests, and for a process that re-arms.
+
+    ⛔ IT CLEARS THE WARNING THROTTLE TOO (#14610 review cycle 3, P3). An earlier
+    cut documented itself as zeroing "the registry" and cleared three of the four
+    maps, so `_uncut_warned_at` survived — measured with a teardown-hook probe: the
+    per-graph timestamp outlived setup, teardown and every later test in the
+    process, so a re-armed process stayed silent about a graph it had already
+    warned about. The production reset seam was untested; clearing it here is the
+    fix and the conftest fixture's direct clear is deleted so this line is what the
+    suite exercises.
+
+    `_uncut_warned_at` is defined BELOW this function on purpose (it belongs with
+    the warning constants it is read by); a module-global is resolved at CALL
+    time, so the forward reference is safe and does not need the map moved.
+    """
+    global _UNCUT_OBSERVATIONS, _UNCUT_UNTRACKED, _UNCUT_HALTED_UNTRACKED
+    with _UNCUT_GUARD:
+        _UNCUT_GRAPHS.clear()
+        _UNCUT_HALTED.clear()
+        _UNCUT_OBSERVATIONS = 0
+        _UNCUT_UNTRACKED = 0
+        _UNCUT_HALTED_UNTRACKED = 0
+        _uncut_warned_at.clear()
+
+
+#: How often the "this graph has no usable cursor" WARNING may repeat, in
+#: seconds. Same posture and same reason as the two constants above it: the
+#: condition repeats on EVERY write to that graph while it lasts, so an
+#: unthrottled line would be the whole log.
+UNCUT_GRAPH_WARN_SECONDS = 60.0
+_uncut_warned_at: dict[str, float] = {}
+
+
+def uncut_graph_remedy(org_id: str = "<org>", *,
+                       graph_id: str | None = None,
+                       reason: str | None = None) -> str:
+    """The operator command that CUTS AN UNCUT GRAPH OVER — ONE home (#14610 F1).
+
+    ⛔ `backfill` ALONE IS HALF A REMEDY, and naming only that half is how an
+    operator does the right thing and stays red. `backfill` SEEDS; `ALLOCATION_SQL`
+    is scoped `AND mode = 'active'`, so a `seeded` row allocates nothing — the
+    graph's record writes are still refused `cursor_not_active`, `/health` still
+    folds `record.ok: false`, and on a deployment whose `TORTOISE_RECORD_ALLOCATE`
+    is not yet rolled the new row REFUSES the enumerated replay that graph was
+    still landing records through (`_refuse_an_enumerated_replay`: the ROW, not
+    the mode, is the fact). The ARM is the half that cuts it over, and it carries
+    the same `--acknowledge-cutover` gate `arm` does.
+
+    It is a FUNCTION rather than a constant so the six sites that publish it
+    cannot drift apart, and so the org id is interpolated where it is known.
+
+    ⛔ AND IT IS STATE-AWARE, because the verbs are not interchangeable even now
+    that ONE population carries every state (#14624 review F1). `UNCUT_GRAPHS_SQL`
+    joins the cursor row and keeps `WHERE c.graph_id IS NULL OR c.mode <>
+    'active'` (`record_allocator.py`) — i.e. everything NOT ALLOCATING — so the
+    population verb `backfill --arm --acknowledge-cutover` DOES reach a graph
+    whose row exists in mode `seeded`: it re-seeds monotonically and arms in the
+    same run. What it cannot reach is a `halted` row, because `ARM_SQL` is scoped
+    `AND mode = 'seeded'`: that one needs the operator's `reopen` FIRST, and
+    publishing `arm` alone there would send them to a no-op. The single-graph
+    `arm` (`--graph-id`, same `--acknowledge-cutover` gate) is the narrower verb
+    for a `seeded` row, which is what this function returns for `mode_seeded`:
+    one graph, no re-seed, the same terminal state.
+
+    So the callers that KNOW the reason and the graph pass them. A caller with
+    no reason (a static site) still gets the population verb, which is correct
+    for the state it can name. ⛔ NO LINE NUMBER IS QUOTED HERE ON PURPOSE
+    (#13589): a `file.py:<line>` locator is head-bound, and this file's own
+    caller moved when this docstring grew — the SYMBOL is the address, the
+    number would already be stale.
+    """
+    prefix = "`tools/record_allocator_cli.py "
+    mode = None
+    if graph_id is not None and reason is not None and reason.startswith("mode_"):
+        mode = reason[len("mode_"):]
+    if mode is not None and mode == record_projection.MODE_HALTED:
+        # A halt is an OPERATOR's stop: `ARM_SQL` is scoped `mode = 'seeded'`, so
+        # the arm ALONE is a no-op here and publishing it would be the same
+        # class of defect this function exists to fix.
+        return (f"{prefix}reopen --org-id {org_id} --graph-id {graph_id}` then "
+                f"{prefix}arm --org-id {org_id} --graph-id {graph_id} "
+                f"--acknowledge-cutover`")
+    if mode is not None and mode != record_projection.MODE_ACTIVE:
+        return (f"{prefix}arm --org-id {org_id} --graph-id {graph_id} "
+                f"--acknowledge-cutover`")
+    return (f"{prefix}backfill --org-id {org_id} --arm "
+            f"--acknowledge-cutover`")
+
+
+def _warn_uncut_graph(org_id: str, graph_id: str, *, reason: str) -> None:
+    """Say, rate-limited per TENANT, that this graph's record leg is off.
+
+    The remedy is named, because the two populations have different ones: a graph
+    created before the hook landed (or whose hook failed) needs
+    `record_allocator_cli.py` `seed`/`backfill`; a graph an operator halted needs
+    its halt respected. Saying "check the cursor" without the verb is how an
+    operator re-runs the wrong thing.
+
+    ⛔ AND THE REPAIR SPLITS IN TWO (#14610 review F3): the arming verb heals the
+    ROW, this process's `/health` entry is PROCESS MEMORY, so it clears on that
+    graph's next armed write here, on a successful provision, or on a restart —
+    never on the verb itself. Both halves are said, because a line naming only
+    the first leaves an operator staring at a red `ok` after doing the right
+    thing.
+    """
+    key = f"{org_id}\u0000{graph_id}"
+    now = time.monotonic()
+    with _UNCUT_GUARD:
+        last = _uncut_warned_at.get(key)
+        if last is not None and (now - last) < UNCUT_GRAPH_WARN_SECONDS:
+            return
+        # Bounded like the registry above: a per-tenant timestamp map is process
+        # state fed from the write path.
+        if len(_uncut_warned_at) >= UNCUT_GRAPH_CAP:
+            _uncut_warned_at.clear()
+        _uncut_warned_at[key] = now
+    _logger.warning(
+        "the record's cursor for %s/%s is not usable (%s), so every record this "
+        "graph writes is REFUSED and its journal lines are the only durable "
+        "copy — `/health` reports this under `record.armed_but_uncut`. Remedy: "
+        "`tools/record_allocator_cli.py status --org-id %s --graph-id %s`, then "
+        "%s to CUT IT OVER — a bare `backfill` only seeds the row and allocates "
+        "nothing, and a `halted` graph stays halted BY DESIGN until an operator "
+        "reopens it. The row is healed by that command; THIS process's "
+        "`/health` entry is process memory and clears only on this graph's next "
+        "armed write here, on a successful provision, or on a restart. "
+        "This line repeats at most once per %.0fs per graph",
+        org_id, graph_id, reason, org_id, graph_id,
+        # ⛔ THE REASON AND THE GRAPH, so the published verb is the one that
+        # reaches THIS state (#14610 P2; re-cut by #14624 F1): `arm` is the NARROWER
+        # verb for `seeded` (`backfill --arm` reaches it too); `halted` needs `reopen` FIRST.
+        uncut_graph_remedy(org_id, graph_id=graph_id, reason=reason),
+        UNCUT_GRAPH_WARN_SECONDS,
+    )
+
+
+#: How long ONE statement of the creation hook may run, in milliseconds.
+#:
+#: ⛔ THE OTHER HALF OF THE CREATION BUDGET (#14587 review P3-2).
+#: :data:`PROVISION_CONNECT_TIMEOUT_SECONDS` bounds the CONNECT; this bounds each
+#: STATEMENT the hook issues. They are different failures: a record whose TCP
+#: accepts and whose `SELECT` then never returns is not bounded by
+#: `connect_timeout` at all, and this hook runs on a graph-creation REQUEST
+#: (`hosted_api` calls a SYNC function from an `async` endpoint), so an unbounded
+#: statement parks the worker's event loop — including a co-located `/health`.
+#:
+#: 3 s, the same budget as the connect: the two halves bound the SAME request, and
+#: a budget generous to the connect but unlimited afterwards is the shape that
+#: made the "bounded pause" claim false before this landed. `0` is not a value
+#: here — Postgres reads `statement_timeout = 0` as NO TIMEOUT AT ALL.
+#:
+#: ⛔ DECLARED NEXT TO ITS ONLY CONSUMER, not beside the connect constant at the
+#: top of the module, ON PURPOSE: this file's addresses are cited as `file:line`
+#: across the tree (75 of them), and an insertion in the constants block moves
+#: every one below it. Appending here moves none of them.
+#:
+#: ⛔ SCOPE, STATED BECAUSE IT IS WIDER THAN THE HOOK'S OWN STATEMENTS (#14587
+#: review P3-3). `_bound_provision_statements` scopes the GUC on the hook's
+#: TRANSACTION, so it bounds EVERY statement that transaction issues — including
+#: the allocator's `JOURNAL_COUNT_SQL` (`COUNT(*) FROM public.journal_event` for
+#: this org/graph), which `provision_graph_record` reaches whenever
+#: `enumerated_floor is None`, i.e. the re-provision path this hook documents for
+#: a graph that predates it (`set_graph_name` / `set_graph_recording`'s mint).
+#: `tortoise.record_allocator`'s own contract warns about exactly that shape — a
+#: bound short enough to protect a request also bounds a legitimate counting
+#: statement. THAT IS ACCEPTED HERE RATHER THAN EXCLUDED, and the residual is
+#: named instead of hidden: on a journal large enough for `COUNT(*)` to exceed 3 s
+#: the hook FAILS LOUDLY (`provision_failed` is counted, WARNed with the remedy,
+#: and published to `/health`) — the graph is still created and the user's write
+#: still succeeds, because the wrapper never raises. The alternative (unbound
+#: counting) trades that loud, visible refusal for an unbounded statement parked
+#: on a request's event loop, which is the failure this constant exists to close.
+#: No measured worst-case journal size is quoted here: it would be a reading of
+#: ONE deployment's data and would rot as that deployment grows.
+PROVISION_STATEMENT_TIMEOUT_MS = 3000
+
+
+def _bound_provision_statements(connection: Any) -> None:
+    """Scope :data:`PROVISION_STATEMENT_TIMEOUT_MS` on the hook's transaction.
+
+    ⛔ TRANSACTION-LOCAL (``set_config(..., true)``), NEVER a session-level
+    ``SET``: :func:`_default_connect` is POOLED (#9558) and hands out handles
+    other callers borrow, so a session bound would follow the handle into a live
+    write's transaction and impose a creation-sized budget on a record write.
+    ``set_config`` is used rather than ``SET LOCAL`` because it takes a bind
+    parameter (``SET`` does not), which is the same reason
+    :func:`tortoise.record_serve.open_record` uses it.
+
+    ⛔ IT IS SCOPED BY THE CALLER, NOT INSIDE `record_allocator`: that module's
+    contract is "NO GLOBAL ``statement_timeout`` … A caller that wants a bound
+    scopes it locally", and the number here is the CALLER's budget (a
+    graph-creation request, not an allocator operation).
+    """
+    cursor = connection.cursor()
+    try:
+        cursor.execute("SELECT set_config('statement_timeout', %s, true)",
+                       (str(PROVISION_STATEMENT_TIMEOUT_MS),))
+    finally:
+        cursor.close()
+
+
+def provision_graph_record(*, org_id: str, graph_id: str,
+                           enumerated_floor: int | None = None
+                           ) -> dict[str, Any]:
+    """The CREATION HOOK the doors call (#14582): give a new graph its counter row.
+
+    Called from every graph-creation door the census found —
+    `hosted_api._provision_graph`, `supabase_control.ensure_default_graph_row`
+    (three id-yielding arms), and the two `kind='default'` MINT arms in
+    `supabase_control.set_graph_name` / `supabase_control.set_graph_recording`
+    (a rename or a recording toggle on a pristine org creates the default row) —
+    and from ONE door on purpose: `sdk._graph_create` is NOT hooked, and that is
+    a decision rather than an omission (`#14582` F1/F3, pinned by
+    `tests/test_14582_creation_hook.py::test_the_doors_that_cannot_be_hooked_stay_unhooked`:
+    its Supabase arm persists no row, so the FK refuses a cursor row, and its
+    registry arm creates a graph `public.graphs` never holds — hooking it would
+    publish a permanent `armed_but_uncut` on `/health`). ⛔ THE DOOR LIST HERE IS
+    THE FIRST THING THE NEXT READER CHECKS when deciding whether a create path is
+    covered, so a name on it that does not call this function is worse than a gap:
+    it is an asserted presence (`#14624` review 2).
+
+    THREE PROPERTIES, each of which a tidy-looking variant would lose:
+
+    1. ⛔ **UNARMED IS A NO-OP, NOT A FAILURE.** Without `TORTOISE_RECORD_DSN`
+       there is no record:
+       nothing is uncut, nothing is counted, and nothing is logged. This is the
+       embedded/selfhost lane and most of CI.
+    2. ⛔ **IT NEVER RAISES.** A graph creation must not fail because the record
+       is briefly unreachable. `write_live_record` is fail-soft by contract and
+       the DSN may be absent entirely, so making an OPTIONAL store a hard
+       dependency of provisioning would trade a silent record gap for a 500 on
+       the user's create — and the plan's `§A7.8` item 8, which says "fail-hard",
+       presupposed the ONE-TRANSACTION RPC that made a hard failure atomic; this
+       carrier cannot be atomic (the record app role has no grant on
+       `public.graphs`, so the cursor row is written by a different role on a
+       different connection), so a hard failure here would leave an orphan row
+       behind every refusal AND 500 the create. The failure is therefore made
+       LOUD and VISIBLE instead: counted and named on `/health` as
+       `armed_but_uncut`, and healed by `record_allocator_cli.py backfill`.
+       ⛔ **AND THE DEPARTURE IS RECORDED, NOT QUIETLY ADOPTED** — a plan
+       decision that says "fail-hard" must not survive only as a docstring a
+       reader may treat as legacy: `docs/plans/2026-11-15-issue-12894-storage-shape.md`
+       §A8.3.13 carries the `OVERRIDES:` line for it (and #14582 the marker), so
+       read that before "restoring" the one-transaction RPC or the hard failure.
+    3. ⛔ **IT COMMITS, ONCE, AND ONLY ON SUCCESS.** The seed and the arm are one
+       transaction (`record_allocator.provision_graph_record` does not commit),
+       so a graph is never left in the state that allocates nothing.
+
+    The floor is DERIVED unless the caller passes one: `record_allocator`
+    reads `JOURNAL_COUNT_SQL` for this graph in the same tenant-scoped
+    transaction, which is the seed's own quantity ("how many positions already
+    exist"). ⛔ A door must NOT have to know it, and a hard-coded `0` would be
+    WRONG for a graph that is older than the call site assuming it is new — a
+    RE-PROVISION of the default row (or the race where the row appears after a
+    credential path's miss read) reaches a graph that may predate this hook, and
+    its journal holds exactly the positions a floor of `0` claims cannot
+    exist. Either way the number is not trusted: `SEED_SQL` refuses
+    (`SeedRefused(reason="divergence")`) when the journal's `MAX(seq)` exceeds the
+    enumeration, so a real disagreement is REFUSED rather than silently seeded.
+    """
+    from . import record_allocator as ra
+
+    try:
+        dsn = record_dsn()
+    except RecordWriteError as exc:
+        # SET and REFUSED by the seam — a typo'd DSN. Nothing can be provisioned
+        # and every record write on this deployment is refused the same way.
+        note_uncut_graph(org_id, graph_id, reason="malformed_dsn")
+        _logger.warning(
+            "the graph's record cursor could NOT be provisioned for %s/%s: "
+            "%s is set but the seam refused it (%s). `/health` reports this "
+            "under `record.error` and `record.armed_but_uncut`",
+            org_id, graph_id, RECORD_DSN_ENV, exc)
+        return {"provisioned": False, "reason": "malformed_dsn"}
+    if dsn is None:
+        return {"provisioned": False, "reason": "unarmed"}
+
+    connection: Any | None = None
+    try:
+        connection = _default_connect(
+            dsn, connect_timeout=PROVISION_CONNECT_TIMEOUT_SECONDS)
+        # ⛔ THE CONNECT BOUND IS NOT THE STATEMENT BOUND (#14587 review P3-2):
+        # scope the statement half on THIS transaction, before the allocator runs,
+        # so a hung SELECT cannot park the create (and the worker's event loop)
+        # with no bound at all.
+        _bound_provision_statements(connection)
+        outcome = ra.provision_graph_record(
+            connection, org_id=org_id, graph_id=graph_id,
+            enumerated_floor=enumerated_floor)
+    except ra.SeedRefused as exc:
+        # REFUSED, NEVER SEEDED (#12894's divergence rule). The graph keeps
+        # working on whatever allocator it had; what it loses is the record leg,
+        # which is exactly why it is published.
+        note_uncut_graph(org_id, graph_id,
+                         reason=f"provision_refused:{exc.reason}")
+        _warn_uncut_graph(org_id, graph_id,
+                          reason=f"provision_refused:{exc.reason}")
+        _logger.warning(
+            "the graph's record cursor was REFUSED for %s/%s (%s): %s",
+            org_id, graph_id, exc.reason, _bounded_cause(exc))
+        return {"provisioned": False, "reason": f"refused:{exc.reason}"}
+    except Exception as exc:
+        note_uncut_graph(org_id, graph_id, reason="provision_failed")
+        _logger.warning(
+            "the graph's record cursor could NOT be provisioned for %s/%s "
+            "(%s: %s) — the graph was created and every record it writes is "
+            "refused until its row is ARMED: %s. "
+            "`/health` reports this under `record.armed_but_uncut`",
+            org_id, graph_id, type(exc).__name__, _bounded_cause(exc),
+            # ⛔ A BARE `backfill` ONLY SEEDS (#14610 review F1); the arm is the
+            # half that cuts the graph over.
+            uncut_graph_remedy(org_id))
+        return {"provisioned": False, "reason": "provision_failed"}
+    else:
+        try:
+            connection.commit()
+        except Exception as exc:
+            note_uncut_graph(org_id, graph_id, reason="provision_failed")
+            _logger.warning(
+                "the graph's record cursor could not be COMMITTED for %s/%s "
+                "(%s: %s) — the graph exists and is uncut; remedy: %s",
+                org_id, graph_id, type(exc).__name__, _bounded_cause(exc),
+                # ⛔ NEVER A BARE `backfill` (#14610 review F1): it only SEEDS,
+                # and a `seeded` row allocates nothing, so the published remedy
+                # would be the half that leaves the graph red.
+                uncut_graph_remedy(org_id))
+            return {"provisioned": False, "reason": "commit_failed"}
+        # The graph IS cut over now, so any earlier observation of it is stale.
+        clear_uncut_graph(org_id, graph_id)
+        return {
+            "provisioned": True,
+            "graph_id": graph_id,
+            "org_id": org_id,
+            "seq": outcome.seq,
+            "mode": outcome.mode,
+            "already_cut_over": outcome.already_cut_over,
+            "seeded": outcome.seeded,
+            "reason": None,
+        }
+    finally:
+        if connection is not None:
+            # A failed statement leaves the transaction ABORTED; rolling it back
+            # explicitly before the RELEASE keeps the pooled handle reusable
+            # (the pool resets a leftover transaction on the next borrow, and
+            # `close()` is a RELEASE to the pool, not a kernel goodbye).
+            with contextlib.suppress(Exception):
+                connection.rollback()
+            with contextlib.suppress(Exception):
+                connection.close()
 
 
 def _live_write_verdict(
@@ -2958,9 +3665,14 @@ def _live_write_verdict(
     if resolved is None:
         return "no_tenant", None, None
     if consult_breaker and _breaker_is_open():
-        # A recent connect FAILED. Refuse locally: the journal already holds the
-        # record, a replay heals it, and paying the connect timeout once per
-        # record is what turns a degraded record into a wedged capture. A READER
+        # A recent connect FAILED. Refuse locally: paying the connect timeout
+        # once per record is what turns a degraded record into a wedged capture.
+        # ⛔ THE CLASS IS `lagging`, AND IT COMES FROM A FACT: a PRE-WRITE refusal
+        # makes `record_owns_position` false, so `live_write` KEEPS the append
+        # and the door counts this `lost=False` (#14860 round-5 review) — "a
+        # replay heals it" is therefore true, and the bounded retry deliberately
+        # does NOT cover this reason (a retry re-connects, which the breaker
+        # forbids). A READER
         # opts out (see `consult_breaker` above): it has one request, not N
         # records, and this refusal is not evidence about a stored transcript.
         return "circuit_open", None, None
@@ -3043,7 +3755,8 @@ def record_holds_turns(*, journal_configured: bool, durable: bool = True,
 
 
 def _report_live_write_refusal(reason: str, record_type: Any,
-                              detail: Any = None) -> None:
+                              detail: Any = None,
+                              *, lost: bool | None = None) -> None:
     """Count and log ONE pre-write refusal — the door's whole observable half.
 
     Extracted from :func:`write_live_record` so :func:`_live_write_verdict` can
@@ -3051,9 +3764,14 @@ def _report_live_write_refusal(reason: str, record_type: Any,
     attempt a write, so it must not move the metrics. The door in turn must
     report exactly what it reported before this refactor — same counters, same
     sentences, same counters' names.
+
+    ``lost`` is threaded from the door's ``journal_skipped`` (#14860): a refusal
+    on a cut-over write has no journal line behind it either, so it is LOST by
+    the same rule as the write-failure arms — the classification is the WRITE's,
+    not the arm's.
     """
     if reason == "malformed_dsn":
-        _count_write_failure("malformed_dsn")
+        _count_write_failure("malformed_dsn", lost=lost)
         _logger.warning("the record write did not happen (malformed_dsn): %s", detail)
         return
     if reason == NON_DURABLE_JOURNAL_REFUSAL:
@@ -3069,7 +3787,7 @@ def _report_live_write_refusal(reason: str, record_type: Any,
         )
         return
     if reason == "no_tenant_carried":
-        _count_write_failure("no_tenant")
+        _count_write_failure("no_tenant", lost=lost)
         _logger.warning(
             "the record write did not happen (no_tenant) — a CARRIED tenant "
             "was not a (org_id, graph_id) pair of non-empty strings: %r",
@@ -3077,7 +3795,7 @@ def _report_live_write_refusal(reason: str, record_type: Any,
         )
         return
     if reason == "no_tenant":
-        _count_write_failure("no_tenant")
+        _count_write_failure("no_tenant", lost=lost)
         _logger.warning(
             "the record write did not happen (no_tenant) — the record is armed "
             "but no tenant could be named for this write.%s",
@@ -3085,7 +3803,7 @@ def _report_live_write_refusal(reason: str, record_type: Any,
         )
         return
     if reason == "circuit_open":
-        _count_write_failure("circuit_open")
+        _count_write_failure("circuit_open", lost=lost)
         _logger.warning(
             "the record write did not happen (circuit_open) — a connect to the "
             "record failed within the last %.0fs, so this write is refused "
@@ -3213,6 +3931,263 @@ def _journal_collision_cause(
     return None
 
 
+def _plan_refusal_cause(
+        exc: BaseException | None,
+        depth: int = 4,
+) -> BaseException | None:
+    """The PLAN-BUILD refusal buried in a wrapped failure, or ``None`` (#11783).
+
+    `RecordWriter.write` wraps every projection failure in `RecordWriteError`
+    (``from exc``), so this door cannot tell *the record did not answer* from
+    *the projector could not build a plan for this record* by the exception it
+    holds — and it counted both on the same ``write_failed`` label. That is why
+    the production signal for a refused-by-shape write was indistinguishable
+    from a transport outage: 182 of them accumulated on the hosted app while
+    every database probe read healthy (2.5–3.6 ms), and the only thing that
+    could have said which was the log line nobody had a reason to read.
+
+    A SEPARATE TOKEN, the way ``journal_collision`` is separate (#9318): the
+    counter answers *what kind of failure is this* and an operator's next move
+    differs completely — ``plan_refused`` means the RECORD could not be turned
+    into a plan at all (fix the producer or the record shape; a replay of the
+    same record re-refuses), while ``write_failed`` means the store could not
+    be reached or a STATEMENT failed while executing.
+
+    ⛔ THE CLASSIFICATION IS THE PHASE, NOT THE CLASS — and this docstring is the
+    one that had to be corrected, so read the reason rather than the shape. The
+    first version of this function tested
+    ``isinstance(cause, RecordProjectionError)`` minus two subclasses, and that
+    test FOLDED STORE AND CONFIG REFUSALS INTO THE PRODUCER'S BUCKET, because
+    the base class is overloaded: the tenant-GUC read-back, a role that bypasses
+    RLS and the cutover guard's own failed `SELECT` are plain
+    ``RecordProjectionError`` raised AFTER statements ran — a measured
+    fake-connection run returned ``plan_refused`` for "the record's scope could
+    not be verified — the read-back returned no row", i.e. the operator was told
+    to check the producer about a broken role. So the marker is
+    :data:`record_projection.PLAN_BUILD_PHASE_ATTR`, stamped by
+    :func:`record_projection.replay` at the ONE call that builds the plan; the
+    statement-execution and store/config refusals are raised on the far side of
+    that call and are never stamped.
+    ⚠️ AND THE PHASE IS NOT ONE CLASS EITHER (review round 2, measured): the
+    marker is stamped on ANY exception raised inside the plan build, because the
+    plan builders call ``json.dumps`` and a payload carrying an un-serializable
+    value raises ``TypeError`` there — before a statement, and re-raising on
+    every replay. So this walker requires the MARKER, not a
+    ``RecordProjectionError``; the exclusion below is the only type test left.
+    ⚠️ ONE CAUSE HERE IS A DEPLOYMENT FACT: a record SCHEMA that is not on disk
+    raises inside the plan build (``table_columns()`` → the ``CREATE TABLE``
+    scan), so it is stamped and counted on this token — the operator line names
+    the redeploy for it, because one bucket cannot tell every cause apart.
+
+    ⛔ ``RecordStatementError`` IS EXCLUDED on top of that, and the exclusion is
+    not redundant: it means one PLAN statement failed to EXECUTE — the store was
+    reached and the write was attempted — which is a STORE failure however it is
+    caused (a constraint the record's own data violates, a driver error, a
+    connection dropped mid-transaction). Keeping it on ``write_failed`` keeps an
+    execution failure from being re-labelled as a plan refusal.
+    ⛔ AND THIS EXCLUSION IS NOT WHAT HOLDS THAT PIN (measured): every
+    ``RecordStatementError`` raise site is on the far side of the stamped call,
+    so it is never stamped, and
+    ``test_9318_journal_collision.py::test_a_write_that_failed_for_another_
+    reason_is_still_write_failed`` monkeypatches ``replay`` wholesale — deleting
+    the exclusion here AND at the stamp leaves it GREEN. What holds it is the
+    marker's ABSENCE. ⛔ AND THE EXCLUSION BELOW IS DEFENCE IN DEPTH THAT CANNOT
+    FIRE WHILE THE STAMP'S OWN EXCLUSION STANDS (measured): the stamp refuses a
+    ``RecordStatementError`` (``record_projection.replay``'s plan-build stamp —
+    the ``if not isinstance(exc, (RecordStatementError,
+    JournalPositionCollision))`` guard; cited by SYMBOL because a line number
+    here ROTS: the two attempts this parenthetical has carried were both off by
+    one by the time they shipped, #11783 round 29), so a raise that
+    moved INSIDE ``replay_plan`` would be unstamped rather than exempted here, and
+    this type test does work only once THAT one is removed or narrowed. The pin
+    that exercises this boundary is ``test_record_searchkeys_10620.py::
+    test_a_store_refusal_after_the_plan_was_built_stays_write_failed``.
+
+    ``__cause__`` first, ``__context__`` second, bounded with a visited set —
+    the same walk, and the same reason, as :func:`_journal_collision_cause`
+    (this runs inside the failure path, where an exception would replace the
+    failure being reported). ``JournalPositionCollision`` is excluded too
+    because it has its own arm one step earlier.
+    """
+    seen: set[int] = set()
+    while exc is not None and depth > 0 and id(exc) not in seen:
+        if (getattr(exc, record_projection.PLAN_BUILD_PHASE_ATTR, False)
+                and not isinstance(
+                    exc, (record_projection.JournalPositionCollision,
+                          record_projection.RecordStatementError))):
+            return exc
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+        depth -= 1
+    return None
+
+
+#: Attempts the live door makes for ONE record, and the pause between them
+#: (#14860). Three = the write plus TWO retries.
+#:
+#: Why a retry exists at all: the door's own remedy text for the
+#: ``40001``/``40P01``/``57014`` population says *"retry it"* — the server
+#: ABORTED the transaction and rolled the counter back WITH it, so a retry is
+#: idempotent by construction — and until this bound nothing retried it, so on a
+#: cut-over graph (#14002: the caller does not append, so there is no journal
+#: line) the refusal was a PERMANENT hole with a log line that told a caller who
+#: does not exist to re-emit the record.
+#:
+#: Why THREE and not more: the two retryable classes that a retry actually heals
+#: are contention deadlocks and one-shot cancels, and a third attempt that has
+#: lost two deadlocks in a row is reporting CONTENTION, not a lost race — the
+#: population this bound must not hide. The cost is bounded by construction: at
+#: most two extra transactions per record, each of which the server aborted.
+#:
+#: ⛔ THE COST IS IN WALL CLOCK TOO, AND THIS BOUND CANNOT SHORTEN IT (#14860
+#: round-1 review P3-5). One member of the retryable set is a LOCAL
+#: ``statement_timeout`` (``57014``), which is the case the bound "cannot fix" —
+#: the identical statement pays the same budget again. So a write that hits a
+#: persisting timeout now costs up to THREE times that budget on the capture
+#: path before it refuses, and this door cannot tell a local timeout from a
+#: one-shot operator cancel (``classify`` keys on the SQLSTATE alone, and both
+#: arrive as ``57014``). The residual is therefore a LATENCY amplifier on a
+#: ``statement_timeout`` set close to the write's own duration: an operator
+#: choosing that budget should size it against the write, not against the
+#: capture, or the refusal will arrive after the capture's own deadline. It is
+#: recorded rather than papered over: the alternative — never retrying
+#: ``57014`` — would drop the one-shot-cancel half, which is the half a retry
+#: does heal.
+LIVE_WRITE_MAX_ATTEMPTS = 3
+
+#: Pause before the second attempt, multiplied by the attempt number (#14860).
+#: Deliberately tiny: the live door sits on a capture's write path, so the bound
+#: is a de-contention nudge, not a backoff policy. The one case a longer pause
+#: would help (an operator-held lock, a ``statement_timeout`` the write does not
+#: fit) is exactly the case this bound cannot fix, and the counter says so as
+#: ``exhausted`` rather than silently waiting longer.
+LIVE_WRITE_RETRY_BACKOFF_SECONDS = 0.05
+
+
+def _retryable_cause(exc: BaseException | None, depth: int = 4) -> str | None:
+    """The RETRYABLE abort buried in this failure, or ``None`` (#14860).
+
+    Looked up through the ``from exc`` chain and by the DRIVER's own ``pgcode``
+    (:func:`record_allocator.classify`), never by message text — the same rule
+    :func:`_journal_collision_cause` and :func:`_allocator_refusal_cause`
+    state, and for the same reason: this runs inside the failure path, where a
+    mis-classification would RETRY a statement failure that can never succeed
+    (twice, invisibly) instead of reporting it once.
+
+    The three members are ``40001`` (serialization), ``40P01`` (deadlock) and
+    ``57014`` (query cancelled). All three leave the transaction ABORTED with
+    the counter increment rolled back with it, which is what makes a retry of
+    the WHOLE write safe rather than a renumbering risk.
+    """
+    from . import record_allocator as ra
+
+    seen = 0
+    while exc is not None and seen <= depth:
+        named = ra.classify(exc)
+        if named is not None:
+            return named[1]
+        if isinstance(exc, ra.RetryableAllocationFailure):
+            # Belt and braces: `classify` answers from the SQLSTATE the class
+            # carries, so this arm fires only for a subclass that lost it.
+            return getattr(exc, "metric", None) or "retryable"
+        exc = exc.__cause__ or exc.__context__
+        seen += 1
+    return None
+
+
+def _note_write_retry(reason: str, outcome: str) -> None:
+    """Count one bounded retry. **Never raises** — same rule as its siblings.
+
+    The caller's write has already been decided (retried, recovered or
+    exhausted), so a metrics failure may never become the answer to it (#5148).
+    """
+    with contextlib.suppress(Exception):
+        from . import monitoring
+        monitoring.record_write_retry(reason, outcome)
+
+
+def _write_records_with_retry(
+    record: Mapping[str, Any],
+    *,
+    org_id: str,
+    graph_id: str,
+    position: bool,
+    first_seq: int,
+    allocate: bool,
+    lost: bool,
+) -> Any:
+    """One record, written with a BOUNDED retry of an aborted transaction (#14860).
+
+    THE HOLE THIS CLOSES. The door's remedy text already tells its reader what
+    to do when the server abortes the transaction: *"retry it"*. Nothing did.
+    Before #14002 that was survivable — the journal held the record and a replay
+    healed it — but on a cut-over graph the caller does not append, so a refused
+    retryable write reaches NEITHER store and the sentence "re-emit the record"
+    addresses a caller that does not exist. A refusal that can never be repaired
+    is not a refusal, it is data loss with a log line, which is #14860 verbatim.
+
+    WHAT IS RETRIED, AND WHAT IS NOT. Only a failure the SERVER aborted
+    (:func:`_retryable_cause`): the transaction is gone and the counter
+    increment rolled back WITH it, so the next attempt starts from the same
+    number and cannot renumber or double-apply anything. Every other failure —
+    a CHECK over the record's own data, a missing migration, a refused role, a
+    plan build that cannot serialize the value — is re-raised on the FIRST
+    attempt, because retrying it would only cost two more transactions to reach
+    the same refusal.
+
+    BOUNDED AND OBSERVABLE. ``LIVE_WRITE_MAX_ATTEMPTS`` caps the work; every
+    retry, every recovery and every exhaustion is counted on
+    ``monitoring.metrics()["record_write_retries"]``. A recovered write is NOT
+    counted as a failure (nothing was lost), and an exhausted one falls through
+    to the door's normal reporting exactly once — so ``record_write_failures``
+    still counts ONE refused record, never one per attempt.
+
+    ``lost`` only labels the exhaustion warning: the durability class of this
+    write is the caller's fact (``journal_skipped``), not this helper's.
+    """
+    retried: str | None = None
+    for attempt in range(1, LIVE_WRITE_MAX_ATTEMPTS + 1):
+        try:
+            write = write_records(
+                [record], org_id=org_id, graph_id=graph_id,
+                position=position, first_seq=first_seq, allocate=allocate)
+        except Exception as exc:
+            reason = _retryable_cause(exc)
+            if reason is None or attempt >= LIVE_WRITE_MAX_ATTEMPTS:
+                if reason is not None:
+                    # The bound is spent on a class that was expected to clear —
+                    # that is CONTENTION, and the door's own message below names
+                    # the record. This line says the part the door cannot: how
+                    # many attempts it took to get here.
+                    _note_write_retry(reason, "exhausted")
+                    _logger.warning(
+                        "the record write stayed RETRYABLE-failing for %d "
+                        "attempt(s) (%s) — the transaction was aborted every "
+                        "time, so the counter rolled back with it each time and "
+                        "nothing was renumbered or double-applied. This is "
+                        "CONTENTION (a lock holder, a statement budget this "
+                        "write does not fit) or a cancel that outlived the "
+                        "bound, not a record-shape defect%s",
+                        attempt, reason,
+                        " — and on this write there is no journal line to "
+                        "replay, so the record is LOST" if lost else "",
+                    )
+                raise
+            retried = retried or reason
+            _note_write_retry(reason, "retrying")
+            time.sleep(LIVE_WRITE_RETRY_BACKOFF_SECONDS * attempt)
+            continue
+        if retried is not None:
+            # A recovered write is a write that HAPPENED: it is not counted on
+            # the failure channel at all, only here.
+            _note_write_retry(retried, "recovered")
+        return write
+    # Unreachable: the loop returns or raises on its last iteration.
+    raise AssertionError(  # pragma: no cover - guarded by the loop's bound
+        f"the retry loop ended without an outcome ({LIVE_WRITE_MAX_ATTEMPTS} "
+        f"attempts)")
+
+
 def write_live_record(record: Mapping[str, Any], *,
                       durable: bool = True,
                       seq: int | None = None,
@@ -3305,9 +4280,15 @@ def write_live_record(record: Mapping[str, Any], *,
     * the CONNECTION is REUSED across records (`_default_connect` returns an idle
       handle when it has one — the door's own contract is untouched: it still
       commits and disposes of the handle exactly once), and
-    * the COLUMN MAP is cached on the migration files' own fingerprint
-      (`record_projection.table_columns`), so a schema edit still invalidates it
-      and an unchanged schema costs a stat pass instead of a read+regex-parse.
+    * the COLUMN MAP is served from the process's RESIDENT schema
+      (`record_projection.table_columns`) — resolved once per process, so an
+      unchanged schema costs ZERO filesystem operations rather than a stat pass
+      (#4625). ⛔ A migration EDIT is therefore seen by the next RESOLUTION, not
+      by the next record: the refresh verb is
+      `record_projection._release_schema_cache()`, and the deployed image bakes
+      these files in, so a redeploy is the production path. A caller that names
+      an EXPLICIT migrations directory keeps the per-file fingerprint and its
+      edit-detection (#9558).
 
     Measured through THIS door against a real Postgres 16 carrying the record
     migrations, 60 records after 5 warmup, ONE instrument run four times against
@@ -3405,12 +4386,18 @@ def write_live_record(record: Mapping[str, Any], *,
     row was absorbed it asks the database whether the surviving row is a record
     this write CONTINUES (`record_projection._refuse_a_journal_collision`, in
     Postgres's own jsonb equality and its own `timestamptz` comparison of
-    `recorded_at`). Same content AND the same capture ⇒ a genuine replay ⇒
-    silent no-op, unchanged;
+    `recorded_at`), and for a same-type/same-capture pair it then reads the two
+    payloads it got back for contradicting identities (Python, `#9318`).
+    Same content — and the same capture WHEN this write carries a `ts`; a
+    `ts`-less write compares no instant at all ⇒ a genuine replay ⇒ silent no-op,
+    unchanged;
     same `event_type` and same `recorded_at` with only the payload different ⇒
     READ AS the same record RE-DERIVED ⇒ also silent (#12904 P0-1) — a reading
-    on two equal coordinates, not proof of one record (the mirror residual in
-    `record_projection.JournalPositionCollision` names the shape it admits);
+    on two equal coordinates, not proof of one record — **unless the two payloads
+    name CONTRADICTING identities**, in which case the identities this record
+    would write are not the ones the row holds (a second record there, or this
+    tree re-keyed it) and it is refused (#9318: the identity gate
+    on the drift arm);
     anything else ⇒
     `JournalPositionCollision`, reported HERE as the
     ``journal_collision`` refusal — the same counter, the same WARNING, the same
@@ -3505,8 +4492,10 @@ def write_live_record(record: Mapping[str, Any], *,
     is a REFUSAL of a mis-armed deployment rather than a lost row to be healed
     by replay. ⛔ THE DIFFERENCE IS **NOT** VISIBLE IN ``refusal``: all of these
     carry ``refusal="write_failed"``, the same token as a genuine record-write
-    failure, because the vocabulary is closed and a new token would be a
-    surface change. What distinguishes them is the WARNING the door emits
+    failure, because these two allocator refusals stay ONE bucket BY CHOICE —
+    not because the vocabulary cannot grow (it did: ``plan_refused``, #11783,
+    split out for the one refusal whose remedy is the producer rather than a
+    replay). What distinguishes them is the WARNING the door emits
     (``_allocator_refusal_cause`` names the counter's state and the remedy —
     ``arm``/``reopen`` — instead of "a replay heals the record", which cannot
     apply) plus `record_allocator.metrics()`. An earlier cut of this docstring
@@ -3530,7 +4519,8 @@ def write_live_record(record: Mapping[str, Any], *,
         # §2.0: the unarmed deployment is byte-identical — no counter, no log.
         return None
     if refusal is not None:
-        _report_live_write_refusal(refusal, record.get("type"), detail)
+        _report_live_write_refusal(refusal, record.get("type"), detail,
+                                   lost=journal_skipped)
         return _refused(refusal, seq)
     assert tenant is not None  # the verdict only clears with a resolved pair
     # ⛔ THE SWITCH (#12894). Read AFTER the refusals above, so an unarmed or
@@ -3578,7 +4568,7 @@ def write_live_record(record: Mapping[str, Any], *,
         # why the chokepoint forwards it and why
         # `tools/record_wiring_check.py::live_call_sites_forward_the_journal_skip`
         # holds every door to it.
-        _count_write_failure("write_failed")
+        _count_write_failure("write_failed", lost=journal_skipped)
         _logger.warning(
             "the record write was REFUSED (position_unverifiable) — the journal "
             "holds the record but the append could not PROVE its position, so "
@@ -3610,19 +4600,28 @@ def write_live_record(record: Mapping[str, Any], *,
         # write — all three production sites pass a real `seq` from `log.append`
         # — while the wiring gate blessed the body. So the arm passes the one
         # value the plan accepts and reports the ALLOCATED block back.
-        write = write_records([record], org_id=org_id, graph_id=graph_id,
-                              position=True if allocate else seq is not None,
-                              first_seq=(1 if allocate
-                                         else (seq if seq is not None else 1)),
-                              allocate=allocate)
+        write = _write_records_with_retry(
+            record, org_id=org_id, graph_id=graph_id,
+            position=True if allocate else seq is not None,
+            first_seq=(1 if allocate
+                       else (seq if seq is not None else 1)),
+            allocate=allocate, lost=journal_skipped)
         _close_live_breaker()
         connection = write.connection
         # ⛔ THE CUTOVER INVARIANT (#12894): while BOTH allocators exist they must
         # AGREE, and a disagreement is a REFUSAL — never a silent renumbering.
         #
-        # ⛔ THIS ARM IS UNREACHABLE WHEN THE APPEND WAS SKIPPED (#14002) — not
-        # because the check was relaxed, but because `seq` is then `None` and
-        # there is no second reading in existence. The guard below stays exactly
+        # ⛔ UNREACHABLE FROM `live_write` WHEN THE APPEND WAS SKIPPED, WHICH IS
+        # NOT THE SAME AS UNREACHABLE — an ARMED deployment reaches this arm
+        # from `live_write` on a real `seq` (the paragraph below names those
+        # states).
+        # The chokepoint passes `seq=None` whenever it sets `journal_skipped`
+        # (`live_write.py:650`), so there is no second reading in existence on
+        # that path. ⛔ BUT THE DOOR ITSELF DOES NOT ENFORCE THAT PAIRING: a
+        # DIRECT caller can pass `seq` AND the flag (the suite does), and then
+        # this arm really is reached with no journal line — which is why the
+        # WARN below selects its whole message on the flag rather than assuming
+        # a line. The guard stays exactly
         # as it is for every ordinal a caller DOES hold (a direct caller, a
         # pre-cutover graph, a `backfill_copy_turns` batch): removing the second
         # allocator is the fix, weakening the comparison is not.
@@ -3732,7 +4731,38 @@ def write_live_record(record: Mapping[str, Any], *,
                             type(rollback_exc).__name__,
                             _bounded_cause(rollback_exc),
                         )
-                _count_write_failure("write_failed")
+                _count_write_failure("write_failed", lost=journal_skipped)
+                # ⛔ FLAG-CONDITIONED, not exempt — and the WHOLE message, not
+                # just its first clause: `live_write` never passes this
+                # combination, but a DIRECT caller can (`seq=9` with
+                # `journal_skipped=True` is what the suite drives, and the leg
+                # below pins it), and on that write the journal holds nothing.
+                # Conditioning only the provenance clause left the SAME false
+                # instruction in the sentence after it — "compare the two
+                # readings", `seed --journal`, "RESTORE THE JOURNAL" all
+                # presuppose a line this write never had, so the repair path has
+                # to be selected by the flag too. The journaled message is
+                # unchanged (byte-for-byte), which is why the clause is written
+                # out twice rather than parameterised.
+                if journal_skipped:
+                    _logger.warning(
+                        "the record write was REFUSED (position_divergence) — "
+                        "the write reached NEITHER store (the caller did not "
+                        "append: this graph was cut over), so the position %s "
+                        "it passed is not a journal position, and the ORDINAL "
+                        "ALLOCATOR issued %s for this record. There is NO "
+                        "journal line to disagree with, so there is no journal "
+                        "reading to compare and nothing to seed or restore — "
+                        "those remedies belong to the journaled arm and are "
+                        "dead ends here. The allocation was rolled BACK, so "
+                        "nothing was burned or renumbered. Re-emit the record "
+                        "with NO caller-supplied position: on a cut-over graph "
+                        "the allocator numbers it, and a position that DISAGREES "
+                        "with the allocator's refuses this same way. record=%s %s",
+                        seq, allocated_first, record.get("type"),
+                        _record_identity(record),
+                    )
+                    return _refused("write_failed", seq)
                 _logger.warning(
                     "the record write was REFUSED (position_divergence) — the "
                     "journal holds the record at position %s and the ORDINAL "
@@ -3803,23 +4833,30 @@ def write_live_record(record: Mapping[str, Any], *,
         collision = _journal_collision_cause(exc)
         if collision is not None:
             # ⛔ A COLLISION, NOT A LOST WRITE (#9318). The row at this position
-            # is a record this write does not CONTINUE (a different
-            # `event_type`, or a different capture time), so writing the layer
-            # rows under it would index them by that other record — refused
-            # rather than shipped. Nothing is lost: the journal holds the record
+            # cannot be indexed by this write — it holds a different
+            # `event_type`, a write captured at a different instant, identities
+            # this write's payload CONTRADICTS (a second record, or this record
+            # re-keyed since), or, for a `ts`-less write, a payload whose
+            # derivation moved — so writing the layer rows under it would index
+            # them by another record's event — refused rather than
+            # shipped. Nothing is lost: the journal holds the record
             # and the message names both sides. Now made LOUD on the SAME
             # refused-write channel every other arm uses (one counter, one
             # WARNING, one `RecordWrite(refusal=…)`) with its own reason token,
             # so an operator can tell it from `write_failed`. It does NOT trip
             # the breaker: the connection was fine.
-            _count_write_failure("journal_collision")
+            _count_write_failure("journal_collision", lost=journal_skipped)
             _logger.warning(
                 "the record write was REFUSED (journal_collision) — the "
-                "journal holds the record but the record's position row is "
-                "occupied by a record this write does not continue (a "
-                "different record — a second journal, a restore, a rotation, "
-                "a rebuild numbering below the high-water mark — or, with no "
-                "`ts` to compare, a payload whose derivation moved); a "
+                "journal holds the record but the record's position row "
+                "cannot be indexed by this write: it holds a DIFFERENT "
+                "record type, a write captured at a DIFFERENT instant, "
+                "identities this write's payload CONTRADICTS, or — for a "
+                "write with no `ts` to compare — a payload whose derivation "
+                "moved. Any of those is a second journal, a restore, a "
+                "rotation, a rebuild numbering below the high-water mark, or "
+                "a derivation that re-keyed its identity, re-timed it, or "
+                "moved its payload; a "
                 "replay cannot heal it while the key carries no journal "
                 "identity (#12894): record=%s %s: %s",
                 record.get("type"), _record_identity(record), collision,
@@ -3834,12 +4871,28 @@ def write_live_record(record: Mapping[str, Any], *,
             # over — a replay neither arms a cursor nor gets past #9318's
             # collision refusal. Named and counted the same way (one counter, the
             # closed `write_failed` token), but with the READING that applies.
-            _count_write_failure("write_failed")
+            _count_write_failure("write_failed", lost=journal_skipped)
+            # ⛔ THE FIFTH COPY OF THE RECORD-ONLY CLAIM (#14002, round-4 review
+            # F3). On a cut-over graph `journal_skipped` is set and the caller
+            # did NOT append, so "the journal holds the record" is false here
+            # too. The REMEDY beside it is journal-independent and correct
+            # (`_ALLOCATOR_REMEDY` names the counter's state, not a replay), so
+            # what was wrong is the PROVENANCE clause — still enough to send an
+            # operator looking for a line that does not exist. This arm is
+            # reached BEFORE the generic one below, so its fix does not cover it.
+            allocator_journal_clause = (
+                "the record reached NEITHER store (the caller did not append: "
+                "this graph was cut over, so the journal holds no line)"
+                if journal_skipped
+                else "the journal holds the record"
+            )
             _logger.warning(
-                "the record write was REFUSED (%s) — the journal holds the "
-                "record; the ORDINAL ALLOCATOR refused to issue a position. %s: "
+                "the record write was REFUSED (%s) — %s; the ORDINAL ALLOCATOR "
+                "refused to issue a position. %s: "
                 "record=%s %s: %s",
-                allocator_state, _ALLOCATOR_REMEDY.get(
+                allocator_state,
+                allocator_journal_clause,
+                _ALLOCATOR_REMEDY.get(
                     allocator_state, "check record_allocator.metrics()"),
                 record.get("type"), _record_identity(record), exc,
             )
@@ -3849,7 +4902,83 @@ def write_live_record(record: Mapping[str, Any], *,
             # cost of the rest of the capture. A totality or statement failure
             # deliberately does NOT trip it — the connection was fine.
             _trip_live_breaker()
-        _count_write_failure("write_failed")
+        projection_cause = _plan_refusal_cause(exc)
+        if projection_cause is not None:
+            # ⛔ THE PROJECTOR COULD NOT BUILD A PLAN (#11783) — not
+            # the same fact as `write_failed`, and counted apart since. Measured
+            # on the hosted app (2026-11-26): 182 refusals read as `write_failed`
+            # while every database probe was healthy, because a value SHAPE was
+            # taking whole records out of the store — the plan build is a
+            # producer/record-shape fact an operator fixes at its source, while
+            # `write_failed` is a store fact. Same counter, own label, own
+            # remedy; the specific column/statement attribution rides the
+            # exception text below, never this token.
+            _count_write_failure("plan_refused", lost=journal_skipped)
+            # ⛔ ON THE RECORD-ONLY ARM THERE IS NO LINE TO CLAIM (#14002, the
+            # rule the sibling module states at `live_write.py:709`).
+            # `journal_skipped` means the CALLER did not append — a cut-over
+            # graph — so "the journal holds the record" and "a replay of the
+            # same record re-refuses" are BOTH false there: the write reached
+            # NEITHER store and has no position row to re-refuse. Saying it
+            # anyway sends the operator to a repair path with no line to replay,
+            # which is the exact misdirection splitting this token out of
+            # `write_failed` exists to end. ⛔ EVERY arm REACHABLE ON THE
+            # RECORD-ONLY ARM branches on this flag — the ALLOCATOR arm above
+            # (`allocator_journal_clause`), the generic `write_failed` arm below,
+            # and this one — so it is the FLAG, not the arm, that selects the
+            # sentence; an unqualified copy left behind in any of them is the
+            # defect this note exists to stop. ⛔ THE OTHER ARMS that name the
+            # journal's provenance, each for its own reason: `journal_collision`
+            # cannot fire on this arm at all — the flag is one of the THREE terms
+            # of the `allocate` fold (`allocate = allocate or
+            # record_live_allocate() or journal_skipped`); an allocated plan writes
+            # the position through `ALLOCATION_SQL` rather than the journal INSERT
+            # the collision guard keys on (``replay``'s ``_JOURNAL_INSERT_PREFIX``
+            # call site — by SYMBOL, not a line number: the number that stood here
+            # was off by one on arrival, #11783 round 29); `position_unverifiable`
+            # is exempt by its OWN guard (`and not journal_skipped`) rather than by
+            # reachability; and `position_divergence` is unreachable FROM
+            # `live_write` only WHEN IT SETS THIS FLAG, which passes `seq=None`
+            # (`live_write.py:650`) — but NOT from a direct caller that passes
+            # both, which the suite itself does and now pins, so its WHOLE
+            # message is selected by the flag rather than being exempt — on that
+            # write the enumerated-repair path it prints (`status --journal`,
+            # `seed --journal`, restore) has no line to point at. grep for arms
+            # that BOTH name the provenance AND are reachable on this flag.
+            journal_clause = (
+                "the record reached NEITHER store (the caller did not append: "
+                "this graph was cut over, so the journal holds no line); "
+                "re-emit the record"
+                if journal_skipped
+                else "the journal holds the record"
+            )
+            remedy_clause = (
+                "A re-emit of the same record re-refuses until the cause is "
+                "fixed"
+                if journal_skipped
+                else "A replay of the same record re-refuses until the cause is "
+                "fixed"
+            )
+            _logger.warning(
+                "the record write did not happen (plan_refused) — %s; the "
+                "PROJECTION could not BUILD a plan "
+                "for it, so NO statement ran (a record type it does not declare, "
+                "a carrier with no snapshot, an unusable key or endpoint, a "
+                "caller watermark it refuses, a value the plan cannot serialize, "
+                "or a record schema that is not on disk — that last one is fixed "
+                "by a REDEPLOY, not by the producer). ⛔ This is "
+                "NOT `write_failed`: no statement was executed, so "
+                "there is no statement fault to look for — check "
+                "the cause: a producer or record-shape fact, or (for a schema "
+                "that is not on disk) a DEPLOYMENT fact. %s: "
+                "record=%s %s: %s",
+                journal_clause,
+                remedy_clause,
+                record.get("type"), _record_identity(record),
+                projection_cause,
+            )
+            return _refused("plan_refused", seq)
+        _count_write_failure("write_failed", lost=journal_skipped)
         # ⛔ THE REMEDY MUST MATCH THE ARM (#12894 review). On the ALLOCATED arm
         # (`TORTOISE_RECORD_ALLOCATE=1`, which this change makes reachable in
         # production) a plain enumerated replay is REFUSED by
@@ -3858,9 +4987,44 @@ def write_live_record(record: Mapping[str, Any], *,
         # is false exactly where it now gets read most; the sibling allocator and
         # `position_unverifiable` arms were fixed for this, and this arm is the
         # one that catches every remaining failure on that path.
-        _logger.warning(
-            "the record write did not happen (write_failed) — the journal has "
-            "the record; %s: record=%s %s: %s",
+        # ⛔ AND ON THE RECORD-ONLY ARM THERE IS NOTHING TO REPLAY (#14002).
+        # `journal_skipped` means the CALLER did not append — a cut-over graph —
+        # so "the journal has the record" is false AND every replay remedy below
+        # is a dead end: there is no line, and therefore no enumerated record to
+        # re-refuse. `live_write.py:709` states the rule for its own arm
+        # ("a raise here means the write reached NEITHER store"); this arm is the
+        # pre-existing copy of that shape, and the `plan_refused` arm above
+        # applies it too. `journal_skipped` is checked FIRST because it implies
+        # `allocate`, so the two `allocate` sentences would otherwise both claim a
+        # journal this write never had. The remedy on this arm is a RE-EMIT, which
+        # is what the sibling module already prescribes.
+        journal_clause = (
+            "the record reached NEITHER store (the caller did not append: this "
+            "graph was cut over, so the journal holds no line)"
+            if journal_skipped
+            else "the journal has the record"
+        )
+        if journal_skipped:
+            # ⛔ THE REMEDY IS JOURNAL-NEUTRAL ON PURPOSE. This arm's population is
+            # whatever generic `write_failed` is left after the allocator, the
+            # `position_unverifiable` and the `position_divergence` arms have
+            # taken theirs — the tenant-GUC read-back, a bypassing role, a refused
+            # `IsolationRefused`, the cutover guard, a store/config failure. On
+            # most of those the allocator is HEALTHY, so naming it as the thing to
+            # wait on sends the operator to a subsystem that cannot be the cause
+            # (the TWO refusals that arm maps — `CursorNotActive` and
+            # `PositionCollision` — are intercepted one arm earlier by
+            # `_allocator_refusal_cause`, and `plan_refused` takes the build-time
+            # ones; ⛔ NOT every allocator-module refusal is: `IsolationRefused`
+            # and `RetryableAllocationFailure` are raised under `allocate` but are
+            # not in that map, so they land HERE); the `%s` cause already names the
+            # failure that actually occurred. Only the statement that provably
+            # holds here is made.
+            remedy = (
+                "re-emit the record once the cause the message names is fixed — "
+                "with no journal line there is nothing to replay"
+            )
+        elif not allocate:
             # ⛔ THE DISCRIMINATOR IS THE CURSOR ROW, NOT THE ARM. `allocate`
             # says which write arm ran; `_refuse_an_enumerated_replay` refuses by
             # the ROW, and the two are INDEPENDENT — a graph cut over and then
@@ -3872,17 +5036,205 @@ def write_live_record(record: Mapping[str, Any], *,
             # now true in BOTH states instead of wrong in one: it names the row
             # as the condition, so an operator on either arm can tell which case
             # they are in. `record_allocator_cli.py status` reports the row.
-            "a replay heals the record UNLESS this graph has a `record_cursor` "
-            "row (cut over), in which case an enumerated replay is refused — "
-            "and the remedy is the one the refusal below names for the row's "
-            "MODE, not a chain that assumes `active`: `replay(allocate=True)` "
-            "needs mode='active' (and is a CODE call — no CLI verb ships), "
-            "`halt` is scoped to 'active', `reopen` to "
-            "'halted'. Run `record_allocator_cli.py status` for the mode"
-            if not allocate else
-            "repair it with an ALLOCATING replay (`replay(allocate=True)`, a "
-            "CODE call — no CLI verb ships), not "
-            "a plain one, which a cut-over graph refuses",
+            remedy = (
+                # ⛔ NOT "a replay heals the record": this arm's population is
+                # every `write_failed` left after the statement stores — an
+                # OUTAGE (replay heals it), a STATEMENT that executed and failed
+                # on the record's own data (a replay RE-EXECUTES and re-fails
+                # until the data or the constraint is fixed), and the
+                # STORE/CONFIG refusals raised on the far side of the plan build
+                # (`_apply_tenant_scope`'s read-back and the role posture — a
+                # replay re-raises until the DSN/role is fixed — and the cutover
+                # guard's own SELECT, which is a MISSING MIGRATION and healed by
+                # applying it, not by a DSN or a role; see the split below).
+                # Those are THREE causes; the cursor row is
+                # an INDEPENDENT axis across all of them, not a fourth. ⛔ EACH
+                # CAUSE IS NAMED IN THE SHIPPED SENTENCE, not only here — a
+                # comment does not reach the operator (round 28 P2).
+                # ⛔ THE HEAL IS NOT UNCONDITIONAL ON THIS ARM EITHER (round-38
+                # P2). The last clause of THIS SAME sentence refuses an
+                # enumerated replay that carries a position on a cut-over
+                # graph, so a bare "an outage is healed by a replay" promised
+                # what the sentence itself then withheld. The ARMED twin was
+                # qualified for exactly this reason rounds ago; this one kept
+                # the unconditional form.
+                "an OUTAGE is healed by a replay, but which FORM follows the "
+                "cursor ROW (see the last clause); a statement that EXECUTED "
+                "and failed re-fails until its own cause (its data or a "
+                "constraint) "
+                "is fixed; a STORE/CONFIG refusal (the tenant scope, a role that "
+                "bypasses RLS) re-raises until the DSN or the role is fixed; "
+                # ⛔ THE CUTOVER GUARD'S READ IS ITS OWN REMEDY AND IT IS NOT THE
+                # DSN OR THE ROLE (review pass at `0c98eb0ea6`, P3). This
+                # parenthetical used to include it alongside the two
+                # `scope_connection` causes, which made one remedy cover three
+                # members that need two different fixes. MEASURED at source: the
+                # only shape that reaches that read on a real deployment is a
+                # database the counter migration has not reached (`42P01`), and
+                # `record_projection.py:8382-8390` names the remedy itself —
+                # "Apply the ordinal-allocator migration
+                # (20261116000001_record_cursor_allocator.sql) to this database"
+                # — with the code's own comment at `:8375-8377` stating that the
+                # remedy is a MIGRATION, not a retry. A correct DSN and a correct
+                # role change neither of them. And when the read SUCCEEDS, the
+                # remedy is the row's MODE, which the next clause states. So the
+                # member is split out here rather than left under a remedy that
+                # matches none of its shapes.
+                "the cutover guard's own read re-raises until the ordinal-"
+                "allocator migration is applied to this database (a `42P01` is "
+                "a MISSING MIGRATION, not a DSN or a role); the tenant scope "
+                "and the role are asked on every replay, the cutover guard only "
+                "on one that carries a position; "
+                "and an ENUMERATED replay that carries a position is "
+                "refused when this graph "
+                "has a `record_cursor` row (cut over) — the remedy is then the "
+                "one that refusal names for the row's MODE, not a chain that "
+                "assumes `active`: `replay(allocate=True)` needs mode='active' "
+                "(a CODE call — no CLI verb ships), `halt` is scoped to "
+                "'active', `reopen` to 'halted'. Run "
+                "`record_allocator_cli.py status` for the mode"
+            )
+        else:
+            # ⛔ THIS ARM'S POPULATION IS NOT THREE CAUSES, IT IS FOUR, AND THE
+            # REMEDY'S FORM IS THE CURSOR ROW'S, NOT THIS ARM'S (round 31 P3,
+            # corrected by the round-32 review). `allocate` says which WRITE ARM
+            # ran, not which CAUSE failed. The four populations that reach here:
+            #  1. an OUTAGE — replay heals it, but WHICH FORM depends on the
+            #     cursor ROW: with NO row it replays unchanged; with a row the
+            #     plain (enumerated) replay is REFUSED by
+            #     `_refuse_an_enumerated_replay`, so it takes the ALLOCATING
+            #     form; and a `seeded`/`halted` row takes re-seed (`halted` after
+            #     `reopen`) and then `arm` FIRST, or the allocation itself
+            #     refuses — `UNCUT_GRAPHS_SQL` is `no row OR mode <> active`, so
+            #     `journal_skipped=False` does NOT imply an active row.
+            #  2. a `40001`/`40P01`/`57014` on the allocation —
+            #     `RetryableAllocationFailure` is raised UNDER `allocate` and is
+            #     not in the allocator map, so it lands HERE; the server aborted
+            #     the transaction and the counter rolled back WITH it, so a
+            #     replay of the same record starts from the SAME NUMBER.
+            #     ⛔ WHICH OF THESE MEMBERS THE RETRY THEN HEALS IS NOT ONE
+            #     ANSWER, and each half of that cost a review finding:
+            #       * `40001`/`40P01` are CONFLICTS — the same statement wins an
+            #         uncontended retry, so the retry is the whole remedy and
+            #         "nothing to fix" is TRUE for them;
+            #       * `57014` is `query_canceled`, which the allocator's own
+            #         class table defines as "a local timeout, OR AN OPERATOR
+            #         CANCEL" (`record_allocator.py:46-48`), and `classify()`
+            #         keys on the SQLSTATE alone (`:404-412`) — so this arm
+            #         cannot tell those two apart. An operator/driver cancel is
+            #         ONE-SHOT and the retry simply runs (measured by the
+            #         round-35 review: `pg_cancel_backend` yields
+            #         `pgcode == "57014"`, and with no timeout and no lock
+            #         holder the IDENTICAL replay SUCCEEDED); a local
+            #         `statement_timeout` this write does not fit, or a lock
+            #         still held, makes the identical replay re-fail until that
+            #         budget or that holder changes.
+            #     So "SUCCEEDS — nothing to fix" was FALSE for one member (round
+            #     34) and a class-wide "re-fails" was FALSE for another (round
+            #     35) — the same defect mirrored. The SHIPPED sentence therefore
+            #     states the retry, the one-shot member and the persisting-cause
+            #     member SEPARATELY, and this paragraph must keep that same
+            #     mapping rather than summarising it (round-36 review P3: an
+            #     earlier revision of this paragraph got the two halves exactly
+            #     backwards while the shipped sentence was right).
+            #  3. a statement that EXECUTED and failed on its own data or a
+            #     constraint — re-executes and re-fails until that cause is
+            #     fixed (#13207's `chk_point_baseline_complete`).
+            #  4. a STORE/CONFIG refusal — re-raises until the DSN or the role
+            #     is fixed, and WHICH replays re-raise depends on the member
+            #     (round-34 review P3): the tenant scope and the role gate run
+            #     unconditionally, so any replay meets them; the isolation
+            #     guard is asked only under `allocate`, so a NON-allocating
+            #     replay is not refused by it. ⛔ THE ISOLATION GUARD BELONGS HERE, not
+            #     in 2: `IsolationRefused` is raised by `require_read_committed`,
+            #     which runs only when `allocate` is set and BEFORE any statement
+            #     — nothing was aborted and nothing rolled back, so every replay
+            #     that must ALLOCATE (and every armed live write) RE-RAISES until
+            #     the transaction isolation is fixed; the guard requires exactly
+            #     READ COMMITTED, so REPEATABLE READ is refused identically. A
+            #     NON-allocating replay is never asked the isolation question
+            #     (`if allocate: ra.require_read_committed(...)`), so population
+            #     1's no-row clause still applies to it. An earlier revision put
+            #     this class in 2 ("nothing to fix"), which would have told an
+            #     operator on a REPEATABLE READ/SERIALIZABLE deployment to do
+            #     nothing while every armed write is refused indefinitely.
+            #     Population 4's "until the DSN ... is fixed" clause covers it,
+            #     and the shipped sentence names the isolation member and
+            #     qualifies which replays re-raise — a comment that reasons
+            #     correctly while the operator sentence does not is the defect
+            #     this block's own rule (`EACH CAUSE IS NAMED IN THE SHIPPED
+            #     SENTENCE`) exists to stop.
+            # The earlier revision of this block named only three, asserted a
+            # cut-over graph unconditionally, and therefore told population 2 a
+            # replay re-fails (false) and population 1's no-row/seeded/halted
+            # half a remedy that raises. The convergent external shape is a
+            # `transient` / `correctable` / `permission-terminal` split with the
+            # retry named for the FIRST class only (Azure Well-Architected,
+            # Temporal, AdCP's `recovery modes`).
+            remedy = (
+                "an OUTAGE is healed by a replay, but which FORM follows the "
+                "cursor ROW, not this arm: with NO `record_cursor` row a plain "
+                "replay writes unchanged; with mode='active' an ALLOCATING "
+                "replay (`replay(allocate=True)`, a CODE call — no CLI verb "
+                "ships), because a cut-over graph REFUSES a plain one; a "
+                "`seeded`/`halted` row takes re-seed (`halted` after `reopen`) "
+                "and then `arm` FIRST, or the allocation itself refuses; a "
+                "`40001`/`40P01`/`57014` on the allocation ABORTED the "
+                "transaction and rolled the counter back WITH it, so a replay "
+                "of the same record starts from the same number: retry it — "
+                "a `40001`/`40P01` conflict, and a `57014` CANCEL that was an "
+                "operator or driver cancel, both succeed on that retry, while "
+                "a `57014` re-fails on the identical replay only while its "
+                "cause persists (a `statement_timeout` this write does not fit, "
+                "a lock still held), so the budget or the holder is what "
+                "changes; a statement "
+                "that EXECUTED and failed on its own data or a constraint "
+                "re-fails on that replay until that cause is fixed; a "
+                # ⛔ THE EXAMPLES MUST BE REACHABLE ON *THIS* ARM (round-33 P3).
+                # The enumerated arm's copy of this parenthetical names "the
+                # cutover guard's own read", and that SELECT cannot run here:
+                # `record_projection.py:9105` gates `_refuse_an_enumerated_replay`
+                # on `position and not allocate and records`, and this arm exists
+                # precisely because `allocate=True` was passed. Naming it as a
+                # cause on the arm that makes it unreachable is the SAME class of
+                # defect this PR exists to fix — a sentence whose claim does not
+                # match its arm's population — reappearing in the CAUSE half
+                # instead of the remedy half. The three examples kept here ARE
+                # reachable: `scope_connection` (the tenant GUC + role gate) runs
+                # unconditionally, before the guards, on both arms, and
+                # `IsolationRefused` is raised on THIS arm by construction
+                # (`require_read_committed` is gated on `allocate`,
+                # `record_projection.py:9093`) — which is also why the clause
+                # qualifies WHICH replays re-raise rather than saying "any":
+                # a non-allocating REPLAY is not asked the isolation question.
+                # ⛔ BUT "ONLY AN ALLOCATING WRITE IS ASKED IT" WAS FALSE, and
+                # the sentence named the verbs that falsify it (round-34 P3 /
+                # delta review P3, measured 2026-11-27 on `pgvector/pg16` at
+                # REPEATABLE READ): the guard is asked UNCONDITIONALLY by the
+                # allocator's own entry points — `seed()`
+                # (`record_allocator.py:486`), `_transition()` i.e.
+                # `arm`/`halt`/`reopen` (`:690`) and `execute_allocation()`
+                # (`:816`) — while just ONE call site is gated (`allocate`,
+                # `record_projection.py:9093`). This sentence tells a
+                # `seeded`/`halted` operator to run `re-seed` then `arm`, so the
+                # unscoped universal sent a REPEATABLE-READ operator to two
+                # verbs that refuse with the SAME `IsolationRefused`. Measured:
+                # `seed()` -> `IsolationRefused`, `arm()` -> `IsolationRefused`.
+                # The quantifier is therefore scoped to REPLAYS and the verb
+                # exception is named, so the claim matches its population.
+                "STORE/CONFIG refusal (the tenant scope, a role that bypasses "
+                "RLS, a transaction isolation this arm refuses) re-raises "
+                "until the DSN or the role is fixed; only a REPLAY that "
+                "allocates is asked the isolation question, so a "
+                "non-allocating replay is not refused by it — `seed`/`arm`/"
+                "`halt`/`reopen` ask it unconditionally, so they refuse "
+                "identically "
+                "at REPEATABLE READ"
+            )
+        _logger.warning(
+            "the record write did not happen (write_failed) — %s; %s: "
+            "record=%s %s: %s",
+            journal_clause, remedy,
             record.get("type"), _record_identity(record), exc,
         )
         return _refused("write_failed", seq)

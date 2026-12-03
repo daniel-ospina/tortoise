@@ -168,10 +168,10 @@ MAX_CARVE_SHARDS = 26
 #
 # ABSENCE KEEPS THE HISTORICAL SHAPE (2 legs), exactly like `fast_shards`:
 # deleting the key gives the leg count back, but it is NOT by itself a complete
-# rollback — the wall guard recomputes from the map (2 legs project ~20.9m
-# against `SLOW_LEG_WALL_TARGET_MIN`), so removing the key reds
-# `test_slow_shards_are_duration_packed_and_meet_the_wall_target` as well. A real
-# rollback moves the target with it.
+# rollback — the wall guard recomputes from the map (2 legs project well over
+# `SLOW_LEG_WALL_TARGET_MIN`), so removing the key is a ceiling regression that
+# `tests/test_ci_selection.py::test_slow_shards_are_duration_packed_and_meet_the_wall_target`
+# reds. A real rollback therefore moves the target with it.
 # 1 is NOT legal here: an unsharded slow lane is 37.9m + setup, and a silent
 # drop to 1 would be a ceiling regression nothing else here would name.
 DEFAULT_SLOW_SHARDS = 2
@@ -224,8 +224,12 @@ SLOW_LEG_CAPPED_WALL_TARGET_MIN = 20.0
 # sweep the committed map's largest was 355.0 s (`test_lane_stash.py`) — 2.54×,
 # i.e. the pin was passing on 0.04 of margin. That sweep then MEASURED
 # `test_calibration.py` at 390.0 s (it had carried the flat 2.0 s default, so no
-# sweep had ever weighed it), which puts 15m at 2.31× and reds
-# `test_watchdog_is_per_shard_and_scales_with_the_shard`. 19m = ceil(390.0 ×
+# sweep had ever weighed it), which puts 15m at 2.31× and red the shard-scaling
+# pin `test_watchdog_is_per_shard_and_scales_with_the_shard` — cut by `#14439`'s re-cut
+# (2026-11-23), which removed the durations-map arithmetic from
+# `tests/test_ci_selection.py`, and RESTORED by #14481 with the rest of that arithmetic.
+# The floor is PINNED again: that arm asserts `WATCHDOG_FLOOR_MIN == 19`, so a re-tune
+# here is redded by a test rather than reviewed by reading this comment. 19m = ceil(390.0 ×
 # 2.9 / 60) restores the stated derivation (1140 s / 390.0 s = 2.92×).
 # ⚠️ The alternative — moving that file to `slow_files` — is a SELECTIVITY
 # decision (a change to it would stop running the fast shards), so it is left to
@@ -1209,7 +1213,46 @@ SOURCE_PATTERNS = {
             # The `eval` half of the fix is one tuple down (the replay proxy).
             # Pinned by tests/test_ci_selection.py::
             # test_temporal_leg_change_runs_its_pins_and_keeps_the_core_pool.
-            "tortoise/temporal_leg.py"),
+            "tortoise/temporal_leg.py",
+            # ⛔ #14237 review (P1, the #6138 class — a doc that GAINED a reader):
+            # `tests/test_11609_door_retirement.py::TestEveryReaderNamesTheLiveListingDoor`
+            # reads this how-to and asserts every `tortoise_*` mention in it is a labelled
+            # migration note, not an instruction — but `docs/` is in `NON_PYTHON_PREFIXES`
+            # and the doc sat in no SOURCE_PATTERNS row, so a DOC-ONLY edit that re-points
+            # the how-to at a retired door filtered to `changed == []` and took the
+            # docs-only early return. Measured before this entry:
+            #   select(["docs/how-to/provision-a-graph-per-end-user.md"]) ->
+            #     surfaces=[] , full=False , 106 files, guard ABSENT
+            # i.e. the guard ran on a `mcp_server.py` diff (FULL matrix, shared module)
+            # and NEVER on the one change class it exists to catch — the reader it protects
+            # would have been told to call a name `tools/list` does not advertise, with
+            # every gate green. Registered against `sdk`, the surface the guard itself is
+            # registered in (`config/ci-surfaces.yml`), the narrower of the two remedies
+            # the review named. ⛔ WHAT IT COSTS WHEN THE DOC CHANGES, MEASURED (#14237
+            # round-2 review P2 asked for the cost; round-3 review P2 corrected the
+            # statement, which had conflated the two leg shapes). Three facts, each from a
+            # different mechanism, so they must not be merged into one number:
+            #   · `select([this doc])` -> surfaces=['sdk'], test_files=221 INCLUDING the
+            #     guard, `full=False`;
+            #   · `slow_run=True` with `slow_selected=3` — the slow leg is diff-SCOPED by
+            #     that list (three of the sdk legs), NOT the 64-file `slow_files` pool it
+            #     also emits (`slow_files` is the declared pool every return path carries,
+            #     and it sizes nothing on a tier-2 PR) — so the nightly backstop is not
+            #     what a doc edit wakes;
+            #   · `carve_out_run=True` runs the WHOLE carve-out pool — 66 files in 3 shard
+            #     jobs — because that leg is diff-GATED but never diff-SIZED
+            #     (`.github/workflows/python-ci.yml:266`). THIS is the real cost of the
+            #     registration, and the one a reader would not guess.
+            # That is the ONE declared exception to the #2147/#2148 "docs-only touches no
+            # slow leg" property — pinned by tests/test_ci_selection.py::
+            # test_the_p7_how_to_selects_its_reader_and_declares_the_cost — and it is
+            # accepted because the alternatives are strictly wider: `tier1` would put the
+            # whole catalogue suite in every PR's smoke leg, and `core` would select the
+            # core pool without selecting the guard. Named as
+            # a CONCRETE file, not a glob — `select()` matches with `startswith` and has no
+            # glob support. If a SECOND doc-reading guard is added later, graduate this to
+            # `tier1` instead of growing this row.
+            "docs/how-to/provision-a-graph-per-end-user.md"),
     "api": ("tortoise/hosted_api.py", "tortoise/hosted_backup.py",
             "tortoise/acl_graph_users.py", "tortoise/__main__.py", "tortoise/mcp_auth.py",
             # #10605: the MCP CLIENT side — the driver every long-lived consumer
@@ -1745,6 +1788,51 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # tests/test_measure_4211_session_hierarchy.py::
              # test_a_receipt_only_diff_selects_this_pin.
              "docs/scoping/receipts/2026-11-19-4211-hierarchy-remeasure.json",
+             # #14062 / PR #14445: the privatisation RESIDUE instrument. Same silent-drop
+             # class as the rows above, and MEASURED before this entry: `--changed-files
+             # tools/sdk_privatise.py` -> `surfaces: []`, `full: false`, and only the tier-1
+             # smoke set selected, with `test_sdk_privatise_sweep.py` ABSENT. (No count is
+             # quoted: that set is `manifest["tier1"] - slow - uri_requiring - on_demand`, whose size today
+             # equals `len(manifest["tier1"])` but is NOT that population — it moves with every
+             # registration, and the `tier1:` block's own comment forbids typing it.) `tools/` is a flat `NON_PYTHON_PREFIXES`
+             # entry and this file has no `SOURCE_PATTERNS` bridge, so a diff that edits ONLY
+             # the residue pin runs none of the arms that grade this file's pins — the pinned
+             # pair itself (`test_the_residue_pin_is_a_reading_of_the_whole_set`) and the
+             # addresses the block publishes (`test_every_addressed_rev_names_a_fetchable_refspec`,
+             # which grades `_ARM_REFSPECS` rather than the pin).
+             # ⛔ WHAT THE GAP IS — the loose version of this comment is FALSE: the
+             # required `surface-guard` step runs `--check`, which DOES compare the
+             # `(rows, digest)` pair against the tree, so a stale PAIR reds there and does not
+             # need this row. What a `tools/sdk_privatise.py`-only diff leaves ungraded — the
+             # whole suite, since `surfaces: []` selects ZERO of its files — includes, but is
+             # not limited to: the pin's SHAPE (rows > 0, and a digest that separates SHAPES
+             # and COUNTS, not only counts), the
+             # vacuous-map REFUSAL (an empty map must exit 2 with its own
+             # diagnosis — without it a map that silently derived nothing still exits 1, but
+             # reported as `the residue SET moved off its pin`, which sends the reader to the
+             # pin instead of to the map), the
+             # import-shape arm `test_reading_the_approved_set_does_not_shadow_the_package_star_import`,
+             # the scope-local typing arms and the refspec arms. ⛔ `--check` carries only PART
+             # of the floor: it compares the DERIVED map's size against `SWEEP_NAMES` (a map of
+             # the wrong size is `VACUOUS CHECK`, exit 2, on every PR), so a re-pin that moved
+             # `SWEEP_BASE` and `SWEEP_NAMES` together (66 -> 60) stays GREEN there. The literal
+             # `SWEEP_NAMES == 66` floor is pinned ONLY by the depth-0 `assert` inside
+             # `test_the_pinned_base_still_derives_the_whole_batch`, which this row still does
+             # NOT recover on a PR: that arm is `_base_is_readable`-gated on `SWEEP_BASE`, so it
+             # SKIPS on the `fetch-depth: 1` `test` job the row selects. The arm's
+             # map/private-spelling assertions are ungraded on a PR for the same reason.
+             # ⛔ THIS INCLUDES THE GRADED PROSE, and that is the point: the block's own
+             # published extent is asserted against `_residue_block()`'s walk, so a re-cut that
+             # grows or shrinks the `#:` run reds THAT arm — but only on a diff that selects the
+             # suite. Without this row a stale figure can only be caught by the NEXT
+             # `core`-selecting PR, on rows its author never wrote. The claim is written
+             # against the suite AS IT IS — `_residue_block()` and the extent arm are present
+             # today — not against any episode of them being cut and restored, because naming
+             # the wrong commits for such an episode is exactly the ungraded-prose defect this
+             # row exists to catch. With the entry: `surfaces=['core']` and the suite is
+             # selected. Pinned by
+             # tests/test_sdk_privatise_sweep.py::test_a_tool_only_diff_selects_this_suite.
+             "tools/sdk_privatise.py",
              # #9607: `tortoise/quadrature.py` is registered in `onboarding` (its
              # /docs formula guard lives there), and a SOURCE_PATTERNS match
              # REPLACES the `core` fallback (#2938) — so without this entry the
@@ -1840,6 +1928,26 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # this file's suite (the same #1349/#3332/#3616 silent-drop class as
              # queue_resweep/batch_open above).
              "tools/next_work.py",
+             # #14559: `tools/reap_empty_test_graphs.py` owns
+             # `tests/test_14559_reaper_schedule.py` (registered `core`, its
+             # scheduled driver) and `tests/test_13205_graph_provision_leak.py`
+             # (`api`, its four refusals), and `tools/` is in
+             # NON_PYTHON_PREFIXES — so a reap-tool-only change was filtered out
+             # BEFORE the "not matched -> core" fallback and took the docs-only
+             # early return. MEASURED on PR #14565 before this entry:
+             # `--changed-files tools/reap_empty_test_graphs.py` ->
+             # `surfaces: []`, so the PR's own `used_memory` delta change ran on
+             # nothing. It is the fail-OPEN direction for this tool in particular:
+             # the workflow hands it a production FalkorDB instance with delete
+             # authority, so the diff most worth guarding is an edit to the code
+             # that decides what gets deleted. The entry makes
+             # `_selection_relevant()` keep the path so `core` — and the schedule
+             # guard — is selected. Pinned by
+             # tests/test_14559_reaper_schedule.py::test_a_reap_tool_only_change_selects_core_so_this_guard_actually_runs,
+             # which asserts `select(["tools/reap_empty_test_graphs.py"])` returns
+             # `core` AND this file's suite (the same #1349/#3332/#3616
+             # silent-drop class as queue_resweep/batch_open/next_work above).
+             "tools/reap_empty_test_graphs.py",
              # #13099: `tools/text_gate_13099.py` is the text-index quality gate's
              # harness (the measurement `SEARCH-ARCHITECTURE.md` §6.2's stop
              # condition rests on), and `tests/test_text_gate_13099.py` — the pins
@@ -1863,19 +1971,46 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # either way — so it is not a pin; the manifest row above is what keeps
              # the file classified.)
              "tools/text_gate_13099.py",
-             # #13098: the same silent-drop class, one artefact over, and the reason it is
-             # worth a third entry for a `.md`: the Cypher census's pins
+             # #14574: `tools/fly_secret_declaration_report.py` is the reading behind
+             # `.github/workflows/fly-secret-declaration-drift.yml`, and its pins
+             # (`tests/test_fly_secret_declaration_report.py`, registered `core`) are
+             # the only thing that fails if it starts reporting CLEAN on a state it
+             # could not read. `tools/` is in `NON_PYTHON_PREFIXES`, so without this
+             # entry a reporter-only change is filtered out BEFORE the "not matched ->
+             # core" fallback and takes the docs-only early return: the fail-OPEN
+             # direction for this file in particular, since its whole job is to decide
+             # whether a human is told. Pinned by
+             # tests/test_fly_secret_declaration_report.py::test_a_report_tool_only_change_selects_core_so_this_guard_actually_runs,
+             # which asserts `select(["tools/fly_secret_declaration_report.py"])`
+             # returns `core` AND this suite (the same #1349/#3332/#3616 silent-drop
+             # class as queue_resweep/batch_open/next_work/reap_empty_test_graphs).
+             "tools/fly_secret_declaration_report.py",
+             # #13098: the same silent-drop class, one artefact over, and the reason EACH
+             # `.md` artefact in this group earns its own entry: the Cypher census's pins
              # (`tests/test_13098_cypher_inventory.py`, registered `core`) compare the tool's
-             # own count against the numbers PINNED IN THAT DOCUMENT, so a doc-only edit is
-             # exactly how a count drifts. Measured before these entries:
+             # own count against the numbers PINNED IN THAT DOCUMENT'S SOURCE, so a
+             # source-only edit is exactly how a count drifts. ⛔ AND BOTH PATHS ARE
+             # ENTRIES: the TRACKED SOURCE for the ordinary edit, and the RENDERED
+             # DOCUMENT for the one diff that CAN carry it — the modify/delete conflict
+             # resolved by "keep our version", which re-stages the gitignored file
+             # (`#13098` review round 11, measured: with the document's entry removed,
+             # `select(["docs/architecture/CYPHER-INVENTORY.md"])` → `surfaces: []` and the
+             # suite ABSENT, so the arm that exists to catch exactly that re-add was
+             # unscheduled for it). The document entry is inert on every other diff,
+             # because `.gitignore` keeps the path out of them. ⛔ The earlier reading of
+             # this comment — "a diff can never carry it" — was falsified by that arm's
+             # own premise. Measured before these entries:
              # `select(["tools/cypher_inventory.py"])`, `select(["tools/cypher_diff_harness.py"])`
-             # and `select(["docs/architecture/CYPHER-INVENTORY.md"])` each → `surfaces: []`
+             # and `select(["docs/architecture/CYPHER-INVENTORY.src.md"])` each → `surfaces: []`
              # with the suite ABSENT — `tools/` is in `NON_PYTHON_PREFIXES`, so the path is
              # filtered out BEFORE the "not matched -> core" fallback and takes the docs-only
              # early return. With them: `surfaces: ['core']` and the suite selected. Pinned by
              # tests/test_ci_selection.py::test_the_cypher_census_tool_and_doc_select_the_census_suite.
              "tools/cypher_inventory.py",
              "tools/cypher_diff_harness.py",
+             "docs/architecture/CYPHER-INVENTORY.src.md",
+             # The RENDERED document: inert on every normal diff (gitignored), selected only
+             # when a conflict resolution re-stages it — see the note above.
              "docs/architecture/CYPHER-INVENTORY.md",
              # #13436 P7 (PR #13445) review P1: the write-path-cost instrument and its
              # evidence directory are subjects of `tests/test_measure_13436_write_costs.py`
@@ -1907,6 +2042,16 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # "the core fallback covers it" claim #3261 removed). Pinned by
              # tests/test_ci_selection.py::test_seal_session_events_tool_change_selects_core_not_tier1.
              "tools/seal_session_events.py",
+             # #3713: `tools/dedupe_session_events.py` is the purge half of the
+             # session-events programme, guarded by
+             # tests/test_3713_one_capture_producer.py, which is `core`-registered.
+             # Without its CORE_ALSO entry this is the identical #6388 silent-drop
+             # class: `tools/` is swallowed by NON_PYTHON_PREFIXES before the
+             # `core` fallback, so a tool-only diff (i.e. the file whose whole
+             # purpose is deciding what may be DELETED from the substrate) selects
+             # NO surface and its guard never runs. Pinned by
+             # tests/test_ci_selection.py::test_dedupe_session_events_tool_change_selects_core_not_tier1.
+             "tools/dedupe_session_events.py",
              # #6138 review P1: the queue-conflict census owns
              # tests/test_queue_conflict_census.py, which is `core`-registered,
              # but `tools/` is swallowed by NON_PYTHON_PREFIXES and no
@@ -1953,28 +2098,32 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # core pool is the lowest-cost leg it can run in. Pinned by
              # tests/test_ci_selection.py::test_batch_review_tool_change_selects_core_not_tier1.
              "tools/batch_review.py",
-             # #10465 review P1: tools/dod_5090_probe.py owns
-             # tests/test_dod_5090_probe.py (registered `core` + `eval`), but
-             # `tools/` is a flat NON_PYTHON_PREFIXES entry and NO SOURCE_PATTERNS
-             # row matches the instrument — so a probe-only change filtered to
-             # `changed == []`, took the docs-only early return and ran 70
-             # unrelated files. Measured before this entry:
-             # `select(["tools/dod_5090_probe.py"])` -> surfaces=[], full=False,
-             # 70 files, test_dod_5090_probe.py ABSENT. That matters more than the
-             # usual silent drop: the instrument's whole deliverable is a count a
-             # reader QUOTES into an epic body, so the diff that hard-wires
-             # `count_embed_predicates` to 1 (turning the falsifier into
-             # machinery) would merge with every pin that catches it green-by-
-             # omission. Same #1349/#3332/#3616/#4309 class as the entries
-             # around it. Pinned by
-             # tests/test_dod_5090_probe.py::test_the_instrument_is_selected_by_its_own_subjects.
-             "tools/dod_5090_probe.py",
-             # #13108/#13121 review F4: tools/dense_leg_probe_13108.py owns
+             # ⛔ RETIRED — the entry this note replaces is
+             # `"tools/dod_5090_probe.py"` (NOT the live entry below it:
+             # `tools/dense_leg_probe_13108.py` still has its own pin), and the
+             # retirement is a COST, not a cleanup, so it is
+             # not recorded as one. This entry was LOAD-BEARING while the probe's
+             # test file held a `core` row: with that row in place,
+             # `select(["tools/dod_5090_probe.py"])` -> ['core'], 960 files,
+             # `test_dod_5090_probe.py` PRESENT (re-derived by restoring the row to
+             # measure the counterfactual). ⛔ An earlier draft of this note quoted
+             # two POST-cut readings — 959 files with the entry, 106 without, the
+             # file ABSENT in both — and concluded the entry was inert. Both were
+             # taken after the row was gone, so neither measured what the entry did
+             # when it existed, and the note was false. With the `core` row removed
+             # the entry can only add `core`, which no longer holds the file: a
+             # probe-only diff now selects NO surface, so the census's
+             # read-only/injection arms do not run on the tool that holds their bug.
+             # That is the disclosed price of taking a document/status-word
+             # scorecard off nearly every PR (AGENTS.md §Product Over Process);
+             # re-adding BOTH rows is the way back if the trade is judged wrong.
+             # #13108/#13121 review F4: the LIVE entry below is
+             # `tools/dense_leg_probe_13108.py`, which owns
              # tests/test_dense_leg_probe_13108.py (registered `core`), and the
              # same flat `tools/` swallow applies: a probe-only change filters to
              # `changed == []`, takes the docs-only early return and runs tier-1
              # smoke, where that file is NOT registered. That matters here for the
-             # reason it matters for the entry directly above — this instrument's
+             # reason it mattered for the retired entry above — this instrument's
              # deliverable is the latency/mechanism table `#13108` reopens
              # `STORAGE-ARCHITECTURE.md` §14.3 V3 on, so a diff that hard-wires
              # `over_budget` or drops `percentile`'s `None`-for-empty would merge
@@ -2005,9 +2154,11 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # digest, the two token refusals or the unmatched-node count would merge
              # with every falsifier that catches those asleep — and the failure it would
              # ship is a RECORD VECTOR OVERWRITTEN, which no later run can undo. Pinned by
-             # tests/test_13685_entity_vector_backfill.py::test_a_tools_only_diff_selects_this_pin
-             # and by
-             # tests/test_ci_selection.py::test_every_fast_file_this_fold_rows_carries_a_durations_row.
+             # tests/test_13685_entity_vector_backfill.py::test_a_tools_only_diff_selects_this_pin.
+             # (The second `test_ci_selection.py::test_every_fast_file_this_fold_rows_carries_a_durations_row`
+             # citation was cut with `#14439`'s re-cut on 2026-11-23;
+             # #14481 restored that arm with the rest of the file, so at this head it
+             # exists again — this parenthetical records the cut, not an absence.)
              "tools/entity_vector_backfill.py",
              # #13906: the dense-leg QUERY-parity harness
              # (`tools/vector_parity_13906.py`) owns
@@ -3752,7 +3903,39 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # never go red shipped in the first place. With the entry: `surfaces:
              # ['core']` and the file is selected. Pinned by
              # tests/test_14192_read_wave_tool.py::test_a_tool_only_diff_selects_this_pin.
-             "tools/read_wave_latency.py")
+             "tools/read_wave_latency.py",
+             # #14429 review P2 ("neither headline invariant has an assertion"): the
+             # spool-drain rehearsal instrument owns tests/test_spool_drain_rehearsal.py
+             # (registered `core`), and this is the #1349/#3332/#3616 silent-drop class
+             # one tool over — MEASURED before this entry:
+             # `--changed-files tools/spool_drain_rehearsal.py --event pull_request` ->
+             # `surfaces: []`, `full: false`. That is the fail-OPEN direction for THIS
+             # file specifically: its two load-bearing claims are "the source spool was
+             # never written" and "never point the drain at production", both enforced
+             # only inside its own control flow, so the diff most worth guarding is the
+             # one that weakens `_gate_uri` or `_source_unchanged`. With the entry:
+             # `surfaces: ['core']` and the pin is selected. Pinned by
+             # tests/test_spool_drain_rehearsal.py::test_a_tool_only_diff_selects_this_pin.
+             "tools/spool_drain_rehearsal.py",
+             # #14691 / PR #14723 review F1: the T6 structure bundle. Its own guard
+             # (`tests/test_14691_structure_evidence.py`, registered `core`) reads the
+             # committed `out/*.json` receipts, `REPORT.md` and the corpus fixture — so the
+             # diffs that can re-stale every number it pins are BUNDLE edits, and `docs/` is
+             # a flat `NON_PYTHON_PREFIXES` entry. MEASURED before this entry, on the head
+             # manifest: `select(['docs/evidence/14691-structure-validation/out/t6-score.json'],
+             # 'pull_request')` -> `surfaces: []` (same for `REPORT.md`, `score_t6.py`,
+             # `run_readback.py`, `corpus/structure-corpus.json`), so the guard ran when
+             # someone edited the TEST and never when someone edited its SUBJECT — a PR that
+             # hand-rewrote the score artifact or restated the report's headline numbers
+             # shipped with the falsifiers absent. Same #1349/#3332/#3616 silent-drop class.
+             # ⛔ A PREFIX, not five concrete files, and NOT a `SOURCE_PATTERNS['core']` row
+             # (which is what the review suggested): every `core` row in `SOURCE_PATTERNS` is
+             # SKIPPED twice — by `_selection_relevant` (`if surface != "core"`) and by the
+             # match loop — so a core pattern is dead on arrival and would look like a fix
+             # while changing nothing. `CORE_ALSO` is the one mechanism both loops consult.
+             # Pinned by
+             # tests/test_14691_structure_evidence.py::test_a_bundle_only_diff_selects_this_suite.
+             "docs/evidence/14691-structure-validation/")
 NON_PYTHON_PREFIXES = (
     "docs/", "website/", "product/", "legal/", "growth/", "engineering/",
     "finance-accounting/", "menu-bar/", "ux/", "data/", "operations/",
@@ -3983,6 +4166,20 @@ TOOL_CARVEOUTS = (
     "tools/embedder_probe.py",
     "tools/calibrate_thresholds.py",
     "tools/pair_label_runner.py",
+    # #14343: the extractor cost instrument. `tools/` is in the flat
+    # NON_PYTHON_PREFIXES tuple, which swallows every tools change before
+    # SOURCE_PATTERNS matching, so a tool-ONLY diff came back
+    # `surfaces: []` and ran NONE of this tool's pins — measured at the head
+    # that added its `--receipts` refusal: `--changed-files
+    # tools/extractor_cost_measure.py` -> surfaces [], full False, and
+    # `test_extractor_cost_measure.py` / `test_extractor_embed_json_14343.py`
+    # absent from the 106 files. That is the #1349/#2938 silent-drop class the
+    # `core` rows for those two suites cite from the other side: the tests were
+    # registered, but nothing SELECTED them on an instrument-only change — the
+    # likeliest change to break its medians, its serialization arithmetic or its
+    # fail-closed refusal. Fail-closed to the full matrix rather than a narrow
+    # surface, because the instrument's own surfaces span core + api + eval.
+    "tools/extractor_cost_measure.py",
     # #2071: the eval-lane ask QA spot-check tools (ask_spotcheck + the
     # consistency/probe harnesses) use the eval judge and own the
     # test_ask_spotcheck_judge.py suite — a spot-check-only change must
@@ -5733,10 +5930,16 @@ def slow_wall_projection(manifest: dict,
                          max_parallel: int | None = None) -> dict:
     """#9539: the projected slow-leg wall, from the committed `durations` map.
 
-    `projected_wall_min = max(leg est) + SLOW_LEG_SETUP_ALLOWANCE_MIN`. This is
-    the number the wall guard holds to `SLOW_LEG_WALL_TARGET_MIN`; it is a
-    PROJECTION from the map (never a measurement), which is why the setup
-    allowance is a measured constant rather than an assumption inside it.
+    `projected_wall_min = max(leg est) + SLOW_LEG_SETUP_ALLOWANCE_MIN`. This IS
+    the number the wall guard holds to `SLOW_LEG_WALL_TARGET_MIN`:
+    `tests/test_ci_selection.py::test_slow_shards_are_duration_packed_and_meet_the_wall_target`
+    (live since #9542, and present on `main` as well) calls it and asserts
+    `proj["projected_wall_min"] <= SLOW_LEG_WALL_TARGET_MIN`, plus the capped
+    form below — so this function has a caller AND a grader, and must not be
+    retired. It is also the documented re-derivation for the two targets below.
+    It is a PROJECTION from the map (never a measurement), which is
+    why the setup allowance is a measured constant rather than an assumption
+    inside it.
 
     #6744: it is the PER-LEG wall, and with the matrix capped it is not the
     job's. Pass the job's `max_parallel` and the projection also reports
@@ -5891,9 +6094,11 @@ def watchdog_headroom_issues(manifest: dict) -> list[str]:
     is killed, and it is reachable today: at a 30.62-minute estimate
     `ceil(30.62 * 2) = 62` is clamped to the 55-minute ceiling — an EFFECTIVE
     1.80x — which the ceiling's own comment treated as "the validated budget"
-    rather than as a breach, and which
-    `tests/test_ci_selection.py::test_watchdog_is_per_shard_and_scales_with_the_shard`
-    asserts without ever computing the margin.
+    rather than as a breach, and which the shard-scaling pin asserted without
+    ever computing the margin (that pin was cut by `#14439`'s re-cut on
+    2026-11-23, and restored by #14481 — where it DOES compute the margin, as
+    `small * 60 / largest > 2.5` over the live map; this function is the check
+    that grades the emitted budget in production).
 
     ⛔ SCOPE — ONE direction, and it is not the direction the observed kills came
     from. The two axes are independent and only ONE is visible here:
@@ -6247,11 +6452,13 @@ def resolve_shard_routing(value: str | None) -> str:
 # so shipping `runs-on: [self-hosted, fold]` as the default would have produced
 # exactly that hang on every fold.
 #
-# So the decision lives HERE, in Python, where it is unit-tested (#10897's test
-# (d)), and the declaration `CI_FOLD_RUNNER_LABELS` is the operator switch:
-#   * unset / not a fold            -> every row keeps its own `runner`, byte-identical to main;
-#   * a fold + a VALID declaration  -> every row carries the declared label array;
-#   * a fold + an INVALID one       -> falls back to the row's own `runner` and says so on stderr.
+# So the decision lives HERE, in Python — TESTABLE and GRADED: the #14439 merge's
+# re-cut (2026-11-23) took the fold-seam arms, and #14481 restored them, so inerting
+# the resolver reds `test_a_declared_fold_class_routes_every_row_of_a_fold`
+# (`tests/test_ci_selection.py`), which asserts the declared array reaches every row.
+# `CI_FOLD_RUNNER_LABELS` is the operator switch:
+#   * unset / not a fold -> every row keeps its own `runner`, byte-identical to main;
+#   * VALID -> every row carries the declared array;  * INVALID -> fall back and warn on stderr.
 # ⛔ A MALFORMED setting can only lose the priority, never the job. A WELL-FORMED
 # one naming a class no runner carries is the operator's deliberate assertion and
 # IS sufficient to hang the fold — `parse_fold_runner` checks the SHAPE of the
@@ -6311,8 +6518,10 @@ def resolve_fold_runner(
 
     ⛔ `matrix_runner` is returned UNCHANGED rather than re-serialised: the
     non-fold path must stay byte-identical to main's, so a lane diffing the
-    emitted matrix sees no change at all (pinned by
-    `tests/test_ci_selection.py::test_the_fold_runner_seam_is_inert_by_default`).
+    emitted matrix sees no change at all (its pin, `test_the_fold_runner_seam_is_
+    inert_by_default`, was cut by `#14439`'s re-cut on 2026-11-23 — the FOLD-SEAM
+    cluster, not the durations arithmetic — and restored by #14481, so the identity return
+    below is graded again).
 
     ⛔ `warn=False` exists because this runs PER ROW: the caller resolves the
     same declaration for every shard, and `::warning::` annotations are capped at

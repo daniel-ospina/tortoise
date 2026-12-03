@@ -142,6 +142,16 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     "test_12855_outdated_rewrite.py": [
         r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
     ],
+
+    # #8694: the MCP leg of the revocation-cascade file drives a REAL SDK registry
+    # on a temp embedded DB (`TORTOISE_DB_PATH`) and must strip an ambient URI so
+    # the SDK takes the embedded lane rather than resolving a server graph — a
+    # redirect would let the mint/revoke assertions write to whichever graph
+    # `TORTOISE_DB_URI` names. DELIBERATE_EMBEDDED_LANE intent, `monkeypatch`-scoped
+    # so no lane state leaks.
+    "test_key_revocation_cascade_8694.py": [
+        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+    ],
     # #12186: the capstone-measurement file is declared HERMETIC (no DB, no graph,
     # no docker, no network, no model call) in `config/ci-surfaces.yml`, and its
     # three sites exist to pin WHICH `run()` arm answers — not to reach a database.
@@ -1585,6 +1595,57 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
         r'^os\.environ\["TORTOISE_DB_URI"\]\s*=\s*DB_URI$',
         r'^os\.environ\["TORTOISE_DB_URI"\]\s*=\s*_(?:OLD_URI|old)$',
         r'^os\.environ\.pop\(\s*"TORTOISE_DB_URI",\s*None\)$'],
+    # #13450: `test_13450_ep_position_axis_participation.py` — the same "module
+    # landed without its entry" shape as the `test_13034` row directly above, on
+    # a file copied from it: SIX raw URI mutations (module scope + autouse
+    # fixture) and no declaration, so this gate reds on the PR head (#14600).
+    # Nothing else can cover it — a `ci-surfaces` row cannot, because this guard
+    # scans the FILES, not the manifest.
+    #
+    # All six are DELIBERATE_URI, and none is this guard's vacuity vector (a
+    # docker-half test silently constructing embedded): the module's SUBJECT is
+    # a LIVE Docker/FalkorDB graph, so the docker DSN is pinned at BOTH entry
+    # points and restored afterwards. Nothing here claims a docker-half green on
+    # a URI it did not set.
+    #   :64      the module-level `FALKORDB_AVAILABLE` probe. The pin IS the
+    #            point: `DB_URI` is `_live_utils.docker_uri(...)`, the probe
+    #            constructs a real SDK and runs `RETURN 1`, and the `finally`
+    #            restores. Without the pin the probe would ride whatever ambient
+    #            URI the box has, so the `skipif` would be decided by the
+    #            environment rather than by a reachable Docker.
+    #   :86/:88  the probe's restore pair — assign the saved value back, or pop
+    #            it when the prior value was unset. A restore, not a second
+    #            mutation; the pair is why the module-scope write cannot leak
+    #            into a later test in the same process.
+    #   :97      the `autouse` `_isolated_db_uri` fixture — seeds the same docker
+    #            DSN per test so no case inherits an ambient one, and the
+    #            assertion target is the graph `DB_URI` names.
+    #   :100/:102 the fixture's restore pair (same save/restore contract, run at
+    #         teardown). ⛔ Re-derived at this head (#14671 review, P3) — READ
+    #         from the file, never carried: `grep -n 'os\.environ'
+    #         tests/test_13450_ep_position_axis_participation.py` -> `62, 64,
+    #         86, 88, 96, 97, 100, 102` at this head, of which `62` and `96` are
+    #         `.get` READS and the other six are the sites named here. ⛔ An
+    #         earlier cut of this comment named `:63`/`:85`/`:87`/`:96`/`:99`/
+    #         `:101`, and the reason it gave — "the file is one line SHORTER
+    #         here" — was INVERTED: the commit that added the `_terminal_excluded`
+    #         import at `:52` made the file one line LONGER, so those were the
+    #         PREVIOUS head's numbers while the note claimed them as this one's.
+    #         The GRADED part (the anchored regexes above) matches either way;
+    #         only this explanation had drifted, which is why it is MEASURED
+    #         here rather than re-worded.
+    #
+    # The arms are the sibling's, anchored the same way and for the same reason
+    # (`_is_declared` matches each censused line on its own, so `^`…`$` keeps a
+    # commented-out or near-miss spelling from riding along), and the same LIMIT
+    # carries verbatim: the POP arm is bound by nothing —
+    # `pop(\"TORTOISE_DB_URI\", None)` is byte-identical whether it RESTORES a
+    # saved value or UNSETS the URI to force the embedded lane — so a FUTURE pop
+    # in this file is silenced by this row and must be triaged BY HAND.
+    "test_13450_ep_position_axis_participation.py": [
+        r'^os\.environ\["TORTOISE_DB_URI"\]\s*=\s*DB_URI$',
+        r'^os\.environ\["TORTOISE_DB_URI"\]\s*=\s*_(?:OLD_URI|old)$',
+        r'^os\.environ\.pop\(\s*"TORTOISE_DB_URI",\s*None\)$'],
     # ── test_13098_cypher_inventory.py — DELIBERATE_URI, one SET site ──────
     # The SET site in
     # `test_the_store_targets_are_named_never_inherited_from_the_environment`:
@@ -1794,6 +1855,57 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
         r'^monkeypatch\.setenv\("TORTOISE_DB_URI", "docker://:@db\.example:6379/tortoise"\)$',
         r'^monkeypatch\.setenv\("TORTOISE_DB_URI", "docker://:@127\.0\.0\.1:16379/m4211_hierarchy"\)$',
         r'^monkeypatch\.setenv\("TORTOISE_DB_URI", "docker://:@localhost:1/m4211_r10_fake"\)$'],
+    # ── #14429 (for #14232) — the spool-drain rehearsal, and why none of these three
+    #    spellings can reach a server ─────────────────────────────────────────────────
+    # #14429 added seven mutation sites and no rows here, which redded THIS census on
+    # `main` (measured at 84f0d4440f03: `test (b)`'s only failure was
+    # `test_uri_env_mutations_declared.py::test_uri_env_mutations_declared`). The ten
+    # sibling shards were then cancelled by the NEXT push on the PR SUPERSEDING that
+    # run (`concurrency: cancel-in-progress: github.event_name == 'pull_request'`,
+    # python-ci.yml:154) — not by fail-fast: all three matrices set
+    # `fail-fast: false` (python-ci.yml:747, :2209, :3411) and no `fail-fast: true`
+    # exists in this repo. That supersede left the predicate at
+    # `VERDICT: UNMEASURED` and `python-ci-gate` at `failure`, because a cancelled
+    # shard's failure set cannot be measured. Triaged as
+    # DELIBERATE_URI, per site:
+    #   :389  the production-target REFUSAL probe — the assertion is `SystemExit` plus
+    #         "refusing a production target", so the gate READS the value and the
+    #         refusal fires before anything constructs a connection.
+    #   :395  the non-vacuity arm for that same gate ("refuse everything" would pass
+    #         :389 alone): the call proceeds PAST the gate and then dies on the stubbed
+    #         `_mode_knobs` assertion, so again nothing connects.
+    #   :568, :590, :614, :649, :676  each runs with `_stub_one_mode`, which replaces the
+    #         mode's work with a stub (`test_spool_drain_rehearsal.py:529`, whose own
+    #         docstring says it drives `_run`'s tail "without a graph, a server or a
+    #         drain") — the URI selects a branch of the acceptance path and no server
+    #         is contacted. ⛔ NOT "a throwaway graph this box serves": the URI's host
+    #         and port are never dialled on these five rows.
+    # Every site uses `monkeypatch`, so no lane state leaks. The literals are anchored to
+    # these exact values on purpose: a FUTURE, different URI in this file must red until
+    # it is triaged here, which is the whole point of the census.
+    #
+    # ⛔ ONE ROW, NOT TWO — `main`'s #14491 (`07a483ab38c7`) swept this same file
+    # independently while this branch was open (this branch's `28a56f3d9254`), and the
+    # fold AUTO-merged the two declarations into a DUPLICATE MAPPING KEY at two
+    # different lines. Python silently resolves a duplicate key to the LAST one, and
+    # ⛔ `--integrity` DOES grade duplicate mapping keys — `duplicate_mapping_key_issues()`
+    # is composed into it FIRST (`tools/ci_selection.py:8348`), added for #5373 and
+    # documented as the check to re-run after every merge, rebase or replayed commit —
+    # but that walk reads the MANIFEST (`config/ci-surfaces.yml`), not a dict literal in
+    # a test module. So THIS land still went uncaught: the branch's row would have been
+    # shadowed with nothing red. Resolved by keeping `main`'s row: its patterns are `^…$`-ANCHORED
+    # (strictly stronger scoping than this branch's unanchored ones) and this site map
+    # is the fuller record.
+    # ⛔ THE ARMS MUST STAY VALUE-SCOPED, NOT `setenv`-SHAPED (#14318): a
+    # `docker://`-only row would leave the two gate sites unauthorised while turning
+    # the gate green, and a row matching any `setenv` in this file would authorise the
+    # next site nobody triaged — the #942 vacuity vector this census exists to catch.
+    # `test_the_spool_rehearsal_row_covers_only_its_triaged_values` pins both
+    # directions, so widening this row to a shape reds.
+    "test_spool_drain_rehearsal.py": [
+        r'^monkeypatch\.setenv\("TORTOISE_DB_URI", "bolt://api\.premiselabs\.co:6379/live-v5"\)$',
+        r'^monkeypatch\.setenv\("TORTOISE_DB_URI", "bolt://localhost:16379/tortoise"\)$',
+        r'^monkeypatch\.setenv\("TORTOISE_DB_URI", "docker://:pw@127\.0\.0\.1:6379/tortoise_test"\)$'],
 }
 
 # Carve-out TEST-MODULE stems (Task 5 wires these into TEST_NO_REDIRECT_STEMS;
@@ -3894,6 +4006,47 @@ def test_declaration_path_rejects_undeclared():
     assert not _is_declared(
         "test_13557_13558_reachable_reads.py",
         'monkeypatch.setenv("TORTOISE_DB_URI", _uri())  # pinned lane')
+
+
+def test_the_spool_rehearsal_row_covers_only_its_triaged_values():
+    """#14318: the `test_spool_drain_rehearsal.py` row is VALUE-scoped, in both directions.
+
+    The file legitimately mutates the URI with three values and no others: a
+    production host (the refusal IS the measurement), the legacy loopback lane that
+    keeps that refusal from being "refuse all", and the docker test lane the
+    `run --mode …` arms drive against `_run`'s own bookkeeping. Every site is
+    additionally scoped by `_run`'s target gate answering BEFORE any connection.
+
+    #14318's warning is the reason the arms are value-scoped and not `setenv`-shaped:
+    a `docker://`-only row would have authorised the five lane sites while leaving the
+    two gate sites red *and* the gate green, and a row matching any `setenv` in this
+    file would authorise the next site nobody triaged — the #942 vacuity vector this
+    census exists to catch. The negatives are taken against the SAME declared file on
+    purpose (the `test_unknown.py` lesson above): a negative against an undeclared file
+    answers False against ANY pattern and pins nothing.
+    """
+    for line in (
+        'monkeypatch.setenv("TORTOISE_DB_URI", '
+        '"bolt://api.premiselabs.co:6379/live-v5")',
+        'monkeypatch.setenv("TORTOISE_DB_URI", "bolt://localhost:16379/tortoise")',
+        'monkeypatch.setenv("TORTOISE_DB_URI", '
+        '"docker://:pw@127.0.0.1:6379/tortoise_test")',
+    ):
+        assert _is_declared("test_spool_drain_rehearsal.py", line), (
+            f"a site this row triaged must be declared: {line!r}")
+    for untriaged in (
+        # another graph on the same host — a NEW site, not one of the five
+        'monkeypatch.setenv("TORTOISE_DB_URI", '
+        '"docker://:pw@127.0.0.1:6379/another_graph")',
+        # the production host under a different database — the value is the claim
+        'monkeypatch.setenv("TORTOISE_DB_URI", '
+        '"bolt://api.premiselabs.co:6379/live-v6")',
+        # the shape-only widening: a bare `setenv`-matching row would take this
+        'monkeypatch.setenv("TORTOISE_DB_URI", uri_var)',
+    ):
+        assert not _is_declared("test_spool_drain_rehearsal.py", untriaged), (
+            "this row must not authorise a value it never triaged — a blanket "
+            f"setenv arm here is the #942 vacuity vector: {untriaged!r}")
 
 
 def test_restoration_exemption_boundary():

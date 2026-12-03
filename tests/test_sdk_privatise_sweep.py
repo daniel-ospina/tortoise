@@ -26,6 +26,7 @@ read from the map and from the typing, and the two synthetic modules carry the s
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
 import subprocess
 import sys
@@ -146,10 +147,13 @@ def test_check_refuses_a_base_whose_map_is_empty(monkeypatch, capsys):
 
 
 def test_the_residue_pin_is_a_reading_of_the_whole_set():
-    """F6: the residue is pinned as (rows, digest), so a NEW untyped shape reds the check.
+    """F6: the residue is still pinned as `(rows, digest)`, a READING of the whole SET.
 
-    The digest has to be a function of the SET, not of a count: two different shapes with
-    the same number of rows are the case a count cannot see.
+    ⛔ The COUNT is the gate (the ratchet) and a shape change is REPORTED, not graded — gating on
+    the digest would rebuild the re-pin treadmill, since renaming an innocent receiver moves it
+    without adding a call. What this arm still grades is that the reading exists and that the
+    digest is a function of the SET, so `shape_notes` can name what appeared or vanished: two
+    different shapes with the same number of rows are the case a count cannot see.
     """
     rows, digest = privatise.SWEEP_RESIDUE
     assert rows > 0, "an unpinned (0, …) residue means the drift arm is a no-op"
@@ -252,8 +256,46 @@ RESIDUE_PAIR = '(11838, "de5664dc98549d56")'
 def _residue_block() -> str:
     """The whole contiguous `#:` prose run above `SWEEP_RESIDUE` — NOT one paragraph.
 
-    ⛔ ITS EXTENT IS THE ENTIRE RUN (1327 lines at this head, measured through THIS function's own
-    walk — and GRADED, see `test_the_extent_figure_is_the_walks_own_count`: a prose edit that
+    ⛔ ITS EXTENT IS THE ENTIRE RUN (2303 lines at this head, measured through THIS function's own
+    walk — ⛔ RE-WALKED on THIS fold of `origin/main` `2cccf90f4dd4`: both sides' prose blocks are
+    kept (this PR's fold note and `main`'s `recorded.update(keep)` note), so the figure is
+    RE-MEASURED by this walk on the RESOLVED file at 2047 rather than inherited from either side —
+    the pre-merge branch `7ce74ac` walked 2006, `main` `6a02515` walked 1954 and their merge-base
+    `2cccf90` walked 1930, each measured by THIS function on its own file, and the resolved run is
+    their UNION plus this lane's fold note, never a sum of them. ⛔ AND RE-WALKED AGAIN on THIS LATER
+    FOLD of `origin/main` `af40c97c`, which re-cut the pin 11920 → **11913** (the −7 is `#14544`'s
+    DoD-probe cut deleting the receivers that test carried) and RESTORED the 146 distinct `#:` lines
+    of `main`'s own records from `e66997b8` that the branch's resolution did not already carry — so
+    the run reads the figure above, measured by THIS function on the RESOLVED file. The 2047 named
+    above is the PREVIOUS fold's reading (`60db4d7`), and the 2059 this head read before `main`'s
+    block was restored; both are kept because every fold's record stays — neither is this head's
+    figure. ⛔ AND RE-WALKED ONCE MORE for the `#14583` review's P3 (the carried-parent label below):
+    restating `KEPT VERBATIM` as `CARRIED IN SUBSTANCE rather than verbatim` added four `#:` lines
+    INSIDE the run, so the figure above is RE-MEASURED by this walk (`2295` -> `2299`) rather than
+    adjusted by arithmetic on the last reading. ⛔ AND RE-WALKED AGAIN for the branch-namespace
+    parenthetical below (`2299` -> `2303`): the sentence that cites its evidence command now shows
+    `git for-each-ref --contains … refs/remotes/origin/` instead of `git branch -r --contains`, and
+    names why (`branch -r` reads a PR-checkout ref's first path segment as a REMOTE NAME, so a kept
+    `refs/remotes/pull/<n>/merge` prints as a branch) — measured on this PR's own `test (d)`, where
+    that command returned `pull/14108/merge` while no origin BRANCH contained the commit. The four
+    `#:` lines it added are inside the run, so the figure is RE-MEASURED by this walk, never
+    adjusted by arithmetic. ⛔ THOSE NUMBERS ARE A
+    MEASUREMENT, NOT A MEMORY: each is `_residue_block()`'s own walk at that commit (`git show
+    <sha>:tools/sdk_privatise.py`, then the same contiguous `#:` climb this function does), and each
+    re-takes. An earlier cut of this sentence carried 2006 as the RESOLVED file's figure and 1989 as
+    the pre-merge branch's. Both are real readings of real trees, one fold or one head behind the
+    ones above — 1989 is this branch's own walk at `c6e06d4b`, 2006 at `7ce74ac` — so that cut's
+    defect was STALENESS PLUS MIS-ATTRIBUTION, never a fabricated number: it published the
+    penultimate branch reading as the resolved one. Only that figure is graded
+    (`test_the_extent_figure_is_the_walks_own_count` reads the `ITS EXTENT IS THE ENTIRE RUN (N
+    lines` phrase), which is exactly why the three UNGRADED numerals around it were free to rot —
+    the class this PR records in `MEMORY.md`. ⛔ Earlier readings, kept because every fold's record stays (1921 at
+    `59a08fdb8b40`, 1930 on `main`): ⛔ RE-WALKED on this PR's merge tree (`origin/main` `e6b3cf2908` merged into the branch,
+    which KEPT both sides' prose blocks as every fold before it did: the pre-merge branch read 1897
+    and `main` 1833, so the figure is re-derived here rather than carried from either side — ⛔ AND
+    RE-WALKED AGAIN on the LATER fold of `origin/main` `59a08fdb8b40`, which re-ran this sentence's
+    own walk rather than carrying either side's number, because that fold kept both blocks too —
+    and GRADED, see `test_the_extent_figure_is_the_walks_own_count`: a prose edit that
     moves the run REDS naming both numbers instead of quietly publishing a stale figure, which is
     what the sentence this one replaces asked a reader to do by hand. `#14086` left one blank
     line inside the run and it silently shrank to 22 until the #14188 repair; PR #14258's own two
@@ -267,7 +309,156 @@ def _residue_block() -> str:
     each merge for the same reason: the peer's copy read 1185 and then 1196 as its prose grew
     while this lane's read 1197, and the per-line difference between the two LIVES is exactly what
     a merged run is — so the figure above is RE-MEASURED here rather than inherited from either
-    side, and the next reflow repeats that), AND THE ARMS GRADE ALL OF IT
+    side, and the next reflow repeats that), the fold of `origin/main` `414761ae` (which brought
+    its own `#14282` re-cut blocks AND re-cut `SWEEP_RESIDUE` on its own tree) kept both sides'
+    blocks again and took the run to 1583, the `#:` block recording that fold in
+    `tools/sdk_privatise.py` took it to 1594, and RESTORING the one `main` block the three-way
+    merge had dropped WITHOUT a conflict marker (`THE BASE FIGURE IS THE BASE **TREE's**
+    MEASUREMENT`) took it to 1607 — that block names `1b0db0489408`'s own pair, so its absence
+    orphaned that `OWN_PINS` entry and the orphan arm redded; the figure is RE-MEASURED by this
+    function's walk on the RESOLVED file, never inherited, and 1741 is the figure above,
+    — and this fold of `origin/main` `9aaaff10acd` kept BOTH sides again: `main`'s own blob read 1400
+    there (its `#14283` zero-net re-pin rewrites measured 1328, and `#14284`'s merge of `main`
+    `38f2ab7fc594` re-read 1363 on ITS tree), while the RESOLVED run here reads 1741, re-measured by
+    this walk rather than inherited from either side,
+    — and the `#12039` residue re-cut below (`SWEEP_RESIDUE` `11896` → `11898`, stale ON ARRIVAL on
+    `main`) appended 24 `#:` lines to `tools/sdk_privatise.py`, so the figure above is RE-MEASURED
+    on this tree at 1765 (1741 + the 24 the re-cut declares) rather than carried forward from the
+    fold's own reading, which is what the graded figure exists to force,
+    — and the `#14414` residue re-cut below (`SWEEP_RESIDUE` `11898` → `11908`) appended 21 `#:`
+    lines to `tools/sdk_privatise.py`, so the figure above is RE-MEASURED on this tree at 1786
+    (1765 + those 21) rather than inherited from the fold's reading, and the peer lane's two
+    commits merged after it (`439db940`, `d45e2362`) moved the pin once more, so the figure is
+    RE-MEASURED again at 1791 rather than adjusted by arithmetic on the last reading,
+    — and the `#14414` fold of `origin/main` `953c299c` (the `#14350` D1 re-cut, `#14423`, whose own
+    re-pin block is `#:` prose like every other fold's) kept both sides' blocks again, so the figure
+    is RE-MEASURED by this walk on the resolved file at 1851 rather than inherited from either side,
+    and the `SWEEP_RESIDUE` pair itself did NOT move on that fold (measured with `--repin`, not
+    differenced from either parent's pin), — and a LATER fold of `origin/main` `f635f9e000` kept
+    both sides' blocks once more and took the run to 1862, which is ALSO the figure re-measured by
+    this walk on the resolved file; only on that later fold did the pair move (+1, `11910`; a subsequent fold of the peer head took it to `11914`), so the
+    two folds are not interchangeable and neither figure is inherited from the other:
+    — and `#14395`'s read-wave re-pin arrived on `main` in the same window and changed NOTHING in
+    this file: `git log f635f9e000..989765162fbc -- tools/sdk_privatise.py` is empty and
+    `grep -c 14395` on `origin/main`'s copy is 0, so it contributes no `#:` line to the walked
+    run and no figure above contains it. The 1862 reading is this function's own walk of the
+    RESOLVED file, never an adjustment of a carried figure:
+    — and THIS PR's own two record notes inside that block (`SWEEP_RESIDUE`'s re-pin note, and the
+    note recording that the pair was re-derived on the MERGE tree rather than carried from either
+    side) added nine `#:` lines to the walked run, so the figure above is RE-MEASURED by this walk
+    on this tree at 1930 rather than adjusted by arithmetic from the unmodified tree's 1921 — the
+    merge itself and the peer's reflow of the first note add nothing to the count, which is why
+    the delta is nine and not more,
+    — and the LATER fold of `origin/main` `2cccf90f4dd4` kept both sides' blocks once more (this
+    lane's copy read 1930, the peer re-cut's copy 1931) and brought that peer's own `#14445`
+    `SWEEP_RESIDUE` re-cut — the `#:` lines that attribute it are prose in the same run. ⛔ THAT
+    FOLD'S FIRST RESOLUTION DID NOT keep either: it replaced BOTH sides' records with one new
+    paragraph. That deleted the `#14480` record the branch's side of that fold carried — pair
+    (11911, "3e92044bab08cc3d") — AND the peer's `(11911, "4ed42694957a174d")` one, and left the
+    surviving sentence pointing at a note
+    no longer in the file — against this block's own rule a few hundred lines above (`BOTH SIDES'
+    RECORDS ARE KEPT VERBATIM ABOVE`, and there is ONE assignment after them). Review rounds
+    caught it; BOTH records are restored verbatim above the later paragraph, each with a marker
+    naming the ONE tree that reproduces its pair — `59a08fdb8b40` for the peer's,
+    `05c46e24a2782` for `#14480`'s (neither is a tree this branch ever built, and an earlier marker
+    naming `a2f165b0ba47` was wrong: that tree derives 11912 and `--check` exits 1 there) — so the
+    claim in this sentence is now true of the resolved file rather than
+    only of the peer's half. So the figure above is RE-MEASURED by this walk ON THE RESOLVED FILE
+    at 2019 rather than inherited from either side, and that fold's pair was re-derived by RUNNING
+    `--repin` on BOTH trees
+    (`main`'s pristine worktree and this one, identical) rather than differenced from a parent's pin,
+    — and the `2cccf90f4dd4` fold's own re-cut record (`SWEEP_RESIDUE` re-derived on ITS merge tree,
+    with main's unpinned `seen.update(kwargs)` row named row by row there) added `#:` lines to the
+    walked run, so the figure above is RE-MEASURED by this walk on the folded file rather than
+    adjusted by arithmetic from either parent's reading,
+    — and `#4625`'s OWN residue re-pin block above (`SWEEP_RESIDUE` `11910` → `11908`, the two
+    `_JSONB_CACHE.update({...})` rows the 5 s `jsonb` TTL retired) appended `#:` lines to
+    `tools/sdk_privatise.py`, so the figure above is RE-MEASURED on this tree rather than carried
+    forward from it — which is the defect THIS arm exists to catch, and it caught it here: the
+    figure and the walk are now graded together
+    (`test_the_extent_figure_is_the_walks_own_count`), so a prose edit that moves the run REDS
+    naming both numbers instead of shipping the stale one. The MERGE with `origin/main` then
+    moved it again — `main`'s `seen.update(kwargs)` row took the pin UP to `11909` and the block
+    gained prose stating that attribution — and the LATEST fold re-derived the pair at `11910`
+    on a tree that is neither parent's, so the figure is the FINAL folded tree's own walk —
+    ⛔ TWO EARLIER NARRATIVES OF THIS SENTENCE, KEPT RATHER THAN REWRITTEN (each clause was true of
+    the tree it names, and neither is inherited here):
+    — the branch's commits, CONFLICTING against `origin/main` again, were REBASED onto
+    `533e256f2c89` rather than merged into it: a rebase rewrites the head, so the fold narrative
+    this sentence used to carry is replaced by what the rebase actually did. The suite's conflict
+    was a PURE DOUBLE-APPEND at EOF of this file — `main`'s `#14445` added
+    `test_a_tool_only_diff_selects_this_suite` at the same anchor this branch appended its ratchet
+    arms to — so BOTH blocks are kept and neither arm is lost. `tools/sdk_privatise.py` needed one
+    more decision: `#14445` had expanded the `#:` re-cut chain into a SUPERSET of the older
+    narrative this branch had corrected in three places, so the resolution keeps `main`'s fuller
+    chain and applies those three corrections on top of it (each re-verified against Git: `#14506`
+    not `#14491`, TWO rows not three, and `_JSONB_CACHE.update` 2 rows at `2cccf90f4dd4` rather
+    than on `origin/main`). The rebase ALSO added the paragraph that restates the mechanism — the
+    pin is a historical reading and every `--check` exit recorded in the run is a PRE-RATCHET
+    reading — which is prose INSIDE the walked run, so the figure was RE-MEASURED by that walk on
+    the rebased file and was not inherited from the pre-rebase branch head `e4c5c623cf7c`'s `1957`,
+    from `origin/main`'s `2032`, or from the `2019` an INTERMEDIATE fold published — and the pair did
+    NOT follow the run: `--repin` on that rebased tree printed `(11910, "3216395d35345904")`,
+    byte-identical to the pair `main` commits (⛔ NOT `--check`'s report, which is the defect this
+    clause used to carry: a green `--check` interpolates the recorded CONSTANT and reads no pair from
+    the tree at all), because this change
+    adds no row — the 11912 the branch once carried sat 2 above it only while the branch still
+    held the two `_JSONB_CACHE.update` rows `#4625` retires (measured `git grep -c
+    '_JSONB_CACHE.update' -- 'tortoise/*.py'` → 2 on `2cccf90f4dd4`, 0 on `origin/main`; ⛔ the
+    pathspec is part of the citation — unscoped, the same command also matches the prose that NAMES
+    the call and returns 2 and 5), and that pair is what adopting main's deletion removes;
+    — and THEN `origin/main`'s own fold of `6a02515d14ad` kept BOTH sides' blocks once more (each
+    side had appended its own re-cut record above the SAME assignment, so every conflicted hunk was
+    prose), and that resolution kept both verbatim rather than trimming the run to one side's
+    reading, so the figure was RE-MEASURED by that walk on ITS resolved file, never inherited from
+    either side's published `1953` or `1954`; and `#14544` then cut this PR's test probe, moving
+    the pair 11910 -> `11903` on a tree that is neither of the fold's parents.
+    ⛔ AND THIS FOLD — `origin/main` `af40c97ca3`, carrying `#14544`'s cut and `#14550` — is a THIRD
+    tree. THIS resolution was a MERGE rather than a rebase, and the conflict surface had shrunk to
+    ONE file: `tools/sdk_privatise.py` AUTO-MERGED (main's `#14544`/`#14550` prose and this
+    branch's records do not overlap), so only this docstring's two hunks needed a decision — and
+    both sides' records are kept above, in the order they happened, because each is a true reading
+    of a tree this branch no longer has. The figure above is therefore NEITHER side's numeral
+    (`2048` on the rebased branch, `2032` on `main`): it is this resolved file's OWN walk, and the
+    mechanism paragraph that moved it (three false claims restated, then this review round's
+    re-pin instructions restated) is prose INSIDE the run. The pair did not follow the run —
+    `--repin` on the resolved tree prints `(11903, "1fb861e2c8163aec")`, byte-identical to the
+    pair `main` commits, because this change adds no untyped receiver of its own,
+    — and the FIX ROUND that closed this round's four claims (a `--check` report asserted as a
+    MEASUREMENT, a present-tense rule that a tree/pin mismatch reds every PR, a `2019` named as the
+    PRE-REBASE figure, and an unscoped `git grep -c` citation) added 11 `#:` lines INSIDE the run,
+    so the figure above is RE-MEASURED by this walk on the current file (`2069` -> `2080`) rather
+    than adjusted by arithmetic on the last reading,
+    — and THIS fold of `origin/main` `ae9bf0f959` kept both sides' blocks in
+    `tools/sdk_privatise.py` once more, and the row-set attribution prose this lane added for it
+    (four shapes, 860 rows on BOTH sides) sits in that run like every fold's prose before it, so
+    the figure above is RE-MEASURED by this walk on the RESOLVED file at 1977 rather than
+    inherited from either side: the pre-merge branch head `abf5fefe` walks **1890** and `main`'s
+    own blob walks **1921**, each measured by THIS function on its own file, and the resolved run
+    is the union of the two blocks plus this lane's attribution — never a sum of them, which is
+    why the branch's reading sitting BELOW `main`'s does not make the resolved figure `main`'s
+    plus a delta. The sentence that carries it arrived from `main`'s copy of this file (the
+    branch's `abf5fefe` copy had no such arm at all), and it was TRUE at `main`: its blob walks
+    the 1921 it published. It is not true of the MERGE tree, which is the whole reason the figure
+    is graded rather than trusted.
+    — and `main`'s NEXT two commits (`2cccf90f4dd4`, whose own note records that its
+    `recorded.update(keep)` receiver moved its pin by one) add that note to the same run, so THIS
+    fold's figure is again this function's own walk of the RESOLVED file rather than either side's
+    reading; the row it names is the one row this fold adds, and the pin below is `--repin`'s output
+    on that same tree.
+    — and THIS fold of `origin/main` `6a02515d14ad` kept BOTH sides' blocks in
+    `tools/sdk_privatise.py` once more (`main`'s #4625 `_JSONB_CACHE.update` re-pin record
+    beside this branch's own fold notes, each preserved verbatim there), so the figure above is
+    re-measured by this walk on the RESOLVED file rather than carried from either side: `main`'s
+    block names the pair it derived on ITS tree (`11910`) and the `seen.update(kwargs)` row it
+    counted row by row, while the pair this tree publishes is `--repin`'s output HERE (`11920`)
+    — neither parent's number.
+    — and THIS FOLD merges `origin/main` `10f0107689` (the PR was `CONFLICTING` again, and the two
+    conflicted files are once more this pin and its grading suite): BOTH sides' clauses above are
+    kept verbatim, each being a true reading of the tree it NAMES, and the figure above is this
+    walk's own reading of the RESOLVED file rather than either side's numeral or an arithmetic
+    adjustment of one (the whole point of grading it), so no count is typed here to go stale,
+    AND THE ARMS GRADE ALL OF IT
     (review, round 17, P3: this docstring said "the block immediately above `SWEEP_RESIDUE`",
     which implied a paragraph). The walk climbs from the pin while each line is `#:`-prefixed,
     and the residue section's prose is contiguous all the way up to its opening sentence — so
@@ -281,7 +472,22 @@ def _residue_block() -> str:
     every arm's grading surface.
     """
     lines = (ROOT / "tools" / "sdk_privatise.py").read_text(encoding="utf-8").splitlines()
-    pin = next(i for i, line in enumerate(lines) if line.startswith("SWEEP_RESIDUE = ("))
+    # ⛔ EXACTLY ONE ASSIGNMENT, ASSERTED HERE (#14038 review, P1). The block above states the rule
+    # in its own words — "THIS RECORD CARRIES NO ASSIGNMENT, deliberately … ONE assignment, at the
+    # end of the records, cannot be shadowed by a second re-cut" — and a merge that folds two
+    # sides each carrying a record also carries BOTH assignments. Python binds the LAST one, so
+    # the file still imports the right pin, while this walk anchored on the FIRST and every arm
+    # below graded only the prose above that first pin, silently losing the newest records. The
+    # extent pin in `test_the_residue_block_is_a_real_block_and_publishes_its_addresses` cannot
+    # see this: its anchors all sit ABOVE the first pin, so the truncation is invisible to it.
+    # Anchoring on the single assignment makes a re-kept duplicate a RED here instead.
+    pins = [i for i, line in enumerate(lines) if line.startswith("SWEEP_RESIDUE = (")]
+    assert len(pins) == 1, (
+        f"tools/sdk_privatise.py carries {len(pins)} `SWEEP_RESIDUE = (` assignments, at lines "
+        f"{[n + 1 for n in pins]}; the block requires exactly ONE, at the end of the records. "
+        "Delete the dead assignment(s) and keep their `#:` prose — otherwise this walk grades "
+        "only the prose above the FIRST pin and every arm below is grading less than it claims")
+    pin = pins[0]
     start = pin
     while start and lines[start - 1].lstrip().startswith("#:"):
         start -= 1
@@ -321,6 +527,31 @@ def _ref_sha(ref: str) -> str | None:
     done = subprocess.run(
         ["git", "rev-parse", "--verify", "-q", ref], cwd=ROOT, capture_output=True, text=True)
     return done.stdout.strip() if done.returncode == 0 else None
+
+
+def _origin_branches_containing(rev: str) -> set[str]:
+    """The BRANCHES of `origin` whose history contains `rev` — `refs/remotes/origin/` only.
+
+    ⛔ NOT `git branch -r --contains` (measured, `test (d)` on this PR's own CI). `branch -r`
+    lists every ref under `refs/remotes/`, and it reads the FIRST path segment as the remote
+    name — so the ref `refs/remotes/pull/14108/merge`, which `actions/checkout` writes for a PR
+    checkout (`+refs/pull/<n>/merge:refs/remotes/pull/<n>/merge`), is printed as the branch
+    `pull/14108/merge`. On a REUSED self-hosted runner workspace that ref OUTLIVES the job that
+    fetched it, and it contains `83e94826a8a` by construction (the PR head it merges does), so
+    the premise arm reds forever against a BRANCH it never measured — a checkout artifact read
+    as a branch. `refs/remotes/origin/*` is the browser-visible branch set the block's narrow claim
+    is about — on a clone whose `remote.origin.fetch` maps all of `refs/heads/*`. ⛔ A NARROWED
+    refspec (a single-branch fetch, which a CI checkout commonly performs) narrows this answer to
+    that one ref, and the non-vacuity probe below is satisfied by `origin/main` alone — so the probe
+    grades the NAMESPACE being readable, never the branch set being complete. `remotes/pull/*` is
+    not that set, and a "remote" a checkout invented is not one of the repo's remotes.
+
+    `refs/remotes/origin/HEAD` is dropped: it is a SYMREF onto a branch already in the set, so
+    keeping it would only make one containment read as two.
+    """
+    out = _git("for-each-ref", "--format=%(refname)", "--contains", rev, "refs/remotes/origin/")
+    return {line.strip() for line in out.splitlines()
+            if line.strip() and line.strip() != "refs/remotes/origin/HEAD"}
 
 
 #: Where each addressed rev is FETCHABLE from — the refspec a skip's re-arm line prints.
@@ -571,6 +802,87 @@ def test_the_extent_figure_is_the_walks_own_count():
     assert published == actual, (
         f"the block publishes its extent as {published} lines; its own walk returns {actual} — a "
         "prose edit changed the run, so re-derive the figure instead of carrying it forward")
+
+
+#: The label `main`'s RESTORED fold records carry, and why it may not say `VERBATIM` (#14583
+#: review, P3). The block restores 146 `#:` lines from `main`'s records at `e66997b81e76`, and a
+#: minority of them were RESTATED rather than carried, because the carried line was false of the
+#: resolved tree (`#14491` → `#14506`; a "three-row" gap that is two). Nothing graded the label,
+#: which is exactly why it survived: the block's OWN rebase paragraph already says the resolution
+#: "applies those three corrections on top of" `main`'s chain, so `KEPT VERBATIM` contradicted the
+#: text beside it — a reader had to notice, which is the ungraded-prose class this suite closes.
+_CARRIED_PARENT_LABEL = re.compile(r"OWN RECORDS FROM THE FOLD OF", re.I)
+
+#: The qualifiers that make a `verbatim` mention HONEST: a negation, the substance-vs-verbatim
+#: contrast, or an explicit EXCEPT clause naming the restated lines. Keyed on the shape so an
+#: honest rewrite in either casing stays GREEN.
+_VERBATIM_QUALIFIER = re.compile(
+    r"(?i)(?:not|never|rather\s+than|instead\s+of)\s+verbatim|in\s+substance|except")
+
+
+def _verbatim_carried_parent_claims(block: str) -> list[str]:
+    """Sentences that call `main`'s restored fold records VERBATIM without a qualifier.
+
+    Windowed to the FIRST sentence that follows the marker, because the block legitimately uses
+    `verbatim` elsewhere (other folds' records, `paths VERBATIM` in the git helpers) and a
+    phrase-keyed ban would red those honest sentences.
+    """
+    flow = re.sub(r"\n#:\s?", " ", block)
+    found: list[str] = []
+    for marker in _CARRIED_PARENT_LABEL.finditer(flow):
+        sentence = flow[marker.start():marker.start() + 400].split(". ")[0]
+        if not re.search(r"verbatim", sentence, re.I):
+            continue
+        if _VERBATIM_QUALIFIER.search(sentence):
+            continue
+        found.append(sentence)
+    return found
+
+
+def test_the_carried_parent_records_claim_substance_not_verbatim():
+    """#14583 review P3 — the label said KEPT VERBATIM over lines the block says were RESTATED.
+
+    `main`'s block held 230 `#:` lines the pre-fold branch lacked; 29 of them were restated rather
+    than carried, so "KEPT VERBATIM" was literally false for those lines while the block's own
+    rebase paragraph stated the corrections were applied "on top of" `main`'s chain. No arm read
+    the label, so it shipped. This arm reads it.
+    """
+    block = _residue_block()
+    # ⛔ NON-VACUITY FIRST: the section the arm polices must still EXIST. Deleting the restored
+    # records is not the fix — they are `main`'s provenance for the pair below.
+    restored = _CARRIED_PARENT_LABEL.search(re.sub(r"\n#:\s?", " ", block))
+    assert restored, (
+        "the block must still carry `main`'s restored fold records (`OWN RECORDS FROM THE FOLD "
+        "OF …`) — dropping them is not the fix for a wrong label")
+    bad = _verbatim_carried_parent_claims(block)
+    assert not bad, (
+        "`main`'s restored fold records may not be called VERBATIM: a minority of the lines are "
+        "RESTATED because the carried line was false of this tree, so say CARRIED IN SUBSTANCE "
+        f"(rather than verbatim) and name the corrections — found: {bad[0]!r}")
+    # ⛔ THE ARM'S OWN FALSIFIER, on the PRE-FIX text and on two honest rewrites. This is what
+    # makes the fix falsifiable without a git object, so the arm also runs in the sharded job.
+    pre_fix = (
+        "⛔ `main`'S OWN RECORDS FROM THE FOLD OF `origin/main` `e66997b81e76`, KEPT VERBATIM —\n"
+        "#: the distinct paragraphs this branch's resolution did not already carry (146 lines, in\n"
+        "#: `main`'s own order, no figure added or moved). The pair below is still `--repin`'s own")
+    assert _verbatim_carried_parent_claims(pre_fix), (
+        "the PRE-FIX label must be refused — it called restated lines VERBATIM, and nothing "
+        "graded it before this arm existed")
+    honest = (
+        "⛔ `main`'S OWN RECORDS FROM THE FOLD OF `origin/main` `e66997b81e76`, CARRIED IN\n"
+        "#: SUBSTANCE rather than verbatim: the distinct paragraphs this branch's resolution did "
+        "not already carry (146 lines, in `main`'s own order, each correction named below).",
+        "⛔ `main`'S OWN RECORDS FROM THE FOLD OF `origin/main` `e66997b81e76` ARE NOT VERBATIM —\n"
+        "#: a minority are restated where the carried line was false of this tree.",
+        "⛔ `main`'S OWN RECORDS FROM THE FOLD OF `origin/main` `e66997b81e76` — carried verbatim\n"
+        "#: EXCEPT the restated lines named below.",
+    )
+    # ⛔ the third honest form leans on its EXCEPT clause naming the restated lines, which is why
+    # `except` is part of the qualifier set: an arm that demanded one spelling of the fix would red
+    # an honest rewrite — the false-block shape this file rejects everywhere else.
+    for sentence in honest:
+        assert not _verbatim_carried_parent_claims(sentence), (
+            f"an honest, qualified label must NOT red this arm: {sentence!r}")
 
 
 #: The PRs that legitimately OWN `RESIDUE_REWRITE_PARENT`: its squash subject reads
@@ -867,6 +1179,36 @@ def test_the_seen_update_deletion_is_attributed_to_the_commit_that_made_it():
             "not for one sha")
 
 
+def test_the_branch_containment_arm_reads_branches_only(monkeypatch):
+    """A GitHub MERGE ref is not a branch — the arm below must not read one as one.
+
+    `git branch -r --contains` lists every ref under `refs/remotes/`, so on a
+    self-hosted runner whose workspace carries a previous job's
+    `refs/remotes/pull/<n>/merge` it answered "a remote branch contains it" about a
+    MERGE ref — the red that reached THIS head (run 45556103584 / job 139014092267,
+    `pull/14108/merge`), on a claim that was true.
+
+    The REFSPEC is the assertion: the arm must ask git only for this repo's branch
+    namespace, and `origin/HEAD` (a symbolic alias for a branch listed beside it)
+    must not be counted as a second branch.
+    """
+    seen: dict[str, tuple[str, ...]] = {}
+
+    def _fake_git(*args: str) -> str:
+        seen["args"] = args
+        return ("refs/remotes/origin/HEAD\n"
+                "refs/remotes/origin/fix/13450-ep-position-axis\n")
+
+    monkeypatch.setattr(sys.modules[__name__], "_git", _fake_git)
+    found = _origin_branches_containing(RESIDUE_ABBREV)
+    assert "refs/remotes/origin/" in seen["args"], (
+        "the arm must restrict git to this repo's BRANCH namespace; a bare "
+        "`branch -r --contains` also lists `refs/remotes/pull/*` merge refs")
+    assert seen["args"][0] == "for-each-ref"
+    assert found == {"refs/remotes/origin/fix/13450-ep-position-axis"}, (
+        f"expected origin branches only (no alias, no merge ref), got {found}")
+
+
 def test_the_history_clause_premises_hold_in_this_clone():
     """The REPO-STATE half of finding 3 — the premises the prose arm below is graded against.
 
@@ -888,9 +1230,15 @@ def test_the_history_clause_premises_hold_in_this_clone():
     claim written against it goes stale without a red.
 
     ⛔ IT READS THE CLONE'S REMOTE-TRACKING REFS, so a clone whose `refs/remotes/origin/*` are
-    stale (a deleted branch never pruned) reds the `branch -r --contains` arm until
+    stale (a deleted branch never pruned) reds the containment arm until
     `git fetch origin --prune`. That is the premise being stale, not the block being wrong —
     which is why it lives here and not in the prose arm, which runs everywhere.
+
+    ⛔ THE CONTAINMENT ARM IS SCOPED TO `origin`'s BRANCH NAMESPACE (measured: this PR's own
+    `test (d)`). `git branch -r --contains` also lists `refs/remotes/pull/<n>/merge`, the PR
+    checkout ref `actions/checkout` fetches, and reads `pull` as a remote name — on a reused
+    self-hosted runner a leftover `pull/14108/merge` contains this commit by construction, so
+    that arm redded against a ref that is not a branch. See `_origin_branches_containing`.
     """
     _requires(RESIDUE_ABBREV, RESIDUE_PR_HEAD, "origin/main")
     head_ref = _ref_sha("refs/pull/14108/head")
@@ -912,9 +1260,17 @@ def test_the_history_clause_premises_hold_in_this_clone():
     assert on_main.returncode == 1, (
         "premise: the commit is NOT on `origin/main` (rc 1 = not an ancestor; anything else "
         "means the measurement did not run)")
-    assert _git("branch", "-r", "--contains", RESIDUE_ABBREV).strip() == "", (
-        "premise: no remote BRANCH contains it — which is the only part of the block's "
-        "narrow claim that is about branches",)
+    # ⛔ NON-VACUITY FIRST: the query must be able to say YES. `origin/main` contains its own
+    # tip, so a well-formed scoped query always names it — if it does not, the empty answer
+    # below is the query failing to read anything, not the commit being absent from branches.
+    main_tip = _git("rev-parse", "origin/main").strip()
+    assert "refs/remotes/origin/main" in _origin_branches_containing(main_tip), (
+        "non-vacuity: the scoped query must report `origin/main` for main's own tip — an empty "
+        "answer from a query that cannot read the namespace is UNMEASURED, not a pass")
+    holders = _origin_branches_containing(RESIDUE_ABBREV)
+    assert holders == set(), (
+        "premise: no `origin` BRANCH contains it — which is the only part of the block's "
+        f"narrow claim that is about branches; containing branch(es): {sorted(holders)}")
 
 
 def test_the_history_clause_is_only_quoted_as_falsified():
@@ -2096,12 +2452,6 @@ OWN_PINS: dict[str, tuple[int, str]] = {
     # excluding it by PROVENANCE rather than by a measurement difference (review round 3, P2). ⛔ AND NOT `c5e84ad180f2`, where
     # `origin/fix/14125-census-p1s` stands today: it is a DESCENDANT of `0351fe856942`, pushed
     # after the squash, and its content never landed.
-    # `8889f1140105` is the merge that PINS 11835 and MEASURES 11843 — the block's example of the
-    # rule. Its pair is verified against the tree like every other entry
-    # (`git show 8889f1140105:tools/sdk_privatise.py | grep '^SWEEP_RESIDUE'`), and its want-ability
-    # by full sha is measured in `_ARM_REFSPECS`'s comment. The CLAIM in the block must therefore
-    # keep `8889f1140105` as the nearest backticked token before the word `commits`: the digest
-    # `891187f5a4636487` is itself a backtick-hex candidate, so a reordering binds the pair to it.
     "10e51693f166": (11858, "a1552662bf07a10b"),
     "0351fe856942": (11858, "a1552662bf07a10b"),
     # ⛔ THE CAPS-SPELLING CLAUSE, WHICH BOTH GUARDS WERE BLIND TO (#14282 review cycle 6, P1). The
@@ -2282,3 +2632,1153 @@ def test_the_parent_pair_attribution_is_only_ever_quoted_as_falsified():
             "an UNREFUTED `same pair as the parent` claim is the round-14 defect: the pair one "
             "rev commits is not its parent's, so the claim is only honest where the block itself "
             "calls it wrong")
+
+
+def test_a_tool_only_diff_selects_this_suite(tmp_path):
+    """A diff to `tools/sdk_privatise.py` ALONE must select the arms that grade its pin.
+
+    ⛔ WITHOUT THIS THE PIN'S OWN GUARDS SLEEP ON THE ONLY DIFF THAT CAN BREAK THEM. `tools/`
+    is a flat `NON_PYTHON_PREFIXES` entry in `tools/ci_selection.py`, and this tool has no
+    `SOURCE_PATTERNS` bridge, so the changed-file filter answers `surfaces: []` — and a PR that
+    edits ONLY `SWEEP_RESIDUE` or its `#:` record then runs none of this suite's arms. Measured
+    before the `CORE_ALSO` row: `--changed-files tools/sdk_privatise.py` → `surfaces: []`,
+    `full: false`, and the tier-1 smoke set selected, THIS FILE ABSENT. (That selected set is
+    `manifest["tier1"] - slow - uri_requiring - on_demand` — the subtraction chain the docs-only
+    return at `tools/ci_selection.py`'s `if not changed:` applies; its size today equals
+    `len(manifest["tier1"])` but is NOT that population; it moves with every registration and is
+    deliberately not typed — the arm's own failure message prints `len(files)`, the size of the
+    list the selector returned.) `--check` (the required `surface-guard`
+    step) is not a substitute: it grades the `(rows, digest)` pair against the tree and the
+    count of typed references that survive, never this suite's arms.
+
+    ⛔ WHAT THAT LEAVES UNGRADED — the loose version of this paragraph is
+    false: the pin's SHAPE (rows > 0, and a digest separating SHAPES and COUNTS), the
+    vacuous-map REFUSAL (an empty map must exit 2 with its own diagnosis — without it a map
+    that silently derived nothing still exits 1, but reported as `the residue SET moved off
+    its pin`, which sends the reader to the pin instead of to the map), the
+    import-shape arm
+    `test_reading_the_approved_set_does_not_shadow_the_package_star_import`, the
+    scope-local typing arms and the refspec arms — the WHOLE suite is unselected, so the
+    list is illustrative rather than exhaustive. ⛔ `--check` covers only PART of the floor:
+    it compares the DERIVED map's size against `SWEEP_NAMES` (`VACUOUS CHECK`, exit 2, on every
+    PR), so a re-pin that moved `SWEEP_BASE` and `SWEEP_NAMES` together (66 -> 60) stays green
+    there. The literal `SWEEP_NAMES == 66` assertion, and the map/private-spelling assertions of
+    `test_the_pinned_base_still_derives_the_whole_batch`, are NOT recovered by this row — that
+    arm is `_base_is_readable`-gated on `SWEEP_BASE`, so it SKIPS on the `fetch-depth: 1`
+    `test` job the row selects, and those assertions run only at depth 0.
+    ⛔ THE COST OF THE GAP IS THE GRADED PROSE ITSELF: `_residue_block()`'s own walk is asserted
+    against the figure its docstring publishes, so a re-cut that grows or shrinks the `#:` run
+    reds that arm — and nothing else does. Without this row the first diff to notice a stale
+    figure is whichever `core`-selecting PR comes next, on rows its author never wrote. The
+    claim is written against the suite AS IT IS — the block and its extent arm are present
+    today — rather than against any episode of them being cut and restored, because naming the
+    wrong commits for such an episode is the ungraded-prose defect this row exists to catch.
+
+    The `CORE_ALSO` row is what fixes it, and both of its failure directions are graded here:
+    the row is removed (surfaces collapse), and the row is made DECORATIVE by adding this file
+    to `tier1`. ⛔ THE MECHANISM IS A UNION, NOT A SKIP: `tier1` is unioned into EVERY PR
+    selection (`files = set(tier1)` in `select()`), and THIS SUITE then survives the later
+    subtractions — `slow`, `carve`, `uri_requiring_files`, `on_demand_files` — because none of
+    them contains it, so a tier-1 membership selects this suite unconditionally. ⛔ NOT
+    "`tier1` is never subtracted": `carve` does remove tier-1 members (`test_config.py`,
+    `test_guard.py`, `test_reaper_orphan.py` are in both), which is irrelevant here only
+    because this file is in neither set. The scoping is the claim; the universal is not. ⛔ AND WHAT THAT COSTS IS THE
+    SUITE-SELECTION ASSERT ONLY: with the row
+    deleted the `core`-surface assert still reds, so the row's removal is still caught; what a
+    tier-1 join takes away is this arm's discrimination on the selection side — the suite assert
+    would pass over a row that no longer selects anything. Measured: with this file injected
+    into `tier1` the selection is unchanged (`surfaces ['core']`, suite selected) and the suite
+    is STILL selected after the `CORE_ALSO` row is also removed, while `surfaces` collapses to
+    `[]`.
+
+    Runs the selector's own CLI rather than re-deriving its rules, so it grades the wiring the
+    CI job actually uses, and it is object-free (no `fetch-depth` dependence).
+    """
+    import json
+    import subprocess as _sp
+    import sys as _sys
+
+    sel = ROOT / "tools" / "ci_selection.py"
+    # ⛔ THE SELECTOR WRITES AN AUDIT ARTIFACT ON EVERY RUN, and without this redirect it
+    # lands in the CHECKOUT (`<repo>/.ci-selection/selection.json`, `tools/ci_selection.py`
+    # `main()` — the env var is the only override). Point it at `tmp_path`, the way the
+    # sibling CLI suites do (`tests/test_run_affected.py::_run`), and assert on the landing
+    # site: with the redirect gone the file goes to the repo instead, so the assert — not
+    # the comment — is what keeps the redirection honest.
+    artifact = tmp_path / ".ci-selection"
+    done = _sp.run([_sys.executable, str(sel), "--changed-files", "tools/sdk_privatise.py"],
+                   cwd=ROOT, capture_output=True, text=True,
+                   env={**os.environ, "CI_SELECTION_ARTIFACT_DIR": str(artifact)})
+    assert done.returncode == 0, f"the selector failed on a one-file diff: {done.stderr[-800:]}"
+    assert (artifact / "selection.json").is_file(), (
+        "the selector's audit artifact is not in CI_SELECTION_ARTIFACT_DIR — the override was "
+        "dropped or shadowed, so this arm writes `.ci-selection/selection.json` into the "
+        f"checkout on every run (expected {artifact / 'selection.json'})")
+    got = json.loads(done.stdout)
+    surfaces = got.get("surfaces") or []
+    files = got.get("test_files") or []
+
+    assert "core" in surfaces, (
+        "a diff to tools/sdk_privatise.py selects no `core` surface — the `CORE_ALSO` row in "
+        f"tools/ci_selection.py is gone or shadowed; measured surfaces={surfaces}, full={got.get('full')}")
+    assert not got.get("full"), (
+        "the diff escalated to the FULL matrix — that costs the whole suite for a one-file change")
+    assert "test_sdk_privatise_sweep.py" in files, (
+        "a diff to tools/sdk_privatise.py no longer selects its own pins: "
+        f"{len(files)} test files, this one absent — the selection gap #14062 describes")
+
+    # ⛔ NON-VACUITY, FROM THE OTHER SIDE: `tier1` is unioned into EVERY PR selection, so if
+    # this file joined `tier1` it would be selected unconditionally and the SUITE-SELECTION
+    # assert above would pass with the `CORE_ALSO` row deleted. The `core`-surface assert would
+    # still red, so this is not a lost removal check — it is a lost selection check.
+    _assert_not_tier1(_load_manifest_for_test())
+
+
+def _load_manifest_for_test():
+    """The real manifest, through the selector's own loader — never a re-typed copy."""
+    import importlib.util as _iu
+    import sys as _sys
+
+    path = ROOT / "tools" / "ci_selection.py"
+    spec = _iu.spec_from_file_location("_ci_selection_for_tier1_guard", path)
+    assert spec is not None and spec.loader is not None
+    mod = _iu.module_from_spec(spec)
+    _sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod.load_manifest()
+
+
+def _assert_not_tier1(manifest):
+    """The `CORE_ALSO` row must remain what selects this suite, and the guard must not lose its
+    subject."""
+    assert "tier1" in manifest, (
+        "not a defect of this file: the manifest no longer carries 'tier1', so this non-vacuity "
+        "guard has lost its subject and would pass for the wrong reason")
+    tier1 = manifest["tier1"] or []
+    # `tier1:` holds bare FILENAMES, not `tests/`-prefixed paths — asserting the prefixed form
+    # would test nothing at all.
+    assert "test_sdk_privatise_sweep.py" not in tier1, (
+        "this file joined 'tier1' — `tier1` is UNIONED into every PR selection, so this suite "
+        "is now selected unconditionally and the suite-selection assert above no longer tests "
+        "the `CORE_ALSO` row: it would pass with the row deleted. The row is no longer what "
+        "selects it, so this pin must be RE-DERIVED rather than assumed still load-bearing")
+
+
+# ── THE RESIDUE RATCHET: growth REDS naming the line, removal PASSES ─────────────
+#
+# `SWEEP_RESIDUE` was an EQUALITY pin over a WHOLE-TREE count, so every merge that touched an
+# audited call invalidated it and the only repair was a PR that pasted a fresh pair. The arms
+# below are the two directions the ratchet has to get right, plus the baseline reconstruction
+# it rests on: no arm here runs the tree-wide walk (the `surface-guard` job's `--check` step
+# does, at depth 0).
+
+
+def _verdict(measured, baseline, files=None, base_files=None, sites=None):
+    return privatise.ratchet_verdict(
+        Counter(measured), Counter(baseline), files or {}, base_files or {}, sites or {},
+        "a fixture baseline",
+    )
+
+
+def test_the_ratchet_reds_an_added_untyped_receiver_and_names_its_line():
+    """The ONE signal the equality pin carried, kept: a NEW untyped receiver is a RED.
+
+    ⛔ And it has to be ACTIONABLE — by how much, and at which `file:line` — because a failure
+    that only says "the set moved" leaves re-pinning as the only repair a lane can find, which
+    is the treadmill this change deletes.
+    """
+    ok, lines = _verdict(
+        {"client.update": 46},
+        {"client.update": 45},
+        files={"tortoise/hosted_api.py": Counter({"client.update": 46})},
+        base_files={"tortoise/hosted_api.py": Counter({"client.update": 45})},
+        sites={"tortoise/hosted_api.py": {"client.update": [123]}},
+    )
+    assert ok is False, "an added untyped receiver must still red — that is the pin's signal"
+    text = "\n".join(lines)
+    assert "+1" in text, f"the failure must say BY HOW MUCH: {text}"
+    assert "client.update" in text, text
+    assert "tortoise/hosted_api.py" in text and "line 123" in text, (
+        f"the failure must name the offending file:line, or it is not actionable: {text}")
+
+
+def test_the_ratchet_passes_a_removed_untyped_receiver():
+    """⛔ THE INVERSE ARM: a ratchet that reds on improvement is worse than the pin it replaced."""
+    ok, lines = _verdict(
+        {"client.update": 44},
+        {"client.update": 45},
+        files={"tortoise/hosted_api.py": Counter({"client.update": 44})},
+        base_files={"tortoise/hosted_api.py": Counter({"client.update": 45})},
+    )
+    assert ok is True, "removing an untyped receiver must PASS — that is the whole point"
+    assert "FEWER than the baseline" in "\n".join(lines)
+
+
+def test_the_ratchet_passes_an_unchanged_count():
+    """The ordinary case: a PR that adds no untyped receiver is not asked to re-pin anything."""
+    ok, lines = _verdict({"client.update": 45}, {"client.update": 45})
+    assert ok is True, "an unchanged count must not red"
+    assert "equal to the baseline" in "\n".join(lines), lines
+
+
+def test_the_ratchet_passes_an_EQUAL_count_even_when_the_SHAPE_moved():
+    """⛔ THE DECISION THIS CHANGE IS MADE OF: shape is REPORTED, never graded.
+
+    `shape_notes()` keeps the one signal the equality pin carried, and `ratchet_verdict()`'s
+    whole design says it must not gate. Renaming an innocent receiver
+    (`db.update` -> `store.update`) leaves the COUNT equal and moves the DIGEST — the ordinary
+    rename a digest gate would red, and redding it rebuilds precisely the re-pin treadmill this
+    change removes. So the equal-count path must pass a MOVED shape.
+
+    Mutation: add `if now == then and residue_digest(measured) != residue_digest(baseline):\n    return False, ["shape moved"]` to `ratchet_verdict`'s equal branch — this arm REDs, and no
+    other arm reaches that branch with a moved shape, which is why it exists.
+    """
+    ok, lines = _verdict({"store.update": 1}, {"db.update": 1})
+    assert ok is True, (
+        "an equal COUNT with a moved SHAPE must PASS: gating the digest here would red every "
+        "innocent receiver rename, which is the treadmill `shape_notes` exists to avoid")
+    assert "equal to the baseline" in "\n".join(lines), lines
+
+
+def test_the_shape_signal_is_REPORTED_when_rows_appear_vanish_or_move():
+    """`shape_notes` is the ONLY report of an appeared / vanished row, and it must stay one.
+
+    A count ratchet passes a NET-ZERO change (one receiver added, one removed), so this report
+    is the whole of what a reviewer sees about the shape — and a mutant returning `[]` deletes
+    it silently, leaving every other arm green. Each of the three branches is graded here, plus
+    the ordinary quiet case: an unchanged shape must print NOTHING, or the note becomes noise a
+    reader learns to skip.
+    """
+    text = "\n".join(privatise.shape_notes(
+        Counter({"a.update": 2, "b.update": 1}), Counter({"a.update": 1, "c.update": 2})))
+    assert text, "a moved SHAPE must produce a report — the digest is a signal, not a gate"
+    assert "SHAPE changed" in text, text
+    assert "appeared: b.update" in text, text
+    assert "vanished: c.update" in text, text
+    assert "not a failure" in text, (
+        f"the report must say it is NOT a gate, or a lane reads it as a red it cannot clear: {text}")
+
+    moved = "\n".join(privatise.shape_notes(
+        Counter({"a.update": 3}), Counter({"a.update": 1})))
+    assert "count moved: a.update  1 -> 3" in moved, (
+        f"the same rows with a different count is the third branch, and it must be named: {moved}")
+
+    assert privatise.shape_notes(
+        Counter({"a.update": 1}), Counter({"a.update": 1})) == [], (
+        "an unchanged shape must print nothing: a note on every green run is noise")
+
+
+def _main_fixture(monkeypatch, tmp_path: Path, src: str) -> Path:
+    """Let `main()` answer over ONE fixture file: the tree walk and the pinned map are stubbed.
+
+    Stubbing them is not a shortcut around the graded behaviour — `--baseline` resolution and the
+    degraded ceiling are decided BEFORE any of this, and the real walk would spend its 1m13 to
+    reach the same decision.
+    """
+    path = tmp_path / "subject.py"
+    path.write_text(src, encoding="utf-8")
+    monkeypatch.setattr(privatise, "py_files", lambda: [path])
+    # `main()` reports residue paths RELATIVE TO `ROOT`, so the fixture tree has to BE the root
+    # or the report raises `ValueError` out of `relative_to` instead of reaching a verdict.
+    monkeypatch.setattr(privatise, "ROOT", tmp_path)
+    monkeypatch.setattr(privatise, "SWEEP_NAMES", 1)
+    monkeypatch.setattr(
+        privatise, "rename_map",
+        lambda rev=None: [privatise.Entry(name="update", private="_update", collided=False)])
+    return path
+
+
+def test_a_named_baseline_that_does_not_resolve_is_a_REFUSAL(monkeypatch, tmp_path, capsys):
+    """A `--baseline` the caller NAMED and this clone cannot resolve must NOT fall back.
+
+    Falling through to the degraded pin would answer a DIFFERENT question from the one asked —
+    a frozen ceiling instead of a tree — and print an ordinary verdict for it. That is the
+    fail-open shape `--check` exists to refuse, so it is exit 2 and the refusal names why.
+
+    Mutation: delete the `return 2` in `main()`'s `base_rev is None and args.baseline` branch —
+    the run falls through to the pin and this arm's `== 2` REDs.
+    """
+    dead = "0" * 40
+    rev, why = privatise.baseline_rev(dead)
+    assert rev is None, f"`{dead}` must not resolve as a baseline: {rev!r}"
+    assert dead in why and "does not name a commit" in why, why
+
+    _main_fixture(monkeypatch, tmp_path, "def probe(reg):\n    reg.update({'a': 1})\n")
+    monkeypatch.setattr(sys, "argv", ["sdk_privatise.py", "--check", "--baseline", dead])
+    assert privatise.main() == 2, (
+        "an unresolvable `--baseline` is a REFUSAL (exit 2), never a degraded pass")
+    err = capsys.readouterr().err
+    assert "CANNOT ANSWER" in err, f"the refusal must say it could not answer: {err!r}"
+
+
+def test_without_origin_main_the_RECORDED_PIN_is_the_ceiling(monkeypatch, tmp_path, capsys):
+    """The degraded path: no `origin/main`, so the FROZEN pin is the only ceiling available.
+
+    ⛔ NOT SIMPLY "LOOSER" (#14548 review, P3): a frozen pin is looser BELOW itself — growth
+    between this tree's count and the pin passes — and STRICTER ABOVE it, where a tree that added
+    nothing still reds because its total is already over the pin (a stale clone is that case).
+    Both directions are graded, plus the sentence that tells a lane the ceiling is frozen, because
+    a lane reading "not an increase" off a frozen pin without knowing it is frozen has been told
+    the wrong thing by a true number.
+
+    Mutation: flip the degraded `ok` to `True` — the above-the-pin arm REDs; delete the
+    "frozen" clause from the message — the message assert REDs.
+    """
+    _main_fixture(monkeypatch, tmp_path, "def probe(reg):\n    reg.update({'a': 1})\n")
+
+    def _no_origin(*args, **_kwargs):
+        raise subprocess.CalledProcessError(1, args[0] if args else "git")
+
+    monkeypatch.setattr(privatise, "_git", _no_origin)
+    rev, why = privatise.baseline_rev()
+    assert rev is None and "no origin/main" in why, (rev, why)
+
+    # AT the pin: passes, and says the PIN is the ceiling rather than a merge base.
+    monkeypatch.setattr(privatise, "SWEEP_RESIDUE", (1, "0" * 16))
+    monkeypatch.setattr(sys, "argv", ["sdk_privatise.py", "--check"])
+    assert privatise.main() == 0, "a tree AT the recorded pin is not an increase"
+    out = capsys.readouterr().out
+    assert "the PIN is the ceiling, not a merge base" in out, out
+
+    # ABOVE the pin: reds, and names the ceiling as frozen rather than a tree.
+    monkeypatch.setattr(privatise, "SWEEP_RESIDUE", (0, "0" * 16))
+    monkeypatch.setattr(sys, "argv", ["sdk_privatise.py", "--check"])
+    assert privatise.main() == 1, (
+        "with no `origin/main` the pin is the ceiling, and a tree ABOVE it must still red")
+    err = capsys.readouterr().err
+    assert "the PIN is the only ceiling here, and it is frozen" in err, err
+    assert "--baseline REV" in err, f"the red must name the way out of the degraded path: {err!r}"
+
+
+def test_baseline_rev_prefers_the_MERGE_BASE_then_falls_back_to_origin_main(monkeypatch):
+    """The TWO resolution branches `baseline_rev()` is made of, neither of which had an arm.
+
+    ⛔ THE CHOICE OF BASELINE IS THE WHOLE MECHANISM (#14548 review, P2/F3). `--check`'s verdict
+    is a comparison against whatever this returns, so a resolver that stopped preferring the
+    merge base would silently grade a PR against the branch it is about to merge INTO — a
+    baseline that already contains the change — and every added receiver would be absorbed. A
+    resolver that lost the `origin/main` fallback would degrade to the frozen pin on a detached
+    clone. Both are one-line deletions that leave every other arm green, so each is graded by
+    its own stub.
+
+    Mutation: delete the `_git("merge-base", …)` attempt -> the first call's rev is the
+    `origin/main` sha and the RED is immediate; delete the `rev-parse --verify origin/main`
+    fallback -> the second call returns `(None, "no origin/main in this clone")`.
+    """
+    merge_sha, main_sha = "a" * 40, "b" * 40
+    calls: list[tuple[str, ...]] = []
+
+    def _no_merge_base(*args):
+        calls.append(args)
+        raise subprocess.CalledProcessError(1, args[0] if args else "git")
+
+    def _merge_base(*args):
+        calls.append(args)
+        assert args[0] == "merge-base", f"the merge base must be asked for FIRST: {args}"
+        return f"{merge_sha}\n"
+
+    monkeypatch.setattr(privatise, "_git", _merge_base)
+    rev, why = privatise.baseline_rev()
+    assert rev == merge_sha, (
+        f"the merge base with `origin/main` is the tree the question is asked against; got {rev!r}")
+    assert "merge base" in why, why
+
+    def _detached(*args):
+        calls.append(args)
+        if args[0] == "merge-base":
+            raise subprocess.CalledProcessError(1, "git")
+        assert args[:2] == ("rev-parse", "--verify"), args
+        assert args[2] == "origin/main", args
+        return f"{main_sha}\n"
+
+    monkeypatch.setattr(privatise, "_git", _detached)
+    rev, why = privatise.baseline_rev()
+    assert rev == main_sha, (
+        "a detached `origin/main` resolves no merge base, and the fallback is `origin/main` "
+        f"itself — not the frozen pin; got {rev!r}")
+    assert "no merge base" in why, why
+
+    assert calls, "the stub was never called — the arm is vacuous"
+
+
+def test_the_check_WIRES_the_resolved_baseline_into_the_ratchet(monkeypatch, tmp_path, capsys):
+    """⛔ THE WIRING ITSELF, which is the mutant that survived every other arm (#14548 review, F3).
+
+    Replacing `base_rev, why = baseline_rev(args.baseline)` with `base_rev, why = None, "x"` is the
+    mutant that puts `--check` back on the frozen-pin ceiling — the headline behaviour of this PR,
+    gone — and it reds THREE arms, MEASURED rather than estimated: this one,
+    `test_check_reds_growth_through_main_and_names_the_line` and
+    `test_on_a_post_merge_tree_the_dead_ratchet_is_STATED` (3 failed, 64 passed at the head this was
+    measured on). ⛔ An earlier cut of this docstring said the mutant "left all fifteen ratchet arms
+    green" and that "the only other `main()` arm returns at the VACUOUS CHECK 67 lines earlier" —
+    both FALSE since those arms were added (they too drive `main()` through the degraded path), and
+    a justification that overstates its evidence is the same defect as a gate that overstates its
+    coverage. This arm is still worth having: it is the ONLY one that grades the RESOLVED-baseline
+    path and the printed `ratchet baseline: <sha>` line.
+
+    Mutation: `main(): base_rev, why = None, "x"` -> the run takes the degraded pin path, prints
+    no `ratchet baseline:`, and exits 0 (1 <= the pin) — both asserts RED.
+    """
+    _main_fixture(monkeypatch, tmp_path, "def probe(reg):\n    reg.update({'a': 1})\n")
+    base = "e" * 40
+    monkeypatch.setattr(
+        privatise, "baseline_rev", lambda explicit=None: (base, "the merge base with origin/main"))
+    monkeypatch.setattr(privatise, "baseline_rows", lambda *a, **k: (Counter(), {}, {}))
+    monkeypatch.setattr(privatise, "_git", lambda *a: "0" * 40)  # HEAD is NOT the baseline
+    monkeypatch.setattr(sys, "argv", ["sdk_privatise.py", "--check"])
+
+    assert privatise.main() == 1, (
+        "one receiver above the RESOLVED baseline must red — taking the degraded pin instead "
+        "would pass it, which is the mutant this arm exists to kill")
+    captured = capsys.readouterr()
+    assert f"ratchet baseline: {base[:12]}" in captured.out, (
+        f"`--check` must grade against the baseline it resolved: {captured.out!r}")
+    assert "ROSE by 1" in captured.err, (
+        f"the growth must be reported as a ratchet failure: {captured.err!r}")
+    assert "the PIN is the only ceiling here" not in captured.err, (
+        f"the resolved baseline was a real tree, so the degraded pin path must not run: "
+        f"{captured.err!r}")
+
+
+def test_on_a_post_merge_tree_the_dead_ratchet_is_STATED(monkeypatch, tmp_path, capsys):
+    """When the baseline IS this commit, `--check` cannot red — and it must SAY so.
+
+    ⛔ THE INERT CASE (#14548 review, P3/F4). `baseline_rev()` prefers the merge base, and on the
+    `push: main` trigger `HEAD == origin/main`, so the baseline tree is this tree: the diff is
+    empty, `then == now`, and `--check` passes whatever the census did. That is a real loss — the
+    pin this change demotes is what caught a census move landing on `main` — so the loss is
+    printed at the point it happens, with the recorded pin as a NON-BLOCKING delta beside it.
+
+    Both directions are graded: the notice APPEARS for the own-base case, and does NOT appear
+    when the baseline is a distinct tree (where the ratchet is doing real work and the notice
+    would be noise).
+
+    Mutation: delete the `_is_own_base(...)` print -> the first assert REDs; print it
+    unconditionally -> the inverse assert REDs.
+    """
+    _main_fixture(monkeypatch, tmp_path, "x = 1\n")
+    monkeypatch.setattr(privatise, "baseline_rows", lambda *a, **k: (Counter(), {}, {}))
+    monkeypatch.setattr(privatise, "SWEEP_RESIDUE", (0, "0" * 16))
+    # The REAL `_is_own_base()` is graded: only `git` is stubbed, so the comparison it makes is
+    # the one that runs on `main` — `HEAD == <the resolved baseline>`. ⛔ The stub RESOLVES, because
+    # that is what `git rev-parse --verify <rev>^{commit}` does: a stub that answers "" for every
+    # rev would make the notice unreachable for spellings like `origin/main` (the defect this
+    # compares against was fixed by resolving, and a stub that cannot resolve hides it).
+    def fake_git(*a):
+        if tuple(a) == ("rev-parse", "HEAD"):
+            return "c" * 40
+        if tuple(a[:2]) == ("rev-parse", "--verify"):
+            return a[2].removesuffix("^{commit}")
+        return ""
+
+    monkeypatch.setattr(privatise, "_git", fake_git)
+    monkeypatch.setattr(
+        privatise, "baseline_rev",
+        lambda explicit=None: ("c" * 40, "the merge base with origin/main"))
+    monkeypatch.setattr(sys, "argv", ["sdk_privatise.py", "--check"])
+    assert privatise.main() == 0, "an own-base run still exits 0 — the notice is not a verdict"
+    out = capsys.readouterr().out
+    assert "the baseline IS this commit" in out, (
+        "a `push: main` run that grades nothing must say so, or the check reads as a green it "
+        f"never earned: {out!r}")
+    assert "NOT detectable here" in out, out
+    assert "never a gate" in out, f"the delta must not read as a red: {out!r}"
+
+    monkeypatch.setattr(
+        privatise, "baseline_rev", lambda explicit=None: ("d" * 40, "named by --baseline"))
+    monkeypatch.setattr(sys, "argv", ["sdk_privatise.py", "--check", "--baseline", "d" * 40])
+    assert privatise.main() == 0
+    out = capsys.readouterr().out
+    assert "the baseline IS this commit" not in out, (
+        f"a DISTINCT baseline means the ratchet is live, and the notice would be noise: {out!r}")
+
+
+def _git_repo(path: Path) -> Path:
+    """A throwaway repo the baseline reconstruction can be measured against."""
+    path.mkdir(parents=True, exist_ok=True)
+    # ⛔ `init` only: an empty `commit` exits non-zero (`nothing to commit`), so the fixture
+    # leaves the first commit to the caller that has actually written the base tree.
+    subprocess.run(["git", "init", "-q"], cwd=path, check=True, capture_output=True)
+    return path
+
+
+def _commit_all(path: Path, message: str) -> None:
+    subprocess.run(["git", "add", "-A"], cwd=path, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-c", "user.email=t@example.invalid", "-c", "user.name=t",
+         "commit", "-q", "-m", message],
+        cwd=path, check=True, capture_output=True, text=True)
+
+
+#: One untyped receiver: `reg` is not an SDK, so `reg.update(` is residue, not an edit.
+_UNTYPED = "def probe(reg):\n    reg.update({'a': 1})\n"
+
+
+def test_the_baseline_is_reconstructed_from_only_the_moved_paths(tmp_path, monkeypatch):
+    """The ratchet's baseline is the MERGE BASE's row set, measured without checking it out.
+
+    A file whose blob did not move cannot have a different residue, so only the paths
+    `git diff --name-status` names are measured from the object store. This arm is that claim:
+    an ADDED file contributes nothing, a MODIFIED one contributes its baseline rows and not the
+    working tree's — and ⛔ an UNMOVED file is still in the per-path map at its real count, so the
+    failure does not blame it for receivers it always had (a map holding only the moved paths
+    read every untouched carrier as "baseline 0 -> now 40").
+    """
+    repo = _git_repo(tmp_path / "r")
+    (repo / "a.py").write_text(_UNTYPED, encoding="utf-8")
+    (repo / "b.py").write_text(_UNTYPED, encoding="utf-8")
+    _commit_all(repo, "base")
+    monkeypatch.setattr(privatise, "ROOT", repo)
+    rmap = {"update": "_update"}
+
+    (repo / "a.py").write_text(_UNTYPED + "    reg.update({'b': 2})\n", encoding="utf-8")
+    (repo / "c.py").write_text(_UNTYPED, encoding="utf-8")
+    measured = {
+        "a.py": privatise.edits_for(repo / "a.py", rmap).residue,
+        "b.py": privatise.edits_for(repo / "b.py", rmap).residue,
+        "c.py": privatise.edits_for(repo / "c.py", rmap).residue,
+    }
+    assert [sum(measured[p].values()) for p in ("a.py", "b.py", "c.py")] == [2, 1, 1], (
+        "premise: four untyped receivers, two of them in the modified `a.py`")
+
+    sites = {p: privatise.edits_for(repo / p, rmap).sites for p in measured}
+    base, base_files, base_sites = privatise.baseline_rows(
+        "HEAD", rmap, measured, sites)
+    assert sum(base.values()) == 2, (
+        f"the baseline is the committed tree's TWO receivers — an added file contributes "
+        f"nothing: {base}")
+    assert sum(base_files["a.py"].values()) == 1, base_files
+    assert sum(base_files.get("b.py", Counter()).values()) == 1, (
+        f"an UNMOVED file must be in the per-path map at its real count: {base_files}")
+    assert "c.py" not in base_files, "a file absent from the baseline has no baseline rows"
+
+    total = Counter()
+    for rows in measured.values():
+        total += rows
+    ok, lines = privatise.ratchet_verdict(
+        total, base, measured, base_files, sites, "HEAD", baseline_sites=base_sites)
+    assert ok is False, "four against a baseline of two is growth"
+    text = "\n".join(lines)
+    assert "a.py" in text and "line 3" in text, (
+        f"the NEW line in `a.py` is 3 — the baseline already had line 2: {text}")
+    assert "c.py" in text, f"the added file's site must be named too: {text}"
+    assert "b.py" not in text, (
+        f"`b.py` was never touched, so it must not be blamed for growth: {text}")
+
+
+def test_the_reported_line_is_singled_out_only_when_the_baseline_can_explain_it():
+    """Two arms, because a line list is only as good as its worst case.
+
+    ⛔ UNSHIFTED: the site list grew by one and the baseline's own lines are a subset, so the ONE
+    new line is named. SHIFTED: inserting a receiver above existing ones moves every later line,
+    so a set difference would name two shifted survivors and hide the addition — in that case the
+    arm must print every site and SAY the list is not a diff, never a confident wrong line.
+    """
+    flat = privatise._new_sites(
+        "reg.update",
+        {"f.py": Counter({"reg.update": 2})},
+        {"f.py": Counter({"reg.update": 1})},
+        {"f.py": {"reg.update": [10, 11]}},
+        baseline_sites={"f.py": {"reg.update": [10]}},
+    )
+    assert flat == ["f.py  (baseline 1 -> now 2): line 11"], flat
+
+    shifted = privatise._new_sites(
+        "reg.update",
+        {"f.py": Counter({"reg.update": 3})},
+        {"f.py": Counter({"reg.update": 2})},
+        {"f.py": {"reg.update": [10, 11, 21]}},
+        baseline_sites={"f.py": {"reg.update": [10, 20]}},
+    )
+    text = "\n".join(shifted)
+    assert "shifted" in text, f"the report must admit it cannot single the line out: {text}"
+    assert "line 10" in text and "line 21" in text, (
+        f"every site is printed, so the added one IS among them: {text}")
+
+
+def test_the_site_subtraction_is_a_MULTISET_not_a_set():
+    """⛔ THE OTHER half of the shift rationale: TWO receivers on ONE line are TWO rows.
+
+    The review of #14548 (P3) noted that the docstring's multiset claim was graded by nothing: a
+    plain `set(have) - set(had)` gives the SAME answer on every other fixture, because they all
+    carry one receiver per line. It differs exactly here — `have=[10, 10]`, `had=[10]` is a real
+    +1 whose set difference is EMPTY, so the one line an added receiver sits on would be reported
+    as `site not located`.
+
+    Mutation: `fresh = sorted(Counter(have) - Counter(had))` -> `sorted(set(have) - set(had))` —
+    this arm REDs (the line vanishes and a `shifted` caveat appears); no other arm distinguishes
+    them.
+    """
+    flat = privatise._new_sites(
+        "reg.update",
+        {"f.py": Counter({"reg.update": 2})},
+        {"f.py": Counter({"reg.update": 1})},
+        {"f.py": {"reg.update": [10, 10]}},
+        baseline_sites={"f.py": {"reg.update": [10]}},
+    )
+    assert flat == ["f.py  (baseline 1 -> now 2): line 10"], (
+        f"two receivers on one line is a +1, and the line IS locatable: {flat}")
+
+
+def test_an_untouched_carrier_file_is_not_blamed_for_growth():
+    """A row that lives in hundreds of files must blame only the file that gained one."""
+    blame = privatise._new_sites(
+        "proj.g.query",
+        {"edited.py": Counter({"proj.g.query": 3}),
+         "hosted_api.py": Counter({"proj.g.query": 40})},
+        {"edited.py": Counter({"proj.g.query": 2}),
+         "hosted_api.py": Counter({"proj.g.query": 40})},
+        {"edited.py": {"proj.g.query": [9]}, "hosted_api.py": {"proj.g.query": [11, 12]}},
+    )
+    assert len(blame) == 1, blame
+    assert blame[0].startswith("edited.py"), blame
+
+
+def test_a_rename_is_not_growth(tmp_path, monkeypatch):
+    """A file that only MOVED keeps its baseline rows: renaming is not adding a receiver.
+
+    Without the `R<score>` arm reading the OLD path's blob, every rename would read as its new
+    rows added, and the ratchet would red an innocent refactor — the false block that gets a
+    gate disabled.
+    """
+    repo = _git_repo(tmp_path / "r")
+    (repo / "a.py").write_text(_UNTYPED, encoding="utf-8")
+    _commit_all(repo, "base")
+    monkeypatch.setattr(privatise, "ROOT", repo)
+    rmap = {"update": "_update"}
+    subprocess.run(["git", "mv", "a.py", "d.py"], cwd=repo, check=True, capture_output=True)
+
+    measured = {"d.py": privatise.edits_for(repo / "d.py", rmap).residue}
+    base, base_files, _base_sites = privatise.baseline_rows("HEAD", rmap, measured)
+    assert sum(base.values()) == 1, f"the moved file's baseline row must survive: {base}"
+    ok, lines = privatise.ratchet_verdict(
+        Counter({"reg.update": 1}), base, measured, base_files,
+        {"d.py": {"reg.update": [2]}}, "HEAD")
+    assert ok is True, f"a rename must not read as growth: {lines}"
+
+
+def test_an_added_file_is_not_baseline_rows(tmp_path, monkeypatch):
+    """A file the baseline tree does not have contributes NOTHING to it.
+
+    ⛔ What this grades, precisely: the `git ls-tree` seeding and the object-store read both skip
+    a path the baseline tree lacks. It does NOT grade the `A`/`C` guard — an `A` row's
+    `paths[0] == dest`, so `git show <rev>:<dest>` already fails for it (measured: deleting that
+    guard leaves this arm green), and `-M` without `-C` never emits a `C` row. The premise
+    assertion below keeps the STAGED case distinct from the untracked one.
+    """
+    repo = _git_repo(tmp_path / "r")
+    (repo / "a.py").write_text(_UNTYPED, encoding="utf-8")
+    _commit_all(repo, "base")
+    monkeypatch.setattr(privatise, "ROOT", repo)
+    rmap = {"update": "_update"}
+    (repo / "b.py").write_text(_UNTYPED, encoding="utf-8")
+    subprocess.run(["git", "add", "b.py"], cwd=repo, check=True, capture_output=True)
+    status = privatise._git("diff", "--name-status", "-M", "HEAD").splitlines()
+    assert "A\tb.py" in status, f"premise: the staged file IS the `A` arm, not the untracked one: {status}"
+
+    measured = {
+        "a.py": privatise.edits_for(repo / "a.py", rmap).residue,
+        "b.py": privatise.edits_for(repo / "b.py", rmap).residue,
+    }
+    base, base_files, _base_sites = privatise.baseline_rows("HEAD", rmap, measured)
+    assert sum(base.values()) == 1, f"`b.py` is added, so the baseline holds only `a.py`: {base}"
+    assert "b.py" not in base_files, base_files
+
+
+def test_a_rename_out_of_archive_does_not_donate_baseline_rows(tmp_path, monkeypatch):
+    """⛔ The mirror of the untracked-file hole, on the SOURCE arm.
+
+    `py_files()` never counts `archive/`, so a file RESTORED out of it must not carry its
+    receivers into the baseline — otherwise the ratchet reports them as pre-existing and grants
+    a restoring PR exactly that much headroom (this repo holds 111 `.py` files under `archive/`).
+    """
+    repo = _git_repo(tmp_path / "r")
+    (repo / "archive").mkdir()
+    (repo / "archive" / "old.py").write_text(_UNTYPED, encoding="utf-8")
+    _commit_all(repo, "base")
+    monkeypatch.setattr(privatise, "ROOT", repo)
+    rmap = {"update": "_update"}
+    subprocess.run(
+        ["git", "mv", "archive/old.py", "restored.py"], cwd=repo, check=True,
+        capture_output=True)
+    status = privatise._git("diff", "--name-status", "-M", "HEAD").splitlines()
+    assert status and status[0].startswith("R"), f"premise: this is a RENAME row: {status}"
+
+    measured = {"restored.py": privatise.edits_for(repo / "restored.py", rmap).residue}
+    assert sum(measured["restored.py"].values()) == 1, "premise: the restored file carries one"
+    base, base_files, _base_sites = privatise.baseline_rows("HEAD", rmap, measured)
+    assert sum(base.values()) == 0, (
+        f"an archived file was never counted, so its receivers are NOT baseline rows: {base}")
+    assert not base_files, base_files
+
+
+def test_a_non_ascii_path_is_MEASURED_not_silently_dropped(tmp_path, monkeypatch):
+    """⛔ git QUOTES a non-ASCII path by default, and a quoted path is a silent PASS (#14548
+    review, P3 latent).
+
+    With `core.quotePath` on (git's default) `git ls-files`, `ls-tree` and `diff --name-status`
+    print `"tortoise/a\303\261.py"`. ⛔ MEASURED, not assumed: the review named the baseline
+    absorbing the growth, and that IS reachable — but only while the reads DISAGREE. In the state
+    this file shipped in, BOTH are quoted, and the load-bearing consequence is the CENSUS:
+    `ROOT / '"tortoise/a\303\261.py"'` is not a file, so `py_files()` drops a whole FILE, `now`
+    loses every receiver in it, and a ratchet passes any shrink — growth written into that file is
+    absorbed for free. Second site, same root: with the census fixed but the reads still quoted, the
+    path is missing from `tree_paths` and its `diff` row fails `dest.endswith(".py")`, so its
+    rows read as `baseline 0` (a false attribution). Both are graded below; `-z` on every read that
+    names a path closes them together — a FLAG cannot, because `core.quotePath=false` only stops the
+    >0x7F escaping and leaves `py_files()` splitting rows on WHITESPACE (see
+    `test_a_path_with_a_SPACE_is_MEASURED_not_split_away`).
+
+    Mutation: drop `-z` from the `ls-files`/`ls-tree` reads (back to `.split()`/`.splitlines()`) →
+    `py_files()` stops listing the file at all (the first assert REDs); drop it from the `diff` read
+    → the baseline and the attribution RED. Restoring either one alone leaves a MIXED state, which
+    is the third state described above. ⛔ AND THE `ls-tree` HALF IS GRADED ELSEWHERE, because THIS
+    carrier MOVED and the `diff` arm reseeds it whatever `tree_paths` holds (measured: dropping
+    `-z` from `ls-tree` alone left this arm and the other 66 green) —
+    `test_an_UNCHANGED_non_ascii_file_is_SEEDED_at_its_count` is the arm that reds, which is why
+    it exists.
+    """
+    repo = _git_repo(tmp_path / "r")
+    (repo / "tortoise").mkdir()
+    carrier = repo / "tortoise" / "añ.py"
+    carrier.write_text(_UNTYPED, encoding="utf-8")
+    (repo / "plain.py").write_text(_UNTYPED, encoding="utf-8")
+    _commit_all(repo, "base")
+    monkeypatch.setattr(privatise, "ROOT", repo)
+    rmap = {"update": "_update"}
+
+    carrier.write_text(_UNTYPED + "    reg.update({'b': 2})\n", encoding="utf-8")
+    # PREMISE, measured at this git version rather than assumed: the DEFAULT does quote it.
+    default_quoting = subprocess.run(
+        ["git", "diff", "--name-status", "-M", "HEAD"], cwd=repo, capture_output=True,
+        text=True, check=True).stdout
+    assert '"' in default_quoting and "\\303\\261" in default_quoting, (
+        "premise: git's default `core.quotePath` quotes this path — if a future git stops doing "
+        f"that, this arm's reason has changed: {default_quoting!r}")
+
+    # ⛔ THE LOAD-BEARING HALF: a file the census cannot see is a file whose growth cannot red.
+    walked = {p.relative_to(repo).as_posix() for p in privatise.py_files()}
+    assert "tortoise/añ.py" in walked, (
+        "a quoted `ls-files` row is not a file on disk, so the whole file leaves the census and "
+        f"every receiver in it leaves `now`, which a ratchet passes: {sorted(walked)}")
+
+    measured = {
+        "plain.py": privatise.edits_for(repo / "plain.py", rmap).residue,
+        "tortoise/añ.py": privatise.edits_for(carrier, rmap).residue,
+    }
+    sites = {p: privatise.edits_for(repo / p, rmap).sites for p in measured}
+    assert sum(measured["tortoise/añ.py"].values()) == 2, (
+        "premise: the working tree carries the committed receiver plus one added one")
+    base, base_files, base_sites = privatise.baseline_rows("HEAD", rmap, measured, sites)
+    assert sum(base_files["tortoise/añ.py"].values()) == 1, (
+        "the COMMITTED blob carries ONE receiver, so the baseline must read 1 — a quoted `tree_paths` "
+        f"entry is not the path, so it is never seeded and reads as `baseline 0`: {base_files}")
+
+    total = Counter()
+    for rows in measured.values():
+        total += rows
+    ok, lines = privatise.ratchet_verdict(
+        total, base, measured, base_files, sites, "HEAD", baseline_sites=base_sites)
+    assert ok is False, f"growth inside a non-ASCII-named file is still growth: {lines}"
+    text = "\n".join(lines)
+    assert "tortoise/añ.py" in text and "baseline 1 -> now 2" in text, (
+        f"and the growth is ATTRIBUTED to that file at its real baseline, not `baseline 0`: {text}")
+
+
+def test_an_UNCHANGED_non_ascii_file_is_SEEDED_at_its_count(tmp_path, monkeypatch):
+    """⛔ `ls-tree` must answer the SAME paths `ls-files` does, or a pristine file reads as growth.
+
+    (#14548 review, P3-1: dropping `-z` from the `ls-tree` read left EVERY arm green.) The seeding
+    population (`per_file`) keeps only paths the BASELINE TREE has, and that population is
+    `ls-tree`'s. With git's default `core.quotePath` the row for `tortoise/añ.py` arrives C-quoted,
+    so the path is not in `tree_paths`, it is not seeded, and — on a tree that changed NOTHING —
+    the file's own committed receiver is read as growth: a FALSE RED on a clean tree, which is the
+    direction that gets a gate switched off. `-z` closes it; this arm is what reds if it is
+    removed. (`test_a_non_ascii_path_is_MEASURED_not_silently_dropped` cannot catch this: its
+    carrier MOVED, so the `diff` arm reseeds it whatever `tree_paths` holds.)
+    """
+    repo = _git_repo(tmp_path / "r")
+    (repo / "tortoise").mkdir()
+    carrier = repo / "tortoise" / "añ.py"
+    carrier.write_text(_UNTYPED, encoding="utf-8")
+    _commit_all(repo, "base")
+    monkeypatch.setattr(privatise, "ROOT", repo)
+    rmap = {"update": "_update"}
+
+    # PREMISE, measured rather than assumed: without `-z` git quotes this row on `ls-tree` too.
+    quoted = subprocess.run(
+        ["git", "ls-tree", "-r", "--name-only", "HEAD"], cwd=repo,
+        capture_output=True, text=True, check=True).stdout
+    assert '"tortoise/a\\303\\261.py"' in quoted, (
+        "premise: git's default `core.quotePath` quotes this row, so a non-`-z` read names no file "
+        f"on disk: {quoted!r}")
+
+    measured = {"tortoise/añ.py": privatise.edits_for(carrier, rmap).residue}
+    sites = {"tortoise/añ.py": privatise.edits_for(carrier, rmap).sites}
+    base, base_files, base_sites = privatise.baseline_rows("HEAD", rmap, measured, sites)
+    assert sum(base_files.get("tortoise/añ.py", Counter()).values()) == 1, (
+        "the UNCHANGED file's committed receiver IS its own baseline, so it must be seeded at 1 — "
+        f"a quoted `ls-tree` row leaves it unseeded and reads `baseline 0`: {base_files}")
+    ok, lines = privatise.ratchet_verdict(
+        Counter({"reg.update": 1}), base, measured, base_files, sites, "HEAD",
+        baseline_sites=base_sites)
+    assert ok is True, (
+        f"a tree that changed NOTHING must not red on its own untouched file: {lines}")
+
+
+def test_a_rename_whose_dest_GAINED_a_receiver_keeps_the_SOURCE_count(tmp_path, monkeypatch):
+    """⛔ The `R`/`C` record carries TWO paths, and a width-1 parse loses the destination.
+
+    (#14548 review, P3-1: collapsing `width = 2 if kind.startswith(("R", "C"))` to `1` left every
+    arm green.) A rename is not growth (`test_a_rename_is_not_growth`), but a rename whose dest
+    ALSO gains a receiver IS: the dest's baseline is the SOURCE blob's count, so the verdict must
+    attribute `baseline 1 -> now 2`. With `width = 1` the parser takes the source as the record's
+    only path, stops on the truncated next record, and never reseeds the dest — so the attribution
+    reads `baseline 0 -> now 2` and blames the rename for a receiver the file always had.
+    """
+    repo = _git_repo(tmp_path / "r")
+    (repo / "a.py").write_text(_UNTYPED, encoding="utf-8")
+    _commit_all(repo, "base")
+    monkeypatch.setattr(privatise, "ROOT", repo)
+    rmap = {"update": "_update"}
+    subprocess.run(["git", "mv", "a.py", "d.py"], cwd=repo, check=True, capture_output=True)
+    (repo / "d.py").write_text(_UNTYPED + "    reg.update({'b': 2})\n", encoding="utf-8")
+    status = privatise._git("diff", "--name-status", "-M", "HEAD")
+    fields = status.strip().split("\t")
+    assert fields[0].startswith("R") and fields[1:] == ["a.py", "d.py"], (
+        f"premise: this IS the `R` record under test (score varies with the edit): {status!r}")
+
+    edits = privatise.edits_for(repo / "d.py", rmap)
+    measured = {"d.py": edits.residue}
+    sites = {"d.py": edits.sites}
+    assert sum(measured["d.py"].values()) == 2, "premise: the working tree holds both receivers"
+    base, base_files, base_sites = privatise.baseline_rows("HEAD", rmap, measured, sites)
+    assert sum(base_files.get("d.py", Counter()).values()) == 1, (
+        "the dest's baseline is the SOURCE blob's ONE receiver — a width-1 parse never reseeds the "
+        f"dest, so it is absent from the map and reads `baseline 0`: {base_files}")
+
+    total = Counter()
+    for rows in measured.values():
+        total += rows
+    ok, lines = privatise.ratchet_verdict(
+        total, base, measured, base_files, sites, "HEAD", baseline_sites=base_sites)
+    assert ok is False, f"a receiver added inside a renamed file is still growth: {lines}"
+    text = "\n".join(lines)
+    assert "d.py" in text and "baseline 1 -> now 2" in text, (
+        f"the growth must be attributed to the DEST against the source's count, not `baseline 0`: {text}")
+
+
+def test_a_path_with_a_SPACE_is_MEASURED_not_split_away(tmp_path, monkeypatch):
+    """⛔ THE SEPARATOR, not the quoting: a name git emits UNQUOTED can still leave the census.
+
+    `py_files()` read its rows with `.stdout.split()`, which splits on ANY whitespace. A file named
+    `a b.py` is emitted by `git ls-files` as the single line `a b.py` — UNQUOTED, so
+    `-c core.quotePath=false` has nothing to normalise — and `.split()` turned it into the two
+    tokens `a` and `b.py`, neither of which is a file: the whole file left the census, every
+    untyped receiver in it left `now`, and a ratchet passes any shrink, so growth written there was
+    absorbed. MEASURED pre-fix on exactly this fixture: `py_files()` listed `['plain.py']`.
+
+    This is the half a quoting flag cannot close, and the reason the mechanism is `-z`: one path
+    per NUL-terminated field, a separator that cannot occur inside a name, so a space, a tab and a
+    newline all survive.
+
+    Mutation: `_git_paths(...)` back to `.split()` on the `ls-files` rows → the census assert REDs
+    and the baseline assert REDs with it (the file is in neither population, which is a PASS).
+    """
+    repo = _git_repo(tmp_path / "r")
+    spaced = repo / "a b.py"
+    spaced.write_text(_UNTYPED, encoding="utf-8")
+    (repo / "plain.py").write_text(_UNTYPED, encoding="utf-8")
+    _commit_all(repo, "base")
+    monkeypatch.setattr(privatise, "ROOT", repo)
+    rmap = {"update": "_update"}
+
+    # PREMISE, measured rather than assumed: git emits the name UNQUOTED, so this is NOT the
+    # `core.quotePath` hole — a flag cannot reach it.
+    rows = subprocess.run(
+        ["git", "ls-files", "*.py"], cwd=repo, capture_output=True, text=True, check=True).stdout
+    assert "a b.py" in rows and '"' not in rows, (
+        f"premise: a spaced name is emitted raw, not quoted: {rows!r}")
+
+    walked = sorted(p.name for p in privatise.py_files())
+    assert "a b.py" in walked, (
+        "whitespace-splitting a path row drops the file from the census entirely, and a ratchet "
+        f"passes the shrink that follows: {walked}")
+
+    measured = {
+        "a b.py": privatise.edits_for(spaced, rmap).residue,
+        "plain.py": privatise.edits_for(repo / "plain.py", rmap).residue,
+    }
+    base, base_files, _base_sites = privatise.baseline_rows("HEAD", rmap, measured)
+    assert sum(base_files["a b.py"].values()) == 1, (
+        f"the committed blob's receiver must be seeded against its real path: {base_files}")
+    assert sum(base.values()) == 2, f"both files carry one receiver on the baseline: {base}"
+
+
+def _standin_src(shift: int = 0) -> tuple[str, str]:
+    """A module carrying a STAND-IN class whose `def query` is one of the swept names.
+
+    A stand-in is a class implementing >= 2 of the APPROVED surface plus an off-surface `def`;
+    that shape is what routes a `def` through `_def_name_span`, which is where a blob measurement
+    used to read the WORKING TREE's lines instead of its own.
+    """
+    approved = sorted(privatise.approved_methods())
+    assert len(approved) >= 2, "premise: the approved surface has at least two names"
+    body = (
+        "class FakeSDK:\n"
+        f"    def {approved[0]}(self):\n"
+        "        return 1\n"
+        f"    def {approved[1]}(self):\n"
+        "        return 2\n"
+        "    def query(self, q):\n"
+        "        return q\n"
+    )
+    return body, "# pad\n" * shift
+
+
+def test_a_blob_measure_reads_the_blobs_own_lines_never_the_disk(tmp_path):
+    """⛔ THE CYCLE-3 DEFECT: `edits_for(..., src=...)` gave the AST a blob's source but let
+    `_def_name_span` re-read the PATH from disk.
+
+    Two symptoms, one root: a baseline file that was deleted or renamed away raised
+    `FileNotFoundError` (so `--check` could not answer at all), and one whose `def` merely SHIFTED
+    located nothing — charging a phantom `def query (span not located)` row to the BASELINE, which
+    hands the ratchet exactly that much headroom.
+    """
+    body, _pad = _standin_src()
+    rmap = {"query": "_query"}
+    gone = tmp_path / "gone.py"  # deliberately NEVER written: the deleted-file case
+    edits = privatise.edits_for(gone, rmap, src=body)
+    assert not edits.residue, (
+        f"a blob measure must not charge a phantom row for a file it cannot read: {edits.residue}")
+    assert [repl for *_span, repl in edits.defs] == ["_query"], edits.defs
+
+    # …and the SHIFTED case: the path EXISTS on disk, with the def at a different line.
+    shifted = tmp_path / "shifted.py"
+    shifted.write_text("# pad\n" * 5 + body, encoding="utf-8")
+    edits = privatise.edits_for(shifted, rmap, src=body)
+    assert not edits.residue, (
+        f"the def is at line 6 on disk and line 1 in the blob; the BLOB's lines must be used: "
+        f"{edits.residue}")
+    assert [repl for *_span, repl in edits.defs] == ["_query"], edits.defs
+
+
+def test_a_deleted_standin_file_is_measured_from_its_blob(tmp_path, monkeypatch):
+    """End to end of the same defect: deleting a stand-in file must GRADE, not crash.
+
+    `--check` on a branch that deletes a file carrying an un-swept `def` used to raise
+    `FileNotFoundError` from the baseline walk — a gate that cannot answer is not a gate.
+    """
+    repo = _git_repo(tmp_path / "r")
+    body, _pad = _standin_src()
+    (repo / "standin.py").write_text(body, encoding="utf-8")
+    (repo / "a.py").write_text(_UNTYPED, encoding="utf-8")
+    _commit_all(repo, "base")
+    monkeypatch.setattr(privatise, "ROOT", repo)
+    rmap = {"query": "_query", "update": "_update"}
+    subprocess.run(["git", "rm", "-q", "standin.py"], cwd=repo, check=True, capture_output=True)
+    assert (repo / "standin.py").exists() is False, "premise: the file is gone from the worktree"
+
+    measured = {"a.py": privatise.edits_for(repo / "a.py", rmap).residue}
+    base, base_files, _base_sites = privatise.baseline_rows("HEAD", rmap, measured)
+    assert sum(base.values()) == 1, (
+        f"the deleted file carried a `def` (an EDIT, not residue), so the baseline is `a.py`'s "
+        f"one untyped receiver: {base}")
+    assert "standin.py" not in base_files, (
+        f"a def is not a residue row; charging one would grant the ratchet headroom: {base_files}")
+
+
+def _stub_walk(monkeypatch, root, files, names=()):
+    """Point `--check` at a fixture tree: a ROOT, the files to walk, and a rename map.
+
+    ⛔ THIS IS THE WIRING THE RATCHET LIVES IN, and for three cycles nothing graded it: the arms
+    above grade `ratchet_verdict` and `baseline_rows` as functions, so `main()` could always take
+    the degraded pin path (or never refuse a named baseline) with every arm green.
+    """
+    monkeypatch.setattr(privatise, "ROOT", root)
+    monkeypatch.setattr(privatise, "py_files", lambda: list(files))
+    entries = [privatise.Entry(name, private, False) for name, private in names]
+    monkeypatch.setattr(privatise, "rename_map", lambda rev=None: list(entries))
+    monkeypatch.setattr(privatise, "SWEEP_NAMES", len(entries))
+
+
+def test_check_refuses_a_named_baseline_that_does_not_resolve(tmp_path, monkeypatch, capsys):
+    """A baseline the caller NAMED and the tool cannot resolve is a REFUSAL, not the pin."""
+    _stub_walk(monkeypatch, tmp_path, [], names=(("update", "_update"),))
+    monkeypatch.setattr(sys, "argv", ["sdk_privatise.py", "--check", "--baseline", "no-such-rev"])
+    assert privatise.main() == 2, "an unresolvable NAMED baseline must refuse (exit 2)"
+    assert "CANNOT ANSWER" in capsys.readouterr().err
+
+
+def test_check_reds_growth_through_main_and_names_the_line(tmp_path, monkeypatch, capsys):
+    """End to end through `main()`: growth is exit 1 and the report carries the `file:line`."""
+    (tmp_path / "growth.py").write_text(
+        "def probe(reg):\n    reg.update({'a': 1})\n", encoding="utf-8")
+    _stub_walk(monkeypatch, tmp_path, [tmp_path / "growth.py"], names=(("update", "_update"),))
+    monkeypatch.setattr(privatise, "baseline_rev", lambda explicit=None: ("deadbeefcafe", "fixture"))
+    monkeypatch.setattr(
+        privatise, "baseline_rows", lambda rev, rmap, measured, sites=None: (Counter(), {}, {}))
+    monkeypatch.setattr(sys, "argv", ["sdk_privatise.py", "--check"])
+    assert privatise.main() == 1, "an added untyped receiver must red through `main()`"
+    err = capsys.readouterr().err
+    assert "growth.py" in err and "line 2" in err, f"the report must name the site: {err}"
+
+
+def test_check_refuses_a_file_it_cannot_parse(tmp_path, monkeypatch, capsys):
+    """⛔ A file that stops parsing is ONE `<<syntax-error>>` row instead of its real many, so it
+    LOWERS the count and would mask growth elsewhere. That is a refusal, never a pass."""
+    # ⛔ It must MENTION a swept name: `edits_for` short-circuits (soundly) on a file holding none
+    # of them, so a broken file that never mentions one is not even parsed.
+    (tmp_path / "broken.py").write_text(
+        "def broken(:\n    reg.update(1)\n", encoding="utf-8")
+    _stub_walk(monkeypatch, tmp_path, [tmp_path / "broken.py"], names=(("update", "_update"),))
+    monkeypatch.setattr(sys, "argv", ["sdk_privatise.py", "--check"])
+    assert privatise.main() == 1, "an unparseable file must red, not silently reduce the count"
+    err = capsys.readouterr().err
+    assert "CANNOT ANSWER" in err and "broken.py" in err, err
+
+
+def test_repin_refuses_a_population_the_check_cannot_grade(tmp_path, monkeypatch, capsys):
+    """⛔ `--repin` must not PUBLISH a pair for a tree the run already refused to grade.
+
+    (#14548 review, P3.) `--repin` returned ABOVE the `<<syntax-error>>` refusal and above the
+    zero-file refusal, so it printed a `SWEEP_RESIDUE = (n, digest)` pair for a population holding
+    an unparseable file — whose real rows collapse into ONE `<<syntax-error>>` row, so the pair is
+    a DIFFERENT tree's count — and `(0, …)` for a walk that measured nothing. A published pair is
+    exactly what a lane pastes as a re-pin, so the refusals must gate it as they gate `--check`.
+
+    Mutation: move the `if args.repin:` block back above `broken`/`walked == 0` -> both `not in`
+    asserts RED (a pair is printed) while `--check` keeps refusing the same fixtures.
+    """
+    (tmp_path / "broken.py").write_text(
+        "def broken(:\n    reg.update(1)\n", encoding="utf-8")
+    _stub_walk(monkeypatch, tmp_path, [tmp_path / "broken.py"], names=(("update", "_update"),))
+    monkeypatch.setattr(sys, "argv", ["sdk_privatise.py", "--repin"])
+    assert privatise.main() == 1, "an unparseable file must refuse `--repin`, never publish a pair"
+    refused = capsys.readouterr()
+    assert "SWEEP_RESIDUE = " not in refused.out, (
+        f"no pair may be printed for a tree the run refused to grade: {refused.out!r}")
+    assert "CANNOT ANSWER" in refused.err, refused.err
+
+    _stub_walk(monkeypatch, tmp_path, [], names=(("update", "_update"),))
+    monkeypatch.setattr(sys, "argv", ["sdk_privatise.py", "--repin"])
+    assert privatise.main() == 1, "a zero-file walk must refuse `--repin` too"
+    empty = capsys.readouterr()
+    assert "SWEEP_RESIDUE = " not in empty.out, (
+        f"`(0, …)` is the pair a stale clone pastes; it must not be published: {empty.out!r}")
+    assert "measured no Python files" in empty.err, empty.err
+
+
+def test_the_sdk_class_body_is_read_from_the_same_bytes_as_the_blob(tmp_path, monkeypatch):
+    """`class_body(src)`, not `class_body()`: the body is enumerated from the BLOB too.
+
+    The no-argument form re-reads `SDK_SRC` from DISK, so for the SDK file's own baseline blob the
+    bodies came from the working tree while the spans came from the blob — the same two-sources
+    defect `_def_name_span(..., lines)` closes for the stand-in arm, on the branch that enumerates
+    the SDK's own class. Residue-neutral today (every `def` this file carries is already private),
+    wrong by construction, and it is exactly the read that makes `edits_for`'s `src=` contract
+    unkeepable the moment a public `def` returns.
+
+    ⛔ The arm `e4c5c62` wrote for its own fix; the fix is carried in `e68f4487163`, so its arm is
+    carried too rather than re-invented.
+    """
+    repo = _git_repo(tmp_path / "r")
+    sdk = repo / "sdk.py"
+    blob = "class TortoiseSDK:\n    def update(self, x):\n        return x\n"
+    sdk.write_text(blob, encoding="utf-8")
+    _commit_all(repo, "base")
+    monkeypatch.setattr(privatise, "ROOT", repo)
+    monkeypatch.setattr(privatise, "SDK_SRC", sdk)
+    rmap = {"update": "_update"}
+    # the WORKING TREE no longer holds that `def` at all; the blob does.
+    sdk.write_text(
+        "class TortoiseSDK:\n    def renamed(self, x):\n        return x\n", encoding="utf-8")
+
+    e = privatise.edits_for(sdk, rmap, src=blob)
+    assert [d[3] for d in e.defs] == ["_update"], (
+        "the blob's `def update` must be an EDIT, enumerated from the bytes it was parsed from — "
+        f"reading the body off disk found the working tree's `renamed` instead: {e.defs}")
+
+
+def test_a_zero_file_walk_is_refused_not_passed(tmp_path, monkeypatch, capsys):
+    """⛔ A FAILED `git ls-files` MEASURES NOTHING, and a ratchet passes any shrink.
+
+    Under the equality pin an empty walk was RED by construction (`(0, digest) != pin`). A ratchet
+    passes `0 now vs 0 on the baseline`, so the measurement itself has to be refused — and
+    `py_files()` must fail loudly on a git error rather than returning `[]`.
+    """
+    _stub_walk(monkeypatch, tmp_path, [], names=(("update", "_update"),))
+    monkeypatch.setattr(privatise, "baseline_rev", lambda explicit=None: ("deadbeefcafe", "fixture"))
+    monkeypatch.setattr(
+        privatise, "baseline_rows", lambda rev, rmap, measured, sites=None: (Counter(), {}, {}))
+    monkeypatch.setattr(sys, "argv", ["sdk_privatise.py", "--check"])
+    assert privatise.main() == 1, "a zero-file walk must red, never grade `0 vs 0` as a pass"
+    assert "measured no Python files" in capsys.readouterr().err
+
+
+def test_an_empty_baseline_string_is_a_refusal_not_an_absent_flag(tmp_path, monkeypatch, capsys):
+    """`--baseline "$REV"` with `REV` unset expands to an EMPTY string, which must still refuse.
+
+    Truthiness (`if explicit:`) cannot tell that from "the flag was not given", so the run would
+    answer about the merge base instead — at exit 0.
+    """
+    rev, why = privatise.baseline_rev("")
+    assert rev is None, f"an empty --baseline must not resolve to a tree: {(rev, why)}"
+    assert "does not name a commit" in why, why
+
+    (tmp_path / "growth.py").write_text(
+        "def probe(reg):\n    reg.update({'a': 1})\n", encoding="utf-8")
+    _stub_walk(monkeypatch, tmp_path, [tmp_path / "growth.py"], names=(("update", "_update"),))
+    monkeypatch.setattr(sys, "argv", ["sdk_privatise.py", "--check", "--baseline", ""])
+    assert privatise.main() == 2, "an EMPTY named baseline must refuse with exit 2"
+    assert "CANNOT ANSWER" in capsys.readouterr().err
+
+
+def test_py_files_refuses_a_failed_ls_files(tmp_path, monkeypatch):
+    """The OTHER half of cycle 5's fix: a FAILED `git ls-files` must raise, not return `[]`.
+
+    ⛔ `walked == 0` cannot see a PARTIAL failure: if the tracked walk succeeds and the untracked
+    one alone fails, `walked > 0`, the refusal never fires, and every un-added `.py` file silently
+    leaves `now` — exactly the state a lane is in when it runs `--check` before committing. The
+    `check=True` on both reads is what turns that into an error; this arm executes the REAL
+    `py_files()` (the zero-walk arm next door stubs it out) against a directory that is not a repo.
+    """
+    monkeypatch.setattr(privatise, "ROOT", tmp_path)  # not a git repo: `ls-files` exits 128
+    with pytest.raises(subprocess.CalledProcessError):
+        privatise.py_files()
+
+
+def test_py_files_asks_both_git_reads_to_fail_loudly(monkeypatch):
+    """Graded on the CALL, because the partial-failure shape is one boolean away from silent.
+
+    A stub that raises proves nothing about `check=True` (it would propagate either way), so the
+    kwargs are asserted directly: BOTH `git ls-files` invocations must carry `check=True`.
+    """
+    seen = []
+
+    def fake(args, **kwargs):
+        seen.append((list(args), kwargs))
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake)
+    assert privatise.py_files() == [], "the fixture lists nothing, so nothing is measured"
+    assert len(seen) == 2, f"py_files must run exactly two git reads: {seen}"
+    assert all(kwargs.get("check") is True for _args, kwargs in seen), (
+        f"every git read must be check=True, or a failed one measures nothing: {seen}")
+
+
+def test_the_dead_ratchet_notice_survives_every_spelling_of_its_own_base():
+    """⛔ `_is_own_base` must RESOLVE the rev, or the disclosure it gates is skipped by spelling.
+
+    `git rev-parse HEAD` returns a 40-hex sha, so comparing it against the caller's text answers
+    False for `--baseline origin/main`, `--baseline HEAD` and an abbreviated sha — the invocations
+    the flag itself invites — and `--check` then reports "equal to the baseline, so nothing was
+    added" from a tree compared with ITSELF, with the `⛔ the baseline IS this commit …` notice and
+    the recorded-pin delta both skipped.
+    """
+    head = privatise._git("rev-parse", "HEAD").strip()
+    for spelling in ("HEAD", head, head[:12]):
+        assert privatise._is_own_base(spelling) is True, (
+            f"`{spelling}` names this commit; the notice must fire")
+    assert privatise._is_own_base("HEAD~5") is False, "an older rev is NOT this commit"
+    assert privatise._is_own_base("no-such-rev") is False, "an unresolvable rev is not a crash"

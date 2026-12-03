@@ -329,3 +329,159 @@ def test_a_deleted_graph_abort_on_a_followup_write_stays_loud(tmp_path):
     finally:
         with contextlib.suppress(Exception):
             sdk.close()
+
+
+# ── (3) NAME THE STORE THAT REFUSED (#14163) ─────────────────────────────────
+
+
+class _RefusedByRecord:
+    """The chokepoint outcome of a CUT-OVER graph whose RECORD declined (#14002).
+
+    ``appended=False`` is a measurement, not a failure: no journal line exists
+    because the record owns the graph's positions, so the record's own verdict is
+    the commit signal.
+    """
+
+    appended = False
+
+    def __init__(self, refusal: str = "write_failed") -> None:
+        self.refusal = refusal
+
+    @property
+    def applied(self) -> bool:
+        return False
+
+
+class _AppendedThenFailed:
+    """Unreachable through ``_emit_event``; here so the arm is reported, not dressed up."""
+
+    appended = True
+    refusal = None
+
+
+def _emit_returning(false_arm):
+    """A ``_emit_event`` stand-in that fills the caller's ``write_sink`` and answers False."""
+
+    def _emit(_type, _payload=None, **kwargs):
+        sink = kwargs.get("write_sink")
+        if sink is not None and false_arm is not None:
+            sink.append(false_arm)
+        return False
+
+    return _emit
+
+
+def test_the_not_landed_refusal_names_the_RECORD_when_the_record_refused(tmp_path):
+    """#14163 — a record refusal must not be reported as a journal failure.
+
+    The refusal text ORs three producers (an append that raised, a deployment
+    with no journal, and — since #14002 — a RECORD that declined a cut-over
+    graph's write). It named only the first two, so a record refusal read as a
+    journal fault: on #14163 four turns went into establishing that
+    ``journal_write_failures`` staying 0 meant the append was never attempted,
+    while the message said the append had FAILED. The door now passes the
+    chokepoint's own outcome, and the arm is named from it.
+    """
+    sdk = _sdk(tmp_path, "recordrefused")
+    try:
+        expected = _RefusedByRecord("write_failed")
+        sdk._emit_event = _emit_returning(expected)
+
+        with pytest.raises(WriteNotLandedError) as ei:
+            sdk._create_point("observation", "a finding the record would not take")
+
+        msg = str(ei.value)
+        assert "the RECORD refused this write" in msg, msg
+        assert "refusal='write_failed'" in msg, msg
+        assert "#14002" in msg, msg
+        # The wrong owner must be gone from an arm where it never ran.
+        assert "the JSONL journal append FAILED" not in msg, msg
+        # ⛔ AND THE CAUSE MUST NOT BE RESTATED (fresh-context review of #14846).
+        # `WriteNotLandedError` appends a supplied `detail` as a bracketed suffix
+        # unless the door declares it the CAUSE (`_detail_is_cause`), so dropping
+        # that flag would put the SAME RECORD sentence in the bracket as well —
+        # "…the RECORD refused this write … [the RECORD refused this write …]" —
+        # and `count` would be 2. One occurrence is the pinned shape; two is the
+        # regression nobody would notice in a log. (An earlier version of this
+        # comment described the mutant as producing `[the JSONL journal append
+        # FAILED]`, which is unreachable here: `detail` IS the RECORD text, so the
+        # bracket repeats it. The body line IT cited — "REFUSED ON A CUT-OVER
+        # GRAPH" — appears nowhere in the tree; the journal sentence it named does
+        # exist, in this PR's own generic create/update branch, which is exactly
+        # why the mutant could not be that one — #14846 R11/R12.)
+        assert msg.count("the RECORD refused this write") == 1, msg
+        # ⛔ NOT asserted here: `record_committed is False`. No door passes it on
+        # this path (`raise_write_not_landed` passes only `detail=`, and the
+        # class defaults it to False), so the line is `False` on the pre-fix
+        # tree, on this tree and under every mutation of this diff — it goes
+        # green while the rest of this test goes red, which is dead weight
+        # pretending to cover the channel. That channel IS pinned, where it can
+        # vary: `tests/test_7951_delete_point_outbox.py`'s two arms (#14846 R3).
+    finally:
+        with contextlib.suppress(Exception):
+            sdk.close()
+
+
+def test_the_update_door_names_the_RECORD_when_the_record_refused(tmp_path):
+    """#14163 on the REVISION door — the second door this PR converts.
+
+    `_update_point` reads the same `_emit_event` signal as `_create_point`, and
+    `_emit_event` answers `bool(write.record.applied)` on the record-only arm
+    (`sdk.py:16578`), so on a cut-over graph a RECORD refusal arrived as "the
+    JSONL journal append FAILED" — the #14163 defect verbatim, one door over
+    (round-12 review, P3). The door now hands its sink over and the arm is named.
+
+    MUTATION: drop `write_sink=(_ws := [])` from the `PointRevised` emit and
+    restore `WriteNotLandedError(...)`; the RECORD text disappears and the
+    journal text returns.
+    """
+    sdk = _sdk(tmp_path, "updaterecordrefused")
+    try:
+        pid = sdk._create_point("observation",
+                                "a revision the record would not take")["id"]
+        sdk._emit_event = _emit_returning(_RefusedByRecord("write_failed"))
+
+        with pytest.raises(WriteNotLandedError) as ei:
+            sdk._update_point(pid, custom_field="the record would not take it")
+
+        msg = str(ei.value)
+        assert ei.value.operation == "update_point", msg
+        assert "the RECORD refused this write" in msg, msg
+        assert "refusal='write_failed'" in msg, msg
+        assert "the JSONL journal append FAILED" not in msg, msg
+    finally:
+        with contextlib.suppress(Exception):
+            sdk.close()
+
+
+def test_the_not_landed_refusal_names_the_JOURNAL_when_the_chokepoint_raised(tmp_path):
+    """The other arm: no chokepoint outcome exists, so the append is the failed store."""
+    sdk = _sdk(tmp_path, "journalraised")
+    try:
+        sdk._emit_event = _emit_returning(None)
+
+        with pytest.raises(WriteNotLandedError) as ei:
+            sdk._create_point("observation", "a finding with no reachable journal")
+
+        msg = str(ei.value)
+        assert "the chokepoint raised before it produced an outcome" in msg, msg
+        assert "journal_write_failures" in msg, msg
+        assert "the RECORD was never asked" in msg, msg
+        assert "the RECORD refused this write" not in msg, msg
+    finally:
+        with contextlib.suppress(Exception):
+            sdk.close()
+
+
+def test_an_appended_write_the_door_calls_not_landed_is_an_internal_disagreement():
+    """``appended=True`` cannot produce ``False`` — if it does, say so plainly.
+
+    Pinned directly on the helper: the alternative is a message that blames a
+    store for a state no store can be in, which is how the OR-ed text misled
+    #14163 in the first place.
+    """
+    from tortoise.live_write import not_landed_arm_detail
+
+    detail = not_landed_arm_detail([_AppendedThenFailed()])
+    assert "internal disagreement" in detail, detail
+    assert "refused this write" not in detail, detail

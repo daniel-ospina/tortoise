@@ -211,6 +211,39 @@ def run_worker(
     return receipt
 
 
+def _record_spool_outcome(receipt: dict[str, Any], summary_obj) -> None:
+    """Store the spool half's receipt — and let a CRASHED pass say so.
+
+    ``FlushSummary.filing_crashed`` is the pass verdict for "attempts were made,
+    nothing filed, and every attempt raised an unclassified failure". Until this
+    seam existed the summary was stored as-is, so such a pass kept the receipt's
+    initial ``ok: true`` and :func:`write_sweep_status` persisted ``ok: true,
+    reason: null`` — and the health line then read ``capture: OK`` over a drain
+    that could file NOTHING. That is the false PASS the status file exists to
+    prevent (its own docstring: a worker that RAN AND FAILED must not be
+    indistinguishable from one that never ran), so the crash is folded into the
+    receipt here, at the one place both spool call sites go through.
+
+    ``spool.error`` is the reason source :func:`write_sweep_status` already
+    consults on a not-ok receipt, and ``entry_failed`` is the ledger's own token
+    (:data:`tortoise.capture_spool.DISCARD_ENTRY_FAILED`) — so the line says
+    ``store-sync FAILED (entry_failed)`` and the exception text stays one grep
+    away in ``<spool>/discarded.jsonl``. No new token: the vocabulary the
+    operator needs already exists.
+
+    ⛔ A pass that filed something is NOT a crash, however many entries failed —
+    partial progress is progress, and inflating it would make the line red on
+    every box with one bad entry (the fail-open direction is louder, not
+    stricter).
+    """
+    from tortoise.capture_spool import DISCARD_ENTRY_FAILED
+
+    receipt["spool"] = _summary_dict(summary_obj)
+    if summary_obj.filing_crashed:
+        receipt["spool"]["error"] = DISCARD_ENTRY_FAILED
+        receipt["ok"] = False
+
+
 def run_sweep(
     *,
     api_key: str | None = None,
@@ -297,7 +330,7 @@ def run_sweep(
                         only_session_id=only_session_id,
                         exclude_session_id=exclude_session_id,
                     )
-                    receipt["spool"] = _summary_dict(summary_obj)
+                    _record_spool_outcome(receipt, summary_obj)
             else:
                 summary_obj = flush_spool(
                     spool_dir(),
@@ -305,9 +338,9 @@ def run_sweep(
                     only_session_id=only_session_id,
                     exclude_session_id=exclude_session_id,
                 )
-                receipt["spool"] = _summary_dict(summary_obj)
+                _record_spool_outcome(receipt, summary_obj)
         except Exception as exc:  # a broken spool must not kill the log half
-            receipt["spool"] = {"error": f"{type(exc).__name__}: {exc}"}
+            receipt["spool"] = {"error": f"{type(exc).__name__}: {exc}", "raised": True}
             receipt["ok"] = False
     # ── #6388: the THIRD substrate ───────────────────────────────────────────
     # `~/.tortoise/session-events/` — the day-addressed JSONL `reflect-hook`
@@ -443,11 +476,17 @@ def run_sweep(
 #: that is filed in the SAME sweep.
 #:
 #: ``409`` is deliberately NOT here. `POST /v1/sessions` answers 409 for TWO
-#: different things and the worker cannot tell them apart (`postCapture` keeps no
-#: headers, and its own rule forbids matching prose): the benign in-flight duplicate
-#: (`_CAPTURE_SESSION_IN_FLIGHT_DETAIL`, carries `Retry-After`) AND "Session
-#: recording is disabled for this team" — an org policy the user CAN reverse and
-#: which never clears by retrying. Treating the code as benign would report
+#: different things and the worker cannot tell them apart AT THIS DECISION POINT:
+#: `postCapture` keeps no headers, its own rule forbids matching prose, and although
+#: the in-flight 409's body carries a machine-readable `code` (#14700), nothing in
+#: this module CONSULTS one — `capture_spool.capacity_refusal` is
+#: `_parsed_refusal_code`'s only caller, and only for a CAPACITY refusal (the
+#: `429`, or a body naming `capture_capacity_saturated` — its trigger is the
+#: status, and the code only names it). So the benign
+#: in-flight duplicate (`_CAPTURE_SESSION_IN_FLIGHT_DETAIL`, now the `message` of a
+#: typed body, carrying `Retry-After`) AND "Session recording is disabled for this
+#: team" — an org policy the user CAN reverse and which never clears by retrying —
+#: arrive indistinguishable. Treating the 409 as benign would report
 #: `capture: OK` for ever on a box whose recording is switched off, which is the
 #: exact false PASS this verdict exists to end. Surfacing it is the fail-CLOSED
 #: choice and it is self-clearing: an in-flight collision clears on the next sweep,
@@ -516,6 +555,47 @@ def _summary_dict(summary) -> dict[str, Any]:
         "held_by_backoff": getattr(summary, "held_by_backoff", 0),
         "terminal": getattr(summary, "terminal", 0),
         "discarded": len(getattr(summary, "discarded", []) or []),
+        # #15020 follow-up: how many POST EVENTS this pass attempted. The writer
+        # reads its PRESENCE to tell a receipt whose drain RAN from one that never
+        # ran (`--no-spool` leaves `spool` None; `declined` / `dry_run` carry a dict
+        # with no such key) — those are no evidence at all. ⛔ The clear/hold
+        # decision itself keys on `filed`, not on this count: a pass can attempt
+        # entries and file none (a transport outage, a `--file` pass), and such a
+        # pass may NOT clear a recorded failure either. Not a count anyone reads
+        # from the health line; it is a predicate input.
+        "attempted": getattr(summary, "attempted", 0),
+        # #14350 (D1): this leg drains the WHOLE spool, so it takes the same claim
+        # the SessionStart drain does — and when that drain is already running,
+        # this leg files nothing. Without these two keys the receipt would say
+        # `filed: 0` with nothing explaining it, which is the silent-backlog
+        # shape the claim exists to make visible. `getattr` keeps older fakes
+        # working (they have no such fields).
+        "held_by_claim": bool(getattr(summary, "held_by_claim", False)),
+        "claim_unavailable": bool(getattr(summary, "claim_unavailable", False)),
+        "lost_claim": bool(getattr(summary, "lost_claim", False)),
+        # #15054 review: the pass was TARGETED (`--file <one>`), so it looked at one
+        # session and returned for every other entry with no counter at all. The
+        # writer needs this: `attempted == 0` from a targeted pass says nothing
+        # about the rest of the spool, and reading it as "nothing is due" let a
+        # `--file` investigation pass erase a standing crash verdict (measured).
+        "targeted": bool(getattr(summary, "targeted", False)),
+        # #15054 review: how many entries were held back because they are `session
+        # verify` PROBES. They are folded into `held_back` above, but they are not
+        # pending work: a drain never files one and `prune_spool` never evicts an
+        # undelivered entry, so a lingering probe would hold a red for ever. The
+        # count is published so the writer can subtract them.
+        "probe_refusals": len(getattr(summary, "probe_refusals", []) or []),
+        # #15054 review (final round): a pass that could not LIST the spool has no
+        # evidence at all — `_scan_spool` records `DISCARD_SPOOL_UNREADABLE` and
+        # returns NO metas, so `attempted`/`held_by_backoff`/`held_back` are all zero
+        # and the writer would read that as "nothing is due" and clear a standing
+        # crash verdict. Published as a count because it arrives as a DISCARD, not a
+        # failure (`filing_crashed` cannot see it): measured with `entries` as a
+        # regular file (ENOTDIR) against an armed `entry_failed` -> cleared.
+        "spool_unreadable": sum(
+            1 for d in (getattr(summary, "discarded", []) or [])
+            if isinstance(d, dict) and d.get("reason") in _SPOOL_UNREADABLE_DISCARDS),
+        "capacity_stopped": bool(getattr(summary, "capacity_stopped", False)),
     }
 
 
@@ -547,6 +627,35 @@ def _sanitise_reason(text: str) -> str:
     cleaned = "".join("-" if ch in _REASON_PUNCT else ch for ch in text)
     return " ".join(cleaned.split())[:80]
 
+
+#: Reasons the SPOOL half OWNS — the only verdicts `write_sweep_status` may carry
+#: forward over a pass that had nothing to attempt. `entry_failed` is the crash
+#: token this module writes from `FlushSummary.filing_crashed`; a LOG-half reason
+#: is deliberately absent, because `run_sweep` only reports `ok` when the log half
+#: succeeded — so holding one would repeat a cause the very same sweep disproved.
+#: ⚠️ Spelled literally, not imported: `tortoise.capture_spool` is imported LAZILY
+#: everywhere in this module (`_record_spool_outcome` does it inside the function),
+#: so a module-level import here would add an import edge this module deliberately
+#: does not have. `tests/test_store_sync_worker.py::test_the_spool_hold_token_IS_the_ledger_token`
+#: pins it to `capture_spool.DISCARD_ENTRY_FAILED`, so a rename reds there instead
+#: of silently disarming the hold.
+_SPOOL_HOLD_REASONS = frozenset({"entry_failed"})
+
+#: The spool's own read-refusal discard tokens, spelled literally for the same
+#: lazy-import reason as the set above (`tests/test_store_sync_worker.py` pins
+#: them to `capture_spool.DISCARD_SPOOL_UNREADABLE` / `DISCARD_META_UNREADABLE`).
+#: A pass that recorded either read NOTHING, so its all-zero counters are not
+#: evidence that nothing is due. ⛔ BOTH, not just the first: the scan emits TWO
+#: read refusals — `spool_unreadable` when `entries/` itself cannot be listed, and
+#: `meta_unreadable` when the listing worked but the entry metas could not be read
+#: (the #12484 class, measured at 1,356 entries). Covering only the first left the
+#: identical false PASS open one reason over: measured, two real entries with
+#: undecodable metas -> `{filed: 0, attempted: 0, deferred: 0, spool_unreadable: 0}`
+#: -> `ok: true` with both entries still on the spool. `meta_unreadable` is also
+#: emitted by WRITE-path refusals, so counting it here can only ever hold slightly
+#: longer on a genuinely damaged spool — fail-closed, and bounded by
+#: `_HOLD_MAX_AGE_SECONDS` like every other hold.
+_SPOOL_UNREADABLE_DISCARDS = frozenset({"spool_unreadable", "meta_unreadable"})
 
 #: The ``status`` values the session-events leg reports when it did NOT drain
 #: anything — the leg's own verdict, not an exception. Read by
@@ -581,14 +690,71 @@ def _events_failure_reason(events: Any) -> str | None:
 
 
 def _reason_token(errors: list[Any]) -> str | None:
-    """The first error, as a known-class TOKEN or as its raw text (sanitised later)."""
+    """The first ACTIONABLE error, as a known-class TOKEN or as its raw text.
+
+    Non-actionable refusals (``_NON_ACTIONABLE_REFUSALS``) are skipped here for
+    the same reason :func:`_withheld_token` skips them: they are PER-FILE and
+    reported already, so returning one would mask an actionable cause resolved
+    further down the chain. Measured: a healthy spool leg that had crashed, beside
+    one header-less session file, persisted ``reason: "no_header_id"`` — the
+    ``entry_failed`` verdict dropped from the only surface the operator reads.
+
+    ⛔ The skip is PER ERROR AND PER NEEDLE, and only when EVERY error is benign
+    does this return ``None``. Returning ``None`` as soon as ONE benign refusal was
+    seen dropped a co-present RAW error (an unreadable/unparseable session file
+    arrives as ``"<path>: <message>"``, which matches no known class and falls
+    through as text) — one header-less file would then demote every real read error
+    in the same sweep, which is the masking this function is here to stop, merely
+    pointing the other way (measured).
+
+    ⛔ Skipped here is not DROPPED: :func:`_non_actionable_token` is consulted
+    further down the chain, so a sweep whose only problem is a benign per-file
+    refusal still names it instead of falling through to the generic
+    "worker exited non-zero".
+    """
     if not errors:
         return None
-    text = str(errors[0])
-    for needle, token in _REASON_TOKENS:
-        if needle in text:
-            return token
-    return text
+    for error in errors:
+        text = str(error)
+        for needle, token in _REASON_TOKENS:
+            if needle in text:
+                if token in _NON_ACTIONABLE_REFUSALS:
+                    # benign HERE — but keep scanning this TEXT's other needles,
+                    # because one error string can carry both a benign refusal and
+                    # a real class, and `break` would demote the real one.
+                    continue
+                return token
+    # No KNOWN actionable class matched. An UNCLASSIFIED error is still actionable —
+    # its own text is the only clue there is — so name the first error that is not a
+    # benign per-file refusal, and fall through to ``None`` only when EVERY error was
+    # one (then :func:`_non_actionable_token` names it as the last resort).
+    #
+    # ⛔ This loop exists because the earlier shape returned ``None`` as soon as ANY
+    # error carried a benign token, which DROPPED an unclassified actionable error:
+    # ``errors[0] = "Error: EMFILE: too many open files"`` beside one header-less
+    # file persisted ``reason: no_header_id`` and the read failure was named nowhere
+    # — the mask-in-reverse of the bug this function was widened to close (measured,
+    # #15054 review).
+    for error in errors:
+        text = str(error)
+        if _non_actionable_token([text]) is None:
+            return text
+    return None
+
+
+def _non_actionable_token(errors: list[Any]) -> str | None:
+    """A KNOWN-BENIGN per-file refusal in ``errors[]``, or ``None``.
+
+    The last resort in the reason chain: it may name the sweep's condition only
+    when nothing actionable was found, which is exactly what the pre-existing
+    behaviour reported for a lone ``no_header_id`` box.
+    """
+    for error in errors:
+        text = str(error)
+        for needle, token in _REASON_TOKENS:
+            if needle in text and token in _NON_ACTIONABLE_REFUSALS:
+                return token
+    return None
 
 
 def _status_tmp_path(target: Path) -> Path:
@@ -607,6 +773,64 @@ def _status_tmp_path(target: Path) -> Path:
     ``cursor.json``.
     """
     return target / f"sweep-status.json.tmp.{os.getpid()}"
+
+
+def _prior_failure(target: Path) -> dict | None:
+    """The FAILING record already on disk, or ``None``.
+
+    Best-effort by contract, like every writer in this module: an unreadable or
+    absent prior record is not a failure (and must never fail a sweep), so it
+    answers ``None`` — which leaves the ordinary write path to replace it.
+    """
+    try:
+        prior = json.loads((Path(target) / "sweep-status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if isinstance(prior, dict) and prior.get("ok") is False:
+        return prior
+    return None
+
+
+#: How long a held verdict may outlive the sweep that armed it. An entry's backoff
+#: never exceeds `capture_spool.RETRY_MAX_SECONDS` (6 h), so once that has passed no
+#: entry can still be waiting out a window the crashed pass armed and the next
+#: whole-spool pass MUST attempt something — which replaces the verdict with real
+#: evidence. Without a bound, widening the hold to the `--no-spool`/`declined`
+#: shapes would be the permanent pin the `terminal`/`skipped` exclusions exist to
+#: avoid: on a Pi box only the MANUAL invocation runs a whole-spool pass, so nothing
+#: routine would ever observe "nothing left to file" and clear it.
+_HOLD_MAX_AGE_SECONDS = 6 * 60 * 60
+
+
+def _hold_is_fresh(held: dict) -> bool:
+    """Whether a held verdict is still young enough to be worth carrying.
+
+    Reads ``held_at`` — the stamp the first held write froze from the arming record —
+    and falls back to ``at`` only for a record written before that field existed.
+    It must NOT read ``at`` alone: `at` is re-stamped on every write (deliberately,
+    so the line never reports a stale backlog), which would make this measure the
+    spacing between passes instead of the age of the verdict, and the bound would
+    never fire on a busy box.
+
+    Answers ``False`` for a record whose stamp is missing or unparseable: this
+    writer always stamps one, so an absent one is corrupt, and the bounded failure
+    mode is the safe one (the next crash re-arms within one sweep). The verdict is
+    cheap to re-arm and expensive to pin.
+
+    ⛔ The test is TWO-SIDED. A stamp in the FUTURE would satisfy a one-sided age
+    test for its whole distance, so a backwards clock step, a hand-edited record or
+    a record copied from another box would hold `store-sync FAILED (entry_failed)`
+    indefinitely on a REPAIRED box — the false-BLOCK direction this bound exists to
+    remove. The same tree already guards the future side elsewhere (`_flush_one`:
+    "the safe reading of an unusable window is 'retry now'"); the fleet's
+    `READ_PERSIST_FUTURE_SKEW_MS` drops a future stamp rather than trusting it.
+    """
+    try:
+        at = float(held.get("held_at") or held.get("at"))
+    except (TypeError, ValueError):
+        return False
+    age = time.time() - at
+    return 0 <= age <= _HOLD_MAX_AGE_SECONDS
 
 
 def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
@@ -642,10 +866,41 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
         # comma-delimited field: a free-form sentence there duplicated the line's
         # own "no TORTOISE_API_KEY" and put an unquoted em-dash clause inside a
         # comma-separated list. The full text is still on stderr and in --json.
-        reason = log.get("worker_status") or log.get("withheld") or _reason_token(errors)
+        # ⛔ A WHOLE-PASS CRASH OUTRANKS A LOG/PRE-FILE CONDITION. The spool arm
+        # below only runs `if not reason`, so a log-half failure on the SAME sweep
+        # (a box with no usable `node` fails that half on EVERY sweep) REPLACED the
+        # crash token — and since `_SPOOL_HOLD_REASONS` correctly refuses to carry a
+        # log token, nothing ever recorded `entry_failed` and nothing could hold it.
+        # Measured with the real writer: pass1 `spool.error='entry_failed'` persisted
+        # as `reason='node_unavailable'`; pass2 (log healthy, entry in backoff)
+        # `{filed: 0, attempted: 0, held_by_backoff: 1}` -> `{ok: true, reason:
+        # null}` with the crashing entry still unfiled. The log reason is re-derived
+        # on the next sweep anyway, so resolving the spool crash first loses nothing.
+        # Only the hold's OWN verdicts are hoisted — its token, and a spool-half
+        # RAISE (see `spool_raised` in the payload): benign/events precedence below
+        # is untouched, and a non-crash `spool.error` still loses to a log verdict.
+        spool_error = None
+        if receipt.get("ok") is False:
+            _spool = receipt.get("spool")
+            if isinstance(_spool, dict) and (
+                    str(_spool.get("error")) in _SPOOL_HOLD_REASONS
+                    or _spool.get("raised")):
+                spool_error = _spool.get("error")
+        reason = (spool_error
+                  or log.get("worker_status")
+                  or log.get("withheld")
+                  or _reason_token(errors))
         if not reason and receipt.get("ok") is False:
             spool = receipt.get("spool") or {}
             reason = spool.get("error") if isinstance(spool, dict) else None
+        # ⛔ BEFORE the events arm, not after it. The benign token must keep the
+        # precedence it already had over the events leg's NOT-DRAINED verdicts
+        # (`declined`, `no_credential` — normal states on a box without consent),
+        # or a header-less sweep that used to say `no_header_id` would start saying
+        # `declined`. The ONLY precedence this changes is the spool arm above it,
+        # which is the masking this exists to fix.
+        if not reason and receipt.get("ok") is False:
+            reason = _non_actionable_token(errors)
         if not reason and receipt.get("ok") is False:
             # #6388: the third leg, BEFORE the generic fallback — otherwise an
             # events-only failure is persisted as a worker crash it is not.
@@ -692,9 +947,233 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
             # completion, which is a heartbeat, not a status.
             "ok": bool(receipt.get("ok")),
             "reason": reason,
+            # ⛔ A SPOOL-HALF RAISE IS ITS OWN VERDICT CLASS, and it must survive the
+            # next pass or it dies on the exact "one interval" rule the rest of this
+            # hold exists for. `run_sweep`'s `except Exception` arm above persists the
+            # exception TEXT as the reason (`OSError: [Errno 28] No space left on
+            # device`), which can never be a TOKEN — so `_SPOOL_HOLD_REASONS` cannot
+            # match it and the very next no-evidence pass ERASED it (measured: pass1
+            # `{ok: false, reason: 'OSError: …'}`, pass2 `{filed: 0, attempted: 0,
+            # held_by_backoff: 1}` -> `{ok: true, reason: null}`, while the control
+            # with `entry_failed` was held). The flag is what lets the reader carry it
+            # WITHOUT weakening the set that gates token-based carries.
+            "spool_raised": bool(isinstance(receipt.get("spool"), dict)
+                                 and receipt["spool"].get("raised")),
             "shipped": log.get("shipped", 0),
             "at": time.time(),
         }
+        # ⛔ A PASS THAT FILED NOTHING CANNOT CLEAR A RECORDED FAILURE.
+        #
+        # The crash verdict is armed by the pass that CRASHED, and the very next
+        # pass sees every entry inside its new backoff window — nothing filed,
+        # nothing failed — and used to overwrite the record with
+        # `{ok: true, reason: null}`. So the failure survived at most one sweep
+        # interval and the line went back to silence. Measured before this guard:
+        # sweep #1 `reason: entry_failed`, sweep #2 `ok: true, reason: null`.
+        #
+        # ⛔ The predicate is `filed == 0`, NOT `attempted == 0`. "No evidence" is
+        # about whether the pass PRODUCED a filing, and a pass can attempt entries and
+        # still produce none: a transport outage defers every POST without raising
+        # (#15053), and a `--file` pass touches one session at most. Gating on
+        # `attempted` cleared a standing crash on exactly those two shapes — measured,
+        # with the crashing entries still on the spool.
+        #
+        # Same rule `_record_capture_status` already applies to the spool's own
+        # record ("an empty spool must not erase a recorded refusal"), and the same
+        # shape `main` applies to `--dry-run`. It is SELF-HEALING, not sticky: the
+        # next pass that actually attempts and succeeds writes `ok` as usual, so a
+        # repaired box clears its own record — the record is only held while there
+        # is no evidence either way.
+        #
+        # Narrow on purpose: only when the spool half RAN and filed nothing
+        # (`attempted` present means a real drain ran — the `declined` /
+        # `no_credential` / `dry_run` arms carry no such key, and `--no-spool`
+        # leaves `spool` None). A log-only cadence must keep being able to clear a
+        # standing failure; it is the spool's silence that proves nothing.
+        spool_half = receipt.get("spool")
+        # ⛔ IT STILL WRITES. Suppressing the write entirely froze the whole
+        # record — `at` and the queue counts included — so the line reported a
+        # stale backlog for ever, and the "self-healing" claim below was false on
+        # the one box that matters: an EMPTY spool never attempts anything, so
+        # `attempted == 0` is permanent there and a suppressed write would be
+        # permanent too (measured: sweeps 3-5 over an empty spool kept the old
+        # record and never advanced `at`). `_record_capture_status` already paid
+        # for this shape in the other direction (#14423 cycle-8: a pass that wrote
+        # nothing left the operator reading a stale obstruction) — the remedy is to
+        # WRITE, carrying the verdict forward, not to skip.
+        #
+        # So `at`/counts refresh and only the VERDICT is held; and it is held only
+        # while the spool still holds WORK THAT CAN STILL BE FILED (`filed == 0`
+        # with work left is the backoff/deferral case that must not clear it). Once
+        # nothing is left to file, the record clears: an empty spool is not proof of
+        # health, but it is proof of nothing, and freezing a red on it would be the
+        # false-block direction.
+        #
+        # ⛔ A PASS WITH NO EVIDENCE HOLDS THE VERDICT WHATEVER THE COUNTERS SAY.
+        # Three shapes reach this with every counter at zero, and each one would
+        # ERASE a recorded crash if the hold keyed on the counters alone:
+        #
+        #   * `held_by_claim` — returns BEFORE scanning (another drainer owns the
+        #     spool), so it proves nothing; contention is routine (every SessionStart
+        #     backgrounds a drain). `_flush_claimed`'s own comment says the same
+        #     thing: "this pass observed nothing, and overwriting the holder's
+        #     record with an empty one would erase the last thing actually known
+        #     about the box".
+        #   * `lost_claim` — set inside the entry loop, so entries existed; the pass
+        #     simply stopped before touching them.
+        #   * `targeted` — `--file <one>` examined ONE session and returned for every
+        #     other entry with no counter at all, which is the path an operator uses
+        #     WHILE investigating the red.
+        #
+        # ⚠️ `claim_unavailable` is NOT in that list, and putting it there was wrong:
+        # those arms fall THROUGH to `_flush_claimed` (only `held_by_claim` returns
+        # early), so the pass did scan. The obstruction is also durable — a
+        # non-empty directory at the claim path persists until a human clears it — so
+        # holding on it pinned `entry_failed` for ever on a spool with nothing left
+        # to file (measured), the same false-BLOCK the key list below is careful
+        # about.
+        #
+        # ⛔ `terminal` IS NOT WAITING WORK. A terminal entry was marked by a
+        # PERMANENT refusal and is never retried (`_flush_one` skips it), so on a box
+        # carrying one — the `window_shrunk`/too-large shape 55 of 292 measured
+        # session files carry — `attempted` is 0 and `terminal` is 1 on every later
+        # pass, and counting it pins the red for ever while naming the CRASH as the
+        # cause.
+        #
+        # ⛔ `skipped` IS NOT A PER-PASS EVENT EITHER. `skipped` counts entries
+        # ALREADY FILED that still sit on the spool until the ceiling prunes them
+        # (`prune_spool` runs on the WRITE path, so a quiet box keeps them), which
+        # makes `skipped > 0` persist across passes exactly like `terminal`.
+        # Measured (review round 2): a filed-then-idle spool held `entry_failed`
+        # indefinitely, and a LOG-half reason was held for ever over three fully
+        # healthy passes. So the set is `deferred` (that entry is still on the spool
+        # and can still be filed, however it failed — a transport outage lands there
+        # without raising, #15053) plus `held_by_backoff` (a `entry_failed` entry
+        # awaiting its next attempt — the honest signal) plus `held_back` MINUS its
+        # probe refusals: `held_back` also counts `session verify` probes, which a
+        # drain never files and `prune_spool` never evicts (it reaps nothing while
+        # every candidate is undelivered), so a lingering probe would pin the red
+        # for ever (measured).
+        #
+        # ⛔ AND THE HELD VERDICT MUST BE ONE THIS HALF CAN VOUCH FOR — only the
+        # spool's own token. A held LOG-half reason (`node_unavailable`,
+        # `no_header_id`, `http_401`) is by construction a cause the same sweep
+        # re-derives for itself, and repeating a stale one tells the operator to
+        # chase something already fixed while the condition actually pending is
+        # named nowhere (measured: `node_unavailable` re-persisted with a healthy log
+        # half and one entry in backoff). The spool half's own crash token needs the
+        # hold because a quiet pass is no evidence about it; a log-half reason needs
+        # none, because the log half reports itself on every sweep.
+        held = None
+        # ⛔ THE HOLD IS NOT GATED ON `receipt["ok"]` ANY MORE. It used to be, on the
+        # reasoning that an `ok` receipt is the only pass that can "disprove" the
+        # earlier verdict. That is true of the LOG half and false of the spool half:
+        # a sweep whose log half failed AND whose spool half crashed used to
+        # overwrite the arming record with the log reason (`node_unavailable`), and
+        # because `_SPOOL_HOLD_REASONS` correctly refuses to carry a log token, the
+        # next healed sweep wrote `{ok: true, reason: null}` over a crash-looping
+        # spool. Measured with three real `run_sweep` passes: arm `entry_failed` ->
+        # `node_unavailable` (log half down) -> `ok: true` with the crashed entry
+        # still unfiled. So the hold runs on EVERY pass, and the spool-token +
+        # freshness test below is what decides; a non-spool reason is still never
+        # carried (the LOG half does not need the hold: its own reason is re-derived
+        # on the next sweep, and a healthy `ok` receipt is evidence about it).
+        #
+        # Masking a LIVE log failure with the earlier crash token is deliberate and
+        # consistent with the hoist above: the log condition survives on stderr and
+        # in `--json` on its own sweep, while the crash is the thing a later pass can
+        # no longer see at all.
+        # ⛔ A PASS THAT DID NOT RUN THE SPOOL HALF IS NO EVIDENCE EITHER, and
+        # leaving those shapes out was the largest hole in the first version of
+        # this rule: `store-sync --no-spool` (the Pi extension's detached
+        # backstop, spawned on EVERY session start against the SAME
+        # `--cursor-dir` the health line reads) carries `spool: None`, and a
+        # consent `declined` pass carries a dict with no `attempted` key. Both
+        # arrive with `ok: true`, both used to fail the `isinstance`/`in` test
+        # above and overwrite the record. Measured: a whole-spool sweep armed
+        # `store-sync FAILED (entry_failed)`, the next `--no-spool` receipt
+        # wrote `{ok: true, reason: null}` with the crashing entries still on the
+        # spool — the false PASS this change exists to close, on the cadence that
+        # runs most often.
+        spool_ran = isinstance(spool_half, dict) and "attempted" in spool_half
+        no_evidence = not spool_ran
+        waiting = 0
+        # ⛔ KEYED ON `filed`, NOT ON `attempted`. The question is "did this pass
+        # PRODUCE EVIDENCE about the spool?" and only a FILING answers it: a pass
+        # that attempted four entries and filed none (every POST deferred by a
+        # transport outage — #15053's class, which lands in `deferred` and never
+        # raises) observed exactly as little about the crash as a pass that
+        # attempted nothing. Gating on `attempted` let it through, so the standing
+        # `entry_failed` was replaced by `ok: true` with the crashing entries still
+        # on the spool and no prior left for the next pass to hold — the false PASS
+        # this file's hold exists to close. Measured (real writer, prior crash
+        # armed, one following pass): `attempted=4, deferred=4, filed=0` →
+        # `{ok: true, reason: null}`, and a `--file` pass that tried its one due
+        # entry (`attempted=1, targeted=True`) did the same — contradicting the
+        # documented behaviour of the targeted shape.
+        targeted = spool_ran and bool(spool_half.get("targeted"))
+        if spool_ran and (targeted or not spool_half.get("filed")):
+            # ⛔ A TARGETED PASS IS NO EVIDENCE WHATEVER IT FILED. `--file
+            # <one session>` computes a verdict for THAT session only, so it
+            # proves nothing about the rest of the spool — that is what the
+            # REACH table promises, and gating on `filed` alone broke the
+            # promise for the shape an operator actually uses WHILE
+            # investigating the red: measured, a targeted pass that FILED its
+            # one target (`{attempted: 1, filed: 1, targeted: true}`) cleared a
+            # standing whole-spool `entry_failed`, with the crashing entry still
+            # unfiled on the spool. Forced here rather than left to the
+            # `any(...)` arm below, because that arm is only consulted when
+            # nothing was FILED — and this is precisely the pass that DID file.
+            if targeted:
+                no_evidence = True
+            else:
+                no_evidence = any(bool(spool_half.get(key)) for key in (
+                    "held_by_claim", "lost_claim"))
+            # ...and a pass that could not READ the spool has no evidence
+            # either: `_scan_spool` returns no metas, so every counter above is
+            # zero on a pass that examined nothing at all.
+            if int(spool_half.get("spool_unreadable") or 0) > 0:
+                no_evidence = True
+            probes = int(spool_half.get("probe_refusals") or 0)
+            # `deferred` belongs here: that entry is still on the spool and can
+            # still be filed, so it is waiting work however it failed. `terminal`
+            # and `skipped` deliberately do NOT (neither can ever be retried —
+            # counting them pinned the red for ever).
+            waiting = (int(spool_half.get("deferred") or 0)
+                       + int(spool_half.get("held_by_backoff") or 0)
+                       + max(int(spool_half.get("held_back") or 0) - probes, 0))
+        if no_evidence or waiting > 0:
+            prior = _prior_failure(target)
+            if (prior is not None
+                    and (str(prior.get("reason")) in _SPOOL_HOLD_REASONS
+                         # ⛔ A spool-half RAISE (`run_sweep`'s `except Exception` arm)
+                         # persists the exception TEXT — `OSError: [Errno 28] No space
+                         # left on device` — which can never be a TOKEN, so the set
+                         # above cannot match it and the next quiet pass ERASED it.
+                         # Measured: pass1 `{ok: false, reason: 'OSError: …'}`, pass2
+                         # `{filed: 0, attempted: 0, held_by_backoff: 1}` ->
+                         # `{ok: true, reason: null}`, while the `entry_failed`
+                         # control was held. Carried on its own marker rather than by
+                         # widening the set, which would also carry LOG tokens — and
+                         # those are correctly refused, because the log half
+                         # re-derives its own reason on every sweep.
+                         or prior.get("spool_raised"))
+                    and _hold_is_fresh(prior)):
+                held = prior
+        if held is not None:
+            payload["ok"] = False
+            payload["reason"] = held.get("reason")
+            # ⛔ THE AGE MUST BE CARRIED, NOT RE-STAMPED. `payload["at"]` is
+            # `time.time()` — refreshed on EVERY write, held or not, because a stale
+            # `at` would misreport the backlog. Ageing the verdict against that field
+            # therefore measured the gap between two consecutive passes, never the
+            # age of the verdict: on any cadence faster than the ceiling (including
+            # the every-session `--no-spool` backstop this bound exists for) the gap
+            # is ~0 and the bound NEVER fires. Measured with a fake clock at hourly
+            # passes: the verdict was still pinned 12 h after it was armed, with
+            # `at`-age 0.00 h at every step. So the first held write freezes the
+            # prior `at` into `held_at`, and every later held write carries it.
+            payload["held_at"] = held.get("held_at") or held.get("at") or payload["at"]
         tmp = _status_tmp_path(target)
         tmp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
         # `write_text` uses the umask (0644), while the extension writes the

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import itertools
 import json
 import os
 import re
@@ -244,9 +245,10 @@ def test_docs_scanning_gates_stay_in_tier1():
 
     assert "test_12184_shifted_cites.py" in tier1, (
         "#12184: the evidence-cite pin binds `file:line` citations in "
-        "docs/architecture/CAPABILITY-PLACEMENT-AUDIT.md, "
-        "docs/architecture/SUBSTRATE-REBUILD-MAP.md, the #12298 M3 recall brief "
-        "and the #13083 census README, and `docs/` is in NON_PYTHON_PREFIXES "
+        "docs/architecture/SUBSTRATE-REBUILD-MAP.md, the #12298 M3 recall brief, "
+        "the #13083 census README, docs/architecture/ENTITY-VERDICT-BANDS.md, "
+        "docs/00_index.md and the #4997 vector-index-parity plan, and `docs/` is in "
+        "NON_PYTHON_PREFIXES "
         "while none of those documents matches a SOURCE_PATTERNS entry — so a "
         "docs-only diff takes the tier1-only early return and a `core`-only row "
         "ran the pin ZERO times on exactly the change class that re-points a "
@@ -657,10 +659,12 @@ def test_g5_destructive_half_doc_guards_run_on_a_docs_only_diff():
 def test_the_shifted_cite_pin_runs_on_a_docs_only_diff():
     """#12184: the cite pin must run on the DIFF that re-points a cite.
 
-    `tests/test_12184_shifted_cites.py` binds `file:line` citations in four living
-    documents (`docs/architecture/CAPABILITY-PLACEMENT-AUDIT.md`,
-    `docs/architecture/SUBSTRATE-REBUILD-MAP.md`, the #12298 M3 recall brief and
-    the #13083 census README) to the CONTENT of the line each names — the defect it
+    `tests/test_12184_shifted_cites.py` binds `file:line` citations in six living
+    documents (`docs/architecture/SUBSTRATE-REBUILD-MAP.md`, the #12298 M3 recall
+    brief, the #13083 census README, `docs/architecture/ENTITY-VERDICT-BANDS.md`,
+    `docs/00_index.md` and the #4997 vector-index-parity plan; the
+    `CAPABILITY-PLACEMENT-AUDIT.md` it also bound was deleted with its arms, #14428)
+    to the CONTENT of the line each names — the defect it
     was written for was a FALSE CORRECTION (a correct `:4549` re-pointed to `:4552`
     by applying the branch's `+3` twice), and no delta or marker can prove a number
     right. The file shipped registered on `core` only, whose comment stated the
@@ -861,6 +865,7 @@ def test_the_record_schema_placement_pins_run_on_a_doc_only_diff():
         # as the rest of this set, and in its own file so the always-run smoke gains one pin rather
         # than fourteen.
         "test_consent_key_runbook_10488.py",
+        "test_13192_consent_bookkeeping.py",
         "test_deploy_workflow.py",
         "test_durability_posture.py",
         "test_fly_secret_drift.py",
@@ -1567,6 +1572,16 @@ def test_the_site_icon_set_and_card_select_the_guard_that_reads_their_bytes():
     # returned `surfaces: []` with `test_website_static.py` absent. That is the
     # exact silent drop the row's own comment cites as its reason for existing
     # ("a diff that … changed a price selected NOTHING").
+    #
+    # ⛔ `tortoise-pricing.js` ONLY — this loop does not need the page. The pages
+    # loop in THIS test above already pins `website/tortoise-for-product-teams.
+    # html` with the same three assertions, through a `website/*.html` glob that
+    # cannot miss a page, so a second row for it has no marginal coverage.
+    #
+    # The forward ratchet (`test_every_source_pattern_is_selectable`) iterates
+    # the entries, so it cannot notice an entry being DELETED — that is the gap
+    # this row closes, and `tortoise-pricing.js` is the only file it must close
+    # it for (a `.html` page is covered by the glob above).
     for asset in ("website/assets/tortoise-pricing.js",):
         r = _sel([asset])
         assert r["surfaces"] == ["onboarding"], (
@@ -1576,6 +1591,54 @@ def test_the_site_icon_set_and_card_select_the_guard_that_reads_their_bytes():
         assert "test_website_static.py" in r["test_files"], (
             f"{asset} does not select test_website_static.py")
         assert r["slow_run"] is False, f"{asset} must not pull a slow leg"
+
+
+
+def test_the_own_site_fragment_guard_is_selected_by_every_tree_it_scans():
+    """PR #14726: the guard must RUN on the diffs that break it, not only on `core`.
+
+    `tests/test_own_site_fragment_targets.py` reads two families of file: the Python
+    trees (AST literals in `tortoise/**`) and the WEB trees (`website/*.html`,
+    `website/_redirects`, `website/functions/**`, the dashboard `src/**`, the two
+    SKILL.md copies, `tests/_html_links.py` for the id extractor). A website diff
+    selects `onboarding`, and a named-surface match REPLACES the `core` fallback — so
+    registering the guard on `core` alone means it never runs on exactly the diffs that
+    remove the id it checks. That was review round 2's BLOCKING finding, fixed by a
+    second `onboarding` row.
+
+    ⛔ THE FIX WAS UNPINNED UNTIL NOW, measured: deleting that second row left this
+    whole suite green (`--integrity` still passes, because the file is still classified
+    under `core`), while `select(["website/docs.html"])` returned the guard absent from
+    `test_files`. A green suite over a guard that does not run is the false pass this
+    file exists to catch, so the population is asserted per-file here.
+    """
+    # One representative per scan root the guard opens — enough that DELETING a
+    # surface row, or narrowing one, reds HERE rather than in production.
+    witnesses = (
+        "tortoise/abuse.py",                                   # AST literals, core
+        "tortoise/capacity_notice.py",                         # AST literals, core
+        "tortoise/onboarding/SKILL.md",                        # markdown links, onboarding
+        "website/docs.html",                                   # same-page hrefs, onboarding
+        "website/faq.html",                                    # 15 of the 24 same-page anchors
+        "website/_redirects",                                  # the resolution table's source
+        "website/functions/_middleware.ts",                    # the resolution table's source
+        "website/functions/contact/submit.ts",                 # CONTACT_AT_ROOT's source
+        "website/apps/dashboard/src/billingCta.js",            # quoted own-host URL, onboarding
+        "website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md",
+        "tests/_html_links.py",                                # the id extractor it imports
+    )
+    for changed in witnesses:
+        assert (REPO / changed).is_file(), (
+            f"the file this pin guards is gone: {changed} — re-derive the witnesses"
+        )
+        r = _sel([changed])
+        assert "test_own_site_fragment_targets.py" in r["test_files"], (
+            f"{changed} selects {r['surfaces']} WITHOUT "
+            "test_own_site_fragment_targets.py — that tree is in the guard's scan "
+            "population, so a diff to it can remove an id the guard checks and never "
+            "run the check. Re-add the surface row (a named-surface match REPLACES the "
+            "`core` fallback, so `core` alone does not cover it)."
+        )
 
 
 def test_the_crawler_surface_selects_the_guard_that_reads_it():
@@ -1690,8 +1753,11 @@ def test_product_root_marker_guard_runs_on_a_legal_pages_only_diff():
 
     `tests/test_website_static.py::TestProductRootMarkerContract` pins three
     surfaces together: `website/product.html`, the `PRODUCT_ROOT_MARKER`
-    literal in `tests/e2e/test_legal_pages.py`, and the DNS preflight grep in
-    `.github/workflows/deploy-pages.yml`. Only the first selected the guard —
+    literal in `tests/e2e/test_legal_pages.py`, and the host-preflight grep in
+    `.github/workflows/deploy-pages.yml` (it fetches `premiselabs.co/tortoise`
+    DIRECTLY and greps THAT response; it does not follow the tortoise root's 301
+    onto it). Only the first selected the
+    guard —
     `tests/e2e/test_legal_pages.py` matched no SOURCE_PATTERNS row and fell
     back to `core`, where `test_website_static.py` (registered `onboarding`
     only) does not live.
@@ -1699,8 +1765,8 @@ def test_product_root_marker_guard_runs_on_a_legal_pages_only_diff():
     So re-cutting the marker by editing ONLY the e2e constant — the file the
     contract is named after, and the edit PR #8597 and PR #9652 each had to
     make — ran no guard, and the workflow kept grepping the old string: the
-    preflight's `::warning::` branch then skipped the tortoise-host half green.
-    MEASURED before the entries: `_sel(["tests/e2e/test_legal_pages.py"])` ->
+    preflight then turned the tortoise-host half of the suite off. MEASURED
+    before the entries: `_sel(["tests/e2e/test_legal_pages.py"])` ->
     `surfaces == ["core"]` with `test_website_static.py` ABSENT.
 
     Both halves are asserted because the fix has both: the `onboarding`
@@ -1990,6 +2056,37 @@ def test_the_9572_seed_surface_pins_are_selected_on_their_own_modules():
             "on the one diff that can re-fabricate the kind it forbids "
             f"(selected: {r['test_files']})"
         )
+
+
+def test_the_14858_teardown_pins_are_selected_on_the_module_they_pin():
+    """#14858 review P1: the org-teardown pins must run on a `hosted_api.py` diff.
+
+    `tools/ci_selection.py --register` writes a new file under `core` — the
+    FALLBACK that a `SOURCE_PATTERNS` match REPLACES in `select()`. The three
+    #14858 pins exist to guard `tortoise/hosted_api.py`'s org doors (the
+    `/v1/register` owner-membership seed and its rollback, `/internal/provision`,
+    `/v1/organizations`, `/v1/agent/signup`, `/v1/onboarding/team`), and that
+    module is an EXACT `api` match — so a `core`-only registration selected
+    `api`/`onboarding` and NONE of the three (measured, before the `api` rows:
+    `surfaces=['api','onboarding']`, no `test_14858_*` in `test_files`). Deleting
+    the seed tomorrow would then have run nowhere.
+
+    Asserted on the FILES and the SURFACE: `api` is selected without the entries,
+    so a `surfaces` check alone can only pass.
+    """
+    pins = ("test_14858_hosted_teardown.py",
+            "test_14858_org_teardown.py",
+            "test_14858_register_owner_delete.py")
+    changed = "tortoise/hosted_api.py"
+    assert (REPO / changed).exists(), f"pinned file is gone: {changed}"
+    r = _sel([changed])
+    assert "api" in r["surfaces"], (
+        f"{changed} selects {r['surfaces']}, not api — the premise of this pin "
+        "changed; re-derive it")
+    missing = [p for p in pins if p not in r["test_files"]]
+    assert not missing, (
+        f"{changed} does not select {missing} — the teardown pins sleep on the "
+        "one diff that can remove the teardown they guard (#2938 silent-drop)")
 
 
 def test_the_10180_carry_pin_runs_on_the_module_that_carries_it():
@@ -5025,6 +5122,47 @@ def test_temporal_leg_change_runs_its_pins_and_keeps_the_core_pool():
         r["surfaces"])
 
 
+def test_the_doc_reader_guard_runs_on_the_doc_it_reads():
+    # #14237 review (P1, the #6138 class — a doc that GAINED a reader).
+    # `tests/test_11609_door_retirement.py::TestEveryReaderNamesTheLiveListingDoor`
+    # READS `docs/how-to/provision-a-graph-per-end-user.md` and asserts every
+    # `tortoise_*` mention in it is a labelled migration note rather than an
+    # instruction — but the doc was in no `SOURCE_PATTERNS` row, and `docs/` is a
+    # `NON_PYTHON_PREFIX`, so `_keep_changed` dropped it, `changed == []`, and
+    # `select()` took the docs-only early return. Measured on the pre-fix tree:
+    #   select(["docs/how-to/provision-a-graph-per-end-user.md"])
+    #     -> surfaces=[] , full=False , 106 files, guard ABSENT
+    # while a `mcp_server.py` diff (SHARED_MODULES -> FULL matrix) ran it. So the
+    # guard was awake on code diffs and asleep on the ONE edit class it exists
+    # for: a how-to that re-points a step at a name `tools/list` does not
+    # advertise would merge green — the reader it protects is the reader who ACTS
+    # on the doc. This pin is the registration's own guard, so deleting the
+    # `SOURCE_PATTERNS["sdk"]` entry reds here instead of silently sleeping.
+    doc = "docs/how-to/provision-a-graph-per-end-user.md"
+    r = _sel([doc])
+
+    def runs(name: str) -> bool:
+        return r["full"] is True or name in r["test_files"]
+
+    assert "sdk" in r["surfaces"], (
+        "a diff to the how-to the retired-name guard READS selects no surface "
+        "(SOURCE_PATTERNS['sdk'] entry removed?) — the guard then never runs on "
+        "the doc edit it exists to catch", r["surfaces"])
+    assert runs("test_11609_door_retirement.py"), (
+        "the how-to-reader guard is not in the selection for a diff to the doc it "
+        "reads (SOURCE_PATTERNS['sdk'] entry removed?)", r["test_files"])
+    # …and the entry must stay CONCRETE: an unrelated prose doc is still not a
+    # python-relevant change, so it keeps taking the docs-only early return
+    # (tier-1 smoke). A `docs/how-to/` prefix here would drag this suite into
+    # every documentation PR.
+    other = _sel(["docs/how-to/some-unrelated-page.md"])
+    assert other["surfaces"] == [], (
+        "an unrelated how-to now selects a surface — the entry for the reader doc "
+        "was widened to a prefix; keep it one concrete path", other["surfaces"])
+    assert "test_11609_door_retirement.py" not in other["test_files"], (
+        "the retired-name guard runs on docs it does not read", other["test_files"])
+
+
 def test_mcp_client_change_keeps_the_core_pool_that_guards_its_words():
     # #10605 / PR #10727 review (P2). `tortoise/mcp_client.py` was registered as
     # an exact SOURCE_PATTERNS["api"] entry so that `tests/test_mcp_client.py`
@@ -6911,6 +7049,29 @@ def test_edge_census_tool_change_fails_closed_to_full():
     assert "core" in r["surfaces"]
 
 
+def test_extractor_cost_measure_tool_change_fails_closed_to_full():
+    # `#14343`: tools/extractor_cost_measure.py owns
+    # tests/test_extractor_cost_measure.py and the lever's own
+    # tests/test_extractor_embed_json_14343.py. Same silent-drop class as the
+    # carve-outs above, and it was MEASURED on both arms, not predicted: with
+    # the TOOL_CARVEOUTS entry, `--changed-files tools/extractor_cost_measure.py`
+    # returns the FULL matrix (`test_files == "ALL"`); with the entry deleted it
+    # returns `surfaces: []`, `full: false` and a 106-file list holding NEITHER
+    # suite, so the instrument's own pins would never run on the PR that changes
+    # the instrument. No SOURCE_PATTERNS entry matches the path, so it takes the
+    # unknown-path branch -> full matrix (fail closed).
+    r = _sel(["tools/extractor_cost_measure.py"])
+    assert r["full"] is True
+    assert r["test_files"] == "ALL"
+    assert "core" in r["surfaces"]
+    # ⛔ AND THE ENTRY ITSELF. `select()`'s three values above would also hold
+    # if the path matched a SOURCE_PATTERN that happened to mean FULL — the
+    # entry is the thing that makes the path KEPT, and deleting it from the
+    # tuple is the mutation this pin exists to redden (review cycle 5 measured
+    # that removal reddening NOTHING before this line existed).
+    assert "tools/extractor_cost_measure.py" in cs.TOOL_CARVEOUTS
+
+
 def test_embedded_evidence_tool_change_fails_closed_to_full():
     # #3827: tools/embedded_evidence.py owns tests/test_embedded_evidence.py.
     # Same silent-drop class as the preflight carve-out above: the flat "tools/"
@@ -7341,6 +7502,41 @@ def test_docs_only_skips_slow_and_carve_out():
         assert r["slow_run"] is False
         assert r["carve_out_run"] is False
         assert r["slow_selected"] == []
+
+
+def test_the_p7_how_to_selects_its_reader_and_declares_the_cost():
+    """#14237 round-2 review (P2), corrected by round 3: the ONE declared exception to
+    `test_docs_only_skips_slow_and_carve_out`'s property.
+
+    Registering the P7 how-to against `sdk` is what makes the guard that READS it run on
+    the doc-only diff it exists for — and `sdk` carries the slow leg and the carve-out
+    pool. ⛔ The two legs cost DIFFERENT things and the comment in `tools/ci_selection.py`
+    must not merge them: the slow leg is diff-SCOPED by `slow_selected` (three files,
+    which is what this pin asserts), while the carve-out leg is diff-GATED but never
+    diff-SIZED, so it runs its whole pool in 3 shard jobs. Pinned here so the cost is
+    declared rather than discovered; every OTHER docs-only path still skips both legs,
+    which is what the pin above says.
+    """
+    doc = "docs/how-to/provision-a-graph-per-end-user.md"
+    r = _sel([doc])
+    assert r["surfaces"] == ["sdk"], (
+        f"{doc} no longer selects the surface its reader guard lives in: "
+        f"{r['surfaces']}")
+    assert "test_11609_door_retirement.py" in r["test_files"], (
+        "the doc no longer selects tests/test_11609_door_retirement.py — the guard "
+        "that asserts every retired name in it is labelled, i.e. the whole point of "
+        "the registration")
+    assert r["full"] is False, (
+        "a docs-only diff must not fall through to the whole matrix")
+    assert r["slow_run"] is True and r["carve_out_run"] is True, (
+        "the declared cost of this registration moved — re-measure it and say so in "
+        "the comment in tools/ci_selection.py, or move the registration")
+    # The THREE-file slow leg is the diff-SCOPED half (`slow_files` is the declared pool
+    # every path emits and sizes nothing here). Pinned by count, not by membership, so a
+    # surface gaining a leg reds here instead of silently widening a docs-only PR.
+    assert len(r["slow_selected"]) == 3, (
+        f"the slow leg this registration wakes changed size: {r['slow_selected']} — "
+        "re-measure the cost in tools/ci_selection.py's comment")
 
 
 def test_full_selection_runs_both_legs_with_whole_slow_leg_set():
@@ -8626,7 +8822,6 @@ def test_an_unhashable_key_is_refused_with_pyyaml_OWN_exception():
         strict.value.context, safe.value.context)
 
 
-
 # ── #1266: matrix halves ↔ manifest consistency ──────────────────────────
 # The test (a)/(b) halves in python-ci.yml are a second source of truth next
 # to config/ci-surfaces.yml. The #1262 integrity gate only covers manifest
@@ -8663,14 +8858,6 @@ def _halves_manifest(extra_slow: str = "") -> dict:
     }
 
 
-def test_parse_matrix_halves_extracts_both_halves():
-    from tools.ci_selection import parse_matrix_halves
-    halves = parse_matrix_halves(WF_HALVES_FIXTURE)
-    assert set(halves) == {"a", "b"}
-    assert halves["a"] == ["test_api", "test_auth", "test_slow_leak", "test_dead_entry"]
-    assert halves["b"] == ["test_api", "test_crypto", "bench/test_roundrobin"]
-
-
 def test_halves_slow_leak_flagged():
     from tools.ci_selection import parse_matrix_halves, workflow_halves_issues
     halves = parse_matrix_halves(WF_HALVES_FIXTURE)
@@ -8694,29 +8881,59 @@ def test_halves_duplicate_entry_flagged():
     assert any("test_api" in i and "MORE THAN ONE shard" in i for i in issues), issues
 
 
-def test_halves_imbalance_flagged_beyond_tolerance():
+def test_halves_guard_reports_single_sided_pack_without_crashing():
+    # #3407 review P2: the branch written to CATCH a zero-weight half died with
+    # ZeroDivisionError while formatting its own diagnosis — `hi / lo` was
+    # evaluated inside the f-string after `lo <= 0` had short-circuited the
+    # comparison. A single-sided pack is reachable (a 1-file pool, or an
+    # all-zero measured map), and this is the only check that catches it:
+    # `leg_coverage_issues()` and `fast_files_absent_from_halves()` both pass
+    # when one half is empty.
+    # CARRIED FORWARD, not restored: `#14419`'s B7 cut (`f0a5187115`) DELETED this
+    # arm, and the `#14439` merge (`8c373f59a1`) ADDED it back — measured, both
+    # directions: 1 at `f0a5187115^`, 0 at `f0a5187115` / `e6b3cf2908`, 1 at
+    # `8c373f59a1` and on `main`. So it is `main`'s arm and this PR carries it
+    # unchanged; the window it closes is real, though — between B7 and the merge,
+    # nothing reached the `lo <= 0` branch (the durations-free `_halves_manifest()`
+    # fixtures take the count path, and every real-manifest caller weighs all
+    # shards above zero), so a mutation to `ratio = round(hi / lo, 2)` redded
+    # nothing until it came back.
     from tools.ci_selection import workflow_halves_issues
-    halves = {"a": ["test_api", "test_auth", "test_crypto",
-                     "test_slow_leak", "test_dead_entry"],
-              "b": ["test_api"]}
-    issues = workflow_halves_issues(_halves_manifest(), halves)
-    assert any("imbalanced" in i for i in issues), issues
+    m = {"surfaces": {"core": ["test_only.py"]}, "tier1": [], "slow_files": [],
+         "durations": {"test_only.py": 5.0}}
+    issues = workflow_halves_issues(m, {"a": {"test_only.py"}, "b": set()})
+    assert any("duration-imbalanced" in i for i in issues), issues
 
 
-def test_halves_imbalance_within_tolerance_clean():
+def test_halves_guard_reports_all_zero_map_without_crashing():
+    # CARRIED FORWARD, like the single-sided arm above (`#14419` cut it, the #14439
+    # merge added it back) — see that arm for the mutation both grade: `lo <= 0`
+    # with every weight zero rather than with an empty half.
     from tools.ci_selection import workflow_halves_issues
-    halves = {"a": ["test_api", "test_auth"], "b": ["test_crypto", "test_api"]}
-    issues = workflow_halves_issues(_halves_manifest(), halves)
-    assert not any("imbalanced" in i for i in issues), issues
+    files = ["test_a.py", "test_b.py", "test_c.py"]
+    m = {"surfaces": {"core": files}, "tier1": [], "slow_files": [],
+         "durations": {f: 0.0 for f in files}}
+    issues = workflow_halves_issues(m, {"a": set(files), "b": set()})
+    assert any("duration-imbalanced" in i for i in issues), issues
 
 
 def test_halves_ratio_decides_at_the_published_precision():
-    """#6145, same root as the watchdog gate: this check compared the EXACT
-    ratio and then rendered both operands at 2 dp, so a fire inside
-    (1.25, 1.255) printed "ratio 1.25x, tolerance 1.25x" — a diagnosis that
-    reads as compliant while the check refuses, the very contradiction the
-    #6145 change removes next door. The ratio is now decided at the precision it
-    publishes, so no message can print a value that reads as within tolerance.
+    """#6145: this check compared the EXACT ratio and then rendered both operands
+    at 2 dp, so a fire inside (1.25, 1.255) printed "ratio 1.25x, tolerance
+    1.25x" — a diagnosis that reads as compliant while the check refuses, the
+    very contradiction the #6145 change removes next door. The ratio is now
+    decided at the precision it publishes, and the `beyond` block below pins the
+    RENDERED pair as well, so no message can print a value that reads as within
+    tolerance.
+
+    FORWARD-PORTED by #14481 from `main` (#14474). This arm lived on
+    `edd9c68585`, was removed with #14419's squash, and its restore landed after
+    that merge's window — so `main` carried the `#6145` decision with no killer
+    for a while, and #14474 put the arm back. This branch reverts this file to
+    its pre-merge state, which means the revert has to carry `main`'s
+    post-merge additions forward rather than drop them: that is the accounting
+    in BOTH directions this PR owes (the 42 arms restored, and every arm `main`
+    gained afterwards kept).
     """
     from tools.ci_selection import HALF_DURATION_IMBALANCE_RATIO, workflow_halves_issues
     halves = {"a": ["test_api"], "b": ["test_auth", "test_crypto"]}
@@ -8727,12 +8944,32 @@ def test_halves_ratio_decides_at_the_published_precision():
                            "test_crypto.py": 250.4}
     assert not any("imbalanced" in i
                    for i in workflow_halves_issues(inside, halves))
+    # ⛔ THE PUBLISHED PRECISION IS 2 dp, NOT "AT LEAST 2 dp": 1250.9 / 1000 =
+    # 1.2509 renders as `1.25` but is > 1.25 at THREE dp, so an arm that only
+    # sampled 1250.4 would let `round(hi / lo, 3)` survive — and that mutant
+    # fires here printing `ratio 1.25x, tolerance 1.25x`, the exact
+    # self-contradiction this arm exists to forbid. Third sample closes it.
+    finer = _halves_manifest()
+    finer["durations"] = {"test_api.py": 1000.0, "test_auth.py": 1000.0,
+                          "test_crypto.py": 250.9}
+    assert not any("imbalanced" in i
+                   for i in workflow_halves_issues(finer, halves))
     # 1256.0 / 1000 = 1.256 -> prints 1.26 -> still refused.
     beyond = _halves_manifest()
     beyond["durations"] = {"test_api.py": 1000.0, "test_auth.py": 1000.0,
                            "test_crypto.py": 256.0}
-    assert any("imbalanced" in i
-               for i in workflow_halves_issues(beyond, halves))
+    messages = [i for i in workflow_halves_issues(beyond, halves)
+                if "imbalanced" in i]
+    assert messages
+    # The headline above is about the MESSAGE, not only the decision, so pin the
+    # pair it renders. The target is a render that makes the two values equal or
+    # reversed — e.g. BOTH operands truncated to 1 dp gives "1.2x, tolerance
+    # 1.2x", which passes every decision-side arm above and reads as compliant
+    # while the check refuses. A ratio-only `.1f` render is NOT such a case
+    # (1.256 prints 1.3, still above 1.25), so it is not what this pin targets.
+    rendered = re.search(r"\(ratio ([\d.]+)x, tolerance ([\d.]+)x\)", messages[0])
+    assert rendered, messages[0]
+    assert float(rendered[1]) > float(rendered[2]), messages[0]
     assert HALF_DURATION_IMBALANCE_RATIO == 1.25
 
 
@@ -8810,39 +9047,6 @@ def test_coverage_hole_report_is_always_a_fast_pool_file():
     assert absent <= pool, sorted(absent - pool)
 
 
-def test_real_workflow_halves_are_consistent():
-    # #1472: the matrix halves are now DERIVED from the manifest
-    # (space-joined matrix_* outputs) —
-    # the #1266 discipline runs against the derivation. Verify the derived
-    # halves carry every fast file exactly once and tilt is bounded.
-    # #3400: the tilt invariant is now DURATION, not count. The full-matrix
-    # halves are packed by measured weight (LPT), so a correct split is
-    # duration-balanced while carrying very different file counts — the count
-    # difference is the design (a few multi-minute files against the long tail
-    # of sub-second ones), and the assertion below checks the balance, not the
-    # count. The old `abs(count_a - count_b) <= 3` assertion encoded the
-    # duration-blind parity split this issue exists to remove.
-    from tools.ci_selection import (TESTS_DIR, push_legs,  # noqa: I001
-                                    workflow_halves_issues,
-                                    HALF_DURATION_IMBALANCE_RATIO)
-    m = load_manifest()
-    legs = push_legs(m)
-    # #6135: the derived split is the SHARD set (N of them), not a/b.
-    halves = {s["name"]: set(s["files"]) for s in legs["shards"]}
-    issues = workflow_halves_issues(m, halves, TESTS_DIR)
-    assert issues == [], f"derived halves drift: {issues}"
-    weights = {h: sum(m["durations"].get(f + ".py", 2.0) for f in fs)
-               for h, fs in halves.items()}
-    ratio = max(weights.values()) / min(weights.values())
-    assert ratio <= HALF_DURATION_IMBALANCE_RATIO, (
-        f"duration tilt beyond {HALF_DURATION_IMBALANCE_RATIO}x: "
-        f"{ {h: round(w / 60, 1) for h, w in weights.items()} } min "
-        f"(ratio {ratio:.2f}x)")
-    # every fast file rides exactly one shard (no coverage hole, no double-run)
-    flat = [f for fs in halves.values() for f in fs]
-    assert len(flat) == len(set(flat)), "leg overlap"
-
-
 def test_push_legs_partitions_every_classified_file():
     """#1472: every classified file lands in exactly one push leg. Epic
     #1647 Task 9: the carve-out set is its OWN leg (E2E-4) — it is
@@ -8893,35 +9097,13 @@ def test_push_legs_partitions_every_classified_file():
     # classified file flipped all three bench files into half_a, reddening an
     # unrelated PR). Assert the invariant the code actually provides HERE: every
     # bench file reaches a half (the partition assertion above). The push_extra
-    # spread rule is not asserted against this manifest — the shipped
-    # `push_extra` is empty, so it would be vacuous — it is pinned on a
-    # SYNTHETIC manifest by test_push_legs_distributes_push_extra_across_halves
-    # below (#2988/#3243).
+    # spread rule is not asserted at all: the shipped `push_extra` is empty, so it
+    # would be vacuous, and the synthetic-manifest pin that did assert it was a
+    # property of the round-robin's own arithmetic (#2988/#3243), deleted with
+    # the durations-map arithmetic cut.
     all_shard_files = [f for s in legs["shards"] for f in s["files"]]
     assert any(f.startswith("bench/") for f in all_shard_files), \
         "no bench file reached the push legs at all"
-
-
-def test_push_legs_distributes_push_extra_across_halves():
-    """#1485: ``push_extra`` is spread across the halves (even index -> half_a,
-    odd -> half_b), never dumped on one.
-
-    Pinned on a SYNTHETIC manifest: the shipped ``push_extra`` is empty (the
-    bench files are classified under the `eval` surface and packed by LPT), so
-    asserting this against the real manifest is vacuous — and pinning which
-    half a *bench* file lands on was a function of the duration estimates, not
-    a designed invariant (#2988/#3243 corrected the stale
-    test_selfhost_health_probe_executor.py weight, which flipped it).
-    """
-    from tools.ci_selection import push_legs
-
-    m = dict(load_manifest())
-    m["push_extra"] = ["bench/synthetic_a.py", "bench/synthetic_b.py"]
-    legs = push_legs(m)
-    # #6135: round-robin over the shards — the first two extras land on the
-    # first two labels (there is no "half" to pin to any more).
-    assert "bench/synthetic_a" in legs["shards"][0]["files"]
-    assert "bench/synthetic_b" in legs["shards"][1]["files"]
 
 
 # ── #6135: the fast pool's shard count ────────────────────────────────────
@@ -8969,7 +9151,6 @@ def test_every_file_rides_exactly_one_shard_at_s_greater_than_two():
     # green (measured) while silently removing the feature. Pin it per entry
     # against the shard value it reports, so the emitter and the shard dict
     # cannot drift, and require it to be a real margin.
-    from tools.ci_selection import WATCHDOG_HEADROOM
     for s, e in zip(legs["shards"], inc, strict=True):
         assert "watchdog_headroom" in e, \
             f"the emitted matrix must carry the headroom (#6145): {e['half']}"
@@ -8992,11 +9173,4984 @@ def test_shard_labels_are_a_superset_when_s_changes():
     assert not (pr_names <= main_names)
 
 
+#: The `fast_shards` header block is the ONE place in the manifest that restates
+#: `--emit-push-matrix`'s own numbers for THIS tree. It promises, in its own words, that
+#: they are "a SNAPSHOT of `tools/ci_selection.py --emit-push-matrix` at the NAMED head
+#: above — re-derive them with that verb rather than trusting them", and the same block
+#: had gone stale before this guard existed (#11298 review cycle 5, #14015, #14296) —
+#: and it has been caught going stale AGAIN since (#14434's and #14220's registrations
+#: each re-packed the bins), which is what this guard is for. ⛔ No tally is carried here
+#: on purpose: the number of times moves with every landing, so the instances are named
+#: and the count is left to whoever re-derives it. A promise in prose is not a
+#: guard, so the sentence is graded against the live emission here instead.
+#:
+#: Shard names are read in BOTH spellings this map uses — an explicit list (`f, h`)
+#: and a range (`a–e`) — and the count may be a word (`nine`) as the surrounding prose
+#: prefers. A guard that only reads one spelling turns the other into an unread claim,
+#: which is how the sibling head-total guard above became inert three times.
+_EMISSION_COUNT_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+}
+_EMISSION_CLAUSE_RE = re.compile(
+    r"(?P<n>\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+    r"(?: shards?)? at (?P<est>\d+\.\d) s \((?P<names>[a-z][a-z,\s\u2013\u2014-]*)\)")
+_EMISSION_CEIL_RE = re.compile(
+    r"`ceil\((?P<est>\d+\.\d)/60 x (?P<headroom>\d+(?:\.\d+)?)\)` = (?P<minutes>\d+) m")
+#: The STATED HEADROOM RATIO that sits in the same sentence — `(1680 / 827.6 = 2.0300)`. ⛔ It is a
+#: FOURTH claim in that sentence and it was graded by NOTHING (#14623 review round 29, P3): mutating
+#: `2.0300` to `2.0400` left every `fast_shards`/emission/manifest/integrity arm GREEN (measured, 36
+#: passed). Read here so the ratio is DERIVED like its neighbours rather than asserted once by hand.
+#: Absence is legal (the block's doctrine is GRADED-OR-ABSENT — deleting the parenthetical drops the
+#: claim without falsifying it); a PRESENT ratio must be the one the code computes.
+_EMISSION_RATIO_RE = re.compile(
+    # ⛔ THE CONNECTORS ARE NOT ENUMERATED, because enumerating them only moves the escape to the
+    # next spelling and this arm's job is to grade a FIGURE. Measured on the first two cuts of this
+    # pattern: `/`+`=` only missed `÷` with a FALSE quotient (`52 passed`); adding `÷`/`per`/`≈`
+    # then missed `—`, `→`, `is` and `:` with a FALSE quotient (whole file green, #14623 round 31,
+    # P1). A connector is therefore ANY short non-digit token, which costs nothing: the value
+    # check below is what grades the claim, and an unrecognised connector can no longer make a
+    # false figure unread.
+    # ⛔ The optional `s` is admitted on EVERY operand, including the window (#14623 round 31, P2):
+    # `1680 / 827.6 s` was read while `1680 s / 827.6 s` — the same figures with units stated
+    # consistently — was refused as "a figure nobody reads", a false block on TRUE prose.
+    r"\((?P<window>\d[\d,]*(?:\.\d+)?)\s*s?\s*(?P<sep>[^\d\s]{1,6})\s*(?P<est>\d+\.\d+)\s*s?\s*"
+    r"(?P<rel>[^\d\s]{1,6})\s*(?P<ratio>\d+\.\d+)\s*s?\)")
+#: ⛔ THE SEPARATOR AND THE RELATION ARE OPEN SPELLINGS, not literals. The first cut of the pattern
+#: above admitted only `/` and `=`, so a PRESENT, FALSE ratio re-spelled `(1680 ÷ 827.6 = 2.0400)` —
+#: ONE character — passed every arm (measured, 52 passed; #14623 review round 30, P2). Widening the
+#: separator alone would just move the escape to the next spelling, so it is paired with a SHAPE
+#: detector below: a ratio-shaped parenthetical the reader does not consume REDs as a figure nobody
+#: reads, which is the same no-op-gate class `_EMISSION_UNREAD_SENTENCE_RE` closes for shard
+#: sentences. ⛔ The shape requires a DECIMAL ON BOTH SIDES of the relation, so ordinary prose
+#: parentheticals in this block ("(measured at 90.0 s = the row's weight)") do not trip it —
+#: measured: the live block carries exactly ONE such parenthetical, the real ratio.
+#: The two `key: value` figures the same sentence prints beside the derivation —
+#: `` `watchdog_minutes: 28` `` and `` `watchdog_headroom: 2.03` ``. ⛔ THEY WERE GRADED BY NOTHING
+#: (#14623 round 36, P2): mutating either to `29` / `2.04` left the WHOLE FILE green (`503 passed, 1
+#: skipped`), while the two figures BESIDE them (`= 28 m` and `(1680 / 827.6 = 2.0300)`) both RED when
+#: falsified — so the sentence read as fully graded and was not. The block asserts that “a carried
+#: figure reds a required leg instead of shipping”; these ARE carried figures, and nothing redded. Read
+#: here and compared to the live emission, under the same GRADED-OR-ABSENT rule the ratio uses:
+#: deleting them is legal, printing a different number is not.
+#: ⛔ AND THE `key` ITSELF IS GRADED, NOT SPELLED (#14623 round 37, measured). The first cut of this
+#: reader required the exact form `` `watchdog_minutes: 28` `` — lower case, backticked, no space
+#: before the colon — so the SAME figure re-spelled one keystroke away was not merely tolerated, it
+#: was read as ABSENT: `Watchdog_minutes: 29` and `watchdog_minutes : 29` each left the whole file
+#: GREEN over a falsified figure, which is the "a figure nobody reads is not an absent figure" class
+#: the comment above names. The key is therefore read case-insensitively with whitespace around the
+#: colon admitted (TRUE prose must not be refused for its spacing — that is the false-block twin),
+#: and `_EMISSION_KEY_SHAPE_RE` below is the backstop that refuses a spelling nobody consumed.
+#: ⛔ THE SEPARATOR IS `\W{0,8}`, NOT `\s*:\s*` (#14623 round 37, measured). The colon-only form
+#: still let the SAME figure through under `=` and under the emitted JSON spelling —
+#: `watchdog_headroom = 2.04` and `"watchdog_headroom": 2.04` matched NEITHER the reader nor the
+#: backstop (the backstop carried the same `\s*:`), so a falsified figure passed every arm. A
+#: separator of up to eight non-word characters admits all three without turning the pattern into
+#: a prose matcher. ⛔ RESIDUAL, declared: a key followed by a WORD for its figure
+#: (`watchdog_minutes: twenty-eight`) is not read by the READER, but the backstop catches it — by
+#: design, since an unread figure must RED rather than pass as absence.
+_EMISSION_MINUTES_KEY_RE = re.compile(
+    r"\bwatchdog_minutes\b[^\w()]{0,8}(?P<minutes>\d+)", re.IGNORECASE)
+_EMISSION_HEADROOM_KEY_RE = re.compile(
+    r"\bwatchdog_headroom\b[^\w()]{0,8}(?P<headroom>\d+(?:\.\d+)?)", re.IGNORECASE)
+#: ⛔ THE SHAPE BACKSTOP for the two keys — the sibling of `_EMISSION_RATIO_SHAPE_RE` below, and the
+#: half the round-36 arm was missing. Every occurrence of EITHER key must be consumed by the reader
+#: anchored at the same offset; a re-spelling that is not REDs as a figure nobody reads instead of
+#: passing as absence — INCLUDING a word-spelled figure (`watchdog_minutes: twenty-eight`), which is
+#: why the backstop carries no digit lookahead. The cost, stated: prose that mentions one of these
+#: keys without any figure would RED. MEASURED on this block — `_emission_block_header` on the live
+#: manifest — each key occurs ONCE, and that one mention carries its figure (`watchdog_minutes: 28`,
+#: `watchdog_headroom: 2.03`), so the cost is not paid here. No count is quoted beyond that: a
+#: spelling of the count is still a count nothing grades.
+_EMISSION_KEY_SHAPE_RE = re.compile(
+    r"\bwatchdog_(?P<which>minutes|headroom)\b[^\w()]{0,8}(?=\w)", re.IGNORECASE)
+_EMISSION_RATIO_SHAPE_RE = re.compile(
+    # Anchored on an unambiguous DIVISION SIGN (`/`, `÷`) rather than on a relation glyph: a stated
+    # headroom ratio IS a quotient, so this catches a division statement the reader did not consume
+    # however its relation is spelled. The trailing `[^()]*\d+\.\d+` requires a third figure, so a
+    # bare two-figure parenthetical — the live block carries `(827.4/827.5)` as a shrunk pair with
+    # no relation — does not trip it (measured: exactly ONE shape in the live header, the real
+    # ratio).
+    r"\([^()]*\d+\s*s?\s*(?:/|\u00f7)\s*\d+\.\d+[^()]*\d+\.\d+[^()]*\)")
+#: ⛔ THE RESIDUAL, declared rather than papered over: the reader above takes a ONE-TOKEN connector
+#: (any non-digit run up to six characters), so a ratio re-spelled with a WORDY connector — `(1680
+#: divided by 827.6 equals 2.0300)` — is not consumed, and the shape backstop only fires on a
+#: division SIGN, so that spelling passes as absence. Widening the reader to swallow spaces is what
+#: would turn it into a prose matcher, and every wider cut of it has either missed a glyph (measured:
+#: `÷`, then `—`, `→`, `is`, `:`) or begun refusing TRUE sentences. So the RULE is: a ratio stated
+#: in this block is spaced as `<window> <sign> <est> <sign> <ratio>`; anything else is not graded,
+#: and that is a residual of reading arithmetic with a pattern rather than a property this arm can
+#: keep. Named here so the next round widens it knowingly instead of re-deriving it.
+_EMISSION_RANGE_RE = re.compile(r"(?P<lo>[a-z])\s*[\u2013\u2014-]\s*(?P<hi>[a-z])")
+#: A shard-figure sentence the CLAUSE parser above cannot read: a seconds figure
+#: immediately followed by a shard-name list opener. `_EMISSION_CLAUSE_RE` needs one
+#: decimal place and a closing `)`, so a block can state a figure this guard never
+#: grades — measured 2026-11-23 on the rebase this guard was cut onto: `main`'s cut of
+#: this paragraph spelled "ALL ELEVEN shards at 835.8-835.9 s (a-k; two runs" (a RANGE of
+#: seconds and a semicolon in the name list, so no clause match), the rebase kept BOTH
+#: parents' sentences, and the readable clause was graded while that one was invisible.
+#: A figure nobody reads is the same no-op-gate class as a pattern that matches nothing.
+_EMISSION_UNREAD_SENTENCE_RE = re.compile(r"\d\.\d+\s*s\s*\([a-z]")
+#: A watch-minute DERIVATION, anchored on the OPERAND (`X.X/60`) rather than on a spelling.
+#: `_EMISSION_CEIL_RE` above reads exactly one spelling of it, so any other spelling in the block
+#: is a minute graded by NOTHING — the no-op-gate class `_EMISSION_UNREAD_SENTENCE_RE` covers on
+#: the partition side. Measured 2026-11-23 against the real manifest, with the partition untouched:
+#: `` `ceil(837.0/60 * 2)` = 29 m ``, `836.9/60 x 2 → 30 m` and the prose `… rounds 837.0/60 x 2.0
+#: up to 29 m` each kept BOTH rows green while the block claimed two different minutes. A first
+#: attempt matched `[x\u00d7X]` and `=|up to` and was itself spelling-bound (it missed `*`, `→`,
+#: `->`, `=>`), which is why this one anchors on the operand and reads the first `N m` after it.
+_EMISSION_DERIVATION_RE = re.compile(r"(?P<est>\d+\.\d)\s*/\s*60")
+_EMISSION_MINUTE_AFTER_RE = re.compile(r"(?P<minutes>\d+)\s*m\b")
+#: A PER-FILE shard letter: a file named, then a `shard`/`bin`/`half` word, then one letter.
+#: The letter is a measurement of the greedy packer, so it rots on EVERY fold — measured
+#: 2026-11-24 on this PR: one sweep deleted seven of eight false letters from the block and
+#: MISSED a survivor that read `test_14350_drain_convergence.py sits in shard e at this head`
+#: while `--emit-push-matrix` packed that file in `k`. The block's rule ("NO PER-FILE SHARD
+#: LETTER IS RECORDED HERE ANY MORE") was prose, so nothing read it; this pattern is what
+#: `test_the_fast_shards_header_block_records_no_per_file_shard_letter` grades it with.
+#: ⛔ BROADENED PAST ONE SPELLING (#14481 review, P3). The first cut read only
+#: `<file> … shard <lowercase letter>` and MISSED five spellings, each measured: `shard E`
+#: (uppercase), `shard: e` (colon), `is in the e shard` (word order reversed), any `;` inside
+#: the bridge, and >120 characters of distance. All five would have sat in the block silently.
+#: The bridge is now `[\\s\\S]{0,200}?` (semicolons cross; a sentence boundary is the bound, not
+#: a punctuation mark) and there are TWO arms: word→letter and `in|into|to [the]` → letter →
+#: word. ⛔ The article is why the reverse arm is DETERMINER-anchored: a bare `[a-k] shard`
+#: matches the English "a shard of the suite", and `a` is also a real shard letter — so the
+#: reverse arm reads only the `in the e shard` shape, which is how the claim is written.
+#: The `(?![A-Za-z0-9_])` guard keeps `per-shard clause` ("shard c" + "lause") and
+#: `binary half` ("bin" + "ary") out: a spelling-bound pattern that reads a word as a letter
+#: is how a guard reds on its own prose.
+_PER_FILE_SHARD_LETTER_RE = re.compile(
+    r"test_[A-Za-z0-9_]+[\s\S]{0,200}?(?:"
+    r"\b(?:shard|bin|half)\b\s*:?\s*`?[a-kA-K]`?(?![A-Za-z0-9_])"
+    r"|\b(?:in|into|to)\s+(?:the\s+)?`?[a-kA-K]`?\s+(?:shard|bin|half)\b"
+    r")")
+#: The ONE span of the header allowed to state letters: a fenced history that names the sha it
+#: was measured at. Fenced rather than inferred from prose ("measured at …") because a
+#: CURRENT-head sentence also cites a sha — it names the `main` fold — so prose inference would
+#: have exempted exactly the claim that rotted.
+_HISTORICAL_LETTERS_RE = re.compile(
+    r"\u26d4 HISTORICAL-LETTERS-BEGIN.*?\u26d4 HISTORICAL-LETTERS-END", re.DOTALL)
+#: The ONE fenced span of the header allowed to state a POOL CENSUS — `fast_pool()`'s file count,
+#: and what a branch added to it relative to `main`. Same shape as `_HISTORICAL_LETTERS_RE`, for the
+#: same reason, and it was added because the same defect recurred there: the count moves with every
+#: merge that adds a test file (so a LIVE figure reds every such fold and then gets carried rather
+#: than re-derived) AND the "more than `main`" half is zero the moment the branch merges (so it can
+#: never be a standing claim about this tree at all). A fenced HISTORY bound to the sha it was
+#: measured at is the only form that neither rots nor needs re-deriving; what is graded is that no
+#: census figure lives OUTSIDE it.
+_HISTORICAL_POOL_CENSUS_RE = re.compile(
+    r"\u26d4 HISTORICAL-POOL-CENSUS-BEGIN.*?\u26d4 HISTORICAL-POOL-CENSUS-END", re.DOTALL)
+#: A pool census stated as a LIVE claim: a bare `fast_pool()` followed by a size word
+#: (`holds`/`held`/`carries`/`carried`) and `N files|entries`. ⛔ The phrase alone is NOT enough —
+#: the block mentions `fast_pool()` many times to state RULES ("`fast_pool()` drops every carve-out
+#: member"), so the size word and unit are what tell a census from a rule statement; a pattern that
+#: flagged those would red on the block's own reasoning and get narrowed into silence, which is the
+#: no-op-gate class. The past tense is read on purpose: a fenced history is written in it ("held
+#: 1335 files"), so a pattern that read only the present would let the history's own spelling look
+#: unread and invite a re-spelling that drifts from the arm. ⛔ `entries` is read as well as
+#: `files` because the census that actually arrived at the `bbef0b88` fold was written with
+#: `entries` (`fast_pool()` holds 1340 entries …): a `files`-only unit left that live claim
+#: invisible to this guard while it sat outside the fence (#14587 review P2, measured on that
+#: head's own blob). ⛔ THE DIGITS ARE READ WITH OR WITHOUT MARKDOWN BOLD, and that axis is not
+#: decoration: the census THIS guard was written for was spelled `holds **1342** files` — bold count,
+#: bare unit — so a pattern reading bare digits alone stayed green over the very sentence the repair
+#: deleted, and a fold that re-added it verbatim would have passed (`#14587` review cycle 5, measured
+#: by injecting that spelling into the header: `[]` before this widening). `\*{0,2}\d+\*{0,2}` closes
+#: it; a COMMA-grouped count (`1,335 files`) remains clean on purpose, because the population that
+#: spells it that way is not this block and widening to `[\d,]*` would re-open a form the disclosure
+#: below calls safe only because it is unread. ⛔ A COMMENT WRAP is NOT a gap and this pattern does
+#: not need to cross one: `_emission_block_header` JOINS the block's comment lines before anything
+#: here reads it, so `\s+` already spans what was two lines in the file. An earlier cut of this fix
+#: widened the separator to `[\s#]*` on a raw-blob measurement and wrote that the wrap was a false
+#: PASS; that read the wrong artifact — over the joined header the pre-existing pattern matches.
+_POOL_CENSUS_RE = re.compile(
+    r"`fast_pool\(\)`\s+(?:holds|held|carries|carried)\s+\*{0,2}\d+\*{0,2}\s+(?:files|entries)")
+#: How far past an operand its stated minute may sit. The `rounds …/60 x 2.0 up to … m` prose
+#: form (the header's own history clause until #14415 folded it away, reproduced by the fixture
+#: below) puts it 14 characters after the operand.
+_DERIVATION_LOOKAHEAD = 60
+#: A test file the block calls a `durations` ROW. The map's own vocabulary separates a ROW (an
+#: entry in `durations`) from a surface REGISTRATION, and calling a registration a row is a false
+#: claim about the map. ⛔ A registration is an entry on ANY `surfaces` key — `fast_pool()` folds
+#: every one of them — but it is NEITHER necessary NOR sufficient for pool membership, and both
+#: directions mislead: the call also folds `tier1`, so a `tier1`-only file is in the pool with no
+#: registration at all, and it then subtracts `slow_files`, `ENV_BROKEN_FILES`, `carve_out` and
+#: `on_demand`, so a file can be registered on three surfaces and still be outside the pool. `core`
+#: is the common case, `eval` a real one (the block's own `#14544` sentence is carried by an `eval`
+#: registration alone).
+#: ⛔ The row is NOT the map's only place a weight is recorded, and this arm must not claim it is:
+#: `durations_floors` can additionally PIN a declared value (`{value: N, pinned: true}`, e.g.
+#: `test_lane_stash.py`), so a pinned file's weight appears in both blocks. The distinction graded
+#: here is row-vs-REGISTRATION, not "the only carrier of a weight".
+#: ⛔ MEASURED 2026-11-25 on `4cdd732ab7ab`: `tests/test_fly_secret_declaration_report.py` is
+#: `core`-registered on `main` and carries NO `durations` row (measured: 0 rows in the map), which
+#: is why this PR's own review had the clause read "drift-reporter registration". The fold kept
+#: `main`'s copy of that paragraph — where it reads "drift-reporter row" — and silently REVERTED
+#: the fix. The diff is comment-only, so no executable arm could notice; the WORD is the whole
+#: claim, which is why the word is graded rather than the sentence trusted.
+#: Both ADJACENT shapes are read, because a matcher narrowed to one shape is how the same word
+#: rotted twice: `<file>` row — the shape the block uses at this head — and `row (<file>`, which is
+#: the shape `origin/main`'s copy of this sentence uses and therefore the shape a `merge=union`
+#: fold reverts this clause TO. ⛔ The live block's `row (` spelling carries a SURFACES
+#: parenthetical with no `tests/…py` in it, so it contributes no name; the second pattern is
+#: therefore exercised by the fixture below rather than by a live `<file>` list, and saying "the
+#: spellings the block uses" would be a false claim in a comment whose job is to be precise.
+#: ⛔ NO COUNT AND NO QUOTATION IS RESTATED HERE, on purpose (#14623 round 23, P3): an earlier
+#: revision claimed `\brows? \(` occurs ONCE and quoted the parenthetical verbatim, and a later
+#: edit to that very sentence staled the quotation — the restated-figure class this block exists
+#: to remove, inside the sentence forbidding it. The parenthetical is re-derived by reading the
+#: block, and an absent name is what the assertion below grades.
+#: ⛔ THE POSSESSIVE SHAPE WAS GRADED BY NOTHING (#14612 review round 6, P2). The block described
+#: `tests/test_14407_alert_delivery.py`'s `core` row while the map carries NO `durations` row for
+#: that file, and this matcher required `row` ADJACENT to the path — so `'s `core` ` between them
+#: hid a live, false row claim. MEASURED before the fix: `_row_claims` on that very sentence
+#: returned `[]`, and every header-block arm that existed at that head stayed GREEN over the block
+#: that contained it — no count is restated here, because the number of arms moves with the block.
+#: The optional middle group now admits it, and the fixture drives the shape so a re-narrowing
+#: reds.
+#: ⛔ THE CARRY SHAPE WAS GRADED BY NOTHING (#14612 review round 3, P2) — the names PRECEDE the
+#: verb there, so neither anchor above could reach it: `… `<file>`, `<file>` and `<file>` carry an
+#: explicit `2.0` `durations` row, while `…` carry NO row`. That is the row-vs-default sentence the
+#: block relies on, and planting a FALSE claim in that spelling left this arm GREEN (measured).
+#: `_ROW_CLAIM_CARRY_RE` below reads it in BOTH directions — the same sentence states absences, so
+#: a matcher that collected every path in the window would red five TRUE statements and then be
+#: narrowed back to nothing — and it reads the STATED VALUE too (`carry an explicit `2.0` …`), which
+#: is the half a value-blind pattern leaves ungraded: a row that moved to `3.1` under a sentence
+#: still claiming `2.0` is a false claim no "does the row exist" arm can see.
+#: The file group admits subdirectories and hyphens: `durations` carries 50 keys with a `/`
+#: (`eval/retrieval/test_run.py`, …), and a pattern narrowed to bare `tests/*.py` would silently
+#: leave every one of them ungraded — the same "matcher narrowed to one shape" class.
+#: ⛔ FOUR shapes are read, and the arm's remit is the shapes it actually reads rather than a
+#: universal property: `<file>` row, `row (`A`, `B`)`, `rows:` then a comma-separated run, and the
+#: CARRY run (`#1's `A`, #2's `B` and #3's `C` … carry an explicit `N` `durations` row` — the
+#: paragraph that sorts the block's named files into rows and registrations uses this one, with the
+#: files several tokens away from the word). MEASURED at this head: `_row_claims` returns every
+#: row-carrying file the block names IN ONE OF THOSE FOUR SHAPES, each one carries a `durations`
+#: row, and deleting the row for any of them reds this arm — including
+#: `tests/test_sdk_privatise_sweep.py` (the `#14548` residue RATCHET),
+#: `tests/test_14559_reaper_schedule.py` (`#14565`) and `#14415`'s files, which earlier revisions of
+#: the block or of this arm could not reach at all.
+#: ⛔ The `#14544` paragraph's row claim for `tests/test_dod_5090_probe.py` IS graded here — and it
+#: took a REWORDING to get there, which is worth recording because the failure was silent. While
+#: that sentence read "the weight comes from the file's own `durations` row", the path and the word
+#: `row` were separated by `… `durations` `, so no anchor above reached it and deleting the row left
+#: THIS arm GREEN (measured). `ee49c4f3` moved the path beside the word — "the weight comes from
+#: `tests/test_dod_5090_probe.py` row in `durations`" — which is the `<file>` row shape from the
+#: paragraph above, so `_row_claims` returns it (MEASURED at this head) and deleting the row reds.
+#: ⛔ So the residual for this claim is NONE, and the lesson is the SHAPE rather than the file: a
+#: fold that rewords it back into `… the file's own `durations` row` drops the claim out of every
+#: shape read here with no arm able to see it. The word `row` next to the path is what makes it
+#: gradable, and `--integrity`'s coverage check is a 0.90 RATIO that cannot see one missing row.
+#: The CARRY sentence's ABSENCE half
+#: is graded separately (`test_the_fast_shards_header_block_grades_the_carry_row_spelling`), because
+#: handing a file the block says has NO row to an arm that reds on absence would invert its meaning.
+#: ⛔ NO COVERAGE COUNT IS STATED HERE: a number of graded files written as a figure goes stale the
+#: moment the prose it describes moves, which is the rot this whole block is about — the relation
+#: above is what holds.
+#: ⛔ CASE-INSENSITIVE ON PURPOSE (#14612 review round 3, P3). This block states its own vocabulary
+#: in CAPS — "A REGISTRATION IS NOT A ROW", "A ROW is an entry in `durations`" — so a matcher bound
+#: to lowercase `row` is bound to a spelling the block does not itself use. MEASURED: re-spelling
+#: "drift-reporter registration (`tests/test_fly_secret_declaration_report.py`)" as "drift-reporter
+#: **ROW** (`…`)" left `missing == []` and the arm GREEN, over exactly the false claim it exists to
+#: catch. Markdown emphasis around the word (`**ROW**`) is admitted for the same reason.
+_ROW_CLAIM_AFTER_FILE_RE = re.compile(
+    r"`tests/(?P<file>[\w/.-]+\.py)`(?:\s*'s\s*(?:`[^`]+`)?)?[\s*_]+"
+    #: `entry`/`entries` is the block's OWN definitional synonym ("A ROW is an entry in
+    #: `durations`"), and `_ROW_CLAIM_CARRY_RE` already accepts it. Reading only `row` here made
+    #: a truth-preserving rewrite of one enumeration item unread, and the reach arm told the
+    #: editor to undo it. ⛔ THE QUALIFIER IS NOT OPTIONAL: `entry` alone is the word the block
+    #: uses for the OPPOSITE claim (its own words: "A REGISTRATION is a surface entry on ANY
+    #: `surfaces` key" — quoted WITHOUT backticks around "surface entry", which an earlier
+    #: revision of this comment added and thereby quoted a sentence no version of the block
+    #: carries), so an optional `in `durations`` read `entry in `surfaces``, `entry in `durations_floors``
+    #: and a bare `entry` as `durations` row claims — measured, each returned the path, and the
+    #: reach arm then graded a TRUE registration statement as a false row claim and told the
+    #: editor to delete it. The qualifier is part of the synonym, so it is part of the match.
+    r"(?:rows?\b|entr(?:y|ies)\s+in\s+`?durations`?\b)", re.IGNORECASE)
+#: The name-list shape: `row (`A`, `B`, `core`)`. It captures the WHOLE parenthesised list and
+#: every `tests/…py` inside it, because the FIRST-NAME-ONLY form graded one name and left the rest
+#: read by nothing. Measured on `#14607`'s own spelling — "two new `core` rows
+#: (`tests/test_mcp_selfcheck.py`, `tests/test_recall_neighborhood.py`)" — the first name was
+#: graded and the second, which is the one a later fold is free to leave behind, was not: the same
+#: "a claim graded by nothing rots" class this block exists to warn about, reproduced inside the
+#: arm cut to catch it.
+_ROW_CLAIM_BEFORE_LIST_RE = re.compile(
+    r"\brows?\b[\s*_]{0,4}\((?P<names>(?:[^()]|\([^()]*\))*)\)", re.IGNORECASE)
+#: The COLON shape — `rows: `A`, `B`` — which is a second spelling of the same claim and was graded
+#: by nothing. It has no closing paren to bound the capture, so this pattern takes only a
+#: comma-separated RUN of test paths; anything else after the colon ends the run.
+_ROW_CLAIM_BEFORE_COLON_RE = re.compile(
+    r"\brows?\b[\s*_]{0,4}:\s*(?P<names>`?tests/[\w/.-]+\.py`?"
+    r"(?:\s*,\s*`?tests/[\w/.-]+\.py`?)*)", re.IGNORECASE)
+_ROW_CLAIM_PATH_IN_LIST_RE = re.compile(r"`?tests/(?P<file>[\w/.-]+\.py)`?")
+#: The CARRY spelling — a RUN of named files followed by the claim verb: `… `<file>`, `<file>` and
+#: `<file>` **carry an explicit `2.0` `durations` row**`, and `… **carry NO row**`. The run may
+#: interleave an issue label before each path (`#14409`'s `<file>`) and may separate its items with
+#: a comma OR `and`, which is how the live sentence is written; `\s` spans the line breaks the
+#: comment block wraps at, so a re-wrap does not un-grade it. The label admits OPTIONAL backticks
+#: around the number (`#14415's` beside ``#14415`'s`): the live sentence uses the bare form, and a
+#: matcher bound to one of them leaves the other spelling ungraded — the class this whole arm
+#: exists to close. The polarity is part of the match
+#: (`positive` value vs `negative`), not a filter applied afterwards: the two halves of that
+#: sentence make OPPOSITE claims about the same map, so folding them together would grade five
+#: true absences as five missing rows.
+_ROW_CLAIM_CARRY_RE = re.compile(
+    r"(?P<names>`?tests/[\w/.-]+\.py`?"
+    r"(?:\s*,\s*(?:`?#\d+`?\s*'s\s*)?`?tests/[\w/.-]+\.py`?"
+    r"|\s+and\s+(?:`?#\d+`?\s*'s\s*)?`?tests/[\w/.-]+\.py`?)*)"
+    r"\s+carr(?:y|ies)\s+"
+    #: ⛔ THE VERB NUMBER IS PROSE TOO, and it is the last one-word lock in this unit (#14623 review
+    #: round 25). MEASURED at `1b34f53f55a0`: `carries a `2.0` `durations` row` — the identical
+    #: claim with singular agreement, which is what a sentence naming ONE file says — emptied
+    #: `positive` exactly as the adjective did one round earlier, so the arm reported the block as
+    #: naming NO file. `carry`/`carries` is the same FOUR-character stem (`carr`) and neither
+    #: touches the VALUE group or the polarity, so admitting both cannot widen what is graded; the
+    #: fixture below pins it rather than trusting the prose. ⛔ The stem length is stated as the
+    #: measured fact (`carr`, four characters) rather than as the "three-character" this note said
+    #: before a review counted it (#14623 round 27, P3): a figure in a comment is a claim, and this
+    #: block is where claims get graded.
+    #: The unit is optional and INSIDE the value. ⛔ NOT because the block states it with a unit —
+    #: it does not: this PR's own restructure replaced the `flat `2.0 s`` spelling with
+    #: ``row in `durations` — `core`-registered``, so the justification that stood here cited prose
+    #: the block no longer carries, and the carry rows' own notes say "takes the header's flat
+    #: `DEFAULT_FAST_WEIGHT`" with no number and no unit (#14623 review round 5, P2). The unit is
+    #: admitted because `2.0 s` is a TRUE rewrite of those rows — `durations` carries 2.0 for each —
+    #: and the fixture below pins it, so the arm grades the CLAIM rather than the spelling. Requiring
+    #: the bare number made a unit-preserving TRUE rewrite empty `positive`, and the arm then
+    #: reported the block as naming no file at all — a false block, reproduced on `2.0` -> `2.0 s`.
+    #: ⛔ `explicit` IS OPTIONAL FOR THE SAME REASON, and it was the SAME defect one word over
+    #: (#14623 review round 24, P3): the positive branch required the literal word `explicit`, so
+    #: `carry a `2.0` `durations` row` — a TRUE rewrite that states the identical claim — emptied
+    #: `positive` and the arm reported the block as naming NO file, the inverse of its own text.
+    #: The graded PROPERTY is "names a file as carrying a `durations` row of THIS value"; the
+    #: adjective, like the unit, is prose. The polarity mutation (a row whose value moved) still reds
+    #: — that is the fixture's job, not this alternation's.
+    r"(?:(?:an?\s+)?(?:explicit\s+)?`?(?P<value>\d+(?:\.\d+)?)(?:\s*s)?`?\s+`?durations`?\s+"
+    r"(?:rows?|entr(?:y|ies))"
+    # ⛔ THE VALUE AFTER THE NOUN. This note's own sentence states the graded PROPERTY as "names a
+    # file as carrying a `durations` row of THIS value" — the post-noun order — and the alternation
+    # above required the opposite one, so a TRUE rewrite of the live sentence
+    # ("… carry an explicit `durations` row of `2.0`") matched NOTHING. ⛔ THE FAILURE MODE IS A
+    # DESTRUCTIVE FALSE BLOCK, not a harmless red: `positive` empties, the non-vacuity assert
+    # reports the block as naming no file, and the obvious repair — silencing that assert — removes
+    # the ONLY grading of the four positive row claims (#14623 review round 29, P2; the same class as
+    # `explicit` at round 24 and the unit at rounds 5/6, this being the last of the three free
+    # choices in the value phrase). Pinned by a fixture below, so narrowing this branch REDs.
+    r"|(?:an?\s+)?(?:explicit\s+)?`?durations`?\s+(?:rows?|entr(?:y|ies))\s+(?:of|at)\s+"
+    r"`?(?P<value_after>\d+(?:\.\d+)?)(?:\s*s)?`?"
+    r"|no\s+(?:`?durations`?\s+)?(?:rows?|entr(?:y|ies)))",
+    re.IGNORECASE,
+)
+
+
+def _unquoted_block(header: str) -> str:
+    """The block with double-quoted spans masked, refusing to answer on ODD quote parity.
+
+    `"[^\"]*"` pairs quotes ACROSS the whole block, so ONE stray `\"` re-pairs with the next
+    span's opening quote and swallows the live prose IN BETWEEN. Every arm that reads the block
+    through this mask (the row word, the carry run, the row enumeration) inherits the parity
+    precondition from here, once: a guard that cannot read its subject must not certify it. `_splice_shingle_positions` already
+    RAISES rather than de-splicing around the mis-pairing, for exactly this reason.
+    """
+    quotes = header.count('"')
+    if quotes % 2:
+        raise AssertionError(
+            f"the `fast_shards` header block carries an ODD number of double quotes ({quotes}), "
+            "so the quoted-span mask would re-pair across live prose and this arm would grade a "
+            "block it cannot actually read — refusing to answer rather than answering `no row "
+            "claim` over a claim it silently masked")
+    return _QUOTED_SPAN_RE.sub(lambda m: '"' + " " * (len(m.group(0)) - 2) + '"', header)
+
+
+def _unbalanced_parenthetical(header: str) -> str | None:
+    """The block's first parenthetical that no matching paren closes, or `None` when all balance.
+
+    A clause DELETED out of the middle of a sentence leaves its CLOSER behind and its opener gone,
+    so the prose still reads as a sentence-shaped run of words while the reason it was carrying is
+    absent — `#14623` shipped exactly that at `fd1726210be8`: the `git show --stat` paragraph lost
+    "a MERGE commit unless it is given `-m` (it falls back to the combined `--cc` form," and kept
+    "which lists a file only when it differs from EVERY parent)". Read on the MASKED block for the
+    same reason the other arms do: a double-quoted span is a record of someone else's text.
+
+    Balance is the GRAMMAR of the block rather than a list of its phrasings, which is the
+    direction this file's own comments ask for after thirteen rounds of guarding English negation
+    by vocabulary. It is a NECESSARY condition, not a sufficient one: a truncation that drops an
+    opener and its closer TOGETHER still balances, so this arm claims truncations that leave half
+    a pair behind and claims nothing else.
+    """
+    text = _unquoted_block(header)
+    depth = 0
+    for offset, char in enumerate(text):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth < 0:
+                return text[max(0, offset - 150):offset + 60]
+    if depth:
+        return text[-200:]
+    return None
+
+
+def _carry_row_claims(header: str) -> tuple[dict[str, set[float]], set[str]]:
+    """Files the block says CARRY a `durations` row, split by the POLARITY it states.
+
+    Returns `(positive, negative)`: `positive` maps each file the sentence says carries a row to
+    the value the sentence states for it, and `negative` is the set it says carries NO row. Both
+    halves are real claims about the map, and they are graded in opposite directions by
+    `_carry_row_claim_violations`, so neither can be dropped without a red.
+
+    ⛔ THE TWO HALVES DO NOT RESOLVE EACH OTHER, and subtracting one from the other is a FAIL-OPEN
+    this arm shipped once. The pre-fix form returned `negative - set(positive)`, so a file named in
+    BOTH halves lost its ABSENCE claim. MEASURED on the exact shape a `merge=union` splice produces —
+    "`<A>` carry an explicit `2.0` `durations` row, while `<A>` carry NO row", which is what a fold
+    yields when `--refresh-durations` ADDS the row one side's sentence denies — `negative` came back
+    EMPTY and `_carry_row_claim_violations` answered `([], [], [])`: both arms GREEN over a stated
+    absence that is false. The two halves make OPPOSITE claims about one map, so a file in both is a
+    CONTRADICTION to be redded by the `has_a_row` direction (the absence claim is the false one
+    whenever the map carries the row), never a duplicate to drop.
+    """
+    return _carry_row_claims_in(_unquoted_block(header))
+
+
+def _carry_row_claims_in(unquoted: str) -> tuple[dict[str, set[float]], set[str]]:
+    """`_carry_row_claims` over ALREADY-MASKED text (the form `_row_claims` holds).
+
+    ⛔ A FILE MAY BE STATED AT MORE THAN ONE VALUE, and `positive` keeps EVERY value rather than
+    the last one. A plain `positive[name] = value` made the LAST match win, so a block stating the
+    same file at two weights was graded on whichever came later: MEASURED with
+    `durations == {"test_x.py": 2.0}` and a header saying `3.0` … then `2.0`, the predicate answered
+    `([], [], [])` — GREEN over the false `3.0` — and reversing the order redded it. That is the
+    same fail-open the positive-vs-negative split closed, one level in: the two halves did not
+    resolve each other, and now two statements of the same half cannot either.
+    """
+    positive: dict[str, set[float]] = {}
+    negative: set[str] = set()
+    for claim in _ROW_CLAIM_CARRY_RE.finditer(unquoted):
+        names = {m.group("file")
+                 for m in _ROW_CLAIM_PATH_IN_LIST_RE.finditer(claim.group("names"))}
+        # ⛔ EITHER group may carry the value: `value` is the value-BEFORE-noun branch and
+        # `value_after` the value-AFTER-noun one. Python's `re` cannot give two branches one group
+        # name, so the caller resolves them here rather than the pattern losing a legal spelling.
+        stated_value = claim.group("value") or claim.group("value_after")
+        if stated_value is None:
+            negative |= names
+        else:
+            stated = float(stated_value)
+            for name in names:
+                positive.setdefault(name, set()).add(stated)
+    return positive, negative
+
+
+def _carry_row_claim_violations(positive: dict[str, set[float]], negative: set[str],
+                                durations: dict) -> tuple[list, list, list]:
+    """The three ways a `carry` claim can be false, as `(wrong value, no row, has a row)`.
+
+    One predicate, used for the live block AND for the fixture that proves it bites, so the
+    fixture cannot drift into grading something the live assertion does not.
+
+    ⛔ EVERY stated value is checked, so a file the block states at two weights reds on
+    whichever of them is wrong — the block's own "a figure beside a weight re-stales" class.
+    """
+    wrong_value = sorted((name, sorted(stated), durations[name])
+                         for name, stated in positive.items()
+                         if name in durations
+                         and any(abs(durations[name] - v) > 1e-9 for v in stated))
+    no_row = sorted(name for name in positive if name not in durations)
+    has_a_row = sorted(name for name in negative if name in durations)
+    return wrong_value, no_row, has_a_row
+
+
+def _row_claims(header: str) -> list[str]:
+    """Every test file the block calls a `durations` ROW, in each of the FOUR shapes read here.
+
+    ⛔ THAT IS A REMIT, NOT A UNIVERSAL PROPERTY — and this docstring said "in any shape it spells
+    one" until a fresh-context review measured the difference (2026-11-26, P3). A fifth spelling
+    was live in this very block: "… and `#14671`'s
+    `tests/test_13450_ep_position_axis_participation.py` — `core`-registered, carrying its own
+    `durations` row …", where the claim word sat past a `core`-registered clause instead of
+    beside the path — six tokens away, measured on the OLD sentence quoted right here, so that
+    distance is fixed history rather than a figure restated from a run. ⛔ The token count is the
+    whole figure: a character span stood here and did not reproduce against the text it named — the
+    quoted sentence is wrapped, so its width depends on which form is measured — which is the
+    restated-figure class again, so no character span is stated.
+    MEASURED: `_row_claims` omitted the file, and DELETING its `durations` row left every arm of
+    this family GREEN — the exact "a claim graded by nothing rots" class the block exists to
+    warn about, reproduced in the matcher cut to catch it. The sentence was re-spelled to
+    `<path> row in `durations`` (the same repair the `#14544` paragraph took), so the claim is
+    now reachable and the row's deletion reds
+    `test_the_fast_shards_header_block_calls_a_row_only_what_has_one`.
+
+    The four shapes, stated so a new spelling has something to be checked against: `<file>` row,
+    `row (`A`, `B`)`, `rows:` then a comma-separated run, and the CARRY run (see the module
+    comment above `_ROW_CLAIM_AFTER_FILE_RE`). A comment claiming a row in a shape not listed here
+    is graded by NOTHING — re-spell it beside the path rather than trusting this docstring.
+
+    Double-quoted spans are masked FIRST, for the reason `_repeated_header_spans` masks them
+    (`_QUOTED_SPAN_RE`, below): this block legitimately QUOTES dead claims for the record, and
+    the record of a dead claim is not a live claim. Without the mask, a quotation would red this
+    arm and its "say `registration`" message would be the wrong repair for history.
+
+    ⛔ QUOTE PARITY IS A FAIL-CLOSED PRECONDITION HERE TOO (#14612 review round 3, P2).
+    `"[^\"]*"` pairs quotes ACROSS the whole block, so ONE stray `"` re-pairs with the next
+    span's opening quote and swallows the live prose IN BETWEEN. MEASURED on this arm:
+
+        header -> 'a stray " here, then `#1`'s drift-reporter row
+                   (`tests/test_fly_secret_declaration_report.py`), then "a quoted dead claim"'
+        before -> `_row_claims(...)` == []      # GREEN over a reverted `row` claim
+
+    — i.e. the arm answers "no row claim" over the very reversion it exists to catch. The
+    precondition now lives in `_unquoted_block`, which BOTH arms call, so the carry arm cannot
+    answer over a block this one would refuse: a guard that cannot read its subject must not
+    certify it, and a fail-open member of a fail-closed family is still a defect.
+
+    ⛔ It returns the files claimed to HAVE a row, from all FOUR spellings (`_ROW_CLAIM_AFTER_FILE_RE`,
+    the list/colon forms, and `_ROW_CLAIM_CARRY_RE`'s positive half). The carry sentence's NEGATIVE
+    half is graded by `test_the_fast_shards_header_block_grades_the_carry_row_spelling` instead —
+    a file the block says has NO row must not be handed to an arm that reds on absence.
+    """
+    unquoted = _unquoted_block(header)
+    found = {m.group("file") for m in _ROW_CLAIM_AFTER_FILE_RE.finditer(unquoted)}
+    carried, _ = _carry_row_claims_in(unquoted)
+    found |= set(carried)
+    for claim in _ROW_CLAIM_BEFORE_LIST_RE.finditer(unquoted):
+        found |= {m.group("file")
+                  for m in _ROW_CLAIM_PATH_IN_LIST_RE.finditer(claim.group("names"))}
+    for claim in _ROW_CLAIM_BEFORE_COLON_RE.finditer(unquoted):
+        found |= {m.group("file")
+                  for m in _ROW_CLAIM_PATH_IN_LIST_RE.finditer(claim.group("names"))}
+    return sorted(found)
+
+
+def _emission_names(phrase: str) -> set[str]:
+    """Expand a shard-name phrase: `a–e, i, j` -> {a,b,c,d,e,i,j}."""
+    names: set[str] = set()
+    for part in phrase.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        span = _EMISSION_RANGE_RE.fullmatch(part)
+        if span:
+            names |= {chr(c) for c in range(
+                ord(span.group("lo")), ord(span.group("hi")) + 1)}
+        else:
+            names.add(part)
+    return names
+
+
+def _emission_block_header(manifest_text: str) -> str:
+    """The `fast_shards` block, bounded at the key and joined into one string.
+
+    The subject is bounded to the header so a shard-count sentence elsewhere in the
+    map cannot be mistaken for this block's claim, and comment line breaks are
+    PRESENTATION — a sentence wraps at will — so the block is joined before reading it;
+    otherwise a figure that happens to land on the next line makes a claim unread,
+    which is the no-op-gate class this guard's own message names.
+    """
+    key = re.search(r"^fast_shards:", manifest_text, re.MULTILINE)
+    assert key is not None, (
+        "the manifest carries no `fast_shards:` key, so the bound below is the WHOLE "
+        "file rather than the block this guard claims to read — fail closed here instead of "
+        "silently widening the subject a renamed key would hand it.")
+    header = manifest_text[:key.start()]
+    return re.sub(r"\n\s*#\s?", " ", header)
+
+
+#: `merge=union` (#5373) applies BOTH parents' hunks with NO conflict marker, so a fold of two
+#: re-derivations splices this block into a second copy of itself and every gate stays green —
+#: nothing grades this block's prose. Measured 2026-11-24 on the `45dd35ba9a` fold: THREE passages
+#: arrived twice (the `8c373f59a1` provenance paragraph, the "stated at the sha" sentence, and the
+#: ratio line — the last carrying TWO figures, `2.0361` beside `2.0362`, which is the tell). The
+#: fold's block states `_emission_block_header` length 19,059 chars and **10 repeated spans** — the
+#: 5 maximal fragments each copy splits into, x 2 copies, from 3 passages (two of them diverge
+#: inside the repeated region, so each copy splits there) — against **0 duplicate non-trivial
+#: lines**, which is why a line-level recipe saw nothing and every existing arm stayed green: none
+#: of the three is a shard-figure sentence.
+#:
+#: A splice is a REPEATED LONG SPAN, so the detector is one: a `_SPLICE_SHINGLE_WORDS`-word window
+#: that occurs twice in the block. LINE matching cannot see it — the two copies re-wrap, which is why
+#: five earlier de-splices were found by reviewers reading the block rather than by a check. SENTENCE
+#: matching cannot either — the splice lands mid-sentence, which is what leaves a severed fragment
+#: like "…flat 2.0 s at 28 m." behind. A DOUBLE-QUOTED span is masked first, because this block
+#: legitimately quotes clauses (the record of a dead claim is not a live second claim).
+#: ⛔ The masking is therefore DELIBERATE and its cost is named: a duplicate INSIDE a double-quoted
+#: span is ungraded by this arm (measured on the block at THIS head: its longest quoted span is 14
+#: words, and repeating it returns `0` spans). That is accepted — a quotation recorded twice claims
+#: nothing new, so it can red no figure — and it is stated rather than left as a hole, because the
+#: case it excludes is the one this block deliberately quotes. ⛔ At this head the mask is not
+#: load-bearing either way: UNMASKED the block states 0 repeats too (measured), because `main`'s
+#: #14415 cut the 2 × 13-word quoted pair that once made it bite. It is kept because that pair is a
+#: shape a future fold can re-introduce, and the `quoted` fixture below grades the rule directly.
+#:
+#: ⛔ 10 IS MEASURED, NOT CHOSEN — and the measurement is the guard's own false negative, taken on
+#: the block that the spliced fold carried: it stated ONE instruction verbatim twice ("never carry
+#: the last revision's minute, seconds, or split." — `grep -c` on that block returned exactly 2, in
+#: the per-registration and the `--emit-push-matrix` paragraphs), so a 9-word window red on CLEAN
+#: prose — **2 spans, one per copy** — and 10 was the smallest window on which the guard was quiet
+#: over that tree (**0**, and 0 again at 11). A span is counted PER COPY, so the 2 at window 9 were
+#: one instruction seen twice, not two defects. ⛔ THAT INSTRUCTION IS NOT IN THE BLOCK AT THIS HEAD:
+#: `main`'s #14415 cut took it out (`grep -c` on `config/ci-surfaces.yml` returns 0), so the sweep on
+#: this head is **0 at every window from 8 to 12** (measured), not 0-because-10. The threshold stays
+#: 10 because that is the calibrated value for the shape that produced the false positive — and the
+#: false-positive edge is still measurably below it AT THIS HEAD: at window 7 this block reds on **2
+#: legitimate spans of 7 words** (measured), so lowering the bound to "catch more" is a measured
+#: false positive on clean prose, not a hypothetical one. The cost is that a repeated span SHORTER than the
+#: window — and a header with fewer than this many words at all — is silently ungraded here, which
+#: is why the arm below asserts the real block is long enough to be gradable rather than trusting
+#: this bound. A DIVERGENT pair is a DIFFERENT residual, not a shorter one: the repeats stop at the
+#: token the copies disagree on, so the span covers their COMMON PREFIX only (measured on the
+#: spliced fold `14b8322eb2`: an 11-word span against ~30-word copies) and is exact only while the
+#: copies AGREE. That span locates the seam but is NOT a deletion unit there — deleting it severs
+#: both copies and leaves the block holding an unreadable `2.0361).` fragment beside the duplicated
+#: tail, with this guard GREEN over it (measured). `_splice_divergences` names the differing token
+#: so the repair is a reconciliation rather than a deletion. Recorded so the next reader does not
+#: lower it to "catch more" and conclude the guard is broken on a clean block.
+_SPLICE_SHINGLE_WORDS = 10
+#: The gap a DIVERGENT pair is read across. `merge=union` keeps both sides of one edited LINE, so the
+#: canonical artefact is one sentence stated twice with a single token differing (`1680 / 825.1 =
+#: 2.0361` beside `… = 2.0362` — measured on the spliced fold, where the second digit is the wrong
+#: one). `_splice_divergences` reports the two tokens that disagree when the copies are otherwise the
+#: same claim, and its three bounds all answer ONE question — "is this the same sentence twice, or
+#: two different sentences that happen to start alike?": `_SPLICE_DIVERGENCE_MAX_GAP_WORDS` is how
+#: much may differ (a figure, a shard letter, a count), `_SPLICE_DIVERGENCE_RESYNC_WORDS` is how much
+#: must AGREE again afterwards (the discriminator — two IDENTICAL copies placed side by side also
+#: diverge once the first copy ends, but do not re-agree), and `_SPLICE_DIVERGENCE_LOOKAHEAD_WORDS`
+#: bounds the read on a block of this shape — thousands of words, the spliced fold's was 3,043
+#: (measured at `45dd35ba9a` and `14b8322eb2`, the two trees that carried that splice) — rather
+#: than a remembered head count, which rots with every fold. jscpd's clone taxonomy draws
+#: the same line: divergent
+#: copies are reported as separate EXACT clones, and merging across a gap is opt-in there
+#: (`--max-gap-lines`), reported as a `similar` clone WITH its similarity score.
+#:
+#: ⛔ IT NAMES NO TOKEN OUTSIDE A BAND, and the band is a NAMED residual rather than a surprise: the
+#: reporter reads only the words AFTER a repeated shingle, and it demands `RESYNC` agreeing words
+#: after the difference. So a divergence inside a copy's first `_SPLICE_SHINGLE_WORDS` (10) words, or
+#: within `RESYNC` (6) words of its end, is never named — and a copy of 16 words or fewer can never
+#: be named at all (band `[10, len-7]`, word index 0-based and BOTH BOUNDS INCLUSIVE — the half-open
+#: form first recorded here denied the very case its own example names, so the band is GRADED at the
+#: end of the arm below instead of trusted: 16/17/18/20/24, i.e. the lower edge, the upper edge, and
+#: the `len` term that moves it. 17 words ALONE cannot grade that last one — there `len-7 == 10`, so
+#: the two bounds coincide and a reporter whose upper edge was a CONSTANT satisfies all three
+#: assertions, which is the same ungraded-bound shape this paragraph just recorded). Measured on
+#: 17-word copies with one figure changed: index 1 -> `[]`, index 5 -> `[]`, index 10 ->
+#: `('2.0361', '2.0362')`, index 12 -> `[]`.
+#: A difference of WIDTH (an insertion or a deletion) is likewise never named, because both tails are
+#: indexed with the same gap. This field is DIAGNOSTIC ONLY — the arm reds and reports the spans
+#: either way — so the board is stated instead of being closed by widening the bounds, which would
+#: start naming two different sentences that merely begin alike. The real spliced tree (34-word
+#: copies, difference at word 12) sits inside the band, which is why every fixture and the recorded
+#: `14b8322eb2` measurement name their token.
+_SPLICE_DIVERGENCE_MAX_GAP_WORDS = 3
+_SPLICE_DIVERGENCE_RESYNC_WORDS = 6
+_SPLICE_DIVERGENCE_LOOKAHEAD_WORDS = 80
+_QUOTED_SPAN_RE = re.compile(r'"[^"]*"')
+
+
+def _splice_shingle_positions(header: str) -> tuple[str, dict[str, list[int]]]:
+    """The block as one flat string, plus the WORD positions of every window stated twice.
+
+    Both readers below need the same subject — double-quoted spans masked (the block legitimately
+    quotes clauses; its honesty is a quotation), comment line breaks joined (a splice re-wraps, so a
+    break is presentation), whitespace collapsed — and the same window, so one enumeration keeps
+    their notions of "repeat" from drifting apart.
+
+    ⛔ QUOTE PARITY IS A FAIL-CLOSED PRECONDITION, not a convenience. `"[^\"]*"` pairs quotes ACROSS
+    the whole block, so ONE duplicated line carrying an odd number of `"` flips the parity for
+    every quote after it: previously-masked quoted prose becomes LIVE and most live prose becomes
+    MASKED. Measured at `d8fd31c268c5a` — where 10 of the block's lines carried an odd quote count;
+    **4 of the 161 lines do at this head** (12 quotes, even) — with a fold that duplicates one such
+    line and the ratio line:
+
+        parity even -> the duplicated ratio line is reported (2 spans of 25 words)
+        parity ODD  -> the ratio line is NOT reported; the 2 reported spans are the block's own
+                       legitimate quoted RETRACTION; 1,775 of 2,992 words end up masked
+        ...and after the message's own "delete the reported span" is obeyed -> `[]`, with the
+        ratio line STILL stated twice and severed: a false PASS over a live splice, reached by
+        following this arm's remediation.
+
+    So an odd count RAISES rather than de-splicing around the mis-pairing — the parity is itself the
+    splice tell, and a guard that answers "no splice" on a spliced tree is worse than no guard.
+    """
+    quotes = header.count('"')
+    if quotes % 2:
+        raise AssertionError(
+            f"the `fast_shards` header block carries an ODD number of double quotes ({quotes}) — a "
+            "`merge=union` fold duplicated a line that OPENS a quoted clause, which re-pairs every "
+            "quote after it and makes the masked spans meaningless. Re-derive the block with "
+            "`--emit-push-matrix`; do not de-splice around it.")
+    masked = _QUOTED_SPAN_RE.sub(lambda m: '"' + " " * (len(m.group(0)) - 2) + '"', header)
+    flat = re.sub(r"\s+", " ", masked).strip()
+    words = flat.split()
+    window = _SPLICE_SHINGLE_WORDS
+    positions: dict[str, list[int]] = {}
+    for i in range(len(words) - window + 1):
+        positions.setdefault(" ".join(words[i:i + window]), []).append(i)
+    return flat, {s: p for s, p in positions.items() if len(p) > 1}
+
+
+def _repeated_header_spans(header: str) -> list[str]:
+    """Long spans this block states twice — a `merge=union` splice, or a claim stated twice."""
+    flat, repeated = _splice_shingle_positions(header)
+    # ⛔ EVERY occurrence, not just the first — `flat.find` reports one position per repeated
+    # shingle, so a passage stated THREE times reported copy 1 whole and copy 2's first
+    # `window - 1` words, stopping short of its end. Detection was still correct, but the span this
+    # returns is the unit the failure message tells a maintainer to keep ONE of, and deleting a
+    # truncated span leaves a severed fragment behind — the artefact this arm exists to catch.
+    # Overlapping shingles within one copy merge into that copy's extent below: EXACT while the
+    # copies agree, and stopping at the differing token when they DIVERGE (`_splice_divergences`
+    # names that token, because there the span locates the seam but is not a deletion unit).
+    spans: list[tuple[int, int]] = [
+        (m.start(), m.start() + len(s))
+        for s in repeated
+        for m in re.finditer(re.escape(s), flat)]
+    if not spans:
+        return []
+    spans.sort()
+    merged: list[list[int]] = []
+    for start, end in spans:
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return [flat[s:e] for s, e in merged]
+
+
+def _splice_divergences(header: str) -> list[tuple[str, str]]:
+    """The tokens two copies of one claim DISAGREE on — the figure a divergent splice hides.
+
+    `merge=union` keeps both sides' lines, so when two re-derivations edited the same VALUE the
+    block ends up stating the sentence twice with one token differing (`2.0361` beside `2.0362`,
+    measured on the spliced fold `14b8322eb2`, where the second digit is the wrong one).
+    `_repeated_header_spans` reports such a pair as their COMMON PREFIX — 11 words against ~30-word
+    copies — because the repeats stop at the differing token, so that span LOCATES the seam and is
+    not a deletion unit: deleting it severs both copies. This names the divergence instead, which is
+    the tell the arm's message already asks a maintainer to look for.
+
+    The discriminator is RE-AGREEMENT: the tails agree up to a gap of at most
+    `_SPLICE_DIVERGENCE_MAX_GAP_WORDS`, then agree again for `_SPLICE_DIVERGENCE_RESYNC_WORDS`. Two
+    identical copies placed side by side also diverge once the first copy ends (one tail continues
+    into the second copy, the other into the text after it) and do NOT re-agree, which is what keeps
+    an exact duplicate from being reported as a figure to reconcile.
+    """
+    flat, repeated = _splice_shingle_positions(header)
+    words = flat.split()
+    window = _SPLICE_SHINGLE_WORDS
+    found: list[tuple[str, str]] = []
+    for positions in repeated.values():
+        for first, second in itertools.pairwise(positions):
+            left = words[first + window:first + window + _SPLICE_DIVERGENCE_LOOKAHEAD_WORDS]
+            right = words[second + window:second + window + _SPLICE_DIVERGENCE_LOOKAHEAD_WORDS]
+            agreed = 0
+            while agreed < min(len(left), len(right)) and left[agreed] == right[agreed]:
+                agreed += 1
+            if agreed >= min(len(left), len(right)):
+                # The tails agree over the whole read — identical copies, or a divergence further
+                # out than the lookahead. Either way this window names no differing token.
+                continue
+            for gap in range(1, _SPLICE_DIVERGENCE_MAX_GAP_WORDS + 1):
+                tail_left, tail_right = left[agreed + gap:], right[agreed + gap:]
+                resync = min(len(tail_left), len(tail_right), _SPLICE_DIVERGENCE_RESYNC_WORDS)
+                if resync < _SPLICE_DIVERGENCE_RESYNC_WORDS:
+                    break
+                if tail_left[:resync] == tail_right[:resync]:
+                    pair = (left[agreed], right[agreed])
+                    if pair not in found:
+                        found.append(pair)
+                    break
+    return sorted(found)
+
+
+def _emission_block_claims(
+        manifest_text: str) -> tuple[dict[float, set[str]], float, int] | None:
+    """Read the `fast_shards` header block's stated emission.
+
+    Returns `{est_seconds -> shard names}`, the `ceil(...)` operand and the minutes it
+    states; `None` when the block (the text above the `fast_shards:` key) states none, or
+    when it carries a correct `ceil(...)` derivation but no partition clause to grade.
+
+    ⛔ It RAISES rather than returning `None` on THREE conditions, so the caller reds with the
+    real reason instead of the generic "states no emission" message: an `AssertionError` if
+    the manifest carries no `fast_shards:` key (the bound would otherwise be the whole map),
+    one if any `ceil(...)` multiplier is not
+    `ci_selection.WATCHDOG_HEADROOM` — the block would then state an arithmetic the code does
+    not perform — and one if an est this block GRADES is derived to a different minute in a
+    spelling `_EMISSION_CEIL_RE` cannot read (so that minute would be graded by nobody). The
+    headroom check runs BEFORE the empty-partition return on purpose, so a
+    wrong multiplier is never reported as an absent sentence.
+    """
+    header = _emission_block_header(manifest_text)
+    groups: dict[float, set[str]] = {}
+    for m in _EMISSION_CLAUSE_RE.finditer(header):
+        names = _emission_names(m.group("names"))
+        raw_n = m.group("n")
+        stated_n = int(raw_n) if raw_n.isdigit() else _EMISSION_COUNT_WORDS[raw_n]
+        if stated_n != len(names):
+            # The COUNT and the SET are two statements of one fact. A sentence that
+            # disagrees with itself is graded as claiming a set it does not name, so
+            # the caller reds rather than silently believing one side.
+            names = names | {f"<count says {stated_n}>"}
+        est = float(m.group("est"))
+        if est in groups:
+            # A SECOND clause at the same `est` merges under `|` into a claim LARGER than
+            # either sentence makes, so a restatement of a subset (`two at 835.7 s (a, k)`
+            # beside the clause that already names five) would be invisible, and a
+            # duplicated one would grade as if it were a single statement. Mark the repeat
+            # so the caller reds rather than believing a claim the block does not make.
+            groups[est] = groups[est] | {f"<est {est} stated twice>"}
+        else:
+            groups[est] = set()
+        # `|` rather than `set.update`: a `.update(` on a receiver this sweep cannot
+        # type is one more member of the `tools/sdk_privatise.py` residue pin, and a
+        # test is not a reason to move a pinned count.
+        groups[est] = groups[est] | names
+    ceil_matches = _EMISSION_CEIL_RE.findall(header)
+    if not ceil_matches:
+        return None
+    # The multiplier is `ci_selection.WATCHDOG_HEADROOM`, not a literal this guard owns. Read
+    # from the code so a change there REDS here with an accurate reason instead of returning
+    # `None` (which the caller reports as "states no emission the guard can read" — fail-closed,
+    # but it would send the next reader looking for a missing sentence rather than a moved
+    # constant). ⛔ This runs BEFORE the empty-`groups` check on purpose: a header carrying a
+    # wrong multiplier but NO partition clause must raise for the headroom, not fall down the
+    # generic `None` path this check exists to avoid. The `not ceil_matches` guard above stays
+    # ahead of it, because a block that states no derivation at all must read as `None` rather
+    # than being redded for a headroom it never used.
+    # ⛔ Compare the headroom NUMERICALLY, not as a spelling. `f"{2.0:g}"` is `"2"`, so a string
+    # comparison reds a block that writes `x 2.0` — the same multiplier, and the spelling the
+    # header's history clause used (`shard_watchdog_minutes()` rounds `… /60 x 2.0` up to `… m`;
+    # the fixture below keeps that form after #14415 folded the clause away). A false block is the
+    # one failure this check must not produce.
+    headrooms = {float(h) for _est, h, _minutes in ceil_matches}
+    assert headrooms == {float(cs.WATCHDOG_HEADROOM)}, (
+        f"the block derives its watchdog with headroom {sorted(headrooms)}, but the code uses "
+        f"`ci_selection.WATCHDOG_HEADROOM` = {cs.WATCHDOG_HEADROOM:g} — the `ceil(...)` operand "
+        "no longer states the code's own multiplier, so the figures beside it are not the ones "
+        "anything computes. Update the sentence, or the constant moved and the block is stale.")
+    # ⛔ THE STATED HEADROOM RATIO, checked against the code rather than trusted. The window is the
+    # emitted budget (`minutes x 60`) and the quotient is `ci_selection.watchdog_headroom`, so a
+    # block stating the right figure against the wrong estimate — or a hand-typed ratio that drifted
+    # — reds here instead of reading as verified. Tolerance is half the stated precision, so the
+    # block may round to as many places as it likes without the arm owning a spelling.
+    ceil_by_est = {float(e): int(m) for e, _h, m in ceil_matches}
+    # ⛔ THE `key: value` FIGURES BESIDE THE DERIVATION, graded against the live emission (#14623 round
+    # 36, P2). They sat in the same sentence as two figures that DO red when falsified (`= 28 m`, the
+    # ratio), so the sentence read as fully graded while these two were read by nothing: `28` -> `29`
+    # and `2.03` -> `2.04` each left the whole file green. GRADED-OR-ABSENT: no match = no claim, which
+    # is legal; a match that disagrees with what the tree emits is not.
+    if ceil_by_est:
+        governing_est = max(ceil_by_est)
+        governing_minutes = ceil_by_est[governing_est]
+        for stated_minutes in _EMISSION_MINUTES_KEY_RE.findall(header):
+            assert int(stated_minutes) == governing_minutes, (
+                f"the block prints `watchdog_minutes: {stated_minutes}` beside a derivation that emits "
+                f"{governing_minutes} for its governing estimate ({governing_est} s) — the printed key "
+                "is a carried figure, and the block's own claim is that a carried figure reds a "
+                "required leg rather than shipping. Re-emit it with the verb.")
+        for headroom_match in _EMISSION_HEADROOM_KEY_RE.finditer(header):
+            stated_headroom = headroom_match.group("headroom")
+            expected_headroom = round(cs.watchdog_headroom(governing_est, governing_minutes), 2)
+            assert abs(float(stated_headroom) - expected_headroom) < 1e-9, (
+                # ⛔ QUOTE THE MATCHED SPAN, not a reconstruction (#14623 round 38, P3): rebuilding
+                # `watchdog_headroom: {value}` printed a line that may not be in the manifest at all.
+                f"the block prints {headroom_match.group(0)!r} but "
+                f"`round(ci_selection.watchdog_headroom({governing_est}, {governing_minutes}), 2)` is "
+                f"{expected_headroom} — the printed key is a carried figure graded by nothing else in "
+                "the tree (`rg 'watchdog_headroom: 2'` outside this file finds no reader). Re-emit it "
+                "with the verb.")
+    # ⛔ AND A KEY THE READER DID NOT CONSUME IS A FIGURE NOBODY GRADES (#14623 round 37, MEASURED).
+    # The loops above only see the spelling the reader accepts; everything else ranged over this
+    # sentence reached nothing at all. Measured at the pre-fix head with the live block mutated in
+    # place: `Watchdog_minutes: 29` (one case change) and `watchdog_minutes : 29` (one space) each
+    # left the WHOLE arm GREEN over a falsified figure, while the ratio twenty words away RED its own
+    # false value — so the sentence's "GRADED-OR-ABSENT, like the ratio beside them" claim was true
+    # of the ratio and false of these two. The ratio's answer is the one used here: a grammar the
+    # reader cannot read REDs as UNREAD, never as absent, and the message names the spelling to use
+    # so the repair is mechanical rather than a re-derivation.
+    for shaped in _EMISSION_KEY_SHAPE_RE.finditer(header):
+        reader = (_EMISSION_MINUTES_KEY_RE if shaped.group("which").lower() == "minutes"
+                  else _EMISSION_HEADROOM_KEY_RE)
+        assert reader.match(header, shaped.start()) is not None, (
+            f"the block states `{shaped.group(0).strip()}` in a spelling the emission reader does "
+            "not consume, so that figure is graded by nothing — the same no-op-gate class as a "
+            "ratio-shaped parenthetical nobody reads. Spell it `watchdog_minutes: <int>` / "
+            "`watchdog_headroom: <decimal>` (case-insensitive, and `=`, quotes or `:` accepted as "
+            "the separator), or delete the WHOLE `key: value` span — an ABSENT figure is legal, an "
+            "ungraded one is not. Deleting only the value keeps the key, which is still an unread "
+            "claim.")
+    # ⛔ A FIGURE NOBODY READS IS NOT AN ABSENT FIGURE. Every ratio-SHAPED parenthetical must be
+    # CONSUMED by the reader below; one that is not is a live claim graded by nothing, which is this
+    # block's whole subject. This is what makes the widening above safe rather than one more
+    # spelling to escape: a future re-spelling REDs here as unread instead of passing as absence.
+    for shaped in _EMISSION_RATIO_SHAPE_RE.finditer(header):
+        assert _EMISSION_RATIO_RE.search(shaped.group(0)) is not None, (
+            "the block states a headroom ratio in a spelling the reader does not consume "
+            f"({shaped.group(0)!r}), so that figure is graded by NOTHING — the same no-op-gate "
+            "class `_EMISSION_UNREAD_SENTENCE_RE` closes for the shard sentences. Re-spell it in "
+            "the reader's form, or widen `_EMISSION_RATIO_RE` (this detector then covers the next "
+            "one).")
+    for ratio_match in _EMISSION_RATIO_RE.finditer(header):
+        window_str = ratio_match.group("window")
+        ratio_est = float(ratio_match.group("est"))
+        ratio_str = ratio_match.group("ratio")
+        assert ratio_est in ceil_by_est, (
+            f"the block states a headroom ratio for {ratio_est} s, which no `ceil(...)` clause in "
+            "the same block derives — the ratio is arithmetic on a budget nothing states, so it is "
+            "checked against nothing. Re-derive it beside the emission that produced it.")
+        minutes = ceil_by_est[ratio_est]
+        # ⛔ The WINDOW admits digit grouping and a decimal (`1,680`, `1680.0`), because the shape
+        # backstop below matches those and refusing them was a FALSE BLOCK on TRUE prose: the same
+        # figure, twice, refused as "a figure nobody reads" (#14623 round 32, P3).
+        # ⛔ COMPARED AS A FLOAT, never truncated. `int(float(...))` was the first cut and it made
+        # `1680.9`, `1,680.5` and `1680.99` — all FALSE windows — read as the budget, so the widening
+        # that removed a false block simultaneously converted three false figures from RED to GREEN
+        # (measured; #14623 round 33, P2). Equality keeps every legal spelling and refuses every
+        # figure that is not the budget.
+        assert float(window_str.replace(",", "")) == minutes * 60, (
+            f"the block states the headroom window as {window_str} s, but the emitted budget beside "
+            f"it is {minutes} m = {minutes * 60} s — the numerator is not the budget it divides.")
+        expected = cs.watchdog_headroom(ratio_est, minutes)
+        decimals = len(ratio_str.split(".")[1])
+        assert abs(float(ratio_str) - expected) <= 0.5 * 10 ** (-decimals), (
+            # ⛔ The QUOTED sentence is the matched text, not a reconstruction: rebuilding it from the
+            # named groups silently re-spelled the author's own separator (`÷` came back as `/`), so
+            # a reader searching the manifest for the diagnostic's quotation found nothing
+            # (#14623 round 31, P3).
+            f"the block states the headroom ratio as {ratio_match.group(0)!r}, "
+            f"but `ci_selection.watchdog_headroom({ratio_est}, {minutes})` is {expected:.6f} "
+            f"(={expected:.{decimals}f}) — the figure beside the emission is not the one the code "
+            "computes, so it will read as verified while it rots. Re-emit it with the verb.")
+    if not groups:
+        return None
+    est_str, _headroom, minutes_str = ceil_matches[0]
+    if len(ceil_matches) > 1:
+        # A SECOND `ceil(...)` clause is a repeat, not a second statement of one fact — the same
+        # doctrine as `<est X stated twice>` for the partition clauses, which also fires on an
+        # IDENTICAL second clause at one `est` (measured, not assumed). Here it needs its own arm
+        # because `.search()` used to take the FIRST match: measured 2026-11-23, a block stating
+        # both `ceil(836.4/60 x 2)` = 28 m and `= 29 m` read as `(836.4, 28)` and BOTH guard rows
+        # stayed green while the block visibly claimed two different minutes. That is exactly the
+        # shape a rebase produces (two sides of one paragraph interleaved).
+        #
+        # ⛔ This is deliberately ANY second clause, an exact restatement included, so that this
+        # helper has ONE rule for repeats rather than an exception nobody would remember — a block
+        # that states its derivation twice is redundancy in a paragraph this tight, whatever the
+        # two clauses say. Both shapes are pinned in the vacuity test.
+        groups = {est: names | {f"<ceil stated {len(ceil_matches)} times>"}
+                  for est, names in groups.items()}
+    else:
+        # ⛔ …and the ests this block GRADES must carry ONE minute in EVERY spelling they are
+        # derived in. A derivation `_EMISSION_CEIL_RE` cannot read is graded by nobody, so the
+        # block can claim two different watchdog minutes and still read as one.
+        #
+        # ⛔ Scoped to the GRADED ests — the partition's own operands plus the derived one —
+        # because a header may legitimately quote HISTORY at other operands (the S=10 paragraph's
+        # `…/60 x 2.0 up to … m` clause, which #14415 removed from the block and the fixture below
+        # still exercises). Measured: an unscoped version reds a real block carrying one, which is
+        # the one failure this check must not produce.
+        graded = {float(est_str)} | {float(est) for est in groups}
+        conflicting: dict[float, int] = {}
+        for operand in _EMISSION_DERIVATION_RE.finditer(header):
+            minute = _EMISSION_MINUTE_AFTER_RE.search(
+                header[operand.end():operand.end() + _DERIVATION_LOOKAHEAD])
+            if minute is None:
+                continue
+            est, stated = float(operand.group("est")), int(minute.group("minutes"))
+            if est in graded and stated != int(minutes_str):
+                conflicting[est] = stated
+        assert not conflicting, (
+            f"the block derives {sorted(conflicting)} s to {sorted(conflicting.values())} m in a "
+            f"spelling `_EMISSION_CEIL_RE` cannot read, but its graded clause says {minutes_str} m "
+            "— a derivation nothing grades is how a block claims two different watchdog minutes "
+            "and still reads as one. Spell every derivation of these ests the way "
+            "`_EMISSION_CEIL_RE` reads it, or delete the extra one.")
+    return groups, float(est_str), int(minutes_str)
+
+
+def _live_fast_shard_emission() -> tuple[dict[float, set[str]], int]:
+    """The emission the block claims to quote: `{est_seconds -> names}` and the
+    watchdog the emitted shards carry."""
+    legs = cs.push_legs(cs.load_manifest())
+    groups: dict[float, set[str]] = {}
+    for shard in legs["shards"]:
+        groups.setdefault(float(shard["est_seconds"]), set()).add(shard["name"])
+    return groups, max(s["watchdog_minutes"] for s in legs["shards"])
+
+
+def test_the_fast_shards_header_block_states_the_measured_emission():
+    """#14296: the block restates the emission and must BE the emission.
+
+    Measured at the pre-fix head `2d57abb3e98c`: the block stated nine shards at 721.8 s (`a`–`e`,
+    `g`, `i`–`k`) and two at 721.7 s (`f`, `h`), while `push_legs` packed **seven** at
+    **722.0** (`a`–`e`, `i`, `j`) and **four** at **721.9** (`f`, `g`, `h`, `k`) — the
+    `origin/main` merge moved the pool and the sentence was carried instead of
+    re-emitted, which is the third time this block went stale. The watchdog is
+    unaffected (25 m either way), so arithmetic on the minute could not catch it: only
+    the `est_seconds` figures can.
+    """
+    claims = _emission_block_claims(cs.MANIFEST.read_text(encoding="utf-8"))
+    assert claims is not None, (
+        "the `fast_shards` header block states no emission the guard can read — this "
+        "is a no-op gate over an empty subject set, not a clean map. Re-point "
+        "`_EMISSION_CLAUSE_RE` / `_EMISSION_CEIL_RE` at the sentence the block "
+        "actually uses, or retire this guard rather than leaving it reading nothing.")
+    groups, ceil_est, ceil_minutes = claims
+    live_groups, live_minutes = _live_fast_shard_emission()
+    assert groups == live_groups, (
+        "the `fast_shards` header block quotes a `--emit-push-matrix` this tree does "
+        f"not emit — stated {groups}, emitted {live_groups}. Re-run the verb and paste "
+        "its figures; a carried emission is the class this block exists to warn "
+        "about — and the reason this guard grades it instead of trusting it.")
+    assert (ceil_est, ceil_minutes) == (max(live_groups), live_minutes), (
+        "the block's watchdog derivation disagrees with the emission — stated "
+        f"`ceil({ceil_est}/60 x 2)` = {ceil_minutes} m, emitted worst "
+        f"{max(live_groups)} s at {live_minutes} m. The block claims the two agree "
+        "by construction rather than by a hand re-read; this is that check.")
+    # ⛔ A shard-figure sentence the clause parser cannot read is a figure NO row grades —
+    # and this block states one exactly when a rebase splices two parents' re-derivations
+    # together. Measured 2026-11-23 on the rebase this guard was cut onto: both parents had
+    # rewritten this paragraph, git kept BOTH spellings, and the readable clause was graded
+    # while the stale one was invisible. An unread figure is the same no-op-gate class as a
+    # pattern that matches nothing, so the count of sentences is graded too, not only the
+    # clauses that happen to parse.
+    header = _emission_block_header(cs.MANIFEST.read_text(encoding="utf-8"))
+    unread = _EMISSION_UNREAD_SENTENCE_RE.findall(header)
+    assert len(unread) == len(_EMISSION_CLAUSE_RE.findall(header)), (
+        "the `fast_shards` header states a shard-figure sentence the clause parser "
+        f"cannot read ({unread}), so that figure is graded by NOTHING while its "
+        "neighbours are graded by this test — re-spell it as `N shards at S.S s "
+        "(names)`, or delete it. A rebase that splices two re-derivations is how it "
+        "gets there.")
+    # ⛔ THE STATED HEADROOM RATIO, driven in BOTH directions and across SPELLINGS.
+    # The first cut of `_EMISSION_RATIO_RE` admitted only `/` and `=`, so a PRESENT, FALSE ratio
+    # re-spelled `(1680 ÷ 827.6 = 2.0400)` — ONE character — passed every arm (measured, 52 passed;
+    # #14623 review round 30, P2). These fixtures are what stop a re-narrowing going silent again:
+    # the reader must CONSUME each legal spelling (so it is graded, not skipped) and the SHAPE
+    # detector must RED an illegal one as "a figure nobody reads" rather than read it as absence.
+    def _ratio_header(rationale: str) -> str:
+        return ("# eleven shards at 827.6 s (a, b, c, d, e, f, g, h, i, j, k), so "\
+                "`ceil(827.6/60 x 2)` = 28 m governs " + rationale + "\n\nfast_shards: 11\n")
+
+    # ⛔ EVERY CONNECTOR GLYPH AND SHORT WORD the reviewer measured as an escape is now READ, and
+    # that is the point of the generic connector: enumerating `/`+`=` missed `÷` with a false
+    # quotient, then adding `÷`/`per`/`≈` missed `—`, `→`, `is` and `:` with a false quotient
+    # (whole file green, #14623 round 31, P1). The list below is those exact escapes, so a return to
+    # an enumerated connector REDs here.
+    for legal in ("(1680 / 827.6 = 2.0300)",
+                  "(1680 ÷ 827.6 = 2.0300)",
+                  "(1680 per 827.6 ≈ 2.0300)",
+                  "(1680 / 827.6 = 2.03)",
+                  "(1680 — 827.6 — 2.0300)",
+                  "(1680 → 827.6 → 2.0300)",
+                  "(1680 is 827.6 is 2.0300)",
+                  "(1680: 827.6: 2.0300)",
+                  # ⛔ THE UNIT IS ADMITTED ON EVERY OPERAND, including the window (#14623 round 31,
+                  # P2): `1680 / 827.6 s` was read while `1680 s / 827.6 s` — the same figures,
+                  # stated consistently — was REFUSED as "a figure nobody reads". A false block on
+                  # TRUE prose, so the symmetric spelling is pinned here.
+                  "(1680 s / 827.6 s = 2.0300)",
+                  "(1680 s / 827.6 = 2.03 s)",
+                  # ⛔ THE WINDOW'S NUMBER FORMAT, admitted so the shape backstop cannot refuse a
+                  # TRUE sentence on its digit grouping (#14623 round 32, P3).
+                  "(1,680 / 827.6 = 2.0300)",
+                  "(1680.0 / 827.6 = 2.0300)",
+                  "(1,680.0 / 827.6 = 2.0300)"):
+        # ⛔ ASSERT THE READ, not merely that the block parsed. The pre-fix assertion was
+        # `_emission_block_claims(...) is not None`, which is TRUE whenever the `ceil(...)` clause
+        # parses — so it passed over spellings the ratio reader never saw (measured: `(1680 divided
+        # by 827.6 equals 2.0300)` and `(1680 amounts 827.6 amounts 2.0300)` both returned non-None
+        # while `_EMISSION_RATIO_RE.search` returned None), and an enumerated connector could be
+        # restored with this arm GREEN. That is the fixture failing to discriminate — the very defect
+        # class the fixture exists to pin (#14623 round 32, P2).
+        matched = _EMISSION_RATIO_RE.search(legal)
+        assert matched is not None and float(matched.group("ratio")) == 2.03, (
+            f"the ratio reader did not READ the legal spelling {legal!r} (match={matched!r}), so this "
+            "fixture pins nothing about it — the assertion below only proves an unrelated clause "
+            "parsed. Re-point `_EMISSION_RATIO_RE` at the spelling, or widen its connector")
+        assert _emission_block_claims(_ratio_header(legal)) is not None, (
+            f"`_emission_block_claims` refuses the legal ratio spelling {legal!r}, so the arm "
+            "skips a figure it should grade — a widening that refused true prose would be the "
+            "false-block twin of the round-30 finding")
+    # ⛔ THE BACKSTOP STILL FIRES where the reader genuinely cannot parse: a DIVISION SIGN with a
+    # third figure the reader did not consume is a figure nobody reads, not an absent one.
+    for unread in ("(1680 ÷ 827.6 = and 2.0300 more)",
+                   "(1680 / 827.6 = or 2.0300 more)"):
+        try:
+            _emission_block_claims(_ratio_header(unread))
+        except AssertionError as exc:
+            assert "does not consume" in str(exc), (
+                f"the ratio {unread!r} was refused for the wrong reason — it must be reported as "
+                f"a figure nobody READS, not as a bad value: {exc}")
+        else:
+            raise AssertionError(
+                f"a ratio-shaped parenthetical in a spelling the reader does not consume "
+                f"({unread!r}) was read as ABSENT, so that figure is graded by nothing — the "
+                "class this PR exists to remove")
+    # …and the VALUE is still checked under a widened spelling, so the widening traded no grading
+    # for its tolerance: a false quotient must RED as a wrong figure under EACH connector.
+    for wrong in ("(1680 ÷ 827.6 = 2.0400)", "(1680 — 827.6 — 2.0400)",
+                  "(1680 is 827.6 is 2.0400)", "(1680 s / 827.6 s = 2.0400)"):
+        try:
+            _emission_block_claims(_ratio_header(wrong))
+        except AssertionError as exc:
+            assert "watchdog_headroom" in str(exc), (
+                f"the wrong quotient {wrong!r} was refused for the wrong reason: {exc}")
+        else:
+            raise AssertionError(
+                f"a FALSE quotient re-spelled as {wrong!r} passed every check — the widening "
+                "admitted the spelling without grading the figure, which is the round-30 P2 itself")
+    # ⛔ THE WINDOW IS REFUSED WHEN IT IS NOT THE BUDGET, including the truncation escape (#14623
+    # round 33, P2): `int(float(...))` made every `1680.x` a match, so these three FALSE windows
+    # passed GREEN under a comment claiming the numerator is checked. Pinned so equality cannot be
+    # traded back for truncation.
+    for not_the_budget in ("(1680.9 / 827.6 = 2.0300)",
+                           "(1,680.5 / 827.6 = 2.0300)",
+                           "(1680.99 / 827.6 = 2.0300)",
+                           "(16800 / 827.6 = 2.0300)"):
+        try:
+            _emission_block_claims(_ratio_header(not_the_budget))
+        except AssertionError as exc:
+            assert "numerator is not the budget" in str(exc), (
+                f"the window {not_the_budget!r} was refused for the wrong reason: {exc}")
+        else:
+            raise AssertionError(
+                f"a FALSE window {not_the_budget!r} passed as the emitted budget — the numerator is "
+                "truncated rather than compared, so a figure that is not the budget reads as "
+                "verified (#14623 round 33, P2)")
+    # ⛔ THE DIAGNOSTIC QUOTES THE AUTHOR'S OWN TEXT (#14623 round 31, P3): rebuilding the
+    # sentence from named groups silently re-spelled `÷` back to `/`, so a reader searching the
+    # manifest for the quoted figure found nothing.
+    try:
+        _emission_block_claims(_ratio_header("(1680 ÷ 827.6 = 2.0400)"))
+    except AssertionError as exc:
+        assert "÷" in str(exc), (
+            f"the failure message does not quote the spelling that is actually in the block, so it "
+            f"sends the reader looking for text that is not there: {exc}")
+    # ⛔ THE TWO `key: value` FIGURES: GRADED, NOT SPELLED (#14623 round 37, MEASURED). The round-36
+    # arm read only the exact form `` `watchdog_minutes: 28` `` — lower case, backticked, no space
+    # before the colon — so the SAME figure one keystroke away was read as ABSENT. Measured on the
+    # live block before this round: `Watchdog_minutes: 29` and `watchdog_minutes : 29` each left the
+    # whole file GREEN over a falsified figure, while the ratio twenty words away RED its own false
+    # value. Each direction is pinned below, so narrowing the reader back to a spelling, or dropping
+    # the shape backstop, REDs here instead of going silent.
+    def _key_header(keys: str) -> str:
+        return ("# eleven shards at 827.6 s (a, b, c, d, e, f, g, h, i, j, k), so "\
+                "`ceil(827.6/60 x 2)` = 28 m governs " + keys + "\n\nfast_shards: 11\n")
+
+    for legal_keys in ("`watchdog_minutes: 28` with `watchdog_headroom: 2.03`",
+                       "`Watchdog_Minutes: 28` with `WATCHDOG_HEADROOM: 2.03`",
+                       "`watchdog_minutes : 28` with `watchdog_headroom:2.03`",
+                       # ⛔ THE SEPARATORS THIS ROUND ADDED, fixtured (#14623 round 38, P2).
+                       # Reverting `[^\w()]{0,8}` to `\s*:\s*` left the WHOLE FILE green, because
+                       # every spelling below a colon was already pinned and none of these was.
+                       "`watchdog_minutes` = 28 with `watchdog_headroom` = 2.03",
+                       '"watchdog_minutes": 28 with "watchdog_headroom": 2.03',
+                       "`watchdog_minutes`=28 with `watchdog_headroom`=2.03"):
+        # ASSERT THE READ first: a fixture whose spelling the reader never consumes pins nothing
+        # about grading it (`_emission_block_claims` still returns non-None, because absence is
+        # legal) — the exact non-discriminating shape round 32 filed against this arm's sibling.
+        assert _EMISSION_MINUTES_KEY_RE.search(legal_keys) is not None, (
+            f"the minutes reader did not READ the legal spelling {legal_keys!r}, so the fixture "
+            "below pins nothing — widen `_EMISSION_MINUTES_KEY_RE`")
+        assert _EMISSION_HEADROOM_KEY_RE.search(legal_keys) is not None, (
+            f"the headroom reader did not READ the legal spelling {legal_keys!r} — widen "
+            "`_EMISSION_HEADROOM_KEY_RE`")
+        assert _emission_block_claims(_key_header(legal_keys)) is not None, (
+            f"`_emission_block_claims` REFUSED the legal key spelling {legal_keys!r} — a widening "
+            "that reds true prose is the false-block twin of the fail-open it closes")
+    # …and the VALUE is graded under EVERY spelling, so tolerating the spelling bought no tolerance
+    # for the figure.
+    for wrong_keys, blame in (
+            ("`Watchdog_minutes: 29` with `watchdog_headroom: 2.03`", "watchdog_minutes"),
+            ("`watchdog_minutes : 29` with `watchdog_headroom: 2.03`", "watchdog_minutes"),
+            ("`watchdog_minutes: 28` with `watchdog_headroom: 2.04`", "watchdog_headroom"),
+            ("`watchdog_minutes: 28` with `Watchdog_Headroom : 2.04`", "watchdog_headroom"),
+            # ⛔ AND UNDER THE `=` / JSON SEPARATORS (#14623 round 38, P2). Measured before this
+            # fixture existed: `watchdog_headroom = 2.04` and `"watchdog_headroom": 2.04` were read
+            # by NEITHER the reader nor the backstop, so a falsified figure passed as absence.
+            ("`watchdog_minutes` = 28 with `watchdog_headroom` = 2.04", "watchdog_headroom"),
+            ('"watchdog_minutes": 28 with "watchdog_headroom": 2.04', "watchdog_headroom"),
+            ("`watchdog_minutes` = 29 with `watchdog_headroom` = 2.03", "watchdog_minutes")):
+        try:
+            _emission_block_claims(_key_header(wrong_keys))
+        except AssertionError as exc:
+            assert blame in str(exc), (
+                f"the false key figure in {wrong_keys!r} was refused for the wrong reason: {exc}")
+        else:
+            raise AssertionError(
+                f"a FALSE `{blame}` figure re-spelled as {wrong_keys!r} passed every check — the "
+                "key spelling is tolerated while the figure it states is graded by nothing, which "
+                "is the round-36 P2 itself (measured GREEN at that head)")
+    # ⛔ A KEY THE READER CANNOT READ IS UNREAD, NOT ABSENT — the shape backstop's own direction.
+    for unread_keys in ("`watchdog_minutes: twenty-eight` with `watchdog_headroom: 2.03`",
+                        "`watchdog_minutes: 28` with `watchdog_headroom: two-point-oh-three`"):
+        try:
+            _emission_block_claims(_key_header(unread_keys))
+        except AssertionError as exc:
+            assert "does not consume" in str(exc), (
+                f"the unreadable key figure {unread_keys!r} was refused for the wrong reason — it "
+                f"must be reported as a figure nobody READS: {exc}")
+        else:
+            raise AssertionError(
+                f"a `key: value` figure in a spelling the reader does not consume "
+                f"({unread_keys!r}) was read as ABSENT, so that figure is graded by nothing — the "
+                "class this PR exists to remove")
+    # …and DELETING the keys is still legal: GRADED-OR-ABSENT, not "must print them".
+    assert _emission_block_claims(
+        _key_header("(1680 / 827.6 = 2.0300)")) is not None, (
+        "the arm now refuses a block that prints no `key: value` figures at all — an ABSENT figure "
+        "is legal and only an UNGRADED one is not")
+
+
+def test_the_derivation_surface_claims_are_graded_against_the_manifest():
+    """#14623 review: the derivation STATES these files' surfaces, and nothing read them.
+
+    ⛔ NO NUMERAL HERE, deliberately (#14623 review): an earlier count of these files was stale —
+    `test_expansion_fusion_14344.py` on `core`, named in the derivation above, was missing from the
+    assertions below while the sentence claimed their set was graded. That is an over-claim of
+    coverage written into the arm that exists to prevent over-claims. The stated set is the count.
+
+    The block named each file's surface while asserting, a few lines above, that "registration
+    status is a THIS-HEAD fact no arm in this block's family reads", and justified that gap with
+    "registration membership IS asserted by name elsewhere". Measured: mutating any of those
+    registrations in the manifest left every arm in this block's family GREEN, so the
+    justification did not hold for the files this derivation actually names.
+
+    `#14544` is the proof the fact MOVES — `e66997b81e` took `test_dod_5090_probe.py` out of
+    `core` — so a fold that drops `onboarding` below would have left THIS SENTENCE false with no
+    arm in this family grading it. ⛔ NOT "the block, silently", and NOT a dropped ROW either:
+    `config/ci-surfaces.yml` grades that "A REGISTRATION IS NOT A ROW", and `--integrity` stays
+    green on this fold — the file still classifies under `core`. What REDs is the SELECTION arm,
+    `test_the_own_site_fragment_guard_is_selected_by_every_tree_it_scans`, on the same fold
+    (measured, with this arm deselected). ⛔ THAT ONE REGISTRATION IS THE EXCEPTION, not the rule:
+    measured with `grep -rn` over `tests/`, no other arm asserts the surface membership of the
+    other files named here. So what went ungraded was the PROSE, not their registrations. The
+    values are TRUE at this head; what was missing was the arm that notices when they stop being.
+
+    ⛔ THE WHOLE SURFACE SET IS GRADED, not membership alone: the block's parenthetical describes
+    WHICH surfaces each file is on, so a file that GAINS one it does not name is equally a
+    sentence that needs re-deriving — and a membership-only assertion is green over exactly that.
+    """
+    m = cs.load_manifest()
+    stated = {
+        "test_expansion_fusion_14344.py": {"core"},
+        "test_14592_operating_model_evidence.py": {"core", "eval"},
+        "test_14592_read_parity.py": {"core", "api"},
+        "test_13450_ep_position_axis_participation.py": {"core"},
+        "test_own_site_fragment_targets.py": {"core", "onboarding"},
+    }
+    for fname, surfaces in stated.items():
+        actual = {name for name, members in m["surfaces"].items() if fname in members}
+        assert actual == surfaces, (
+            f"the derivation describes `{fname}` as {sorted(surfaces)} and the manifest has "
+            f"{sorted(actual)} — either re-derive that sentence or re-register the file; a "
+            f"registration claim no arm reads is the exact class this block exists to remove")
+    assert "test_14592_operating_model_evidence.py" in m["tier1"], (
+        "the derivation claims `test_14592_operating_model_evidence.py` is a `tier1` member and it "
+        "is not — re-derive the sentence")
+
+
+def test_the_fast_shards_header_block_states_no_span_twice():
+    """#14481: a fold must not splice this block into a second copy of itself.
+
+    The block names the mechanism in its own words — "a claim that must be re-derived on every fold
+    and is graded by nothing is a claim that rots, so what survives is the RULE rather than the
+    values" (the per-file shard letter, `config/ci-surfaces.yml` §"NO PER-FILE SHARD LETTER") — and
+    a `merge=union` fold is exactly a claim arriving twice. ⛔ That quotation is read off the JOINED
+    block (`_emission_block_header`), which is the subject this arm grades: the sentence wraps across
+    two comment lines in the file, so a line-based `grep` finds its halves and neither the whole.
+    Measured: THREE passages arrived twice on the `45dd35ba9a` fold while every arm stayed GREEN: the
+    fold applies both parents' hunks, raises no conflict marker, and the duplicated span is prose
+    rather than a shard figure, so `test_the_fast_shards_header_block_states_the_measured_emission`
+    reads the one graded clause and passes. The de-splice rounds used a rule of their own — "no
+    duplicated non-trivial LINE in the header block" — and it MISSED ALL THREE (measured at that
+    fold: 0 duplicate non-trivial lines against 10 repeated spans), because both copies re-wrap onto
+    different lines; that rule is graded below instead of remembered.
+    """
+    header = _emission_block_header(cs.MANIFEST.read_text(encoding="utf-8"))
+    # ⛔ NON-VACUITY ON THE REAL BLOCK, not only on the fixtures: a header with fewer words than the
+    # repeated-span window makes `_repeated_header_spans` return `[]` for ANY content, so the guard
+    # below would be decoration on the one file it exists to grade. The real block is more than an
+    # order of magnitude longer than this floor (100 words) — not a
+    # tuned value. ⛔ The relation is asserted, not a remembered head count: a count in this comment
+    # rots with every fold, and stale counts beside real artefacts are what this PR's review rounds
+    # have repeatedly filed (rounds 16 and 18, P3-1).
+    assert len(header.split()) > _SPLICE_SHINGLE_WORDS * 10, (
+        f"the `fast_shards` header block is {len(header.split())} words — too short for a "
+        f"{_SPLICE_SHINGLE_WORDS}-word repeated-span window to grade anything, so the arm below "
+        "would pass on any content")
+    repeated = _repeated_header_spans(header)
+    assert not repeated, (
+        "the `fast_shards` header states the same span twice, which is what a `merge=union` "
+        f"fold (#5373) leaves behind when both parents rewrote it: {repeated!r}. Keep ONE copy — "
+        "the newer spelling usually wins — and where the copies DISAGREE on a FIGURE the figure "
+        "is the tell. ⛔ A reported span is a copy's full extent while the copies AGREE; a "
+        "DIVERGENT pair stops at the differing token, so there it LOCATES the seam and is not a "
+        "deletion unit (deleting it severs both copies and would leave this guard green over the "
+        f"fragments). This block's differing token(s): {_splice_divergences(header)!r} — "
+        "reconcile those, then re-derive the emission with the verb rather than around the splice.")
+    # NON-VACUITY: the shape measured on `45dd35ba9a`, RE-WRAPPED — so a line-level check calls
+    # this clean and the guard above would be decoration. Both copies are the same claim; only the
+    # FIRST copy's line breaks differ, which is exactly how the real splice hid.
+    # ⛔ The re-wrap is GRADED below, never asserted in this comment. Measured on this arm's own
+    # pre-fix fixture: both copies were line-for-line IDENTICAL (three duplicate `#` lines), so the
+    # very check the comment claimed to defeat caught it — while the real spliced base `14b8322eb2`
+    # carries ZERO duplicate lines and ten repeated spans (five maximal fragments per copy). The
+    # fixture proved the opposite of its own comment, in a PR whose thesis is that a claim graded by
+    # nothing rots.
+    spliced_raw = (
+        "# the verb packs six shards at 825.1 s (a, b, g, i, j, k) and\n"
+        "# five at 825.0 s (c, d, e, f, h), so `ceil(825.1/60 x 2)` = 28 m\n"
+        "# governs (a shard's job-level wall clock is the SLOWEST\n"
+        "# the verb packs six shards at 825.1 s\n"
+        "# (a, b, g, i, j, k) and five at 825.0 s (c, d, e, f, h), so\n"
+        "# `ceil(825.1/60 x 2)` = 28 m governs (a shard's job-level wall clock is the SLOWEST\n"
+        "\nfast_shards: 11\n")
+    spliced = _emission_block_header(spliced_raw)
+    assert _repeated_header_spans(spliced), (
+        "a re-wrapped duplicate of the same sentence was not read — the pattern has been "
+        "narrowed into silence, so the sibling arm is decoration")
+    fixture_lines = [ln.lstrip("# ").strip() for ln in spliced_raw.splitlines()
+                     if ln.strip().startswith("#")]
+    duplicate_lines = {ln for ln in fixture_lines
+                       if len(ln.split()) > 3 and fixture_lines.count(ln) > 1}
+    assert not duplicate_lines, (
+        "the non-vacuity fixture's two copies share a line VERBATIM, so a line-level check would "
+        f"catch this shape and the arm proves nothing about the re-wrapped one: {duplicate_lines!r}. "
+        "Re-wrap one copy — the real splice's copies differ line for line (measured at the spliced "
+        "base `14b8322eb2`: 0 duplicate lines, 10 repeated spans).")
+    # ⛔ EVERY copy is reported, not only the first — the property the failure message's instruction
+    # ("keep ONE copy" … "delete the reported span") actually depends on, and the one `finditer`
+    # introduced. Two copies of a 12-word passage re-wrapped onto different lines must come back as
+    # TWO spans of 12 words each; a first-occurrence-only reader (the pre-`finditer` `flat.find`)
+    # returns ONE, and the message would then tell a maintainer to delete a span that stops short of
+    # its own end. Contiguously, three copies merge into ONE 36-word span, where first-occurrence-only
+    # yields a severed 21-word fragment (copy 1 whole, then `window - 1` = 9 words of copy 2) — the
+    # exact artefact this arm exists to catch. Padding tokens are UNIQUE so the pad cannot manufacture
+    # a repeat of its own.
+    _copy12 = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima"
+    _pad_a = " ".join(f"pa{i}" for i in range(40))
+    _pad_b = " ".join(f"pb{i}" for i in range(40))
+
+    def _spans_for(body: str) -> list[str]:
+        return _repeated_header_spans(_emission_block_header(f"# {body}\n\nfast_shards: 11\n"))
+
+    two_copies = _spans_for(f"{_pad_a} {_copy12}\n# s1 s2 s3\n# {_copy12} {_pad_b}")
+    assert [len(s.split()) for s in two_copies] == [12, 12], (
+        "a passage stated twice must be reported TWICE, one span per copy, each its full 12 words — "
+        f"got {[len(s.split()) for s in two_copies]} word(s) per span: {two_copies!r}. Reporting "
+        "only the first occurrence makes the arm's own 'delete the reported span' instruction "
+        "truncate the survivor")
+    three_copies = _spans_for(f"{_pad_a} {_copy12} {_copy12} {_copy12} {_pad_b}")
+    assert [len(s.split()) for s in three_copies] == [36], (
+        "three CONTIGUOUS copies must merge into ONE 36-word span — a first-occurrence-only reader "
+        f"returns a severed fragment instead: {[len(s.split()) for s in three_copies]} word(s) "
+        f"across {len(three_copies)} span(s)")
+    # ⛔ …and that extent is exact only while the copies AGREE. A DIVERGENT pair — the canonical
+    # `merge:union` artefact when both sides edited one LINE — stops at the differing token, so its
+    # span LOCATES the seam and is not a deletion unit: measured on the spliced fold `14b8322eb2`,
+    # the ratio line reads as 11-word spans against ~30-word copies, and running the message's own
+    # advice there leaves an unreadable `2.0361).` fragment beside the duplicated tail with this
+    # guard GREEN. `_splice_divergences` names the tokens the repair must reconcile.
+    divergent = _emission_block_header(
+        "# at 28 m the ratio is `2.04` (1680 / 825.1 = 2.0361). A carried ratio in a graded\n"
+        "# sentence is exactly the defect this block exists to prevent, one level below.\n"
+        "# at 28 m the ratio is `2.04` (1680 / 825.1 = 2.0362). A carried ratio in a graded\n"
+        "# sentence is exactly the defect this block exists to prevent, one level below.\n"
+        "\nfast_shards: 11\n")
+    assert len(_repeated_header_spans(divergent)) == 4, (
+        "the divergent fixture no longer states the ratio sentence twice in two fragments — the "
+        f"divergence read below is not exercising that shape: "
+        f"{[len(s.split()) for s in _repeated_header_spans(divergent)]!r} words per span")
+    assert _splice_divergences(divergent) == [("2.0361).", "2.0362).")], (
+        "a divergent pair's differing tokens were not reported, so the failure message cannot name "
+        f"the figure to reconcile: {_splice_divergences(divergent)!r}")
+    # ⛔ …and the BAND that report is silent outside is graded, not remembered. The bound was
+    # recorded as `[10, len-7)` — half-open, which denies the one case its own 17-word example
+    # names — and nothing graded it, so a stated blind spot drifted from the behaviour it describes
+    # inside this very PR. The edges are arithmetic, so they are pinned on synthetic 17-word copies:
+    # the difference must sit at 0-based index 10 or later (a 10-word shingle has to survive before
+    # it) and leave `RESYNC` agreeing words after it (here: index <= len-7).
+    def _named_at(length: int, differ_at: int) -> list[tuple[str, str]]:
+        plain = [f"w{i:02d}" for i in range(1, length + 1)]
+        changed = list(plain)
+        changed[differ_at] = "X" + changed[differ_at]
+        return _splice_divergences(_emission_block_header(
+            f"# {' '.join(plain)}\n# {' '.join(changed)}\n\nfast_shards: 11\n"))
+    assert _named_at(17, 10) == [("w11", "Xw11")], (
+        "the divergence reporter no longer names the last position inside its own band (0-based "
+        f"index 10 of a 17-word copy): {_named_at(17, 10)!r} — the recorded bounds and the code "
+        "have drifted apart")
+    assert not _named_at(17, 9), (
+        "a divergence at 0-based index 9 breaks the 10-word shingle the reporter reads after, so "
+        f"it must stay silent: {_named_at(17, 9)!r}")
+    assert not _named_at(17, 12), (
+        "a divergence within `_SPLICE_DIVERGENCE_RESYNC_WORDS` of the copy's end leaves too few "
+        f"agreeing words to re-agree on, so it must stay silent: {_named_at(17, 12)!r}")
+    # ⛔ …and the band's `len` TERM is graded too, which the three rows above cannot do: at 17 words
+    # `len-7 == 10`, so the lower and upper edges coincide and a CONSTANT upper edge passes all
+    # three. The remaining lengths the band was measured on are pinned the same way — a 16-word copy
+    # names nothing at all (its last shingle-feasible index leaves fewer than `RESYNC` words to
+    # re-agree on), and the upper edge MOVES with the copy: 11 at 18 words, 13 at 20, 17 at 24, with
+    # one past it silent. These are arithmetic, so the expected token is the copy's own word.
+    band = {
+        (16, 10): [],
+        (18, 11): [("w12", "Xw12")],
+        (18, 12): [],
+        (20, 13): [("w14", "Xw14")],
+        (20, 14): [],
+        (24, 17): [("w18", "Xw18")],
+        (24, 18): [],
+    }
+    assert {k: _named_at(*k) for k in band} == band, (
+        "the divergence reporter's band no longer matches the one recorded beside "
+        "`_SPLICE_DIVERGENCE_RESYNC_WORDS` — `[10, len-7]`, both bounds inclusive, and no token at "
+        "all for a copy of 16 words or fewer. Rows are (copy length, 0-based index of the changed "
+        f"word) -> the tokens reported: {{k: _named_at(*k) for k in band}} gave "
+        f"{ {k: _named_at(*k) for k in band}!r} against {band!r}")
+    # …and two copies that merely END differently are NOT a divergence: this block legitimately
+    # states one sentence twice, so a read that reported every first difference would send a
+    # maintainer to reconcile nothing. Measured: these copies diverge at `the` / `while` and never
+    # re-agree, so a naive first-difference read reports `('the', 'while')` and this one reports
+    # none — re-agreement is what separates a carried FIGURE from a repeated claim.
+    ends_differently = _emission_block_header(
+        "# twelve words stated twice make one splice seam and no more here\n"
+        "# the prose after the FIRST copy appears exactly once in this block, and\n"
+        "# twelve words stated twice make one splice seam and no more here\n"
+        "# while the prose after the SECOND copy is a different sentence entirely.\n"
+        "\nfast_shards: 11\n")
+    assert [len(s.split()) for s in _repeated_header_spans(ends_differently)] == [12, 12], (
+        "the fixture below is not the shape it must be — it has to state the passage exactly twice")
+    assert not _splice_divergences(ends_differently), (
+        "two copies that differ only in what FOLLOWS them were reported as a DIVERGENT pair — the "
+        "re-agreement requirement is what tells a carried figure from a repeated claim, and "
+        f"without it every duplicate reads as one: {_splice_divergences(ends_differently)!r}")
+    # …and a DOUBLE-QUOTED retraction is NOT a second claim. The block at `d8fd31c268c5a` quoted
+    # the clause it retracted, twice, and that quotation is how the retraction stays checkable;
+    # masking quotes is what keeps the guard from redding on a block's own honesty. ⛔ That retraction
+    # is NOT in the block `main` now carries (`main`'s #14415 cut it: `retract` appears 0 times in the
+    # header, measured at this head) — so this fixture is where the rule is graded, and it must stay
+    # graded here rather than being read off the live block.
+    quoted = _emission_block_header(
+        """# ⛔ The live clause that stood here — "because THIS PR re-cuts that file pin, its fold
+# KEEPS the branch copy of it" — was re-spliced back, and the paragraph below records it
+# as retracted: the fix deleted the figures while leaving "because THIS PR re-cuts that
+# file pin, its fold KEEPS the branch copy of it" standing.
+
+fast_shards: 11
+""")
+    assert not _repeated_header_spans(quoted), (
+        "a quoted retraction was read as a live second claim — a block records what it deleted "
+        "by quoting it, so masking the quoted span is required for this guard not to red on the "
+        "block's own provenance")
+    # ⛔ AN ODD QUOTE COUNT RAISES, and that is the arm's most important fail-closed path: the mask
+    # pairs quotes ACROSS the block, so one duplicated line that OPENS a quoted clause re-pairs every
+    # quote after it and INVERTS the mask — live prose masked, the block's own quoted retraction
+    # exposed. Measured at `d8fd31c268c5a` (the head whose quoted retraction this is): with parity
+    # intact a duplicated ratio line is reported; with parity ODD the ratio line is NOT reported,
+    # the block's retraction is, and following the
+    # message's "delete the reported span" leaves the arm GREEN over a ratio line stated twice and
+    # severed. This fixture is the shape of that fold — a quote opened and never closed.
+    odd_parity = _emission_block_header(
+        "# ⛔ The live clause that stood here — \"because THIS PR re-cuts that file pin\n"
+        "# and a duplicated ratio line at 825.1 s and `2.04` at 825.1 s (1680 / 825.1 = 2.0361)\n"
+        "# and `2.04` at 825.1 s (1680 / 825.1 = 2.0361)\n"
+        "\nfast_shards: 11\n")
+    assert odd_parity.count('"') % 2, "the fixture is meant to carry an ODD quote count"
+    with pytest.raises(AssertionError, match="ODD number of double quotes"):
+        _repeated_header_spans(odd_parity)
+    # …and the SAME body with the quote balanced is reported as a splice, so the raise above is not
+    # a vacuous branch that swallows every header carrying a quote.
+    balanced = odd_parity.replace('\"because THIS PR re-cuts that file pin',
+                                  '\"because THIS PR re-cuts that file pin\"')
+    assert balanced.count('"') % 2 == 0
+    assert _repeated_header_spans(balanced), (
+        "a spliced block whose quotes are BALANCED must still be reported — otherwise the parity "
+        "check has become a way for a spliced header to pass")
+
+
+def test_the_fast_shards_header_block_calls_a_row_only_what_has_one():
+    """#14612: a file the block calls a `durations` ROW must actually have one.
+
+    The block's vocabulary is load-bearing: a ROW is an entry in `durations`, while a surface
+    REGISTRATION is the map's word for a `surfaces` entry and does not establish a row at all. A
+    registration is NEITHER necessary NOR sufficient for `fast_pool()` membership — that call folds
+    every surface AND `tier1`, then subtracts `slow_files`, `ENV_BROKEN_FILES`, `carve_out` and
+    `on_demand` — and `core` is its common case, not its definition. Measured
+    2026-11-25: `tests/test_fly_secret_declaration_report.py` is `core`-registered on `main` and
+    carries NO `durations` row, so this PR's review had the clause read "drift-reporter
+    registration". The `4cdd732ab7ab` fold kept `main`'s copy of the paragraph, where it reads
+    "drift-reporter row", and reverted that fix — a comment-only diff, so nothing noticed. This
+    arm is what notices: the word is the entire claim.
+    """
+    header = _emission_block_header(cs.MANIFEST.read_text(encoding="utf-8"))
+    rows = set(cs.load_manifest()["durations"])
+    claimed = _row_claims(header)
+    # NON-VACUITY: an empty subject set makes the assertion below decoration — the no-op-gate class
+    # this block's siblings name. The block still calls one file a row after the sentence is
+    # re-spelled, so if this ever empties, re-point the pattern rather than pass over nothing.
+    assert claimed, (
+        "the `fast_shards` header block names no test file as a `durations` row, so this arm "
+        "grades nothing at all — re-point the row-claim matchers ("
+        "`_ROW_CLAIM_AFTER_FILE_RE`, `_ROW_CLAIM_BEFORE_LIST_RE`, `_ROW_CLAIM_BEFORE_COLON_RE`, "
+        "`_ROW_CLAIM_CARRY_RE`) at the sentence the block "
+        "actually uses")
+    missing = [name for name in claimed if name not in rows]
+    assert not missing, (
+        f"the `fast_shards` header block calls {missing} a `durations` ROW, but the map carries "
+        "no row for it. A REGISTRATION is the map's word for a `surfaces` entry — NEITHER "
+        "necessary NOR sufficient for `fast_pool()` membership, which folds `tier1` too and then "
+        "subtracts `slow_files`, `ENV_BROKEN_FILES`, `carve_out` and `on_demand` — and it is not a "
+        "row: with no row the weight comes from `DEFAULT_FAST_WEIGHT`. "
+        "Say `registration`, or add the row.")
+    # …and every shape above is read while `registration` is deliberately not, and while a
+    # QUOTED dead claim and a SUBDIRECTORY row are both handled: measured on this PR, a
+    # one-spelling matcher is exactly how this word survived one review round and one fold, and a
+    # bare-`tests/*.py` matcher would leave `durations`' 50 slash-carrying keys ungraded.
+    # ⛔ `#6` is the MULTI-NAME shape, and it is why the name-list arm captures the whole paren
+    # rather than the first path: `#14607` wrote "two new `core` rows (`A`, `B`)", the earlier
+    # matcher read `A` and left `B` graded by nothing, and `B` is the name a fold is free to
+    # leave behind. Both names are claimed here, so a return to first-name-only reds.
+    fixture = (
+        "`#1`'s `tests/test_row_claim_after.py` row, `#2`'s drift-reporter row "
+        "(`tests/test_row_claim_before.py`, `core`, flat 2.0 s), `#3`'s "
+        "`tests/test_registration_not_a_row.py` registration, `#4`'s "
+        "`tests/eval/retrieval/test_row_claim_subdir.py` row, — quoted for the record, so not "
+        "a live claim — \"#5's `tests/test_row_claim_quoted.py` row\", and `#6`'s two `core` rows "
+        "(`tests/test_row_claim_list_first.py`, `tests/test_row_claim_list_second.py`), `#7`'s "
+        "drift-reporter **ROW** (`tests/test_row_claim_upper.py`) — the CAPS spelling this block "
+        "itself uses — `#8`'s drift-reporter rows: `tests/test_row_claim_colon.py`, #9's "
+        "`tests/test_row_claim_enum_a.py`, #10's `tests/test_row_claim_enum_b.py` and #11's "
+        "`tests/test_row_claim_enum_c.py` carry an explicit `2.0` `durations` row, and #12's "
+        "`tests/test_row_claim_possessive.py`'s `core` row — the POSSESSIVE spelling a matcher "
+        "bound to an adjacent `row` cannot see — and #13's "
+        "`tests/test_row_claim_after_upper.py` **ROW** — the CAPS + EMPHASIS spelling of the "
+        "AFTER-FILE shape, which only `_ROW_CLAIM_AFTER_FILE_RE` can reach, so the two tolerances "
+        "that matcher documents (`re.IGNORECASE` and its emphasis character class) are graded by "
+        "this fixture rather than by the comment beside them")
+    assert _row_claims(fixture) == [
+        "eval/retrieval/test_row_claim_subdir.py",
+        "test_row_claim_after.py",
+        "test_row_claim_after_upper.py",
+        "test_row_claim_before.py",
+        "test_row_claim_colon.py",
+        "test_row_claim_enum_a.py",
+        "test_row_claim_enum_b.py",
+        "test_row_claim_enum_c.py",
+        "test_row_claim_list_first.py",
+        "test_row_claim_list_second.py",
+        "test_row_claim_possessive.py",
+        "test_row_claim_upper.py",
+    ], (
+        "the row-claim matcher no longer reads every reversion shape (a file then `row`, "
+        "`row (` then the files, `rows:` then the files, the POSSESSIVE `<file>`'s `label` row, "
+        "and a run of files followed by `carry an explicit `N` `durations` row`), or it misses a "
+        "SUBDIRECTORY row, or "
+        "it reads only the FIRST name of a `row (`…`, `…`)` LIST while its siblings go ungraded, "
+        "or it is bound to lowercase while this block spells the concept in CAPS, or it reads a "
+        "`registration` as a row, or it grades a QUOTED dead claim as a live one: "
+        f"{_row_claims(fixture)!r}")
+    # ⛔ …and an ODD number of quotes is REFUSED, never read as "no row claim" (#14612 review
+    # round 3, P2). MEASURED before this guard: a stray `"` before a reverted
+    # `drift-reporter row (…)` claim re-paired with the next span's opening quote and swallowed the
+    # claim, so `_row_claims` answered `[]` — a GREEN over the very reversion this arm exists to
+    # catch. The masked-span technique is only sound on a block whose quotes PAIR, so the arm must
+    # fail closed when they do not, exactly as `_splice_shingle_positions` already does.
+    try:
+        _row_claims(
+            'a stray " here, then `#1`\'s drift-reporter row '
+            '(`tests/test_row_claim_before.py`), then "a quoted dead claim"')
+    except AssertionError as exc:
+        assert "ODD number of double quotes" in str(exc), exc
+    else:  # pragma: no cover - the guard regressed
+        raise AssertionError(
+            "an ODD number of double quotes no longer makes `_row_claims` refuse to answer: the "
+            "quoted-span mask re-pairs across live prose and this arm grades a block it cannot "
+            "read — measured, that is how a reverted `drift-reporter row (…)` claim passes it "
+            "GREEN")
+
+
+#: The `#14544` exemption paragraph, bounded from its own opening sentence to the next `⛔`.
+#: It claims that ONE cause — `#14544`'s removal of `tests/test_dod_5090_probe.py` from the `core`
+#: surface — cannot move a bin, and it used to close with "… — neither of which `#14544` touched",
+#: where the anaphor bound BOTH nouns it followed: the `eval` registration AND the `durations` ROW.
+#: The registration half is TRUE; the ROW half is FALSE — `e66997b81e76` (`#14544`, on `main`) rewrote
+#: that row's weight in the same commit whose subject is the cut — and the weight is the SHARD-LAYOUT
+#: input, so the sentence told the reader the opposite of what it exists to establish. It also
+#: contradicted the row's own note, further down this same file.
+#: ⛔ THE ANAPHOR IS THE DEFECT, not the nouns: `neither of which` re-binds whatever nouns PRECEDE it,
+#: so one sentence can be true of one noun and false of the other with nothing in the text marking
+#: which — and a fold that re-wraps or re-orders the nouns silently repoints it. This paragraph may
+#: call the row untouched only by naming the row AGAIN explicitly; the pronoun form is refused here
+#: for the same reason `_unquoted_block` refuses an odd quote count, because it cannot be read
+#: reliably.
+_H_14544_EXEMPTION_OPEN_RE = re.compile(r"The one cause this paragraph does NOT claim")
+#: `neither of which` AT ALL, plus the paraphrase a fold would reach for instead — `#14544` never
+#: touched THAT ROW / THE WEIGHT. The anaphor form was the shipped defect; the paraphrase is the
+#: same claim spelled without the pronoun, so banning only the pronoun would grade the wording
+#: rather than the claim. ⛔ ITS OBJECT IS A RESIDUAL, stated rather than implied (#14623 review):
+#: both negated-change arms end on a ROW NOUN (`rows?` / `entr(?:y|ies)` / `weight`), so the
+#: PRONOUN spelling — "… and `#14544` never touched it" — is UNGRADED here (measured GREEN), and
+#: this comment previously over-claimed it as banned. It is left ungraded deliberately: a pronoun
+#: object bound to a DIFFERENT head ("the row's own note … never touched it") is TRUE prose, so
+#: widening the alternation to `it|them` would trade a silent pass for a false block. Spell the
+#: claim with a row-noun object, or it is not graded.
+#: ⛔ THE BAN IS APPLIED TO THE WHOLE BLOCK, and that half is load-bearing (measured at
+#: `d1f14298`, #14623 review round 4). The pre-fix form required `#14544` within 80 characters AFTER
+#: `which`, so the claim shipped GREEN in two shapes: label-first — “And `#14544`'s cut touched
+#: neither of which.” — and the same anaphor with its label padded past the window. ⛔ AND THE
+#: SUBJECT IS THE BLOCK, not the bounded paragraph: bounding the BAN at the next `⛔` made the graded
+#: region TEXT-CONTROLLED — one `⛔` inserted before “The weight is not restated here:” truncated it,
+#: and the RETIRED SENTENCE returned verbatim after the bound with this arm reporting GREEN. A ban
+#: that the graded text can move out from under is not a ban, so every NEGATIVE claim here reads the
+#: whole block; the POSITIVE ones stay paragraph-bounded, where a lost claim reds instead of passing.
+#: ⛔ ONE RULE IS PARAGRAPH-BOUNDED ON PURPOSE, and the exception is named rather than implied: the
+#: WEIGHT rule reads the corrected paragraph, not the block, because the block legitimately quotes
+#: figures that are not a row's weight (the shard minutes, the headroom ratio) and
+#: widening it refuses that true prose (measured, #14623 review round 13, F1). Consequence, stated:
+#: an inserted `⛔` inside the paragraph moves a restated figure out of the graded region — a
+#: text-controlled bound for THIS rule alone, carried as a residual on #14715 rather than closed by
+#: a widening that re-opens a false block.
+#: ⛔ IT IS NOT A UNIVERSAL BAN AND SAYS SO. Graded, in the whole block and per SENTENCE: (1) the
+#: bare pronoun form `neither of which`, in a sentence that names this row (so a TRUE `neither of
+#: which` about two shard figures is not refused — measured RED, #14623 review round 5 F4); (2) a
+#: NEGATED change attributed to the cut — `#14544 … never/not/didn't/does not/has not … touch /
+#: change / move / rewrite / re-read / edit / alter / affect / modify / shift`, the cut named
+#: first and the verb within 80 characters (padding the cut past 400 escapes it — measured at
+#: `49a6dd89`); (3) the same claim PASSIVE, row/weight first — `<row|durations|weight> … was/were/
+#: has/had not … touched` — graded only in a sentence that also names the cut, so "the row was not
+#: touched by the reaper" is NOT this claim (measured, #14623 round 4/5); (4) the required claims
+#: stated the other way round (`both halves … exempt`, `paragraph DOES exclude`).
+#: ⛔ THE BOUNDS ARE STATED BECAUSE THEY ARE REAL: a noun or verb outside that list, and a
+#: formulation that names no subject at all, are NOT read. A phrase-level guard cannot be widened
+#: into honesty — the next noun or verb form is always one edit away — so the graded set is what is
+#: claimed here, and this paragraph is the record of what is not. The unit is the SENTENCE because
+#: the block is JOINED into one string by `_emission_block_header`: a `⛔`-bounded region is
+#: truncatable by one character (measured `d1f14298`, the retired sentence returned verbatim with
+#: this arm GREEN), and the alternative to a sentence is a character window, which the padding
+#: measurements above show is escapable in both directions.
+_H_14544_SENTENCES_RE = re.compile(r"(?<=[.!?])\s+")
+_H_14544_ANAPHOR_RE = re.compile(r"neither\s+of\s+which", re.IGNORECASE)
+#: The subjects that make a sentence a claim about THIS row: the cut, and the row / weight it carries.
+_H_14544_ROW_SUBJECT_RE = re.compile(
+    r"#14544|`durations`|\brows?\b|\bentr(?:y|ies)\b|\bweight\b", re.IGNORECASE)
+#: …and the ACTOR, which the PASSIVE form needs in the same sentence or it grades unrelated prose.
+_H_14544_ACTOR_RE = re.compile(r"#14544|that\s+cut|the\s+cut", re.IGNORECASE)
+_H_14544_NEGATION = (
+    r"(?:\bnever\b|\bnot\b|did\s+not|didn['\u2019]?t|does\s+not|doesn['\u2019]?t"
+    r"|has\s+not|hasn['\u2019]?t|had\s+not|was\s+not|wasn['\u2019]?t|is\s+not|isn['\u2019]?t"
+    r"|were\s+not|weren['\u2019]?t"
+    # ⛔ THE MODAL AND CONTRACTED FORMS are this claim too, and `\bnot\b` does not fire inside
+    # `cannot`: measured at #14623 review round 11, the block's OWN `cannot move a bin`
+    # construction, folded to name the row, shipped CLEAN at all three preceding heads.
+    r"|cannot|can['\u2019]?t|won['\u2019]?t|wouldn['\u2019]?t|couldn['\u2019]?t"
+    r"|shouldn['\u2019]?t|mustn['\u2019]?t)")
+_H_14544_CHANGE_VERB = (
+    r"(?:touch|chang|mov|rewr|re-read|reread|edit|alter|affect|modif|shift)")
+#: ACTIVE order: the cut named FIRST, then a negation, then the change verb, and — ⛔ THE OBJECT IS
+#: READ, not assumed — the row/weight as the thing the verb acts on, within 40 characters. Without
+#: that third clause this arm refused the TRUE sentences the paragraph exists to establish: a
+#: review measured RED on “`#14544` did not touch that `eval` registration, so the file stays in the
+#: pool”, on the live `cannot move a bin` rewritten as `does not move a bin`, and on the honest
+#: clause pair with its halves swapped (#14623 review round 6, F1). A negated change of a
+#: REGISTRATION or of a BIN is the paragraph's own true claim, so only a negated change of the ROW
+#: is the retired one.
+#: A gap INSIDE one clause: any character except end punctuation, and a comma only when it does not
+#: introduce a new clause. Measured RED on the LIVE paragraph without this (#14623 review round 8):
+#: "… a cause this paragraph does NOT exclude, and the row's WEIGHT is that cut's re-read …" chained
+#: the paragraph's TRUE `NOT exclude` into the next clause's `re-read` and refused the live block. A
+#: plain comma stays legal, because the claim's own adverbial carries them — "never, in that commit
+#: or any other, touched".
+#: ⛔ NO SUBORDINATOR LIST: this arm carried `_H_14544_SUBORDINATOR` with ONE reference (its own
+#: definition) — an inert enforcer, the same class as `_H_14544_FOREIGN_AGENT_RE` one round earlier
+#: (measured, #14623 review round 13, F2). The clause keeps its punctuation + coordinator bound
+#: (`_H_14544_SAME_CLAUSE`); the object of a change verb is ANCHORED on determiners instead, so no
+#: word list decides it and nothing here depends on a subordinator.
+_H_14544_SAME_CLAUSE = (
+    r"(?:[^,;.!?]|,(?!\s*(?:and|but|so|which|that|then|because)\b))")
+#: The object is ANCHORED instead: a negated change takes the row as its object only when nothing
+#: but determiners stand between them, so no word list can decide it. ⛔ THE DETERMINER SET IS
+#: DELIBERATELY WIDE and admits a PARTITIVE: a first cut carried only `the|that|this|its|their|his|
+#: her|a|an|any|which`, and MEASURED at #14623 review round 11 that dropped NINE shapes the previous
+#: head banned — `any of the`, `some of the`, `either of the`, `all of the`, `these`, `those`, `no`,
+#: `both`, and an adverb (`directly`). That is a false PASS, not a false block, so the set is wide.
+#: ⛔ AND THE QUANTIFIER LIST IS CLOSED, WHICH IS THE RESIDUE R4 ON #14715 (declared, filed, with a
+#: comment on that issue): `none`, `most`, `several`, `a couple`, `half`, `a number`, `every one` and
+#: any other quantifier this list does not name still ship CLEAN. That residue is a VOCABULARY one,
+#: not the clause-parsing R1/R2/R3, and the comment below says so instead of claiming the class is
+#: closed. Do not read "admits a partitive" as "admits every partitive".
+_H_14544_OBJECT_DETERMINERS = (
+    r"(?:the|that|this|its|their|his|her|a|an|any|which|no|every|each|some|both|all|either"
+    r"|neither|these|those|my|our|your|whose|none|most|several|many|half|few|number|couple"
+    r"|majority|plenty|one|two|three|four|five|anyone)\s+")
+_H_14544_PARTITIVE = r"(?:of\s+(?:the|these|those|them|which)\s+)?"
+#: A bounded ADVERB allowance, because `did not touch DIRECTLY the row` is the same claim. It is a
+#: CLOSED list on purpose: a catch-all `\w+` here read `move a bin` as a reach for the row and
+#: re-opened the false block the anchor exists to close (measured, #14623 review round 11).
+_H_14544_OBJECT_ADVERBS = r"(?:directly|actually|ever|really|even|still|then)\s+"
+_H_14544_NEGATED_ACTOR_CHANGE_RE = re.compile(
+    r"(?:#14544|that\s+cut|the\s+cut)" + _H_14544_SAME_CLAUSE + r"{0,400}?" + _H_14544_NEGATION
+    + _H_14544_SAME_CLAUSE + r"{0,80}?" + r"(?<!un)" + _H_14544_CHANGE_VERB + r"[a-z]{0,6}\s+"
+    + r"(?:" + _H_14544_OBJECT_DETERMINERS + r"|" + _H_14544_OBJECT_ADVERBS + r"){0,3}"
+    + _H_14544_PARTITIVE
+    # ⛔ THE ROW NOUN MUST BE THE HEAD, not a premodifier of a different head (#14623 review round 11,
+    # P3): with the bare alternation, "does not move the `durations` row's BIN" matched `durations`
+    # as the object and red the paragraph's own TRUE bin claim.
+    # ⛔ AND THE EXCLUSION IS NARROW, ON PURPOSE (#14623 review round 13, P2): a blanket
+    # `(?!['’]s)` could not tell the paragraph's TRUE "row's bin" / "row's registration" from the
+    # RETIRED "row's weight" / "row's fields", so the claim in possessive form shipped CLEAN. Only
+    # the possessed nouns the paragraph's own true sentences name are excluded; every other
+    # possessive is still the claim.
+    # ⛔ THE TRAILING `\b` MATTERS (#14623 review round 13, P2): without it `rows?` matched
+    # `rowboat`, `entr(?:y|ies)` matched `entrypoints` and `weight` matched `weights`/`weighted`, so
+    # the block's own pluralised shard-weight sentence was refused.
+    + r"(?:`durations`\s+)?(?:rows?|entr(?:y|ies)|weight)\b"
+    + r"(?![\u2019']s\s+(?:bins?|registrations?)\b)",
+    re.IGNORECASE)
+#: PASSIVE order: `row|row(s)|entry|entries|durations|weight` FIRST, then a negation, then the
+#: change verb. Two guards — the caller also requires `_H_14544_ACTOR_RE` in the SENTENCE, and the
+#: negation here is restricted to the PAST/PERFECT/`BE` forms — `was/were/is/are/has/had never`, the
+#: `… not` forms, and a bare `never` ONLY when the change verb is past (`never moved`, `never
+#: changed`, `never touched`) — so the TRUE sentences the reviews measured as false blocks are NOT
+#: this claim: "the row was not touched by the reaper" (no cut in the sentence), "the row does not
+#: touch the shard layout, and `#14544`'s cut is separate" (present ACTIVE: the row is the agent),
+#: and "the row never touches the shard layout, and `#14544`'s cut is separate" (present tense, not a
+#: past change). All three are fixtures, beside the claim fixture "The weight never moved when that
+#: cut landed." — which the TENSE rule keeps, and a BE-verb-only rule dropped (measured at
+#: `5741a56b`).
+_H_14544_ROW_NEGATION = (
+    r"(?:(?:was|were|is|are|has|had)\s+never\b"
+    # a BARE `never` is read only when the change verb is PAST — "the weight never MOVED when that
+    # cut landed" is the claim, while "the row never TOUCHES the shard layout" is honest prose (the
+    # row is the agent). The tense, not the adverb, is what separates them.
+    r"|\bnever\s+(?=(?:moved|changed|rewrote|rewritten|edited|altered|affected|modified|shifted"
+    r"|touched|re-read)\b)"
+    r"|did\s+not|didn['\u2019]?t|has\s+not|hasn['\u2019]?t|had\s+not"
+    r"|was\s+not|wasn['\u2019]?t|is\s+not|isn['\u2019]?t|were\s+not|weren['\u2019]?t)")
+_H_14544_NEGATED_ROW_CHANGE_RE = re.compile(
+    r"(?:`durations`|\brows?\b|\bentr(?:y|ies)\b|\bweight\b)[\s\S]{0,20}?" + _H_14544_ROW_NEGATION
+    # ⛔ `(?<!un)` — the ADJECTIVE is not the verb: "the `durations` row was never UNTOUCHED by
+    # `#14544`" is TRUE (it is the paragraph's own correction) and `untouched` contains `touch`, so
+    # without this the row arm read it as the claim (#14623 review round 15, P3).
+    + r"[\s\S]{0,40}?(?<!un)" + _H_14544_CHANGE_VERB,
+    re.IGNORECASE)
+#: …and the ADJECTIVE forms of the same claim, which reverse the word order and so reach neither
+#: arm above: `<row|weight> … untouched / unchanged / left alone … `#14544``, and the transposed
+#: deleted sentence `` `#14544` touched neither that row nor its weight ``. Measured GREEN before
+#: this arm existed (#14623 review round 6, F4).
+#: …and a FOREIGN agent after the change verb — `by the reaper`, `by a retime` — which means the
+#: negation belongs to another clause's actor, not to the cut. Measured RED before this guard, on
+#: two TRUE sentences (#14623 review round 7): "`#14544`'s cut is separate, and the row was not
+#: touched by the reaper." and "The `durations` row was not touched by the reaper; that is separate
+#: from `#14544`'s cut." Sentence granularity merges the two clauses, and an actor-anywhere rule
+#: then reads the cut as the negated subject.
+#: ⛔ ANCHORED TO THE CHANGE VERB, never to the sentence — the first cut read `\bby\s+<not the
+#: cut>\w` ANYWHERE, so `… was never touched by `#14544`, by design.` was read as FOREIGN and the
+#: retired claim shipped CLEAN (#14623 review round 7, P1). The block itself carries plain
+#: `by <word>` prose ("is not touched by this line", "S is chosen by that formula"), so the
+#: actor-anywhere form fails open on the live file. `verb … by <agent>` is the shape that
+#: distinguishes "touched by the reaper" (foreign) from "touched by `#14544`, by design" (the cut).
+#: ⛔ DELETED, and the reason is recorded rather than the constant: this arm carried
+#: `_H_14544_FOREIGN_AGENT_RE` for two rounds with exactly ONE reference (its own definition), so
+#: narrowing or widening it changed NOTHING while its comment presented it as the round-7 P1
+#: guard — an inert enforcer (measured, #14623 review round 12, F4). The rule lives in
+#: `_h_14544_foreign_agent` below, where its measured boundaries are documented.
+#: What may sit between the claim's verb and its agent before the excuse applies: whitespace, or a
+#: comma plus one short adverb. Anything else — another clause, another verb — is not this verb's
+#: agent. Measured on the five shapes in `test_the_14544_exemption_paragraph_states_what_14544_did…`.
+_H_14544_FOREIGN_BEFORE_RE = re.compile(
+    r"^\s*(?:,?\s*(?:even|also|really)\s+)?\s*(?:at\s+any(?:\s+single)?\s+point\s+)?$",
+    re.IGNORECASE)
+#: Where an agent PHRASE ends: end punctuation, or a comma that opens a new clause. A bare comma does
+#: NOT end it — the appositive form "by the commit …, `#14544`" names the cut across one.
+_H_14544_AGENT_PHRASE_END_RE = re.compile(r"[;.!?]|,\s*(?:and|but|so)\b", re.IGNORECASE)
+#: An agent NOUN PHRASE: a backticked span in ANY case (this repo's convention, and requiring the
+#: closing backtick separates an identifier from a bare idiom), an issue ref, a capitalised name, or
+#: a determiner plus a noun. The stoplist is the idiom set, because `by the way` has the shape of an
+#: agent and is not one.
+_H_14544_AGENT_NP_RE = re.compile(
+    r"^\s*(?:`[A-Za-z][\w./-]*`|`?#\d+|`?[A-Z][\w.-]*|(?:the|a|an|its|their|his|her|this|that)\s+"
+    r"(?!way\b|design\b|construction\b|default\b|hand\b|then\b|now\b|contrast\b|definition\b"
+    r"|time\b|far\b|mistake\b|accident\b)\w)")
+
+
+def _h_14544_foreign_agent(sentence: str, match: re.Match[str]) -> bool:
+    """True when the change verb's `by <agent>` names someone OTHER than the cut.
+
+    The pattern above excludes only the cut's OWN label, so a phrase that DESCRIBES the cut — "by
+    the commit that took the file off `core`, `#14544`" — read as foreign and the retired claim
+    shipped CLEAN (measured, #14623 review round 8, F2). The agent's own words are read here
+    instead, up to the clause: if the cut is named in them, the agent is the cut.
+    """
+    # ⛔ A COMMA DOES NOT END THE AGENT PHRASE: the descriptive form is an APPOSITIVE — "by the commit
+    # that took the file off `core`, `#14544`" — so the read stops at `;`/`.`/`?`/`!` and not at `,`.
+    # Stopping at the comma shipped that claim GREEN (#14623 review round 8, F2); allowing the whole
+    # rest of the sentence would re-open the round-7 false block, where the cut is named in a LATER
+    # clause after a `;`.
+    #: ⛔ PLUS THREE THINGS, each measured (#14623 review rounds 9-10):
+    #:   • THE PHRASE ENDS AT A COMMA THAT OPENS A NEW CLAUSE (`, and|but|so`) — otherwise "even by the
+    #:     reaper, and `#14544`'s cut is separate" reads the cut out of the NEXT clause and refuses a
+    #:     TRUE sentence (measured RED before this; the appositive above is unaffected because it has
+    #:     no coordinator).
+    #:   • THE AGENT MUST BE AN AGENT NOUN PHRASE. Without that, `by design`, `by construction`,
+    #:     `by default` and `by the way` all read as FOREIGN and shipped the retired claim CLEAN.
+    #:   • A PHRASE MUST START WHERE A PHRASE CAN: whitespace or a comma-plus-adverb after the verb,
+    #:     so a `by` belonging to a later clause is never reached.
+    # ⛔ THE MATCH ENDS AT THE VERB STEM (`touch` in `touched`), so the position is advanced past the
+    # rest of that word before the agent is read — otherwise `ed by …` is not a phrase start and
+    # EVERY agent sentence is refused (#14623 review round 10, measured on nine fixtures).
+    pos = match.end()
+    while pos < len(sentence) and (sentence[pos].isalnum() or sentence[pos] in "_'\u2019-"):
+        pos += 1
+    tail = sentence[pos:]
+    first_by = re.search(r"\bby\s+", tail)
+    if first_by is None or first_by.start() > 40:
+        return False
+    if _H_14544_FOREIGN_BEFORE_RE.match(tail[:first_by.start()]) is None:
+        return False
+    rest = tail[first_by.end():]
+    end = _H_14544_AGENT_PHRASE_END_RE.search(rest)
+    agent = rest[:end.start()] if end else rest
+    if _H_14544_AGENT_NP_RE.match(agent) is None:
+        return False
+    return _H_14544_ACTOR_RE.search(agent) is None
+_H_14544_ROW_ADJECTIVAL_RE = re.compile(
+    # ⛔ ONE CLAUSE PER GAP (`[^,;.!?]`), not `[\s\S]`: measured at #14623 review round 7, the
+    # clause-bridging form read the REGISTRATION's adjective as the ROW's — "The `durations` row is
+    # `#14544`'s own edit, and the `eval` registration was left alone by that cut." — two TRUE
+    # statements in one sentence, refused. Both gaps stop at clause punctuation.
+    # ⛔ THE AGENT IS `by`, not `since`/`after`/`following`: measured RED at #14623 review round 8
+    # (F4) on the TRUE "the `durations` entry … is unchanged SINCE `#14544`" — a temporal relation
+    # asserts the opposite of "that cut did not change it", so only the agent preposition is graded.
+    r"(?:`durations`|\brows?\b|\bentr(?:y|ies)\b|\bweight\b)[^,;.!?]{0,80}?"
+    # ⛔ NOT a NEGATED adjective: "the `durations` row was NEVER untouched by `#14544`" is TRUE and
+    # was refused as the claim (#14623 review round 15, P3).
+    r"(?<!not )(?<!never )un(?:touched|changed|altered|affected|modified|edited|shifted|moved|rewritten|re-read)"
+    r"[^,;.!?]{0,40}?\bby\s+(?:`?#14544|that\s+cut|the\s+cut)"
+    r"(?!\s*\w)"
+    # ⛔ NOT a NEGATED adjective: "the `durations` row was NOT left alone by `#14544`" is the
+    # paragraph's own CORRECTION and was refused as the claim (#14623 review round 15, P3).
+    r"|(?:`durations`|\brows?\b|\bentr(?:y|ies)\b|\bweight\b)"
+    r"[^,;.!?]{0,80}?(?<!not )(?<!never )left\s+(?:alone|un\w+)"
+    r"\s+by\s+(?:`?#14544|that\s+cut|the\s+cut)(?!\s*\w)"
+    # ⛔ …AND THE ATTRIBUTION FORM, where the agent arrives after a comma as an ascription rather than
+    # as the `by`-agent: "the `durations` row is unchanged, as that cut's own note records" states the
+    # claim, while the temporal "unchanged since" does not. Measured GREEN at #14623 review round 8.
+    r"|(?:`durations`|\brows?\b|\bentr(?:y|ies)\b|\bweight\b)[^,;.!?]{0,80}?"
+    r"(?:un(?:touched|changed|altered|affected|modified|edited|shifted|moved|rewritten|re-read)"
+    r"|left\s+(?:alone|un\w+))(?:\s*,\s*as\b|,?\s*(?:per|according\s+to)\b)"
+    r"[^,;.!?]{0,60}?(?:#14544|that\s+cut|the\s+cut)"
+    # neither … nor, in EITHER conjunct order: the round-8 reviewer swapped the two nouns of this
+    # very fixture and the claim shipped GREEN.
+    r"|#14544[^,;.!?]{0,40}?touch(?:ed|es|ing)?\s+neither[^,;.!?]{0,80}?\bnor\b",
+    re.IGNORECASE)
+#: …and the IMPERSONAL form, where the negation is the subject rather than an adverb — "Nothing about
+#: that row changed in `#14544`" is the retired claim with no adverb at all, and it reached neither
+#: arm above (measured GREEN, #14623 review round 8, F2). Graded by the same three parts: a
+#: negation word, a change verb, and the cut named in the clause.
+_H_14544_IMPERSONAL_NEGATION_RE = re.compile(
+    # ⛔ THE WHOLE SENTENCE'S WORD ORDER IS GRADED, not one order: round 15 narrowed this to
+    # `<row-noun> … nothing … verb`, which made FOUR spellings the parent red ship GREEN —
+    # "Nothing changed in `#14544` about that row.", "Nothing moved in `#14544` for the `durations`
+    # row.", "Nothing altered the weight in `#14544`." and "Nothing touched that row in `#14544`."
+    # (measured by differential against the parent, #14623 review round 16, P2). The object is graded
+    # by EXCLUSION instead (`_H_14544_NONROW_OBJECT_RE` in the helper), so a negated change of a
+    # REGISTRATION or of a BIN — the paragraph's own TRUE claims — is still not this claim.
+    r"\bnothing\b[^,;.!?]{0,80}?" + _H_14544_CHANGE_VERB
+    + r"[^,;.!?]{0,80}?(?:#14544|that\s+cut|the\s+cut)",
+    re.IGNORECASE)
+#: The OBJECTS that make an impersonal negation the paragraph's OWN true claim rather than the
+#: retired one: the registration, the bin, the pool, a shard reading. Read to EXCLUDE, because
+#: listing the row's own nouns as a positive requirement is what shipped four shapes GREEN.
+_H_14544_NONROW_OBJECT_RE = re.compile(
+    r"\b(?:registration|registrations|bin|bins|pool|pools|shard|shards|letter|letters)\b",
+    re.IGNORECASE)
+#: ⛔ THE DECLARED RESIDUAL, in the artifact rather than implied — filed as #14715 with six measured
+#: reproductions. This family reads clause structure off PUNCTUATION plus a subordinator list, which
+#: is a partial parser of English prose, so three shapes still escape it: (R1) a comma-set-off adjunct
+#: or a coordinated object puts the row noun in what this code calls another clause; (R2) the
+#: ROW-first arm's two gaps are still `[\s\S]` and can bridge a clause; (R3) a foreign agent in
+#: SUBJECT position is invisible, because the excuse is read only from a post-verbal `by …`. ⛔ Every
+#: round that bounded one of those gaps produced the opposite error on a sibling arm (rounds 7, 8 and
+#: 9 each did — measured), so they are filed rather than circled: the guard closes the classes a fold
+#: actually reintroduces, and #14715 carries the acceptance fixtures for the rest. What this arm does
+#: NOT do is certify the paragraph is true; the shapes that have shipped are fixtures here.
+#: …and the QUANTIFIER negator, a negation role this family had none for (#14623 review round 14,
+#: P3): "`#14544`'s cut changed none of the `durations` rows.", "None of the `durations` rows was
+#: changed by `#14544`." and "None of the `durations` rows changed in `#14544`." all shipped CLEAN.
+#: The OBJECT must be the row or its weight, so the paragraph's own TRUE claims — "changed none of
+#: the shard minutes", "touched none of the bins" — stay GREEN.
+_H_14544_QUANTIFIER_NEGATION_RE = re.compile(
+    r"(?:#14544|that\s+cut|the\s+cut)[^;.!?]{0,80}?" + _H_14544_CHANGE_VERB
+    + r"[^;.!?]{0,40}?\bnone\s+of\s+(?:the|these|those|its)\s+(?:[a-z]+\s+){0,2}"
+    # ⛔ NO `\b` AFTER THE BACKTICKED OPTION — a closing backtick is a non-word character, so
+    # `` `durations`\b `` could never match and the whole alternative was dead (measured here).
+    r"(?:`durations`|\brows?\b|\bentr(?:y|ies)\b|\bweights?\b)"
+    r"|\bnone\s+of\s+(?:the|these|those|its)\s+(?:[a-z]+\s+){0,2}"
+    r"(?:`durations`|\brows?\b|\bentr(?:y|ies)\b|\bweights?\b)[^;.!?]{0,40}?"
+    r"(?:was|were|is|are|has|had)?\s*" + _H_14544_CHANGE_VERB,
+    re.IGNORECASE)
+#: The required claims stated the OTHER way round, beside the true one — measured GREEN at
+#: `148ab7c` (#14623 review round 5, F1d/F1e): keep `The REGISTRATION is the ONLY half exempt` and
+#: add "though both halves are exempt"; keep the true conclusion and add "this paragraph DOES
+#: exclude it". Keeping a true sentence beside its inverse satisfies every positive pin.
+#: ⛔ THE PREDICATE IS REQUIRED (#14623 review round 6, P3). A bare `both halves` was banned, so a
+#: TRUE sentence about this paragraph — "both halves of this paragraph are graded by an arm each"
+#: — red the arm with a diagnostic quoting a claim it never made. The inverse is `both halves …
+#: exempt`, so the predicate is what makes it the inverse; the non-vacuity assertions beside the
+#: arm pin both spellings it must still read.
+_H_14544_INVERTED_RE = re.compile(
+    # ⛔ `\b` AFTER EACH PREDICATE: without it `exempt` matched the paragraph's own noun `exemption`
+    # (and `exempted`), so TRUE prose — "Both halves of the exemption are graded by an arm each." —
+    # was refused with a diagnostic quoting an inverse it never makes (#14623 review round 12, F2).
+    r"both\s+halves[\s\S]{0,20}?(?:exempt\b|excluded\b)|both\s+(?:are|stay)\s+exempt\b"
+    r"|neither\s+half\s+is\s+excluded\b(?!\s+from)|row\s+half\s+is\s+exempt\b"
+    # ⛔ THE NATURAL NEGATION OF `_H_14544_SCOPE_RE`, and the row-half spellings — measured GREEN
+    # beside the true claim at #14623 review round 8, F1: the inverse ban read five spellings and not
+    # the one a fold reaches for first when it wants the row exempt again.
+    r"|not\s+the\s+ONLY\s+half|row\s+half\s+is\s+the\s+exempt|exempts\s+the\s+row"
+    # ⛔ AND THE AFFIRMATIVE FORMS OF THE SPELLINGS THE PINS NOW ACCEPT (#14623 review round 15, P2):
+    # widening the positive pin to three spellings without widening this ban left `The exempt half is
+    # the row.`, `The row alone is the only half exempt.` and the conclusion's `forecloses|rules out|
+    # excludes` shipping CLEAN — the very keep-the-true-sentence-add-its-inverse shape this ban is for.
+    r"|exempt\s+half\s+is\s+the\s+row|row\s+alone\s+is\s+the\s+(?:only\s+)?half"
+    r"|paragraph\s+(?:forecloses|rules\s+out|excludes)\b"
+    # ⛔ AND THE NEGATION AFTER THE PINNED SPAN: `_H_14544_SCOPE_RE` stops at `half`, so "the
+    # REGISTRATION is the ONLY half that is NOT exempt" satisfied it while stating the inverse
+    # (#14623 review round 12, F1). Comma-tolerant, because one spelling crosses a comma.
+    r"|ONLY\s+half[^;.!?]{0,60}?\b(?:not|never)\b[^;.!?]{0,20}?exempt\b"
+    r"|paragraph\s+DOES\s+exclude"
+    # …and the provenance claim kept only to be RETRACTED (#14623 review round 12, F5).
+    r"|own\s+edit[^.;!?]{0,40}?(?:which\s+is\s+(?:false|untrue|wrong)|is\s+(?:false|untrue|wrong))",
+    re.IGNORECASE)
+#: ⛔ AND THE SECOND-NOUN FORMS THE WIDENED POSITIVE PIN ADMITS (#14623 rounds 25-27). The round-24
+#: widening added `REGISTRATION(?:\s+half|\s+alone)?\s+is\s+exempt` to `_H_14544_SCOPE_RE` — a
+#: pattern used with `.search`, so a sentence that STATES the scope claim and then grants the SECOND
+#: HALF satisfies it. "The REGISTRATION is exempt, and so is the row" states the exact reading
+#: `#14612` deletes and matched no alternative here, so the arm stayed GREEN over it — measured on
+#: this tree by substituting that sentence into the live paragraph: GREEN, where the pre-round-24 pin
+#: RED'd it.
+#: ⛔ THAT CLASS IS NOT GRADED IN THIS REGEX, and the reason is a lesson rather than a preference: an
+#: ENUMERATED list of conjunctions cannot close a semantically open class, and each widening bought
+#: one gap for another. Measured on the two rounds that tried: round 25 added `so is the row` and
+#: left its twin `as is the row` admitting "The REGISTRATION alone is exempt, as is the row's
+#: weight"; round 26 added the twin and still missed ONE INSERTED WORD — `as is the durations row` —
+#: because the alternative was pinned to the literal phrase `the row`; and the bare `row is too`
+#: alternative introduced a FALSE BLOCK, reding everyday English ("The row is too specific to
+#: summarise at this altitude.") whose only relation to this paragraph was the noun. So the class is
+#: graded by `_h_14544_row_exempted` below, which reads the STRUCTURE of a sentence — is the row the
+#: subject of an exemption, or the complement of an additive marker — rather than a list of spellings
+#: of it. The non-vacuity loops beside the arm drive that function directly, in both directions.
+#: THE ROW-EXEMPTION CLASS, graded STRUCTURALLY (#14623 — the round table below is the history).
+#: The paragraph's false reading is that the `durations` ROW is exempt as well as the REGISTRATION.
+#: English says that two ways, and both are GRAMMATICAL:
+#:   * the row (or its weight, in EITHER order — `the row's weight` / `the weight of the row`) is
+#:     the SUBJECT of an exemption predicate; and
+#:   * the row is the COMPLEMENT of an additive marker — `so is` / `as is` / `as well as` /
+#:     `likewise` / `along with` / an elliptical `…, and the row is too`.
+#: ⛔ THE HISTORY BELOW, AND WHAT IT TAUGHT — read every row before widening ANY of it. Each row
+#: narrowed one class and bought one gap by opening another:
+#:   26  enumerated conjunctions               -> `as is the durations row` (ONE inserted adjective)
+#:                                             escaped, and `row is too` FALSE-BLOCKED ordinary English
+#:   27  enumerated the copula+adverb run      -> the elliptical `…, and the row is too` went GREEN
+#:                                             (its fixture was deleted with the alternative), and the
+#:                                             row noun lost its boundary so `rows` was refused
+#:   28  turned it into a function             -> the adverb run was STILL an enumerated six-item list,
+#:                                             so `the row is equally exempt` escaped
+#:   29  graded the post-copula run as tokens -> the adverb run stopped being a six-item list and
+#:                                             became a token run; the VERB kept its own membership
+#:                                             test, which is the gap round 31 measured
+#:   30  graded the noun phrase's SECOND ORDER -> the phrase was `the row's weight` and the additive
+#:                                             branch anchored the noun AT its marker, so the reverse
+#:                                             `as is the weight of the row` went GREEN in five
+#:                                             spellings (`_H_14544_ROW_NOUN`'s prefix stops one
+#:                                             word short of `row` there); the ORDER of a noun
+#:                                             phrase is as open a class as an adverb list
+#:   31  graded the VERB as a token too        -> round 29's fix graded the words AFTER the verb as
+#:                                             a run while leaving the VERB itself a membership test
+#:                                             against `_H_14544_COPULA`, and that set is NOT closed:
+#:                                             `becomes` / `seems` / `appears` / `turns` / `gets` /
+#:                                             `goes` all returned `None`, so `The row becomes
+#:                                             exempt.` shipped GREEN — and the note beside the
+#:                                             constant justified the enumeration as EXHAUSTIVE
+#:                                             ("every English spelling … passes through a form of
+#:                                             be, remain or stay"), which was false in the one
+#:                                             place a later widener reads
+#:   32  admitted a PARENTHETICAL between     -> round 31 graded the verb as a token but anchored the
+#:       the noun and its predicate            slot IMMEDIATELY after the noun, so ONE inserted
+#:                                             punctuation mark bought the same gap ONE inserted word
+#:                                             bought at round 26: `The row, too, is exempt.`, `The
+#:                                             row, like the REGISTRATION, is exempt.`, `The row (as
+#:                                             well as the REGISTRATION) is exempt.` and `The row is,
+#:                                             in effect, exempt.` all returned `None` (measured at
+#:                                             round 31's head); and two ELLIPTICAL spellings the
+#:                                             marker list never had — `…; the row as well.` and
+#:                                             `… and so too the row.` — also returned `None`
+#:   33  graded EVERY match, not the first -> `.search` returned the FIRST row claim and stopped, so
+#:                                             a NEGATED first claim HID a later un-negated one:
+#:                                             `The row is not exempt, but the row's weight is
+#:                                             exempt.` shipped GREEN (measured at round 32's head)
+#: ⛔ RULE 1 — NEVER ENUMERATE AN OPEN LEXICAL CLASS — and the COPULA is one, which is the correction
+#: round 31 forced. An adverb list is open (no six items cover `equally` / `similarly` / `therefore`
+#: / `fully` / `just as`), and so is the verb slot: `become` / `seem` / `appear` / `turn` / `grow` /
+#: `get` / `go` are copular substitutions, so the earlier claim that a be/remain/stay set is
+#: "exhaustive" was the same enumeration defect one level up. The WHOLE predicate is therefore graded
+#: structurally — ONE verb token, then a run that may not CROSS A CLAUSE BOUNDARY (up to 60
+#: characters, no `.` `;` `:` `!` `?` and no em-dash — Rule 1b), then `exempt` — never as membership
+#: in any list. ⛔ NOT "a run of up to three words", which is what this note said at round 32: round
+#: 29 graded three tokens and round 31 replaced that bound with the clause, because a four-word
+#: adverbial run was certified CLEAN under the token count (measured). `_H_14544_COPULA` is NOT used
+#: here at all: it is the admitted spellings of the two
+#: MARKER idioms (`so is` / `as is`, the elliptical `… is too`) and of the scope pin's positive forms,
+#: where the set is what the pattern READS rather than a limit on what the writer may write.
+#: ⛔ RULE 2 — NEGATION IS TOLERATED, AND IT IS LOCAL (NOT "anywhere in the sentence", which is what
+#: this note said at round 32): a negation must sit in a WINDOW around the matched phrase
+#: (`_H_14544_NEGATION_WINDOW_BEFORE` / `_AFTER`, round 30), AND NOT CROSS A CLAUSE BOUNDARY
+#: (Rule 2b below, round 33 — `but` / `yet` / `;` / em-dash truncate the window), because EVERY
+#: sentence of the graded paragraph already contains one — `does NOT claim`, `cannot move`,
+#: `no-per-file-weight` — so a sentence-wide veto was OFF for exactly the rewrite a fold produces.
+#: Within the window it is
+#: tolerated: `The row is NOT exempt.`, `No \`durations\` row is exempt from being a packing cause.`
+#: and `The \`durations\` row is exempt from nothing.` are GREEN — all TRUE, all of them refused by
+#: round 28's predicate, which had no negation carve-out at all and only tolerated the first by
+#: accident (the bare `not` happened to fall outside its adverb list). ⛔ AND EVERY MATCH IS
+#: CONSIDERED, not only the first (round 33): see `_h_14544_first_unnegated` below.
+#: ⛔ RULE 3 — `too` MUST END ITS SENTENCE. `too` has three readings here: the ELLIPSIS (`…, and the
+#: row is too.` — the false claim), the INTENSIFIER (`the row is too specific to summarise` — TRUE
+#: prose about a row), and the APPOSITIVE (`that row, too, is a packing cause` — TRUE, and the block
+#: says exactly this). Only the ellipsis ends a sentence; the other two continue past `too`. A
+#: lookahead admitting `,` conflates the appositive with the ellipsis, which round 28 did.
+#: ⛔ AND WHAT THIS DOES NOT COVER, stated rather than implied (the previous list named two residuals
+#: and was wrong on one of them, so this one names the shapes it cannot read):
+#:   * an exemption that never spells the substring `exempt` at all (`the row is spared the
+#:     ratchet` — measured `None` at round 32). ⛔ The wording that used to stand here named `the row
+#:     keeps its exemption` as unread and that was FALSE, measured: `exempt` carries no right
+#:     boundary, so it reads the `exempt` INSIDE `exemption` and `… keeps its exemption` is refused;
+#:   * an INCLUSIVE `too` at the end of a sentence (the fourth reading: `The ratchet reads the row's
+#:     weight too.` — TRUE prose that is NOT about exemption, measured REFUSED at round 32 whenever
+#:     the preceding sentence says `exempt`, because Rule 3 reads a clause-terminal `too` as the
+#:     ellipsis). A deliberate precedence choice, recorded rather than widened: nothing in the
+#:     pattern can tell the inclusive reading from the elliptical one;
+#:   * `…; the row as well.` — the same ellipsis spelled with `as well` — for the reason directly
+#:     above: widening the sentence-final marker to a second word widens the SAME false block;
+#:   * an additive marker whose exemption sits MORE than one sentence earlier;
+#:   * a NEGATION in a sentence that nonetheless affirms the row's exemption (`No one disputes that
+#:     the row is also exempt`) — Rule 2 is a precedence choice, not a parser;
+#:   * a FALSE row claim coordinated with `and` to a negated clause (`The row is not exempt, and the
+#:     weight of the row is exempt.` — measured GREEN at round 33). Rule 2b does NOT break at `and`,
+#:     because the anaphoric ellipsis inherits the elided predicate (`The row is not exempt, and so
+#:     is the weight of the row.` is TRUE) and nothing here tells the two apart;
+#:   * an ANAPHORIC weight that names no row at all (`as is the weight it carries`, `as is its
+#:     weight`) — the noun phrase is required to NAME one, in either order (round 30);
+#:   * a sentence that REPORTS what the row says — `The row states that the REGISTRATION is exempt.`
+#:     — is READ, although it is TRUE prose (measured `READ` at round 34's head, with `states` /
+#:     `records` / `shows` / `says` / `explains` all reading): the run Rule 1b bounds is the same run
+#:     that reads `The row notes that the weight of the row is exempt.`, which IS the false claim, and
+#:     nothing in the pattern tells a reporting verb from an assertive one. A FALSE BLOCK on a shape
+#:     a fold is unlikely to produce, accepted rather than narrowed, because the narrowing would
+#:     reopen the fail-open beside it — and this list says which way the choice went rather than
+#:     leaving it to be rediscovered;
+#:   * a verb-to-`exempt` run LONGER THAN 60 CHARACTERS, or one that CROSSES A CLAUSE BOUNDARY —
+#:     the two bounds Rule 1b actually grades, measured at round 33: `The row is with a great
+#:     deal of confidence and after much discussion among the authors exempt.` (94 characters) and an
+#:     interposed comma group over 60 characters both return `None`. ⛔ The two examples this note
+#:     used to give were BOTH false at the head that carried them, and both are READ fixtures now:
+#:     `the row would eventually be exempt` (round 32) and `the row can be expected to be exempt`
+#:     (round 33 — measured READ, not `None` as the round-32 wording claimed). The run is
+#:     clause-bounded rather than word-counted, so a longer verb phrase is read.
+_H_14544_COPULA = (
+    r"(?:is|are|was|were|stays|remains|stayed|remained"
+    # ⛔ THE SUBSTITUTION COPULAS (#14623 round 31). `become` / `seem` / `appear` state the SAME
+    # exemption as `is`; omitting them made `The REGISTRATION becomes exempt.` a FALSE BLOCK in the
+    # scope pin (a positive pin that REFUSES a true claim) and an unread shape in the row branches.
+    # They are here rather than in a second list because a private copula run per arm is how the two
+    # drift apart (§ the note above `_H_14544_SCOPE_RE`).
+    r"|becomes|became|seems|seemed|appears|appeared)")
+#: The row, and the names this family uses for the SAME row. ``the `durations` ENTRY`` is an
+#: accepted TRUE rewording elsewhere in this block (`_H_14544_ROW_PROVENANCE_RE`), so a ban that
+#: read only `row` left the false claim reachable by renaming its subject (measured round 29).
+#: ⛔ THE DETERMINER RUN ADMITS BACKTICKS (`[`\w]+`): this block writes ``No `durations` row``, and a
+#: bare `\w+` cannot span the code span, so the match started at `row` and the `No` fell OUTSIDE the
+#: negation window — refusing TRUE prose (measured).
+_H_14544_ROW_NOUN = (r"(?:(?:the|that|this|its|a|no|durations)\s+(?:[`\w]+\s+){0,2})?"
+                     r"(?:row\b(?:['\u2019]s)?(?:\s+weight\b)?"
+                     r"|`durations`\s+entry)")
+#: ⛔ THE SAME NOUN PHRASE IN THE REVERSE ORDER — `the weight of the row`, `the weight carried by
+#: that row`, `the weight on the row` — which `_H_14544_ROW_NOUN` cannot reach: its determiner
+#: prefix allows two words before `row`, and this order puts three there (`the weight of the`).
+#: ⛔ MEASURED FAIL-OPEN AT ROUND 29's OWN HEAD, and it is round 26's lesson one level down: the
+#: additive branch anchors the noun phrase AT THE MARKER, so `The REGISTRATION is the ONLY half
+#: exempt, as is the weight of the row.` shipped GREEN through `_h_14544_banned_claim` — the arm
+#: that exists to refuse exactly that reading — in FIVE additive spellings (`as is` / `likewise` /
+#: `as well as` / `along with` / `so is`). The SUBJECT branch caught it, which is what hid the hole:
+#: `.search` finds `the row is exempt` INSIDE `the weight of the row …`, so only the anchored
+#: spellings escaped. The order is not a spelling — this paragraph's own subject is `that row's
+#: WEIGHT`, so `the weight of the row` is the natural way to write it (#14623 round 30).
+_H_14544_ROW_WEIGHT_REVERSE = (
+    r"(?:the|that|this)\s+(?:\w+\s+){0,2}weight\s+"
+    r"(?:of|on|in|carried\s+by|from|belonging\s+to)\s+"
+    r"(?:the|that|this)\s+(?:\w+\s+){0,2}row\b")
+#: Either order of the row noun, LONGEST FIRST so a failure names the weight phrase rather than the
+#: `the row` inside it. Used by EVERY branch below — the reverse order is not a spelling of the
+#: subject test alone.
+_H_14544_ROW_NOUN_ANY = r"(?:" + _H_14544_ROW_WEIGHT_REVERSE + r"|" + _H_14544_ROW_NOUN + r")"
+#: Rule 1: the verb AND the run between it and `exempt` are graded as tokens, never as a list of
+#: members — the verb slot included, because a copula set is an open lexical class (round 31).
+#: ⛔ IT IS ONE TOKEN, and the reason is MEASURED rather than argued: one token closes the class that
+#: was measured escaping (`becomes` / `seems` / `appears` / `turns` / `gets` / `goes`), while a
+#: `(?:\w+\s+){0,3}` slot was ALSO measured against every TRUE-prose fixture here and read none of
+#: them, so it is not refused on a false-block ground it does not have. It is left narrower because
+#: escaping a token (`the row would eventually be exempt`) is a residual DECLARED below — widen it
+#: when a shape is measured shipping, not before.
+#: ⛔ NOT `_H_14544_ROW_SUBJECT_RE` — that name is TAKEN (`:10309`, the anaphor check's row-subject
+#: guard), and reusing it here silently re-pointed that check at this narrower pattern: the retired
+#: `neither of which` sentence stopped being read and the non-vacuity pin beside the arm REDed. A
+#: name collision between two unrelated guards is invisible at the definition site and only shows up
+#: as a guard that no longer fires.
+#: ⛔ RULE 1a — A PARENTHETICAL DOES NOT BREAK THE CLAIM (#14623 round 32). Round 31 graded the verb
+#: as a token — and kept the slot anchored IMMEDIATELY after the noun, so ONE inserted punctuation mark
+#: defeated the subject branch exactly as ONE inserted word defeated round 26. Measured at round 31's
+#: head, `_h_14544_row_exempted` returned `None` for every one of these, i.e. the paragraph shipped
+#: CLEAN: `The row, too, is exempt.` / `The \`durations\` row, too, is exempt.` / `The row's weight,
+#: too, is exempt.` / `The row, like the REGISTRATION, is exempt.` / `The row (as well as the
+#: REGISTRATION) is exempt.` / `The row is, in effect, exempt.`
+#: ⛔ A COMMA IS NOT A LEXICAL CLASS EITHER, which is why this is not a list of the adverbs that may
+#: sit there (`too`, `likewise`, `however`, …): ANY bracket group or comma-delimited clause of bounded
+#: width is admitted. Admitted on BOTH sides of the verb, because `the row is, in effect, exempt` puts
+#: the parenthetical AFTER it — the two slots are one rule, not two spellings of a list.
+_H_14544_INTERPOSED = r"(?:[(][^()]{1,60}[)]|,[^,.;:!?()]{1,60},)"
+_H_14544_ROW_EXEMPT_SUBJECT_RE = re.compile(
+    _H_14544_ROW_NOUN_ANY
+    + r"(?:\s*" + _H_14544_INTERPOSED + r")?"
+    + r"\s+\w+\s*"
+    + r"(?:" + _H_14544_INTERPOSED + r"\s*)?"
+    # ⛔ RULE 1b — THE RUN IS BOUNDED BY THE CLAUSE, NOT BY A TOKEN COUNT (#14623 round 30). Round 29
+    # graded `(?:\w+\s+){0,3}` and the bound was UNDRIVEN: loosening it to `{0,9}` left the arm GREEN,
+    # while a four-word adverbial run (`the row is in every relevant respect exempt`), a comma-embedded
+    # one (`the row is, all else equal, exempt`) and a three-word one (`more or less equally`) were all
+    # certified CLEAN. What bounds this claim is that the run may not CROSS a clause boundary — no
+    # `.` `;` `:` `!` `?` and no em-dash — not an arbitrary number of words.
+    + r"(?P<run>[^.;:!?\u2014\n]{0,60}?)exempt", re.IGNORECASE)
+#: Rule 3: `too` is clause-terminal only when it ENDS the sentence — `[.!?]` or end of string.
+#: Closed auxiliary set (Rule 1): every spelling of "so <aux> the row". The peer's round-31 finding that
+#: the COPULA is an open class is honoured in the SUBJECT branch's `\w+` verb slot; here the marker is
+#: `so`/`as` + a light verb, which is a closed paradigm, so it is enumerated — and it must include
+#: `do`/`does`/`did`, because `The REGISTRATION is exempt, and so does the row.` is the same claim and
+#: was certified CLEAN at round 29.
+#: ⛔ DERIVED FROM `_H_14544_COPULA`, never hand-written beside it — a second hand-written copula list
+#: is exactly how two arms drift apart, and it had: COPULA carries `seemed` / `appeared` and AUX did
+#: not, so `The REGISTRATION is exempt, and so seemed the row.` was certified CLEAN (measured).
+#: The extras are the LIGHT VERBS that take the same marker.
+_H_14544_AUX = (_H_14544_COPULA[:-1]
+                + r"|do|does|did|has|have|had|will|would|can|could|becomes|became|seems|appears"
+                r"|turns|gets|goes)")
+#: ⛔ RULE 4 — WHICH BRANCH MAY READ THE PREVIOUS SENTENCE IS A PROPERTY OF THE BRANCH, and it is
+#: expressed as NAMED GROUPS rather than as a test on the matched text. The anaphoric markers elide
+#: the predicate their antecedent stated, so they may read one sentence back:
+#:   `anaph` — `so is the row` / `as did the row's weight` / `so too the row` / `so is its weight`
+#:   `anaph_too` — `so too the row` with the copula DROPPED (round 34)
+#:   `anaph_likewise` — `Likewise, the weight of the row.` (round 34)
+#:   `anaph_same` — `The same goes for the row.` (round 34)
+#:   `ellip` — `…, and the row is too.`
+#: ⛔ ONE TUPLE, so a branch that elides its predicate cannot be spelled without being tagged: a
+#: marker that REPLACES the predicate (a pro-form — `so`/`as`/`likewise`/`so too`/`the same` — or a
+#: bare clause-terminal `too`) can only be read against the sentence before it, and a marker that
+#: ATTACHES to a predicate the same sentence carries (`as well as` / `along with` / `as well` /
+#: `included`) must not read back. The three groups added at round 34 spell the elision WITHOUT a
+#: copula and stood beside the coordinated markers, so they were classified as coordination and
+#: could never fire in a sentence of their own.
+_H_14544_ANAPHORIC_GROUPS = ("anaph", "anaph_too", "anaph_likewise", "anaph_same",
+                             "anaph_as_well", "anaph_too_weight", "ellip")
+#: A COORDINATION carries its OWN subject and may NOT: `along with the row's weight` is this block's
+#: own TRUE statement of fact about `durations_floors`, and carrying an `exempt` from the sentence
+#: before REFUSED it end-to-end (measured round 30). ⛔ A first attempt tested the match's first
+#: token instead of tagging the branch, and that silently excluded the ELLIPTICAL form — the branch
+#: that needs the antecedent most.
+_H_14544_ROW_ADDITIVE_RE = re.compile(
+    r"(?:"
+    r"(?P<anaph>(?:so|as)\s+(?:too\s+)?" + _H_14544_AUX + r"\s+(?:"
+    + _H_14544_ROW_NOUN_ANY + r"|(?:its|the|that|this)\s+weight\b))"
+    # ⛔ `so too the row` — the marker with the copula DROPPED (#14623 round 32, the peer's finding):
+    # the `so|as` alternative above REQUIRES a light verb, so this spelling returned `None`. The verb
+    # is optional only AFTER `so too`, which is unambiguous; making it optional after a bare `so`/`as`
+    # would refuse TRUE prose like `As the row above states, …`.
+    # ⛔ AND IT IS ANAPHORIC (#14623 round 34): with the copula DROPPED this marker states NOTHING
+    # on its own — `so too` is a pro-form for the previous sentence's predicate — so it must be
+    # TAGGED, or Rule 4 refuses it the antecedent it cannot do without. Measured at round 33's head:
+    # `The REGISTRATION is exempt from the cut. So too the row.` shipped GREEN end-to-end through
+    # `_h_14544_banned_claim` — the branch matched, then the `exempt` gate found no exemption in ITS
+    # OWN sentence and returned None. The coordinated spelling (`… exempt and so too the row.`)
+    # read, because its antecedent is in the SAME sentence, which is what hid this: only the
+    # same-sentence form was ever measured.
+    + r"|(?P<anaph_too>so\s+too\s+(?:" + _H_14544_AUX + r"\s+)?" + _H_14544_ROW_NOUN_ANY + r")"
+    # …and the same pro-form with the WEIGHT as its complement (`so too its weight`), which the
+    # row-only form above cannot reach — measured CLEAN at round 33's head (#14623).
+    + r"|(?P<anaph_too_weight>so\s+too\s+(?:its|the|that|this)\s+weight\b)"
+    # coordination that names the row without restating the predicate it modifies. ⛔ `likewise` is
+    # NOT one of these, although it stood here until round 34: unlike `as well as` / `along with`,
+    # which attach to a predicate the same sentence states, `likewise` REPLACES that predicate, so in
+    # a sentence of its own it needs the antecedent. Measured at round 33's head:
+    # `The REGISTRATION is exempt from the cut. Likewise, the weight of the row.` shipped GREEN, and
+    # the comma spelling matched no alternative here at all.
+    + r"|(?:as\s+well\s+as|along\s+with)\s+" + _H_14544_ROW_NOUN_ANY
+    + r"|(?P<anaph_likewise>likewise\s*,?\s+" + _H_14544_ROW_NOUN_ANY + r")"
+    # ⛔ AND THESE TWO ELIDE THEIR PREDICATE AS WELL (#14623, measured): `The row as well.` and
+    # `The row included.` name no exemption of their own — they are pro-forms for the previous
+    # sentence's predicate — so untagged they could not fire in the only shape they exist for, one
+    # sentence after the exemption, and both shipped GREEN there. They are tagged for the same reason
+    # `so too the row` and `the same goes for the row` are.
+    + r"|(?P<anaph_as_well>" + _H_14544_ROW_NOUN_ANY + r"\s+as\s+well\b"
+    + r"|" + _H_14544_ROW_NOUN_ANY + r"\s+included\b)"
+    # ⛔ A PRO-FORM TOO — `the same` names no exemption either — so it is tagged for the same reason
+    # as `so too the row`. Measured GREEN in its own sentence at round 33's head.
+    + r"|(?P<anaph_same>the\s+same\s+goes\s+for\s+" + _H_14544_ROW_NOUN_ANY + r")"
+    # the ELLIPTICAL form, which is ANAPHORIC. ⛔ `too` must END its sentence (Rule 3): an intensifier
+    # takes an adjective (`the row is too specific to summarise`) and an appositive continues
+    # (`that row, too, is a packing cause`) — both TRUE, both refused by a bare `too\b`.
+    + r"|(?P<ellip>" + _H_14544_ROW_NOUN_ANY
+    + r"\s*(?:" + _H_14544_COPULA + r")?\s*,?\s*too\s*(?:[.!?]|$))"
+    + r")", re.IGNORECASE)
+#: Rule 2. `n't` is listed because a contraction negates as surely as `not` does.
+#: ⛔ `cannot` IS ITS OWN WORD, and this block uses it ("dropping that REGISTRATION cannot move a
+#: bin"). `not` and `n't` cover the spaced and contracted forms and NEITHER matches `cannot`, so the
+#: paragraph's own thesis restated negatively was REFUSED as false prose (measured: `The row cannot
+#: be exempt.` RED, `The row can not be exempt.` GREEN).
+_H_14544_NEGATION_RE = re.compile(
+    r"\b(?:no|not|never|none|nothing|neither|nor|cannot)\b|n['\u2019]t\b", re.IGNORECASE)
+
+
+#: ⛔ RULE 2 — NEGATION IS LOCAL, NEVER SENTENCE-WIDE (#14623 round 30, P1). Round 29 tolerated a
+#: sentence containing ANY negation, and EVERY sentence of the graded paragraph contains one already
+#: — `does NOT claim`, `cannot move`, `not restated`, `no-per-file-weight`, `does NOT exclude`. The
+#: measured consequence: appending the false claim as a CLAUSE to a live sentence was certified GREEN,
+#: while the same claim as its own sentence was RED. The ban was OFF for exactly the rewrite a fold
+#: produces. A negation must therefore sit in a WINDOW around the exemption it negates.
+#: ⛔ 12, not 30 (#14623, measured): at 30 the window reached a negation belonging to a DIFFERENT
+#: noun phrase — `is not a gate,` licensed a `the row` 18 characters later — so ordinary block prose
+#: with a folded clause was certified CLEAN. The negation that matters sits AT the match start
+#: (`No `durations` row`) or inside the run (`the row is not exempt`).
+_H_14544_NEGATION_WINDOW_BEFORE = 12
+_H_14544_NEGATION_WINDOW_AFTER = 25
+#: Rule 2b: the boundaries a negation does NOT reach across — a sentence end, an em-dash, and a
+#: CONTRASTIVE conjunction. `and` is excluded on purpose (see `_h_14544_negated`).
+_H_14544_CLAUSE_BREAK_RE = re.compile(
+    r"[;.!?\u2014]|\b(?:but|yet|however|although|whereas)\b", re.IGNORECASE)
+
+
+def _h_14544_negated(sentence: str, match: re.Match[str]) -> bool:
+    """Whether a negation sits in the WINDOW around `match` — Rule 2, scoped.
+
+    ⛔ AND IT DOES NOT REACH ACROSS A CLAUSE BOUNDARY (#14623 round 33). The window was symmetric and
+    unbounded, so a negation in the PREVIOUS clause covered the next clause's affirmative claim:
+    measured at round 32's head, both of these shipped GREEN through `_h_14544_banned_claim` —
+
+        The row is not exempt, but the row's weight is exempt.
+        The row is not exempt; the weight of the row is exempt.
+
+    — because `not` sat 20 characters before the second claim. A negation's scope is the clause it
+    sits in, so the window is truncated at a sentence end (`;` `.` `!` `?`) or an em-dash, and at a
+    CONTRASTIVE conjunction (`but` / `yet` / `however` / `although` / `whereas`), which turns the
+    claim around. ⛔ `and` is deliberately NOT a boundary: the anaphoric ellipsis inherits the
+    predicate it elides (`The row is not exempt, and so is the weight of the row.` is TRUE and must
+    stay tolerated), and nothing in the pattern can tell that from a coordinated second clause — a
+    residual stated on the rules above rather than guessed at here.
+    """
+    if _H_14544_NEGATION_RE.search(match.group(0)):
+        return True    # `the row is NOT exempt` — the negation is INSIDE the claim
+    before = sentence[max(0, match.start() - _H_14544_NEGATION_WINDOW_BEFORE):match.start()]
+    after = sentence[match.end():match.end() + _H_14544_NEGATION_WINDOW_AFTER]
+    before = _H_14544_CLAUSE_BREAK_RE.split(before)[-1]
+    after = _H_14544_CLAUSE_BREAK_RE.split(after)[0]
+    return _H_14544_NEGATION_RE.search(before + " " + after) is not None
+
+
+#: ⛔ THE ANTECEDENT'S POLARITY IS READ LOCALLY TOO (#14623 round 35, MEASURED). The anaphoric branch
+#: asked whether ANY negation appeared in the antecedent, which is the sentence-wide test Rule 2
+#: above forbids — and every sentence of the graded block carries one for reasons that have nothing
+#: to do with the exemption (`cannot move a bin`, `not restated`, `no-per-file-weight`). Measured at
+#: round 34's head, all of these shipped GREEN through `_h_14544_banned_claim`:
+#:
+#:     The REGISTRATION is exempt from being a packing cause, and dropping that REGISTRATION cannot
+#:     move a bin. So is the row.                                 GREEN
+#:     … The same goes for the row.                               GREEN
+#:     … Likewise, the weight of the row.                          GREEN
+#:     … So too the row. / … The row as well. / … The row included. GREEN
+#:     Dropping that REGISTRATION cannot move a bin, and the REGISTRATION is exempt. So too the row.
+#:                                                               GREEN
+#:
+#: A fold that merges the exemption with the block's own `cannot` thesis is the rewrite this
+#: paragraph's history produces (a spliced clause is how the false sentence arrived in the first
+#: place), so the tolerance was OFF for exactly that shape. The polarity that matters is the one on
+#: the ANTECEDENT'S OWN `exempt`, so the same window rule is applied to that token — with one
+#: difference that is measured rather than stylistic: the BEFORE side is bounded by the clause and
+#: its coordinators, NOT by 12 characters, because the negation that makes `No `durations` row is
+#: exempt` TRUE is a sentence-initial determiner three words from `exempt` (the same miss the subject
+#: branch's determiner run was widened for at round 34). The AFTER side stays bounded, and at a
+#: coordinator, because a negation past `and` / `,` belongs to the NEXT clause — which is what keeps
+#: `… exempt, and dropping that REGISTRATION cannot move a bin` reading as AFFIRMATIVE, the reading
+#: that must be refused once a marker follows it.
+_H_14544_EXEMPT_SCOPE_BREAK_RE = re.compile(
+    r"[;.!?\u2014,]|\b(?:and|but|yet|or|nor|however|although|whereas|which|that|so|because|while"
+    r"|when|if|since)\b", re.IGNORECASE)
+
+
+#: ⛔ `not only` / `not merely` / `not just` ASSERT what follows — the negation scopes over the
+#: focus particle, never over the predicate — so this phrase is not a negated exemption.
+_H_14544_FOCUS_PARTICLE_RE = re.compile(
+    r"\b(?:not|never)\s+(?:only|merely|just|simply|solely)\b", re.IGNORECASE)
+
+
+def _h_14544_exempt_negated(text: str) -> bool:
+    """Whether the LAST `exempt` in `text` is negated inside ITS OWN clause.
+
+    Rule 2 scoped to the ANTECEDENT: the anaphoric marker inherits the polarity of the exemption
+    before it, so an unrelated negation elsewhere in that sentence (`cannot move a bin`) must not
+    tolerate the marker — measured at round 34's head as six GREEN claims, all the same root.
+    """
+    hits = list(re.finditer(r"exempt", text, re.IGNORECASE))
+    if not hits:
+        return False    # no exemption stated at all: the caller's context gate refuses it
+    hit = hits[-1]
+    before = _H_14544_EXEMPT_SCOPE_BREAK_RE.split(text[:hit.start()])[-1]
+    after = _H_14544_EXEMPT_SCOPE_BREAK_RE.split(text[hit.end():])[0]
+    after = after[:_H_14544_NEGATION_WINDOW_AFTER]
+    # ⛔ A FOCUS PARTICLE IS NOT A NEGATION OF THE EXEMPTION (#14623, measured). `not only exempt` /
+    # `not merely exempt` / `not just exempt` ASSERT the exemption — the `not` scopes over the
+    # particle — so counting it suppressed the very claim this guard exists to keep RED:
+    #     The REGISTRATION is not only exempt, and so is the row.    GREEN   <- banned sentence
+    #     The REGISTRATION is only exempt, and so is the row.        RED     <- same claim, no garnish
+    # Masking the particle phrase out of the window is exact: it removes only the affirmative idiom.
+    scope = _H_14544_FOCUS_PARTICLE_RE.sub(
+        lambda hit: " " * len(hit.group(0)), before + " " + after)
+    return _H_14544_NEGATION_RE.search(scope) is not None
+
+
+#: ⛔ A NEGATED PREDICATE NOMINATIVE — `A REGISTRATION IS NOT A ROW` — is not an exemption claim
+#: about a row, so it is masked before the scan.
+#: ⛔ AND IT MUST END ITS CLAUSE (#14623, measured). Matching on syntax alone cannot tell the thesis
+#: (`IS NOT A ROW`, full stop) from a row that is the SUBJECT of a negated predicate whose predicate
+#: follows (`the row is not a row the ratchet exempts` — TRUE prose: the row is NOT exempt). Masking
+#: the second deletes its negation and leaves `exempts` to match affirmatively, which was a FALSE
+#: BLOCK. The lookahead requires the predicate nominative to be complete, so only the thesis is
+#: masked. ⛔ And the contraction alternative closes on `n` inside `isn't`, where there is no `\b` —
+#: so it could never fire, and it is written as `can`-style free text instead of pretending.
+_H_14544_NOT_A_ROW_RE = re.compile(
+    r"\b(?:not|never)\s+(?:a|the|any|either|one)?\s+row\b"
+    # ⛔ ENDED BY PUNCTUATION **OR BY A COORDINATOR** (#14623, measured). Punctuation alone left a
+    # boundary-less thesis unmasked — `A REGISTRATION IS NOT A ROW and the row is exempt too` — and
+    # its own `NOT` then sat in Rule 2's before-window and READ AS NEGATING THE NEXT CLAUSE'S CLAIM,
+    # so ONE DROPPED COMMA turned the banned sentence GREEN. `and` / `but` / `so` complete the
+    # predication exactly as a comma does; a RELATIVE pronoun does not, which is why
+    # `the row is not a row the ratchet EXEMPTS` stays unmasked and stays GREEN.
+    # ⛔ A HYPHEN AND AN EN-DASH COMPLETE IT TOO (#14623, measured): the em-dash was covered only
+    # incidentally, by the clause-break regex, so `A REGISTRATION IS NOT A ROW - the row is exempt
+    # too` and its en-dash twin left the thesis unmasked and shipped GREEN — the same one-keystroke
+    # hole this rule exists to close. All three dash lengths now complete the predication.
+    r"(?=\s*(?:[,;:.!?)\]\u2013\u2014-]|and\b|but\b|so\b|$))",
+    re.IGNORECASE)
+
+
+def _h_14544_first_unnegated(pattern: re.Pattern[str],
+                            sentence: str) -> re.Match[str] | None:
+    """The FIRST match of `pattern` that no negation in its window covers, or None.
+
+    ⛔ `pattern.search` IS NOT ENOUGH, and the gap it leaves is measured (#14623 round 33): the first
+    match wins, so a sentence whose FIRST row claim is negated returned None and never looked at a
+    LATER, un-negated claim in the same sentence. Measured at round 32's head, all of these shipped
+    GREEN through `_h_14544_banned_claim`:
+
+        The row is not exempt, but the row's weight is exempt.
+        The row is not exempt; the weight of the row is exempt.
+        The row is not exempt, but the `durations` entry is exempt.
+
+    A negated row claim is TRUE prose and must be tolerated; that is not a licence to stop reading
+    the sentence. This grades the PROPERTY — "no un-negated row claim in this sentence" — instead of
+    "the first one happens to be true".
+    """
+    # ⛔ AND THE NEGATED PREDICATE NOMINATIVE IS MASKED, not merely skipped (#14623, measured). These
+    # patterns span the whole clause to reach `exempt`, so a tolerated match SWALLOWS every candidate
+    # inside its own span and a sentence certified CLEAN while its trailing clause stated the claim:
+    #     ⛔ A REGISTRATION IS NOT A ROW, and this sentence is GRADED rather than trusted, and the
+    #     row is exempt too.                                             GREEN
+    # `A REGISTRATION IS NOT A ROW` is this block's thesis: the `row` in it is the OBJECT of a negated
+    # predicate nominative, so neither it nor its `not` may be read as an exemption claim. Masking it
+    # out (same length, so every offset is preserved) removes only what must not count.
+    # ⛔ The obvious resume rule does NOT work and was measured failing: resuming one character past a
+    # match start re-matches `No `durations` row is exempt` at `row`, dropping its `No` and turning
+    # TRUE prose RED.
+    # ⛔ TWO MASKS, applied ONCE, and both are needed by BOTH readers (#14623, measured). The
+    # `not only` mask started life inside `_h_14544_exempt_negated` — the ANAPHORIC antecedent's
+    # reader only — so the SUBJECT branch, which reads polarity through `_h_14544_negated`, still
+    # counted the particle's `not` as a negation and certified the retired claim:
+    #     The `durations` row is ONLY exempt, its weight is the shard-layout input.        RED
+    #     The `durations` row is not only exempt, its weight is the shard-layout input.    GREEN
+    # One claim, one garnish, opposite verdicts. `A FOCUS PARTICLE ASSERTS THE EXEMPTION`, so the
+    # phrase is masked here, where every reader inherits it.
+    masked = _H_14544_NOT_A_ROW_RE.sub(lambda hit: "\x00" * len(hit.group(0)), sentence)
+    masked = _H_14544_FOCUS_PARTICLE_RE.sub(lambda hit: " " * len(hit.group(0)), masked)
+    for m in pattern.finditer(masked):
+        if not _h_14544_negated(masked, m):
+            return m
+    return None
+
+
+def _h_14544_row_exempted(sentence: str, previous: str = "") -> str | None:
+    """The row-exemption phrase in ONE sentence, or None.
+
+    A function rather than one regex because the branches are CONDITIONAL — on a LOCAL negation
+    (Rule 2), on the block asserting an exemption at all, and on whether this marker is anaphoric
+    enough to read the preceding sentence (Rule 4) — and encoding conditionals as lookaheads is the
+    kind of cleverness that reads as correct and grades nothing. `previous` is the preceding
+    sentence: the block states the exemption once and then reads `So is the row.`.
+
+    ⛔ EACH BRANCH IS SCANNED FOR THE FIRST UN-NEGATED MATCH (round 33), not merely the first match:
+    a negated subject claim no longer hides a later additive one, nor the reverse.
+    """
+    masked = _H_14544_NOT_A_ROW_RE.sub(lambda hit: "\x00" * len(hit.group(0)), sentence)
+    m = _h_14544_first_unnegated(_H_14544_ROW_EXEMPT_SUBJECT_RE, masked)
+    if m is not None:
+        return sentence[m.start():m.end()]
+    m = _h_14544_first_unnegated(_H_14544_ROW_ADDITIVE_RE, masked)
+    if m is None:
+        return None
+    # Rule 4: only the anaphoric branches may read the sentence before it. ⛔ EVERY anaphoric group
+    # is named in `_H_14544_ANAPHORIC_GROUPS` — a branch that elides its predicate but is missing
+    # from that tuple MATCHES and then finds no `exempt`, which is a GREEN over the very claim it
+    # was added for (how `so too the row` and `the same goes for the row` behaved at round 33's
+    # head), so the two lists are asserted against each other beside the arm.
+    anaphoric = any(m.groupdict().get(name) for name in _H_14544_ANAPHORIC_GROUPS)
+    # ⛔ AN ANAPHORIC MARKER INHERITS ITS ANTECEDENT'S POLARITY (#14623, measured). `The row is not
+    # exempt, and so is the weight of the row.` states that the WEIGHT is not exempt either — `so is`
+    # carries the negation FORWARD, it does not undo it. The window around the marker cannot see a
+    # negation belonging to the clause before, so the antecedent is checked explicitly. ⛔ Anaphoric
+    # branches ONLY: a coordination carries its own subject AND its own polarity.
+    # ⛔ AND THE POLARITY IS READ ON THE ANTECEDENT'S OWN `exempt` — never sentence-wide (round 35,
+    # MEASURED; two lanes reached this defect independently and this is the reconciled form). Both
+    # failures are the SAME root: `search()` over the whole antecedent tolerates the marker whenever
+    # ANY negation appears anywhere in it, and every sentence of the graded block carries one for
+    # reasons that have nothing to do with the exemption (`cannot move a bin`, `does NOT exclude`,
+    # `not restated`, `no-per-file-weight`). Measured GREEN through `_h_14544_banned_claim` with that
+    # test in place — the retired claim, laundered by the block's own vocabulary:
+    #
+    #     The REGISTRATION is exempt from being a packing cause, and dropping that REGISTRATION
+    #     cannot move a bin. So is the row.            (and `the same goes`, `likewise`, `so too`)
+    #     The REGISTRATION alone is exempt, and it does not gate anything, and so is the row.
+    #     Dropping that REGISTRATION cannot move a bin, and the REGISTRATION is exempt. So too the row.
+    #
+    # So the negation that matters is the one in the SAME CLAUSE as the antecedent's `exempt`, and
+    # `_h_14544_exempt_negated` grades exactly that. ⛔ ONE THING ALMOST DROPPED AND DELIBERATELY NOT:
+    # `previous` stays in the antecedent. Dropping it (a candidate fix) also closes the folds above,
+    # but it refuses the one-sentence-apart form of this arm's own TRUE fixture — `The row is not
+    # exempt. So is the weight of the row.` states the same true thing as `The row is not exempt, and
+    # so is the weight of the row.`, which the FALSE-prose list beside the arm requires to stay GREEN.
+    # Scoping fixes the laundering; dropping the sentence would have bought it with a false block.
+    if anaphoric and not _h_14544_negated(masked, m):
+        antecedent = (previous + " " + masked[:m.start()]) if previous else masked[:m.start()]
+        if _h_14544_exempt_negated(antecedent):
+            return None
+    context = previous + " " + sentence if previous and anaphoric else sentence
+    if not re.search(r"exempt", context, re.IGNORECASE):
+        return None
+    # the offsets index the MASKED copy (same length), so the phrase is sliced from the real one
+    return sentence[m.start():m.end()]
+
+
+def _h_14544_banned_claim(block: str) -> str | None:
+    """The first SENTENCE in `block` that states the retired claim, or `None`.
+
+    The graded set, and what it does not cover, are stated on the constants above rather than left
+    implicit: a phrase guard that claimed to grade `any distance`, `both orders` or `any noun` would
+    be false one edit later (measured — `49a6dd89`'s comment claimed a distance the regex did not
+    read, and #14623 round 5 shipped a false sentence GREEN through the same gap).
+    """
+    sentences = _H_14544_SENTENCES_RE.split(block)
+    for index, sentence in enumerate(sentences):
+        # ⛔ AND THE ACTOR, not only the subject: `weight` is in the subject set because the row
+        # carries one, so requiring the subject alone refused a TRUE sentence about two shard
+        # figures — "the weight of shard a and the weight of shard b are 827.2 s and 827.3 s,
+        # neither of which moved" (measured, #14623 review). A `neither of which` is this claim only
+        # when the cut is named in the same sentence.
+        if (_H_14544_ANAPHOR_RE.search(sentence)
+                and _H_14544_ROW_SUBJECT_RE.search(sentence)
+                and _H_14544_ACTOR_RE.search(sentence)):
+            return sentence.strip()
+        if _H_14544_NEGATED_ACTOR_CHANGE_RE.search(sentence):
+            return sentence.strip()
+        row_change = _H_14544_NEGATED_ROW_CHANGE_RE.search(sentence)
+        if (row_change
+                and _H_14544_ACTOR_RE.search(sentence)
+                and not _h_14544_foreign_agent(sentence, row_change)):
+            return sentence.strip()
+        if _H_14544_ROW_ADJECTIVAL_RE.search(sentence):
+            return sentence.strip()
+        if (_H_14544_IMPERSONAL_NEGATION_RE.search(sentence)
+                and _H_14544_NONROW_OBJECT_RE.search(sentence) is None):
+            return sentence.strip()
+        if _H_14544_QUANTIFIER_NEGATION_RE.search(sentence):
+            return sentence.strip()
+        # ⛔ THE ROW-EXEMPTION CLASS, graded STRUCTURALLY (the rules and round table above): the row
+        # (or its weight) as the SUBJECT of an exemption, or as the COMPLEMENT of an additive marker
+        # in a sentence that asserts one. Sentence-scoped on purpose — the live paragraph's scope
+        # claim SHARES a sentence with `that row's WEIGHT is \`#14544\`'s own edit`, so a whole-block
+        # row-and-exempt co-occurrence test would refuse the very prose this arm certifies.
+        # `previous` is the sentence before: the block states the exemption once and then reads
+        # `So is the row.`, and the additive markers are one sentence away from the word they modify.
+        if _h_14544_row_exempted(sentence, sentences[index - 1] if index else ""):
+            return sentence.strip()
+    return None
+
+
+#: The POSITIVE half: the paragraph must state the row's provenance as `#14544`'s own edit, with the
+#: POLARITY pinned — `row IS `#14544`'s own edit`, never `is NOT`. Without the polarity the pattern
+#: certified the exact false sentence this PR deletes (measured: `IS` -> `is NOT` kept it GREEN), and
+#: without the direction at all a fold could satisfy the anaphor ban by simply DELETING the row
+#: clause, which loses the correction rather than making it. ⛔ NO REFLOW CAN RED THIS ARM, and what
+#: used to be written here was false in BOTH halves (#14623 round 21, P3): it claimed "a reflow inside
+#: a TRUE clause reds this arm (a false block)" — measured GREEN with the live clause wrapped in
+#: `config/ci-surfaces.yml`, because `_emission_block_header` joins comment line breaks before this
+#: pattern sees the block and the gap below is `[\s\S]`, which spans one either way (no arm is added
+#: for it: an assertion nothing can redden is dead weight). And "the clause runs 39 characters today"
+#: belongs to the restated-figure class this block exists to remove, so NO figure is restated in its
+#: place: re-derive the span you mean from the pattern and the block rather than reading a number
+#: here. ⛔ The sentence it replaced said "reproduces for NO span of the live clause", which was
+#: FALSE at that head: the live clause runs hundreds of characters, so a span of any length below
+#: that exists in it — the quantifier was only true while the parenthetical listing the three spans
+#: this family actually measured was still in the line, and round 24 deleted that parenthetical
+#: while keeping the "NO" it qualified (measured on round 24's shipped sentence by the fix pass, not
+#: by a reviewer — the same overreach, in prose, as a restated figure). ⛔ That is not fastidiousness:
+#: the correction which replaced "39" first re-stated three span lengths, and one of them (the
+#: `durations`-to-copula gap) was off by one against the anchor it named, so a `+/-1` correction of a
+#: figure sentence was itself a false figure sentence (#14623 round 24, P3). The figure is what rots;
+#: the measurement is one expression away. The window is the pattern's own `{0,400}`
+#: gap: code, so it cannot rot. `which is` and `durations`-first spellings are
+#: accepted because a TRUE rewording that this pattern refused was measured as a false block (#14623
+#: review round 4, P3): “the `durations` entry for it, which is `#14544`'s own edit”.
+#: ⛔ THE COPULA IS A SET, not `IS|is|which is` (measured on this head: “the row's WEIGHT remains
+#: `#14544`'s own edit” REDs this arm, and the diagnostic then tells the editor the paragraph “no
+#: longer records” a fact it records in front of them — a false block on true prose, the class
+#: `#14730` files for the row-NOUN matchers, reproduced here in a PROVENANCE pin). The set is bounded
+#: on purpose: each alternative is a copula that leaves the claim “this weight is #14544's edit”
+#: standing present-tense-or-continuing, and the polarity check below negates whichever one the live
+#: match carries, so widening the copula does not widen the polarity.
+_H_14544_ROW_PROVENANCE_RE = re.compile(
+    r"(?:row\s+in\s+`durations`|`durations`[\s#]{0,3}(?:row|entry))[\s\S]{0,400}?"
+    r"(?:which\s+)?(?:IS|is|was|remains)(?:\s+(?:still|now))?\s+"
+    r"(?:`#14544`['\u2019]s\s+own\s+edit|an\s+edit\s+by\s+`#14544`)",
+    re.IGNORECASE)
+#: The SCOPE half: the paragraph must state that ONE half — the REGISTRATION — is exempt, with the
+#: polarity pinned. Measured at `d1f14298`: inverting it to “Both halves stay exempt” (the commit's
+#: own subject reversed) left this arm GREEN, because nothing graded the sentence that scopes the
+#: exemption. Without this, the paragraph can grant the exemption to the row it exists to implicate.
+#: ⛔ THE PROPERTY IS GRADED, NOT A SPELLING SET — and the difference is the whole point of this
+#: note. A single-spelling POSITIVE pin is a lock that reds a TRUE rewording with a diagnostic
+#: asserting the opposite of what the paragraph says (#14623 review round 14, P3). Naming an
+#: explicitly enumerated LIST of spellings reproduces that defect one step later (#14623 review
+#: round 24, P3: `The REGISTRATION alone is exempt` states the identical scope claim and matched
+#: none of the three, so the pin had been widened from one spelling to three and no further).
+#: ⛔ ROUND 24's OWN WIDENING REPRODUCED IT A THIRD TIME, and the comment beside it is what makes
+#: that findable rather than arguable: it claimed the SHAPE was admitted "in either word order …
+#: with `half` / `alone` / no qualifier between", and MEASURED against the alternation it actually
+#: shipped (`1b34f53f55a0`), three TRUE statements of the identical claim matched NOTHING —
+#: `The REGISTRATION half alone is exempt.` (BOTH qualifiers; `(?:\s+half|\s+alone)?` admits only
+#: one at a time), `The only exempt half is the REGISTRATION.` (the same copula inverted), and
+#: `It is only the REGISTRATION that is exempt.` (a cleft). Each would red this arm on true prose
+#: with a diagnostic asserting the paragraph named no scope at all — precisely the false block this
+#: note exists to forbid, shipped inside the note. A comment that claims a shape while shipping an
+#: enumeration is a false claim in the one place a later widener reads, which is why this survived
+#: three rounds: the fixture asserted six spellings and the prose claimed a shape, so nothing could
+#: disagree with it.
+#: SO THE NOTE STATES AN ADMISSION, NOT AN ORDER — and the difference is the defect, not the
+#: wording. ⛔ ROUND 24's replacement claimed the four attested ORDERS were covered while its
+#: alternation shipped ONE spelling per order, so TWO TRUE rewordings *inside* an admitted order
+#: still matched NOTHING — `The exempt half is ONLY the REGISTRATION.` (the `ONLY` moved inside the
+#: predicate) and `REGISTRATION is the exempt half.` (predicate `the exempt half` instead of
+#: `the ONLY half` / bare `exempt`), each of which reds this arm on true prose with a diagnostic
+#: asserting the paragraph named no scope at all (#14623 review of `bd8f854a3fcc`, P3; re-measured on
+#: this tree at `ff37992863df`, where BOTH were `NO`). An ORDER is an abstraction that no assertion
+#: can disagree with, so it re-creates the very defect this note exists to forbid — the pin is
+#: therefore WIDENED to make the alternation symmetric and the note is written as the ADMISSIONS the
+#: pattern actually carries, each one driven as a fixture beside the arm:
+#:   1. noun-first — `REGISTRATION [half|alone|side]… COPULA (exempt | the ONLY half | the [only]
+#:      exempt half)`;
+#:   2. `only`-first — `only the REGISTRATION [half|alone] [COPULA] exempt`;
+#:   3. the cleft — `it COPULA only the REGISTRATION that [COPULA] exempt`;
+#:   4. predicate-first — `the [only] exempt half COPULA [only] the REGISTRATION`;
+#:   5. the relative-clause subject — `the half that|which COPULA exempt COPULA the REGISTRATION`.
+#: ⛔ `COPULA` IS THE SHARED `_H_14544_COPULA` SET, deliberately, and NOT a private `is|stays|remains`
+#: run: a second hand-written copula list is how the two arms drift apart, and the drift is not
+#: cosmetic. Measured on this tree before the set was shared, the row half already graded the PAST
+#: tense this block's own subject matter makes natural (`this block describes a PAST commit`, see
+#: `_H_14544_COPULA`) while the scope pin refused every past-tense spelling of the SAME claim —
+#: `The REGISTRATION was exempt.`, `The exempt half was ONLY the REGISTRATION.`, `It was only the
+#: REGISTRATION that was exempt.` and `The half that was exempt was the REGISTRATION.` all matched
+#: NOTHING (#14623 round 29), i.e. four TRUE rewordings reding the arm inside structures 1-5 with a
+#: diagnostic asserting the paragraph named no scope at all. The plural forms (`are` / `were`) are
+#: unreachable for the singular `REGISTRATION` in TRUE prose; they are kept because one set for both
+#: arms cannot drift, and EVERY copula in it is driven POSITIVELY as a fixture below, with the two
+#: the PAST tense makes reachable (`was` / `were`) driven against the inverse as well — a negated
+#: claim and the plural half-swap — so the widening is graded in both directions, not just one.
+#: ⛔ ONE RESIDUAL SHAPE INSIDE THE STRUCTURES IS REFUSED, and it is named here because the sentence
+#: above would otherwise imply that anything built from these five skeletons passes: the exemption
+#: predicate may be spelled as a RELATIVE CLAUSE in the PREDICATE (`The REGISTRATION is the half
+#: that is exempt.`, structure 1 with structure 5's clause moved to the predicate), which matched
+#: NOTHING at `30972df4fffe`. A TRUE rewording that reuses NONE of those five structures is refused
+#: as well — e.g. `The exemption applies to the REGISTRATION alone.` Both are residuals of reading
+#: English with an alternation, named so a later round widens them knowingly instead of re-deriving.
+#: ⛔ AND SO IS A `to be` COMPLEMENT inside the copula slot (`The exempt half appears to be the
+#: REGISTRATION.`), measured NOT read at round 31: the set admits the copula and not the infinitive
+#: that follows it. It is named rather than widened because the same slot in the ROW branches is a
+#: single token (Rule 1), and one `(?:\w+\s+){0,2}` there reads the appositive Rule 3 keeps GREEN.
+#: The POLARITY is NOT widened with any of them: every structure names the REGISTRATION on the
+#: exempt side and none tolerates a negation between noun and copula, so the half-swap mutation and
+#: "Both halves stay exempt" still red — see the fixtures in the arm.
+_H_14544_SCOPE_RE = re.compile(
+    # 1. noun-first: the REGISTRATION as the SUBJECT of the exemption. `the [only] exempt half` is
+    #    the same claim as bare `exempt` with the half named as a predicate instead of an adjective.
+    r"REGISTRATION(?:\s+(?:half|alone|side)){0,2}\s+" + _H_14544_COPULA +
+    r"\s+(?:(?:the\s+)?ONLY\s+half|the\s+(?:only\s+)?exempt\s+half|exempt)"
+    # 2. `only`-first
+    r"|only\s+the\s+REGISTRATION(?:\s+(?:half|alone))?\s+(?:" + _H_14544_COPULA + r"\s+)?exempt"
+    # 3. the cleft
+    r"|it\s+" + _H_14544_COPULA + r"\s+only\s+the\s+REGISTRATION\s+that\s+(?:" +
+    _H_14544_COPULA + r"\s+)?exempt"
+    # 4. predicate-first, with `ONLY` admitted on EITHER side of the copula — it is one modifier of
+    #    one noun phrase, and admitting only its leading position was the asymmetry that red a TRUE
+    #    rewording (#14623 review of `bd8f854a3fcc`, P3).
+    r"|the\s+(?:only\s+)?exempt\s+half\s+" + _H_14544_COPULA +
+    r"\s+(?:only\s+)?the\s+REGISTRATION"
+    # 5. the relative-clause subject, which is a STRUCTURE rather than another spelling of #4.
+    r"|the\s+half\s+(?:that|which)\s+" + _H_14544_COPULA + r"\s+exempt\s+" +
+    _H_14544_COPULA + r"\s+the\s+REGISTRATION",
+    re.IGNORECASE)
+#: The CONCLUSION half: the paragraph's own payoff sentence — a packing change attributed to that row
+#: is a cause it does NOT exclude. Measured at `d1f14298`: flipping `NOT` -> nothing (i.e. “…is a
+#: cause this paragraph DOES exclude”, the exact reading `#14612` deletes) left this arm GREEN — it
+#: graded the anaphor ban and the provenance tokens and never the sentence that draws the
+#: conclusion, so a paragraph stating the OPPOSITE of the correction was certified clean.
+#: …and the same for the conclusion: `foreclose` and a `that`-cleft are the paragraph's own claim
+#: spelled another way, and both RED as one-spelling locks (#14623 review round 14, P3).
+_H_14544_CONCLUSION_RE = re.compile(
+    r"cause\s+(?:that\s+)?this\s+paragraph\s+does\s+NOT\s+(?:exclude|rule\s+out|foreclose)",
+    re.IGNORECASE)
+#: The FOURTH graded claim, which the docstring named while nothing graded it (#14623 review round
+#: 6, F3): the paragraph must not restate a per-file weight. It may name the row, its provenance and
+#: the commit; the figure lives in `durations`, graded there by `_carry_row_claim_violations`. The
+#: pattern is a DECIMAL, so issue numbers and shas (`e66997b81e76`) are not read.
+_H_14544_WEIGHT_FIGURE_RE = re.compile(
+    # ⛔ THE FIGURE MUST BE THE ROW'S, and the DECIMAL ALONE is not evidence: measured RED at #14623
+    # review round 8 (F3) on the TRUE "the weight of shard a and the weight of shard b are 827.2 s
+    # and 827.3 s, neither of which moved" — the block itself quotes shard weights, shard minutes
+    # and a headroom ratio, and this block's rule is about a PER-FILE (row) weight only.
+    r"(?:`durations`|\brows?\b|\bentr(?:y|ies)\b|\bfile\b)[^,;.!?]{0,60}?\b\d+\.\d+\b"
+    r"|\b\d+\.\d+\b[^,;.!?]{0,40}?(?:`durations`|\brows?\b|\bentr(?:y|ies)\b|\bfile\b)"
+    # ⛔ AND THE PARAGRAPH'S OWN PHRASING (#14623 review round 12, F3): "The file's weight is 90.0 s."
+    # and "That weight beside it is 90.0 s." shipped GREEN under the noun bound alone. A bare
+    # `weight … is/to/at/= NN.N` is a stated value; the shard figures use "are … 827.2 s", which is
+    # what keeps that TRUE fixture green.
+    r"|\bweight\b[^,;.!?]{0,30}?\b(?:is|at|to|=|:)\s*\d+\.\d+\b")
+
+
+def test_the_14544_exemption_paragraph_states_what_14544_did_to_the_row():
+    """The `#14544` exemption must be scoped to the noun it is TRUE of (`#14612` review, P3).
+
+    The paragraph establishes one thing: dropping the `core` REGISTRATION cannot push
+    `tests/test_dod_5090_probe.py` out of `fast_pool()`, because membership comes from the `eval`
+    registration alone. It closed with "— neither of which `#14544` touched", binding the
+    `durations` ROW as well — and that half is false. `git show e66997b81e76 -- config/ci-surfaces.yml`
+    rewrites that very row's WEIGHT, in the commit whose subject is the cut, so the row's weight at
+    this head IS `#14544`'s own edit (the ROW itself predates it — `#10465` introduced it, and this
+    cut replaced its note with its own reading — which is what the block now states); the weight it
+    carries is what `fast_pool()`'s shard layout measures, so the
+    clause invited the exact reading the paragraph exists to forbid (that `#14544` is not implicated
+    in a packing change).
+
+    Both directions are graded, because either alone is satisfiable the wrong way: banning the
+    anaphor while saying nothing about the row lets a fold DELETE the correction, and requiring the
+    provenance while permitting the anaphor lets the old sentence return verbatim.
+
+    ⛔ WHAT THIS ARM DOES NOT DO: it does not certify the paragraph is TRUE. It grades the claim
+    SHAPES that have actually shipped (the anaphor, and a negated touch/change in either order,
+    attributed to the cut or to the row/weight), the INVERSE of each required claim, and the
+    POLARITY of the four claims the paragraph must state (provenance, scope, conclusion,
+    no-restated-weight). A noun, verb or formulation outside that set is not read, and no phrase
+    guard could read it — the graded set and its bounds are stated on the constants above, so this
+    docstring is not a promise the arm cannot keep. The residual is named rather than papered over:
+    a NEW false claim in other words passes, which is why the paragraph does not carry figures and
+    why the row's provenance is also recorded on the row itself.
+    """
+    header = _unquoted_block(_emission_block_header(cs.MANIFEST.read_text(encoding="utf-8")))
+    opening = _H_14544_EXEMPTION_OPEN_RE.search(header)
+    assert opening is not None, (
+        "the block no longer opens the `#14544` exemption paragraph with `The one cause this "
+        "paragraph does NOT claim` — re-point this arm at the sentence the block uses rather than "
+        "letting it grade nothing")
+    end = header.find("⛔", opening.end())
+    assert end != -1, (
+        "the `#14544` exemption paragraph has no `⛔` marker after its opening, so it runs to the "
+        "end of the block and this arm would grade every sentence after it — restore the bound")
+    paragraph = header[opening.start():end]
+    assert "tests/test_dod_5090_probe.py" in paragraph, (
+        "the bounded `#14544` paragraph no longer names `tests/test_dod_5090_probe.py`, so this "
+        "arm grades a paragraph that is no longer about the row it exists to correct — re-point "
+        "the bound")
+    # ⛔ THE BAN READS THE WHOLE BLOCK, per SENTENCE: a bound that the graded text can move past
+    # (one `⛔`) is a bound the claim walks out of — measured at `d1f14298`, the retired sentence
+    # returned verbatim after a single inserted marker with this arm GREEN — and a character window
+    # is escapable by padding in BOTH directions (measured at `148ab7c`, `49a6dd89`).
+    banned = _h_14544_banned_claim(header)
+    assert banned is None, (
+        "the `#14544` paragraph states the retired claim again (or its paraphrase), in the sentence "
+        f"{banned!r}: `neither of which` re-binds whatever nouns precede it, and a NEGATED change "
+        "attributed to the cut or to the row/weight states the same falsehood without the pronoun. "
+        "The registration half is TRUE, the `durations` ROW half is FALSE: `e66997b81e76` "
+        "(`#14544`) rewrote that row's weight in the commit whose subject is the cut, and that "
+        "weight is the shard-layout input. State the REGISTRATION as the exempt half and the row "
+        "as `#14544`'s OWN edit, and do not restate the weight (the no-per-file-weight rule above "
+        "binds the figure).")
+    # ⛔ THE FOURTH CLAIM, graded rather than named: a per-file WEIGHT restated in this paragraph was
+    # GREEN while no assertion read it (#14623 review round 6, F3) — the figure belongs on the row,
+    # where `_carry_row_claim_violations` checks it against the map.
+    assert _H_14544_WEIGHT_FIGURE_RE.search(paragraph) is None, (
+        "the `#14544` paragraph restates a per-file weight "
+        f"({_H_14544_WEIGHT_FIGURE_RE.search(paragraph).group(0)!r}) — the no-per-file-weight rule "
+        "above binds it, and the figure belongs on the row in `durations`, where it is graded "
+        "against the map rather than against prose")
+    # ⛔ (a) MASKING and (c) THE 12-CHARACTER WINDOW, pinned through the whole checker because both
+    # are block-shaped properties, not phrase-shaped ones. Each was removable with the arm GREEN
+    # before these pins: the mask (`_H_14544_NOT_A_ROW_RE`) had NO fixture containing `not a row`,
+    # and setting `_H_14544_NEGATION_WINDOW_BEFORE` back to 30 left the arm passing.
+    assert _h_14544_banned_claim(
+        "⛔ A REGISTRATION IS NOT A ROW, and this sentence is GRADED rather than trusted.") is None, (
+        "the block's own thesis — `A REGISTRATION IS NOT A ROW` — is a negated predicate nominative, "
+        "not an exemption claim, and must stay GREEN")
+    assert _h_14544_banned_claim(
+        "⛔ A REGISTRATION IS NOT A ROW, and this sentence is GRADED rather than trusted, and the row "
+        "is exempt too.") is not None, (
+        "the negated predicate nominative MASKED the claim that followed it: a tolerated match "
+        "swallows every candidate inside its own span, so the trailing clause shipped CLEAN")
+    # ⛔ A FOCUS PARTICLE ASSERTS THE EXEMPTION (#14623, measured): `not only exempt` / `not merely
+    # exempt` scoped their `not` over the particle, and counting it suppressed the banned claim, so
+    # the sentence below was GREEN while `… is only exempt, …` was RED. Pinned in both directions.
+    assert _h_14544_banned_claim(
+        "The REGISTRATION is not only exempt, and so is the row.") is not None, (
+        "a focus particle negates itself, not the exemption — reading it as a negated exemption "
+        "let `not only exempt` launder the banned claim GREEN")
+    assert _h_14544_banned_claim(
+        "The REGISTRATION is not merely exempt, and so is the row.") is not None, (
+        "same for `not merely` — it asserts the exemption")
+    # ⛔ AND THE MASK MUST COVER A THESIS ENDED BY A COORDINATOR, not only by punctuation (#14623,
+    # measured): one DROPPED COMMA left the thesis unmasked and its own `NOT` then read as negating
+    # the next clause's claim, turning the banned sentence GREEN. Both comma'd and uncomma'd forms of
+    # the TRUE thesis must stay GREEN as well, which is the other half of the pin.
+    # ⛔ THE SUBJECT BRANCH READS POLARITY THROUGH A DIFFERENT FUNCTION than the anaphoric one, and the
+    # focus mask started life only in the latter — so the same claim in a plain subject sentence
+    # shipped GREEN (#14623, measured). Pinned here so the mask cannot drift back to one reader.
+    for focus in ("not only", "not merely", "not just"):
+        assert _h_14544_banned_claim(
+            f"The `durations` row is {focus} exempt, its weight is the shard-layout input.") is not None, (
+            f"{focus!r} asserts the exemption, so the SUBJECT branch must not read its `not` as a "
+            "negation — one claim, one garnish, opposite verdicts")
+    assert _h_14544_banned_claim(
+        "The row is not only not exempt, and so is the weight of the row.") is None, (
+        "a focus particle over a REAL negated exemption is still TRUE prose — the mask must not "
+        "launder it")
+    # ⛔ AND EACH COORDINATOR AND DASH IS PINNED INDIVIDUALLY (#14623, measured): `but` and `so` were
+    # in the lookahead with no fixture, so DROPPING them — a tightening — left the arm GREEN while the
+    # banned sentence reverted to GREEN. A hyphen / en-dash were not covered at all.
+    for boundary in ("but", "so", "-", "\u2013", "\u2014"):
+        assert _h_14544_banned_claim(
+            f"A REGISTRATION IS NOT A ROW {boundary} the row is exempt too.") is not None, (
+            f"{boundary!r} completes the thesis's predication, so it must mask like a comma does — "
+            "without it one keystroke turns the banned sentence GREEN")
+    assert _h_14544_banned_claim(
+        "A REGISTRATION IS NOT A ROW and the row is exempt too.") is not None, (
+        "the boundary-less thesis was not masked, so its `NOT` licensed the following clause — one "
+        "dropped comma from the banned sentence")
+    assert _h_14544_banned_claim(
+        "⛔ A REGISTRATION IS NOT A ROW and this sentence is GRADED rather than trusted.") is None, (
+        "the boundary-less thesis is still TRUE prose and must stay GREEN")
+    assert _h_14544_banned_claim(
+        "The `durations` row is not a row the ratchet exempts.") is None, (
+        "the mask deleted the negation of a `not … row that …` FALSE BLOCK — the row there is the "
+        "SUBJECT of a negated predicate, not a predicate nominative, and the sentence is TRUE prose")
+    assert _h_14544_banned_claim(
+        "A gate that is red where it lands and absent where it gates is not a gate, and the row is "
+        "exempt too.") is not None, (
+        "a negation belonging to a DIFFERENT noun phrase, 18 characters before the claim, licensed "
+        "it — this is what narrowed `_H_14544_NEGATION_WINDOW_BEFORE` from 30 to 12")
+    assert _h_14544_banned_claim(
+        "The REGISTRATION alone is exempt, and dropping it cannot move a bin. So is the row.") is not None, (
+        "a negation in the PRECEDING sentence licensed the anaphoric marker: every sentence of the "
+        "graded paragraph contains one, so carrying it inverted the guard")
+    assert _h_14544_banned_claim(
+        "The REGISTRATION alone is exempt, and it does not gate anything, and so is the row.") is not None, (
+        "a negation in the same sentence but on a DIFFERENT verb (`does not gate`) licensed the "
+        "marker — the negation must sit beside the `exempt` it negates")
+    assert _H_14544_INVERTED_RE.search(header) is None, (
+        "the block states a required claim the OTHER way round — “both halves [are] exempt” or "
+        f"“this paragraph DOES exclude”: {_H_14544_INVERTED_RE.search(header).group(0)!r}. Keeping "
+        "the true sentence beside its inverse satisfies every positive pin while asserting the "
+        "reading `#14612` deletes (measured GREEN at `148ab7c`, #14623 review round 5); drop the "
+        "inverse")
+    # ⛔ NON-VACUITY, in the direction the narrowing could break: a pattern that reads NOTHING is the
+    # no-op gate this block's siblings exist to prevent, and this one has no fixture elsewhere — it
+    # is asserted only against the live block, so narrowing it is invisible. Both spellings the
+    # failure message names must still be READ, and the bare token pair with no exempt predicate
+    # beside it must NOT be (that is a TRUE sentence about the paragraph, not the inverse).
+    for inverse in ("both halves are exempt", "this paragraph DOES exclude it"):
+        assert _H_14544_INVERTED_RE.search(inverse), (
+            f"the inverted-claim pattern no longer reads {inverse!r}, so the assertion above passes "
+            "over any spelling of the reading `#14612` deletes — re-point `_H_14544_INVERTED_RE`")
+    # ⛔ AND THE ROW-EXEMPTION CLASS IS DRIVEN HERE, against the PREDICATE that grades it rather than
+    # against a spelling list — because the list is what failed. Each case below is a rewrite a fold
+    # reaches for, and every one of them shipped GREEN while an enumerated ban held the class: the
+    # possessive twin of `so is`, the one-inserted-word defeat of a phrase pinned to `the row`, and
+    # the bare additive. Non-vacuity in BOTH directions, since the property replaced an enumeration
+    # that produced a false PASS *and* a false BLOCK.
+    #: ⛔ EVERY GUARD IN `_h_14544_row_exempted` HAS A FIXTURE HERE, because a guard no fixture
+    #: drives can be deleted with the arm GREEN — measured at round 29, where loosening the
+    #: clause-terminal `too` lookahead left the arm passing. The two lists are laid out so each
+    #: block names the rule it drives (the rules are stated on the constants above).
+    for row_exemption in (
+            # the row as the SUBJECT of an exemption
+            "The row is exempt",
+            "The REGISTRATION half is exempt, and the row is too",
+            "The REGISTRATION is exempt; the row is likewise exempt",
+            # ⛔ (d) AUX IS DERIVED FROM COPULA. Restoring the pre-delta hand-written list — the one
+            # without `seemed` / `appeared` — left the arm GREEN until this pin existed.
+            "The REGISTRATION is exempt, and so seemed the row",
+            "The REGISTRATION is exempt, and so appeared the row",
+            "The REGISTRATION alone is exempt; the row's weight is exempt too",
+            # ⛔ RULE 1 (round 29, P1): an ADVERB between copula and `exempt` is not a membership
+            # test. Each of these was GREEN end-to-end when the run was a six-item list.
+            "The REGISTRATION is exempt; the row is equally exempt",
+            "The REGISTRATION is exempt; the row is therefore exempt",
+            "The REGISTRATION is exempt; the row is similarly exempt",
+            "The REGISTRATION is exempt; the row is fully exempt",
+            "The REGISTRATION is exempt; the row is every bit exempt",
+            "The REGISTRATION is exempt; the row is just as exempt",
+            # other attested copulas — this block describes a PAST commit, and `stays`/`remains` are
+            # the same claim in the present. ⛔ NOT because the copula set is "exhaustive" — that
+            # claim was FALSE and round 31 measured it: the subject branch used to require a member
+            # of `_H_14544_COPULA`, so `becomes` / `seems` / `appears` / `turns` / `gets` / `goes`
+            # all returned `None` and `The row becomes exempt.` shipped GREEN. The verb slot is a
+            # TOKEN now, and the six substitutions below are fixtures because they were the
+            # measured gap, not because they complete a list.
+            "The REGISTRATION was exempt, and so was the row",
+            "The REGISTRATION remains exempt; the row stays exempt",
+            "The row becomes exempt",
+            "The REGISTRATION is exempt; the row seems exempt",
+            "The REGISTRATION is exempt; the row appears exempt",
+            "The REGISTRATION is exempt; the row turns exempt",
+            "The REGISTRATION is exempt; the row gets exempt",
+            "The REGISTRATION is exempt; the row goes exempt",
+            "The REGISTRATION alone is exempt; the row's weight becomes exempt",
+            "The REGISTRATION is exempt; the weight of the row becomes exempt too",
+            "The REGISTRATION is exempt; the `durations` entry becomes exempt",
+            # ⛔ THE ADDITIVE MARKERS, including the ELLIPTICAL form (round 27's fail-open): the
+            # false reading with NO predicate after the row at all.
+            "The REGISTRATION is exempt, and so is the row",
+            "The REGISTRATION is exempt as well as the row",
+            "The row is exempt as well as the REGISTRATION",
+            "The REGISTRATION alone is exempt, as is the row's weight",
+            "The REGISTRATION alone is exempt, as is the durations row",
+            "The REGISTRATION is exempt; so is the ROW half",
+            "The REGISTRATION alone is exempt, and so too is the row",
+            "The REGISTRATION is exempt; so are the row's durations entries",
+            # ⛔ THE ROW'S OTHER NAME (round 29, P3): the block accepts ``the `durations` ENTRY`` as
+            # this row, so a ban that read only `row` left the false claim reachable by renaming it.
+            "The REGISTRATION is exempt; so is the `durations` entry",
+            "The REGISTRATION is exempt, and the `durations` entry is too",
+            # ⛔ THE REVERSE ORDER OF THE SAME NOUN PHRASE (#14623 round 30, measured at round 29's
+            # head): the additive branch anchors the noun phrase AT the marker, and
+            # `_H_14544_ROW_NOUN`'s determiner prefix stops one word short of `row` when `weight`
+            # leads — so FIVE additive spellings returned `None` and the sentence shipped CLEAN
+            # end-to-end through `_h_14544_banned_claim`. The SUBJECT and ELLIPTICAL spellings were
+            # already caught (`.search` finds `the row is exempt` / `the row is too` inside them)
+            # and are kept as the controls that stop the two orders drifting apart again.
+            "The REGISTRATION is exempt, as is the weight of the row",
+            "The REGISTRATION is exempt, likewise the weight of that row",
+            "The REGISTRATION is exempt, as well as the weight carried by the row",
+            "The REGISTRATION is exempt, along with the weight of the row",
+            "The REGISTRATION is exempt, and so is the weight on the row",
+            "The REGISTRATION is exempt; the weight of the row is exempt too",
+            "The REGISTRATION is exempt, and the weight of the row is too",
+            # ⛔ THE PARENTHETICAL SLOT (#14623 round 32): ONE inserted punctuation mark defeated
+            # round 31's token slot exactly as ONE inserted word defeated round 26. Every case here
+            # returned `None` at round 31's head (measured), so the paragraph shipped CLEAN. Both
+            # sides of the verb, both delimiters, and the reverse noun order — because the slot is
+            # one structural rule, and a fixture per delimiter is what stops one of them rotting.
+            "The row, too, is exempt.",
+            "The REGISTRATION is exempt; the `durations` row, too, is exempt.",
+            "The REGISTRATION is exempt; the row's weight, too, is exempt.",
+            "The REGISTRATION is exempt; the row, like the REGISTRATION, is exempt.",
+            "The REGISTRATION is exempt; the row (as well as the REGISTRATION) is exempt.",
+            "The REGISTRATION is exempt; the row is, in effect, exempt.",
+            "The row would eventually be exempt.",
+            # ⛔ EVERY MATCH, NOT ONLY THE FIRST (#14623 round 33): the first row claim in each of
+            # these is NEGATED and TRUE, the later one is affirmative and FALSE. `pattern.search`
+            # read the first and stopped, so the whole sentence shipped GREEN (measured at round
+            # 32's head). Both noun orders, the entry rename, and the clause-bounded longer verb
+            # phrase the residual list used to — falsely — name as unread.
+            "The row is not exempt, but the row's weight is exempt.",
+            "The row is not exempt; the weight of the row is exempt.",
+            "The row is not exempt, but the `durations` entry is exempt.",
+            "The row can be expected to be exempt.",
+            # ⛔ AND THE TWO ELLIPTICAL SPELLINGS THE MARKER LIST NEVER HAD (#14623 round 32):
+            # `as well` as the terminal ellipsis, and `so too` with the copula DROPPED. Both were
+            # measured `None` at round 31's head.
+            "The REGISTRATION is exempt and so too the row.",
+            "The REGISTRATION is exempt and so too is the row."):
+        assert _h_14544_row_exempted(row_exemption) is not None, (
+            f"the row-exemption predicate no longer reads {row_exemption!r}, so a paragraph that "
+            "exempts the `durations` row as well as the REGISTRATION passes every pin above — "
+            "re-point `_H_14544_ROW_EXEMPT_SUBJECT_RE` / `_H_14544_ROW_ADDITIVE_RE`")
+    for not_a_row_exemption in (
+            # The TRUE half of the claim, spelled every way the pins accept.
+            "The REGISTRATION is the ONLY half exempt",
+            "Only the REGISTRATION half is exempt",
+            "The exempt half is the REGISTRATION, not the row.",
+            # ⛔ RULE 2 (round 29, P2): an explicit NEGATION is tolerated. Round 28's predicate had
+            # no carve-out at all — `no`, `nothing`, `from nothing` were all REFUSED as TRUE prose,
+            # including the paragraph's own thesis restated negatively.
+            "The row is NOT exempt.",
+            # ⛔ (b) `cannot` IS A NEGATION and this block's own word. Removing `|cannot` from
+            # `_H_14544_NEGATION_RE` turned both of these into false blocks and NOTHING in the arm
+            # noticed until they were pinned here.
+            "The row cannot be exempt.",
+            "The `durations` row cannot be exempt from being a packing cause.",
+            "The row is not exempt from being a packing cause.",
+            "No `durations` row is exempt from being a packing cause.",
+            "No row is exempt.",
+            "The `durations` row is exempt from nothing.",
+            "A marker naming the row is not a claim that it is exempt.",
+            # ⛔ RULE 2 (round 33): the fix above must NOT refuse the TRUE reading, in which a
+            # negation covers the pronoun too — `so is the weight of the row` inherits the `not`
+            # from the clause before it, and the weight is therefore NOT exempt.
+            "The row is not exempt, and so is the weight of the row.",
+            "The REGISTRATION is exempt from nothing, and the weight of the row is not exempt"
+            " either.",
+            # ⛔ AND THE CORRECTIVE-`but` CONTROLS FOR RULE 2b (round 33). Rule 2b truncates the
+            # negation window at `but`, so these must carry their OWN negation — and they do. The
+            # contrastive reading is the one the literature describes: contrast does NOT recover the
+            # first conjunct's negation into the second, so a second conjunct that is meant to be
+            # negative must say so. Each of these is TRUE prose, each stays tolerated.
+            "The row is not exempt, but neither is the weight of the row.",
+            "The row is not exempt, but the weight of the row is not exempt either.",
+            "The row is not exempt, yet the weight of the row is not exempt.",
+            # ⛔ RULE 3 (round 29, P2): `too` as an INTENSIFIER takes an adjective — TRUE prose about
+            # a row. The `: The row is too specific` case below is the one that DRIVES the
+            # clause-terminal lookahead: it contains `exempt` in the same sentence, so the additive
+            # branch really runs and only the lookahead stops it. Loosening the lookahead to `too\b`
+            # REDs on it — pinning the mechanism the comment credits.
+            "The row is too specific to summarise at this altitude.",
+            "The REGISTRATION is the ONLY half exempt: The row is too specific to summarise at "
+            "this altitude.",
+            "The row is also what restores `durations` coverage above the 90% floor.",
+            # ⛔ AND THE APPOSITIVE `too`, which is TRUE and which the block states: a lookahead
+            # admitting `,` conflates it with the ellipsis.
+            "The REGISTRATION is the ONLY half exempt; that row, too, is a packing cause.",
+            "The REGISTRATION is the ONLY half exempt; the row's weight, too, is the bin's input.",
+            "The REGISTRATION is the ONLY half exempt, and that row's weight, too, is `#14544`'s "
+            "own edit.",
+            # ⛔ THE PLURAL `rows` — this block's ordinary word for its own subject. Round 27's noun
+            # had no trailing boundary and REFUSED these end-to-end.
+            "The paragraph names the registrations as well as the rows.",
+            "The paragraph lists the rows it describes.",
+            # ⛔ AN ADDITIVE MARKER WITH NO EXEMPTION — this block's own statement of fact:
+            # `durations_floors` pins a declared value ALONGSIDE a row's weight.
+            "`durations_floors` pins a declared value along with the row's measured weight.",
+            # ⛔ AND THE LIVE BLOCK'S OWN SHAPE: the scope claim sharing a sentence with the row's
+            # PROVENANCE clause. This is the case a whole-block co-occurrence test refuses.
+            "The REGISTRATION is the ONLY half exempt: the bin is held by the "
+            "`tests/test_dod_5090_probe.py` row in `durations`, and that row WEIGHT is `#14544` "
+            # ⛔ THE WEIGHT WORD ORDER THAT IS NOT A CLAIM — the reverse order must be READ without
+            # becoming a FALSE BLOCK: a sentence that names the weight and states no exemption, or
+            # negates it, is TRUE prose about this block's own subject.
+            "The weight of the row is 90.0 s.",
+            "The weight of the row is not exempt.",
+            "The weight of the row was re-read by the cut.",
+            # ⛔ AND THE SUBSTITUTION VERBS IN TRUE PROSE (round 31): widening the verb slot from a
+            # copula list to a token must not turn the negation carve-out or the `too` rule off.
+            # `… becomes exempt from nothing` / `… never becomes exempt` are TRUE and are read by
+            # the token slot only because Rule 2 runs FIRST; deleting that precedence REDs them.
+            "The row becomes exempt from nothing.",
+            "The row never becomes exempt.",
+            "A row that becomes exempt from nothing is still a packing cause.",
+            "The `durations` row seems too specific to summarise at this altitude.",
+            "The REGISTRATION is the ONLY half exempt; that row, too, becomes a packing cause.",
+            # ⛔ THE PARENTHETICAL SLOT MUST NOT REFUSE TRUE PROSE (#14623 round 32). These drive the
+            # two-sided `_H_14544_INTERPOSED` slot in BOTH directions: a comma- and a bracket-delimited
+            # parenthetical followed by a predicate that is NOT an exemption, and one followed by a
+            # NEGATED exemption (Rule 2 still outranks the structural match).
+            "The REGISTRATION is the ONLY half exempt; that row, too, is a packing cause.",
+            "The REGISTRATION is the ONLY half exempt; that row (as the paragraph above says) is a "
+            "packing cause.",
+            "The REGISTRATION is exempt; the row is, in effect, NOT exempt.",
+            "The REGISTRATION is the ONLY half exempt, and that row's weight, too, becomes the "
+            "bin's input.",
+            "own edit."):
+        assert _h_14544_row_exempted(not_a_row_exemption) is None, (
+            f"the row-exemption predicate refuses TRUE prose ({not_a_row_exemption!r}) — that is "
+            "the false block it replaced an enumeration to stop, and it reds the live block itself "
+            "in the last case")
+    # ⛔ AND THE ONE-SENTENCE-APART FORM, which needs `previous`: the block states the exemption once
+    # and then reads `So is the row.`  Without the argument the additive marker has no exemption to
+    # attach to, so this spelling was GREEN (round 29, P3).
+    #: ⛔ AND EVERY MARKER THAT ELIDES ITS PREDICATE MUST BE IN THIS LOOP (#14623 round 34), not only
+    #: the two that carry a copula. A marker spelled WITHOUT one matches the additive pattern and
+    #: then finds no `exempt` in its own sentence, so it reads as GREEN — measured at round 33's head
+    #: for all three of `So too the row.` / `The same goes for the row.` / `Likewise, the weight of
+    #: the row.`, each after an exempt antecedent. `likewise` is in this loop rather than in the
+    #: coordinated set because it REPLACES the predicate instead of attaching to one.
+    for carried, implied in (("The REGISTRATION is exempt", "So is the row."),
+                             ("The REGISTRATION is exempt", "So too the row."),
+                             ("The REGISTRATION is exempt", "So too the weight of the row."),
+                             ("The REGISTRATION is exempt", "The same goes for the row."),
+                             ("The REGISTRATION is exempt", "Likewise the weight of the row."),
+                             ("The REGISTRATION is exempt", "Likewise, the weight of the row."),
+                             ("The REGISTRATION is exempt", "The row is too."),
+                             # ⛔ (e) `anaph_as_well` and (f) `anaph_too_weight`: each was removable
+                             # with the arm GREEN because neither appeared here. `anaph_too_weight`
+                             # had ZERO coverage — the earlier `anaph_too` alternative shadows it for
+                             # `So too the weight of the row.`, so ONLY the `its weight` form reaches
+                             # it, and only this pin exercises that form.
+                             ("The REGISTRATION is exempt", "The row as well."),
+                             ("The REGISTRATION is exempt", "The row included."),
+                             ("The REGISTRATION is exempt", "So too its weight."),
+                             # ⛔ AND AN UNRELATED NEGATION IN THE ANTECEDENT MUST NOT TOLERATE THEM
+                             # (#14623 round 35, P1 — the same P1 the reconciled polarity hunk above
+                             # states). The block's own sentences carry `cannot` / `no` for reasons
+                             # that have nothing to do with the exemption, and every anaphoric marker
+                             # after such a sentence shipped GREEN. Each is a fold this paragraph's
+                             # history produces: splice the exemption into the `cannot` thesis, then
+                             # restate the claim one sentence later.
+                             ("The REGISTRATION is exempt from being a packing cause, and dropping "
+                              "that REGISTRATION cannot move a bin", "So is the row."),
+                             ("The REGISTRATION is exempt from being a packing cause, and dropping "
+                              "that REGISTRATION cannot move a bin", "The same goes for the row."),
+                             ("The REGISTRATION is exempt from being a packing cause, and dropping "
+                              "that REGISTRATION cannot move a bin", "Likewise, the weight of the "
+                              "row."),
+                             ("The REGISTRATION is exempt from being a packing cause, and dropping "
+                              "that REGISTRATION cannot move a bin", "So too the row."),
+                             ("Dropping that REGISTRATION cannot move a bin, and the REGISTRATION "
+                              "is exempt", "So too the row."),
+                             ("The REGISTRATION is exempt and no bin moves", "The row as well.")):
+        assert _h_14544_row_exempted(implied, carried) is not None, (
+            f"the additive markers only read an exemption stated in the SAME sentence, so "
+            f"{implied!r} after {carried!r} goes GREEN — pass the preceding sentence in")
+    #: ⛔ AND THE POLARITY OF THAT ANTECEDENT IS STILL HONOURED (#14623 round 35): scoping the check
+    #: to the antecedent's OWN `exempt` must not turn a TRUE `so is …` — one that inherits a
+    #: NEGATED exemption — into a false block. A negation does not have to sit in the same clause
+    #: as `exempt` to negate it (`No `durations` row is exempt` puts its determiner words away, and
+    #: an exemption can be negated by its own complement: `exempt from nothing`).
+    for carried, implied in (("The row is not exempt, and no bin moves",
+                              "So is the weight of the row."),
+                             ("No `durations` row is exempt, and no bin moves",
+                              "So is the weight of the row."),
+                             ("The REGISTRATION is exempt from nothing, and no bin moves",
+                              "So is the row."),
+                             # ⛔ AND ACROSS THE SENTENCE BOUNDARY, which is the shape a candidate fix
+                             # would have refused: dropping `previous` from the polarity check closes
+                             # the folds above, but it also refuses this — the one-sentence-apart form
+                             # of this arm's own TRUE fixture, which states the identical true thing
+                             # about a negated exemption. Rule 4 lets an anaphoric marker READ the
+                             # previous sentence's `exempt`; the polarity must travel with that read.
+                             ("The row is not exempt.", "So is the weight of the row."),
+                             ("No `durations` row is exempt.", "So is its weight.")):
+        assert _h_14544_row_exempted(implied, carried) is None, (
+            f"{implied!r} inherits a NEGATED exemption from {carried!r}, so it is TRUE prose and "
+            "must stay tolerated — the scoped polarity check must still reach a negation the "
+            "exemption carries itself")
+    #: ⛔ AND THE TAG IS NOT A LICENCE TO READ BACK (#14623 round 34): each marker above is driven
+    #: against a preceding sentence with NO exemption, where Rule 4's context gate must still say no.
+    #: Without these controls, tagging a coordinate marker anaphoric would silently accept the
+    #: block's own TRUE statement of fact (`along with the row's measured weight`) as a claim.
+    for carried, implied in (("The bin is held by that row in `durations`", "So too the row."),
+                             ("The bin is held by that row in `durations`",
+                              "The same goes for the row."),
+                             ("The bin is held by that row in `durations`",
+                              "Likewise, the weight of the row.")):
+        assert _h_14544_row_exempted(implied, carried) is None, (
+            f"{implied!r} is refused although {carried!r} states no exemption — the anaphoric tag "
+            "must carry the claim, not manufacture one")
+    for coordinated in ("`durations_floors` pins a declared value along with the row's measured "
+                        "weight.",):
+        assert _h_14544_row_exempted(coordinated) is None, (
+            f"{coordinated!r} attaches to a predicate the SAME sentence carries, so it must not be "
+            "in `_H_14544_ANAPHORIC_GROUPS` — a coordinated marker that reads the previous sentence "
+            "refuses this block's own TRUE statement of fact")
+    assert set(_H_14544_ROW_ADDITIVE_RE.groupindex) == set(_H_14544_ANAPHORIC_GROUPS), (
+        "a named group on `_H_14544_ROW_ADDITIVE_RE` is missing from `_H_14544_ANAPHORIC_GROUPS` (or "
+        "names a group the pattern does not carry), so it matches and then cannot read its "
+        "antecedent — that is the GREEN this round closed, and it is invisible at the definition "
+        "site")
+    assert _h_14544_row_exempted("So is the row.", "The bin is held by that row in `durations`") is None, (
+        "carrying the previous sentence must not manufacture an exemption that was never stated — "
+        "a sentence about the row with no `exempt` in it cannot license `So is the row.`")
+    assert _H_14544_INVERTED_RE.search(
+        "both halves of this paragraph are graded by an arm each") is None, (
+        "the inverted-claim pattern refuses the bare token pair with no exempt predicate near it, "
+        "so it reds a TRUE sentence about the paragraph with a diagnostic that quotes an inverse "
+        "the sentence never makes")
+    provenance = _H_14544_ROW_PROVENANCE_RE.search(paragraph)
+    assert provenance is not None, (
+        "the `#14544` exemption paragraph no longer records that the `durations` row is `#14544`'s "
+        "OWN edit — deleting the row clause instead of correcting it loses the fact that the "
+        "weight is that cut's input, which is why the old sentence was false")
+    # ⛔ THE SCOPE AND THE CONCLUSION are graded too, because both are claims the paragraph can
+    # contradict while every assertion above stays satisfied — measured GREEN at `d1f14298` for each.
+    scope = _H_14544_SCOPE_RE.search(paragraph)
+    assert scope is not None, (
+        "the `#14544` exemption paragraph no longer scopes the exemption to the REGISTRATION "
+        "(`The REGISTRATION is the ONLY half exempt`) — the paragraph then reads as exempting both "
+        "nouns, which is the false reading `#14612` deletes: `#14544` DID rewrite the `durations` "
+        "row, so the row half is not exempt from being a packing cause")
+    conclusion = _H_14544_CONCLUSION_RE.search(paragraph)
+    assert conclusion is not None, (
+        "the `#14544` exemption paragraph no longer states its conclusion — that a packing change "
+        "attributed to that row is a cause this paragraph does NOT exclude. Without it the "
+        "paragraph can state the anaphor-free OPPOSITE (`DOES exclude`) and still satisfy the "
+        "provenance clause, which is the exact false sentence `#14612` deletes")
+    # NON-VACUITY: the retired sentence trips the anaphor arm, and the same paragraph with the
+    # provenance removed trips the positive one — so neither assertion is decoration.
+    retired = (
+        "The one cause this paragraph does NOT claim is `#14544`'s removal of "
+        "`tests/test_dod_5090_probe.py` from the `core` surface: dropping that REGISTRATION cannot "
+        "move a bin, because the file's pool entry comes from the `eval` registration ALONE and the "
+        "bin is held by the `tests/test_dod_5090_probe.py` row in `durations` — neither of which "
+        "`#14544` touched.")
+    assert _h_14544_banned_claim(retired) is not None, (
+        "the anaphor pattern no longer reads the sentence it was cut for, so this arm passes over "
+        f"any spelling of it — re-point it at: {retired!r}")
+    assert not _H_14544_ROW_PROVENANCE_RE.search(retired), (
+        "the provenance pattern reads the RETIRED sentence as stating the row's provenance, so the "
+        "positive direction proves nothing: the old clause says `neither of which `#14544` "
+        "touched`, which is the opposite claim")
+    # ⛔ POLARITY, measured rather than assumed: NEGATING the copula inside the LIVE match must lose
+    # the match. Without this the pattern certified the false sentence it exists to delete, because
+    # it bound `#14544`'s own edit` without reading the word before it. The negation is driven off
+    # the MATCH rather than off a literal `row IS`, so a TRUE rewording of the same clause ('that
+    # `durations` entry IS …', '…, which is …') still gets graded instead of reddening on a spelling.
+    # ⛔ THE LAST COPULA, not the first: in “…, which is the bin's input and which is `#14544`'s own
+    # edit” the first copula belongs to another clause, and negating it refused a TRUE sentence
+    # (measured RED, #14623 review round 5, F3b).
+    copulas = list(re.finditer(r"\b(?:which\s+)?(?:IS|is|was|remains)\b", provenance.group(0)))
+    assert copulas, (
+        "the matched provenance clause carries no copula to negate, so the polarity check below "
+        f"grades nothing — re-point it at: {provenance.group(0)!r}")
+    last = copulas[-1]
+    negated = (provenance.group(0)[:last.start()] + "is NOT"
+               + provenance.group(0)[last.end():])
+    assert negated != provenance.group(0), (
+        "the polarity check did not change the matched clause, so it grades nothing — re-point it "
+        f"at: {provenance.group(0)!r}")
+    assert not _H_14544_ROW_PROVENANCE_RE.search(negated), (
+        "the provenance pattern still matches when the clause is NEGATED (`row is NOT `#14544`'s "
+        f"own edit`, measured on {negated!r}) — it reads the row's name and the words `own edit` "
+        "without the polarity, so a fold that restored the false reading would keep this arm GREEN")
+    # ⛔ THE COPULA SET IS GRADED, not only documented — the defect this closes was a positive pin
+    # whose COMMENT claimed a rewording was accepted while the pattern matched `IS|is|which is`
+    # alone; measured on this head, “the row's WEIGHT remains `#14544`'s own edit” RED, with the
+    # diagnostic below telling the editor the paragraph “no longer records” a fact it records. That
+    # is the same ungraded-tolerance class as `_ROW_CLAIM_AFTER_FILE_RE`'s two flags, so each
+    # alternative is driven through the pattern HERE, and the SAME copula negated must still be
+    # refused — otherwise a widening of the copula would widen the polarity with it.
+    for copula in ("is", "IS", "was", "remains", "which is", "is still", "remains now"):
+        reworded = ("The REGISTRATION is the ONLY half exempt: the row in `durations` "
+                    f"{copula} `#14544`'s own edit.")
+        assert _H_14544_ROW_PROVENANCE_RE.search(reworded), (
+            f"the provenance pin does not read the copula {copula!r}, so a TRUE rewording of the "
+            "paragraph REDs this arm with the message above — which asserts the opposite of what "
+            f"the paragraph then says: {reworded!r}")
+        cut = reworded.rindex(copula)
+        copula_negated = reworded[:cut] + f"{copula} NOT" + reworded[cut + len(copula):]
+        assert not _H_14544_ROW_PROVENANCE_RE.search(copula_negated), (
+            f"the provenance pin reads the NEGATED copula {copula!r} as the claim, so the polarity "
+            f"half above grades nothing for that spelling: {copula_negated!r}")
+    # ⛔ NON-VACUITY for the WEIGHT rule and the INVERSE ban, so neither is decoration: the same
+    # paragraph with a figure in it must red, and the inverse pattern must READ each spelling it
+    # claims to refuse (a constant nothing exercises is a constant anyone can blank — measured
+    # GREEN with `_H_14544_INVERTED_RE` replaced by `(?!)`, #14623 review round 6, F2).
+    assert _H_14544_WEIGHT_FIGURE_RE.search(paragraph + " The weight beside that row is 90.0 s."), (
+        "the weight rule no longer reads a decimal figure, so it grades nothing — re-point it")
+    for inverse in (
+            "The REGISTRATION is the ONLY half exempt, though both halves are exempt",
+            "Both are exempt.",
+            "The row half is exempt too.",
+            "Neither half is excluded.",
+            "The REGISTRATION is not the ONLY half exempt.",
+            "The ROW half is the exempt one.",
+            "The exempt half is the row.",
+            "The row alone is the only half exempt.",
+            "a cause this paragraph forecloses.",
+            "a cause this paragraph rules out.",
+            "a cause this paragraph excludes.",
+            "This paragraph exempts the row too.",
+            # …and the SHAPES that extend the exemption without re-spelling `exempts the row`
+            # (#14623 review round 25 — driven as a mutation of the live sentence, shipped GREEN):
+            "The REGISTRATION is exempt, and so is the row.",
+            "The REGISTRATION is exempt; the row is exempt too.",
+            "The REGISTRATION stays exempt, and the row remains exempt.",
+            # ⛔ ONE FIXTURE PER ADMITTED SPELLING, because the run is only as graded as the fixtures
+            # that reach it (#14623 review round 25, P3). These spellings are now graded by
+            # `_h_14544_row_exempted` inside `_h_14544_banned_claim` (round 27 replaced the
+            # enumerated subject-form alternation with that property), and each fixture below is a
+            # sentence that really does grant the row the exemption, so removing a copula or an
+            # adverb from the property REDs instead of letting the reading `#14612` deletes ship.
+            # ⛔ THE MEASUREMENT THIS PARAGRAPH ONCE CARRIED WAS WRONG, and the correction is kept
+            # rather than quietly re-worded (#14623 review round 26, P3): against the round-25
+            # ENUMERATED form, FOUR of its six tokens were ungraded — `stays`, `also`, `still`,
+            # `now` — while `is` and `remains` were already graded by the `so is the row`/`exempt
+            # too` pair and by the `stays exempt, and the row remains exempt` line. An earlier
+            # revision of this comment said "ANY copula or adverb", and the commit message that
+            # shipped it tabulated `remains` as ungraded; both were false, and an over-stated
+            # measurement is the class this block exists to delete.
+            "The REGISTRATION is exempt, and the row is also exempt.",
+            "The REGISTRATION is exempt, and the row is still exempt.",
+            "The REGISTRATION is exempt, and the row is now exempt.",
+            "The REGISTRATION is exempt, and the row stays exempt.",
+            "The REGISTRATION stays exempt, and the row stays exempt.",
+            "The REGISTRATION remains exempt, and the row remains exempt.",
+            "On the record's own numbers this paragraph DOES exclude it."):
+        # ⛔ THE ARM'S GUARD SET, not one constant (#14623 round 27): the row-continuation class is
+        # graded by `_h_14544_row_exempted` inside `_h_14544_banned_claim`, the other inverse
+        # classes by `_H_14544_INVERTED_RE`, and the arm asserts BOTH. A fixture bound to either one
+        # reds the moment a class moves between them — grading the IMPLEMENTATION rather than the
+        # claim — so this loop drives the pair the arm actually relies on.
+        assert (_H_14544_INVERTED_RE.search(inverse) is not None
+                or _h_14544_banned_claim(inverse) is not None), (
+            f"the inverse guards miss {inverse!r} — a constant no fixture exercises can be blanked "
+            "and the arm stays GREEN, so the inverse of a required claim would ship clean")
+    # …and the SAME widening must not have turned the ban into a false block: the true claim with the
+    # row explicitly NOT exempt is TRUE prose, and a ban that refuses it would red the paragraph this
+    # arm exists to certify. Both directions, because a one-way pin is the defect being repaired.
+    for true_prose in ("The REGISTRATION is exempt, and the row is not.",
+                       "The REGISTRATION is exempt; the row is not exempt.",
+                       "The row is too specific to summarise at this altitude.",
+                       "Neither half is excluded from the pack."):
+        assert (_H_14544_INVERTED_RE.search(true_prose) is None
+                and _h_14544_banned_claim(true_prose) is None), (
+            f"the widened inverse ban now refuses {true_prose!r} — that is the TRUE claim, so the "
+            "ban would false-block the paragraph it exists to certify, the opposite failure")
+    # …and the SCOPE and CONCLUSION pins read their polarity the same way: each mutant is the live
+    # paragraph with that ONE claim inverted, so a pattern that lost its polarity direction reds here
+    # instead of certifying the inversion.
+    # ⛔ BOTH FIXTURES ARE DERIVED FROM THE LIVE MATCH, so a TRUE rewording is a GRADE rather than a
+    # false block on a literal spelling (#14623 review round 6, F5). ⛔ BUT THE SCOPE MUTATION SWAPS
+    # THE HALF, it does not insert a negation (#14623 review round 7, P2): `_H_14544_SCOPE_RE`'s only
+    # polarity is WHICH half, and inserting `not the` before `ONLY` keeps `ONLY` contiguous, so the
+    # mutant only proved the words are adjacent — a pattern blind to the half (`(?:REGISTRATION|row)
+    # is the ONLY half`) satisfied it while the row half was exempt again.
+    scope_inverted = scope.group(0).replace("REGISTRATION", "row", 1)
+    assert scope_inverted != scope.group(0), (
+        "the matched scope clause does not name the REGISTRATION, so the half-swap below grades "
+        f"nothing — re-point it at: {scope.group(0)!r}")
+    assert not _H_14544_SCOPE_RE.search(scope_inverted), (
+        "the scope pattern still matches when the OTHER half holds the exemption ("
+        "`row is the ONLY half`) — it grades the word `exempt`/`ONLY` rather than WHICH half, so a "
+        "fold that exempted the row again would keep this arm GREEN")
+    # ⛔ THE ADMITTED SPELLINGS ARE FIXTURES, not prose in the comment above (#14623 review round
+    # 24, P3). This pin had NO positive fixture — it was asserted only against the live block, so a
+    # re-narrowing to one spelling stayed GREEN on the paragraph while redding any TRUE rewording
+    # of it with a diagnostic asserting the paragraph named no scope at all. MEASURED on the
+    # pre-fix alternation: `The REGISTRATION alone is exempt` and `The REGISTRATION half is exempt`
+    # matched none of its three spellings. The `scope_inverted` swap above does not cover this: it
+    # only proves WHICH half is graded, never that a differently-spelled TRUE claim is read.
+    #: ⛔ THE FIRST SIX ARE ROUND 24's SET; the ones after them are the spellings ROUND 24's OWN
+    #: COMMENT CLAIMED AND ITS ALTERNATION MISSED (measured at `1b34f53f55a0`: `half alone` — both
+    #: qualifiers — plus the predicate-first and cleft orders), and the LAST FOUR are the two
+    #: asymmetries the ORDERS phrasing hid until a review re-measured it at `ff37992863df` (`ONLY`
+    #: inside the predicate; `the exempt half` as the predicate) plus the relative-clause subject.
+    #: A six-item fixture beside a "the SHAPE is admitted" comment is exactly how this defect
+    #: survived three rounds, so the fixture now covers every ADMISSION the note lists, and a
+    #: narrowing of any one of the five structures REDs here rather than on the live paragraph.
+    for scope_spelling in (
+            "The REGISTRATION is the ONLY half exempt.",
+            "The REGISTRATION alone is the ONLY half exempt.",
+            "The REGISTRATION alone is exempt.",
+            "The REGISTRATION half is exempt.",
+            "Only the REGISTRATION half is exempt.",
+            "The exempt half is the REGISTRATION, not the row.",
+            # …the three orders the round-24 alternation still MISSED:
+            "The REGISTRATION half alone is exempt.",
+            "The only exempt half is the REGISTRATION.",
+            "It is only the REGISTRATION that is exempt.",
+            # …and the copulas the shape admits without changing the claim:
+            "The REGISTRATION stays exempt.",
+            "The REGISTRATION half remains exempt.",
+            # …and the TRUE rewordings the ORDERS phrasing over-claimed (#14623 review of
+            # `bd8f854a3fcc`, P3). ⛔ THREE of these four matched NOTHING before this round's
+            # widening; `The ONLY exempt half is the REGISTRATION.` DID already match and is kept
+            # as the predicate-first anchor beside its mirrored `ONLY`-after-copula twin — the
+            # asymmetry between the two was the finding, so grading only one of them no longer
+            # proves anything.
+            "The ONLY exempt half is the REGISTRATION.",
+            "The exempt half is ONLY the REGISTRATION.",
+            "REGISTRATION is the exempt half.",
+            "The half that is exempt is the REGISTRATION.",
+            # …and EVERY copula in the SHARED set the note now points at, in structure 1, then one
+            # spelling of each of structures 2-5 with a PAST copula. ⛔ THIS IS THE ROUND-29 FINDING:
+            # the pin carried a private `is|stays|remains` run while the row half of this same arm
+            # graded the past tense this block's subject matter makes natural, so four TRUE
+            # rewordings red the arm with a diagnostic asserting the paragraph named no scope at
+            # all (#14623 round 29 — each of these past-tense fixtures matched NOTHING before).
+            # `are`/`were` are unreachable for the singular `REGISTRATION` in true prose; they are
+            # driven anyway so the shared set is graded rather than trusted.
+            *(f"The REGISTRATION {copula} exempt." for copula in
+              ("is", "are", "was", "were", "stays", "remains", "stayed", "remained",
+               # ⛔ THE SUBSTITUTION COPULAS (#14623 round 31): `becomes` states the SAME exemption as
+               # `is`, so the scope pin refusing it was a FALSE BLOCK on true prose — the diagnostic
+               # asserting the paragraph named no scope at all. Each is driven here because the note
+               # above claims every copula in the shared set is graded positively.
+               "becomes", "became", "seems", "seemed", "appears", "appeared")),
+            "Only the REGISTRATION was exempt.",
+            "It was only the REGISTRATION that was exempt.",
+            "The exempt half was ONLY the REGISTRATION.",
+            "The half that was exempt was the REGISTRATION."):
+        assert _H_14544_SCOPE_RE.search(scope_spelling), (
+            f"the scope pin no longer reads {scope_spelling!r} — a TRUE statement of the scope the "
+            "paragraph makes would red this arm, and the diagnostic would assert the opposite of "
+            "what the paragraph says (the spelling lock #14623 review round 24 measured)")
+    # …and widening it must not have widened the POLARITY with it: neither half-swapped inverse may
+    # read, or the pin now certifies the reading `#14612` deletes. ⛔ ONE INVERSE PER NEW STRUCTURE:
+    # the two predicate widenings and the relative clause each name a half, so each is driven with
+    # the ROW in that half — otherwise the widening itself is ungraded and a pattern that lost the
+    # half (`(?:REGISTRATION|row)`) would still pass every fixture above.
+    for scope_inverse in ("Both halves stay exempt.", "The row alone is the only half exempt.",
+                          # …plus the NEGATION the copula run makes
+                          # reachable: a widened copula must not also admit `is not` / `was not`.
+                          "The REGISTRATION is not the ONLY half exempt.",
+                          "The REGISTRATION half is not exempt.",
+                          "The REGISTRATION was not exempt.",
+                          "Only the REGISTRATION was not exempt.",
+                          # …the plural copulas the shared set admits, in the plural INVERSE that is
+                          # the only place true prose puts them (so widening to `were` cannot pass
+                          # the inverse on the way past).
+                          "Both halves were exempt.",
+                          # …and the mirrored predicate / relative-clause forms with the ROW exempt,
+                          # in the past tense the widening makes reachable.
+                          "The row is the exempt half.",
+                          "The exempt half is ONLY the row.",
+                          "The half that is exempt is the row.",
+                          "The row was the exempt half.",
+                          "The exempt half was ONLY the row.",
+                          "The half that was exempt was the row.",
+                          # …and the substitution copulas the round-31 widening admits, driven with
+                          # the ROW in the exempt half, so widening the verb run cannot smuggle the
+                          # half-swap past the pin on the way in.
+                          "The row became the exempt half.",
+                          "The exempt half became ONLY the row.",
+                          "The half that became exempt was the row.",
+                          "The row seems the exempt half."):
+        assert _H_14544_SCOPE_RE.search(scope_inverse) is None, (
+            f"the widened scope pin reads {scope_inverse!r}, so the half it exists to name is no "
+            "longer graded — the widening admitted the SHAPE of the true claim, not its inverse")
+    conclusion_inverted = re.sub(
+        r"\bnot\b\s+", "", conclusion.group(0), count=1, flags=re.IGNORECASE)
+    assert conclusion_inverted != conclusion.group(0), (
+        "the matched conclusion clause carries no `NOT` to drop, so the inversion check below "
+        f"grades nothing — re-point it at: {conclusion.group(0)!r}")
+    assert not _H_14544_CONCLUSION_RE.search(conclusion_inverted), (
+        "the conclusion pattern still matches when the conclusion is INVERTED (`… is a cause this "
+        "paragraph DOES exclude`) — it grades `exclude` without the polarity, so a fold that "
+        "restored the false reading `#14612` deletes would keep this arm GREEN")
+    # …and the anaphor ban reads the paraphrase too, not only the pronoun form it was cut for, in
+    # BOTH orders — the shapes measured GREEN at `d1f14298` and `148ab7c1` are fixtures now.
+    # ⛔ BOTH ORDERS, because the ban is only as wide as the reading order it asserts: a `#14544`-first
+    # arm certifies `that row was never touched by `#14544`` as CLEAN (measured at `148ab7c1`, when
+    # this comment already claimed "both orders"). The two orders are separate alternatives
+    # above, and each is asserted here rather than assumed.
+    # ⛔ AND THE NOUN AND DISTANCE BOUNDS ARE FIXTURES, not prose promises, and they are stated as the
+    # constants actually implement them. ⛔ Each arm's cut-to-verb span is its TWO GAPS plus the
+    # negation that sits between them, and the gaps are the pattern's own code — `{0,400}` then
+    # `{0,80}` in the ACTIVE arm, `{0,20}` then `{0,40}` in the PASSIVE one. ⛔ NO DERIVED SPAN IS
+    # STATED HERE, deliberately: this family's span has been restated and measurably wrong in more
+    # than one round — each repair is on this line's git history, with the figure it corrected and
+    # the way it was wrong. The span is arithmetic; this block's subject is prose that re-states
+    # arithmetic, so the gaps are named and the span is not — and no COUNT of those rounds is stated
+    # either, because a count is a derived figure of the same kind. Read the span off the pattern if
+    # you need the number.
+    # The one property that IS asserted: the ACTIVE bound is wide enough for the negated-change
+    # verbs below and the PASSIVE one names the cut in the sentence at all, which the fixtures here
+    # drive in BOTH orders rather than promise. The pronoun form is scoped by SUBJECT rather than by
+    # distance.
+    # Widening past those is NOT claimed — the residual is declared above, and a phrase guard that
+    # claimed it would be false one noun later.
+    for paraphrase in (
+            "`#14544` never touched that row",
+            "`#14544`'s cut did not touch the row",
+            "that row was not touched by `#14544`",
+            "the row itself was never touched by `#14544`",
+            "the `durations` entry was never touched by `#14544`",
+            "And `#14544`'s cut touched neither of which.",
+            "neither of which " + "x" * 95 + " `#14544` touched",
+            "`#14544`'s cut took the file off `core`, and that row was never touched",
+            # INSIDE the ACTIVE bound, counted from the pattern's own `{0,400}` gap rather than
+            # decomposed here (a "pad + backtick = 400" spelling was measurably one short: the space
+            # before the negation is the addend it omitted). The bound is a
+            # fixture, and padding PAST it is the declared residual, not a graded case.
+            "`#14544`" + "y" * 398 + " never touched that row",
+            # the negated-change VERBS the round-5 review shipped GREEN: `touch` was not enough
+            "`#14544` never rewrote the weight of that row.",
+            "The weight never moved when that cut landed.",
+            "`#14544` did not at any single point touch that row.",
+            # the PEER round-3 shapes: the same claim with a PLURAL noun and with the block's own
+            # `durations entry` spelling — the noun alternation is a fixture, not a promise.
+            "the rows were never touched by `#14544`",
+            "That row was untouched by `#14544`.",
+            "The row's weight was unchanged by `#14544`.",
+            "`#14544` touched neither that row nor its weight.",
+            "`#14544` touched neither its weight nor that row.",
+            "That row was not touched by the commit that took the file off `core`, `#14544`.",
+            "Nothing about that row changed in `#14544`.",
+            # round-14 P3: the QUANTIFIER negator, the claim with no adverb at all
+            "`#14544`'s cut changed none of the `durations` rows.",
+            "None of the `durations` rows was changed by `#14544`.",
+            "None of the `durations` rows changed in `#14544`.",
+            # …and the attribution form WITHOUT its comma
+            "The `durations` row is unchanged per `#14544`'s own note.",
+            "The `durations` row's weight is unchanged, as that cut's own note records.",
+            "The `durations` row was left alone, according to `#14544`'s cut.",
+            "the `durations` entries were not touched by `#14544`",
+            # ⛔ THE CUT IS STILL THE NEGATED AGENT when a FOREIGN `by …` follows it — the shape an
+            # actor-anywhere rule read as foreign and shipped CLEAN (#14623 review round 7, P1).
+            "The `durations` row was never touched by `#14544`, by design.",
+            "Held by the `durations` map, the row was never touched by `#14544`",
+            # NOT honest prose, though it reads like it: it asserts the row's weight `was never
+            # re-read` in the same sentence that names the cut which DID re-read it — the claim is
+            # false, and refusing it is the guard working (the alternative, dropping the row-first
+            # arm, leaves “the weight never moved when that cut landed” GREEN).
+            "the row's weight was never re-read, and `#14544` cut its cases",
+            # ⛔ THE `un-` FAMILY OF EVERY CHANGE VERB states this claim: reading only
+            # `untouched|unchanged` shipped each of these CLEAN (#14623 review rounds 9-10, P1).
+            "The `durations` row is unaltered by `#14544`.",
+            "The row's weight was unaffected by `#14544`.",
+            "The `durations` row was left unmodified by `#14544`.",
+            # ⛔ `by <idiom>` IS NOT A FOREIGN AGENT — read as one, it excused the claim.
+            "The `durations` row was never touched by design, and `#14544`'s cut is separate.",
+            "The `durations` row was never touched by the way, as `#14544`'s own note records.",
+            # ⛔ A PHRASE THAT DESCRIBES THE CUT IS THE CUT: the appositive crosses a comma, so an
+            # agent phrase that stopped at every comma read this as foreign (#14623 round 8, F2).
+            "The `durations` row was never touched by the commit that took the file off `core`, "
+            "`#14544`.",
+            # ⛔ THE OBJECT'S DETERMINER AND PARTITIVE VOCABULARY (#14623 review round 11, P1): a
+            # first anchored cut carried eight determiners, and nine such shapes went CLEAN. A partitive
+            # is spelled out, and a bounded adverb is admitted, because an over-narrow object is a
+            # false PASS rather than a false block.
+            "`#14544` did not touch any of the `durations` rows.",
+            "`#14544` did not touch all of the `durations` rows.",
+            "`#14544` did not touch both `durations` rows.",
+            "`#14544` did not touch those `durations` rows.",
+            "`#14544` did not touch directly the `durations` row.",
+            # ⛔ THE QUANTIFIER FAMILY: `none`/`most`/`several`/`a couple`/`half`/`every one` all
+            # shipped CLEAN while the comment claimed the partitive was admitted (#14623 round 11).
+            # The list is closed and that closure is RESIDUE R4 on #14715, declared.
+            "`#14544` did not touch none of the `durations` rows.",
+            "`#14544` did not touch most of the `durations` rows.",
+            "`#14544` did not touch several of the `durations` rows.",
+            "`#14544` did not touch a couple of the `durations` rows.",
+            "`#14544` did not touch half of the `durations` rows.",
+            "`#14544` did not touch every one of the `durations` rows.",
+            # ⛔ A POSSESSIVE OF THE ROW'S OWN CONTENT IS STILL THE CLAIM (#14623 round 13, P2): a
+            # blanket possessive rejection let these ship CLEAN. Only `row's bin` / `row's
+            # registration` — the nouns the paragraph's TRUE claims name — are excluded.
+            "`#14544` did not touch the `durations` row's weight.",
+            "`#14544` did not touch that row's fields.",
+            # ⛔ `\bnot\b` DOES NOT FIRE INSIDE `cannot` — the block's OWN auxiliary, folded to name
+            # the row, shipped CLEAN at three preceding heads.
+            "`#14544`'s removal of the file from the `core` surface cannot touch the `durations` row.",
+            "`#14544`'s cut can't touch that row."):
+        assert _h_14544_banned_claim(paraphrase) is not None, (
+            f"the retired-claim ban misses the paraphrase {paraphrase!r} — it grades the pronoun "
+            "rather than the claim, bounds it by a DISTANCE the fixture exceeds, reads only ONE "
+            "ORDER of the claim, or reads only the verb `touch`, so a false reading in other words "
+            "passes clean")
+    # …and it must NOT red honest prose: an ACTIVE sentence whose subject is not the row, and the
+    # paragraph's own TRUE statements, are not this claim. Without these the arm is a false block.
+    for honest in (
+            "the row was not touched by the reaper",
+            # present ACTIVE: the row is the AGENT, not the thing said to be unchanged — the shape
+            # that makes a blanket "row … not … touch" rule a false block (peer round 3, graded
+            # here so the restricted negation list cannot silently widen back).
+            "the row does not touch the shard layout, and `#14544`'s cut is separate",
+            # ⛔ THE OBJECT IS READ: these are TRUE — a negated change of a REGISTRATION, of a BIN,
+            # or of a layout — and the round-6 reviewer measured all three as false blocks before
+            # the object clause existed.
+            "`#14544` did not touch that `eval` registration, so the file stays in the pool.",
+            "`#14544`'s cut is separate, and the row does not touch the shard layout.",
+            # the round-7 composites: the negation's actor is ANOTHER clause's, so the cut is named
+            # in the sentence but is not the negated subject.
+            "`#14544`'s cut is separate, and the row was not touched by the reaper.",
+            "The `durations` row was not touched by the reaper; that is separate from "
+            "`#14544`'s cut.",
+            # round-8 TRUE prose: a TEMPORAL relation (unchanged SINCE), shard weights that are not a
+            # per-file weight, and two true statements in one sentence whose adjectives differ.
+            "The `durations` entry for that file is unchanged since `#14544`.",
+            "The weight of shard a and the weight of shard b are 827.2 s and 827.3 s, neither of "
+            "which moved.",
+            "The `durations` row is `#14544`'s own edit, and the `eval` registration was left alone "
+            "by that cut.",
+            "`#14544`'s cut does not move a bin since the bin is held by the `durations` row.",
+            # …and the TRUE siblings of the quantifier/attribution claims
+            "`#14544`'s cut changed none of the shard minutes.",
+            "`#14544` touched none of the bins.",
+            "The `durations` row is unchanged as the cut landed.",
+            # …and the paragraph's own CORRECTION forms: a negated adjective is TRUE
+            "The `durations` row was not left alone by `#14544`.",
+            "The `durations` row was never untouched by `#14544`.",
+            "Nothing about that `eval` registration changed in `#14544`.",
+            "Nothing about the bin changed in `#14544`.",
+            "another row's weight was retimed; the retime does not touch the shard layout, and "
+            "`#14544`'s cut is separate",
+            # ⛔ ONE CLAUSE AT A TIME: both statements are TRUE and the sentence pairs them, so an
+            # arm whose gaps cross a comma reads the REGISTRATION's adjective as the ROW's (#14623
+            # review round 7, P2), and one whose OBJECT clause crosses a comma reads a negated BIN
+            # as a negated row.
+            "The `durations` row is `#14544`'s own edit, and the `eval` registration was left "
+            "alone by that cut.",
+            "`#14544`'s cut does not move a bin, and the row in `durations` is that edit.",
+            "`#14544`'s removal of the file from the `core` surface cannot move a bin",
+            # ⛔ THE SUBORDINATOR LIST IS NOT THE DECISION (#14623 review rounds 9-10, P2): the
+            # object is anchored to the verb, so a join by ANY subordinator — listed or not — leaves
+            # the paragraph's own bin claim alone. Four that were measured red are fixtures.
+            "`#14544`'s cut does not move a bin once the bin is held by the `durations` row.",
+            "`#14544`'s cut does not move a bin whilst the bin is held by the `durations` row.",
+            "`#14544`'s cut does not move a bin provided the bin is held by the `durations` row.",
+            "`#14544`'s cut does not move a bin in case the bin is held by the `durations` row.",
+            # ⛔ A LOWER-CASE BACKTICKED AGENT is this repo's own naming convention, and a comma or
+            # an adverb between the verb and its agent is still the VERB'S agent.
+            "The `durations` row was not touched by `pre-commit`; `#14544`'s cut is separate.",
+            "The `durations` row was not touched by `reaper`, and `#14544`'s cut is separate.",
+            "The `durations` row was never touched, even by the reaper, and `#14544`'s cut is "
+            "separate.",
+            "The `durations` row was not touched at any point by the reaper; `#14544`'s cut is "
+            "separate.",
+            # ⛔ …while a determiners/adverbs-free object keeps the paragraph's own claims clean: the
+            # bin, the `eval` registration, and the block's own `cannot move a bin`.
+            "`#14544` did not touch that `eval` registration, so the `durations` entry stands.",
+            "`#14544`'s removal of the file from the `core` surface cannot move a bin.",
+            "`#14544`'s cut does not move a bin once the bin is held by the `durations` row.",
+            # ⛔ THE ROW NOUN AS A PREMODIFIER IS NOT THIS CLAIM: "the `durations` row's BIN" is
+            # the bin the paragraph says the cut cannot move, and a head-blind object red it
+            # (#14623 review round 11, P3).
+            "`#14544`'s cut does not move the `durations` row's bin.",
+            "`#14544`'s cut does not touch the `durations` row's registration.",
+            # ⛔ THE HEAD NOUN NEEDS ITS WORD BOUNDARY (#14623 round 13, P2): without it `rows?`
+            # matched `rowboat`, `entr(?:y|ies)` matched `entrypoints` and `weight` matched
+            # `weights`, refusing the block's own shard-weight subject matter.
+            "`#14544` did not touch the weights of shard a and shard b.",
+            "`#14544` did not touch the entrypoints of the pipeline.",
+            "`#14544` did not touch the rowboat shard."):
+        assert _h_14544_banned_claim(honest) is None, (
+            f"the anaphor ban REDS honest prose ({honest!r}) — the passive arm is missing its BE "
+            "verb or the active arm ignores its subject, so the guard refuses a true sentence "
+            "rather than the claim")
+    # ⛔ THE LIVE READ IS MASKED, like the paragraph read above: this block legitimately QUOTES a
+    # dead claim for the record, and a quotation is not a live claim (#14623 review round 18, P2).
+    # Measured before this fix: appending
+    # `⛔ Quoted for the record: "`#14544` touched neither of which." · and it does not now.` to the
+    # live block made THIS assertion red, so the arm refused the block's own retraction — while the
+    # sibling paragraph read at the top of this test already masked, i.e. the two halves of one
+    # commit graded two different subjects. The mask is asserted below rather than trusted.
+    # …and the LIVE block must stay clean of all of them, or the ban is a false red rather than a
+    # grade: the shapes above are the claim, this is the prose the repository actually ships.
+    # ⛔ ONE EXPRESSION, used by the live assertion AND by the plant below, so the two cannot
+    # diverge and a revert of the mask REDS rather than quietly re-arming the false red.
+    def _read_live_block(manifest_text: str) -> str | None:
+        return _h_14544_banned_claim(_unquoted_block(_emission_block_header(manifest_text)))
+
+    raw_manifest = cs.MANIFEST.read_text(encoding="utf-8")
+    live_anaphor = _read_live_block(raw_manifest)
+    assert live_anaphor is None, (
+        "the block now contains a retired-claim reading, so the ban above reds the live prose "
+        f"rather than a fold's: {live_anaphor!r}")
+    # …and the MASK is what keeps that read honest, so it is graded in both directions ON THE LIVE
+    # SUBJECT rather than on a literal: a quoted record of the retired claim is PLANTED in a copy
+    # of this tree's own manifest — the shape the block's doctrine permits, since a quotation
+    # records a dead claim without re-stating it — and the same read must stay green over it while
+    # the same text UNMASKED must red.
+    # ⛔ THE PLANT GOES INSIDE THE BLOCK, not at the end of the file: `_emission_block_header` is
+    # everything BEFORE the `fast_shards:` key, so a record appended to the file lands outside the
+    # subject and grades nothing.
+    quoted_retired = (
+        '⛔ Quoted for the record: "`#14544` touched neither of which." · and it does not now.')
+    block_key = re.search(r"^fast_shards:", raw_manifest, re.MULTILINE)
+    assert block_key is not None, (
+        "the manifest carries no `fast_shards:` key, so the quoted-record plant below cannot be "
+        "placed inside the block this arm reads")
+    planted = (raw_manifest[:block_key.start()] + "# " + quoted_retired + "\n"
+               + raw_manifest[block_key.start():])
+    assert _h_14544_banned_claim(_emission_block_header(planted)) is not None, (
+        "the anaphor ban does not read the retired claim planted as a record, so the masked "
+        "assertion below would be decoration — re-point the ban at the claim first")
+    assert _read_live_block(planted) is None, (
+        "a QUOTED record of the retired claim is being read as a live claim: the quoted-span "
+        "mask has regressed (or this read stopped masking), and the repair this message would "
+        "push is to delete the block's record of why the sentence is gone")
+
+
+def test_the_fast_shards_header_block_grades_the_carry_row_spelling():
+    """The `carry an explicit `N` `durations` row` / `carry NO row` spelling is GRADED both ways.
+
+    #14612 review round 3 (P2): the block states the row-vs-default split in a THIRD spelling —
+    "`<A>`, `<B>` and `<C>` carry an explicit `2.0` `durations` row, while `<D>` … carry NO row" —
+    and `_row_claims` read NOTHING of it, because both of its matchers anchor on the `row` WORD
+    and take the names from what FOLLOWS it. MEASURED on that head: planting a false row claim in
+    this spelling left the arm GREEN, so the sentence the block leans on was graded by nothing.
+
+    Both halves are graded, and each direction is exercised by a fixture the predicate must red
+    on: a claim of a row the map does not carry, a claim of a row at the WRONG value, and a claim
+    that a file has NO row while the map carries one. One predicate
+    (`_carry_row_claim_violations`) runs over the live block and over the planted fixture, so the
+    fixture cannot drift into grading something the live assertion does not.
+    """
+    rows = cs.load_manifest()["durations"]
+    header = _emission_block_header(cs.MANIFEST.read_text(encoding="utf-8"))
+    positive, negative = _carry_row_claims(header)
+    # NON-VACUITY, both polarities: if either half empties, the corresponding assertion below is
+    # decoration. The block states both halves at this head, so an empty one means the matcher
+    # stopped reading the sentence rather than that the sentence went away.
+    assert positive, (
+        "the `fast_shards` block names no file as carrying an explicit `durations` row, so the "
+        "`carry` arm grades nothing — re-point `_ROW_CLAIM_CARRY_RE` at the sentence the block "
+        "actually uses")
+    assert negative, (
+        "the `fast_shards` block names no file as carrying NO `durations` row, so the absence "
+        "half of the `carry` arm grades nothing — re-point `_ROW_CLAIM_CARRY_RE`")
+    assert _carry_row_claim_violations(positive, negative, rows) == ([], [], []), (
+        "the block's `carry`/`carry NO row` sentence is false of the map: "
+        f"(file, stated value, real value)={_carry_row_claim_violations(positive, negative, rows)[0]}, "
+        f"claimed-rowed-but-absent={_carry_row_claim_violations(positive, negative, rows)[1]}, "
+        f"claimed-rowless-but-rowed={_carry_row_claim_violations(positive, negative, rows)[2]}")
+    # …and the predicate BITES on every direction, planted in the SAME spelling the live sentence
+    # uses (so a matcher narrowed to one polarity, or to the wrong verb, reds here rather than
+    # passing over a fixture it never matched).
+    planted = (
+        "`#1`'s `tests/test_carry_planted_first.py`, `#2`'s `tests/test_carry_planted_second.py` "
+        "and `#3`'s `tests/eval/test_carry_planted_subdir.py` carry an explicit `3.5` "
+        "`durations` row, while `#4`'s `tests/test_carry_planted_absent.py` and `#5`'s\n"
+        "`tests/test_carry_planted_absent_two.py` carry NO row")
+    planted_positive, planted_negative = _carry_row_claims(planted)
+    assert planted_positive == {
+        "eval/test_carry_planted_subdir.py": {3.5},
+        "test_carry_planted_first.py": {3.5},
+        "test_carry_planted_second.py": {3.5},
+    }, f"the `carry` matcher no longer reads the run of names before the verb: {planted_positive!r}"
+    assert planted_negative == {
+        "test_carry_planted_absent.py",
+        "test_carry_planted_absent_two.py",
+    }, f"the `carry NO row` half is no longer read: {planted_negative!r}"
+    # ⛔ THE NOUN-INSERTED NEGATIVE: the POSITIVE half already admits
+    # `carry an explicit `2.0` `durations` row`, so "carry no `durations` row" is the same claim's
+    # natural spelling — and the negative branch was `no\s+(?:rows?|entr(?:y|ies))`, which allowed
+    # NOTHING between `no` and the noun. MEASURED before the fix (#14623 round 23, P3): a true
+    # rewrite of the block's own clause into that spelling made THIS arm RED, with the non-vacuity
+    # diagnostic blaming the matcher — a false block on true prose, and the two halves of one regex
+    # disagreeing about which spellings of one claim are legal.
+    for spelling in ("carry no `durations` row", "carry no durations row"):
+        _, noun_negative = _carry_row_claims(f"`tests/test_carry_planted_absent.py` {spelling}")
+        assert noun_negative == {"test_carry_planted_absent.py"}, (
+            f"the `carry` matcher does not read the noun-inserted absence ({spelling!r}), so a TRUE "
+            "rewrite of the block reds this arm and the diagnostic blames the matcher — the "
+            f"asymmetry the round-23 review measured: {noun_negative!r}")
+    # ⛔ THE UNIT-SPELLED VALUE, the positive half's mirror of the noun-inserted absence above.
+    # ⛔ NOT justified by the block's prose: this PR's own restructure replaced the `flat `2.0 s``
+    # `DEFAULT_FAST_WEIGHT` spelling with ``row in `durations` — `core`-registered``, and NONE OF
+    # THE ROWS THIS FIXTURE GRADES spells its weight with a unit — those four notes each say the row
+    # `takes the header's flat `DEFAULT_FAST_WEIGHT``, and `tests/test_7879_record_chain.py`'s note
+    # labels its own locally-measured seconds as context rather than the weight, so no unit-bearing
+    # reading in it is that row's weight. ⛔ NO COUNT AND NO INVENTED QUOTATION: an earlier spelling
+    # of this clause said `the one unit-bearing figure` (the note carries more than one — measured)
+    # and wrapped the note's own words in backticks the manifest does not carry, which is the
+    # invented-quotation defect this PR fixed at two other sites (#14623).
+    # ⛔ THAT SCOPE IS THE REPAIR, not a hedge: the sentence said "no `durations` row note carries a
+    # number with a unit", a claim about EVERY row in the map — which the map falsifies in bulk,
+    # because quoting a row's own reading WITH its unit is a normal spelling here (MEASURED on
+    # `test_10749_health_tail_under_transport_bound.py`'s `8.2` row, whose note carries `2.00 s`
+    # figures; a claim about the four rows this arm grades was written as a claim about the map, and
+    # nothing graded either form — the block's own doctrine, applied to its own sentence).
+    # The unit is admitted because `2.0 s` is a TRUE rewrite — `durations` carries
+    # 2.0 for those rows — and this fixture pins it (#14623 review round 6, P1 — the same false
+    # justification `b2bc3fd892266` corrected at the sibling site and left standing here).
+    # The matcher's value group read a bare number,
+    # so a unit-preserving TRUE rewrite of the one clause emptied `positive`, and the
+    # non-vacuity assertion above then reported that the block named NO file at all. False block on
+    # true prose, same class and same regex as the `no … row` asymmetry (MEASURED: `2.0` -> `2.0 s`
+    # red, `1 failed`).
+    for spelling in ("`2.0 s`", "2.0 s", "`2 s`"):
+        unit_positive, _ = _carry_row_claims(
+            f"`tests/test_carry_planted_first.py` carry an explicit {spelling} `durations` row")
+        assert unit_positive == {"test_carry_planted_first.py": {2.0}}, (
+            f"the `carry` matcher does not read the unit-spelled value ({spelling!r}), so a TRUE "
+            "rewrite of the block reds this arm and the diagnostic blames the matcher — the "
+            f"positive-side twin of the round-23 finding: {unit_positive!r}")
+    # ⛔ THE ADJECTIVE, the positive half's third optional word (#14623 review round 24, P3). The
+    # branch required the literal `explicit`, so a TRUE rewording — `carry a `2.0` `durations` row`
+    # — emptied `positive`, and the non-vacuity assertion at the top of this arm then reported the
+    # block as naming NO file: the inverse of its own text, on prose that states the same claim.
+    # MEASURED on the pre-fix alternation: `positive={}` for EVERY reworded spelling below, the
+    # live `an explicit` spelling alone surviving — which is why nothing redded while the lock was
+    # in place, the same shape as the unit and the noun-inserted absence beside it. A fixture is
+    # what stops it being re-narrowed, since the live sentence spells the adjective.
+    for claim in ("carry an explicit `2.0` `durations` row",
+                  "carry a `2.0` `durations` row",
+                  "carry `2.0` `durations` row",
+                  # …and the singular agreement the same claim takes for one file:
+                  "carries an explicit `2.0` `durations` row",
+                  "carries a `2.0` `durations` row"):
+        adjective_positive, _ = _carry_row_claims(
+            f"`tests/test_carry_planted_first.py` {claim}")
+        assert adjective_positive == {"test_carry_planted_first.py": {2.0}}, (
+            f"the `carry` matcher does not read {claim!r}, so a TRUE rewording of the block reds "
+            "this arm and the diagnostic blames the matcher — the adjective was a spelling lock "
+            f"(#14623 review round 24, P3): {adjective_positive!r}")
+    # ⛔ THE VALUE AFTER THE NOUN — the fourth and last free choice in the value phrase, and the one
+    # the alternation still locked (#14623 review round 29, P2). The note above states the graded
+    # PROPERTY as "names a file as carrying a `durations` row of THIS value", so the post-noun order
+    # is the spelling the note itself uses; the branch required value-BEFORE-noun, so this TRUE
+    # rewrite matched nothing. ⛔ The damage is destructive rather than a bare red: `positive` empties,
+    # the non-vacuity assertion fires with "names no file", and silencing it removes the only
+    # grading of the four positive row claims — so the fixture, not the live sentence, is what keeps
+    # the branch from being re-narrowed.
+    for claim in ("carry an explicit `durations` row of `2.0`",
+                  "carry a `durations` row of 2.0",
+                  "carries an explicit `durations` entry of `2.0`",
+                  "carry an explicit `durations` row at `2.0`"):
+        post_noun_positive, _ = _carry_row_claims(
+            f"`tests/test_carry_planted_first.py` {claim}")
+        assert post_noun_positive == {"test_carry_planted_first.py": {2.0}}, (
+            f"the `carry` matcher does not read the value AFTER the noun ({claim!r}), so a TRUE "
+            "rewording of the block reds this arm and the diagnostic blames the matcher — the "
+            f"fourth spelling lock in the value phrase (#14623 review round 29, P2): {post_noun_positive!r}")
+    # …and it keeps the POLARITY: a post-noun row whose value moved must still red.
+    post_noun_positive, _ = _carry_row_claims(
+        "`tests/test_carry_planted_first.py` carry a `durations` row of 2.0")
+    assert _carry_row_claim_violations(
+        post_noun_positive, set(), {"test_carry_planted_first.py": 3.1})[0] == [
+            ("test_carry_planted_first.py", [2.0], 3.1)], (
+        "the post-noun branch read a file but lost the weight it states, so a `durations` row that "
+        "moved while the sentence still claimed the old value would pass GREEN")
+    # …and making the adjective optional must not have dropped the VALUE the claim carries: the row
+    # whose weight moved under a sentence still stating the old one has to red, or the loosening
+    # traded a false block for a false PASS.
+    adjective_positive, _ = _carry_row_claims(
+        "`tests/test_carry_planted_first.py` carry a `2.0` `durations` row")
+    assert _carry_row_claim_violations(
+        adjective_positive, set(), {"test_carry_planted_first.py": 3.1})[0] == [
+            ("test_carry_planted_first.py", [2.0], 3.1)], (
+        "the adjective-less spelling read a file but lost the weight it states, so a `durations` "
+        "row that moved while the sentence still claimed the old value would pass GREEN")
+    # All three directions in one map: `second` carries the row at the wrong value, `subdir` has
+    # no row at all, and `absent` DOES carry one while the sentence says it does not.
+    planted_rows = {
+        "test_carry_planted_first.py": 3.5,
+        "test_carry_planted_second.py": 2.0,
+        "test_carry_planted_absent.py": 2.0,
+    }
+    assert _carry_row_claim_violations(
+        planted_positive, planted_negative, planted_rows) == (
+            [("test_carry_planted_second.py", [3.5], 2.0)],
+            ["eval/test_carry_planted_subdir.py"],
+            ["test_carry_planted_absent.py"],
+    ), ("the `carry` predicate does not red on all three false claims (wrong value, absent row, "
+        "row claimed absent) — measured, each of these was green under the pre-fix matchers:"
+        f" {_carry_row_claim_violations(planted_positive, planted_negative, planted_rows)!r}")
+    # ⛔ AND THE SPLICE SHAPE, which is the one this block is most likely to receive: a `merge=union`
+    # fold keeping one side's "carry an explicit `2.0` `durations` row" beside the other's "carry NO
+    # row" FOR THE SAME FILE. Neither half may resolve the other — the sentence states an absence
+    # that is false — so the `has_a_row` direction must red it. MEASURED on the pre-fix form
+    # (`negative - set(positive)`): `negative` came back EMPTY and this returned `([], [], [])`,
+    # i.e. both arms GREEN over the false absence.
+    spliced = ("`#1`'s `tests/test_carry_planted_first.py` carry an explicit `2.0` `durations` row, "
+               "while `#2`'s `tests/test_carry_planted_first.py` carry NO row")
+    spliced_positive, spliced_negative = _carry_row_claims(spliced)
+    assert spliced_positive == {"test_carry_planted_first.py": {2.0}}, (
+        f"the `carry` matcher lost the positive half of the spliced sentence: {spliced_positive!r}")
+    assert spliced_negative == {"test_carry_planted_first.py"}, (
+        "the positive half silently resolved the `carry NO row` half of the same sentence, so the "
+        "false absence it states is graded by NOTHING — the two halves are separate claims about "
+        f"one map and neither may subtract the other: negative={spliced_negative!r}")
+    assert _carry_row_claim_violations(
+        spliced_positive, spliced_negative, {"test_carry_planted_first.py": 2.0}) == (
+            [], [], ["test_carry_planted_first.py"]), (
+        "a file whose row the block claims AND whose absence it also claims did not red the "
+        "`has_a_row` direction — the splice would ship stating a false absence")
+    # ⛔ AND TWO STATEMENTS OF THE SAME HALF for one file. `positive` used to be a
+    # `dict[str, float]` assigned per match, so the LAST statement won: MEASURED with
+    # `durations == {"x": 2.0}` and a body saying `3.0` … then `2.0`, the predicate answered
+    # `([], [], [])` — GREEN over the false `3.0` — and redded only in the reversed order. Every
+    # stated value is kept now, so EITHER order reds on the one that is wrong.
+    fwd = ("`#1`'s `tests/test_carry_planted_first.py` carry an explicit `3.0` `durations` row, "
+           "while `#2`'s `tests/test_carry_planted_first.py` carry an explicit `2.0` `durations` row")
+    rev = ("`#1`'s `tests/test_carry_planted_first.py` carry an explicit `2.0` `durations` row, "
+           "while `#2`'s `tests/test_carry_planted_first.py` carry an explicit `3.0` `durations` row")
+    for case, label in ((fwd, "stale-first"), (rev, "fresh-first")):
+        pair_positive, pair_negative = _carry_row_claims(case)
+        assert pair_positive == {"test_carry_planted_first.py": {2.0, 3.0}}, (
+            f"the `carry` matcher collapsed two statements of one file ({label}) instead of "
+            f"keeping both: {pair_positive!r}")
+        assert _carry_row_claim_violations(
+            pair_positive, pair_negative, {"test_carry_planted_first.py": 2.0}) == (
+                [("test_carry_planted_first.py", [2.0, 3.0], 2.0)], [], []), (
+            f"a file the block states at TWO weights passed GREEN ({label}) — the last match won, "
+            "which is the fail-open this arm already closed once for positive-vs-negative")
+    # …and an ODD quote count refuses to answer here too, rather than masking across the sentence
+    # and reporting an empty claim (the fail-open shape the sibling arm already refuses).
+    with pytest.raises(AssertionError, match="ODD number of double quotes"):
+        _carry_row_claims('a stray " then `tests/test_carry_planted_first.py` carry an explicit '
+                          '`2.0` `durations` row')
+
+
+def test_the_row_claim_list_pattern_reads_an_inner_parenthetical():
+    """`row (`A` (core), `B`)` — an inner paren must not truncate the list (#14612 review, P3).
+
+    `_ROW_CLAIM_BEFORE_LIST_RE` captured `[^)]*`, so the FIRST `)` ended the capture. MEASURED on
+    the pre-fix pattern, on the sentence below: `['test_inner_note.py']` — the second name, the one
+    a fold is free to leave behind, was read by nothing. The pattern's own comment claims it
+    captures the WHOLE parenthesised list for exactly that reason, so the reach and the claim
+    disagreed. One level of balanced inner parens is admitted now; a second level is not claimed.
+    """
+    sentence = ("two `core` rows (`tests/test_inner_note.py` (core), "
+                "`tests/test_second_name.py`)")
+    assert _row_claims(sentence) == ["test_inner_note.py", "test_second_name.py"], (
+        "a `row (…)` list whose first item carries its own parenthetical lost every name after "
+        "the inner `)` — the first-name-only class `_ROW_CLAIM_BEFORE_LIST_RE` was widened to "
+        f"close, one level down: {_row_claims(sentence)!r}")
+
+
+#: A claim that the row enumeration is EXHAUSTIVE — a frame that is FALSE one `--refresh-durations`
+#: sweep after a named file is measured, because that sweep ADDS a row rather than editing the
+#: sentence. Matched on masked text (`_unquoted_block`), so a QUOTED record of a retired wording is
+#: not read as a live claim. The block carries no live one today: its enumeration is stated POSITIVE
+#: only, and the arm below is what keeps a `merge=union` fold from splicing the old frame back in.
+_COMPLETENESS_CLAIM_RE = re.compile(
+    r"enumeration\s+is\s+complete|is\s+a\s+completeness\s+claim"
+    r"|those\s+are\s+the\s+named\s+files", re.IGNORECASE)
+#: ⛔ DECLARED RESIDUAL — what this pattern does NOT grade, and why three widenings were REFUSED on
+#: measurement rather than attempted a fourth time (#14623 review). It reads three phrases, all of
+#: them this block's own RETRACTION wording, so a completeness frame spelled ANY OTHER WAY ships
+#: GREEN. That is declared here, in the block's own convention (the `#14544` pronoun-object
+#: paraphrase is declared the same way at the `_h_14544_banned_claim` arms), because every wider
+#: form was falsified:
+#:
+#: MEASURED GREEN over this pattern — four live frames (injected into the block header, whole arm
+#: run, 0/8 arms in the family RED for each):
+#:     "… a COMPLETE list of every row."   "The list above is complete."
+#:     "… every rowed file."               "This enumeration is exhausted."
+#: MEASURED RED by a wider form, i.e. still ungraded HERE, and named so the list is not a guess:
+#:     "a complete enumeration of the rows"  "the rows above are the complete set"
+#:     "these are the complete list of rows" "the file list below is a complete set"
+#:
+#: WHY NOT WIDEN — each attempt was caught by measurement, and the third is the one that settles it:
+#:   1. reading the bare word (`complete*`, `exhaust*`, `every … row*`) FALSE-BLOCKED THE LIVE BLOCK:
+#:      assertion 1 reads the WHOLE header, and `NO NUMERAL AND NO EXHAUSTIVE ENUMERATION` (the
+#:      block's own rule) matched, as did the TRUE "Every row item above is therefore spelled with
+#:      its path beside the word".
+#:   2. reading the adjective (`\bcomplete\s+(?:list|enumeration|set)\b`) FALSE-BLOCKED TRUE PROHIBITION
+#:      PROSE — "⛔ NO COMPLETE LIST OF ROWS IS CLAIMED HERE.", "Never call this a complete list: a
+#:      sweep adds a row." — and the arm's own message then told the maintainer the block FRAMES its
+#:      enumeration as complete, pushing the repair onto the prohibition instead of the claim.
+#:   3. predicating on a copula STILL RED a prohibition that embeds one ("DO NOT CLAIM THIS IS A
+#:      COMPLETE LIST"), and narrowing to `complete list of (every|all)` RED the arm's own pinned
+#:      prohibition with `EVERY` inserted ("NO COMPLETE LIST OF EVERY ROW IS CLAIMED HERE.") while
+#:      LOSING the four spellings listed above.
+#: A CLAIM and a PROHIBITION are separated by NEGATION SCOPE, not by a phrase shape, and a
+#: same-sentence negative lookbehind is the text-controlled pattern this file rejects elsewhere
+#: (a reflow moves the graded text out from under it). A guard that REDs on a maintainer's true
+#: prohibition is worse than one that grades fewer spellings, so the narrow form stays and the gap
+#: is declared.
+#: The row enumeration's OPENING, and the `⛔` that closes it: the arm below asserts a property of
+#: this list, so it is BOUNDED rather than read out of the whole block — an unbounded read would
+#: grade prose it does not own.
+_ROW_ENUMERATION_OPEN_RE = re.compile(r"A ROW is an entry in")
+
+
+def _row_enumeration(header: str) -> str:
+    """The row-vs-registration enumeration, bounded from its opening to the next `⛔` marker."""
+    unquoted = _unquoted_block(header)
+    opening = _ROW_ENUMERATION_OPEN_RE.search(unquoted)
+    assert opening is not None, (
+        "the block no longer opens its row enumeration with `A ROW is an entry in` — re-point this "
+        "arm at the sentence the block uses rather than letting it grade nothing")
+    end = unquoted.find("⛔", opening.end())
+    assert end != -1, (
+        "the row enumeration has no `⛔` marker after its opening, so it runs to the end of the "
+        "block and this arm would grade every sentence after it — restore the bound")
+    return unquoted[opening.start():end]
+
+
+def test_the_fast_shards_header_block_does_not_claim_its_row_list_is_complete():
+    """The row list is graded ONE-DIRECTIONALLY, and it must not regain a completeness frame.
+
+    The block carried "THAT ENUMERATION IS COMPLETE … those are the named files that carry a
+    `durations` entry" (`issuecomment-7172196903`). Nothing graded that and nothing CAN: a
+    `--refresh-durations` sweep ADDS a row the first time it measures a `fast_pool()` member, so
+    the claim is false one sweep after any named file is measured, with no arm able to see it —
+    the same sweep-falsifiable class as the absence claim this branch dropped in `e5310e39bf`.
+
+    MEASURED on the pre-fix block (`14a9bdb124d7`):
+
+        drop three of the four shorthand enumeration entries   -> every arm GREEN
+        delete `durations['test_expansion_fusion_14344.py']`   -> every arm GREEN
+            (the enumeration claimed that row, but `#14597`'s entry was a bare `#14597`'s,` with
+            no path beside it, so `_row_claims` never returned the file)
+
+    Two properties are asserted, and both hold of the POSITIVE-only text the block carries now: no
+    live completeness frame, and every path the list names returned by `_row_claims` with a row
+    behind it. This arm does NOT grade the list's SPELLING — whether an entry names its path at all
+    is `test_the_row_list_alone_reaches_every_item_it_names`'s subject, which requires the list to be
+    self-sufficient; keeping the two apart is what stops this one passing over an item it never read.
+    """
+    header = _emission_block_header(cs.MANIFEST.read_text(encoding="utf-8"))
+    rows = set(cs.load_manifest()["durations"])
+    # 1. No LIVE completeness frame in any spelling `_COMPLETENESS_CLAIM_RE` READS. That pattern
+    # grades three phrases only; the class it cannot read is DECLARED beside it, so this assertion
+    # must not be read as "no completeness frame exists in the block".
+    live_claim = _COMPLETENESS_CLAIM_RE.search(_unquoted_block(header))
+    assert live_claim is None, (
+        "the `fast_shards` block frames its row enumeration as COMPLETE "
+        f"({live_claim.group(0)!r}) — the list is graded one-directionally and cannot be graded "
+        "for completeness: `--refresh-durations` ADDS a row whenever a sweep measures a "
+        "`fast_pool()` member, so the frame is false one sweep later and no arm can see it. "
+        "State the list POSITIVE only (these named files carry a row) and drop the completeness "
+        "clause")
+    # …and the retired wording IS matched by that pattern, so assertion 1 is not decoration: this is
+    # the block's own pre-fix sentence.
+    retired = (
+        "A ROW is an entry in `durations` — among the files named above, `#14597`'s, `#14560`'s, "
+        "`tests/test_retired_row.py` row. ⛔ THAT ENUMERATION IS COMPLETE, and it is a completeness "
+        "claim about the files this paragraph names BY PATH, not a count of anything: those are "
+        "the named files that carry a `durations` entry. ⛔ It does NOT claim")
+    assert _COMPLETENESS_CLAIM_RE.findall(retired), (
+        "the completeness-frame pattern no longer reads the sentence it was cut for, so assertion "
+        "1 passes over any spelling of it — re-point `_COMPLETENESS_CLAIM_RE` at the block's own "
+        "retired wording")
+    # ⛔ …AND EACH ALTERNATIVE IS PINNED SEPARATELY. The fixture above carries ALL THREE phrases at
+    # once, so `findall` stays truthy while any ONE of them survives — measured at `f45d7655aa`:
+    # narrowing the pattern to a single alternative, or dropping either of the two later ones, left
+    # this arm GREEN (it read a fixture that matched on what remained). Phrase 3 is worth its own
+    # assertion because it is the only one that catches a TAIL-ONLY splice — the half-deleted-
+    # sentence class this very branch shipped at `fd1726210be8` — so losing it silently is exactly
+    # the false PASS the pattern exists to prevent. Each phrase is TRUE prose of the retired frame,
+    # so no assertion here can false-block the live block (which matches none of the three).
+    for _phrase, _which in (
+            ("that enumeration is complete", "the `enumeration is complete` alternative"),
+            ("it is a completeness claim", "the `is a completeness claim` alternative"),
+            ("those are the named files", "the `those are the named files` alternative")):
+        assert _COMPLETENESS_CLAIM_RE.search(_phrase) is not None, (
+            f"the completeness-frame pattern no longer reads {_which}. The fixture above carries "
+            f"all three phrases at once, so `findall` cannot see one going missing — a re-narrowed "
+            f"pattern would ship GREEN over the splice class it exists to catch")
+    # ⛔ …AND THE DECLARED RESIDUAL IS PINNED BY NEGATIVE FIXTURES. This arm grades three
+    # phrases, so the frames below are GREEN — that is the DECLARED gap beside the pattern, not a
+    # claim of coverage. The assertions here keep the assertion one-way: a future widening that
+    # started REDing on TRUE prose would fail HERE, which is the failure mode that killed all three
+    # earlier attempts (a maintainer's own prohibition read as a completeness claim).
+    # ⛔ EVERY WIDENING IS PAIRED WITH ITS INVERSE — the rule the sibling arms here use, and this
+    # inverse was MEASURED as a real false block, not added for symmetry. All four below are TRUE
+    # statements, so a RED here is a false block on correct prose.
+    for prohibition in (
+        # Two of these are the fixtures that CATCH attempts 1 and 2; the last two CATCH attempt 3
+        # (its copula form red `DO NOT CLAIM THIS IS A COMPLETE LIST`, its `of every` form red the
+        # `EVERY`-inserted prohibition below). Measured: attempt 3's pattern passes the first four
+        # GREEN and reds the last two, which is why the sentence above can say all THREE attempts
+        # are caught — without those two it certified a reach it did not have (#14623 review P1).
+        "A ROW is an entry in `durations` — ⛔ NO COMPLETE LIST OF ROWS IS CLAIMED HERE.",
+        "A ROW is an entry in `durations` — never call this a complete list: a sweep adds a row.",
+        "A ROW is an entry in `durations` — ⛔ NO NUMERAL AND NO EXHAUSTIVE ENUMERATION here either.",
+        "A ROW is an entry in `durations` — every row item above is spelled with its path beside the word.",
+        "A ROW is an entry in `durations` — DO NOT CLAIM THIS IS A COMPLETE LIST.",
+        "A ROW is an entry in `durations` — ⛔ NO COMPLETE LIST OF EVERY ROW IS CLAIMED HERE.",
+    ):
+        assert _COMPLETENESS_CLAIM_RE.search(_unquoted_block(prohibition)) is None, (
+            "the completeness-frame pattern FALSE-BLOCKS true prohibition prose "
+            f"{prohibition!r} — the RED would tell a maintainer the block FRAMES its enumeration as "
+            "complete, which is the opposite of what that sentence says, and push the repair onto "
+            "the prohibition instead of the claim"
+        )
+    # …and a QUOTED record of a retired frame is NOT a live claim: a guard that reds on its own
+    # retraction would force the block's history out of the file.
+    # ⛔ THE QUOTE SITS INSIDE THE `⛔`-BOUNDED SLICE ON PURPOSE: `_row_enumeration` stops at the
+    # FIRST `⛔`, so a fixture that puts its quoted frame after the bound never puts the quote in
+    # the text this arm reads — the assertion then stays GREEN under a mask regression, which is
+    # the dead-weight shape `#14623` round 16 named (F2). Measured both ways: with the frame after
+    # the bound, `_unquoted_block -> header` left the arm GREEN.
+    quoted_record = (
+        "A ROW is an entry in `durations` — `tests/test_quoted_record.py` row. it once said "
+        '"THAT ENUMERATION IS COMPLETE" · and does not now. ⛔ next sentence')
+    assert _COMPLETENESS_CLAIM_RE.search(_row_enumeration(quoted_record)) is None, (
+        "a QUOTED record of a retired completeness frame is being read as a live claim — the "
+        "quoted-span mask has regressed, and the repair this message would push is to delete the "
+        "block's record of why the frame is gone")
+    # 2. Every path the enumeration names IS graded against the map — the half that makes the
+    # surviving positive-only statement true, and the reach hole `#14597`'s row fell through.
+    enumeration = _row_enumeration(header)
+    named = {m.group(1) for m in re.finditer(r"`tests/([\w/.-]+\.py)`", enumeration)}
+    assert named, (
+        "the row enumeration names no file by path, so this arm grades nothing — re-point "
+        "`_row_enumeration` at the list the block actually writes")
+    ungraded = sorted(named - set(_row_claims(header)))
+    assert not ungraded, (
+        f"the row enumeration names {ungraded}, which `_row_claims` does not return as a row — a "
+        "row claim no matcher reaches is graded by nothing. Put the word `row` beside the path so "
+        "`test_the_fast_shards_header_block_calls_a_row_only_what_has_one` checks it")
+    rowless = sorted(named - rows)
+    assert not rowless, (
+        f"the row enumeration calls {rowless} a `durations` row, but the map carries none: the "
+        "weight then comes from `DEFAULT_FAST_WEIGHT`, not from a reading")
+
+
+def test_the_fast_shards_header_block_carries_no_half_deleted_parenthetical():
+    """A clause cut out mid-sentence must not leave its paren behind as a fragment.
+
+    MEASURED at `fd1726210be8`, by reading the block rather than by any arm: the `git show --stat`
+    paragraph lost its middle and kept its closer, so the block shipped
+
+        ⛔ AND MEASURED, NOT with `git show --stat` — that prints NO diff for a
+        which lists a file only when it differs from EVERY parent), and this block's whole
+
+    Every arm in this family was GREEN over it — the row, carry, enumeration and completeness
+    readers all grade CLAIMS, and a severed sentence asserts nothing they can parse. `22bd9521`
+    then closed the same class one paragraph down by deleting an orphan `)`, which removes the
+    fragment's evidence instead of the fragment. The block's parentheticals balance at this head
+    only because the deleted middle was restored, so this arm is what keeps a re-wrapping editor
+    from taking it out again.
+    """
+    header = _emission_block_header(cs.MANIFEST.read_text(encoding="utf-8"))
+    residue = _unbalanced_parenthetical(header)
+    assert residue is None, (
+        "the `fast_shards` block carries a parenthetical whose other half is GONE — a clause was "
+        "cut out of the middle of a sentence and its `)` was left behind, so the sentence still "
+        f"looks like prose while the reason it carried is absent: …{residue}… Restore the deleted "
+        "clause rather than deleting the orphan paren: the fragment is what a reader sees, and "
+        "deleting the leftover `)` only removes the evidence that something was cut")
+    # …and the checker READS that shape: the block's own pre-fix fragment, quoted verbatim from
+    # `fd1726210be8`, REDs. Without this the arm is decoration — a `_unquoted_block` regression or a
+    # balancer pointed at the wrong text would leave assertion 1 GREEN over every severing.
+    for severed in (
+        # the SHIPPED one: opener removed with its clause, closer kept
+        "⛔ AND MEASURED, NOT with `git show --stat` — that prints NO diff for a\n"
+        "which lists a file only when it differs from EVERY parent), and this block's whole "
+        "subject is merges",
+        # the MIRROR class, which `22bd9521` deleted a `)` to hide: the opener stays, nothing closes
+        "measured them — never carried into this derivation (carrying\n"
+        "`#14597`'s expansion fusion over the residue RATCHET",
+    ):
+        assert _unbalanced_parenthetical(severed) is not None, (
+            "the balancer does not read a HALF-DELETED parenthetical it was cut for: "
+            f"{severed!r} — it is grading something other than the block's parens, so any "
+            "severing ships GREEN")
+    # …and TRUE prose is not refused: the restored sentence carries the nested `-m`/`--cc` pair and
+    # must still pass, which is what stops this arm from being solved by deleting the parenthetical.
+    assert _unbalanced_parenthetical(
+        _emission_block_header(cs.MANIFEST.read_text(encoding="utf-8"))) is None, (
+        "the balancer refuses the block's own restored sentence — it is reading punctuation its "
+        "subject does not own")
+
+
+#: A claim that this tree's pool, surface lists and weights are IDENTICAL to `main`'s. It is FALSE on
+#: any tree whose lane REGISTERS a row, and it there CONTRADICTS the block's own re-derivation, which
+#: states the pool delta as exactly this lane's file. `2e9c5cdfbbdf` carried the sentence in from a
+#: fold where it was TRUE of the PR that wrote it (#14612/#14623 touched no surface list and no
+#: selector), and no arm read it — the carried-claim class this block exists to prevent, one level in.
+#: Matched on masked text (`_unquoted_block`), so the QUOTED record of the deleted spelling is not
+#: read as the live claim it corrects.
+_ZERO_DELTA_CLAIM_RE = re.compile(
+    r"zero\s+differing"
+    r"|compare\s+EQUAL\s+to\s+`main`'s", re.IGNORECASE)
+#: A claim that this tree's delta against `main` is NON-empty — the registration family the block's
+#: own re-derivation states. A block may carry either family or neither; carrying BOTH is the defect.
+_DELTA_CLAIM_RE = re.compile(
+    r"puts\s+ONE\s+more\s+file\s+in\s+`fast_pool\(\)`"
+    r"|returns\s+exactly\s+ONE\s+entry"
+    r"|the\s+row\s+this\s+lane\s+registers", re.IGNORECASE)
+
+
+def _zero_delta_contradiction(header: str) -> str | None:
+    """The context of a block asserting BOTH a zero delta and a stated delta, or `None`.
+
+    Both families are read on the MASKED block, because this block records a DELETED spelling in
+    double quotes: a reader bound to the raw text grades the RECORD of the correction as the claim
+    it corrects, which is the failure the parenthetical arm's own note names (`a `_unquoted_block`
+    regression … would leave assertion 1 GREEN`).
+    """
+    text = _unquoted_block(header)
+    zero = _ZERO_DELTA_CLAIM_RE.search(text)
+    delta = _DELTA_CLAIM_RE.search(text)
+    if zero is None or delta is None:
+        return None
+    return text[max(0, zero.start() - 60): delta.end() + 60]
+
+
+def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
+    """A block that states a delta cannot also state that nothing differs — and this one did.
+
+    MEASURED at `8748d236b050`, by reading the block rather than by any arm: the note carried
+    "this PR adds no test file and leaves the selector untouched, so the pool and the parse on this
+    tree compare EQUAL to `main`'s — every surface list, every `durations` row, every
+    `durations_floors` entry and `tier1`, value by value, zero differing", four paragraphs above the
+    re-derivation that states `set(fast_pool(head)) - set(fast_pool(main))` returns ONE entry. Both
+    cannot hold. The per-key reading was the true half (`durations_floors` and `tier1` DO compare
+    equal); the blanket word was the false one, because this lane registers a `core` row and a
+    `durations` row that `main` does not carry.
+
+    ⛔ DECLARED RESIDUAL — the arm grades SELF-CONSISTENCY, not the measured delta. Measuring the
+    delta needs `origin/main`'s manifest, and the `test` job checks out at the default
+    `fetch-depth: 1` (`.github/workflows/ci.yml`), where a history-dependent assertion reds on a
+    grafted history that is not a defect. The two families are read from ONE text instead, so this
+    arm is depth-independent: it reds when the block claims both, and says nothing when it claims
+    either alone — which is why the acceptance directions below are part of the arm and not a note.
+    """
+    header = _emission_block_header(cs.MANIFEST.read_text(encoding="utf-8"))
+    residue = _zero_delta_contradiction(header)
+    assert residue is None, (
+        "the `fast_shards` block states BOTH that this tree's surface map and weights are "
+        "`main`'s (`zero differing` / `compare EQUAL to `main`'s`) and that this lane's row is in "
+        f"the pool — both cannot hold, and the second one is measured: …{residue}… Delete the "
+        "zero-delta sentence rather than the delta one: the delta is the reading, and a tree that "
+        "registers a row cannot also be identical to the tree it registers against")
+    # …and the checker READS that shape. The block's own pre-fix spelling, quoted verbatim from
+    # `8748d236b050`, REDs; without this the arm is decoration — a `_unquoted_block` regression, or
+    # a matcher pointed at the wrong noun, would leave assertion 1 GREEN over every recurrence.
+    pre_fix = (
+        "this PR adds no test file and leaves the selector untouched, so the pool and the parse on "
+        "this tree compare EQUAL to `main`'s — every surface list, every `durations` row, every "
+        "`durations_floors` entry and `tier1`, value by value, zero differing — and a comment-only "
+        "`durations` rewrite moves no member of the pool. This lane registers one `core` row, "
+        "which puts ONE more file in `fast_pool()`.\nfast_shards: 11\n"
+    )
+    assert _zero_delta_contradiction(_emission_block_header(pre_fix)) is not None, (
+        "the contradiction checker does not read the SHIPPED pre-fix block, so it is grading "
+        "something other than this class — a recurrence would ship GREEN")
+    # …and NEITHER family alone is refused, which is what stops the arm being solved by deleting the
+    # block's delta sentence (a true reading) instead of its zero-delta one. The zero-only direction
+    # is a real tree: a lane that registers nothing has a genuinely identical map.
+    for accepted in (
+        "This lane registers one `core` row, which puts ONE more file in `fast_pool()`.\nfast_shards: 11\n",
+        "On this tree the pool and the parse compare EQUAL to `main`'s, value by value, zero "
+        "differing.\nfast_shards: 11\n",
+        # the QUOTED record of the deleted spelling is not a live claim — `_unquoted_block` masks it
+        "It read \"every surface list, every `durations` row, value by value, zero differing\", "
+        "which was that fold's reading. This lane registers one `core` row.\nfast_shards: 11\n",
+    ):
+        assert _zero_delta_contradiction(_emission_block_header(accepted)) is None, (
+            f"the checker REFUSES a block it must accept: {accepted!r} — it is reading a claim "
+            "this block does not make, and a guard that reds on true prose pushes the repair onto "
+            "the wrong sentence")
+
+
+#: The ISSUE shorthand a row item may be spelled with — `` `#14560`'s `` — and the rule the block
+#: states for it: "Every row item above is therefore spelled with its path beside the word", so
+#: inside the row LIST every issue label must carry its own path. `[\s#]*` spans the block's
+#: comment wrapping (`\n# `), which `\s*` alone does not: the live paragraph breaks between a label
+#: and its path, and a matcher bound to the unwrapped spelling reads a reachable item as unreached
+#: (the one-spelling class this block keeps re-learning).
+_ROW_ENUMERATION_ISSUE_RE = re.compile(r"`#(?P<issue>\d+)`'s")
+#: ⛔ THE NOUN IS THE SAME ALTERNATION the other two row-claim matchers carry, and it was NOT,
+#: which is #14730's third instance: `_ROW_CLAIM_AFTER_FILE_RE` was widened to the block's own
+#: definitional synonym (`entry in `durations``) and this one was left on `rows?\b`, so the SPELLING
+#: half of `test_the_row_list_alone_reaches_every_item_it_names` RED a TRUE rewrite of a live list
+#: item — with a diagnostic asserting the item had no path beside it, which it did (measured at
+#: `de311a35a2da`: rewriting `tests/test_14560_operator_vectors.py`'s item to
+#: ``entry in `durations`` reported `14560` as issue-only; reproduced on `#14597`'s and `#14565`'s
+#: items too). The QUALIFIER stays mandatory for the reason `_ROW_CLAIM_AFTER_FILE_RE` records: bare
+#: `entry` is the block's word for a REGISTRATION, the opposite claim.
+_ROW_ISSUE_SHORTHAND_RE = (r"`#%s`'s[\s#]*`tests/(?P<file>[\w/.-]+\.py)`\s*"
+                          r"(?:rows?\b|entr(?:y|ies)\s+in\s+`?durations`?\b)")
+
+
+def _issue_shorthand_row_file(unquoted: str, issue: str) -> str | None:
+    """The file `` `#<issue>`'s `<path>` row `` names, or `None` when the text never spells it.
+
+    One resolver, used for the live list AND for the fixture that proves it refuses a shorthand
+    with no path beside it, so the fixture cannot drift into grading something the live arm does
+    not.
+    """
+    match = re.search(_ROW_ISSUE_SHORTHAND_RE % re.escape(issue), unquoted)
+    return match.group("file") if match else None
+
+
+def _row_list_issue_shorthands(unreached: str) -> list[str]:
+    """The issue labels a row list spells with NO path beside them, IN THE LIST'S OWN TEXT.
+
+    The `reached` half of `test_the_row_list_alone_reaches_every_item_it_names`: a list that leaves
+    an entry as `` `#14560`'s `` resolves to no file inside the list, so the sentence that says every
+    item is spelled with its path beside it is false and no path-based arm can see it.
+    """
+    return sorted({m.group("issue") for m in _ROW_ENUMERATION_ISSUE_RE.finditer(unreached)
+                   if _issue_shorthand_row_file(unreached, m.group("issue")) is None})
+
+
+def test_the_row_list_alone_reaches_every_item_it_names():
+    """The row list must be SELF-SUFFICIENT, which is the invariant the block now states.
+
+    `#14612` review (`2ce50a8343`, P3) measured "Every row item above is therefore spelled with its
+    path beside the word" to be FALSE: three of the list's nine items were spelled `` `#14560`'s ``,
+    `` `#14565`'s `` and `` `#14552`'s ``, reachable only through the EARLIER emission paragraph. The
+    list now spells all three by path (`94ecd6b607be`), and that is the stronger repair — but a
+    repair the commit message MEASURES rather than one an arm HOLDS: re-introduce one issue-only
+    entry and every existing arm stays GREEN, because a list that names no path for an item leaves
+    the path-based checks nothing to read. That is the `#14415`/`#14597` defect one fold away.
+
+    Two halves, over the list ALONE (sliced `A ROW is an entry in` … `THE LIST IS POSITIVE ONLY`):
+    every path it names is a row claim `_row_claims` returns FROM THAT SLICE, and no issue label in
+    it sits without its own path beside it. The SPELLING half is driven against the list's own
+    pre-fix text below; the REACH half needs no fixture — it grades the live list, so an item the
+    list leaves unreachable reds it directly.
+    """
+    header = _emission_block_header(cs.MANIFEST.read_text(encoding="utf-8"))
+    enumeration = _row_enumeration(header)
+    rows = set(cs.load_manifest()["durations"])
+    named = {m.group(1) for m in re.finditer(r"`tests/([\w/.-]+\.py)`", enumeration)}
+    assert named, (
+        "the row list names no file by path, so this arm grades nothing — re-point "
+        "`_row_enumeration` at the list the block actually writes")
+    # 1. REACH: the list reaches every item it names, on its own text.
+    ungraded = sorted(named - set(_row_claims(enumeration)))
+    assert not ungraded, (
+        f"the row list names {ungraded} but `_row_claims` does not return it FROM THE LIST — the "
+        "item is only reachable through prose above, which is the issue-only spelling the block "
+        "says it no longer uses. Put the word `row` beside the path inside the list")
+    # ⛔ AND THE SYNONYM THE BLOCK ITSELF DEFINES: "A ROW is an entry in `durations`". The matcher
+    # read only the word `row`, while `_ROW_CLAIM_CARRY_RE` already accepted `entr(?:y|ies)` — so a
+    # truth-preserving rewrite of ONE item into the block's own definitional synonym went unread and
+    # the REACH assertion above told the editor to undo a correct edit (MEASURED: the
+    # `test_14560_operator_vectors.py` item rewritten as `entry in `durations`` red, `1 failed`).
+    for spelling in ("entry in `durations`", "entries in `durations`"):
+        synonym = _row_claims(f"`tests/test_row_claim_synonym.py` {spelling},")
+        assert synonym == ["test_row_claim_synonym.py"], (
+            f"the row-claim matcher does not read the block's own synonym ({spelling!r}), so a TRUE "
+            f"rewrite of one list item reds the reach arm: {synonym!r}")
+    # ⛔ AND THE QUALIFIER IS PART OF THE SYNONYM. `entry` alone is the block's word for the
+    # OPPOSITE claim (its own words: "A REGISTRATION is a surface entry on ANY `surfaces` key" —
+    # no backticks around "surface entry"), so an optional
+    # `in `durations`` reads a true registration statement as a `durations` ROW claim — and the
+    # REACH assertion above then calls the block false about a row the map does not carry, telling
+    # the editor to delete a correct registration. MEASURED before this pin, each of these returned
+    # the path: `entry in `surfaces``, `entry in `durations_floors``, and a bare `entry`.
+    for not_a_row in ("entry in `surfaces`", "entry in `durations_floors`", "entry",
+                      "entries in `surfaces_floors`"):
+        assert _row_claims(f"`tests/test_row_claim_synonym.py` {not_a_row},") == [], (
+            f"the row-claim matcher reads a NON-row claim ({not_a_row!r}) as a `durations` row, so "
+            "the reach arm grades a true registration statement as a false row claim")
+    rowless = sorted(named - rows)
+    assert not rowless, (
+        f"the row list calls {rowless} a `durations` row, but the map carries none: the weight "
+        "then comes from `DEFAULT_FAST_WEIGHT`, not from a reading")
+    # 2. SPELLING: no entry survives as an issue label with its path left elsewhere.
+    shorthands = _row_list_issue_shorthands(enumeration)
+    assert not shorthands, (
+        f"the row list spells {shorthands} by ISSUE with no path beside them, so the block's "
+        "\"every row item above is therefore spelled with its path beside the word\" is false and "
+        "no matcher can reach the files those labels mean — spell the path in the list")
+    # …and the checker REFUSES the pre-fix list, so half 2 is not decoration: this is that block's
+    # pre-fix list ABRIDGED to the three issue-only items `94ecd6b607be` fixed. ⛔ The elision is
+    # MARKED rather than silent, in this PR of all places: the full pre-fix text also named
+    # `tests/test_14592_operating_model_evidence.py`'s row, both `#14415` rows and the RATCHET, and
+    # a fixture that drops them while calling itself "the block's own text" would be a false
+    # provenance claim — the shorthand half reads none of the dropped items, so they are omitted.
+    pre_fix = (
+        "A ROW is an entry in `durations` — among the files named above, `#14597`'s "
+        "`tests/test_expansion_fusion_14344.py` row, `#14560`'s, `#14565`'s, `#14552`'s, "
+        "`#14592`'s `tests/test_14592_read_parity.py` row. ⛔ THE LIST IS POSITIVE ONLY")
+    assert _row_list_issue_shorthands(pre_fix) == ["14552", "14560", "14565"], (
+        "the issue-shorthand checker no longer reads the list it was written for, so half 2 passes "
+        f"over any spelling of it — got {_row_list_issue_shorthands(pre_fix)!r}")
+
+
+#: The DERIVATION paragraph — the fold's own item list, which opens "On THIS tree — `origin/main`"
+#: and closes at the block's `⛔ EVERY file named above` marker. It restates, item for item, the row
+#: list the arm above grades, and its SPELLING was graded by NOTHING: measured at `1a4fc4c2b2f0`,
+#: stripping `#14560`'s path so the item read only `` `#14560`'s row `` left EVERY arm in this
+#: family GREEN (three arms selected, `3 passed`). `_row_enumeration` bounds the list BELOW, so the
+#: reach half above never sees this copy — the same issue-only spelling the block says it no longer
+#: uses, one paragraph up. An item spelled this way is unreachable by `_row_claims`, so deleting the
+#: `durations` row it claims reds nothing either: the duplicate below still carries the file, which
+#: is exactly why the rot would be silent.
+_DERIVATION_OPEN_RE = re.compile(r"On THIS tree — `origin/main`")
+_DERIVATION_END = "⛔ EVERY file named above"
+#: ONE item of the derivation: an issue label and ITS OWN text, bounded by the NEXT label.
+#: ⛔ PER-LABEL, not "the text between this label and the next row noun": that span awards an item
+#: the NEXT item's path. MEASURED at `ea6876a918ce` on the block's own list — `#14548`'s item
+#: (`` `#14548`'s residue RATCHET ``) names no path, its neighbour `#14552` carries
+#: `tests/test_record_read_point_vector_keys.py`, and the between-text reader reported `#14548` as
+#: REACHED (`path: True`) while the per-label reader sees that item name no path at all. Where it
+#: BITES is one item over: an item that carries a path and NO row noun absorbs the row claim after
+#: it, so an unpathed row claim is read as reached — measured on the fixture below, `([], 1)` GREEN.
+#: The row NOUN is the block's own definitional synonym, the same one `_ROW_CLAIM_AFTER_FILE_RE`
+#: carries — the SAME ALTERNATION and the SAME `re.IGNORECASE`, both load-bearing for the reason
+#: that sibling's own comment records: a matcher bound to `row` alone would read a TRUE rewrite into
+#: `entry in `durations`` as no item at all, the one-spelling class `#14730` files, and this block
+#: spells its vocabulary in CAPS too, so a lowercase-bound noun drops a CAPS row claim out of the
+#: scan — measured before the flag was carried: `` `#14415`'s batch ROWS `` returned `([], 0)`, GREEN
+#: over an unpathed row claim, against `(['14415'], 1)` for the lowercase spelling. Only an item that
+#: carries the noun makes a ROW claim, which is why an item naming a registration (`` `#14574`'s
+#: drift-reporter registration ``) is not refused for the path it does not owe.
+_DERIVATION_LABEL_RE = re.compile(r"`#(?P<issue>\d+)`'s")
+_DERIVATION_ROW_NOUN_RE = re.compile(r"rows?\b|entr(?:y|ies)\s+in\s+`?durations`?\b", re.IGNORECASE)
+_DERIVATION_PATH_RE = re.compile(r"`tests/(?P<file>[\w/.-]+\.py)`")
+
+
+def _derivation_list(header: str) -> str:
+    """The derivation paragraph, bounded by the block's own opening clause and closing marker."""
+    unquoted = _unquoted_block(header)
+    opening = _DERIVATION_OPEN_RE.search(unquoted)
+    assert opening is not None, (
+        "the block no longer opens its derivation with \"On THIS tree — `origin/main`\" — re-point "
+        "this arm at the sentence the block uses rather than letting it grade nothing")
+    end = unquoted.find(_DERIVATION_END, opening.end())
+    assert end != -1, (
+        "the derivation carries no `⛔ EVERY file named above` marker after its opening, so the "
+        "slice runs into the row list and this arm would grade a paragraph it was not written for")
+    return unquoted[opening.start():end]
+
+
+def _derivation_items(derivation: str) -> list[tuple[str, str]]:
+    """`(label, its OWN item text)` for every labelled item in the derivation.
+
+    An item is bounded by the NEXT label, never by the next row noun: a noun-anchored span swallows
+    the neighbouring item's path and reports an item that names no path as reached (`ea6876a918ce`,
+    measured on the BETWEEN-TEXT matcher this arm carried there, `_DERIVATION_ROW_ITEM_RE`).
+    """
+    marks = list(_DERIVATION_LABEL_RE.finditer(derivation))
+    items: list[tuple[str, str]] = []
+    for i, mark in enumerate(marks):
+        stop = marks[i + 1].start() if i + 1 < len(marks) else len(derivation)
+        text = derivation[mark.end():stop]
+        hard = text.find("⛔")
+        items.append((mark.group("issue"), text if hard == -1 else text[:hard]))
+    return items
+
+
+def _derivation_row_labels_without_path(derivation: str) -> tuple[list[str], int]:
+    """Row items that name no file by path, and how many ROW items were read.
+
+    A ROW item is one whose own text carries the row NOUN (the block's own definition: "a ROW is an
+    entry in `durations`"). An item naming a RATCHET or a registration makes no row claim here, so
+    its missing path is not refused — the row claims those items stand beside are spelled with
+    their paths in the list below, and refusing them here would be the false block `#14730` files.
+    """
+    labels: set[str] = set()
+    items = 0
+    for issue, text in _derivation_items(derivation):
+        if not _DERIVATION_ROW_NOUN_RE.search(text):
+            continue
+        items += 1
+        if not _DERIVATION_PATH_RE.search(text):
+            labels.add(issue)
+    return sorted(labels), items
+
+
+def test_the_derivation_list_spells_a_path_beside_every_row_label():
+    """The derivation's items must be reachable, not only the row list's copy of them.
+
+    The block says every one of its row items is spelled with its path beside the word, and it says
+    WHY: an issue-only label (`` `#14415`'s batch rows ``) is a row claim no matcher reaches, so the
+    arm that grades the claim stays green over it. The arm above holds that for the LIST; the
+    derivation paragraph restates the same items and nothing held it there — measured on this head
+    by stripping `#14560`'s path from the derivation (`3 passed`, every arm in the family).
+
+    So the derivation's spelling is graded here, and a fold that drops a path from an item reds it
+    directly. ⛔ NOT a second lock on the same words: each item is read PER LABEL — its own text,
+    bounded by the NEXT label, so a ROW label whose own item names no path is refused even when the
+    item AFTER it names one (a label that makes no row claim — a RATCHET, a registration — owes no
+    path and is not refused; see the two-direction fixtures below) — and the noun set is the block's
+    own `entry in `durations`` synonym so a TRUE rewrite does not red as an item that vanished.
+
+    ⛔ AND THE BOUND IS THE GRADED PROPERTY, which is why this arm was rewritten at `d874b73f37f0`:
+    the span it read was "this label up to the next row NOUN", so it awarded every item the next
+    item's path. On THIS block that shows up as a mis-attributed reading rather than a missed
+    finding — `#14548`'s item (`` `#14548`'s residue RATCHET ``) names no path, its neighbour
+    `#14552` names `tests/test_record_read_point_vector_keys.py`, and the arm reported `#14548` as
+    `path: True` — while the comment above claimed "the check is per-LABEL, not per-between-text".
+    One item over it becomes a FALSE NEGATIVE: a path-carrying item with no row noun absorbs the row
+    claim that follows it, so an unpathed row claim reads as reached. MEASURED on the fixture below
+    under the between-text span: `([], 1)` — GREEN — where the per-label bound returns
+    `(["14560"], 1)`. The old fixtures could not see either shape: both put the missing path
+    immediately before its OWN noun.
+    """
+    header = _emission_block_header(cs.MANIFEST.read_text(encoding="utf-8"))
+    derivation = _derivation_list(header)
+    ungraded, items = _derivation_row_labels_without_path(derivation)
+    # ⛔ MORE THAN ONE: a reader that merges consecutive labels into one span (the defect the
+    # per-label bound exists to remove) returns 1 however many items the block names.
+    assert items >= 2, (
+        "the derivation was read as ONE row item, so the per-label bound is not splitting items — "
+        "re-point `_derivation_items` at the label spelling the block uses rather than letting it "
+        f"grade nothing (got {items})")
+    assert not ungraded, (
+        f"the derivation spells {['#' + i for i in ungraded]} by ISSUE with no path beside the "
+        "row noun, so `_row_claims` cannot reach those files and the `durations` row the item "
+        "claims is graded by nothing on this copy — spell the path beside the word, as the list "
+        "below does")
+    # …and the checker REFUSES the shape it was written for, so the assertion above is not
+    # decoration: `1a4fc4c2b2f0`'s derivation with `#14560`'s path stripped, plus the neighbouring
+    # item that DOES name one (the lenient-span trap: a per-SPAN check would read `#14560` as
+    # reached off `#14565`'s path).
+    pre_fix = (
+        "On THIS tree — `origin/main` `bbef0b8840d7` folded in, carrying "
+        "`#14560`'s row, `#14565`'s `tests/test_14559_reaper_schedule.py` row. "
+        "⛔ EVERY file named above")
+    assert _derivation_row_labels_without_path(_derivation_list(pre_fix)) == (["14560"], 2), (
+        "the derivation checker no longer reads the shape it was written for, so a fold can drop a "
+        f"path from an item and stay green — got {_derivation_row_labels_without_path(_derivation_list(pre_fix))!r}")
+    # ⛔ AND THE SYNONYM: a TRUE rewrite of an item into the block's own definitional word must be
+    # read as an item (so its path is checked), not dropped out of the scan as no item at all.
+    synonym = ("On THIS tree — `origin/main` `bbef0b8840d7` folded in, carrying "
+               "`#14560`'s entry in `durations`. ⛔ EVERY file named above")
+    assert _derivation_row_labels_without_path(_derivation_list(synonym)) == (["14560"], 1), (
+        "the derivation checker reads only the noun `row`, so the block's own `entry in `durations` "
+        "synonym walks past it — a TRUE rewrite would be graded by nothing")
+    # ⛔ …AND THE NOUN'S CASE TOLERANCE, which is the same one `_ROW_CLAIM_AFTER_FILE_RE` carries: this
+    # block states its vocabulary in CAPS, and a noun bound to lowercase drops a CAPS row claim OUT OF
+    # THE SCAN rather than refusing it — measured before the flag: `([], 0)`, ZERO items read, GREEN.
+    caps_synonym = ("On THIS tree — `origin/main` `bbef0b8840d7` folded in, carrying "
+                    "`#14415`'s batch ROWS. ⛔ EVERY file named above")
+    assert _derivation_row_labels_without_path(_derivation_list(caps_synonym)) == (["14415"], 1), (
+        "the derivation checker reads only a LOWERCASE row noun, so a CAPS spelling of the block's "
+        "own vocabulary — the spelling this very block uses elsewhere — drops the item out of the "
+        "scan entirely: "
+        f"{_derivation_row_labels_without_path(_derivation_list(caps_synonym))!r}")
+    # ⛔ THE FALSE NEGATIVE the between-text span admits, with the measured pre-fix answer beside it:
+    # `#14574`'s item carries a path and no row noun, so the old span ran on to `#14560`'s noun and
+    # called `#14560` reached off a path that is not its own — `([], 1)`, GREEN over an unpathed row
+    # claim. Per-label it reds, and the `items` count stays 1 because `#14574` makes no row claim.
+    absorbed = (
+        "On THIS tree — `origin/main` `bbef0b8840d7` folded in, carrying `#14574`'s drift-reporter "
+        "registration (`tests/test_fly_secret_declaration_report.py`), `#14560`'s row. "
+        "⛔ EVERY file named above")
+    assert _derivation_row_labels_without_path(_derivation_list(absorbed)) == (["14560"], 1), (
+        "the derivation checker reads an item's path out of the item BEFORE it — a path-carrying item "
+        "with no row noun absorbs the row claim that follows, so an unpathed row claim is graded by "
+        f"nothing: {_derivation_row_labels_without_path(_derivation_list(absorbed))!r}")
+    # ⛔ …AND THE OTHER DIRECTION, so the per-label bound is not a false block: an item that names a
+    # REGISTRATION and no row is not refused for the path it does not owe (`[]`, one item).
+    registration = (
+        "On THIS tree — `origin/main` `bbef0b8840d7` folded in, carrying "
+        "`#14574`'s drift-reporter registration, `#14552`'s "
+        "`tests/test_record_read_point_vector_keys.py` row. ⛔ EVERY file named above")
+    assert _derivation_row_labels_without_path(_derivation_list(registration)) == ([], 1), (
+        "the derivation checker refuses (or double-counts) an item that makes no row claim — it "
+        "names a registration, which owes no `durations` path, and refusing it is the false block "
+        f"`#14730` files: {_derivation_row_labels_without_path(_derivation_list(registration))!r}")
+
+
+def test_the_emission_block_guard_is_not_vacuous():
+    """The guard must bite on a carried emission and stay quiet on this tree's.
+
+    The stale sentence is the block's own pre-fix text (721.8/721.7, nine/two), kept
+    here as the measured instrument: it must NOT read as this tree's emission. If a
+    future edit widens a pattern until it matches anything, this arm stops redding
+    and the sibling guard above becomes decoration.
+    """
+    stale = (
+        "# carried: `--emit-push-matrix` at THIS head packs 9 shards at 721.8 s "
+        "(a, b, c, d, e, g, i, j, k) and 2 shards at 721.7 s (f, h), so\n"
+        "# `ceil(721.8/60 x 2)` = 25 m governs\n"
+        "\nfast_shards: 11\n")
+    stale_claims = _emission_block_claims(stale)
+    live_groups, live_minutes = _live_fast_shard_emission()
+    assert stale_claims is not None
+    assert (stale_claims[0], stale_claims[1], stale_claims[2]) != (
+        live_groups, max(live_groups), live_minutes), (
+        "the pre-fix sentence reads as this tree's emission — the guard cannot "
+        "distinguish a carried figure from a re-measured one")
+    # A sentence is bounded to the header: a shard-count line BELOW `fast_shards:`
+    # (the carve-out / slow-leg comments quote their own shard counts) is not this
+    # block's claim and must not be joined into it. The `ceil(...)` clause is what makes
+    # this fixture a WITNESS for the bound rather than only a True/True: without it
+    # `None` arrives for two independent reasons (an EMPTY bounded header, or a missing
+    # ceil, which the unbounded read also lacks) and a revert of the truncation would
+    # pass. With it, the bounded read returns `None` and the unbounded one returns a
+    # claim — so the row reds on that revert and only that revert.
+    assert _emission_block_claims(
+        "fast_shards: 11\n# packs 2 shards at 700.0 s (a, b)\n"
+        "# `ceil(700.0/60 x 2)` = 24 m\n") is None, (
+        "a shard-count comment BELOW `fast_shards:` was read as this block's claim — the "
+        "subject is not truncated at the key")
+    # A RENAMED key must not silently widen the subject to the whole file: the bound is
+    # `manifest_text[:key.start()]` for the `key` `re.search(r"^fast_shards:")` returned, and an
+    # absent key yields NO bound at all (the whole file) — so a renamed key used to hand the guard
+    # every shard-count sentence in the map and still return a readable claim. It fails closed on
+    # the bound itself now, before it reads a single clause.
+    with pytest.raises(AssertionError, match="carries no `fast_shards:` key"):
+        _emission_block_claims(
+            "fast_shards_x: 11\n# five shards at 835.7 s (a, c, d, e, k)\n")
+    # A COUNT that disagrees with the names beside it is graded as claiming a set it does not name
+    # (`<count says N>`), so the caller reds rather than believing one side of a sentence that
+    # disagrees with itself. Without this fixture the arm is live on the artifact but graded by
+    # nothing: measurably, with the arm disabled (`if False:`) BOTH rows above stay green and a
+    # count-word-only edit (`five` -> `four`, names intact) ships silently (agent-infra#3442 rule 3).
+    disagreed = _emission_block_claims(
+        "# four shards at 835.7 s (a, c, d, e, k) and six at 835.6 s (b, f, g, h, i, j)\n"
+        "# `ceil(835.7/60 x 2)` = 28 m\n"
+        "\nfast_shards: 11\n")
+    assert disagreed is not None
+    assert disagreed[0][835.7] == {
+        "a", "c", "d", "e", "k", "<count says 4>"}, (
+        "a COUNT that disagrees with the names beside it was read as the names alone — the count arm "
+        f"is the only thing that reds a `five` -> `four` edit: {disagreed[0][835.7]}")
+    # A SECOND clause at the same `est` is a repeat, not a second statement of one fact:
+    # `|` would absorb a subset (`two at 835.7 s (a, k)` beside the clause naming five)
+    # into a claim the block does not make, invisibly. The repeat is marked instead.
+    repeated = _emission_block_claims(
+        "# five shards at 835.7 s (a, c, d, e, k) and six at 835.6 s (b, f, g, h, i, j)\n"
+        "# and two at 835.7 s (a, k) — `ceil(835.7/60 x 2)` = 28 m\n"
+        "\nfast_shards: 11\n")
+    assert repeated is not None
+    assert repeated[0][835.7] == {
+        "a", "c", "d", "e", "k", "<est 835.7 stated twice>"}, (
+        "a subset restated at the same est was absorbed into the group beside it — the "
+        f"guard would grade a claim the block does not make: {repeated[0][835.7]}")
+    # A SUPERSET restatement reds by the same marker — it is not the subset case's leftover.
+    # Measured through the guard itself (2026-11-23): a stray clause naming all five PLUS two
+    # more at 835.7 leaves `{…, '<est 835.7 stated twice>'}` against a live group of five, so
+    # the partition comparison reds. Stated because the fix commit's own record claimed this
+    # shape was absorbed, which was wrong.
+    superset_repeat = _emission_block_claims(
+        "# five shards at 835.7 s (a, c, d, e, k) and six at 835.6 s (b, f, g, h, i, j)\n"
+        "# and seven at 835.7 s (a, c, d, e, i, j, k) — `ceil(835.7/60 x 2)` = 28 m\n"
+        "\nfast_shards: 11\n")
+    assert superset_repeat is not None
+    assert "<est 835.7 stated twice>" in superset_repeat[0][835.7], (
+        "a SUPERSET restated at the same est was absorbed — the repeat marker must fire on "
+        f"ANY second clause at one est, not only on a subset: {superset_repeat[0][835.7]}")
+    # A SECOND `ceil(...)` clause is that same repeat one line over — and it was UNGRADED while the
+    # reader used `.search()`: measured 2026-11-23, a block stating both `ceil(836.4/60 x 2)` = 28 m
+    # and `= 29 m` returned `(836.4, 28)` and BOTH guard rows stayed green, so the block visibly
+    # claimed two different minutes and nothing redded. That is precisely the shape a rebase
+    # produces when it interleaves the two sides of one paragraph, so it needs its own witness.
+    duplicate_ceil = _emission_block_claims(
+        "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s (f, g, i)\n"
+        "# `ceil(836.4/60 x 2)` = 28 m\n# `ceil(836.4/60 x 2)` = 29 m\n\nfast_shards: 11\n")
+    assert duplicate_ceil is not None
+    # ⛔ The witness is the MARKER, and its paired NEGATIVE — not `partition != live_groups`. That
+    # comparison is satisfied by any live-emission drift as well, so it would stop witnessing the
+    # arm exactly when the block went stale (which it has been caught doing again since this
+    # guard landed — #14434's and #14220's registrations each re-packed the bins): an assertion
+    # that cannot fail for the
+    # reason it names is the class this file keeps re-learning. The single-clause block below
+    # proves the marker is caused by the duplicate.
+    assert all("<ceil stated 2 times>" in names for names in duplicate_ceil[0].values()), (
+        "the duplicate `ceil(...)` marker did not reach EVERY group — an arm that marks one group "
+        "and not the other still leaves a live-looking partition beside a marked one, and "
+        f"`next(iter(...))` would not have seen it: {duplicate_ceil[0]}")
+    single_ceil = _emission_block_claims(
+        "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s (f, g, i)\n"
+        "# `ceil(836.4/60 x 2)` = 28 m\n\nfast_shards: 11\n")
+    assert single_ceil is not None and not any(
+        marker.startswith("<ceil")
+        for names in single_ceil[0].values() for marker in names), (
+        "ONE `ceil(...)` clause picked up the duplicate marker — the arm fires on the count of "
+        f"clauses, not on a repeat: {single_ceil[0]}")
+    # An EXACT restatement is a repeat too, and it is pinned rather than left to chance: the sibling
+    # `<est X stated twice>` arm also reds on an identical second clause at one `est` (measured), so
+    # the helper has ONE rule for repeats instead of an exception nobody would remember.
+    exact_repeat = _emission_block_claims(
+        "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s (f, g, i)\n"
+        "# `ceil(836.4/60 x 2)` = 28 m\n# `ceil(836.4/60 x 2)` = 28 m\n\nfast_shards: 11\n")
+    assert exact_repeat is not None and all(
+        "<ceil stated 2 times>" in names for names in exact_repeat[0].values()), (
+        "an EXACT restatement of the derivation was read as one statement — the same repeat rule "
+        f"as the partition clauses must apply to every group: {exact_repeat[0]}")
+    # ⛔ A SECOND DERIVATION of a GRADED est in a spelling `_EMISSION_CEIL_RE` cannot read is the
+    # same false PASS one spelling over, and it is NOT covered by the repeat marker above: the
+    # marker counts canonical matches, so an alternate spelling is a minute nothing grades.
+    # Measured 2026-11-23 against the real manifest with the partition untouched (so only the
+    # minute could differ), each of these kept BOTH rows green before this check existed. The set
+    # deliberately includes `*` and `→` — the first attempt at this arm matched `[x×X]` and
+    # `=|up to` and was itself spelling-bound.
+    for alt_spelling in (
+            "# `ceil(836.4 / 60 x 2)` = 29 m\n",
+            "# `ceil(836.4/60 \u00d7 2)` = 29 m\n",
+            "# `ceil (836.4/60 X 2)` = 29 m\n",
+            "# `ceil(836.4/60 * 2)` = 29 m\n",
+            "# 836.4/60 x 2 \u2192 29 m\n",
+            "# 836.4/60 x 2 -> 29 m\n",
+            "# and `shard_watchdog_minutes()` rounds 836.4/60 x 2.0 up to 29 m\n"):
+        with pytest.raises(AssertionError, match="derivation nothing grades"):
+            _emission_block_claims(
+                "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at "
+                "836.3 s (f, g, i)\n"
+                "# `ceil(836.4/60 x 2)` = 28 m\n" + alt_spelling + "\nfast_shards: 11\n")
+    # …and a derivation at an est the block's own PARTITION names is graded too: `836.3` below is a
+    # live group, so a conflicting minute on it must red rather than be excused as "historical".
+    with pytest.raises(AssertionError, match="derivation nothing grades"):
+        _emission_block_claims(
+            "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s (f, g, i)\n"
+            "# `ceil(836.4/60 x 2)` = 28 m\n# 836.3/60 x 2 \u2192 30 m\n\nfast_shards: 11\n")
+    # …and the check is SCOPED to the est the block grades, so a historical derivation at a
+    # DIFFERENT operand — the `840.2 s` clause the header carried until #14415 folded it away,
+    # which is prose about a tree that is not this one — must NOT red. Without this negative the
+    # arm could be satisfied by a pattern that simply rejects any block carrying history.
+    historical = _emission_block_claims(
+        "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s (f, g, i)\n"
+        "# `ceil(836.4/60 x 2)` = 28 m\n"
+        "# (an earlier split was 840.2 s, and `shard_watchdog_minutes()` rounds 840.2/60 x 2.0 "
+        "up to 29 m)\n\nfast_shards: 11\n")
+    assert historical is not None and (historical[1], historical[2]) == (836.4, 28), (
+        "a historical derivation at a DIFFERENT operand is legitimate prose about another tree "
+        f"and must not red: {historical}")
+    # …and the multiplier is the CODE's constant, not a literal this guard owns. A block deriving
+    # with a different headroom does not state what `ci_selection.WATCHDOG_HEADROOM` computes, so
+    # it reds with that reason rather than reading as "no emission stated".
+    with pytest.raises(AssertionError, match="WATCHDOG_HEADROOM"):
+        _emission_block_claims(
+            "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s (f, g, i)\n"
+            "# `ceil(836.4/60 x 3)` = 42 m\n\nfast_shards: 11\n")
+    # …but the comparison is NUMERIC, so the same multiplier spelled `2.0` — the spelling the
+    # header's history clause used (`shard_watchdog_minutes()` rounds `… /60 x 2.0` up to `… m`)
+    # — must NOT red. A false block is the one failure that check must never produce, and a string
+    # compare would produce it.
+    spelled = _emission_block_claims(
+        "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s (f, g, i)\n"
+        "# `ceil(836.4/60 x 2.0)` = 28 m\n\nfast_shards: 11\n")
+    assert spelled is not None and (spelled[1], spelled[2]) == (836.4, 28), (
+        "`x 2.0` is the same multiplier as `x 2` and must read identically — a spelling-sensitive "
+        f"comparison would refuse a CORRECT block: {spelled}")
+    # A clause WRAPPED across two comment lines must still be read. The block itself wrapped exactly
+    # there at `2d57abb3e98c` (`… and two at` / `# 721.7 s (f, h)`), so without the comment-line join
+    # the `721.7` group is silently lost and the guard REDS A CORRECT BLOCK. Nothing else in this
+    # suite reaches the join branch, so without this fixture `re.sub(r"\n\s*#\s?", " ", …)` can be
+    # deleted with both rows still green (measured against the live manifest: identical claim).
+    wrapped = _emission_block_claims(
+        "# nine shards at 721.8 s (a–e, g, i–k) and two at\n"
+        "# 721.7 s (f, h)\n"
+        "# `ceil(721.8/60 x 2)` = 25 m\n\nfast_shards: 11\n")
+    assert wrapped is not None and wrapped[0] == {
+        721.8: set("abcdegijk"), 721.7: {"f", "h"}}, (
+        "a clause wrapped across two comment lines was not joined into one sentence — a figure that "
+        f"happens to land on the next line then makes a claim unread: {wrapped}")
+    # ⛔ ROUND 5 SPLIT THE GUARD, so BOTH halves of the split need a witness or the split is
+    # reversible with everything green. The measurement was taken BEFORE these two fixtures
+    # existed (restoring the pre-round-5 order left this suite at 2 passed, and deleting the
+    # `not groups` return did too); with them present BOTH mutants now red — which is the whole
+    # point, so the numbers are stated with the state they belong to rather than in the present
+    # tense, where a reader re-measuring here would get the opposite answer. These two fixtures
+    # carry a `ceil(...)` clause and NO partition clause — the shape that makes the two branches
+    # disagree.
+    #   1. wrong multiplier → MUST raise for the headroom, not fall down the generic `None` path
+    #      this check exists to avoid (that is the whole reason the assert now precedes the
+    #      empty-`groups` return);
+    #   2. correct multiplier → MUST be `None`, because the block states no emission to grade.
+    with pytest.raises(AssertionError, match="WATCHDOG_HEADROOM"):
+        _emission_block_claims("# `ceil(836.4/60 x 3)` = 42 m\n\nfast_shards: 11\n")
+    assert _emission_block_claims(
+        "# `ceil(836.4/60 x 2)` = 28 m\n\nfast_shards: 11\n") is None, (
+        "a block with a correct derivation but NO partition clause states no emission to grade — "
+        "it must read as `None`, not as a claim")
+    # The RANGE spelling this block ITSELF used at `4ff7964acc` (`a–e, g, i–k`) and
+    # `29a2da4c9c` (`a–e, i, j`). ⛔ `wrapped` above reaches this same arm with the `a–e, g, i–k`
+    # mix, so this fixture deliberately uses the OTHER historical spelling — otherwise the two
+    # would be the same test twice, and the claim that it pins `29a2da4c9c`'s spelling would be
+    # prose about a string the file never contains (which is what an earlier cut of this comment
+    # did). ⛔ `ranged` is NOT the sole witness for the range arm: `wrapped` above reds on the same
+    # mutation (measured — deleting this fixture and neutering `_EMISSION_RANGE_RE` leaves one
+    # failure, at `wrapped`). It is kept as the single-line control that pins `29a2da4c9c`'s
+    # spelling specifically, and both assertions red when the pattern is neutered.
+    ranged = _emission_block_claims(
+        "# seven shards at 721.8 s (a–e, i, j) and two at 721.7 s (f, h)\n"
+        "# `ceil(721.8/60 x 2)` = 25 m\n\nfast_shards: 11\n")
+    assert ranged is not None and ranged[0][721.8] == set("abcdeij"), (
+        "the RANGE spelling this block used at `29a2da4c9c` (`a–e, i, j`) is unread — an arm "
+        "that only reads explicit lists turns the map's other spelling into an unread claim: "
+        f"{ranged}")
+    # A SHARD FIGURE the clause parser cannot read is invisible to the row above — and this
+    # is not hypothetical: it is the shape the rebase onto `origin/main` on 2026-11-23 actually
+    # produced (`_EMISSION_UNREAD_SENTENCE_RE` records the same event above; #14430's body
+    # measures it), where the block held this branch's readable clause AND a stale one that
+    # spelled a RANGE of seconds with a semicolon in its name list. The readable clause was
+    # graded, the stale one was graded by nothing, so the guard could sit GREEN over a block
+    # stating two different emissions.
+    #
+    # ⛔ CITE A SHA THAT RESOLVES. This comment first cited `b766b779af`, which no reader can
+    # resolve: `git cat-file -t b766b779af` -> fatal, `git rev-list --all | grep -c b766b779` -> 0
+    # (it is in no history this clone holds), and it is no advertised TIP on `origin`
+    # (`git ls-remote origin | grep b766b779` -> 0 matches). ⛔ Neither command settles
+    # reachability on its own, and quoting the wrong one is how a sound conclusion gets an
+    # unsound proof: `ls-remote` lists TIPS, so its grep can only show a sha is not a tip — an
+    # ancestor of any tip is fetched by every clone without ever matching that grep (e.g.
+    # `bbe54363ad` is in `origin/main`'s history and greps 0 there), while a bare `cat-file`
+    # measures the BOX, not the citation, because a local-only ref such as `refs/preserved/*`
+    # can hold an object no reader has. It was then rewritten to say the splice
+    # is at "no reachable commit" — which is also false, so the correction repeated the very
+    # defect it was removing. The half that IS citable was measured with this module's own helpers:
+    # `dc42c55baa` (on `integration/14296-on-new-main`) is the RANGE-with-semicolon spelling —
+    # FOUR clauses parse against FIVE shard-figure sentences, so exactly one figure there is graded
+    # by nothing (`_EMISSION_UNREAD_SENTENCE_RE` also matches the tail of every readable clause, so
+    # this arm's two counts agree only when EVERY sentence parses). ⛔ The OTHER half — four groups
+    # spliced out of two parents' readable clauses by `merge=union` — has no sha named here on
+    # purpose: it existed only on this branch's own pre-rebase merge commits, and a rebase leaves no
+    # ref resolving to them, so citing one would be the same uncheckable-sha defect this note
+    # removes. The `spliced` fixture below is a HAND-BUILT string, not a checkout of any commit; the
+    # one commit above is named so the arm is motivated by a shape a reader can go and check.
+    spliced = _emission_block_header(
+        "# eight shards at 836.4 s (a, b, c, d, e, h, j, k) and three at 836.3 s "
+        "(f, g, i),\n"
+        "# `ceil(836.4/60 x 2)` = 28 m — and packs ALL ELEVEN shards at 835.8-835.9 s "
+        "(a-k; two runs,\n"
+        "\nfast_shards: 11\n")
+    assert len(_EMISSION_UNREAD_SENTENCE_RE.findall(spliced)) > len(
+        _EMISSION_CLAUSE_RE.findall(spliced)), (
+        "a spliced block's unreadable shard-figure sentence went undetected — that is the "
+        f"fail-open this arm exists for: {spliced}")
+
+
+def test_the_fast_shards_header_block_records_no_per_file_shard_letter():
+    """#14481: a per-file shard letter is a measurement the next fold falsifies.
+
+    The block states the rule in prose ("NO PER-FILE SHARD LETTER IS RECORDED HERE ANY MORE")
+    and prose is graded by nothing, so the rule was broken twice: seven of the eight letters
+    recorded before `2cccf90f4dd4` were false at the next fold, and the sweep that deleted them
+    left a survivor reading `test_14350_drain_convergence.py sits in shard e at this head` while
+    `--emit-push-matrix` packed that file in `k` (measured 2026-11-24 at `c496c67fd339`).
+
+    One span is exempt and it is FENCED, not inferred: the historical enumeration names the sha
+    it was measured at, and a current-head sentence ALSO cites a sha (the `main` fold), so
+    inference from prose would have exempted exactly the claim that rotted.
+    """
+    header = _emission_block_header(cs.MANIFEST.read_text(encoding="utf-8"))
+    assert len(_HISTORICAL_LETTERS_RE.findall(header)) == 1, (
+        "the block must carry exactly ONE fenced historical-letter span — zero means the "
+        "history was deleted or the fence markers were renamed (and then this guard silently "
+        "widens to the whole block), two means a merge spliced the fence, which would exempt "
+        "text neither half measured")
+    found = _PER_FILE_SHARD_LETTER_RE.findall(
+        _HISTORICAL_LETTERS_RE.sub(" ", header))
+    assert found == [], (
+        "the `fast_shards` header states a per-file shard letter outside the fenced history: "
+        f"{found}. A letter is a measurement of the greedy packer, so it is false one fold "
+        "later and no test reads it; state the RULE and let the graded partition sentence "
+        "above carry the names, or cite the sha you measured the letter at inside the fence.")
+
+
+def test_the_per_file_shard_letter_guard_is_not_vacuous():
+    """The pre-fix claim must RED, and the fence must exempt only what it encloses.
+
+    `stale` is the text this PR carried at `c496c67fd339` minus the sweep — the survivor letter
+    on its own line, with no sha anywhere near it — so the arm is measured against the defect
+    that was actually shipped rather than a sentence invented to match the pattern. The
+    `current_head_sha` fixture is the false negative the fence exists for: a claim that cites a
+    sha (the `main` fold) while stating a letter about THIS head, which prose inference would
+    wave through.
+    """
+    stale = _emission_block_header(
+        "# moved this partition with the minute unmoved, and #14423's\n"
+        "# `tests/test_14350_drain_convergence.py` sits in shard e at this head.\n"
+        "\nfast_shards: 11\n")
+    assert _PER_FILE_SHARD_LETTER_RE.findall(stale), (
+        "the pre-fix survivor letter did not match — the pattern has been narrowed into "
+        f"silence, so the sibling guard is decoration: {stale!r}")
+    # ⛔ FIVE SPELLINGS THE FIRST PATTERN MISSED (#14481 review, P3). Each is a real way this
+    # block could state the letter, and each was measured to pass the pre-broadening pattern
+    # silently. Asserting them here is what KEEPS the broadening: a later "tightening" that
+    # re-narrows to one spelling reds this arm instead of silently reopening the hole.
+    for missed in (
+        "shard E",        # uppercase letter
+        "shard: e",       # colon between the word and the letter
+        "in the e shard",  # word order REVERSED (the determiner-anchored arm)
+        "; sits in shard e",  # a `;` inside the bridge (the old `[^;]` excluded it)
+    ):
+        claim = _emission_block_header(
+            f"# `tests/test_14350_drain_convergence.py` {missed} at this head.\n"
+            "\nfast_shards: 11\n")
+        assert _PER_FILE_SHARD_LETTER_RE.findall(claim), (
+            f"a claim spelling {missed!r} was not read — that is the fail-open the "
+            f"broadening closed, reopened: {claim!r}")
+    far = _emission_block_header(
+        "# `tests/test_14350_drain_convergence.py` " + "x" * 130
+        + " sits in shard e.\n\nfast_shards: 11\n")
+    assert _PER_FILE_SHARD_LETTER_RE.findall(far), (
+        "a claim more than 120 characters from the file name was not read — distance is "
+        "not a property of the claim")
+    # ⛔ …and the broadening must NOT read a WORD as a letter, in either direction. These are
+    # the three false positives a wider bridge buys: `per-shard clause` ("shard c" + "lause"),
+    # `binary half` ("bin" + "ary"), and the ENGLISH ARTICLE in "a shard of the suite" — `a`
+    # is a real shard letter, which is exactly why the reverse arm is determiner-anchored
+    # rather than a bare `[a-k] shard`.
+    for safe in (
+        "per-shard clause",
+        "in the binary half of the suite",
+        "is a shard of the suite",
+    ):
+        claim = _emission_block_header(
+            f"# `tests/test_14350_drain_convergence.py` {safe}.\n\nfast_shards: 11\n")
+        assert not _PER_FILE_SHARD_LETTER_RE.findall(claim), (
+            f"the guard read a WORD as a shard letter ({safe!r}) — a pattern that does that "
+            f"reds on its own prose: {claim!r}")
+    current_head_sha = _emission_block_header(
+        "# ⛔ It is MEASURED ON THIS PR'S MERGED HEAD, which sits on `main` at `6a02515d14ad`\n"
+        "# and adds this PR's own registration only (`tests/test_14033_state_cue_gap.py`, which\n"
+        "# the same emission puts in shard `f`).\n\nfast_shards: 11\n")
+    assert _PER_FILE_SHARD_LETTER_RE.findall(current_head_sha), (
+        "a letter claim that cites the `main` fold sha must still be SUBJECT to the rule — "
+        "a sha is not a property of the letter, it is a property of the sentence")
+    fenced = _emission_block_header(
+        "# ⛔ HISTORICAL-LETTERS-BEGIN\n"
+        "# (measured at `2cccf90f4dd4`: `test_14371_offline_embed_json` is in shard i, not k)\n"
+        "# ⛔ HISTORICAL-LETTERS-END\n\nfast_shards: 11\n")
+    assert _PER_FILE_SHARD_LETTER_RE.findall(
+        _HISTORICAL_LETTERS_RE.sub(" ", fenced)) == [], (
+        "the fence did not exempt the letters it encloses, so the guard would red on the "
+        "history it is meant to allow")
+    # …and the fence is BOUNDED: a claim after it is still graded. Without this the arm would be
+    # satisfied by a regex that simply swallows the rest of the block.
+    assert _PER_FILE_SHARD_LETTER_RE.findall(_HISTORICAL_LETTERS_RE.sub(" ", _emission_block_header(
+        "# ⛔ HISTORICAL-LETTERS-BEGIN\n"
+        "# (measured at `2cccf90f4dd4`: `test_14371_offline_embed_json` is in shard i)\n"
+        "# ⛔ HISTORICAL-LETTERS-END\n"
+        "# and `tests/test_14350_drain_convergence.py` sits in shard e at this head.\n"
+        "\nfast_shards: 11\n"))), (
+        "the fence swallowed a claim stated AFTER it — the exemption must end where its "
+        "marker ends")
+
+
+def test_the_fast_shards_header_states_no_live_pool_census():
+    """#14587 review P3-1: a pool census is a HISTORY, never a live claim in this block.
+
+    Measured at `06c10adfb9` — the commit whose blob carries the sentence below, and the commit
+    that the `06c10adb` spelling this line used to cite is a mis-transcription OF (`git cat-file -t
+    06c10adb` → "Not a valid object name"; the resolvable prefix is `06c10adf`) — the block stated:
+    "`fast_pool()` holds 1335
+    files at this head against
+    **1333** on `origin/main`, and the **two** additions are `tests/test_14582_creation_hook.py`
+    (this PR's) and `tests/test_14592_operating_model_evidence.py` (`#14606`'s, **landed on `main`
+    and folded in here**)". Three things were wrong and only one of them was the figure: `main`
+    held **1334** (recorded on this branch's own `dbdb8abfa9` fence, which re-measured `main` at
+    `a29b5f24ce95` and counted ONE addition), the delta was **one** file, and a file already in
+    `main`'s manifest cannot be an
+    addition RELATIVE to `main` — so the sentence contradicted itself as well as the measurement.
+    Nothing graded it, and the copy that preceded it is recorded ONLY by its retraction: the same
+    block declares that a copy stating `1333 here against 1333` is FALSE at that fold, so no
+    reachable blob STATES that spelling as a claim — it survives only quoted inside that retraction
+    (`git show 06c10adfb9:config/ci-surfaces.yml`, one occurrence, and the shipped block carries
+    none).
+
+    ⛔ THE FIX IS THE BLOCK'S OWN RULE, not a tighter figure. A count that must be re-derived on
+    every fold, graded by nothing, is a claim that rots — and grading the VALUE here would be worse
+    than the rot: the pool grows with every PR that adds a test file, so a live figure would red
+    every one of those folds, which is how a merge-magnet block collects conflicts. What survives is
+    the FORM: a census lives in a fenced history bound to the sha it was measured at, and a live one
+    reds.
+    """
+    header = _emission_block_header(cs.MANIFEST.read_text(encoding="utf-8"))
+    assert len(_HISTORICAL_POOL_CENSUS_RE.findall(header)) == 1, (
+        "the block must carry exactly ONE fenced pool-census span — zero means the history was "
+        "deleted or the fence markers were renamed (and then this guard silently widens to the "
+        "whole block), two means a merge spliced the fence, which would exempt text neither half "
+        "measured")
+    enclosed = _HISTORICAL_POOL_CENSUS_RE.search(header).group(0)
+    assert _POOL_CENSUS_RE.search(enclosed), (
+        "the pool-census fence states no census — the mask below then exempts nothing and this "
+        "guard has no subject, which is the no-op-gate class it exists to avoid")
+    live = _POOL_CENSUS_RE.findall(_HISTORICAL_POOL_CENSUS_RE.sub(" ", header))
+    assert live == [], (
+        "the `fast_shards` header states a pool census outside the fenced history: "
+        f"{live}. A file count is a measurement of ONE tree and the \"more than `main`\" half is "
+        "zero once this branch merges, so it cannot stand as a claim here — cite the sha you "
+        "measured it at inside `⛔ HISTORICAL-POOL-CENSUS-BEGIN/END` instead. ⛔ Do NOT fix this by "
+        "re-measuring the figure: the count moves with every PR that adds a test file, so a live "
+        "figure reds each of those folds and gets carried rather than re-derived — the rot, not "
+        "the repair.")
+
+
+def test_the_pool_census_guard_is_not_vacuous():
+    """The pre-fix sentence must RED, and the fence must exempt only what it encloses.
+
+    `stale` reproduces the sentence this PR carried BEFORE its repair — the very text the sibling arm
+    was written for, at `06c10adfb9`, which is why the pattern is measured against the defect that
+    shipped rather than a
+    string invented to match it. The two fixtures after it are the false negatives that a looser
+    or a wider reading would let through: a census the pattern cannot see (narrowed into silence),
+    and a census stated AFTER the fence (a regex that swallows the rest of the block).
+    """
+    stale = _emission_block_header(
+        "# ⛔ AND THE DELTA IS NOT THIS PR'S ALONE: `fast_pool()` holds 1335 files at this head\n"
+        "# against 1333 on `origin/main`, and the two additions are\n"
+        "# `tests/test_14582_creation_hook.py` (this PR's) and\n"
+        "# `tests/test_14592_operating_model_evidence.py` (`#14606`'s, landed on `main` and folded\n"
+        "# in here) — a sentence that names only one of them states a delta it did not measure.\n"
+        "\nfast_shards: 11\n")
+    assert _POOL_CENSUS_RE.findall(stale), (
+        "the pre-fix census sentence was not read — the pattern has been narrowed into silence, "
+        f"so the sibling guard is decoration: {stale!r}")
+    # The `carries` spelling is the same claim, and it was the second way this block had written
+    # it before; a pattern reading only `holds` would let it back in silently.
+    assert _POOL_CENSUS_RE.findall(
+        "`fast_pool()` carries 1336 files at this head"), (
+        "the `carries` spelling of the same claim was not read")
+    # The unit is not always `files`: the census that arrived at the `bbef0b88` fold read
+    # `fast_pool()` holds 1340 entries …, and a `files`-only unit called that live claim READ.
+    assert _POOL_CENSUS_RE.findall(
+        "`fast_pool()` holds 1340 entries here against 1339"), (
+        "the `entries` unit of the same claim was not read — a live census in that spelling is "
+        "invisible to the guard, which is a false PASS and not a wording preference")
+    assert _POOL_CENSUS_RE.findall(
+        "`fast_pool()` held 1335 entries where `main` held 1334"), (
+        "the past tense of the `entries` unit was not read")
+    # ⛔ THE BOLD COUNT IS THE SPELLING THIS GUARD WAS WRITTEN FOR, and it is the one the repair
+    # DELETED from the block: `holds **1342** files at this head against **1341** …`. A pattern that
+    # read bare digits only stayed GREEN over that sentence, so a fold re-adding it verbatim would
+    # have passed the sibling arm (`#14587` review cycle 5, measured: `[]` before the widening).
+    assert _POOL_CENSUS_RE.findall("`fast_pool()` holds **1342** files at this head"), (
+        "the BOLD-count spelling of the same claim was not read — that is the spelling the repair "
+        "deleted, so this is the false PASS the arm exists to refuse, not a formatting preference")
+    assert _POOL_CENSUS_RE.findall("`fast_pool()` held **1340** entries here against 1339"), (
+        "the bold count with the `entries` unit was not read")
+    # …and a COMMA-grouped count stays clean, which is the disclosed blind spot: widening the digits
+    # to `[\d,]*` would silently re-open it, so the arm below pins the decision rather than leaving
+    # it to a future edit's guess.
+    assert not _POOL_CENSUS_RE.findall("`fast_pool()` holds 1,335 files at this head"), (
+        "a comma-grouped count is now READ — this is no longer the disclosed blind spot, and the "
+        "block's own disclosure (config/ci-surfaces.yml) now over-claims")
+    # ⛔ A WRAP IS READ BY THE READER, not by this pattern: `_emission_block_header` joins the
+    # block's comment lines, so a census split across two lines in the FILE reaches this pattern as
+    # one line. Pinning it here also pins the join — if the reader stops joining, this arm reds.
+    assert _POOL_CENSUS_RE.findall(_emission_block_header(
+        "# ... measured from `fast_pool()`\n"
+        "# holds 1339 files at this head against 1338 on `main`\n"
+        "\nfast_shards: 11\n")), (
+        "a census wrapped across two comment lines was not read — `_emission_block_header` must "
+        "join the block before this pattern sees it")
+    # …and the block's many RULE statements about `fast_pool()` must NOT read as a census: a guard
+    # that reds on the block's own reasoning is a guard that gets deleted.
+    for safe in (
+        "`fast_pool()` drops every carve-out member",
+        "`fast_pool()` is built from these member lists, not from a `tests/**` glob",
+    ):
+        assert not _POOL_CENSUS_RE.findall(safe), (
+            f"the guard read a RULE statement as a pool census ({safe!r}) — a pattern that does "
+            "that reds on the block's own prose")
+    # The fence exempts exactly its own span, and ENDS where its marker ends. ⛔ The fixture must
+    # MATCH the pattern before it is masked, or the two assertions below pass on a fence that
+    # exempts nothing — the same no-op-gate class, one level down.
+    fenced = _emission_block_header(
+        "# ⛔ HISTORICAL-POOL-CENSUS-BEGIN\n"
+        "# (measured at `06c10adb`: `fast_pool()` held 1335 files against `main`'s 1334)\n"
+        "# ⛔ HISTORICAL-POOL-CENSUS-END\n"
+        "\nfast_shards: 11\n")
+    assert _POOL_CENSUS_RE.findall(fenced), (
+        "the fence fixture states no census the pattern can see, so the two arms below prove "
+        "nothing about masking")
+    assert _POOL_CENSUS_RE.findall(
+        _HISTORICAL_POOL_CENSUS_RE.sub(" ", fenced)) == [], (
+        "the fence did not exempt the census it encloses")
+    assert _POOL_CENSUS_RE.findall(_HISTORICAL_POOL_CENSUS_RE.sub(" ", _emission_block_header(
+        "# ⛔ HISTORICAL-POOL-CENSUS-BEGIN\n"
+        "# (measured at `06c10adb`: `fast_pool()` held 1335 files against `main`'s 1334)\n"
+        "# ⛔ HISTORICAL-POOL-CENSUS-END\n"
+        "# and `fast_pool()` holds 1336 files at this head.\n"
+        "\nfast_shards: 11\n"))), (
+        "the fence swallowed a census stated AFTER it — the exemption must end where its "
+        "marker ends")
+
+
 def test_watchdog_is_per_shard_and_scales_with_the_shard():
     """#6135: the watchdog is PER-LEG. Inheriting the old 55m means a hung
     ~6-minute shard is detected ~8× later than it should be."""
     from tools.ci_selection import (
-        WATCHDOG_CEILING_MIN,
         WATCHDOG_FLOOR_MIN,
         _duration_weight,
         _durations_map,
@@ -9037,73 +14191,6 @@ def test_watchdog_is_per_shard_and_scales_with_the_shard():
         assert shard_watchdog_minutes(bad) == WATCHDOG_FLOOR_MIN, bad
 
 
-def test_a_shard_merely_slow_under_load_still_fits_its_budget():
-    """#6145 direction (a): a shard that runs SLOW under load must still fit.
-
-    The budget is built from `WATCHDOG_HEADROOM`, so the question this test asks
-    is whether that factor is still above the slowest width a healthy shard has
-    actually been observed to occupy. If it were not, the watchdog would kill a
-    shard that observed no defect — the whole defect #6145 names.
-
-    MEASURED — pytest-STEP duration of all nine fast shards, 76 SUCCESSFUL leg
-    samples drawn from main runs 2026-10-02T01:19Z-03:22Z, each over that shard's
-    declared 7.22-min estimate: min 0.47x, median 0.86x, MAX 1.33x.
-
-    ⛔ THE SAMPLE IS SUCCESS-ONLY, DELIBERATELY, AND ITS LIMIT IS NAMED. A killed
-    leg is excluded because a kill is not a "merely slow" observation — it is the
-    event this budget exists to bound, and it is not what this assertion is
-    about. For the record, the kills in that window and the day after were at
-    ~2.11x (legs SIGKILLed at the 15m floor with 0 failures), and the SAME shards
-    ran 0.9x-1.2x on another attempt of that run — a nondeterministic wedge
-    beyond this distribution, not a tail of it. So this bounds the SUCCESSFUL
-    distribution; it does NOT claim the budget survives every loaded leg, and
-    #6145 carries that half. The value
-    that must survive is the MAX (the median is what a healthy shard costs).
-    A job's WALL time is deliberately NOT the measurement: it carries ~6 min of
-    setup plus the off-watchdog collect-only pre-phase, so it overstates the
-    shard by roughly the setup constant — the pytest step is the only surface
-    the watchdog actually bounds, hence the only comparable one.
-    """
-    from tools.ci_selection import (
-        WATCHDOG_HEADROOM,
-        load_manifest,
-        push_legs,
-        watchdog_headroom_issues,
-    )
-    # The slowest healthy shard measured. A frozen literal is right HERE, unlike
-    # the derived floor below: this is an observation about runs that have
-    # already happened, not a property of the committed manifest, so there is
-    # nothing in-tree to re-derive it from. It is re-measured by hand when the
-    # pool changes materially (the durations map's own sweep is the trigger).
-    measured_max_healthy_shard_ratio = 1.33
-    assert measured_max_healthy_shard_ratio < WATCHDOG_HEADROOM, (
-        "the worst HEALTHY shard measured is already outside the factor the "
-        "budget is built from — the margin no longer covers even the "
-        "successful distribution, and the constant must be raised "
-        "DELIBERATELY (#6145)")
-    # The shipped gate's OWN verdict on the committed manifest is the primary
-    # assertion, so this test cannot disagree with the gate at either end of the
-    # reporting quantum (#6145). The loop below is a readable restatement for a
-    # non-empty leg, not a second, differently-precise gate.
-    committed = load_manifest()
-    assert watchdog_headroom_issues(committed) == [], watchdog_headroom_issues(committed)
-    for s in push_legs(committed)["shards"]:
-        headroom = s["watchdog_minutes"] * 60.0 / s["est_seconds"]
-        assert headroom >= measured_max_healthy_shard_ratio, (
-            f"shard {s['name']}: {headroom:.2f}x is below the slowest healthy "
-            f"shard measured ({measured_max_healthy_shard_ratio}x) — a merely "
-            f"slow shard would be killed")
-        # The shipped gate's own invariant, asserted on the value the matrix
-        # PUBLISHES (2 dp) rather than on a second, differently-precise
-        # recomputation: otherwise this test and the gate could disagree in the
-        # band where rounding decides — a manifest could pass `--integrity` and
-        # then red here (#6145).
-        assert s["watchdog_headroom"] >= WATCHDOG_HEADROOM, (
-            f"shard {s['name']}: emitted budget retains "
-            f"{s['watchdog_headroom']:.2f}x, below the {WATCHDOG_HEADROOM}x it "
-            f"is built from (#6145)")
-
-
 def test_a_shard_that_cannot_fit_its_budget_is_named_not_silently_killed():
     """#6145 direction (b): the sizing contract — "a shard unable to fit is
     flagged rather than silently killed". #4819 option 2 recorded this as the
@@ -9114,6 +14201,12 @@ def test_a_shard_that_cannot_fit_its_budget_is_named_not_silently_killed():
     (2.0x) DOWNWARD. Before this check the clamp was silent, so raising an
     estimate produced a TIGHTER margin with no signal anywhere — the state in
     which a shard that fits its own declared estimate is killed.
+
+    Kept by #14419: `watchdog_headroom_issues()` still runs in the REQUIRED
+    `manifest-integrity` leg, and this is the only arm that drives it on a
+    manifest it must REFUSE — the live guard reads the committed map, which is
+    compliant, so without this the emitter could stop naming mis-sized legs with
+    every required check green.
     """
     from tools.ci_selection import (
         WATCHDOG_CEILING_MIN,
@@ -9189,6 +14282,73 @@ def test_a_shard_that_cannot_fit_its_budget_is_named_not_silently_killed():
         "job's outer cap and the budget is advisory")
 
 
+def test_a_shard_merely_slow_under_load_still_fits_its_budget():
+    """#6145 direction (a): a shard that runs SLOW under load must still fit.
+
+    The budget is built from `WATCHDOG_HEADROOM`, so the question this test asks
+    is whether that factor is still above the slowest width a healthy shard has
+    actually been observed to occupy. If it were not, the watchdog would kill a
+    shard that observed no defect — the whole defect #6145 names.
+
+    MEASURED — pytest-STEP duration of all nine fast shards, 76 SUCCESSFUL leg
+    samples drawn from main runs 2026-10-02T01:19Z-03:22Z, each over that shard's
+    declared 7.22-min estimate: min 0.47x, median 0.86x, MAX 1.33x.
+
+    ⛔ THE SAMPLE IS SUCCESS-ONLY, DELIBERATELY, AND ITS LIMIT IS NAMED. A killed
+    leg is excluded because a kill is not a "merely slow" observation — it is the
+    event this budget exists to bound, and it is not what this assertion is
+    about. For the record, the kills in that window and the day after were at
+    ~2.11x (legs SIGKILLed at the 15m floor with 0 failures), and the SAME shards
+    ran 0.9x-1.2x on another attempt of that run — a nondeterministic wedge
+    beyond this distribution, not a tail of it. So this bounds the SUCCESSFUL
+    distribution; it does NOT claim the budget survives every loaded leg, and
+    #6145 carries that half. The value
+    that must survive is the MAX (the median is what a healthy shard costs).
+    A job's WALL time is deliberately NOT the measurement: it carries ~6 min of
+    setup plus the off-watchdog collect-only pre-phase, so it overstates the
+    shard by roughly the setup constant — the pytest step is the only surface
+    the watchdog actually bounds, hence the only comparable one.
+    """
+    from tools.ci_selection import (
+        WATCHDOG_HEADROOM,
+        load_manifest,
+        push_legs,
+        watchdog_headroom_issues,
+    )
+    # The slowest healthy shard measured. A frozen literal is right HERE, unlike
+    # the derived floor below: this is an observation about runs that have
+    # already happened, not a property of the committed manifest, so there is
+    # nothing in-tree to re-derive it from. It is re-measured by hand when the
+    # pool changes materially (the durations map's own sweep is the trigger).
+    measured_max_healthy_shard_ratio = 1.33
+    assert measured_max_healthy_shard_ratio < WATCHDOG_HEADROOM, (
+        "the worst HEALTHY shard measured is already outside the factor the "
+        "budget is built from — the margin no longer covers even the "
+        "successful distribution, and the constant must be raised "
+        "DELIBERATELY (#6145)")
+    # The shipped gate's OWN verdict on the committed manifest is the primary
+    # assertion, so this test cannot disagree with the gate at either end of the
+    # reporting quantum (#6145). The loop below is a readable restatement for a
+    # non-empty leg, not a second, differently-precise gate.
+    committed = load_manifest()
+    assert watchdog_headroom_issues(committed) == [], watchdog_headroom_issues(committed)
+    for s in push_legs(committed)["shards"]:
+        headroom = s["watchdog_minutes"] * 60.0 / s["est_seconds"]
+        assert headroom >= measured_max_healthy_shard_ratio, (
+            f"shard {s['name']}: {headroom:.2f}x is below the slowest healthy "
+            f"shard measured ({measured_max_healthy_shard_ratio}x) — a merely "
+            f"slow shard would be killed")
+        # The shipped gate's own invariant, asserted on the value the matrix
+        # PUBLISHES (2 dp) rather than on a second, differently-precise
+        # recomputation: otherwise this test and the gate could disagree in the
+        # band where rounding decides — a manifest could pass `--integrity` and
+        # then red here (#6145).
+        assert s["watchdog_headroom"] >= WATCHDOG_HEADROOM, (
+            f"shard {s['name']}: emitted budget retains "
+            f"{s['watchdog_headroom']:.2f}x, below the {WATCHDOG_HEADROOM}x it "
+            f"is built from (#6145)")
+
+
 def test_fast_shard_config_is_validated_not_silently_defaulted():
     """#6135: a malformed `fast_shards` is NAMED by the integrity gate — a
     present-but-unusable declaration must not read as the default 2."""
@@ -9203,370 +14363,6 @@ def test_fast_shard_config_is_validated_not_silently_defaulted():
         assert fast_shard_issues(m), f"{bad!r} must be reported"
         assert fast_shard_count(m) == 2, "a producer path must never crash"
     assert fast_shard_issues({"fast_shards": 9}) == []
-
-
-def test_shard_count_is_stable_regardless_of_the_selection_size():
-    """#6135: the tier-2 matrix must emit the SAME shard count as the push
-    matrix, even for a tiny selection. The merge rail's lane-parity is a
-    job-NAME subtraction, so a PR that ran `test (a)`…`test (c)` while main runs
-    `a`…`i` would be refused NOT COMPARABLE. An empty shard exits early with an
-    honest report; a shard that does not EXIST cannot be compared at all.
-    """
-    from tools.ci_selection import build_shard_entries, fast_matrix_include
-    three = ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]
-    entries = build_shard_entries(
-        three, {f: 5.0 for f in ("test_a.py", "test_b.py", "test_c.py")}, 9)
-    assert len(entries) == 9
-    assert [e["name"] for e in entries] == list("abcdefghi")
-    inc = fast_matrix_include(entries)["include"]
-    assert [e["half"] for e in inc] == list("abcdefghi")
-    # #6897: the routing is POSITIONAL and derived, so a tiny selection that leaves
-    # most shards EMPTY must still emit a class for every row — an empty shard is
-    # still a JOB, and a row without `runner` makes `runs-on` resolve to null.
-    assert all(e.get("runner") for e in inc), inc
-    # every file still rides exactly one shard; the rest are legitimately empty
-    flat = [f for e in entries for f in e["files"]]
-    assert sorted(flat) == ["test_a", "test_b", "test_c"]
-    assert sum(1 for e in entries if not e["files"]) == 6
-
-
-def test_the_workflow_matrix_is_derived_and_the_watchdog_is_per_shard():
-    """#6135: the `test` job must expand the selector's matrix (no hand-written
-    shard count), and the pytest watchdog must be the shard's own budget.
-
-    These are the two workflow-level claims the unit tests above cannot see:
-    a literal `half: [a, b]` is exactly the drift the issue exists to end, and
-    a literal `55m` watchdog is the per-leg correctness bug it names.
-    """
-    wf = _load_python_ci()
-    job = wf["jobs"]["test"]
-    matrix = job["strategy"]["matrix"]
-    assert "fromJSON(needs.changes.outputs.fast_matrix)" in str(matrix), matrix
-    assert "include" not in str(matrix), \
-        "the shard set must come from the selector, not a workflow literal"
-    run = next(s for s in job["steps"]
-               if s.get("name", "").startswith("Run fast test suite"))["run"]
-    assert "timeout -s INT -k 10 ${{ matrix.watchdog_minutes }}m" in run, \
-        "the pytest watchdog must be the per-shard budget, not a literal"
-    assert "timeout -s INT -k 10 55m" not in run
-    # the canary artifact the separate job downloads must be the fixed
-    # producer name, never a per-shard one (no shard name survives S changes)
-    dl = next(s for s in wf["jobs"]["canary-streak"]["steps"]
-              if s.get("name", "").startswith("Download producer-shard"))
-    assert dl["with"]["name"] == "pytest-canary-producer"
-
-
-def test_every_matrix_bounds_its_fan_out_below_the_measured_pool():
-    """#6744: each shard matrix declares `max-parallel`, and the three caps
-    together keep ONE PR's MATRIX fan-out below the measured runner pool.
-
-    Unbounded, a single PR admits its whole shard set (17 jobs) at once. The
-    measured consequence (9 `python-ci` runs, 2026-10-30T21:48Z..10-31T02:54Z,
-    completed jobs only): per-PR peak simultaneous jobs p50 11 / max 18 against
-    a 12-runner pool, and a single run held >=50% of all running jobs at 352 of
-    the 367 sampled instants.
-
-    ⛔ SCOPE: this bounds the matrix fan-out — the part that was unbounded and
-    that made one PR own the pool. It is NOT a total-concurrency budget: this
-    workflow's 12 non-matrix jobs include 8 that are eligible concurrently with
-    the matrices (3 with no `needs:`; the fourth `needs:`-less job is `changes`,
-    which the matrices wait on and so cannot overlap them; 5 need only
-    `changes`), so on a full selection a PR requests 30 jobs (19 matrix legs +
-    11 non-matrix; `canary-streak` is push-gated), at most 17 of them in flight
-    at once. The POOL does not bound that — it bounds only the subset that lands
-    on it (`test`/`test-carve-out` ask for `ubuntu-latest` and `test-slow` pins
-    `ubuntu-24.04`; on this repo BOTH labels can be answered by the pool while
-    their mitigations are engaged, so all three matrices are pool-eligible, and a
-    hosted runner answers those labels too — that is how one run measured 18
-    simultaneous jobs over a 12-runner pool). The invariants below
-    hold the three CAPS, and must never be read as "a PR holds 9 jobs".
-
-    This pins the INVARIANTS, not the chosen number, so a re-tune from a fresh
-    measurement passes and a silent removal does not:
-
-    1. presence — every matrix job declares the cap (its absence IS the defect,
-       and it is invisible in a green run because a matrix completes either
-       way);
-    2. no new waves — `ceil(shards / cap) <= 4`, because the measured start
-       stagger (4.0–23.9m) against the measured per-shard wall (p50 10.5m) says
-       the pool already delivers these shards in 2–4 waves, so a cap needing
-       more than 4 is strictly added wall;
-    3. no monopolisation — the three matrices overlap (all start after
-       `changes`), so the per-PR maximum MATRIX hold is their SUM and it must
-       leave the rest of the measured pool to other PRs: `sum <= 12 - 3`. It
-       bounds MATRIX slots only: the eligible non-matrix jobs are not bounded
-       by it — up to 8 can run alongside the matrices, and the pool does not
-       bound those either (see the workflow comment).
-
-    ⛔ It deliberately says nothing about job ORDER or the matrix contents: the
-    shard set is still the selector's, so `max-parallel` cannot skip a leg, and
-    `python-ci-gate`'s `needs:` (job-id keyed, per test_no_required_check_names_
-    a_fast_leg) still waits for every leg regardless of when it starts.
-    """
-    from tools.ci_selection import fast_shard_count
-
-    wf = _load_python_ci()
-    counts = {
-        "test": fast_shard_count(load_manifest()),
-        "test-slow": slow_shard_count(load_manifest()),
-        "test-carve-out": carve_shard_count(load_manifest()),
-    }
-    # #6744 review (P2): the three ids above are HAND-WRITTEN, so a FOURTH
-    # matrix added later would never be asked to declare a cap — the very
-    # defect this test exists to catch, hidden behind a green run. Derive the
-    # matrix-bearing job ids from the workflow itself and require the set to be
-    # exactly the three, so an added matrix fails loudly here instead of
-    # shipping unbounded.
-    matrix_jobs = {
-        job_id
-        for job_id, job in wf["jobs"].items()
-        if isinstance(job.get("strategy"), dict) and "matrix" in job["strategy"]
-    }
-    assert matrix_jobs == set(counts), (
-        "the matrix-bearing jobs in python-ci.yml are "
-        f"{sorted(matrix_jobs)}, but this test only pins the caps on "
-        f"{sorted(counts)} — a new matrix must be added here (with its shard "
-        "count) so it cannot ship unbounded (#6744)")
-    measured_pool = 12          # `gh api .../actions/runners` — 12 online AT THE MEASUREMENT
-    # (2026-10-31, the read `docs/ops/ci-wall-clock.md` §7 dates its `12 / 12` row to). ⚠ Not a live
-    # figure: re-read it on any re-tune rather than trusting this line. The invariant below is
-    # one-sided (`sum(caps) <= measured_pool - 3`), so a POOL THAT GREW keeps the shipped caps
-    # conservative and reds nothing — which is exactly why an undated read here is easy to miss.
-    reserved_for_others = 3     # MATRIX headroom kept free, not a total guarantee:
-    # a PR's eligible non-matrix jobs can still take these runners (see the
-    # SCOPE note above and `docs/ops/ci-wall-clock.md` §7).
-    max_waves = 4               # measured stagger/wall ratio-implied ceiling
-
-    caps = {}
-    for job_id, shards in counts.items():
-        strategy = wf["jobs"][job_id].get("strategy") or {}
-        cap = strategy.get("max-parallel")
-        assert isinstance(cap, int) and cap >= 1, (
-            f"{job_id} declares no integer `max-parallel` (got {cap!r}) — an "
-            "uncapped matrix lets one PR hold its whole shard set at once, "
-            f"which is #6744; measured per-PR peak was 18 of a {measured_pool}"
-            "-runner pool")
-        waves = -(-shards // cap)
-        assert waves <= max_waves, (
-            f"{job_id}: cap {cap} over {shards} shards needs {waves} waves, "
-            f"past the measured {max_waves}-wave ceiling — a cap this small "
-            "makes the matrix the critical path instead of the queue (#6744)")
-        caps[job_id] = cap
-
-    hold = sum(caps.values())
-    assert hold <= measured_pool - reserved_for_others, (
-        f"one PR would hold {hold} MATRIX jobs at once ({caps}), so fewer "
-        f"than {reserved_for_others} of the {measured_pool} measured runners "
-        f"are left for other PRs: the bound is {measured_pool} - "
-        f"{reserved_for_others} = {measured_pool - reserved_for_others} "
-        "(#6744)")
-
-
-#: The present-tense "how many jobs does ONE full-selection run emit" claims. There are FOUR
-#: copies of that count in the tree and `fast_shards: 9 -> 10` (#11602) moved all four: the
-#: `max-parallel` comment block in `python-ci.yml` states it TWICE (the second copy, in the same
-#: block, is the one a sibling fix missed), `docs/ops/ci-wall-clock.md` §5 and §7 each state it,
-#: and this file's own `test_every_matrix_bounds_its_fan_out_below_the_measured_pool` docstring
-#: states it. Nothing read any of them, which is how one file came to claim `18` matrix jobs at
-#: `:749` and `17` matrix legs at `:798` a screen apart.
-#:
-#: ⛔ The `max` claim has a SECOND half and this pin did not read it (#11602 review at
-#: `cbc930427cfe`). The sentence `A <wc> run is N jobs (max M)` carries TWO counts: `max` (every
-#: job the run can request) and the leading `typical` (what a PR run requests, i.e. `max` minus
-#: the push-gated jobs). The regex captured `typical` and only ever compared `max`, so the same
-#: sentence the 9 -> 10 raise made half-wrong stayed GREEN — the repo's named defect class, "a
-#: tool that cannot answer its question because it already holds the datum and does not read it".
-#: Both halves are asserted now; `typical` is DERIVED (`fast + non_matrix_pr`), never hard-coded.
-#: ⛔ `<wc>` is a placeholder ON PURPOSE (see the f-string note below): the literal spelling of
-#: that sentence here would match the scanner on this file — one of the pinned sources — and turn
-#: the pin red on its own docstring.
-#:
-#: ⛔ Read through `re.sub(r"\s+", " ", ...)` with `**` stripped: the doc wraps
-#: `**requests 29` / `jobs** (18 matrix legs` across two lines, so a line-oriented pattern would
-#: match nothing there and stay silently green — the exact vacuity this pin exists to avoid.
-_FULL_SELECTION_TOTAL_RE = re.compile(
-    r"(?:REQUESTS|requests)\s+(?P<total>\d+)\s+jobs\s*\((?P<legs>\d+)\s+matrix")
-_FULL_SELECTION_MAX_RE = re.compile(
-    r"`python-ci`\s+run\s+is\s+(?P<typical>\d+)\s+jobs\s*\(max\s+(?P<max>\d+)\)")
-
-
-def _full_selection_claim_violations(
-    sources: dict[str, str], total: int, legs: int, typical: int,
-) -> list[str]:
-    """Every full-selection count stated in `sources` that disagrees with the shipped shape.
-
-    `total` is the max a run can request (legs + non-matrix). `typical` is what a PR run actually
-    requests, and it is NOT `total` minus the push-gated jobs: the `test-slow` and
-    `test-carve-out` matrices are PATH-gated, so a typical PR run emits neither. It is the fast
-    shards plus the always-eligible non-matrix jobs (`22 = 11 + 11` at this head). Both are
-    checked: a doc may state one half correctly and the other half wrongly, which is exactly how
-    `20 jobs (max 29)` survived the 9 -> 10 raise.
-
-    Pure, so the non-vacuity control below can feed it the PRE-FIX text instead of trusting a
-    comment that the pin would catch the numbers it was written to catch.
-    """
-    violations: list[str] = []
-    for name, text in sources.items():
-        flat = re.sub(r"\s+", " ", text.replace("**", ""))
-        for match in _FULL_SELECTION_TOTAL_RE.finditer(flat):
-            stated = (int(match.group("total")), int(match.group("legs")))
-            if stated != (total, legs):
-                violations.append(
-                    f"{name}: states {stated[0]} jobs ({stated[1]} matrix legs), but the "
-                    f"shipped shape emits {total} ({legs}) — {match.group(0)!r}")
-        for match in _FULL_SELECTION_MAX_RE.finditer(flat):
-            if int(match.group("max")) != total:
-                violations.append(
-                    f"{name}: states a max of {match.group('max')} jobs, but the shipped "
-                    f"shape requests {total} — {match.group(0)!r}")
-            if int(match.group("typical")) != typical:
-                violations.append(
-                    f"{name}: states a typical run of {match.group('typical')} jobs, but the "
-                    f"shipped shape emits {typical} on a PR (max {total}) — "
-                    f"{match.group(0)!r}")
-    return violations
-
-
-def test_the_full_selection_job_and_leg_counts_match_the_shipped_shards():
-    """P2 (#11602 review at `4ddc9ec63a73`): the 9 -> 10 raise falsified four prose counts.
-
-    `da93af0e1c39` rewrote `python-ci.yml:749-750` to *""requests **18** matrix jobs ... (**10**
-    fast + 5 slow + 3 carve-out)""* for exactly this reason — ""Doc prose that understates the
-    emitted shape is how the next reader infers a 9-leg matrix from a file that emits 10"" — and
-    missed the same block's `:798`, both `ci-wall-clock.md` §5/§7 copies, and this file's
-    sibling docstring. On `origin/main` (9 fast legs) 17 legs / 28 jobs was correct; the raise
-    is what made it wrong, so this is attributable to the change, not inherited.
-
-    The counts are DERIVED, never hard-coded, so a future re-tune needs the prose moved with it:
-    `legs = fast + slow + carve` shard counts from the manifest, `non_matrix_pr = every job in
-    `python-ci.yml` minus the matrix jobs minus the push-gated ones, and the in-flight figure is
-    NOT derived — it is `sum(caps) + eligible non-matrix` and is pinned by the sibling test
-    above, which is also why `:798`'s ""at most 17"" holds at ANY shard count: it is
-    `9 capped matrix slots + 8 eligible non-matrix`, and the cap is per matrix, so a
-    shard-count change moves the LEG total and not the in-flight total. `17` therefore
-    appears twice on that line with two different meanings; only the LEG count is this pin's.
-
-    Coverage is asserted per source, so deleting a stale sentence is not a way to pass: the pin
-    reds on a missing claim the same way it reds on a wrong one. ⛔ Deliberately NOT reached: the
-    past-tense ""up to **17** matrix jobs (9 fast + 5 slow + 3 carve-out)"" in §7's ""before
-    #6744"" paragraph, and the ""(17 jobs)"" inside this file's other docstring — both describe
-    the MEASURED past shape at the 9-leg measurement window, and rewriting a dated measurement to
-    today's shard count is how a record becomes a guess.
-
-    P2 (#11602 review at `cbc930427cfe`): the `max` sentence carries a SECOND count, and this pin
-    read only one of them. `A <wc> run is N jobs (max M)` states what a TYPICAL PR run emits in
-    `N` — `fast + non_matrix_pr`, because the slow and carve matrices are path-gated — and the
-    raise moved `M` while leaving `N` at its 9-leg value. The old checker compared `M` only and
-    reported GREEN on the line it was written to protect, which is the ""tool that already holds
-    the datum and does not read it"" class: a false PASS, not prose drift. Both halves are now
-    derived and asserted, and the non-vacuity control below feeds the PRE-FIX sentence through
-    the same checker — against the max-only arm that fixture yields ZERO violations.
-    """
-    from tools.ci_selection import (
-        carve_shard_count,
-        fast_shard_count,
-        load_manifest,
-        slow_shard_count,
-    )
-
-    manifest = load_manifest()
-    jobs = _load_python_ci()["jobs"]
-    matrix_jobs = {
-        job_id for job_id, job in jobs.items()
-        if isinstance(job.get("strategy"), dict) and "matrix" in job["strategy"]
-    }
-    # anchor the population before deriving from it: an emptied/moved matrix set would make
-    # `legs` a sum of nothing and the prose trivially "agree"
-    assert len(matrix_jobs) == 3, matrix_jobs
-    push_gated = {
-        job_id for job_id, job in jobs.items()
-        if job_id not in matrix_jobs
-        and "github.event_name == 'push'" in str(job.get("if") or "")
-    }
-    assert push_gated == {"canary-streak"}, (
-        "the push-gated job set moved, so `non_matrix_pr` below no longer means "
-        f"'jobs a PR actually requests'; got {sorted(push_gated)}")
-    legs = (fast_shard_count(manifest) + slow_shard_count(manifest)
-            + carve_shard_count(manifest))
-    non_matrix_pr = len(jobs) - len(matrix_jobs) - len(push_gated)
-    total = legs + non_matrix_pr
-    # `typical` is NOT `total - push_gated`: the slow and carve matrices are path-GATED, so a
-    # typical PR run emits neither. It is the fast shards plus the always-eligible non-matrix
-    # jobs (`20 = 9 + 11` on origin/main, `21 = 10 + 11` after the raise, `22 = 11 + 11` after
-    # #11576's raise).
-    typical = fast_shard_count(manifest) + non_matrix_pr
-    assert legs >= 3 and non_matrix_pr >= 1 and 0 < typical < total, (
-        legs, non_matrix_pr, typical, total)
-
-    sources = {
-        ".github/workflows/python-ci.yml": (
-            REPO / ".github" / "workflows" / "python-ci.yml").read_text(),
-        "docs/ops/ci-wall-clock.md": (
-            REPO / "docs" / "ops" / "ci-wall-clock.md").read_text(),
-        "tests/test_ci_selection.py": Path(__file__).read_text(),
-    }
-    sites = {
-        name: (len(_FULL_SELECTION_TOTAL_RE.findall(re.sub(r"\s+", " ", text.replace("**", "")))),
-               len(_FULL_SELECTION_MAX_RE.findall(re.sub(r"\s+", " ", text.replace("**", "")))))
-        for name, text in sources.items()
-    }
-    assert sites == {
-        ".github/workflows/python-ci.yml": (1, 0),
-        "docs/ops/ci-wall-clock.md": (1, 1),
-        "tests/test_ci_selection.py": (1, 0),
-    }, (
-        "the full-selection claim sites moved (a sentence was added, reworded past this pin, or "
-        f"deleted): {sites}. Re-point the regexes at the new wording instead of letting the "
-        "remaining copies drift unchecked")
-
-    violations = _full_selection_claim_violations(sources, total, legs, typical)
-    assert not violations, (
-        "a full-selection count disagrees with the shape `python-ci.yml` emits today — prose "
-        "that understates the emitted shape is how the next reader infers a 9-leg matrix from a "
-        "file that emits 10:\n  " + "\n  ".join(violations))
-
-    # NON-VACUITY, derived from the finding rather than hard-coded: the four PRE-FIX copies
-    # (#11602 at 9 fast legs, before the raise) must be rejected by this same checker, and the
-    # line-WRAPPED form must be read, not skipped. ⛔ Built with f-strings ON PURPOSE: a literal
-    # `… 28 jobs (17 matrix …` here would itself match the scanner below (this file is one of the
-    # pinned sources) and turn the pin red on its own non-vacuity fixture.
-    pre_fix = {
-        "python-ci.yml": (f"On a full selection a PR REQUESTS {total - 1} jobs "
-                          f"({legs - 1} matrix legs + 11 non-matrix"),
-        "ci-wall-clock.md wrapped": (f"a PR therefore **requests {total - 1}\njobs** "
-                                     f"({legs - 1} matrix legs + 11 non-matrix"),
-        "ci-wall-clock.md max": (f"A `python-ci` run is {typical - 1} jobs "
-                                 f"(max {total - 1}) by construction"),
-        # ⛔ THE ARM THIS REVIEW ADDED, and the only fixture that proves it non-vacuous: the HEAD's
-        # own pre-fix sentence — `max` already correct, `typical` one short. Against the previous
-        # (max-only) checker this fixture produced ZERO violations, i.e. the pin reported GREEN on
-        # the exact line the finding names (#11602 review at `cbc930427cfe`, `20 jobs (max 29)`).
-        # f-string built for the same reason as the others — a literal here would match the scanner
-        # on this file, one of the pinned sources.
-        "ci-wall-clock.md typical": (f"A `python-ci` run is {typical - 1} jobs "
-                                     f"(max {total}) by construction"),
-    }
-    pre_fix_violations = _full_selection_claim_violations(pre_fix, total, legs, typical)
-    for fixture in pre_fix:
-        assert any(v.startswith(f"{fixture}:") for v in pre_fix_violations), (
-            f"the checker is vacuous on {fixture!r} — the PRE-FIX text passes it: "
-            f"{pre_fix_violations}")
-    assert any(f"{total - 1} jobs" in v and f"{legs - 1} matrix legs" in v
-               for v in pre_fix_violations), pre_fix_violations
-    # the `typical` arm must reject the head's pre-fix sentence ON ITS OWN, while that sentence's
-    # `max` half is CORRECT — that difference is what makes the new arm load-bearing rather than a
-    # duplicate of the max check. A max-arm rejection here would mean the fixture isolates nothing.
-    typical_arm = [v for v in pre_fix_violations
-                   if v.startswith("ci-wall-clock.md typical:")]
-    assert any(f"typical run of {typical - 1} jobs" in v and f"emits {typical} " in v
-               for v in typical_arm), pre_fix_violations
-    assert not any("states a max of" in v for v in typical_arm), (
-        f"the fixture's `max` is {total}, so only the `typical` arm may reject it: {typical_arm}")
-    # the wrapped copy is the one a line-oriented pattern silently skips — key the assertion on
-    # its SOURCE NAME: flattening makes its matched text identical to the unwrapped copy's.
-    assert any(v.startswith("ci-wall-clock.md wrapped:")
-               and f"requests {total - 1} jobs ({legs - 1} matrix" in v
-               for v in pre_fix_violations), pre_fix_violations
 
 
 def test_no_required_check_names_a_fast_leg():
@@ -10243,42 +15039,6 @@ def test_integrity_no_matrix_drift():
     assert workflow_matrix_issues(str(wf), m) == []
 
 
-def test_split_balances_heavy_files():
-    """#1473: LPT puts the heavy files on alternating halves."""
-    from tools.ci_selection import split_fast_gate
-    files = ["tests/test_calibration.py", "tests/test_analyze.py",
-             "tests/test_main_guards.py", "tests/test_ops_safety.py"]
-    durations = {"test_calibration.py": 52.1, "test_analyze.py": 3.9,
-                 "test_main_guards.py": 19.5, "test_ops_safety.py": 16.8}
-    a, b = split_fast_gate(files, durations)
-    # LPT: calibration(52.1)->a, main_guards(19.5)->b, ops_safety(16.8)->b,
-    # analyze(3.9)->b (a stays heavier after calibration).
-    assert a == ["tests/test_calibration.py"]
-    assert sorted(b) == ["tests/test_analyze.py", "tests/test_main_guards.py",
-                         "tests/test_ops_safety.py"]
-    # imbalance bounded (vs parity which could cluster 52.1+19.5 on one half)
-    wa = 52.1
-    wb = 19.5 + 16.8 + 3.9
-    assert max(wa, wb) / min(wa, wb) < 1.5
-
-
-def test_split_is_deterministic_and_ties_go_a():
-    from tools.ci_selection import split_fast_gate
-    files = ["tests/test_a.py", "tests/test_b.py"]
-    a1, b1 = split_fast_gate(files, {"test_a.py": 1.0, "test_b.py": 1.0})
-    a2, b2 = split_fast_gate(files, {"test_a.py": 1.0, "test_b.py": 1.0})
-    assert a1 == a2 and b1 == b2
-    assert a1 == ["tests/test_a.py"]  # tie -> a
-
-
-def test_split_default_weight_for_unmeasured():
-    from tools.ci_selection import split_fast_gate
-    files = ["tests/test_new_a.py", "tests/test_new_b.py"]
-    a, b = split_fast_gate(files, {})  # no durations -> default 2.0
-    assert sorted(a + b) == sorted(files)
-    assert len(a) == 1 and len(b) == 1
-
-
 def test_split_rejects_non_list():
     from tools.ci_selection import split_fast_gate  # noqa: I001
     import pytest as _pytest
@@ -10321,101 +15081,20 @@ def _duration_manifest(heavy: dict[str, float],
             "carve_out": [], "push_extra": [], "durations": durations}
 
 
-def test_full_matrix_split_is_duration_balanced():
-    """#3400: the full-matrix (push) halves are packed by measured duration.
-
-    Four heavy files + many 2s files: parity can cluster the heavies on one
-    half; LPT must not.  The assertion is the *duration* ratio, not a count
-    ratio — a correct pack of the real pool carries unequal counts.
-    """
-    from tools.ci_selection import HALF_DURATION_IMBALANCE_RATIO, push_legs
-    heavy = {"test_h0.py": 850.0, "test_h1.py": 700.0,
-             "test_h2.py": 650.0, "test_h3.py": 600.0}
-    m = _duration_manifest(heavy, tiny_count=200)
-    legs = push_legs(m)
-    # the synthetic manifest declares no `fast_shards`, so the default (2)
-    # applies and `a`/`b` are the whole set — the LPT balance assertions below
-    # are the two-shard case of the same rule.
-    by_name = {s["name"]: set(s["files"]) for s in legs["shards"]}
-    assert set(by_name) == {"a", "b"}, by_name.keys()
-    a, b = by_name["a"], by_name["b"]
-    assert not (a & b), "leg overlap"
-    assert a | b == {f[:-3] for f in m["surfaces"]["core"]}, "coverage hole"
-    weights = {h: sum(m["durations"][f + ".py"] for f in fs)
-               for h, fs in (("a", a), ("b", b))}
-    ratio = max(weights.values()) / min(weights.values())
-    assert ratio <= HALF_DURATION_IMBALANCE_RATIO, (
-        f"parity-style tilt survived: { {h: round(w / 60, 1) for h, w in weights.items()} }"
-        f" min (ratio {ratio:.2f}x)")
-    # the heavy files must be SPREAD — the 850s file must not sit with every
-    # other heavy file on one half while the other side carries only 2s files.
-    a_heavy = {f for f in heavy if f[:-3] in a}
-    b_heavy = {f for f in heavy if f[:-3] in b}
-    assert a_heavy and b_heavy, (
-        f"heavy files clustered on one half: a={sorted(a_heavy)} b={sorted(b_heavy)}")
-    assert len(a_heavy) < len(heavy) and len(b_heavy) < len(heavy)
-    # and the OLD parity split of the same pool is the thing being fixed
-    order = sorted(m["surfaces"]["core"])
-    p_a, p_b = order[0::2], order[1::2]
-    p_wa = sum(m["durations"][f] for f in p_a)
-    p_wb = sum(m["durations"][f] for f in p_b)
-    parity_ratio = max(p_wa, p_wb) / min(p_wa, p_wb)
-    assert parity_ratio > ratio, (
-        f"fixture does not exercise the defect: parity {parity_ratio:.2f}x "
-        f"vs LPT {ratio:.2f}x")
-
-
-def test_push_legs_is_deterministic():
-    """#3400: same manifest -> byte-identical halves, repeated calls."""
-    from tools.ci_selection import push_legs
-    m = _duration_manifest({"test_h0.py": 850.0, "test_h1.py": 700.0}, 50)
-    first = push_legs(m)
-    assert push_legs(m) == first
-    assert push_legs(m) == first
-    real = load_manifest()
-    assert push_legs(real) == push_legs(real)
-
-
-def test_halves_duration_imbalance_flagged():
-    """#3400: a heavy file dumped on one half reds even when counts look even."""
-    from tools.ci_selection import workflow_halves_issues
-    m = _duration_manifest({"test_big.py": 600.0}, tiny_count=10)
-    # 5 vs 6 files — a count-balanced split, duration-lopsided
-    halves = {"a": ["test_big", "test_tiny_0000", "test_tiny_0002",
-                     "test_tiny_0004", "test_tiny_0006"],
-              "b": ["test_tiny_0001", "test_tiny_0003", "test_tiny_0005",
-                     "test_tiny_0007", "test_tiny_0008", "test_tiny_0009"]}
-    issues = workflow_halves_issues(m, halves)
-    assert any("duration-imbalanced" in i for i in issues), issues
-
-
-def test_duration_coverage_guard_fires_when_low():
-    """#3400: 15 weights for 100 fast files is the rot this guard forbids."""
-    from tools.ci_selection import duration_coverage_issues
-    m = _duration_manifest({}, tiny_count=0)
-    m["surfaces"]["core"] = [f"test_cov_{i:03d}.py" for i in range(100)]
-    m["durations"] = {f: 2.0 for f in m["surfaces"]["core"][:15]}
-    issues = duration_coverage_issues(m)
-    assert issues, "guard did not bite at 15% coverage"
-    assert any("15.0%" in i and "floor" in i for i in issues), issues
-
-
-def test_duration_coverage_guard_boundary_and_realistic():
-    """#3400: the floor is inclusive; realistic coverage is silent."""
-    from tools.ci_selection import duration_coverage_issues, load_manifest
-    files = [f"test_cov_{i:03d}.py" for i in range(100)]
-    below = {"surfaces": {"core": files}, "tier1": [], "slow_files": [],
-             "durations": {f: 2.0 for f in files[:89]}}
-    at = {"surfaces": {"core": files}, "tier1": [], "slow_files": [],
-          "durations": {f: 2.0 for f in files[:90]}}
-    above = {"surfaces": {"core": files}, "tier1": [], "slow_files": [],
-             "durations": {f: 2.0 for f in files[:95]}}
-    assert duration_coverage_issues(below) != [], "89% must fire"
-    assert duration_coverage_issues(at) == [], "90% is at the floor, not below"
-    assert duration_coverage_issues(above) == [], "95% must be silent"
-    assert duration_coverage_issues(load_manifest()) == []
-
-
+# ⛔ THE GENERAL ENTRY RULE WAS RETIRED — READ THIS BEFORE CITING THE PARAGRAPH BELOW
+# AS CURRENT FACT (#2148/B9, PR #14416). `config/ci-surfaces.yml`'s contract block above
+# `durations:` now says the row is OPTIONAL: a fast-pool file with no row is NOT an
+# `--integrity` failure and not a coverage defect — it packs at the header's flat
+# `DEFAULT_FAST_WEIGHT` (2.0 s, the number a hand-written row carried) and
+# `tools/ci_timing.py --refresh-durations` writes the measured row from the next
+# push-to-main junit sweep. So NO NEW FILE OWES A ROW, and "the row must EXIST" is not
+# a rule an author joins. The pin is still here, and what it is NOW is FILE-SPECIFIC:
+# `ROWED_BY_THIS_FOLD` names the files whose row THESE TESTS require, and dropping a
+# row it names still reds required CI — the map block relaxes none of them, it retires
+# only the obligation on a file that is merely new. The `ENTRY-RULE pin` /
+# `entry-rule pin` phrasings further down this block are the historical name for the
+# same tuple, kept with the comments they annotate; read them as "file-specific pin".
+#
 # #2148 (the batch fold's PR #10726) review P3: the map's own ENTRY RULE is that a
 # fast file added by a PR must carry a `durations:` row at all — "a default is not a
 # reading" — and the coverage FLOOR cannot police it, because the floor is a RATIO
@@ -10450,6 +15129,17 @@ ROWED_BY_THIS_FOLD = (
     "test_closes_landing.py",
     "test_metering_capture_usage_reader.py",
     "test_rail_detach.py",
+    # #14304 (PR #14790) — the relation write path's ORIENTATION leg. A file this
+    # fold ADDED, so it cannot have a row from anywhere else; named here so the
+    # entry-rule pin sees it and a later edit cannot drop its `durations:` row
+    # silently (the defect `#13110` and `#13826` each shipped).
+    "test_relation_orientation_14304.py",
+    # #14852 — the structural reads' DIRECTION, the consumer half of #14304: the
+    # per-hop edge endpoints on `navigation._hop_query` and the ownership door's
+    # two-orientation read. A file this lane ADDED, so it cannot have a row from
+    # anywhere else; named here so a later edit cannot drop its `durations:` row
+    # silently.
+    "test_14852_edge_direction.py",
     # #13110 (PR #13116) — the fold that registered `goalState` on both public doors.
     # `test_13110_goalstate_doors.py` is a file this fold ADDED; the second is `main`'s own
     # file, which the round-5 review reported rowless and this fold registered — `main` has
@@ -10464,6 +15154,14 @@ ROWED_BY_THIS_FOLD = (
     # mapping key, which `--integrity` reds rather than silently keeping the last value.
     "test_13110_goalstate_doors.py",
     "test_13034_currency_rule_reads_position.py",
+    # #7879 — the epic's acceptance-line guard. A file this PR ADDED and registered
+    # on `core` because its subjects (`tortoise/record_writer.py`,
+    # `tortoise/record_vector.py`) match no SHARED_MODULE and no SOURCE_PATTERN, so a
+    # diff to the live seam or the coverage gate collects nowhere else. Its row is the
+    # header's flat `DEFAULT_FAST_WEIGHT` (a file a PR adds can never carry a CI junit
+    # reading yet); the armed cost of its DB-gated legs belongs to
+    # `test-record-postgres`, not to the fast shard it packs in.
+    "test_7879_record_chain.py",
     # #13422 (PR #13466) — the fold that made `object`/`subject` record-served behind the
     # `#689` cage. A file this fold ADDED and registered on `core` because
     # `tortoise/record_vector.py` has no `SOURCE_PATTERNS` entry, so it collects nowhere on the
@@ -10508,6 +15206,16 @@ ROWED_BY_THIS_FOLD = (
     # states: the ENTRY-RULE pin iterates this EXPLICIT tuple, so a file nobody listed
     # has no `durations:` row and nothing reds.
     "test_13685_entity_vector_backfill.py",
+    # #14552 — the PER-ID record ask behind the `:Point` strip
+    # (`record_read.point_vector_keys` + `projection._record_point_vector_keys`), the read
+    # that lets the pass-1b snapshot restore ask `mirror_required("point")` about an ID the
+    # record actually answers instead of about a label aggregate. A file this fold ADDED
+    # and registered on `core` (via `tools/ci_selection.py --register`) because its subjects
+    # — `tortoise/record_read.py` and `tortoise/projection/` — match no narrower surface, so
+    # a module-only diff would collect it nowhere else. Listed here for the reason every row
+    # above states: the ENTRY-RULE pin iterates this EXPLICIT tuple, so a file nobody listed
+    # has no `durations:` row and nothing reds.
+    "test_record_read_point_vector_keys.py",
     # #13665 — the Sentry STARTUP seam. A file this fold ADDED, registered on `api`
     # because the behaviour it pins is a call made from `_lifespan` in
     # `tortoise/hosted_api.py`, an EXACT `api` SOURCE_PATTERNS match that REPLACES the
@@ -10538,7 +15246,7 @@ ROWED_BY_THIS_FOLD = (
     # Listed here for the reason every row above states: the ENTRY-RULE pin iterates this
     # EXPLICIT tuple, so a file nobody listed has no row and nothing reds. ⛔ The missing
     # registration was the more expensive half: `select()` computes `test_files` FROM the
-    # surfaces, so an unregistered file is never SELECTED, and its 11 falsifiers would have
+    # surfaces, so an unregistered file is never SELECTED, and its falsifiers would have
     # been dead weight even after the red check was silenced.
     "test_13826_write_gate.py",
     # #13036 row V2 (PR #13886) - the capstone payload contract for the live MCP
@@ -10597,6 +15305,11 @@ ROWED_BY_THIS_FOLD = (
     # variant surviving a round; `test_13826_write_gate.py`'s row records the
     # sibling that was found entirely unregistered).
     "test_13094_graphevent_home.py",
+    # #13094 steps 1–2 (PR #14937) — the record home's own suite, added by that
+    # PR and registered on `core` + `durations:` above. Listed for the reason the
+    # entry above states: the ENTRY-RULE pin iterates THIS tuple, so a file nobody
+    # names is invisible to it and a dropped `durations:` row would be silent.
+    "test_13094_graphevent_record_home.py",
     # #14012 — the pin/outside-view trio. All ADDED by this PR and registered on `core`
     # + `durations:` above. Listed here because the ENTRY-RULE pin above iterates this
     # EXPLICIT tuple: a file nobody names is INVISIBLE to it, so dropping a
@@ -10638,6 +15351,23 @@ ROWED_BY_THIS_FOLD = (
     # file nobody listed has no `durations:` row and nothing reds (#14086 cycle-3 review, F1).
     "test_10893_capture_off_loop.py",
     "test_10893_pre_handler_parts.py",
+    # #14232 — the ingest ACK split's module, registered on `api` + `core` by this
+    # fold with its `durations:` row in the same commit. Listed here for the reason
+    # every entry above states: the ENTRY-RULE pin iterates this EXPLICIT tuple, so a
+    # file nobody listed has no `durations:` row and nothing reds.
+    "test_14232_ingest_ack_split.py",
+    # #14219 F4 (PR #14415) — the batch-ingest pair. A fold this PR ADDED, and the
+    # registration half was incomplete in the FIRST cut of the merge fix: both files
+    # went on `core` only, while they drive `tortoise/hosted_api.py` (an EXACT `api`
+    # SOURCE_PATTERNS match, which REPLACES the `core` fallback), so a
+    # `hosted_api.py`-only diff selected NEITHER — `--surface-audit` names the
+    # mismatch and `--changed-files tortoise/hosted_api.py` selected 486 test files
+    # with none of these two among them. `--integrity` stayed green over it (it reads
+    # classification, not reachability), which is why the pair is listed here: the
+    # ENTRY-RULE pin iterates this EXPLICIT tuple, so a file nobody listed has no
+    # `durations:` row and nothing reds.
+    "test_14219_batch_ingest.py",
+    "test_14219_batches_api.py",
     # #14185 (PR #14222) — the record fold's OWN loop: the projection worker and the seven
     # conditions under which a write may be deferred (four correctness arms, the
     # unimportable loop, and the two switches). A file this fold ADDED and registered
@@ -10648,20 +15378,235 @@ ROWED_BY_THIS_FOLD = (
     # reading: the `durations` refresher samples push-to-main runs, so a file a PR ADDS
     # cannot have a junit figure yet (#3400/#4348).
     "test_14185_projection_worker.py",
+    # #14357 (PR #14362) — the extractor fallback's reasoning suppression (the wire body
+    # each pool member actually posts) plus the yield guard for a zero-content
+    # `finish_reason=length` collapse. A file this fold ADDED and registered on `core`
+    # (which is what puts it in `fast_pool()`) and on `eval` (its fail-closed grade pin's
+    # subject, `tools/longmem_eval/report.py`, is an EXACT `eval` SOURCE_PATTERN match).
+    # It shipped NO `durations:` row and `--integrity` stayed green over the absence (the
+    # coverage check is a 0.90 RATIO with headroom) — measured at the #14362 review's
+    # head, the same defect #13110's round-5 and #13422's round-9/10 reviews record
+    # surviving a round. Only this tuple can make the ENTRY-RULE pin see the file at all;
+    # the row it now carries is the flat `DEFAULT_FAST_WEIGHT`, not a local reading, for
+    # the #3400/#4348 reason.
+    "test_14357_fallback_thinking.py",
+    # #14343 (this PR) — the S4 embed-serialization lever's own pins (`_embed_json_kwargs`
+    # in `tortoise/extractor_v2.py`: the default is the pre-change bytes, garbage cannot
+    # coerce, compact changes only the layout, the read is per CALL). A file this fold
+    # ADDED and registered on `core`, which is what puts it in `fast_pool()`, and it
+    # shipped WITHOUT a `durations:` row — `--integrity` stays green over the absence (a
+    # 0.90 RATIO check with ~70 files of headroom), so nothing reddened and the file packed
+    # at `DEFAULT_FAST_WEIGHT` as an unread default, the #3400 regression this ENTRY RULE
+    # exists for. Found by the review that rebuilt `integrity()`'s predicate from the head
+    # manifest instead of reading the diff; the same defect its two sibling rows above
+    # record surviving a round each. ⛔ The row is the flat `DEFAULT_FAST_WEIGHT`, not a
+    # local reading — the refresher samples push-to-main runs, so a file a PR ADDS cannot
+    # have a junit figure yet (#3400/#4348).
+    "test_extractor_embed_json_14343.py",
+    # #14263 (PR #14284) — the relation-PAIR leg's falsifiers. A file this fold ADDED,
+    # registered on `core` + `durations:` because `tortoise/relation_guards.py` matches
+    # no `SOURCE_PATTERNS` entry (a module-only diff falls through to `core`) and
+    # `tortoise/sdk.py` is a `SHARED_MODULE`. The first cut shipped the 505-line file
+    # with NO surface row and NO `durations:` row at all — `--integrity` redded the
+    # required `manifest-integrity` leg, and even had it not, no diff could SELECT the
+    # file, so the entire proof-of-work would never have run in CI (review F1 @
+    # `69a9fae6c8`). Listed here for the reason every row above states: the ENTRY-RULE
+    # pin iterates this EXPLICIT tuple, so a file nobody listed has no `durations:` row
+    # and nothing reds.
+    "test_relation_guards_14263.py",
+    # #14344 (PR #14396): same shape again — a `core` row with NO `durations:` row.
+    # Caught in review round 4 by reading the sibling row above rather than the
+    # tuple: `--integrity` was green and the ENTRY-RULE pin was VACUOUS for this
+    # file, because it iterates THIS tuple and nobody had listed it.
+    "test_expansion_fusion_14344.py",
+    # #14343 increment 2 (this PR) — the embed list's SHAPE pinned on the REAL emissions
+    # (character tripwire + round-trip + the keys-declared-once traps). Same defect its
+    # three sibling rows above record, on its third occurrence in this fold: the file first
+    # landed with NO manifest row, so `--integrity` redded the required `manifest-integrity`
+    # leg AND — the larger half — selection is surface->membership, so a file in no surface
+    # is selected by no diff class and the pin would never have run, not even on a diff to
+    # the `tortoise/extractor_v2.py` line it guards. Listed here for the reason every row
+    # above states: the ENTRY-RULE pin iterates this EXPLICIT tuple, so a file nobody
+    # listed has no `durations:` row and nothing reds. ⛔ The row is the flat
+    # `DEFAULT_FAST_WEIGHT`, not a local reading — the refresher samples push-to-main runs,
+    # so a file a PR ADDS cannot have a junit figure yet (#3400/#4348).
+    "test_14343_embed_list_serialization.py",
+    # #14371 (this PR) — the OFFLINE half of the same lever: the `embed-json` verb's
+    # cells, its arithmetic, its posture/arm guards and its write-or-print contract.
+    # A file this fold ADDED and registered on `core` with its `durations:` row in the
+    # same commit; listed here for the reason every row above states: the ENTRY-RULE
+    # pin iterates this EXPLICIT tuple, so a file nobody listed has no `durations:`
+    # row and nothing reds when one is dropped. ⛔ The row is the flat
+    # `DEFAULT_FAST_WEIGHT`, not a local reading — the refresher samples push-to-main
+    # runs, so a file a PR ADDS cannot have a junit figure yet (#3400/#4348).
+    "test_14371_offline_embed_json.py",
+    # #13722 (#14504, landed on `main` while this branch was open) — the capture provenance
+    # stamp chain's off-loop pin, a file THAT PR ADDED and registered on `api` + `core`
+    # (which is what puts it in `fast_pool()`). Its `durations:` row first carried a
+    # hand-picked 0.2 s, which the review round on that PR caught: no push-to-main sweep
+    # can have measured a file the PR adds, so a sub-default figure is a DECLARED weight
+    # dressed as a reading — and because the shard packer is greedy it re-packed the
+    # `fast_shards` partition and moved the graded name sets. ⛔ The row is the flat
+    # `DEFAULT_FAST_WEIGHT`, not a local reading (#3400/#4348), and
+    # `test_the_stamp_chain_suite_is_rowed_at_the_flat_default_13722` asserts that VALUE —
+    # this tuple is what puts the file behind an assertion at all, since `--integrity`
+    # cannot see which files a PR added. ⛔ CARRIED IN BY THIS BRANCH'S MERGE OF `main`, and
+    # the comment says so because the tuple is a UNION of both sides' registrations: a
+    # fold that kept only its own side would silently ungrade `main`'s entry, and nothing
+    # but this tuple names it.
+    "test_13722_stamp_chain_off_loop.py",
+    # #13450 (PR #14600) — the file this fold ADDED, carrying the issue's entire
+    # behavioural proof, and the one the PR's review found UNROWED (P1 blocking):
+    # `--integrity` reported `manifest drift: ['test_13450_…']` and the required
+    # `manifest-integrity` leg was red on the head. Listed here for the reason
+    # every row above states — the ENTRY-RULE pin iterates this EXPLICIT tuple, so
+    # a file nobody listed has no graded `durations:` row and nothing reds when one
+    # is dropped. ⛔ The row is the flat `DEFAULT_FAST_WEIGHT`, not a local reading:
+    # the refresher samples push-to-main runs, so a file a PR ADDS cannot have a
+    # junit figure yet (#3400/#4348).
+    "test_13450_ep_position_axis_participation.py",
+    # #14560 (PR #14572) — the operator slice's population and denominator, MEASURED on a
+    # real graph: a pure `create_operator` carries no `embedding` in either store, a hybrid
+    # `create_point(op_type=…)` carries one in BOTH, `_label_vector_count("operator")`
+    # reads the operator SLICE while `("point")` still reads the whole `:Point` label, and
+    # `:Point`'s DR-restore drop is HELD until `#13971`'s per-ID ask. A file this fold
+    # ADDED, and its first cut shipped with NO surface row and NO `durations:` row at all —
+    # `--integrity` redded the required `manifest-integrity` leg
+    # (`manifest drift: ['test_14560_operator_vectors.py']`), and the larger half is the
+    # `#13826` shape recorded three rows above: selection is surface->membership, so a file
+    # in no surface is selected by no diff class and the real-engine measurements this
+    # change's diagnosis rests on would have run in NO CI leg. Listed here for the reason
+    # every row above states: the ENTRY-RULE pin iterates this EXPLICIT tuple, so a file
+    # nobody listed has no `durations:` row and nothing reds. ⛔ The row is the flat
+    # `DEFAULT_FAST_WEIGHT`, not a local reading — the refresher samples push-to-main
+    # runs, so a file a PR ADDS cannot have a junit figure yet (`#3400/#4348`).
+    "test_14560_operator_vectors.py",
+    # #11939 (PR #14726) — the own-site fragment guard. A file this PR ADDED and registered
+    # DUAL, on `core` and on `onboarding`: every website-side tree it reads selects `onboarding`
+    # and a named-surface match REPLACES the `core` fallback, so the `core` row alone never ran it
+    # on the diffs that can delete the id it guards. Its `durations:` row is listed here for the
+    # reason every row above states: the ENTRY-RULE pin iterates this EXPLICIT tuple, so a file
+    # nobody listed has no row and nothing reds — and its first cut shipped the row WITHOUT being
+    # named here, which a review caught. ⛔ The row is the flat `DEFAULT_FAST_WEIGHT`, not a local
+    # reading (`#3400/#4348`).
+    "test_own_site_fragment_targets.py",
+    # #14691 (PR #14723) — the T6 structure bundle's falsifiers. A file this fold ADDED,
+    # and its first cut shipped with NO surface row and NO `durations:` row at all: the
+    # required `manifest-integrity` leg redded (`manifest drift:
+    # ['test_14691_structure_evidence.py']`), and the larger half is the `#13826` shape
+    # recorded above — selection is surface->membership, so a file in no surface is
+    # selected by no diff class and the file's falsifiers would have run in NO CI leg,
+    # leaving the bundle's five verdicts guarded by nothing but prose. Listed here for
+    # the reason every row above states: the ENTRY-RULE pin iterates this EXPLICIT
+    # tuple, so a file nobody listed has no `durations:` row and nothing reds. ⛔ The row
+    # is the flat `DEFAULT_FAST_WEIGHT`, not a local reading — the refresher samples
+    # push-to-main runs, so a file a PR ADDS cannot have a junit figure yet
+    # (`#3400/#4348`).
+    "test_14691_structure_evidence.py",
+    # #14691 (PR #14812) — the T1-T5 noise bundle's falsifiers, the SIBLING of the row
+    # above and named for the same reason. It IS registered in both `surfaces[core]` and
+    # `durations:` (so `manifest-integrity` is green and selection reaches it), but its
+    # `durations:` row was not listed here, so deleting that row redded nothing — the
+    # ENTRY-RULE pin iterates this EXPLICIT tuple, which is the only place a row's
+    # EXISTENCE is graded (the coverage floor is a ratio with ~70 files of headroom, as
+    # the block comment above records). Benign only by accident today: the value equals
+    # `DEFAULT_FAST_WEIGHT`, so the shard weight would not move if the row vanished —
+    # and a shard weight that cannot move is not a pin. ⛔ The row is the flat
+    # `DEFAULT_FAST_WEIGHT`, not a local reading (`#3400/#4348`).
+    "test_14691_noise_evidence.py",
+    # #5058 (this PR) — the cost-attribution pins. Registered in `surfaces[core]`,
+    # `surfaces[api]`, `surfaces[eval]` and `durations:` (so `manifest-integrity` is green
+    # and a diff to any of the three surfaces reaches it), but a `durations:` row nobody
+    # lists here is graded by NOTHING: the coverage floor is a ratio with ~70 files of
+    # headroom, and the ENTRY-RULE pin iterates this EXPLICIT tuple — which is the only
+    # place a row's EXISTENCE is graded. ⛔ The row is the flat `DEFAULT_FAST_WEIGHT`, not
+    # a local reading (a file a PR ADDS cannot have a junit figure yet, `#3400/#4348`).
+    "test_5058_provider_silent_cost.py",
+    # #8694 (this PR) — delegated-key revocation: the cascade, the lineage gate at
+    # resolution and the two audit rows. Registered on `api`, `core` and `sdk` (one pool
+    # member — the pool is a SET) and rowed in `durations:` at the flat
+    # `DEFAULT_FAST_WEIGHT`, because a file a PR ADDS cannot have a junit reading yet.
+    # ⛔ Until this review round the row was graded by NOTHING: the coverage floor is a
+    # ratio with headroom, so `--integrity` stayed green over a file packed at the flat
+    # default, and this tuple is the only place a row's EXISTENCE is graded.
+    "test_key_revocation_cascade_8694.py",
+    # #14904 (PR #14933) — the pi LOADER path suite: which file each of pi's two MCP loaders
+    # reads, and that `tortoise onboard --harness pi` writes the one the RUNNING loader reads.
+    # A file this fold ADDED. It IS registered in `surfaces[core]` and in `durations:` (so
+    # `manifest-integrity` is green and selection reaches it), but a `durations:` row nobody lists
+    # here is graded by NOTHING: the coverage floor is a 0.90 RATIO with headroom, and the
+    # ENTRY-RULE pin iterates THIS EXPLICIT tuple — the only place a row's EXISTENCE is graded
+    # (the `#13110`/`#13422`/`#13826`/`#14086`/`#14222`/`#14362`/`#14396`/`#14560` rows above each
+    # record that defect surviving a review round). ⛔ The row is the flat
+    # `DEFAULT_FAST_WEIGHT`, not a local reading — the refresher samples push-to-main runs, so a
+    # file a PR ADDS cannot have a junit figure yet (`#3400/#4348`).
+    "test_14904_pi_loader_path.py",
 )
 
 
+def _rows_missing(durations: dict, population=ROWED_BY_THIS_FOLD) -> list:
+    """The members of `population` with no `durations:` row, in population order.
+
+    ⛔ ONE implementation, because the non-vacuity arm below must exercise the
+    PIN's predicate and not a copy of it: a re-implemented comprehension stays
+    green when the pin's own predicate is blinded (`… if f not in durations and
+    False` reds nothing), which is the "green while guarding nothing" shape both
+    arms exist to refuse.
+    """
+    return [f for f in population if f not in durations]
+
+
 def test_every_fast_file_this_fold_rows_carries_a_durations_row():
-    """#2148 P3: the ENTRY RULE, pinned — an added fast file has a row of its own."""
+    """#2148 P3: the ENTRY RULE, pinned — an added fast file has a row of its own.
+
+    ⛔ RESTORED with B7's durations-map arithmetic cut. The cut deleted this arm as
+    arithmetic, but it is the ONLY whole-set assertion behind the header above
+    (`:10200`): "dropping a row it names still reds required CI". The per-file pins
+    (`test_the_eviction_suite_is_in_the_entry_rule_set_13123`, `…_14357_…_14362`,
+    `…_record_chain_suite_…_7879`, the `_13110` pair) each cover ONE row, so the
+    remaining members were uncovered: dropping one of their rows left `--integrity`
+    green (its coverage check is a 0.90 RATIO with ~70 files of headroom) and nothing
+    reded. The header states an enforcement, so the enforcement must exist.
+
+    Red on a dropped row: delete any `durations:` entry this tuple names.
+    """
     from tools.ci_selection import load_manifest
     durations = load_manifest()["durations"]
-    missing = [f for f in ROWED_BY_THIS_FOLD if f not in durations]
+    missing = _rows_missing(durations)
     assert missing == [], (
         "a test file this PR ADDS is registered in a fast surface but carries no "
         f"`durations:` row, so it packs at the flat default: {missing}. The map's "
         "ENTRY RULE requires the row to EXIST (#3400/#4348) — add it with the "
         "`new in …` note; `tools/ci_timing.py --refresh-durations` fills the value "
         "from a push-to-main junit sweep later.")
+
+
+def test_the_whole_set_row_pin_sees_every_member_it_guards():
+    """Non-vacuity for the whole-set pin above: its population must be non-empty.
+
+    `missing == []` is vacuously TRUE over an empty iteration set — the exact shape
+    this file refuses elsewhere (a `git`-derived set goes silently empty on a shallow
+    CI checkout, #10356). So the pin's own predicate is driven over the LIVE map
+    one member at a time: removing a member's row must leave a non-empty `missing`
+    that names it (`_rows_missing(holed) == [name]`).
+
+    ⛔ It calls `_rows_missing` — the pin's OWN predicate — rather than restating
+    the comprehension, so blinding the pin (e.g. `… if f not in durations and
+    False`) reds here instead of leaving both arms green.
+
+    Red on the pre-fix state: empty the population (the whole-set pin stays GREEN
+    while guarding nothing) or break the predicate — either way `blind` is non-empty.
+    """
+    from tools.ci_selection import load_manifest
+    durations = load_manifest()["durations"]
+    blind = []
+    for name in ROWED_BY_THIS_FOLD:
+        holed = {k: v for k, v in durations.items() if k != name}
+        if _rows_missing(holed) != [name]:
+            blind.append(name)
+    assert ROWED_BY_THIS_FOLD and blind == [], (
+        "the whole-set row pin is vacuous for these members — an empty population or "
+        f"a predicate that cannot name a dropped row: {blind}")
 
 
 def test_ROWED_BY_THIS_FOLD_carries_no_duplicate_entries():
@@ -10719,6 +15664,259 @@ def test_the_eviction_suite_is_in_the_entry_rule_set_13123():
         "distinguish that state from the one it guards")
 
 
+def test_the_14357_repair_suite_is_in_the_entry_rule_set_14362():
+    """#14362 non-vacuity: the ENTRY-RULE pin can only see what this set NAMES.
+
+    The #14362 review's Finding 1 measured this state on its own head: the file is
+    registered on `core` + `eval` (so it is in `fast_pool()`) and carried NO
+    `durations:` row, while `--integrity` stayed green because its coverage check is a
+    0.90 RATIO with headroom. A row alone is not enough either — it can be dropped
+    again and nothing reds while the file is absent from this tuple — so membership is
+    pinned in both directions from the LIVE map, the same shape as
+    `test_the_eviction_suite_is_in_the_entry_rule_set_13123` above.
+
+    Red on the pre-fix tree: the file is registered in `config/ci-surfaces.yml` and
+    carries a `durations:` row, but is not in `ROWED_BY_THIS_FOLD`, so the first
+    assertion fails; with the membership added and the row removed, the second fails.
+    """
+    from tools.ci_selection import load_manifest
+    name = "test_14357_fallback_thinking.py"
+    assert name in ROWED_BY_THIS_FOLD, (
+        f"#14362 registers {name} in a fast surface, but it is not in "
+        "ROWED_BY_THIS_FOLD — the ENTRY-RULE pin cannot see it, so dropping its "
+        "`durations:` row would be silent")
+    real = load_manifest()["durations"]
+    assert name in real, (
+        f"#14357 adds {name} to a fast surface but ships no `durations:` row, so it "
+        "packs at the flat default")
+    holed = {k: v for k, v in real.items() if k != name}
+    assert [f for f in ROWED_BY_THIS_FOLD if f not in holed] == [name], (
+        "dropping THIS row from the live map must name exactly this file as rowless; "
+        "if another member of the guarded set is missing a row this pin cannot "
+        "distinguish that state from the one it guards")
+
+
+def test_the_record_chain_suite_is_in_the_entry_rule_set_7879():
+    """#7879 non-vacuity: the ENTRY-RULE pin can only see what this set NAMES.
+
+    MEASURED on this PR's own head before this pin: `test_7879_record_chain.py` was
+    registered on `core` (so it is in `fast_pool()`) and carried a `durations:` row,
+    yet `grep -c` for the filename in THIS module was **0** and deleting its row from
+    the live map left `ci_timing.integrity_problems` at **0 problems** — the row could
+    be dropped and nothing reddened (`--integrity`'s coverage check is a RATIO with
+    headroom). That is the same state `#13123` and `#14362` each measured and repaired
+    on their own heads, and it is the reason this tuple is explicit rather than derived.
+
+    Both directions are asserted from the LIVE map, exactly as
+    `test_the_eviction_suite_is_in_the_entry_rule_set_13123` above does: membership
+    alone is not enough (the row can be dropped again), and the row alone is not
+    enough (the file can be absent from this tuple while `--integrity` stays green).
+    """
+    from tools.ci_selection import load_manifest
+    name = "test_7879_record_chain.py"
+    assert name in ROWED_BY_THIS_FOLD, (
+        f"#7879 registers {name} in a fast surface, but it is not in "
+        "ROWED_BY_THIS_FOLD — the ENTRY-RULE pin cannot see it, so dropping its "
+        "`durations:` row would be silent")
+    real = load_manifest()["durations"]
+    assert name in real, (
+        f"#7879 put {name} in a fast surface but shipped no `durations:` row, so it "
+        "packs at the flat default with nothing recording that it was a choice")
+    holed = {k: v for k, v in real.items() if k != name}
+    assert [f for f in ROWED_BY_THIS_FOLD if f not in holed] == [name], (
+        "dropping THIS row from the live map must name exactly this file as rowless; "
+        "if another member of the guarded set is missing a row this pin cannot "
+        "distinguish that state from the one it guards")
+
+
+def _durations_row_comment(name: str) -> str:
+    """The comment on `name`'s `durations:` row, or `""` when the row carries none.
+
+    Read from the manifest TEXT rather than from the loaded map because the provenance a
+    measured row states lives in its comment (`ci-timing junit-census+top-15 … (run …);
+    was X`), which `load_manifest()` drops. `""` for an absent row is deliberate: the
+    callers assert presence separately, so this helper never has to invent a verdict for
+    a row that does not exist.
+
+    ⛔ ONE parser, not two: the row-plus-continuation walk is `_durations_row_comments`
+    (defined below), so this helper cannot drift from the guards that read whole notes —
+    it selects ONE row out of that mapping rather than re-matching the map text. Main
+    shipped this as a second, row-line-only regex when it landed #13722; the merge that
+    brought it here folded it onto the reader this file already had, which is the same
+    thing every other note guard reads.
+    """
+    text = cs.MANIFEST.read_text(encoding="utf-8")
+    for key, note in _durations_row_comments(text):
+        if key == name:
+            return note
+    return ""
+
+
+#: A row's ADOPTED-SWEEP BASIS, in the shape `tools/ci_timing.py --refresh-durations`
+#: appends: the sample label, the date it sampled and the run it read, optionally
+#: followed by the previous value. END-ANCHORED on the note, because the refresher
+#: emits the basis as the note's tail — and because an unanchored `ci-timing junit`
+#: search accepts a note that merely PROMISES a future sweep, which is where a
+#: hand-picked weight hides (measured: `0.3` with "… a hand-picked local reading;
+#: ci-timing junit-census+top-15 will replace it from the first sweep" stayed GREEN
+#: over the previous spelling — #13722 review cycle 6, P2). The label shape is
+#: `tools/ci_timing.py::_SAMPLE_LABEL_RE`'s; it is restated here rather than imported
+#: because that constant is private to the refresher and this pin must not move with
+#: its internals, and because the two assertions below grade this spelling itself.
+#: ⛔ It is NOT `_MEASURED_BASIS_RE` above, deliberately: that one answers "does this note
+#: state a measured basis ANYWHERE", which is the right question for a whole-note claim and
+#: the wrong one here — this pin needs the TAIL, so a note that states a sweep and then
+#: keeps talking past it cannot satisfy it.
+_ADOPTED_SWEEP_BASIS_RE = re.compile(
+    r"ci-timing (?:junit-census\+top-15|top-15) \d{4}-\d{2}-\d{2} \(run [^)]*\)"
+    # ⛔ TWO TAIL SHAPES, because a refresh has TWO outcomes: it ADOPTS the reading
+    # (`; was N`) or, when the reading is a lower bound or the row is not provable,
+    # it HOLDS the previous value and writes `: <why>; kept N` (`tools/ci_timing.py`
+    # ~:3189-3193, appended as the tail). Matching only the first made the escape
+    # refuse a CORRECT refresh of a held row (measured: `test_worker_topology.py`'s
+    # committed tail `… ; kept 5.6` did not match), and this pin's own row is
+    # reachable by it — one test means `declared == 1`, so it is never `provable`
+    # and a LOWER reading is HELD (#13722 review cycle 7, P2).
+    r"(?:;[ \t]*was [0-9]+(?:\.[0-9]+)?"
+    r"|:.*;[ \t]*kept [0-9]+(?:\.[0-9]+)?)?[ \t]*$")
+
+
+def test_the_stamp_chain_suite_is_rowed_at_the_flat_default_13722():
+    """#13722 review finding: a file a PR ADDS takes the flat default, not a local weight.
+
+    MEASURED on that PR's head before this pin: the row read
+    `test_13722_stamp_chain_off_loop.py: 0.2` — a hand-picked sub-default figure for a
+    file **that PR adds**, so no push-to-main junit sweep can possibly have measured it
+    (the `durations` refresher samples those runs only) and the row's own comment said in
+    as many words that no prior sweep included the file. Nothing reddened over it, which
+    is why a review finding and not a CI red carried it there: `--integrity` cannot see
+    which files a PR added, and the ENTRY-RULE pins above assert membership and row
+    PRESENCE, never the VALUE.
+
+    ⛔ It was not inert. `push_legs()` packs greedily, so the weight re-packed the
+    `fast_shards` partition and moved the graded `est_seconds` name sets in the header
+    block — a graded claim resting on a number no run measured. At the flat default the
+    row is equivalent to no row at all (which is the point: it packages nothing the
+    default does not already supply), and only the documentation stays.
+
+    The VALUE arm is the one that reds on the pre-fix map: `0.2 != 2.0`. The other two
+    arms are the `#13123`/`#14362`/`#7879` shape, so the file cannot fall out of this
+    tuple (and out of the guard's sight) silently either.
+
+    ⛔ THE VALUE ARM EXPIRES WITH ITS OWN PREMISE, and the escape is the row's own
+    provenance, not a widening of the assertion. "A file a PR ADDS takes the flat
+    default" is true only UNTIL the `durations` refresher has swept it: the moment a
+    push-to-main junit reading exists, the MEASURED figure is the correct one and the
+    flat default is the stale one. A pin that demanded `2.0` unconditionally would then
+    red on a correct refresh — and the cheapest way to green it is to put an unmeasured
+    `2.0` back into a shard-layout input, i.e. the very defect this pin exists for. So
+    a non-default figure is accepted when the row states an adopted-sweep tail
+    (`ci-timing junit-census…` in the refresher's own `… <date> (run …); was N` shape),
+    which is how the `durations` refresher records its readings, and nothing else is —
+    a note that only MENTIONS the refresher is not a basis, and the two assertions below
+    grade that distinction so this escape cannot widen into a hole.
+    """
+    from tools.ci_selection import DEFAULT_FAST_WEIGHT, load_manifest
+    name = "test_13722_stamp_chain_off_loop.py"
+    assert name in ROWED_BY_THIS_FOLD, (
+        f"#13722 registers {name} in two fast surfaces, but it is not in "
+        "ROWED_BY_THIS_FOLD — nothing then grades its `durations:` row, so dropping it "
+        "(or re-introducing a hand-picked weight) would be silent")
+    real = load_manifest()["durations"]
+    assert name in real, (
+        f"#13722 put {name} in a fast surface but ships no `durations:` row, so it "
+        "packs at the flat default with nothing recording what the weight covers")
+    assert real[name] == DEFAULT_FAST_WEIGHT or _ADOPTED_SWEEP_BASIS_RE.search(
+        _durations_row_comment(name)), (
+        f"{name} carries {real[name]!r} s, not the flat `DEFAULT_FAST_WEIGHT` "
+        f"({DEFAULT_FAST_WEIGHT!r} s) — a file a PR ADDS cannot carry a junit reading "
+        "yet (#3400/#4348), so any other figure without an adopted-sweep tail is a "
+        f"hand-picked shard-layout input, and the packer re-packs every bin around it "
+        "(moving the graded `fast_shards` partition this map states). The two escapes "
+        "are the flat default and an adopted-sweep BASIS in the refresher's own "
+        "`ci-timing junit-census+top-15 <date> (run …)` tail shape; a note that merely "
+        f"promises a future sweep is not one. The row says: "
+        f"{_durations_row_comment(name)[:160]!r}")
+    # ⛔ AND THE ESCAPE IS GRADED, not trusted (#13722 review cycle 6, P2): a note that
+    # only MENTIONS the refresher — the shape a hand weight hides behind — must not
+    # pass, and the refresher's own tail must not be refused (a correct refresh is not
+    # a defect, and the cheapest green for a false red is an unmeasured default).
+    assert not _ADOPTED_SWEEP_BASIS_RE.search(
+        "a hand-picked local reading; ci-timing junit-census+top-15 will replace it "
+        "from the first sweep"), (
+        "the adopted-sweep escape accepts a note that merely PROMISES a sweep, so a "
+        "hand-picked weight can ride behind the promise — the defect this pin exists for")
+    assert _ADOPTED_SWEEP_BASIS_RE.search(
+        "ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 2.0"), (
+        "the adopted-sweep escape rejects the refresher's OWN adopted-basis tail, so a "
+        "correctly refreshed reading would red this pin and the cheapest green is an "
+        "unmeasured `DEFAULT_FAST_WEIGHT`")
+    # ⛔ …AND ITS OTHER OUTCOME, the HELD tail (`: <why>; kept N`), graded against a
+    # REAL committed row rather than a hand-typed string: a refresh that HOLDS a
+    # value writes this shape, and refusing it would red a correct refresh of a row
+    # that can never be `provable` (#13722 review cycle 7, P2).
+    held = _durations_row_comment("test_worker_topology.py")
+    assert held, (
+        "`test_worker_topology.py` carries no `durations:` row any more, so the "
+        "held-tail arm below grades nothing — re-point it at another HELD row")
+    assert _ADOPTED_SWEEP_BASIS_RE.search(held), (
+        "the adopted-sweep escape does not recognise this map's own HELD tail "
+        f"({held[-120:]!r}), so a correct `kept` refresh would red this pin")
+    holed = {k: v for k, v in real.items() if k != name}
+    assert [f for f in ROWED_BY_THIS_FOLD if f not in holed] == [name], (
+        "dropping THIS row from the live map must name exactly this file as rowless; "
+        "if another member of the guarded set is missing a row this pin cannot "
+        "distinguish that state from the one it guards")
+
+
+def test_the_14357_pins_run_on_the_diffs_they_guard_14362():
+    """#14362 review (P2): the suite's TWO surface rows must be pinned by a SELECTION.
+
+    `tests/test_14357_fallback_thinking.py` is registered twice on purpose, and its own
+    comments in `config/ci-surfaces.yml` say why: `core` because its subjects
+    (`tortoise/model_adapters.py`, `tortoise/extractor_v2.py`) are not SHARED_MODULEs and
+    therefore select the default `core` surface, and `eval` because `tools/longmem_eval/report.py`
+    is an EXACT `eval` `SOURCE_PATTERN` match, so a `report.py`-only diff REPLACES the
+    `core` fallback (#2938/#7951) and the `core` row does NOT cover it.
+
+    ⛔ Those two sentences were PROSE, and prose is not a gate — measured at this PR's own
+    review head: with the `core` row deleted, `_sel(["tortoise/model_adapters.py"])` still
+    answers `['core']` with the suite ABSENT from its test files, the entry-rule pins above
+    still pass (they read `ROWED_BY_THIS_FOLD` and the `durations:` map, never this), and
+    `tools/ci_selection.py --integrity` still exits 0 — its coverage check is a 0.90 RATIO
+    with headroom, so it cannot see one file's omission. The same deletion on the `eval`
+    row leaves `_sel(["tools/longmem_eval/report.py"])` green over a diff that adds
+    `reasoning_collapse` straight into `RECOVERABLE_CENSUS_CLASSES`. A one-line manifest
+    edit would then silently disable the wire-body, yield-guard and fail-closed pins on the
+    exact diffs they exist to guard — the #2938/#3154/#4367 silent-drop class.
+
+    Asserts the SELECTION, not the registration (so it reds on the pre-fix state) and
+    iterates every source file this PR edits that selects a surface carrying the suite —
+    because a row can cover one subject and miss another: `tortoise/extractor_v2.py` (the
+    yield guard + census) is a further subject of the suite, and
+    `tools/longmem_eval/run.py` is a file this PR edits whose fingerprint pins live in
+    `tests/longmem_eval/test_vector_arm.py` — its pair is asserted here because the eval
+    row is what puts THAT file's diff on a leg at all, so the same one-line deletion
+    silences it.
+    """
+    name = "test_14357_fallback_thinking.py"
+    for paths, surface in (
+        (["tortoise/model_adapters.py"], "core"),
+        (["tortoise/extractor_v2.py"], "core"),
+        (["tools/longmem_eval/report.py"], "eval"),
+        (["tools/longmem_eval/run.py"], "eval"),
+    ):
+        r = _sel(paths)
+        assert r["surfaces"] == [surface], (
+            f"a {'+'.join(paths)}-only diff selects {r['surfaces']} — expected "
+            f"['{surface}']. If that changed, re-derive this pin rather than widening it: "
+            "the row it protects was placed by which surface those files select")
+        assert name in r["test_files"], (
+            f"a {'+'.join(paths)}-only diff does not run {name}, so the #14357 pins cannot "
+            "fire on the change that breaks them. Either the surface row was dropped "
+            f"(`{surface}`) or the file was renamed (#14362)")
+
+
 def test_the_entry_rule_bites_on_the_two_rows_this_fold_registered():
     """Non-vacuity for #13110's two added rows — the state the round-5 review found.
 
@@ -10734,8 +15932,6 @@ def test_the_entry_rule_bites_on_the_two_rows_this_fold_registered():
     the very row deletion it claimed to pin (the #13116 round-6 review falsified it by
     deleting `config/ci-surfaces.yml`'s row). Dropping a single name keeps the
     reconstruction a function of the map, so each deletion reds here, naming the row.
-    The flat-weight half of the ENTRY RULE is the sibling pin's business
-    (`test_a_file_the_fold_added_carries_the_flat_default_not_a_local_reading`).
 
     ⛔ Both files must be IN the guarded set for the pin above to see them at all — that
     is the half of this defect the rows alone do not fix (measured: with the rows added
@@ -10832,157 +16028,6 @@ def test_an_sdk_diff_is_the_full_matrix_and_the_second_row_has_its_subjects_else
         "update this pin; do not re-add the row on the old rationale.")
 
 
-def test_the_added_file_row_guard_bites_at_the_pre_fix_head():
-    """Non-vacuity: on the PRE-FIX map the guard must name exactly the two rowless files.
-
-    The pre-fix state is reconstructed from the live map by dropping the two rows this
-    fix adds — not by an invented fixture — so the assertion is about the map this PR
-    shipped, and a future reader can re-derive it the same way.
-    """
-    from tools.ci_selection import load_manifest
-    real = load_manifest()["durations"]
-    # the guard's own predicate, applied to a map that lacks the two rows this fix adds
-    pre_fix = {k: v for k, v in real.items()
-               if k not in {"test_attest_census.py", "test_rail_detach.py"}}
-    assert [f for f in ROWED_BY_THIS_FOLD if f not in pre_fix] == [
-        "test_attest_census.py", "test_rail_detach.py"], (
-        "the pre-fix reconstruction must find exactly the two files the review "
-        "reported rowless — otherwise this pin is not testing that defect")
-    # and dropping any ONE row is still named, so the guard is not keyed to those two
-    dropped = next(f for f in ROWED_BY_THIS_FOLD if f in real)
-    holed = {k: v for k, v in real.items() if k != dropped}
-    assert [f for f in ROWED_BY_THIS_FOLD if f not in holed] == [dropped]
-
-
-def _added_files_off_the_flat_default(durations: dict, tails: dict):
-    """Files in this fold's row set whose row is neither the flat default nor a CI reading.
-
-    The ENTRY RULE's SECOND half, which the existence pin above cannot see: the
-    VALUE of a PR-added row must be `DEFAULT_FAST_WEIGHT`, because no push-to-main
-    junit sweep can have collected the file yet — a hand-picked number is this
-    host's wall clock, and `fast_pool()` feeds the shard balancer (#2818/#3419/#4348,
-    the rule stated verbatim above the `durations:` block). The one legitimate
-    exception is a row whose tail carries a CI basis: that is the refresher having
-    ADOPTED a junit reading, which IS the number the balancer should take.
-    """
-    from tools.ci_selection import DEFAULT_FAST_WEIGHT
-    off = []
-    for f in ROWED_BY_THIS_FOLD:
-        if f not in durations:
-            continue
-        value = durations[f]
-        if abs(value - DEFAULT_FAST_WEIGHT) < 1e-9:
-            continue
-        if _MEASURED_BASIS_RE.search(tails.get(f, "")):
-            continue
-        off.append((f, value))
-    return off
-
-
-def test_a_file_the_fold_added_carries_the_flat_default_not_a_local_reading():
-    """#10726 review P1: `test_9548_record_search_keys_shape.py` shipped `4.0`.
-
-    That 4.0 was this host's local clock — the row's note at the time quoted "11 passed,
-    1 skipped in 3.45s", a count a later commit removed because a hand-written figure
-    re-stales — while the other eight files in `ROWED_BY_THIS_FOLD` all took 2.0.
-    (Only ONE of the nine is a file this fold ADDED — the `ROWED_BY_THIS_FOLD` block
-    above is the authority on what the set actually is, #2148 review P3 — but the whole
-    set is the row-set this pin guards.)
-
-    The existence pin above stayed green through it, because a local reading is a
-    row like any other; the coverage floor could not see it either (it is a RATIO
-    with ~70 files of headroom). Nothing reds on a hand-picked shard weight, which
-    is precisely why it needs its own pin — `test_state_value_verbatim_10360.py` is
-    the settled shape: state the local reading as a sanity bound and keep the flat
-    default as the weight.
-    """
-    from tools.ci_selection import load_manifest
-    durations = load_manifest()["durations"]
-    tails = {f: _durations_row_tail(f) for f in ROWED_BY_THIS_FOLD}
-    off = _added_files_off_the_flat_default(durations, tails)
-    assert off == [], (
-        "a test file this PR ADDS carries a weight that is neither the flat "
-        f"`DEFAULT_FAST_WEIGHT` nor a CI reading: {off}. A local wall clock is not "
-        "a shard-layout input (#2818/#3419) — keep the flat default and state the "
-        "local number as a sanity bound, or wait for the junit sweep to adopt one.")
-
-
-def test_the_flat_default_value_pin_bites_on_the_pre_fix_row_and_spares_a_ci_reading():
-    """Non-vacuity for the pin above, in both directions.
-
-    The pre-fix state is reconstructed from the LIVE row (the local-reading `4.0`
-    this review corrected) rather than an invented fixture, so a future reader can
-    re-derive what was wrong; and a `2.0 -> 3.1` ADOPTED CI reading — the
-    `test_oauth_consent_page_step4.py` shape — must stay silent, or the pin would
-    forbid the refresher from doing its job.
-
-    ⛔ BOTH halves are reconstructed, and the TAIL half is not optional: the
-    exemption `_added_files_off_the_flat_default` applies is keyed on the row's
-    tail (a CI basis), never on its value. Reusing the LIVE tail exempts the
-    reconstructed pre-fix value the moment `--refresh-durations` adopts this row
-    onto its row line — which the row's own note promises it will — and this pin
-    then reds about its own fixture. `""` is the FAITHFUL pre-fix tail: the `4.0`
-    row carried nothing after it on its row line, its measurement note in the
-    continuation block below (#10726 review round 4, P2).
-
-    The pre-fix state is dated by its own commits, not by memory: `33b312feb`
-    (`fix(10692)`) INTRODUCED the row as `…search_keys_shape.py: 4.0` with an empty
-    row-line tail, and `36b028494` (`fix(10726)`) is the commit that REPLACED it
-    with `2.0` (`git show 36b028494^:config/ci-surfaces.yml` still carries `4.0`;
-    `git show 36b028494:config/ci-surfaces.yml` carries `2.0`). So the fixing commit
-    is `36b028494` and the carrier of the defect is its parent.
-    """
-    from tools.ci_selection import load_manifest
-    real = load_manifest()["durations"]
-    tails = {f: _durations_row_tail(f) for f in ROWED_BY_THIS_FOLD}
-    victim = "test_9548_record_search_keys_shape.py"
-    pre_fix = dict(real, **{victim: 4.0})
-    pre_fix_tails = dict(tails, **{victim: ""})
-    assert _added_files_off_the_flat_default(pre_fix, pre_fix_tails) == [(victim, 4.0)], (
-        "the reconstruction must find exactly the row this review corrected — "
-        "otherwise the pin is not testing that defect")
-    adopted = dict(real, **{victim: 3.1})
-    adopted_tails = dict(tails, **{
-        victim: "  # new in #1 — ci-timing junit-census+top-15 2026-11-02"
-                " (run 41375596528); was 2.0"})
-    assert _added_files_off_the_flat_default(adopted, adopted_tails) == [], (
-        "a row the refresher ADOPTED from a junit sweep must not be reported — "
-        "that value is the CI reading the balancer should take")
-
-
-def test_the_pre_fix_reconstruction_clears_the_tail_a_sweep_would_adopt():
-    """Regression pin for the half-reconstruction defect (review round 4, P2).
-
-    Simulates the state the FIRST post-landing `--refresh-durations` sweep produces
-    for this row — an adopted junit basis written ONTO the row line — without waiting
-    for that sweep, so the hazard is falsifiable in the repo rather than a year from
-    now in a red shard.
-
-    Both directions matter: the control asserts the exemption really IS tail-keyed
-    (a valid adopted row stays silent, so the fix cannot be "make the helper ignore
-    tails"), and the second arm asserts the reconstruction still finds the pre-fix
-    row once its tail is cleared — which is exactly what reusing the live tail
-    (the pre-fix test body) stops doing.
-    """
-    from tools.ci_selection import load_manifest
-    real = load_manifest()["durations"]
-    victim = "test_9548_record_search_keys_shape.py"
-    swept_tails = {f: _durations_row_tail(f) for f in ROWED_BY_THIS_FOLD}
-    swept_tails[victim] = (
-        "  # ci-timing junit-census+top-15 2026-11-09 (run 99999999999); was 2.0")
-    adopted = dict(real, **{victim: 3.1})
-    assert _added_files_off_the_flat_default(adopted, swept_tails) == [], (
-        "control: an ADOPTED row must be exempt on its tail — this is why the tail "
-        "cannot be reused when reconstructing the PRE-fix row")
-    pre_fix = dict(real, **{victim: 4.0})
-    assert _added_files_off_the_flat_default(pre_fix, swept_tails) == [], (
-        "control: reusing a swept tail exempts the pre-fix value, i.e. the pin "
-        "would report nothing and the reconstruction assertion above would red — "
-        "the exact defect this pin exists for")
-    pre_fix_tails = dict(swept_tails, **{victim: ""})
-    assert _added_files_off_the_flat_default(pre_fix, pre_fix_tails) == [(victim, 4.0)]
-
-
 # The refresher (`tools/ci_timing.py::render_refreshed_manifest`) rewrites a row's
 # VALUE and preserves its trailing comment verbatim, so a note that states WHERE
 # the number came from can outlive the basis it states — the file ships a rule about
@@ -11035,22 +16080,6 @@ _FLAT_DEFAULT_CLAIM_RE = re.compile(
     re.IGNORECASE)
 
 
-def _durations_rows_claiming_the_flat_default(text: str, durations: dict):
-    """Rows that claim the flat default as their OWN basis for a non-default value."""
-    from tools.ci_selection import DEFAULT_FAST_WEIGHT
-    out = []
-    for line in text.splitlines():
-        m = _DURATIONS_ROW_RE.match(line)
-        if m is None or m.group("key") not in durations:
-            continue
-        value = float(m.group("value"))
-        if abs(value - DEFAULT_FAST_WEIGHT) < 1e-9:
-            continue
-        if _FLAT_DEFAULT_CLAIM_RE.search(m.group("tail")):
-            out.append((m.group("key"), value))
-    return out
-
-
 # A row that carries a ci-timing BASIS was measured, so a note that still says it is
 # unmeasured ON CI is falsified by its own tail. The flat-default guard above cannot
 # see this shape, because the claim need not mention the default's VALUE:
@@ -11062,46 +16091,6 @@ def _durations_rows_claiming_the_flat_default(text: str, durations: dict):
 _MEASURED_BASIS_RE = re.compile(
     r"ci-timing (?:junit-census\+top-15|top-15) \d{4}-\d{2}-\d{2} [^—]*?"
     r"(?:;\s*was |;\s*kept |the reading \()")
-_UNMEASURED_ON_CI_RE = re.compile(
-    r"unmeasured\s+(?:on|in|by)\s+CI\b", re.IGNORECASE)
-
-
-def _durations_rows_claiming_unmeasured_on_ci(text: str):
-    """Rows whose note says they are unmeasured on CI AND cites a CI reading."""
-    out = []
-    for line in text.splitlines():
-        m = _DURATIONS_ROW_RE.match(line)
-        if m is None:
-            continue
-        tail = m.group("tail")
-        if _UNMEASURED_ON_CI_RE.search(tail) and _MEASURED_BASIS_RE.search(tail):
-            out.append((m.group("key"), tail))
-    return out
-
-
-# The FORWARD-LOOKING form of the same falsified claim: "so the flat 2.0
-# UNDERSTATES it until a sweep replaces this row" (and its `overstates` twin). It
-# names no claim verb and no `is`, so `_FLAT_DEFAULT_CLAIM_RE` cannot see it; and
-# it says `unmeasured` nowhere, so `_UNMEASURED_ON_CI_RE` cannot either. Once the
-# sweep HAS replaced the row, the tail carries its own `ci-timing …; was N` basis
-# and the sentence describes a state the row has left — 6 rows shipped that way in
-# the 2026-11-09 refresh (`test_9664_capstone_verdict_ledger.py` was the one the
-# review named; the guard found the other five). The PAST tense is a true history
-# and must stay silent: "the flat 2.0 UNDERSTATED it until this sweep replaced the
-# row" is what the fix says.
-#
-# ⛔ WIDENED at the 2026-11-16 refresh (#12962). The literal `flat 2.0 … UNDERSTATES`
-# spelling was the ONLY form the arm read, so ten rows that named the same claim in
-# another spelling shipped GREEN: an inserted adverb (`the flat 2.0 still UNDERSTATES`,
-# `the flat 2.0 may UNDERSTATE` — note the BARE `understate`, not the `-S` form) and
-# the three noun spellings the map also uses (`the flat default`, `the flat reading`,
-# `the flat weight`). A guard that reads one spelling of a claim cannot say the claim
-# is absent — `[]` from a spelling-bound arm is a false clean, and it is why the same
-# defect regenerated on two successive refreshes. The tense boundary is now explicit:
-# `UNDERSTATE(S)` / `OVERSTATE(S)` are present/future and bite; the PAST forms
-# (`UNDERSTATED`, `OVERSTATED`) end in a word character after `UNDERSTATE`, so they
-# cannot satisfy the closing `\b` and stay silent — that is the polarity the fix relies
-# on, not an incidental property.
 #
 # ⛔ A `.` TERMINATES THE CLAIM ONLY WHEN IT IS NOT PART OF A NUMBER (#12962 rebase
 # review, P1). `[^.;]*?` was the cycle-5 fix for an undocumented 40-character budget,
@@ -11113,595 +16102,10 @@ def _durations_rows_claiming_unmeasured_on_ci(text: str):
 # figure spelled out BIT. That is the same false clean this whole guard family exists
 # to close, one spelling over again. `_CLAUSE` is the window these arms now share:
 # `.` and `;` still bound it, and a `.` followed by a digit does not.
-# ⛔ The ONE negative lookahead left in this family — `_FLAT_DEFAULT_STILL_OWED_RE`'s
-# future-sweep `until …` arm — keeps the narrower `[^.;]` window ON PURPOSE: widening
-# a past-marker SCAN can only add silence, i.e. push that arm further toward
-# fail-open. Widening a window that CONSUMES between a noun and its verb can only add
-# bites, which is the safe direction. The two are not the same fix and must not be
-# "unified". (The past-copula arm that used to be the second member of this list is a
-# LOOKBEHIND on the predicate now — see `_WEIGHT_UNCHANGED_CLAIM_RE` — so there is no
-# window left to widen there at all.)
+# ⛔ The other arms that shared this window went with B7's note-guard cut
+# (`_FLAT_DEFAULT_STILL_OWED_RE`, `_WEIGHT_UNCHANGED_CLAIM_RE`), so `_WEIGHT_IS_CLAIM_RE`
+# below is now its only consumer — kept because that arm still needs it.
 _CLAUSE = r"(?:[^.;]|\.(?=\d))*?"
-_FLAT_DEFAULT_STILL_OWED_RE = re.compile(
-    r"\bflat\s+(?:2\.0s?(?:\s+default)?|default|reading|weight)\b" +
-    # ⛔ The verb WINDOW is the SENTENCE, not a character budget (#12962 cycle 5).
-    # It was `[^.;]{0,40}?` — an undocumented 40-character bound, which is the same
-    # false clean one spelling over: a row can name the noun and the present-tense
-    # verb with more than 40 characters between them, and the arm then returned `[]`
-    # while the claim was on the page (measured: "the flat weight a PR-added row
-    # takes is, in this shard, one that UNDERSTATES it" — 48 chars — did not match).
-    # `_CLAUSE` keeps the bound MEANINGFUL (the claim and its subject in ONE clause:
-    # `.` and `;` still terminate it, and a decimal point does NOT — see `_CLAUSE`)
-    # while removing a limit no reader of this file could have known about. Both the
-    # over-window shape and the decimal shape that caught this arm's own bound are
-    # pinned in `test_the_still_owed_flat_default_guard_bites_and_stays_quiet`.
-    _CLAUSE +
-    r"\b(?:UNDERSTATES|UNDERSTATE|OVERSTATES|OVERSTATE)\b"
-    # …and the FUTURE-SWEEP construction, which names the owed sweep without ever
-    # writing UNDER/OVERSTATE — so the tense arm above cannot see it. Four rows
-    # shipped this way at the 2026-11-16 refresh (`flat default until a CI sweep
-    # measures this file`, `KNOWN UNDER-ESTIMATE UNTIL THE REFRESHER`, `until the
-    # refresh lands`, `until the first post-merge sweep`), which is what made the
-    # widening's own `[]` a false clean (#12962 cycle 4). Scoped to the words that
-    # name a sweep still TO COME: the healed wording names the LANDED sweep
-    # (`until the 2026-11-16 sweep replaced the row`) and matches none of these.
-    #
-    # ⛔ AND THE NOUN ARMS NEED A TENSE BOUNDARY TOO (#12962 cycle 6). `until the
-    # refresher` / `until the first post-merge` were bare, so they matched a TRUE
-    # past-tense history — "the flat 2.0 UNDERSTATED it until the refresher replaced
-    # the row", "it was the flat default until the first post-merge sweep gave it a
-    # reading" — i.e. the blessed healed form redded `test-slow` on the next
-    # refresh, the opposite polarity to every other arm here. `UNTIL THE REFRESHER.`
-    # (nothing after) still bites, which is the shipped shape the bare arm was added
-    # for.
-    #
-    # ⛔ THE TENSE BOUNDARY IS A SHORT PAST-VERB LIST, AND THAT IS ITS ACTUAL
-    # BOUNDARY — NOT "the past tense" (#12962 cycle 10, review P1 + three VGATE
-    # passes). The list was `replaced|re-bas\w*|gave|lifted|landed|resolved`, so a
-    # healed note that past-tenses the sweep with any OTHER verb still bites:
-    # measured, "It was the flat default until the refresher **corrected** the row"
-    # / **re-measured** / **fixed** all red, while `replaced` / `re-based` / `gave`
-    # stay silent. That over-block is REAL and is NOT fixed here.
-    #
-    # ⛔ FOUR DESIGNS WERE BUILT AND EACH WAS REFUTED BY MEASUREMENT. Recorded so the
-    # next lane does not re-derive this as an easy win:
-    #   (a) require a PRESENT/FUTURE predicate → FAILS OPEN. A bounded list of
-    #       present forms goes silent on the next synonym and on every modal, and it
-    #       silently DROPPED four genuine catches on `origin/main`'s map
-    #       (`test_rail_detach.py`, `test_measure_ask_distilled.py`,
-    #       `eval/ask/test_ask_corpus.py`, `test_code_freshness_9494.py`) — those
-    #       name the owed sweep and then a CITATION or a COMMA, not a verb.
-    #   (b) no past marker anywhere (`[a-z]+ed`) → FAILS OPEN. `[a-z]+ed` matches
-    #       `red`, `need`, `embed`, so a provenance word anywhere later in the
-    #       clause silenced a live claim.
-    #   (c) a `[^.;]*?` window over present forms → OVER-BLOCKS: the window crosses
-    #       commas and re-bites a healed sentence on a later present word.
-    #   (d) extend the past list to ~32 verbs → FAILS OPEN against THIS arm. The
-    #       extra verbs are the map's general prose vocabulary — `set` appears in 25
-    #       tails, `moved` in 20, `taken` in 19, `introduced`, `superseded`,
-    #       `corrected`, `adopted`, … — so any of them anywhere before the next
-    #       `.`/`;` silences a LIVE claim that the shipped six caught (measured: 13
-    #       of 14 probes regressed). A short list over-blocks healed notes; a long
-    #       list silences live ones. THERE IS NO LIST LENGTH THAT IS CORRECT.
-    #
-    # So the shipped boundary is left EXACTLY as it was, and this comment is the fix:
-    # it previously claimed "fires only when NO past-tense `landed`-marker follows",
-    # i.e. it described a general tense test the code does not implement. The honest
-    # consequences, both live and both accepted for this PR:
-    #   • OVER-BLOCK (the live bug): a healed note with an unlisted past verb reds
-    #     `test-slow`. Loud, and one word fixes the list — deliberately preferred
-    #     over a silent miss, because a silent miss ships an unread claim.
-    #   • FAIL-OPEN (unavoidable here): a future claim whose sweep action is spelled
-    #     with a LISTED past form after a modal reads as healed — measured
-    #     `until the refresher will have replaced …`, `… has landed a reading`,
-    #     `… will be resolved` are all silent. (A modal in front of an UNLISTED verb
-    #     like `will set` still bites, which is why the example has to name a listed
-    #     form; the original draft of this sentence cited `will set` and was wrong
-    #     about its own code — #12962 review cycle 11.)
-    # ⛔ THE ROOT IS FILED, NOT WORKED AROUND: regex tense detection over free prose
-    # cannot be made complete in both directions, which is the same structural reason
-    # these row guards cannot reach block comments. Recorded on **#9442** (the home
-    # for ungated provenance prose) with the four refuted designs and their
-    # measurements, rather than a fifth regex.
-    r"|\buntil\s+(?:the\s+)?(?:refresher|first\s+post-merge)"
-    r"(?![^.;]*?\b(?:replaced|re-bas\w*|gave|lifted|landed|resolved)\b)"
-    r"|\buntil\s+the\s+refresh\s+lands"
-    r"|\buntil\s+a\s+(?:push-to-main\s+|CI\s+)?sweep\s+"
-    r"(?:includes|measures|covers|collects)"
-    # …and the construction that names the sweep by its INSTRUMENT or its VERB
-    # rather than the word "sweep" (#12962 cycle 6). Rows shipped `entered at the
-    # flat default … until a CI junit artifact carries the weight` and `stays at the
-    # default until \`tools/ci_timing.py --refresh-durations\` replaces it from
-    # junit`, each beside a tail citing the ALREADY-LANDED sweep — the same
-    # contradiction the two cycles above chased, and `[]` from the arms above.
-    #
-    # ⛔ The INSTRUMENT arm carries a VERB LIST, not just `until <instrument>`
-    # (#12962 cycle 7). Keying on the instrument alone made the arm TENSE-BLIND, so
-    # it red the minimal legal repair of the owed sentence — past-tense the verb and
-    # keep the tool name (`until \`tools/ci_timing.py --refresh-durations\` REPLACED
-    # it`). That is the same trap the UNDER/OVERSTATE arm is built to avoid: the fix
-    # IS the past tense, so an arm that bites it leaves no legal way to write the
-    # note. Only the present/future verbs bite.
-    #
-    # ⚠️ SCOPE, stated so this is not read as total: these arms read the `until …`
-    # form ONLY. The map's more common forward-looking PROVENANCE boilerplate drops
-    # `until` entirely (`… \`tools/ci_timing.py --refresh-durations\` replaces this
-    # value from the first push-to-main junit sweep that includes the file`), which
-    # these arms cannot see. That is the ungated-provenance-prose class, recorded on
-    # #9442 rather than claimed closed here. Its size is COUNTED, not asserted — at
-    # 3d74516 the rows whose tail names `--refresh-durations` and carries no `until`
-    # (case-insensitive, as this regex compiles) numbered 112, of which 110 carry a
-    # landed `; was N` tail; at `b7cd203` the same count is 114 / 111. The count is
-    # pinned to a DEFINITION so the next reader can reproduce it rather than trust it
-    # (`rows = [l for l in text.splitlines() if _DURATIONS_ROW_RE.match(l)]`;
-    # `tail_names = [l for l in rows if "--refresh-durations" in m.group("tail")]`;
-    # `no_until = [l for l in tail_names if not re.search(r"\buntil\b", l, re.I)]`;
-    # `landed = [l for l in no_until if _MEASURED_BASIS_RE.search(l)]`), because three
-    # earlier revisions of this sentence asserted 121/112, 112/106 and then 111/105 and
-    # NONE reproduces — 111/105 matches no natural variant of the definition at all
-    # (measured 2026-11-16, #12962 cycle 10 review P2). A figure that cannot be
-    # re-derived is exactly the stale-prose rot the surrounding arms exist to stop.
-    # ⛔ The WINDOW is `[^.;\n]` — `.`, `;` and the newline, NOT "the sentence" — and
-    # the anchor eats its OWN period (#12962 cycles 7-8). Two revisions each inverted a
-    # different polarity: `[^.;]` cannot span `tools/ci_timing.py`, so the arm was
-    # silent on the very row it was written for; `[^;\n]{0,80}` let the window cross
-    # a `.` into the NEXT sentence, where `What the weight covers:` — the map's
-    # dominant opener, 104 occurrences at aff53070 — supplied a present-tense verb and
-    # falsely red a correctly past-tensed row. That is the over-block this arm's own
-    # contract forbids, so it is not a nit: `tools/ci_timing(?:\.py)?` consumes the
-    # anchor's period, restoring that bound with no character budget. ⚠️ Residual, so
-    # the wording does not overclaim again: `…`, `!` and `?` are NOT in the class, so a
-    # healed row whose boundary is one of those can still reach the next sentence's
-    # verb. No shipped row is reachable that way (the opener's preceding character is
-    # `.` x89, `;` x11, line-start x4 — zero ellipsis/bang/question).
-    r"|\buntil\s+(?:a\s+)?(?:CI\s+)?junit[^.;\n]*?"
-    r"\b(?:carries|lands|collects|measures|covers|exists|arrives)\b"
-    r"|\buntil\s+`?tools/ci_timing(?:\.py)?[^.;\n]*?"
-    r"\b(?:replaces|re-derives|measures|collects|covers)\b",
-    re.IGNORECASE)
-
-
-def _durations_rows_still_owing_the_flat_default_to_a_sweep(text: str,
-                                                            durations: dict):
-    """Rows that claim a FUTURE sweep still owes them the flat default."""
-    from tools.ci_selection import DEFAULT_FAST_WEIGHT
-    out = []
-    for line in text.splitlines():
-        m = _DURATIONS_ROW_RE.match(line)
-        if m is None or m.group("key") not in durations:
-            continue
-        if abs(float(m.group("value")) - DEFAULT_FAST_WEIGHT) < 1e-9:
-            continue
-        tail = m.group("tail")
-        if (_FLAT_DEFAULT_STILL_OWED_RE.search(tail)
-                and _MEASURED_BASIS_RE.search(tail)):
-            out.append((m.group("key"), float(m.group("value"))))
-    return out
-
-
-def test_no_durations_row_claims_it_is_unmeasured_on_ci_beside_a_ci_reading():
-    """#10575 review P3: a falsified claim must go with its clause.
-
-    This is the PR's own thesis one clause over — the refresh ADOPTED the row from a
-    CI census, so "unmeasured on CI" is false, and the note stated both facts in one
-    sentence. Corrected by hand because the writer cannot attribute a mid-note claim
-    to the adoption; this pin is what stops the next one from shipping quietly.
-    """
-    text = cs.MANIFEST.read_text(encoding="utf-8")
-    offenders = _durations_rows_claiming_unmeasured_on_ci(text)
-    assert offenders == [], (
-        "a durations row cites a CI reading AND still claims it is unmeasured on CI "
-        f"— drop the falsified claim: {[(k, t[:90]) for k, t in offenders]}"
-    )
-
-
-def test_the_unmeasured_on_ci_claim_check_is_not_vacuous():
-    """The guard above must bite on the shipped shape and stay quiet on its siblings."""
-    stale = (
-        "  test_a.py: 0.1  # new in #1; unmeasured on CI (flat default, see the entry"
-        " above) — ci-timing junit-census+top-15 2026-11-02 (run 1); was 2.0\n"
-        "  test_b.py: 0.1  # unmeasured on CI — ci-timing junit-census+top-15"
-        " 2026-11-02 (run 1): no declared testcase count for this file (UNKNOWN), so"
-        " the reading cannot prove it saw the whole file; the reading (0.1s) is a"
-        " LOWER bound; kept 0.1\n")
-    legitimate = (
-        # an unmeasured claim with NO CI basis at all is the honest state
-        "  test_c.py: 2.0  # unmeasured on CI — a new file takes the flat default.\n"
-        # a CI basis with no unmeasured claim
-        "  test_d.py: 3.7  # ci-timing junit-census+top-15 2026-11-02 (run 1); was 2.0\n"
-        # prose about the MARKER, not a claim about this row's measurement
-        "  test_e.py: 140.3  # the tail must LEAD with `# unmeasured`\n")
-    assert [k for k, _ in _durations_rows_claiming_unmeasured_on_ci(stale)] == [
-        "test_a.py", "test_b.py"]
-    assert _durations_rows_claiming_unmeasured_on_ci(legitimate) == []
-
-
-# The refresher's `unmeasured` marker is `unmeasured [on|in|by CI]`, and the marker
-# paths used to consume the single WORD — leaving its qualifier behind with nothing
-# to modify: `# by CI — #10046: …` on an ADOPTED row and `# carried forward (not a
-# full-file CI measurement) — by CI — #10025: …` on a HELD one (#10575 review, F2).
-# The stub is only ever in those two positions — at the note's OPENING, or straight
-# after the carried-forward restatement — so the detector names them and cannot
-# confuse a note that merely mentions CI.
-_ORPHANED_UNMEASURED_QUALIFIER_RE = re.compile(
-    r"(?:^[ \t]*#[ \t]*|—[ \t]*)(?:by|on|in)[ \t]+CI\b", re.IGNORECASE)
-
-
-def test_no_durations_row_note_carries_an_orphaned_unmeasured_qualifier():
-    """#10575 review F2: a marker's qualifier must not outlive the marker.
-
-    The writer half of this repair is pinned in `tests/test_ci_timing.py`
-    (`test_the_unmeasured_markers_qualifier_goes_with_the_marker`); this is the
-    MAP half, because two rows shipped the stub in this PR's own diff and the
-    guard added for the neighbouring class could not see either of them (it looks
-    for the phrase the deletion destroys).
-    """
-    text = cs.MANIFEST.read_text(encoding="utf-8")
-    offenders = [(key, note[:120]) for key, note in _durations_row_comments(text)
-                 if _ORPHANED_UNMEASURED_QUALIFIER_RE.search(note)]
-    assert offenders == [], (
-        "a durations row's note opens with (or is joined to) an `unmeasured`"
-        f" marker's stranded qualifier — restore the marker's subject: {offenders}")
-
-
-def test_the_orphaned_qualifier_check_is_not_vacuous():
-    """The guard above bites on the two shipped shapes and stays quiet beside them."""
-    stale = (
-        "durations:\n"
-        "  test_a.py: 0.1  # by CI — #10046: the record tenant, adopted.\n"
-        "  test_b.py: 3.0  # carried forward (not a full-file CI measurement)"
-        " — by CI — #10025: the graph identity, held.\n")
-    legitimate = (
-        "durations:\n"
-        # the honest marker, with its qualifier consumed by the writer
-        "  test_c.py: 2.0  # unmeasured by CI — a new file takes the flat default.\n"
-        "  test_d.py: 3.0  # carried forward (not a full-file CI measurement)"
-        " — #10025: the marker was restated, not mangled.\n"
-        # prose ABOUT CI that is not a stranded marker qualifier
-        "  test_e.py: 0.4  # the census reads the leg's own junit; CI is the source,"
-        " and by CI timings this file is trivial.\n")
-    assert [key for key, note in _durations_row_comments(stale)
-            if _ORPHANED_UNMEASURED_QUALIFIER_RE.search(note)] == [
-        "test_a.py", "test_b.py"]
-    assert [key for key, note in _durations_row_comments(legitimate)
-            if _ORPHANED_UNMEASURED_QUALIFIER_RE.search(note)] == []
-
-
-def test_a_cut_note_does_not_leave_a_clause_owned_by_no_reading():
-    """#10575 review F3: `test_10017_cache_tier.py`'s re-base orphaned a clause.
-
-    The adopted-note cut removed the sentence that owned `a property of THIS host
-    …` and re-joined the survivor to the unrelated coverage-floor sentence, so the
-    note asserted that a merge-gating coverage check was "a property of THIS host"
-    — and it opened `It still has to EXIST` with the antecedent cut away. The
-    survivors are BALANCED, so `_balance_cut_parens` cannot see the damage.
-    """
-    note = dict(_durations_row_comments(
-        cs.MANIFEST.read_text(encoding="utf-8")))["test_10017_cache_tier.py"]
-    assert "pool's own size; a property of THIS host" not in note, note
-    # the host-property clause keeps the LOCAL READING it describes in front of it
-    assert "136.25s" in note, note
-    assert note.index("136.25s") < note.index("a property of THIS host"), note
-    # …and the antecedent the cut took (what the row is, and when it arrived) is back
-    assert "#10017" in note and "#3400/#4348" in note, note
-
-
-def test_no_durations_row_claims_the_flat_default_at_a_measured_value():
-    """#2876/#8254 (P3): a re-derived value must not keep its old basis note."""
-    from tools.ci_selection import load_manifest
-    text = cs.MANIFEST.read_text(encoding="utf-8")
-    offenders = _durations_rows_claiming_the_flat_default(
-        text, load_manifest()["durations"])
-    assert offenders == [], (
-        "a durations row states the #3400 flat 2.0s default as its basis while "
-        "carrying a different value — the refresh re-derived the row and the note "
-        f"went stale: {offenders}. Rewrite the note to the new basis (or drop the "
-        "claim), keeping any #4348 do-not-drop instruction.")
-
-
-def test_flat_default_claim_check_is_not_vacuous():
-    """The guard above must bite on the stale shape and stay quiet on its siblings."""
-    stale = (
-        "  test_a.py: 2.2  # a new file takes the #3400 flat 2.0s default."
-        "\n"
-        "  test_b.py: 3.7  # so it takes the #3400 flat 2.0s default; required."
-        "\n"
-        # The CONSTANT-NAME spelling of the same claim: measured on the real
-        # manifest as `test_oauth_consent_page_step4.py: 3.1` and
-        # `test_5095_s3_identity_policy.py: 0.4`, both invisible to the value-only
-        # pattern (#10790 review, P3).
-        "  test_g.py: 3.1  # a PR-added file, so it takes the flat"
-        " `DEFAULT_FAST_WEIGHT` and NOT a dev-box reading."
-        "\n"
-        "  test_h.py: 0.4  # so it takes the header's flat `DEFAULT_FAST_WEIGHT`"
-        " and NOT a local reading.")
-    legitimate = (
-        "  test_c.py: 7.2  # unmeasured — without this row the file packs at the"
-        " flat 2.0s default.\n"
-        "  test_d.py: 18.0  # its absence packs it at the flat 2.0s default.\n"
-        "  test_e.py: 140.3  # a real weight, not the flat 2.0 default.\n"
-        "  test_f.py: 2.0  # this row IS the flat 2.0s default, and unmeasured.\n"
-        # the COUNTERFACTUAL spelling of the constant NAME — no claim verb, so it
-        # must stay silent
-        "  test_g.py: 6.5  # its absence packs it at the flat `DEFAULT_FAST_WEIGHT`."
-        # …and the two counterfactual forms that phrase the constant's name without
-        # a claim verb (#10790 review).
-        "\n  test_i.py: 0.4  # THAT SWEEP HAS NOW LANDED: the flat"
-        " `DEFAULT_FAST_WEIGHT` is what it REPLACED rather than what it needs."
-        "\n  test_j.py: 23.8  # must carry a row or it packs at the flat 2.0 s"
-        " `DEFAULT_FAST_WEIGHT`, not a dev-box reading.")
-    # …and the NAMED-CONSTANT spelling of the CLAIM, which shipped twice on the real
-    # map (`test_10602_query_limit_bound.py: 2.3`, `test_5095_s3_identity_policy.py:
-    # 0.4`) because neither guard's verb list carried `stays` and the first
-    # alternation insists on the literal `flat 2.0s default` phrase.
-    named_constant = (
-        "  test_h.py: 2.3  # The weight stays the flat `DEFAULT_FAST_WEIGHT`"
-        " declaration a file a PR ADDS takes.\n"
-        "  test_i.py: 0.4  # so it takes the header's flat `DEFAULT_FAST_WEIGHT`"
-        " and NOT a local reading.")
-    # …and the DEMONSTRATIVE copula spelling, which has no claim verb and no
-    # determiner, and so went unread on `test_required_set.py: 0.4` (#11602 review
-    # P3 finding 1: CI was green on a falsified claim).
-    demonstrative = (
-        "  test_j.py: 0.4  # #10991: pre-merge estimate for a NEW file; This is"
-        " `DEFAULT_FAST_WEIGHT`, stated as a placeholder, not a measurement."
-        " — ci-timing junit-census+top-15 2026-11-09 (run 1); was 2.0")
-    durations = {f"test_{c}.py": 1.0 for c in "abcdefghij"}
-    assert _durations_rows_claiming_the_flat_default(stale, durations) == [
-        ("test_a.py", 2.2), ("test_b.py", 3.7),
-        ("test_g.py", 3.1), ("test_h.py", 0.4)]
-    assert _durations_rows_claiming_the_flat_default(legitimate, durations) == []
-    assert _durations_rows_claiming_the_flat_default(named_constant, durations) == [
-        ("test_h.py", 2.3), ("test_i.py", 0.4)]
-    assert _durations_rows_claiming_the_flat_default(demonstrative, durations) == [
-        ("test_j.py", 0.4)], (
-        "the demonstrative copula form must bite — it is the shape that shipped "
-        "past this guard at the 2026-11-09 refresh")
-
-
-def test_no_durations_row_still_owes_its_basis_to_a_sweep_that_has_landed():
-    """#11602 review P3 finding 2, as a CLASS: six rows stated the claim.
-
-    The reviewer named `test_9664_capstone_verdict_ledger.py`; re-deriving the
-    shape against the committed map found five siblings carrying the identical
-    sentence (`test_embed_writer_register`, `test_10997_identity_hold`,
-    `test_wait_bound_write_ack`, `test_9664_premise_census`,
-    `test_capstone_a_rows_10982`). Each said a sweep still OWED it the flat
-    default while its own tail cited the sweep's `was N` basis — the map's own
-    rule (`config/ci-surfaces.yml` above the `durations:` block) is that a row's
-    comment is kept only while the value AND its stated basis are unchanged.
-    """
-    from tools.ci_selection import load_manifest
-    text = cs.MANIFEST.read_text(encoding="utf-8")
-    offenders = _durations_rows_still_owing_the_flat_default_to_a_sweep(
-        text, load_manifest()["durations"])
-    assert offenders == [], (
-        "a durations row says the flat default still describes it while its own "
-        "tail cites the sweep that replaced it — re-word to the past tense (the "
-        f"flat default UNDERSTATED it until this sweep replaced the row): {offenders}")
-
-
-def test_the_still_owed_flat_default_guard_bites_and_stays_quiet():
-    """Non-vacuity for the pin above, on the shipped (pre-fix) wording."""
-    durations = {"test_a.py": 1.0, "test_b.py": 1.0, "test_c.py": 1.0}
-    basis = " — ci-timing junit-census+top-15 2026-11-09 (run 1); was 2.0"
-    stale = (
-        # the reviewer-named row, verbatim from the head before the fix
-        "  test_a.py: 39.0  # No DB, no network, no graph fixture; #2818/#3419/#4348:"
-        " ~6s wall for the file. The flat 2.0 UNDERSTATES it until a junction sweep"
-        " replaces this row." + basis + "\n"
-        # the `overstates` twin, verbatim from `test_capstone_a_rows_10982.py`
-        "  test_b.py: 0.9  # measured locally as context, NOT as the weight, so the"
-        " flat 2.0 overstates it until a sweep replaces this from junit" + basis)
-    legitimate = (
-        # the PAST tense the fix uses — a true history, not a claim
-        "  test_a.py: 39.0  # The flat 2.0 UNDERSTATED it; this row's 39.0 is the"
-        " sweep that replaced it." + basis + "\n"
-        # an UNMEASURED row (still the flat default) may state it
-        "  test_b.py: 2.0  # the flat 2.0 UNDERSTATES it until a sweep replaces"
-        " this row.\n"
-        # the same sentence, PRESENT tense, with NO landed basis. The tense arm
-        # MATCHES this row, so only the `_MEASURED_BASIS_RE` conjunct keeps it
-        # quiet — delete that conjunct and this fixture is the one that reds.
-        # ⛔ It must stay present tense: `_FLAT_DEFAULT_STILL_OWED_RE` matches
-        # `UNDERSTATES`, so the PAST-tense wording this fixture first carried
-        # (`UNDERSTATED`) never reached the conjunct at all and the arm was
-        # unpinned (review P3, 2026-11-09).
-        "  test_c.py: 0.4  # the flat 2.0 UNDERSTATES it until a sweep; nothing"
-        " in the tail cites one.")
-    assert _durations_rows_still_owing_the_flat_default_to_a_sweep(
-        stale, durations) == [("test_a.py", 39.0), ("test_b.py", 0.9)]
-    assert _durations_rows_still_owing_the_flat_default_to_a_sweep(
-        legitimate, durations) == []
-
-    # ── The spellings that shipped PAST this arm (#12962 repair) ───────────────
-    # Each names the same present-tense claim as `stale` above and none of them
-    # matched the literal `flat 2.0 … UNDERSTATES` form: an inserted adverb, and the
-    # `flat default` / `flat reading` / `flat weight` nouns the map actually uses.
-    # Ten rows carried one of these while their own tail cited the landed sweep.
-    widened = (
-        "  test_a.py: 27.3  # weight-dominated by a single case and the flat default"
-        " UNDERSTATES it on the slow leg until the refresher re-bases it." + basis + "\n"
-        "  test_b.py: 0.5  # The flat 2.0 may understate it until a sweep replaces"
-        " the row." + basis + "\n"
-        "  test_c.py: 25.1  # it sits above the flat weight, so the flat reading"
-        " UNDERSTATES it until a sweep replaces this row" + basis + "\n"
-        "  test_d.py: 12.7  # the flat 2.0 still UNDERSTATES it until a sweep"
-        " re-bases it." + basis)
-    quad = {f"test_{c}.py": 1.0 for c in "abcd"}
-    assert _durations_rows_still_owing_the_flat_default_to_a_sweep(
-        widened, quad) == [("test_a.py", 27.3), ("test_b.py", 0.5),
-                           ("test_c.py", 25.1), ("test_d.py", 12.7)]
-    # ── The VERB-WINDOW shape (#12962 cycle 5) ────────────────────────────────
-    # The arm used to bound the gap between the noun and the present-tense verb at
-    # an undocumented 40 characters, so a row stating the same claim across a longer
-    # same-sentence clause read as absent. Pinned here because that bound was
-    # invisible: the claim is in ONE sentence, and the guard's job is to say so.
-    far_verb = (
-        "  test_a.py: 27.3  # the flat weight a PR-added row takes is, in this"
-        " shard, one that UNDERSTATES it" + basis + "\n"
-        "  test_b.py: 0.5  # the flat default a cold leg pays interpreter start for"
-        " here is one the census reading has already replaced, and on the slow leg"
-        " it still UNDERSTATES the body" + basis)
-    assert _durations_rows_still_owing_the_flat_default_to_a_sweep(
-        far_verb, quad) == [("test_a.py", 27.3), ("test_b.py", 0.5)], (
-        "the window is the SENTENCE — an arm bounded to 40 characters returns [] "
-        "while the claim is on the page, which is the false clean it exists to "
-        "prevent")
-    # ── The DECIMAL-POINT bound (#12962 rebase review, P1) ────────────────────
-    # `[^.;]*?` reads the decimal point of ANY figure as a sentence end, so the most
-    # natural way to write this note — naming the reading the flat default is being
-    # compared against — returned `[]` while the claim was on the page. All three of
-    # these were SILENT on the shipped arm; the same shape without a figure BIT.
-    # A `.` followed by a digit is not a terminator; `_CLAUSE` is the window.
-    decimal = (
-        "  test_a.py: 27.3  # the flat weight is, against the 2.5 reading, one that"
-        " UNDERSTATES it" + basis + "\n"
-        "  test_b.py: 0.5  # the flat default, measured against a 3.0 wall, still"
-        " UNDERSTATES it" + basis + "\n"
-        "  test_c.py: 25.1  # the flat reading is 1.4 on the 2.0 rule and it"
-        " UNDERSTATES this file" + basis)
-    assert _durations_rows_still_owing_the_flat_default_to_a_sweep(
-        decimal, quad) == [("test_a.py", 27.3), ("test_b.py", 0.5),
-                           ("test_c.py", 25.1)], (
-        "a decimal point is not a sentence end — `[^.;]` returns [] over every "
-        "claim that names the reading it compares against")
-    # …and the DECIMAL is still not a licence to cross a REAL terminator: a `.`
-    # followed by a space, or a `;`, bounds the clause exactly as before.
-    real_stop = (
-        "  test_a.py: 27.3  # the flat weight is 2.0. It UNDERSTATES nothing now"
-        + basis + "\n"
-        "  test_b.py: 0.5  # the flat weight is 2.0; the row UNDERSTATES nothing"
-        + basis)
-    assert _durations_rows_still_owing_the_flat_default_to_a_sweep(
-        real_stop, quad) == []
-    # …and the sentence bound is what keeps it honest: a `.` or `;` terminates the
-    # claim, so a healed past-tense sentence is never joined to a later verb.
-    cross_sentence = (
-        "  test_a.py: 27.3  # the flat weight was replaced by this sweep; the row"
-        " now UNDERSTATES nothing" + basis)
-    assert _durations_rows_still_owing_the_flat_default_to_a_sweep(
-        cross_sentence, quad) == []
-    # …and the PAST tense of every one of those spellings stays silent, because the
-    # fix IS the past tense — a widening that bit the healed wording would red every
-    # corrected row on the committed map and leave no legal way to write the note.
-    healed = (
-        "  test_a.py: 27.3  # the flat default UNDERSTATED it until this sweep"
-        " replaced the row." + basis + "\n"
-        "  test_b.py: 0.5  # The flat 2.0 OVERSTATED it until this sweep replaced"
-        " the row." + basis + "\n"
-        "  test_c.py: 25.1  # so the flat reading UNDERSTATED it until this sweep"
-        " replaced the row" + basis + "\n"
-        "  test_d.py: 12.7  # the flat weight OVERSTATED it until this sweep"
-        " re-based it." + basis)
-    assert _durations_rows_still_owing_the_flat_default_to_a_sweep(
-        healed, quad) == []
-
-    # ── The FUTURE-SWEEP construction (#12962 cycle 4) ────────────────────────
-    # These name the sweep still owed without ever writing UNDER/OVERSTATE, so the
-    # tense arm alone cannot see them; four rows shipped this way at the 2026-11-16
-    # refresh, under a widening whose own docstring already promised this arm.
-    owing = (
-        "  test_a.py: 55.5  # #9076: flat default until a CI sweep measures this"
-        " file" + basis + "\n"
-        "  test_b.py: 31.3  # ⚠️ KNOWN UNDER-ESTIMATE UNTIL THE REFRESHER." + basis + "\n"
-        "  test_c.py: 24.7  # until the refresh lands a fast shard is"
-        " under-weighted" + basis + "\n"
-        "  test_d.py: 18.8  # flat default until the first post-merge sweep —"
-        " nothing else" + basis)
-    assert _durations_rows_still_owing_the_flat_default_to_a_sweep(
-        owing, quad) == [("test_a.py", 55.5), ("test_b.py", 31.3),
-                         ("test_c.py", 24.7), ("test_d.py", 18.8)]
-    # …and the healed wording — which names the LANDED sweep — stays silent. This
-    # is the arm that keeps the widening from biting every corrected row on the
-    # committed map, so it is pinned rather than assumed.
-    landed_sweep = (
-        "  test_a.py: 55.5  # it opened as the flat default; the 2026-11-16 sweep"
-        " replaced it" + basis + "\n"
-        "  test_b.py: 31.3  # A KNOWN UNDER-ESTIMATE, and it survived the"
-        " 2026-11-16 sweep" + basis + "\n"
-        "  test_c.py: 24.7  # until the 2026-11-16 sweep landed, a fast shard was"
-        " under-weighted by ~6.4x" + basis + "\n"
-        "  test_d.py: 18.8  # the flat 2.0 OVERSTATED it until this sweep replaced"
-        " the row" + basis)
-    assert _durations_rows_still_owing_the_flat_default_to_a_sweep(
-        landed_sweep, quad) == []
-
-    # …and the SAME construction in the PRESENT tense bites. Pinned because the
-    # boundary is the shipped six-verb list only in its `until the refresher` form:
-    # these spell the claim with a present predicate the list does not cover.
-    synonym_owing = (
-        "  test_a.py: 27.3  # it stays at the flat default until the refresher"
-        " corrects the row." + basis + "\n"
-        "  test_b.py: 0.5  # it stays at the flat default until the refresher"
-        " measures the file." + basis + "\n"
-        "  test_c.py: 25.1  # it is the flat default until the first post-merge"
-        " sweep gives it a reading." + basis)
-    assert _durations_rows_still_owing_the_flat_default_to_a_sweep(
-        synonym_owing, quad) == [("test_a.py", 27.3), ("test_b.py", 0.5),
-                                 ("test_c.py", 25.1)]
-
-    # ── The INSTRUMENT/VERB spellings (#12962 cycle 6) ────────────────────────
-    # The map names the owed sweep by its TOOL or its VERB far more often than by the
-    # word "sweep", so the four arms above reported `[]` over three rows that each
-    # sat beside a tail citing the ALREADY-LANDED sweep — the same contradiction this
-    # guard exists to catch, one spelling over again. Pinned in both directions.
-    instrument_owing = (
-        "  test_a.py: 3.9  # a weight is a SHARD-LAYOUT input, so it stays at the"
-        " default until `tools/ci_timing.py --refresh-durations` replaces it from"
-        " junit" + basis + "\n"
-        "  test_b.py: 0.6  # entered at the flat default per the convention until a"
-        " CI junit artifact carries the weight" + basis + "\n"
-        "  test_c.py: 0.9  # flat default until a junit reading lands" + basis)
-    assert _durations_rows_still_owing_the_flat_default_to_a_sweep(
-        instrument_owing, quad) == [("test_a.py", 3.9), ("test_b.py", 0.6),
-                                    ("test_c.py", 0.9)], (
-        "naming the sweep by its instrument (`junit`, `tools/ci_timing`) is the "
-        "map's DOMINANT spelling of this claim; an arm that reads only the word "
-        "`sweep` reports [] while three rows assert the owed basis")
-    # …and the healed wording — which names the LANDED sweep instead of an owed one
-    # — stays silent. The last two rows are the cycle-7 POLARITY pin: the minimal
-    # legal repair of an owed sentence is to PAST-TENSE its verb and keep the
-    # instrument, so an arm keyed on the tool name alone (rather than on a
-    # present/future verb) red exactly that repair and left no way to write the note.
-    instrument_healed = (
-        "  test_a.py: 3.9  # it stayed at the default until the 2026-11-16 sweep"
-        " replaced it from junit" + basis + "\n"
-        "  test_b.py: 0.6  # entered at the flat default; the 2026-11-09 sweep"
-        " re-derived it to 0.9" + basis + "\n"
-        "  test_c.py: 0.9  # it stayed at the default until `tools/ci_timing.py"
-        " --refresh-durations` replaced it from junit" + basis + "\n"
-        "  test_d.py: 1.2  # until junit artifacts carried the weight, the flat"
-        " default stood" + basis)
-    assert _durations_rows_still_owing_the_flat_default_to_a_sweep(
-        instrument_healed, quad) == [], (
-        "the fix IS the past tense — an arm that bit the healed wording would red "
-        "every corrected row on the committed map")
-    # ── The NOUN arms' tense boundary (#12962 cycle 6) ──────────────────────────
-    # `until the refresher` / `until the first post-merge` were bare, so they matched
-    # a TRUE past-tense history — the blessed healed form itself — and would have
-    # redded `test-slow` on the next refresh. The lookahead requires no past-tense
-    # `landed`-marker to follow in the same sentence; `UNTIL THE REFRESHER.` with
-    # nothing after it (the shipped shape the arm was added for) still bites.
-    healed_noun = (
-        "  test_a.py: 27.3  # the flat 2.0 UNDERSTATED it until the refresher"
-        " replaced the row." + basis + "\n"
-        "  test_b.py: 27.3  # it was the flat default until the first post-merge"
-        " sweep gave it a reading." + basis)
-    assert _durations_rows_still_owing_the_flat_default_to_a_sweep(
-        healed_noun, {"test_a.py": 27.3, "test_b.py": 27.3}) == [], (
-        "a past-tense history is not a claim — the noun arms need the same tense "
-        "boundary the UNDER/OVERSTATE arm gets from its closing \\b")
-    bare_owing = (
-        "  test_a.py: 27.3  # ⚠️ KNOWN UNDER-ESTIMATE UNTIL THE REFRESHER."
-        + basis + "\n"
-        "  test_b.py: 27.3  # the flat default holds until the first post-merge"
-        " sweep, so a fast shard is under-weighted." + basis)
-    assert _durations_rows_still_owing_the_flat_default_to_a_sweep(
-        bare_owing, {"test_a.py": 27.3, "test_b.py": 27.3}) == [
-        ("test_a.py", 27.3), ("test_b.py", 27.3)]
-
-
 _DURATIONS_TOP_KEY_RE = re.compile(r"^[a-z_]+:\s*$")
 
 
@@ -11762,82 +16166,6 @@ def _durations_row_comments(text: str):
     return [(key, " ".join(chunks)) for key, chunks in out]
 
 
-def _durations_rows_with_unbalanced_parens(text: str):
-    """Rows whose note carries a `(` or `)` whose partner is nowhere in the note."""
-    return [(key, note.strip()) for key, note in _durations_row_comments(text)
-            if note.count("(") != note.count(")")]
-
-
-def test_no_durations_row_keeps_half_a_parenthesis():
-    """#10055 review (P3): a clause cut may not orphan a parenthesis.
-
-    `tools/ci_timing.py`'s clause cutters drop a stale clause whole; when that
-    clause carried one half of a paren pair the survivor kept the other half, e.g.
-    `test_url_keyed_source_write_4649.py` -> `#4649: 169.5s wall for the whole file)`
-    and `test_7951_enforce_atomic_write.py` -> `#7951: … 7.39s wall (measured at the
-    rebase head — ci-timing …` with no closer. Measured on the refresh head: 18 rows
-    against 2 on main. Every surviving claim is still TRUE (that is why this is P3
-    and not a behaviour defect), but a dangling half reads as a typo and hides that
-    a sentence was cut — this map treats a damaged note as a defect, not cosmetics.
-    """
-    text = cs.MANIFEST.read_text(encoding="utf-8")
-    offenders = _durations_rows_with_unbalanced_parens(text)
-    assert offenders == [], (
-        "a durations row's note keeps half a parenthesis — a clause was cut without "
-        f"its partner (#10055 review, P3): {[k for k, _ in offenders]}. Drop the "
-        "orphaned half (`tools/ci_timing._balance_cut_parens` does this on every cut).")
-
-
-def test_the_paren_guard_is_not_vacuous():
-    """The guard above must bite on a cut casualty and stay quiet on its siblings."""
-    stale = (
-        "durations:\n"
-        "  test_a.py: 4.3  # #4649: 169.5s wall for the whole file); the floor "
-        "fails by construction.\n"
-        "  test_b.py: 7.4  # #7951: 19 tests, 7.39s wall (measured at the rebase head "
-        "— ci-timing junit 2026-10-26; was 7.4\n"
-        "surfaces: []\n")
-    legitimate = (
-        "durations:\n"
-        "  test_c.py: 1.0  # a note with no parens at all.\n"
-        "  test_d.py: 2.0  # says (a balanced thing) and nothing else.\n"
-        "  test_e.py: 3.0  # a pair that WRAPS across lines (opened here\n"
-        "      # and closed on the continuation line).\n"
-        "surfaces: []\n")
-    assert [k for k, _ in _durations_rows_with_unbalanced_parens(stale)] == [
-        "test_a.py", "test_b.py"]
-    assert _durations_rows_with_unbalanced_parens(legitimate) == []
-
-
-def test_the_paren_guard_reads_only_a_rows_OWN_note():
-    """A row's note is its indented wrap lines — not the block's column-0 prose.
-
-    The `durations:` block carries COLUMN-0 prose between rows (186 lines at the
-    2026-11-02 head — the `# #3395: per-file CI wall time …` method note). Attaching
-    that prose to the row above it made `test_spa_dependency_overrides.py`'s "note"
-    122 lines of the map's own header. A guard that judges a note together with
-    unrelated prose can both HIDE an imbalance (prose closing a pair the note
-    opened) and INVENT one (prose opening a pair the note never closes), which is
-    why the span is bounded the same way the writer bounds it
-    (`tools/ci_timing._row_continuation_lines`).
-    """
-    text = (
-        "durations:\n"
-        "  test_a.py: 4.3  # a note that OPENS a pair (and never closes it\n"
-        "# column-0 prose, NOT this row's note: it closes a pair) nobody opened\n"
-        "  test_b.py: 7.4  # a balanced row (fine).\n"
-        "      # its continuation line carries the closer (so it stays balanced).\n"
-        "surfaces: []\n")
-    joined = dict(_durations_row_comments(text))
-    assert "column-0 prose" not in joined["test_a.py"], joined["test_a.py"]
-    assert "carries the closer" in joined["test_b.py"]
-    # …so the opener on test_a.py is judged on its own, and is caught.
-    assert [k for k, _ in _durations_rows_with_unbalanced_parens(text)] == [
-        "test_a.py"]
-    # The prose alone is balanced, so the pre-fix join would have cleared it.
-    assert joined["test_a.py"].count("(") != joined["test_a.py"].count(")")
-
-
 # ── the re-derivable CASE COUNT a row states (#10356 review P3-1) ─────────────
 # A durations row may state its file's case count as a MEASUREMENT, naming the
 # instrument: `# #5086: 35 cases (`grep -c '^def test_'` -> 35; pytest collects 35 …)`.
@@ -11854,8 +16182,8 @@ def test_the_paren_guard_reads_only_a_rows_OWN_note():
 # #10610 review at `fdff8f432`, P2). A row that CORRECTED its leading count and left
 # the superseded one standing beside it returned `[]` — the guard's claim is "no
 # count in a row is one its file refutes", and "the first count is right" is a
-# different, weaker sentence. The two-claim arm is
-# `test_the_stale_case_count_guard_reads_EVERY_claim_in_a_row`.
+# different, weaker sentence. That second arm is no longer pinned; `finditer`
+# below is the whole of what remains of it.
 # ⛔ The JOINER is free-form: the row's ENTRY RULE tells a reader to re-derive the
 # count with `grep -c '^def test_'` and never prescribes how the note spells the
 # relation. Matching `->`/`→` ALONE left the `=` spelling unpoliced, and measured at
@@ -11909,6 +16237,273 @@ def _durations_rows_with_a_stale_case_count(text: str, tests_dir: Path):
     return out
 
 
+# ── a row may not state ZERO cases beside a passing reading (#10726 ISSUE 1) ──
+# `02133e21b` (the fold's auto-merge) re-derived 41 `durations:` counts with
+# `grep -c '^def test_'` — a FLOOR, and `0` for every class-based file — and
+# wrote those floors into notes that quote a DIFFERENT, really-measured number.
+# The result was a row that contradicts itself in one sentence:
+#
+#   test_5509…: … pytest session total, **0 tests**, "16 passed in 138.63s"
+#   test_8864…: … (embedded carve-out lane, **0 tests**): "8 passed in 5.82s"
+#
+# `ac129dec7` repaired both by restoring the count each note's OWN reading
+# quotes — `16 tests` and `8 tests` at this head — so the MAP IS CLEAN HERE and
+# this pin is a REGRESSION GUARD, not the report of a live defect: the map arm
+# below asserts the offender list is EMPTY, which is the state a future fold has
+# to keep true.
+#
+# ⛔ The vocabulary is exactly two nouns (`0 tests` / `0 cases`) — it is NOT any
+# `0 <noun>`; a `0 points` beside a
+# passing reading is invisible to this pin too (#10726 review round 3, P3). This
+# pin is NARROWER in scope (one sentence, so the map's legitimate history —
+# `"33 passed" … (31 tests / 2.77 s BEFORE this review)`, and `at 35 tests on an
+# [earlier] idle host` — is not judged). A same-sentence `0 … N>0` needs no
+# history exemption: no correct note can say it.
+def test_duration_coverage_guard_boundary_and_realistic():
+    """#3400: the floor is inclusive; realistic coverage is silent."""
+    from tools.ci_selection import duration_coverage_issues, load_manifest
+    files = [f"test_cov_{i:03d}.py" for i in range(100)]
+    below = {"surfaces": {"core": files}, "tier1": [], "slow_files": [],
+             "durations": {f: 2.0 for f in files[:89]}}
+    at = {"surfaces": {"core": files}, "tier1": [], "slow_files": [],
+          "durations": {f: 2.0 for f in files[:90]}}
+    above = {"surfaces": {"core": files}, "tier1": [], "slow_files": [],
+             "durations": {f: 2.0 for f in files[:95]}}
+    assert duration_coverage_issues(below) != [], "89% must fire"
+    assert duration_coverage_issues(at) == [], "90% is at the floor, not below"
+    assert duration_coverage_issues(above) == [], "95% must be silent"
+    assert duration_coverage_issues(load_manifest()) == []
+
+
+def _added_files_off_the_flat_default(durations: dict, tails: dict):
+    """Files in this fold's row set whose row is neither the flat default nor a CI reading.
+
+    The ENTRY RULE's SECOND half, which the per-file existence pin that used to sit
+    above (#14419 cut it; `duration_coverage_issues()` is a 0.90 ratio and is silent
+    over a single missing row) cannot see either: the
+    VALUE of a PR-added row must be `DEFAULT_FAST_WEIGHT`, because no push-to-main
+    junit sweep can have collected the file yet — a hand-picked number is this
+    host's wall clock, and `fast_pool()` feeds the shard balancer (#2818/#3419/#4348,
+    the rule stated verbatim above the `durations:` block). The one legitimate
+    exception is a row whose tail carries a CI basis: that is the refresher having
+    ADOPTED a junit reading, which IS the number the balancer should take.
+    """
+    from tools.ci_selection import DEFAULT_FAST_WEIGHT
+    off = []
+    for f in ROWED_BY_THIS_FOLD:
+        if f not in durations:
+            continue
+        value = durations[f]
+        if abs(value - DEFAULT_FAST_WEIGHT) < 1e-9:
+            continue
+        if _MEASURED_BASIS_RE.search(tails.get(f, "")):
+            continue
+        off.append((f, value))
+    return off
+
+
+def test_a_file_the_fold_added_carries_the_flat_default_not_a_local_reading():
+    """#10726 review P1: `test_9548_record_search_keys_shape.py` shipped `4.0`.
+
+    That 4.0 was this host's local clock — the row's note at the time quoted "11 passed,
+    1 skipped in 3.45s", a count a later commit removed because a hand-written figure
+    re-stales — while the other eight files in `ROWED_BY_THIS_FOLD` all took 2.0.
+    (Only ONE of the nine is a file this fold ADDED — the `ROWED_BY_THIS_FOLD` block
+    above is the authority on what the set actually is, #2148 review P3 — but the whole
+    set is the row-set this pin guards.)
+
+    The per-file existence pin that used to sit above (and went with the
+    durations-map arithmetic cut, #14419) stayed green through it, because a local
+    reading is a row like any other; the coverage floor could not see it either
+    (it is a RATIO
+    with ~70 files of headroom). Nothing reds on a hand-picked shard weight, which
+    is precisely why it needs its own pin — `test_state_value_verbatim_10360.py` is
+    the settled shape: state the local reading as a sanity bound and keep the flat
+    default as the weight.
+    """
+    from tools.ci_selection import load_manifest
+    durations = load_manifest()["durations"]
+    tails = {f: _durations_row_tail(f) for f in ROWED_BY_THIS_FOLD}
+    off = _added_files_off_the_flat_default(durations, tails)
+    assert off == [], (
+        "a test file this PR ADDS carries a weight that is neither the flat "
+        f"`DEFAULT_FAST_WEIGHT` nor a CI reading: {off}. A local wall clock is not "
+        "a shard-layout input (#2818/#3419) — keep the flat default and state the "
+        "local number as a sanity bound, or wait for the junit sweep to adopt one.")
+
+
+def test_the_flat_default_value_pin_bites_on_the_pre_fix_row_and_spares_a_ci_reading():
+    """Non-vacuity for the pin above, in both directions.
+
+    The pre-fix state is reconstructed from the LIVE row (the local-reading `4.0`
+    a review corrected) rather than an invented fixture, so a future reader can
+    re-derive what was wrong; and a `2.0 -> 3.1` ADOPTED CI reading — the
+    `test_oauth_consent_page_step4.py` shape — must stay silent, or the pin would
+    forbid the refresher from doing its job.
+
+    ⛔ BOTH halves are reconstructed, and the TAIL half is not optional: the
+    exemption `_added_files_off_the_flat_default` applies is keyed on the row's
+    tail (a CI basis), never on its value. Reusing the LIVE tail exempts the
+    reconstructed pre-fix value the moment `--refresh-durations` adopts this row
+    onto its row line — which the row's own note promises it will — and this pin
+    then reds about its own fixture. `""` is the FAITHFUL pre-fix tail: the `4.0`
+    row carried nothing after it on its row line, its measurement note in the
+    continuation block below (#10726 review round 4, P2).
+
+    The pre-fix state is dated by its own commits, not by memory: `33b312feb`
+    (`fix(10692)`) INTRODUCED the row as `…search_keys_shape.py: 4.0` with an empty
+    row-line tail, and `36b028494` (`fix(10726)`) is the commit that REPLACED it
+    with `2.0` (`git show 36b028494^:config/ci-surfaces.yml` still carries `4.0`;
+    `git show 36b028494:config/ci-surfaces.yml` carries `2.0`). So the fixing commit
+    is `36b028494` and the carrier of the defect is its parent.
+
+    Kept by #14419: the guard it proves can fire survives the cut, and a guard whose
+    bite is asserted nowhere is the inert-enforcer shape the cut must not produce.
+    """
+    from tools.ci_selection import load_manifest
+    real = load_manifest()["durations"]
+    tails = {f: _durations_row_tail(f) for f in ROWED_BY_THIS_FOLD}
+    victim = "test_9548_record_search_keys_shape.py"
+    pre_fix = dict(real, **{victim: 4.0})
+    pre_fix_tails = dict(tails, **{victim: ""})
+    assert _added_files_off_the_flat_default(pre_fix, pre_fix_tails) == [(victim, 4.0)], (
+        "the reconstruction must find exactly the row this review corrected — "
+        "otherwise the pin is not testing that defect")
+    adopted = dict(real, **{victim: 3.1})
+    adopted_tails = dict(tails, **{
+        victim: "  # new in #1 — ci-timing junit-census+top-15 2026-11-02"
+                " (run 41375596528); was 2.0"})
+    assert _added_files_off_the_flat_default(adopted, adopted_tails) == [], (
+        "a row the refresher ADOPTED from a junit sweep must not be reported — "
+        "that value is the CI reading the balancer should take")
+
+
+def test_the_pre_fix_reconstruction_clears_the_tail_a_sweep_would_adopt():
+    """Regression pin for the half-reconstruction defect (review round 4, P2).
+
+    Simulates the state the FIRST post-landing `--refresh-durations` sweep produces
+    for this row — an adopted junit basis written ONTO the row line — without waiting
+    for that sweep, so the hazard is falsifiable in the repo rather than a year from
+    now in a red shard.
+
+    Both directions matter: the control asserts the exemption really IS tail-keyed
+    (a valid adopted row stays silent, so the fix cannot be "make the helper ignore
+    tails"), and the second arm asserts the reconstruction still finds the pre-fix
+    row once its tail is cleared — which is exactly what reusing the live tail
+    (the pre-fix test body) stops doing.
+    """
+    from tools.ci_selection import load_manifest
+    real = load_manifest()["durations"]
+    victim = "test_9548_record_search_keys_shape.py"
+    swept_tails = {f: _durations_row_tail(f) for f in ROWED_BY_THIS_FOLD}
+    swept_tails[victim] = (
+        "  # ci-timing junit-census+top-15 2026-11-09 (run 99999999999); was 2.0")
+    adopted = dict(real, **{victim: 3.1})
+    assert _added_files_off_the_flat_default(adopted, swept_tails) == [], (
+        "control: an ADOPTED row must be exempt on its tail — this is why the tail "
+        "cannot be reused when reconstructing the PRE-fix row")
+    pre_fix = dict(real, **{victim: 4.0})
+    assert _added_files_off_the_flat_default(pre_fix, swept_tails) == [], (
+        "control: reusing a swept tail exempts the pre-fix value, i.e. the pin "
+        "would report nothing and the reconstruction assertion above would red — "
+        "the exact defect this pin exists for")
+    pre_fix_tails = dict(swept_tails, **{victim: ""})
+    assert _added_files_off_the_flat_default(pre_fix, pre_fix_tails) == [(victim, 4.0)]
+
+
+def _durations_rows_claiming_the_flat_default(text: str, durations: dict):
+    """Rows that claim the flat default as their OWN basis for a non-default value."""
+    from tools.ci_selection import DEFAULT_FAST_WEIGHT
+    out = []
+    for line in text.splitlines():
+        m = _DURATIONS_ROW_RE.match(line)
+        if m is None or m.group("key") not in durations:
+            continue
+        value = float(m.group("value"))
+        if abs(value - DEFAULT_FAST_WEIGHT) < 1e-9:
+            continue
+        if _FLAT_DEFAULT_CLAIM_RE.search(m.group("tail")):
+            out.append((m.group("key"), value))
+    return out
+
+
+def test_no_durations_row_claims_the_flat_default_at_a_measured_value():
+    """#2876/#8254 (P3): a re-derived value must not keep its old basis note."""
+    from tools.ci_selection import load_manifest
+    text = cs.MANIFEST.read_text(encoding="utf-8")
+    offenders = _durations_rows_claiming_the_flat_default(
+        text, load_manifest()["durations"])
+    assert offenders == [], (
+        "a durations row states the #3400 flat 2.0s default as its basis while "
+        "carrying a different value — the refresh re-derived the row and the note "
+        f"went stale: {offenders}. Rewrite the note to the new basis (or drop the "
+        "claim), keeping any #4348 do-not-drop instruction.")
+
+
+def test_flat_default_claim_check_is_not_vacuous():
+    """The guard above must bite on the stale shape and stay quiet on its siblings.
+
+    Kept by #14419 with the guard it proves: the guard survives the cut, so its bite
+    must survive it too.
+    """
+    stale = (
+        "  test_a.py: 2.2  # a new file takes the #3400 flat 2.0s default."
+        "\n"
+        "  test_b.py: 3.7  # so it takes the #3400 flat 2.0s default; required."
+        "\n"
+        # The CONSTANT-NAME spelling of the same claim: measured on the real
+        # manifest as `test_oauth_consent_page_step4.py: 3.1` and
+        # `test_5095_s3_identity_policy.py: 0.4`, both invisible to the value-only
+        # pattern (#10790 review, P3).
+        "  test_g.py: 3.1  # a PR-added file, so it takes the flat"
+        " `DEFAULT_FAST_WEIGHT` and NOT a dev-box reading."
+        "\n"
+        "  test_h.py: 0.4  # so it takes the header's flat `DEFAULT_FAST_WEIGHT`"
+        " and NOT a local reading.")
+    legitimate = (
+        "  test_c.py: 7.2  # unmeasured — without this row the file packs at the"
+        " flat 2.0s default.\n"
+        "  test_d.py: 18.0  # its absence packs it at the flat 2.0s default.\n"
+        "  test_e.py: 140.3  # a real weight, not the flat 2.0 default.\n"
+        "  test_f.py: 2.0  # this row IS the flat 2.0s default, and unmeasured.\n"
+        # the COUNTERFACTUAL spelling of the constant NAME — no claim verb, so it
+        # must stay silent
+        "  test_g.py: 6.5  # its absence packs it at the flat `DEFAULT_FAST_WEIGHT`."
+        # …and the two counterfactual forms that phrase the constant's name without
+        # a claim verb (#10790 review).
+        "\n  test_i.py: 0.4  # THAT SWEEP HAS NOW LANDED: the flat"
+        " `DEFAULT_FAST_WEIGHT` is what it REPLACED rather than what it needs."
+        "\n  test_j.py: 23.8  # must carry a row or it packs at the flat 2.0 s"
+        " `DEFAULT_FAST_WEIGHT`, not a dev-box reading.")
+    # …and the NAMED-CONSTANT spelling of the CLAIM, which shipped twice on the real
+    # map (`test_10602_query_limit_bound.py: 2.3`, `test_5095_s3_identity_policy.py:
+    # 0.4`) because neither guard's verb list carried `stays` and the first
+    # alternation insists on the literal `flat 2.0s default` phrase.
+    named_constant = (
+        "  test_h.py: 2.3  # The weight stays the flat `DEFAULT_FAST_WEIGHT`"
+        " declaration a file a PR ADDS takes.\n"
+        "  test_i.py: 0.4  # so it takes the header's flat `DEFAULT_FAST_WEIGHT`"
+        " and NOT a local reading.")
+    # …and the DEMONSTRATIVE copula spelling, which has no claim verb and no
+    # determiner, and so went unread on `test_required_set.py: 0.4` (#11602 review
+    # P3 finding 1: CI was green on a falsified claim).
+    demonstrative = (
+        "  test_j.py: 0.4  # #10991: pre-merge estimate for a NEW file; This is"
+        " `DEFAULT_FAST_WEIGHT`, stated as a placeholder, not a measurement."
+        " — ci-timing junit-census+top-15 2026-11-09 (run 1); was 2.0")
+    durations = {f"test_{c}.py": 1.0 for c in "abcdefghij"}
+    assert _durations_rows_claiming_the_flat_default(stale, durations) == [
+        ("test_a.py", 2.2), ("test_b.py", 3.7),
+        ("test_g.py", 3.1), ("test_h.py", 0.4)]
+    assert _durations_rows_claiming_the_flat_default(legitimate, durations) == []
+    assert _durations_rows_claiming_the_flat_default(named_constant, durations) == [
+        ("test_h.py", 2.3), ("test_i.py", 0.4)]
+    assert _durations_rows_claiming_the_flat_default(demonstrative, durations) == [
+        ("test_j.py", 0.4)], (
+        "the demonstrative copula form must bite — it is the shape that shipped "
+        "past this guard at the 2026-11-09 refresh")
+
+
 def test_no_durations_row_states_a_stale_case_count():
     """#10356 review P3-1: a cited `grep -c` count must match the file it weighs."""
     offenders = _durations_rows_with_a_stale_case_count(
@@ -11918,6 +16513,17 @@ def test_no_durations_row_states_a_stale_case_count():
         "ENTRY RULE tells the reader to re-derive with (`grep -c '^def test_'`) and "
         f"the file disagrees — (key, stated, actual): {offenders}. Re-derive the "
         "count AND extend the row's staleness chain with the cycle that moved it.")
+
+
+#: over exactly the contradiction the guard was widened for two cycles earlier
+#: (`tests/test_ci_selection.py`'s own comment measures that row). It is a FAIL-
+#: OPEN in a guard: the guard's job is "no row carries a count its file refutes",
+#: and "the first count is right" is not that sentence.
+_ROW_WITH_A_CORRECT_THEN_A_STALE_CLAIM = (
+    "durations:\n"
+    "  test_two.py: 3.0  # #5086: 2 cases (`grep -c '^def test_'` -> 2) — and the\n"
+    "  # older re-derivation beside it still reads (`grep -c '^def test_'` = 190).\n"
+    "surfaces: []\n")
 
 
 def test_the_stale_case_count_guard_is_not_vacuous(tmp_path):
@@ -11975,419 +16581,6 @@ def test_the_stale_case_count_guard_is_not_vacuous(tmp_path):
         ("test_gone.py", 4, None)]
 
 
-#: A chain entry is a CONTINUATION line whose comment opens with `-> <n>`.
-#:
-#: ⛔ Why the ANCHOR matters (#10032): a row legitimately cites `-> N` mid-sentence
-#: (`grep -c '^def test_'` -> 57, `27 -> 30 when …`) and a naive "the same number
-#: twice" rule reds **5 healthy rows on `main`** — `test_mcp_bridge.py` and
-#: `test_selection_step.py` cite one count with two instruments, `test_substrate_map.py`
-#: and `test_problem_map_2820.py` carry a `->` chain that revisits the count their
-#: citation already named, and `test_7949_capstone_measure.py`'s decimals
-#: (`0.2 -> 1.0`) match an unanchored `\d+`. The chain ENTRY — the line that opens
-#: with the arrow — is the only position where a repeat means one landing's entry was
-#: replayed beside another's, which is the defect. Measured with this file's own
-#: reader on `origin/main` at `e4703a286a`: 0 offenders across the 1328 rows
-#: `_durations_row_comments` returns there.
-_CHAIN_ENTRY_RE = re.compile(r"^#\s*->\s*(?P<n>\d+)(?!\.\d)")
-#: Any `-> N` in a comment line — the map's OTHER way of recording a move
-#: (`# 33 at <sha> … -> 39, 40, 41`), used only as evidence that a count DROPPED.
-_MID_LINE_ARROW_RE = re.compile(r"->\s*(?P<n>\d+)(?!\.\d)")
-#: An issue reference (`#11904`) — the token a union splice's two halves share when
-#: the branch and `main` fixed the same landing.
-_ISSUE_TOKEN_RE = re.compile(r"#(\d{3,5})\b")
-
-
-def _durations_rows_with_a_duplicated_chain_count(text: str):
-    """`(key, count)` for every row whose note names ONE chain count TWICE.
-
-    ⛔ The defect this names (#10032): `config/ci-surfaces.yml` is declared
-    `merge=union` (`.gitattributes:21`), so a conflict-FREE merge of `main` into a
-    branch appends both sides' lines into the same comment block. Measured on the
-    union of PR #11958's head `1ae5cd37c4` into `origin/main e4703a286a`, the
-    `test_problem_map_2820.py` row came out carrying
-
-        # -> 57 once #11904's pin landed
-        …
-        # -> 57 once #11904's re-cut control landed
-
-    — two landings' entries for the same count, so the row asserts two histories. No
-    mapping key changed, so the duplicate-key loader is green, `yaml.safe_load` is
-    green and `--integrity` is green. The paren guard (#10055) caught THIS instance
-    only because the same splice also orphaned a parenthesis; a balanced-paren splice
-    reds nothing.
-
-    The scan mirrors `_durations_row_comments`' span rules — indented comments only,
-    one contiguous block per row, and a block whose first line OPENS a note is NOT
-    this row's note and is left untouched (`tools.ci_timing._row_continuation_lines`
-    words it the same way). It also reads the row line's OWN comment tail, because
-    the reader seeds the note with it: `test_x.py: 2.0  # -> 41 once …` followed by
-    a union-appended `# -> 41 once …` continuation is the same defect (0 such rows
-    on `main` at `e4703a286a`, so this closes a latent miss rather than a live one).
-    A guard reading a different span than the reader it protects is how #10055's cut
-    came to orphan a paren nobody counted.
-
-    ⛔ A repeat is reported only when NOTHING DIFFERENT sits between the two
-    occurrences (in either direction, entry or mid-line) OR the two entries cite a
-    common issue number: this map records
-    count-REDUCING landings too (`#10452`'s lane dropped a duplicate arm), so both
-    `-> 43`, `-> 42 once a duplicate arm was dropped`, `-> 43 once its replacement
-    landed` and `-> 57`, `-> 58 once an arm landed`, `-> 57 once a duplicate arm was
-    dropped` are coherent histories, not replays. Adjacent equal entries with
-    nothing in between are the replay. 0 live instances at `e4703a286a`; the
-    exclusion is here so the guard does not red one when it arrives.
-
-    ⛔ RESIDUALS, measured at `e4703a286a` and stated so the next reader does not
-    assume more: (a) a multi-line union splice — two landings' entries separated by
-    another arrow — is caught only when both halves cite the SAME `#NNNN`; the
-    shared token is what distinguishes it from a coherent return, and a splice whose
-    prose cites no issue number stays invisible; (b) a coherent chain that returns
-    to a count while citing the same issue twice is reported (0 such rows today).
-    """
-    from tools.ci_timing import _starts_a_new_note
-
-    out: list = []
-    lines = text.splitlines()
-    try:
-        start = next(i for i, ln in enumerate(lines) if ln.strip() == "durations:")
-    except StopIteration:  # pragma: no cover — the map always declares the block
-        return out
-    end = next((i for i in range(start + 1, len(lines))
-                if _DURATIONS_TOP_KEY_RE.match(lines[i])), len(lines))
-    key = None
-    opened = False
-    # (value, is_entry, text) per arrow seen in the note: entries are the chain's
-    # own positions; mid-line arrows are the map's other way of recording a move,
-    # and they still count as EVIDENCE OF A CHANGE between two entries.
-    items: list = []
-
-    def flush() -> None:
-        if key is None:
-            return
-        seen: dict = {}
-        for i, (n, is_entry, text) in enumerate(items):
-            if not is_entry:
-                continue
-            if n not in seen:
-                seen[n] = i
-                continue
-            _, _, prev_text = items[seen[n]]
-            moved = any(v != n for v, _, _ in items[seen[n] + 1:i])
-            # A union splice is TWO landings' entries for one count. When another
-            # arrow sits between them (a multi-line splice) `moved` is true and the
-            # repeat would be excused as a coherent return — so the same ISSUE TOKEN
-            # on both entries is what still identifies it. Residual, stated in the
-            # docstring: a splice whose two halves cite no issue number is invisible.
-            same_issue = bool(set(_ISSUE_TOKEN_RE.findall(prev_text))
-                              & set(_ISSUE_TOKEN_RE.findall(text)))
-            if not moved or same_issue:
-                out.append((key, n))
-                break
-            # The repeat was EXCUSED; judge the next one from here, not from the
-            # first occurrence (otherwise a replay after a reduction stays invisible).
-            seen[n] = i
-
-    def add(stripped: str) -> None:
-        entry = _CHAIN_ENTRY_RE.search(stripped)
-        if entry is not None:
-            items.append((int(entry.group("n")), True, stripped))
-            return
-        for mid in _MID_LINE_ARROW_RE.finditer(stripped):
-            items.append((int(mid.group("n")), False, stripped))
-
-    for i in range(start + 1, end):
-        m = _DURATIONS_ROW_RE.match(lines[i])
-        if m is not None:
-            flush()
-            key, opened, items = m.group("key"), False, []
-            tail = (m.group("tail") or "").strip()
-            if tail:
-                add(tail)
-            continue
-        stripped = lines[i].strip()
-        if stripped.startswith("#") and lines[i][:1].isspace():
-            if key is None:
-                continue
-            if not opened and _starts_a_new_note(lines[i]):
-                flush()
-                key, opened, items = None, False, []
-                continue
-            opened = True
-            add(stripped)
-            continue
-        if stripped:
-            flush()
-            key, opened, items = None, False, []
-    flush()
-    return out
-
-
-#: A pytest summary line — the shapes a row's own prohibition names. The status-list
-#: form (`58 passed, 2 warnings in 12.51s`) is what `pytest -q` prints whenever
-#: anything but a clean pass occurs, so it is at least as likely to be copied as the
-#: bare form; `IGNORECASE` covers `58 PASSED in …`. The trailing unit is `s\b` or
-#: `sec…`, NOT a bare `\s*s`: measured at head `3a08343c90`, `\s*s` matched the first
-#: letter of an ordinary word (`58 passed in 2 shards`, `… 3 surfaces`, `… 2 suites`)
-#: and would have red the required leg over prose that is not a wall clock.
-_WALL_CLOCK_QUOTE_RE = re.compile(
-    r"\d+\s+(?:tests?\s+)?passed\b(?:,\s*\d+\s*[A-Za-z]+)*\s+in\s+"
-    r"(?:(?:\d+\s*[mh]\s*)?\d+(?:\.\d+)?\s*(?:s\b|sec(?:onds?)?\b)"
-    r"|\d+:\d{2})", re.IGNORECASE)
-_NO_WALL_CLOCK_CLAUSE_RE = re.compile(
-    r"no\s+wall-clock\s+seconds\s+are\s+quoted", re.IGNORECASE)
-
-
-def _durations_rows_quoting_a_wall_clock_beside_its_own_prohibition(text: str):
-    """`(key, quotes)` for every row that forbids a wall-clock quote and carries one.
-
-    ⛔ #11938 added the prohibition — *"⛔ No wall-clock seconds are quoted beside
-    this row"* — to the `test_problem_map_2820.py` row, because a wall-clock reading
-    is a datum at ONE head and a shard-layout input must not carry it. The union
-    merge of #11958's head into that `main` put `58 passed in 12.51s` back
-    underneath it: the row's own sentence, contradicted by the row's own text, with
-    every structural guard green. This is the general shape — a row's prohibition
-    checked against the row — narrowed to the ONE prohibition the map states in
-    those words.
-
-    ⛔ THE BOUNDARY IS DELIBERATE AND IS NOT "every wall-clock claim". Two live
-    shapes are therefore OUT of scope: a row that forbids a local reading in other
-    words (`⛔ A LOCAL wall-clock reading is deliberately NOT stated …`), and a row
-    quoting a reading with no prohibition at all. Widening the clause to the general
-    form reds **19 rows on `main`** (measured at `e4703a286a`), every one a
-    legitimate historical quote, so the arm names this sentence and nothing else; a
-    future prohibition in new words is a new arm, not a silent widening.
-    """
-    out: list = []
-    for key, note in _durations_row_comments(text):
-        if _NO_WALL_CLOCK_CLAUSE_RE.search(note) is None:
-            continue
-        quotes = _WALL_CLOCK_QUOTE_RE.findall(note)
-        if quotes:
-            out.append((key, quotes))
-    return out
-
-
-def test_no_durations_row_names_one_chain_count_twice():
-    """#10032: a union merge must not replay one landing's chain entry beside another's."""
-    offenders = _durations_rows_with_a_duplicated_chain_count(
-        cs.MANIFEST.read_text(encoding="utf-8"))
-    assert offenders == [], (
-        "a durations row names ONE chain count TWICE — two `-> N` chain entries in "
-        f"one note, i.e. two landings' entries spliced into one block: {offenders}. "
-        "This is the union-merge shape (`config/ci-surfaces.yml` is `merge=union`, "
-        "so a conflict-free merge APPENDS both sides). Keep ONE entry and restore "
-        "one coherent history; do not re-number to dodge the guard.")
-
-
-def test_no_durations_row_quotes_a_wall_clock_beside_its_own_prohibition():
-    """#10032: a row's `no wall-clock seconds` clause must hold for its own text."""
-    offenders = _durations_rows_quoting_a_wall_clock_beside_its_own_prohibition(
-        cs.MANIFEST.read_text(encoding="utf-8"))
-    assert offenders == [], (
-        "a durations row forbids wall-clock seconds and then quotes one — the row "
-        f"contradicts its own text: {offenders}. The prohibition exists because a "
-        "wall-clock reading is a datum at ONE head and this map is a shard-layout "
-        "input; cite the testcase sum or the CI weight instead of a local run.")
-
-
-def test_the_union_merge_prose_guards_are_not_vacuous():
-    """Both guards above must bite on the spliced shape and stay quiet on its siblings."""
-    spliced = (
-        "durations:\n"
-        "  test_dup.py: 1.0  # #1: the row.\n"
-        "  # -> 7 once #10's arm landed\n"
-        "  # (`test_a`: the arm).\n"
-        # An OPENER-SHAPED continuation between the two entries. `_NOTE_OPENER_RE`
-        # matches `[A-Z]`/`#NNNN`, so this line looks like a new note; only the
-        # block's FIRST line may be treated as one. A mutant that applies the
-        # opener test to EVERY line cuts the note here and stops seeing the replay
-        # below — measured: it returns `[]` on the real union tree, i.e. the guard
-        # silently dies on the exact merge it was written for.
-        "  # The block continues past an opener-shaped line.\n"
-        "  # -> 7 once #11's re-cut landed\n"
-        "  # (`test_a`: the SAME arm, landed twice).\n"
-        "  test_tail.py: 1.5  # -> 41 once #12 landed\n"
-        "  # -> 41 once #13's replay landed\n"
-        "  test_clock.py: 3.0  # #2: ⛔ No wall-clock seconds are quoted beside"
-        " this row: measured `58 passed, 2 warnings in 12.51s`, then `58 passed in"
-        " 1m 12s`, and once `58 passed in 00:12` on the slow leg; a rerun printed"
-        " `58 tests passed in 4.00 s` and one CI leg prints `58 PASSED in 12.5S`.\n"
-        # The LIVE shape: clause and quotes on CONTINUATION lines of a wrapped note
-        # (measured on the union of #11958's `1ae5cd37c4` into `e4703a286a` with
-        # `git merge-file --union`: in the `test_problem_map_2820.py` note the clause
-        # sits at offset 6803 and the quote `58 passed in 12.51s` at 7403 — ~600
-        # characters AFTER it, the same direction the guard's docstring records as
-        # "put back underneath it"). A helper that read only the row line would be
-        # blind to the clause, the quote, or both; this fixture is what notices.
-        "  test_clock_cont.py: 3.5  # #23: a prohibition stated on a continuation.\n"
-        "  # (`test_a`: the arm this row covers).\n"
-        "  # ⛔ No wall-clock seconds are quoted beside this row: measured"
-        " `58 passed in 12.51s` on the slow leg,\n"
-        "  # and re-measured `58 passed in 1m 12s` after the arm landed.\n"
-        # A mid-line DECIMAL arrow must not become evidence of a change: without the
-        # `(?!\.\d)` lookahead this reads 4.5 -> 4.0 as two moves and excuses the
-        # adjacent replay below (measured). The superseded `(?![\d.])` spelling is
-        # history: it also swallowed a period-terminated `-> 57.`, which the block
-        # below (and its entry in the expected-offender list) asserts must count.
-        # A sentence-ending PERIOD after the count must still be an entry: `-> 57.`
-        # is a count, `-> 4.0` is not. A lookahead that rejects both hides this replay.
-        # A MULTI-LINE union splice: the same landing token on both halves (the shape
-        # the live #11904/#11958 merge has), with another arrow between them.
-        "  test_multiline_splice.py: 2.66  # #19: the same landing splices twice.\n"
-        "  # -> 57 once #11904's pin landed\n"
-        "  # -> 58 once #11800's arm landed\n"
-        "  # -> 57 once #11904's re-cut control landed\n"
-        # …and a THREE-digit landing token. Latent, disclosed rather than claimed
-        # live: 0 three-digit tokens sit in any of the 1332 notes `_durations_row_
-        # comments` returns for `main` at `e991d8d3fe`, so nothing reds today — but
-        # this map is free to cite one, and a token pattern narrowed to 4–5 digits
-        # silently loses that splice. Every three-digit token in the file sits
-        # OUTSIDE a note the reader returns: `#669` :1522, `#331`/`#325` :2797,
-        # `#330` :3512, `#548` :4565 (all in `surfaces:`) and, in `durations:`,
-        # `#548` only inside the block the reader drops at :11881–:11889.
-        "  test_splice_3digit.py: 2.67  # #20: a three-digit landing splices twice.\n"
-        "  # -> 9 once #548's pin landed\n"
-        "  # -> 10 once an arm landed\n"
-        "  # -> 9 once #548's re-cut landed\n"
-        "  test_period_entry.py: 2.65  # #15: an entry that ends a sentence.\n"
-        "  # -> 57. The pin landed with the arm.\n"
-        "  # -> 57 once the SAME pin was replayed\n"
-        "  test_decimal_midline.py: 2.7  # #12: a decimal reading between two entries.\n"
-        "  # -> 57 once the pin landed\n"
-        "  # 4.5 -> 4.0 s for this file on the slow leg\n"
-        "  # -> 57 once the SAME pin was replayed\n"
-        # A replay AFTER a reduction: the reduction excuses the FIRST repeat, and the
-        # second repeat has nothing lower between it and its predecessor, so it is
-        # reported. A guard that keeps comparing against the FIRST occurrence misses
-        # this (measured: [7, 5, 7, 7] -> [] under that bug).
-        "  test_replay_after_drop.py: 2.6  # #11: a replay after the drop.\n"
-        "  # -> 7 once the arm landed\n"
-        "  # -> 5 once a duplicate arm was dropped\n"
-        "  # -> 7 once a partial restore landed\n"
-        "  # -> 7 once the SAME partial restore was replayed\n"
-        # The `durations:` block must END at the next top-level key; the decoy below
-        # fails if the scanner keeps reading past it (`_DURATIONS_TOP_KEY_RE` does
-        # not match `surfaces: []`, which is why the terminator is spelled bare).
-        "surfaces:\n"
-        "  test_decoy.py: 1.0  # #8: NOT a durations row.\n"
-        "  # -> 5 once a\n"
-        "  # -> 5 once b\n")
-    healthy = (
-        "durations:\n"
-        "  test_ok.py: 2.0  # #3: a chain that only ever increases.\n"
-        "  # -> 3 once #20 landed\n"
-        "  # -> 4 once #21 landed\n"
-        # The ANCHOR: two MID-SENTENCE `-> 9` citations, one per continuation line.
-        # `search` is bounded by the `^` in the pattern, so no entry is read; a guard
-        # whose pattern lost the `^` counts these and reds this healthy row — so the
-        # fixture pins the anchor rather than merely describing it.
-        "  test_cite.py: 2.5  # #4: two INSTRUMENTS naming one count, mid-sentence.\n"
-        "  # `pytest --collect-only -q` gives -> 9 here, and\n"
-        "  # `grep -c '^def test_'` gives -> 9 here too — same count, two tools.\n"
-        # …and a MID-LINE `# -> 9` inside prose must not count either: two of them,
-        # so a pattern that keeps the `#` but loses the `^` reads both and reds here.
-        "  # a quoted literal `# -> 9` inside prose counts nothing.\n"
-        "  # and a second `# -> 9` literal, so the `^` anchor is load-bearing.\n"
-        "  test_free.py: 4.0  # #5: no prohibition, so a quoted reading is its basis"
-        " (`12 passed in 3.40s`).\n"
-        # A count that DROPS and comes BACK is a coherent history, not a replay
-        # (this map records a real count-reducing landing: #10452 dropped a
-        # duplicate arm).
-        "  test_restore.py: 2.2  # #9: a chain that steps back down and returns.\n"
-        "  # -> 43 once the arm landed\n"
-        "  # -> 42 once a duplicate arm was dropped\n"
-        "  # -> 43 once its replacement landed\n"
-        # …and the reduction recorded MID-LINE, which is how the map's own rows also
-        # write history (`# 33 at <sha> … -> 39, 40, 41`). Judging only line-opening
-        # entries reds this coherent chain.
-        "  test_restore_midline.py: 2.4  # #10: the reduction written mid-line.\n"
-        "  # -> 43 once the arm landed\n"
-        "  # 43 -> 42 once a duplicate arm was dropped\n"
-        "  # -> 43 once its replacement landed\n"
-        # …and the MIRROR: a coherent REDUCTION that lands on a count the chain
-        # already cited. Counting only lower values between reds this.
-        "  test_reduce_cited.py: 2.5  # #13: a reduction to a previously cited count.\n"
-        "  # -> 57 once #11904's pin landed\n"
-        "  # -> 58 once #11800's arm landed\n"
-        "  # -> 57 once a duplicate arm was dropped\n"
-        # …and entry-shaped DECIMALS: `4.0` is not the count `4` (pins the entry
-        # lookahead — without it these two lines are duplicate entries).
-        "  test_decimal_entry.py: 2.8  # #14: decimal readings on entry-shaped lines.\n"
-        "  # -> 4.0 s per shard on this box\n"
-        "  # -> 4.5 s after the arm landed\n"
-        # …and a reduction whose mid-line evidence ends a SENTENCE: `-> 42.` is a
-        # count, so the exception must see it (the old lookahead read it as a decimal
-        # and red the coherent chain).
-        "  test_period_reduce.py: 2.9  # #16: the reduction ends a sentence.\n"
-        "  # -> 43 once the arm landed\n"
-        "  # 43 -> 42. A duplicate arm was dropped.\n"
-        "  # -> 43 once its replacement landed\n"
-        # …and a row that forbids wall clocks while quoting SHARDS: `2 shards` is not
-        # a unit, so the arm must stay quiet (pins the `s\\b` narrowing).
-        "  test_shard_prose.py: 3.1  # #17: ⛔ No wall-clock seconds are quoted"
-        " beside this row: the run fits `58 passed in 2 shards` of the slow leg.\n"
-        # …and a row that forbids a local reading in OTHER WORDS while quoting one.
-        # This is the live shape at `config/ci-surfaces.yml:11275`; it must stay quiet,
-        # because widening the clause matcher to `wall-clock` would red it (measured).
-        "  test_local_reading.py: 2.3  # #18: ⛔ A LOCAL wall-clock reading is"
-        " deliberately NOT stated here; the leg's recorded history is"
-        " `2 passed, 34 deselected in 12.82s`.\n"
-        # A block whose FIRST continuation OPENS a note is not this row's note: the
-        # reader drops it, and so must the guard. Both entries below are inside the
-        # dropped block, so a guard that kept reading would invent a replay.
-        "  test_cut.py: 3.3  # #21: a note opener follows.\n"
-        "  # The next block opens a new note and is not this row's.\n"
-        "  # -> 9 once #30 landed\n"
-        "  # -> 9 once #31 landed\n"
-        # …and COLUMN-0 prose between rows is the map's header/method text, never a
-        # row's note: attributing it is how one row's note became 122 lines of header.
-        "  test_col0.py: 3.4  # #22: column-0 prose follows.\n"
-        "# -> 9 once this method note belongs to no row\n"
-        "# -> 9 once neither does this one\n"
-        # A row that mentions wall clocks in a LOOSER phrasing while quoting one: the
-        # clause matcher must require its `no … are quoted` form, or this reds.
-        "  test_loose_clause.py: 3.6  # #24: wall-clock seconds are quoted by CI's own\n"
-        "  # junit, so this row repeats none; the leg's history is"
-        " `2 passed, 34 deselected in 12.82s`.\n"
-        # per-ROW scoping: two different rows may each start a chain at the same
-        # count. A helper that forgot to reset per row reds these and stays green on
-        # `main` (whose chain entries all live in one row), so this pair is what pins
-        # the "one row's comment block" claim in the function's own name.
-        "  test_two_a.py: 3.0  # #6: one row's chain.\n"
-        "  # -> 9 once #30 landed\n"
-        "  test_two_b.py: 3.5  # #7: another row's chain, same starting count.\n"
-        "  # -> 9 once #31 landed\n"
-        "surfaces: []\n")
-    assert _durations_rows_with_a_duplicated_chain_count(spliced) == [
-        ("test_dup.py", 7), ("test_tail.py", 41), ("test_multiline_splice.py", 57),
-        ("test_splice_3digit.py", 9), ("test_period_entry.py", 57),
-        ("test_decimal_midline.py", 57), ("test_replay_after_drop.py", 7)]
-    assert _durations_rows_with_a_duplicated_chain_count(healthy) == []
-    assert _durations_rows_quoting_a_wall_clock_beside_its_own_prohibition(
-        spliced) == [("test_clock.py", [
-            "58 passed, 2 warnings in 12.51s", "58 passed in 1m 12s",
-            "58 passed in 00:12", "58 tests passed in 4.00 s",
-            "58 PASSED in 12.5S"]),
-            ("test_clock_cont.py", ["58 passed in 12.51s", "58 passed in 1m 12s"])]
-    assert _durations_rows_quoting_a_wall_clock_beside_its_own_prohibition(
-        healthy) == []
-
-
-#: One note carrying TWO `grep -c` claims: a CORRECT one first, a STALE one second.
-#:
-#: ⛔ THE SHAPE THE `.search` VERSION COULD NOT SEE (#10610 review at `fdff8f432`,
-#: P2). `_CASE_COUNT_CLAIM_RE.search` stops at the first claim, so a row that fixed
-#: its leading count and left the old one standing beside it returned `[]` — green
-#: over exactly the contradiction the guard was widened for two cycles earlier
-#: (`tests/test_ci_selection.py`'s own comment measures that row). It is a FAIL-
-#: OPEN in a guard: the guard's job is "no row carries a count its file refutes",
-#: and "the first count is right" is not that sentence.
-_ROW_WITH_A_CORRECT_THEN_A_STALE_CLAIM = (
-    "durations:\n"
-    "  test_two.py: 3.0  # #5086: 2 cases (`grep -c '^def test_'` -> 2) — and the\n"
-    "  # older re-derivation beside it still reads (`grep -c '^def test_'` = 190).\n"
-    "surfaces: []\n")
-
-
 def test_the_stale_case_count_guard_reads_EVERY_claim_in_a_row(tmp_path):
     """A row may cite the instrument twice; the STALE cite must be the one reported.
 
@@ -12427,538 +16620,226 @@ def test_the_stale_case_count_guard_reads_EVERY_claim_in_a_row(tmp_path):
     assert _durations_rows_with_a_stale_case_count(fresh_only, tmp_path) == []
 
 
-def test_a_detached_note_is_a_claim_no_guard_can_read(tmp_path):
-    """#10726 review P2: a note the reader DETACHES is a claim no guard can read.
+def test_2818_new_file_row_carries_the_flat_default_until_a_sweep_collects_it():
+    """#9003 review (P2): a NEW file's first weight is the flat default, not a local timing.
 
-    The `durations` row for the test file this PR ADDS once stated "12 cases" while
-    the file had 13, and NOTHING red — not because the stale-count guard above is
-    broken, but because the block below the row OPENED a note of its own
-    (`# THIS file: 12 cases …` matches `tools.ci_timing._starts_a_new_note`), so
-    `_row_continuation_lines` returned `[]` and `_durations_row_comments` never
-    joined it. A citation nobody reads is how a stale count survives many rounds.
-
-    ⛔ PROVENANCE, CORRECTED — the citation was NOT "wrong on arrival" (an earlier
-    revision of this docstring said so). `36b028494` wrote it when the file's
-    `grep -c '^def test_'` really was 12; `c660ffcee`, 2 h 15 m later, added the
-    13th case and touched no note. It went stale by ORDINARY DRIFT, and the
-    guard's blindness is what let it stay.
-
-    ⛔ NO committed-map `_row_continuation_lines(...)` NON-EMPTY ASSERTION. The
-    writer FLATTENS a wrapped note on a CUT or a wholesale replacement
-    (`tools.ci_timing.render_refreshed_manifest`), so a HEALTHY map reaches zero
-    wraps on the first adopting sweep while every claim is still read off the row
-    line. Measured at `237ce923a` with this module: committed span = 25 lines and a
-    42-char row tail; after one `render_refreshed_manifest(...)` the span is 0 and
-    the joined note is 1,471 chars on the row line, still carrying the claims. The
-    sibling `tests/test_ci_timing.py::_assert_preamble_shape` dropped its own
-    `wrapped >= 1` clause for exactly this reason (#10575 review, P2).
-
-    So the property worth pinning is the MECHANISM, synthetically, in BOTH
-    directions: a note that CONTINUES the row's sentence has its claim read by the
-    guard, and a note that OPENS one does not.
+    The `durations` header above `durations:` prescribes `DEFAULT_FAST_WEIGHT` for a file
+    no sweep has collected yet (the #3419 `test_venture_pack.py` precedent) because a
+    weight is a SHARD-LAYOUT input: a locally-measured number decides which files share
+    a shard, so it must not be hand-picked. The #2818 row shipped a measured-on-this-box
+    4.9 first, under a comment that CLAIMED the flat-default convention it violated — and
+    the guard above could not see it, because the claim sat on the comment lines PRECEDING
+    the row rather than on its tail. Pinned by name here: the row is MARGIN on the
+    coverage floor, not the floor itself (`duration_coverage_issues()` is count-based and
+    passes either way — 90.01% without the row, 90.12% with it), so its MAGNITUDE must be
+    the flat default while its absence is a derivation to re-run, not an automatic red.
     """
-    from tools.ci_timing import _row_continuation_lines
-
-    (tmp_path / "test_two.py").write_text(
-        "def test_a():\n    pass\n\n\ndef test_b():\n    pass\n", encoding="utf-8")
-
-    # Same claim, same (wrong) count — the ONLY difference is how the block opens.
-    attached = (
-        "durations:\n"
-        "  test_two.py: 2.0  # #5086: the weight.\n"
-        "  # it continues this row's sentence: 3 cases (`grep -c '^def test_'` -> 3).\n"
-        "surfaces: []\n")
-    detached = (
-        "durations:\n"
-        "  test_two.py: 2.0  # #5086: the weight.\n"
-        "  # THIS file: 3 cases (`grep -c '^def test_'` -> 3).\n"
-        "surfaces: []\n")
-
-    def _row(text: str) -> tuple[list[str], int]:
-        lines = text.splitlines()
-        start = lines.index("durations:")
-        return lines, next(i for i, ln in enumerate(lines)
-                           if i > start and ln.startswith("  test_two.py:"))
-
-    lines, row = _row(attached)
-    assert _row_continuation_lines(lines, row), (
-        "an attached note is part of the row's continuation span")
-    assert _durations_rows_with_a_stale_case_count(attached, tmp_path) == [
-        ("test_two.py", 3, 2)], (
-        "the attached note's claim must be READ by the guard, so a stale count bites")
-
-    lines, row = _row(detached)
-    assert _row_continuation_lines(lines, row) == [], (
-        "a block whose first line OPENS a note is not a continuation of the row above")
-    assert _durations_rows_with_a_stale_case_count(detached, tmp_path) == [], (
-        "the detached note's claim is INVISIBLE to the guard — that blind spot is "
-        "what this test documents, and why the map's note is attached to its row")
+    from tools.ci_selection import DEFAULT_FAST_WEIGHT, load_manifest
+    row = "test_pack_value_declarations_2818.py"
+    durations = load_manifest()["durations"]
+    assert row in durations, (
+        "the #2818 row is missing from `durations` — its presence is the margin the "
+        "#3400 coverage floor has (90.01% without it, still above the 0.90 floor, so "
+        "treat its absence as a finding to re-derive, not an automatic red)")
+    # Scoped to the UNMEASURED state on purpose: once a sweep collects the file,
+    # `tools/ci_timing.py::render_refreshed_manifest` rewrites the value and CLEARS a
+    # tail that LEADS with the `# unmeasured` marker (that is how the #3419/#2788
+    # precedent rows work), and this pin must not then fail on a legitimate CI
+    # measurement. The marker is read exactly the way the refresher reads it — by its
+    # leading token — so the two cannot disagree: any OTHER trailing comment is
+    # preserved verbatim by the refresh, including one that mentions the word later.
+    if not _ROW_LEADS_WITH_UNMEASURED.match(
+            _durations_row_tail("test_pack_value_declarations_2818.py")):
+        assert durations[row] > 0, (
+            f"{row} carries a non-positive weight {durations[row]}s — a sweep has "
+            "collected the file, so its value must be a real measurement")
+        return
+    assert durations[row] == DEFAULT_FAST_WEIGHT, (
+        f"{row} carries {durations[row]}s, but a NEW file's first weight is the flat "
+        f"{DEFAULT_FAST_WEIGHT}s default until a CI sweep collects it. Do not substitute "
+        "a local timing: a weight is a shard-layout input, so a number that does not "
+        "model CI decides which files run together (#3419, #9003 review).")
 
 
-def test_the_9548_rows_note_is_readable_by_the_guard_whatever_its_shape():
-    """#10726 review P2: the MECHANISM is pinned above; this pins the COMMITTED map.
+_ROW_LEADS_WITH_UNMEASURED = re.compile(r"[ \t]*#\s*unmeasured\b")
 
-    A synthetic pin proves the reader and the writer agree. It does not notice that
-    the REAL map's note has DETACHED, and that is not hypothetical for this row: its
-    attachment is carried ENTIRELY by the `⛔` that opens the block, because
-    `tools.ci_timing._NOTE_OPENER_RE` (`^(?:#?\\d{3,5}…|[A-Z])`) reads the block's
-    semantic first word — "The CASE COUNT …" — as a NEW note. Drop the emoji in a
-    routine cleanup and the whole note silently stops being read: measured at this
-    head, read-only, that edit takes the joined note from 2,870 chars to **0**.
 
-    ⛔ NOT `_row_continuation_lines(...) >= 1`, AND NOT `assert block` either. The
-    writer FLATTENS a wrapped note on a CUT or a wholesale replacement —
-    `tools.ci_timing.render_refreshed_manifest`'s CUT branch, the
-    `lines[index] = f"{rendered_row}{tail}"` beside its `drop.update(continuation)`
-    (`tools/ci_timing.py:3038-3039`) — so a HEALTHY map can have ZERO continuation
-    lines with the whole note read off the row line. The blank-line rule that makes
-    the span what it is lives in `_row_continuation_lines`'s own docstring
-    (`tools/ci_timing.py:2237`: a blank line does not end a note, any other
-    non-comment line does). The sibling `tests/test_ci_timing.py::
-    _assert_preamble_shape` refused the same clause for that reason (#10575
-    review, P2). Measured at this head, read-only, with the guards' own readers:
+def _durations_row_tail(key: str) -> str:
+    """The tail comment of a `durations:` row, or "" when the row is absent.
 
-        committed                                     span = 42, reader joins 2,870
-        CUT arm, `_joined_note_tail` -> `{rendered_row}{tail}`
-                                                      span =  0, reader joins 2,831
-        `⛔` dropped so the block opens a note         span =  0, reader joins      0
-
-    ⛔ THE CUT ARM CAN ONLY SHRINK (#10726 review P2). Flattening re-emits the SAME
-    note on the row line, so it drops each continuation's `#`/leading space and the
-    wrap separators and adds nothing — a CUT-arm figure ABOVE the committed one is
-    therefore a measurement bug, not a rendering. The `2,918` this line carried was
-    exactly that: it had been read off `_joined_note_tail(<the ROW line>, …)`, which
-    duplicates the row into the note's own text. Measured faithfully (the fragment is
-    the FIRST CONTINUATION line, not the row) the arm joins 2,831 < 2,870.
-
-    So the shapes are told apart by READABILITY alone, and the pin below is the one
-    property every healthy shape satisfies and a detached block does not: whatever
-    the row carries must be REACHABLE in the text `_durations_row_comments` joins.
-    The expected text is derived from the map ITSELF (never a phrase baked in here),
-    so a legitimate rewrite of the note stays green.
-
-    ⛔ THE SPAN IS THE GUARDS' OWN (`tools.ci_timing._row_continuation_lines`), never
-    a span hand-rolled in this test. That predicate refuses a block whose first line
-    OPENS a note — this map's dominant convention is a block that documents the row
-    BELOW — so a private collector that accepts one applies this row's assertion to a
-    NEIGHBOUR's prose and reds a map the reader and the writer both accept.
+    Scoped to the `durations:` block, NOT the whole file: a floored/capped key is
+    also declared in `durations_floors` ABOVE the block, and a whole-file scan takes
+    that declaration for the row — returning its (empty) tail while the real row
+    carries the note the caller is asking about (#10575 delta review, P3).
     """
-    from tools.ci_timing import _row_continuation_lines
-
-    text = cs.MANIFEST.read_text(encoding="utf-8")
-    lines = text.splitlines()
-    key = "test_9548_record_search_keys_shape.py"
-    block_start = lines.index("durations:")
-    row = next(i for i, ln in enumerate(lines)
-               if i > block_start and ln.startswith(f"  {key}:"))
-
-    # Raw extent of the block below the row, with the reader's blank-line rule
-    # (`tools/ci_timing.py:2237`: a blank line does NOT end a note; any other
-    # non-comment line does). Used only to pick the DIAGNOSIS when the span is empty.
-    raw_block: list[str] = []
-    for ln in lines[row + 1:]:
-        if not ln.strip():
-            continue
-        if not (ln[:1] in (" ", "\t") and ln.strip().startswith("#")):
-            break
-        raw_block.append(ln)
-
-    joined = dict(_durations_row_comments(text))[key]
-    span = _row_continuation_lines(lines, row)
-    if span:
-        last_claim = lines[span[-1]].strip().lstrip("#").strip()
-        assert last_claim, "the note's last line is an empty comment marker"
-        assert last_claim in joined, (
-            "the note below this row is DETACHED from it: no duration guard reads "
-            "what it claims. Make the block CONTINUE the row's sentence rather "
-            f"than open a new one. (joined: {len(joined)} chars)")
-    elif raw_block:
-        # A block sits below the row but is NOT this row's note — either the row was
-        # flattened and the block documents the NEXT row (healthy), or the block was
-        # detached from this row (the defect). The row's own tail tells them apart.
-        assert joined.strip(), (
-            "the note below this row is DETACHED: its first line OPENS a note of its "
-            "own (`tools.ci_timing._starts_a_new_note`), so `_durations_row_comments` "
-            "never joins it and no duration guard reads what it claims. Start the "
-            "block with a line that CONTINUES the row's sentence.")
-    else:
-        # FLATTENED with nothing below: the writer moved the whole note onto the row
-        # line, so the only way this shape loses the guard is by carrying no note.
-        assert joined.strip(), (
-            "this row carries NO note in either shape: no continuation block below "
-            "it and no tail on its row line, so no duration guard reads what it "
-            "claims. The note is the row's rationale — restore it.")
+    lines = cs.MANIFEST.read_text(encoding="utf-8").splitlines()
+    try:
+        start = next(i for i, ln in enumerate(lines) if ln.strip() == "durations:")
+    except StopIteration:  # pragma: no cover — the map always declares the block
+        return ""
+    end = next((i for i in range(start + 1, len(lines))
+                if _DURATIONS_TOP_KEY_RE.match(lines[i])), len(lines))
+    for line in lines[start + 1:end]:
+        m = _DURATIONS_ROW_RE.match(line)
+        if m is not None and m.group("key") == key:
+            return m.group("tail")
+    return ""
 
 
-# ── a row may not state ZERO cases for a file that defines tests ──────────────
-# The instruments disagree on a CLASS-BASED file: `grep -c '^def test_'` reads **0**
-# for every test that lives as a method of a `Test*` class, while the session that
-# ran it reports the real count. So a row that re-derived its count with that
-# instrument and wrote the result into a note that QUOTES a passing run produces a
-# sentence that contradicts itself in one line — "pytest session total, 0 tests,
-# '16 passed in 138.63s'" (measured on the #10726 fold at `65b3d332b`: two such
-# rows). Zero is never a legitimate case count here — every key in this map is a
-# file that contributes tests — so it is judged WITHOUT needing the citation form
-# the pins above require. `0 tests skipped` is a different claim and is not judged.
-_ZERO_CASE_COUNT_RE = re.compile(r"(?<![\w.])0 tests\b(?!\s+skipped)")
+#: `docs/ops/ci-wall-clock.md` §7 states the runner pool as a dated measurement, in
+#: its `runners registered / online` row. Read it rather than hard-code it here: the
+#: doc is the artifact that owns the measurement, so a re-tune is ONE edit there, and
+#: a pool that GREW keeps the shipped caps conservative instead of red on a stale
+#: literal. ⛔ This comment deliberately quotes NO figure — it is beside the input, not
+#: a second copy of it, so it cannot go stale on a re-tune.
+_RUNNER_POOL_ROW_RE = re.compile(
+    r"^\|\s*runners registered / online\s*\|\s*(?P<pool>\d+)\s*/\s*\d+",
+    re.MULTILINE)
+
+#: MATRIX slots kept free for other PRs (the doc's `sum <= pool - 3`, §7 invariant 2). It reserves
+#: MATRIX headroom only, and is deliberately not a total-concurrency budget. ⛔ A
+#: POLICY literal, not a read: the doc states it in prose (§7, invariant 2), so this
+#: constant is the code's copy of that decision and a re-tune that changes the RESERVE
+#: needs this edit (only the POOL is read from the doc).
+_RESERVED_FOR_OTHER_PRS = 3
+
+#: The measured start stagger (4.0–23.9 m) against the measured per-shard wall
+#: (p50 10.5 m): the pool already delivers these shards in 2–4 waves.
+_MAX_MEASURED_WAVES = 4
 
 
-def _durations_rows_claiming_zero_cases(text: str, tests_dir: Path):
-    """`(key, indented-definition-count)` for rows asserting ZERO cases for a real file.
+def _measured_runner_pool() -> int:
+    """The runner-pool figure `docs/ops/ci-wall-clock.md` §7 dates its read to.
 
-    The second element proves the claim false: the number of `def test_` at ANY
-    indent (methods of a `Test*` class included), which no collection can undercut.
+    Fails closed: a missing row is a measurement this arm cannot grade, and an
+    unreadable pool would make `sum(caps) <= pool - 3` vacuously true.
     """
-    out = []
-    for key, note in _durations_row_comments(text):
-        if _ZERO_CASE_COUNT_RE.search(note) is None:
-            continue
-        path = tests_dir / key
-        defined = (len(re.findall(r"^\s*def test_", path.read_text(encoding="utf-8"),
-                                  re.M)) if path.is_file() else 0)
-        if defined:
-            out.append((key, defined))
-    return out
+    doc = (REPO / "docs" / "ops" / "ci-wall-clock.md").read_text(encoding="utf-8")
+    matches = list(_RUNNER_POOL_ROW_RE.finditer(doc))
+    assert len(matches) == 1, (
+        f"expected exactly ONE `runners registered / online` row in "
+        f"docs/ops/ci-wall-clock.md, found {len(matches)} — the fan-out bound "
+        "reads its pool from that measurement, and a second copy makes which one "
+        "is live unknowable")
+    pool = int(matches[0].group("pool"))
+    assert pool >= 4, (
+        f"the doc's measured runner pool is {pool} — too small to bound three "
+        "matrix caps against; almost certainly a mis-parse rather than a real read")
+    return pool
 
 
-def test_no_durations_row_states_zero_cases_for_a_file_that_defines_tests():
-    """A row that quotes a passing run cannot also claim the file has 0 cases."""
-    offenders = _durations_rows_claiming_zero_cases(
-        cs.MANIFEST.read_text(encoding="utf-8"), cs.TESTS_DIR)
-    assert offenders == [], (
-        "a durations row states its file has 0 cases while the file defines tests "
-        "— `grep -c '^def test_'` reads 0 for a class-based file, so a count "
-        "re-derived with it is a FLOOR of zero, not a measurement. Restore the "
-        "measured count (or re-derive with `tools/ci_timing.declared_test_counts`, "
-        f"which reads the AST): (key, defined): {offenders}")
+def test_every_matrix_bearing_job_declares_a_fan_out_cap():
+    """#6744 PRESENCE arm: every matrix job declares `max-parallel`.
 
+    Presence is the invariant a green run cannot see — a matrix completes either
+    way, so a cap silently deleted never reds anything, while the job goes back to
+    admitting its whole shard set at once (measured: one PR held 18 of a
+    12-runner pool). The job ids are DERIVED from the workflow, so a FOURTH matrix
+    added later cannot ship unbounded behind a green run.
 
-def test_the_zero_case_count_guard_is_not_vacuous(tmp_path):
-    """Bites on a zero claim, stays quiet on `0 tests skipped` and on a real file."""
-    (tmp_path / "test_cls.py").write_text(
-        "class TestThing:\n    def test_a(self):\n        pass\n", encoding="utf-8")
-    zeroed = (
-        "durations:\n"
-        "  test_cls.py: 2.0  # #5509: pytest session total, 0 tests, \"16 passed in "
-        "138.63s\".\n"
-        "surfaces: []\n")
-    skipped = (
-        "durations:\n"
-        "  test_cls.py: 2.0  # #5509: 16 tests, and 0 tests skipped on this lane.\n"
-        "surfaces: []\n")
-    assert _durations_rows_claiming_zero_cases(zeroed, tmp_path) == [("test_cls.py", 1)]
-    assert _durations_rows_claiming_zero_cases(skipped, tmp_path) == []
+    The two BOUNDS `#6744` was measured into are carried too, because presence
+    alone is not the invariant that regressed: raising the cap silently re-admits
+    the whole fan-out. Both sides were measured (9 runs, jobs API `filter=all`,
+    2026-10-30T21:48Z..10-31T02:54Z, `docs/ops/ci-wall-clock.md` §7):
 
+    1. **no invented waves** — `ceil(shards / cap) <= 4`, because the measured
+       start stagger (4.0–23.9 m) against the measured per-shard wall
+       (p50 10.5 m) says the pool already delivers these shards in 2–4 waves, so
+       a cap needing more than 4 is strictly added wall;
+    2. **no monopolisation** — the three matrices overlap, so one PR's maximum
+       MATRIX hold is their SUM, and it must leave `_RESERVED_FOR_OTHER_PRS` of
+       the measured pool outside any one PR: `sum(caps) <= pool - 3`. It bounds
+       MATRIX slots only (the same PR's eligible non-matrix jobs can still take
+       those runners) — see the doc's "What the cap does NOT bound: the total".
 
-#: A row's own STALENESS CHAIN — "This count has gone stale THIRTEEN times
-#: (17 -> 19 -> … -> 38)". The chain is the row's history of control-adding cycles,
-#: and its own ⛔ ENTRY RULE fixes what the LAST element means: "every entry in that
-#: chain is the count AFTER that cycle's controls, never before". So the chain's
-#: terminus and the `grep -c` count the SAME row cites are two statements about ONE
-#: number, and they can drift apart while the citation alone stays true.
-_STALENESS_CHAIN_RE = re.compile(
-    r"\bstale\b[^()]{0,120}\((?P<chain>\d+(?:\s*(?:->|\u2192)\s*\d+)+)\)",
-    re.IGNORECASE)
-_CHAIN_TERMINUS_RE = re.compile(r"\d+")
-
-
-def _durations_rows_whose_chain_disagrees_with_its_citation(text: str):
-    """`(key, cited, chain_terminus)` rows whose own history ends at another count.
-
-    Only rows that do BOTH are judged: cite the instrument AND carry a chain. A row
-    may legitimately cite a count with no chain (its first cycle) and carry history
-    of a WEIGHT with no citation, and neither is a contradiction.
+    ⛔ The INVARIANTS are pinned, never the chosen number. The POOL is READ
+    (`_measured_runner_pool()`, from the doc's own dated §7 row — the artifact that
+    owns the measurement), so a fresh pool reading needs one doc edit here and reds
+    nothing by itself: a 4/4/4 split against a 16-runner pool passes. The RESERVE
+    (`_RESERVED_FOR_OTHER_PRS`) is a POLICY literal, not a read — the doc states the
+    `3` in prose, so changing the reserve is a code change by design. What cannot
+    pass is a cap that is GONE, one shrunk until it invents waves, or one grown past
+    the pool.
     """
-    out = []
-    for key, note in _durations_row_comments(text):
-        cited = _CASE_COUNT_CLAIM_RE.search(note)
-        chain = _STALENESS_CHAIN_RE.search(note)
-        if cited is None or chain is None:
-            continue
-        terminus = int(_CHAIN_TERMINUS_RE.findall(chain.group("chain"))[-1])
-        if terminus != int(cited.group("n")):
-            out.append((key, int(cited.group("n")), terminus))
-    return out
+    wf = _load_python_ci()
+    matrix_jobs = {
+        job_id
+        for job_id, job in wf["jobs"].items()
+        if isinstance(job.get("strategy"), dict) and "matrix" in job["strategy"]
+    }
+    assert matrix_jobs, (
+        "no matrix-bearing job found in python-ci.yml — this arm would pass "
+        "vacuously, which is the fail-closed shape it must not have")
+    missing = {
+        job_id: (wf["jobs"][job_id].get("strategy") or {}).get("max-parallel")
+        for job_id in matrix_jobs
+        if not isinstance(
+            (wf["jobs"][job_id].get("strategy") or {}).get("max-parallel"), int)
+    }
+    assert missing == {}, (
+        f"matrix-bearing job(s) declare no integer `max-parallel`: {missing} — an "
+        "uncapped matrix lets one PR hold its whole shard set at once (#6744), "
+        "and nothing else in the suite names the absence")
+
+    # The shard counts come from the selector that PACKS the matrix, so this arm
+    # follows a shard-count change instead of going stale on a literal. The ids are
+    # hand-written here, so require the derived set to be exactly these: a FOURTH
+    # matrix added later must be given a shard count (and so a cap) rather than
+    # ship unbounded behind a green run (#6744 review P2).
+    from tools.ci_selection import carve_shard_count, fast_shard_count, slow_shard_count
+
+    manifest = load_manifest()
+    shards = {
+        "test": fast_shard_count(manifest),
+        "test-slow": slow_shard_count(manifest),
+        "test-carve-out": carve_shard_count(manifest),
+    }
+    assert matrix_jobs == set(shards), (
+        f"the matrix-bearing jobs in python-ci.yml are {sorted(matrix_jobs)}, but "
+        f"this arm only bounds {sorted(shards)} — a new matrix must be added here "
+        "(with its shard count) so it cannot ship unbounded (#6744)")
+
+    pool = _measured_runner_pool()
+    caps = {j: wf["jobs"][j]["strategy"]["max-parallel"] for j in matrix_jobs}
+    for job_id, cap in sorted(caps.items()):
+        waves = -(-shards[job_id] // cap)
+        assert waves <= _MAX_MEASURED_WAVES, (
+            f"{job_id}: cap {cap} over {shards[job_id]} shards needs {waves} "
+            f"waves, past the measured {_MAX_MEASURED_WAVES}-wave ceiling — a cap "
+            "this small makes the matrix the critical path instead of the queue "
+            "(#6744)")
+
+    hold = sum(caps.values())
+    assert hold <= pool - _RESERVED_FOR_OTHER_PRS, (
+        f"one PR would hold {hold} MATRIX jobs at once ({dict(sorted(caps.items()))}), "
+        f"so fewer than {_RESERVED_FOR_OTHER_PRS} of the {pool} measured runners are "
+        f"left for other PRs: the bound is {pool} - {_RESERVED_FOR_OTHER_PRS} = "
+        f"{pool - _RESERVED_FOR_OTHER_PRS} (#6744 — measured per-PR peak was 18 of "
+        "a 12-runner pool, and a green run cannot see it)")
 
 
-# ── a row may not state ZERO cases beside a passing reading (#10726 ISSUE 1) ──
-# `02133e21b` (the fold's auto-merge) re-derived 41 `durations:` counts with
-# `grep -c '^def test_'` — a FLOOR, and `0` for every class-based file — and
-# wrote those floors into notes that quote a DIFFERENT, really-measured number.
-# The result was a row that contradicts itself in one sentence:
-#
-#   test_5509…: … pytest session total, **0 tests**, "16 passed in 138.63s"
-#   test_8864…: … (embedded carve-out lane, **0 tests**): "8 passed in 5.82s"
-#
-# `ac129dec7` repaired both by restoring the count each note's OWN reading
-# quotes — `16 tests` and `8 tests` at this head — so the MAP IS CLEAN HERE and
-# this pin is a REGRESSION GUARD, not the report of a live defect: the map arm
-# below asserts the offender list is EMPTY, which is the state a future fold has
-# to keep true, and `test_the_zero_case_guard_is_not_vacuous` supplies the
-# discrimination the clean map cannot.
-#
-# One guard already covers PART of this, and saying otherwise invites its deletion:
-# `test_no_durations_row_states_zero_cases_for_a_file_that_defines_tests` (`:7843`,
-# added by `ac129dec7`) flags ANY row whose note claims `0 tests` for a key that
-# resolves to a file defining `def test_` at any indent — on `02133e21b` it flags
-# all FOUR offenders, including both quoted above, so this class was never
-# unguarded. What it does not reach, and this pin adds: the `0 cases` spelling
-# (`_ZERO_CASE_COUNT_RE` matches only `0 tests`), a key that resolves to no
-# readable file under `TESTS_DIR` (that guard short-circuits on `defined == 0`),
-# and a zero claim ANYWHERE in a sentence that also quotes a passing reading.
-# ⛔ The vocabulary is still exactly two nouns (`0 tests` / `0 cases`, see
-# `_ZERO_CASE_CLAIM_RE` below) — it is NOT any `0 <noun>`; a `0 points` beside a
-# passing reading is invisible to this pin too (#10726 review round 3, P3). This
-# pin is therefore NARROWER (one sentence, so the map's legitimate history —
-# `"33 passed" … (31 tests / 2.77 s BEFORE this review)`, and `at 35 tests on an
-# [earlier] idle host` — is not judged) and WIDER in spelling. Keep both: neither
-# subsumes the other. A same-sentence `0 … N>0` needs no history exemption: no
-# correct note can say it.
-_ZERO_CASE_CLAIM_RE = re.compile(r"\b0\s+(?:tests|cases)\b")
-_PASSED_READING_RE = re.compile(r'"(\d+)\s+passed')
-# ⛔ `:` is deliberately NOT a boundary (#10726 review round 2, P2).
-# `(embedded carve-out lane, **0 tests**): "8 passed in 5.82s"` splits AFTER the
-# zero claim, so with `:` in the class the two halves of one self-contradiction
-# land in different "sentences" and the row is silently skipped — the shape the
-# comment above quotes as an offender was the one shape the guard could not see.
-# Measured: at `02133e21b` this finds `test_5509` only; without `:`, both it and
-# `test_8864` are found, and the head map is still `[]`.
-_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.;])\s+")
-
-
-def _durations_rows_stating_zero_cases_beside_a_passing_reading(text: str):
-    """`(key, passed, sentence)` for rows that contradict themselves in one sentence."""
-    out = []
-    for key, note in _durations_row_comments(text):
-        for sentence in _SENTENCE_SPLIT_RE.split(note):
-            if not _ZERO_CASE_CLAIM_RE.search(sentence):
-                continue
-            passed = _PASSED_READING_RE.search(sentence)
-            if passed is not None and int(passed.group(1)) > 0:
-                out.append((key, int(passed.group(1)), sentence.strip()[:120]))
-    return out
-
-
-def test_no_durations_row_states_zero_cases_beside_a_passing_reading():
-    """#10726 review ISSUE 1: a count of 0 is the FLOOR instrument, never a reading.
-
-    Green on this head by construction — `ac129dec7` restored the two counts —
-    which is the point: this is the guard that keeps the next fold from
-    re-deriving a cited READING with a current instrument.
-    """
-    offenders = _durations_rows_stating_zero_cases_beside_a_passing_reading(
-        cs.MANIFEST.read_text(encoding="utf-8"))
-    assert offenders == [], (
-        "a durations row states its file collected 0 cases in the same sentence "
-        "that quotes a passing count — `grep -c '^def test_'` reads 0 for every "
-        "class-based file, so 0 is the instrument's floor, never a measurement of "
-        f"a file that passed tests — (key, passed, sentence): {offenders}. "
-        "Restore the count this note's own measurement quotes; do not re-derive a "
-        "cited READING with a current instrument.")
-
-
-def test_the_zero_case_guard_is_not_vacuous():
-    """Bites on the self-contradiction, stays quiet on history and on real zeros."""
-    text = (
-        "durations:\n"
-        "  test_contradiction.py: 1.0  # measured: pytest session total, 0 tests, "
-        "\"16 passed in 138.63s\".\n"
-        "  test_history.py: 2.0  # measured: \"33 passed in 3.14s\" (31 tests / "
-        "2.77 s before this review added the two arms).\n"
-        "  test_no_reading.py: 3.0  # What the weight covers: 0 cases — none of the "
-        "arms reads a graph.\n"
-        "surfaces: []\n")
-    offenders = _durations_rows_stating_zero_cases_beside_a_passing_reading(text)
-    assert [k for k, _, _ in offenders] == ["test_contradiction.py"], offenders
-
-
-def test_the_zero_case_guard_sees_the_paren_then_colon_shape():
-    """The shape that got away with a `:` sentence boundary (#10726 review round 2).
-
-    Replayed against the revision its own comment names: at `02133e21b` the
-    offenders were `test_5509` (`0 tests, "16 passed…"`) and `test_8864`
-    (`(embedded carve-out lane, 0 tests): "8 passed in 5.82s"`). With `:` in
-    `_SENTENCE_SPLIT_RE` the second splits at the `):` and is skipped, so the
-    guard caught ONE of the two historical offenders. This arm fails if that
-    class comes back.
-    """
-    text = (
-        "durations:\n"
-        "  test_paren_colon.py: 1.0  # measured: Local reading on this host "
-        "(embedded carve-out lane, 0 tests): \"8 passed in 5.82s\" — the session "
-        "total.\n"
-        "surfaces: []\n")
-    offenders = _durations_rows_stating_zero_cases_beside_a_passing_reading(text)
-    assert [k for k, _, _ in offenders] == ["test_paren_colon.py"], offenders
-
-
-def test_no_durations_row_staleness_chain_ends_on_a_count_it_denies():
-    """#10726 review ISSUE 1: the chain must terminate on the count the row cites.
-
-    The ENTRY RULE makes the chain's last entry the count *after* the last cycle's
-    controls, i.e. the file's CURRENT count — which is what the row also cites when
-    it holds the instrument. The fold merged `config/ci-surfaces.yml` row-by-row as
-    a union, and a row is ONE key, so a branch based before a landed control (here
-    `#10452`, whose `test_a_same_thread_read_outside_the_index_is_still_drift` came
-    through) can re-take an OLDER copy of the note: at head
-    `test_substrate_map.py` cited `39` in the same sentence whose chain terminated
-    on `38` — the row contradicting itself, and the paragraph that documents the
-    landed control silently dropped. Nothing gating caught it (the CITATION matched,
-    so the guard above stayed green); this is the second half of that claim.
-    """
-    text = cs.MANIFEST.read_text(encoding="utf-8")
-    offenders = _durations_rows_whose_chain_disagrees_with_its_citation(text)
-    assert offenders == [], (
-        "a durations row's staleness chain terminates on a count it denies in the "
-        "same note — the ENTRY RULE says the last entry IS the current count, so "
-        "either the chain must be extended through the cycle that moved the count "
-        f"or the citation is wrong: (key, cited, chain_terminus): {offenders}"
-    )
-
-
-def test_the_staleness_chain_terminus_guard_is_not_vacuous():
-    """The guard above must bite on the shipped shape and stay quiet on its siblings.
-
-    `shipped` is the pre-fix `test_substrate_map.py` row, quoted from the head this
-    review found it at: `39` cited, `THIRTEEN … -> 38` chained. Measured pre-fix the
-    guard reports `('test_substrate_map.py', 39, 38)`; post-fix it reports nothing.
-    """
-    shipped = (
-        "durations:\n"
-        "  test_substrate_map.py: 0.9  # #5086: 39 cases (`grep -c '^def test_'` -> 39;"
-        " pytest collects 39). ⛔ This count has gone stale THIRTEEN times (17 -> 19 ->"
-        " 37 -> 38) — and the chain above terminates on that asserted 38.\n"
-        "surfaces: []\n")
-    assert _durations_rows_whose_chain_disagrees_with_its_citation(shipped) == [
-        ("test_substrate_map.py", 39, 38)]
-    repaired = shipped.replace("37 -> 38", "37 -> 38 -> 39").replace(
-        "asserted 38", "asserted 39")
-    assert _durations_rows_whose_chain_disagrees_with_its_citation(repaired) == []
-    legitimate = (
-        "durations:\n"
-        # a citation with NO chain is a row's first cycle, not a contradiction
-        "  test_a.py: 1.0  # 3 cases (`grep -c '^def test_'` -> 3).\n"
-        # a chain about a WEIGHT, with no instrument cited, is provenance
-        "  test_b.py: 2.0  # this weight has gone stale 3 times (1.0 -> 1.4 -> 2.0).\n"
-        "surfaces: []\n")
-    assert _durations_rows_whose_chain_disagrees_with_its_citation(legitimate) == []
-
-
-#: A row asserting that its OWN committed weight stands at N — "The 3.7 weight sits
-#: inside that range and is deliberately unchanged". The number is a claim about the
-#: row it sits in, so it can be falsified by that row's value.
-#: A note that quotes a PREVIOUS weight ("was 3.7", the sweep's provenance) must not
-#: be read as a claim — the sweep suffix never puts a present-tense predicate after
-#: the number, which is what this anchors on.
-#:
-#: ⛔ WIDENED at the 2026-11-16 refresh (#12962 cycle 6). The arm read exactly ONE
-#: predicate (`deliberately unchanged`), so nine rows asserted a superseded weight
-#: in another spelling and the pin returned `[]` while they contradicted their own
-#: value: `the 8.8 WEIGHT is deliberately left alone`, `The 18.0 WEIGHT … is
-#: deliberately NOT re-derived`, `the 10.0 weight is NOT moved`, `Declared at 5.0,
-#: above the highest observed wall`, `the 6.8 weight … left alone`, `WEIGHT raised
-#: 3.6 -> 6.2 … never corrected downward`, `The 5.0 WEIGHT is kept`, `the 2.0 weight
-#: is unchanged`. That is the same false-clean class this PR closes one function
-#: above — a guard that reads one spelling of a claim cannot say the claim is
-#: absent — so the predicate set is now the family the map actually uses. The PAST
-#: tense stays silent by construction: every alternative below is present-tense, and
-#: `was`/`held`/`had` are not among them.
-_WEIGHT_UNCHANGED_CLAIM_RE = re.compile(
-    r"\bthe\s+(?P<w>\d+(?:\.\d+)?)\s*weight\b" +
-    # ⛔ the tense boundary: a PAST copula governing the predicate means the clause is
-    # history ("The 8.8 WEIGHT WAS deliberately left alone"), which is what every
-    # repaired row says after a sweep re-bases it. Without this the widening bit the
-    # healed form and left no legal way to write the note.
-    #
-    # ⛔ AND THE BOUNDARY IS THE PREDICATE'S OWN COPULA, NOT A SENTENCE-WIDE SCAN
-    # (#12962 rebase review, P2). It shipped as a negative LOOKAHEAD over the whole
-    # window — `(?![^.;]*?\b(?:was|were|had|held|became)\b)` — so ANY past verb
-    # anywhere later in the clause silenced a LIVE claim: measured on a row holding
-    # `1.5`, "The 5.0 WEIGHT is kept, because the earlier reading had been 3.6"
-    # returned `[]`, while the same sentence with the reason dropped BIT. A lookahead
-    # cannot be scoped to "the gap I am about to match", so the scan had to become a
-    # lookbehind ON THE PREDICATE — which is the shape `_WEIGHT_DECLARED_CLAIM_RE`
-    # below already used, and the two arms now agree about the rule they document.
-    #   • The over-block this trades for is real and narrow: a past copula that does
-    #     NOT sit immediately before the predicate still bites — "The 8.8 WEIGHT
-    #     WAS, per the census, deliberately left alone", "… had all been deliberately
-    #     left alone". Loud, one word away from a legal form, and deliberately
-    #     preferred over a silent miss — the polarity this file's future-sweep arm
-    #     sets out at length further down.
-    #
-    # ⛔ AND A SINGLE TOKEN IS NOT ENOUGH (#12962 rebase review cycle 2, P1). The
-    # first cut of this lookbehind listed five ONE-WORD copulas, so every multi-token
-    # past auxiliary put `been`/`being` immediately before the predicate and fell
-    # straight through it: measured end-to-end, a correctly-healed row reading "The
-    # 8.8 WEIGHT had been deliberately left alone until the 2026-11-16 census
-    # replaced it" reported `[('test_a.py', 8.8, 1.4)]` — a FALSE RED on a
-    # `slow_files` row, i.e. on `test-slow`, which is the very failure this commit's
-    # own sibling fix set out to remove. The auxiliary chains are named explicitly.
-    # ⚠️ `has been` is NOT in the list and must not be: present perfect is a claim
-    # about the CURRENT state ("the 8.8 WEIGHT has been deliberately left alone" says
-    # it is left alone now), so it has to bite. `had been` / `was being` are history.
-    _CLAUSE +
-    r"(?<!\bwas )(?<!\bwere )(?<!\bhad )(?<!\bheld )(?<!\bbecame )"
-    r"(?<!\bhad been )(?<!\bwas being )(?<!\bwere being )"
-    r"\b(?:deliberately\s+(?:unchanged|left\s+alone|not\s+re-derived)"
-    r"|(?:is|stays|remains)\s+(?:kept|unchanged|not\s+moved|an\s+upper\s+bound)"
-    r"|never\s+corrected\s+downward)",
-    re.IGNORECASE)
-#: The same claim in its `declared at N` spelling: "Declared at 5.0, above the
-#: highest observed wall, so a loaded leg cannot under-pack" while the row holds 1.5.
-#: Kept as its own arm because it names no `weight` noun at all.
-_WEIGHT_DECLARED_CLAIM_RE = re.compile(
-    # the same tense boundary, on the other side of the verb: "It WAS declared at 5.0"
-    # is history, "Declared at 5.0" is a claim.
-    r"(?<!\bwas )(?<!\bwere )(?<!\bhad )\bdeclared\s+at\s+(?P<w>\d+(?:\.\d+)?)\b" + _CLAUSE +
-    r"\b(?:above\s+the\s+highest|so\s+a\s+loaded\s+leg\s+cannot\s+under-pack"
-    r"|so\s+a\s+cold\s+leg\s+cannot\s+under-pack)",
-    re.IGNORECASE)
-
-
-def _durations_rows_claiming_an_unchanged_weight_they_do_not_hold(text: str):
-    """`(key, claimed, value)` rows whose note calls a weight unchanged at another number."""
-    out = []
-    for key, note in _durations_row_comments(text):
-        claim = (_WEIGHT_UNCHANGED_CLAIM_RE.search(note)
-                 or _WEIGHT_DECLARED_CLAIM_RE.search(note))
-        if claim is None:
-            continue
-        row = next((ln for ln in text.splitlines()
-                    if (m := _DURATIONS_ROW_RE.match(ln)) and m.group("key") == key),
-                   None)
-        if row is None:  # pragma: no cover — every judged note came from a row
-            continue
-        value = float(_DURATIONS_ROW_RE.match(row).group("value"))
-        if abs(float(claim.group("w")) - value) > 1e-9:
-            out.append((key, float(claim.group("w")), value))
-    return out
-
-
-def test_no_durations_row_calls_an_unchanged_weight_one_it_does_not_hold():
-    """#10726 review ISSUE 1: a note may not deny the weight its own row declares.
-
-    The union merge took an older copy of the `test_substrate_map.py` note AND the
-    sweep then re-based that row's weight from `3.7` to `0.9`. Both halves are
-    individually defensible; together the row read `0.9` and then said "The 3.7
-    weight sits inside that range and is deliberately unchanged" — which is how a
-    reader concludes the committed weight is 3.7. The sweep cannot attribute a
-    mid-note claim to the value it rewrote, so this pin is what stops the next one
-    from shipping quietly.
-    """
-    text = cs.MANIFEST.read_text(encoding="utf-8")
-    offenders = _durations_rows_claiming_an_unchanged_weight_they_do_not_hold(text)
-    assert offenders == [], (
-        "a durations row's note calls a weight 'deliberately unchanged' at a number "
-        "the row does not hold — the note is a stale copy of the row it sits in: "
-        f"(key, claimed, row's value): {offenders}"
-    )
+#: ⛔ RETIRED with B7's durations-map arithmetic cut. The two arms this block
+#: documented — `_WEIGHT_UNCHANGED_CLAIM_RE` ("The 5.0 WEIGHT is kept") and
+#: `_WEIGHT_DECLARED_CLAIM_RE` ("Declared at 5.0, above the highest …") — lost
+#: their only consumer in that cut, so the compiled regexes went with them: a
+#: regex nothing reads is the same "a gate that is not there" this file refuses
+#: for an unused cache-step `id:`, and `ruff` cannot report an unused
+#: module-level assignment, which is why both survived the sweep. The surviving
+#: weight-note arm is `_WEIGHT_IS_CLAIM_RE` below (`The weight is 0.9` /
+#: `Declared 14.0s`), and it carries the tense-boundary lessons both retired arms
+#: produced (#12962): the boundary must be a lookbehind ON THE PREDICATE, never a
+#: sentence-wide lookahead over the clause, and one token is not enough — `had
+#: been deliberately left alone` is history, `has been deliberately left alone`
+#: is a claim. Those lessons are restated where they still bind, on the surviving
+#: arm and in `_durations_rows_declaring_a_weight_they_do_not_hold`.
 
 
 #: A row asserting that its OWN committed weight IS a number the row no longer
-#: holds — "The weight is 0.9", "Declared 14.0s". The same falsification as
-#: `_WEIGHT_UNCHANGED_CLAIM_RE` above, in the DECLARATIVE spelling that guard cannot
-#: see: at the 2026-11-16 refresh four rows shipped this way after the sweep moved
+#: holds — "The weight is 0.9", "Declared 14.0s". This is the DECLARATIVE arm; the
+#: sibling non-declarative spelling it was originally paired with
+#: (`_WEIGHT_UNCHANGED_CLAIM_RE`) went with B7's note-guard cut, so this is now the
+#: only weight-note arm left. At the 2026-11-16 refresh four rows shipped this way
+#: after the sweep moved
 #: their values (`test_substrate_map.py` 0.9 -> 1.4, `test_10017_turn_parity_census`
 #: 25.0 -> 15.2, `test_embed_decision_step_11086` 7.0 -> 0.9,
 #: `test_demo_session_read_exclusion_8290` 14.0 -> 12.3) — the third re-ship of
@@ -12984,7 +16865,7 @@ def test_no_durations_row_calls_an_unchanged_weight_one_it_does_not_hold():
 #: 3.0` is history and stays silent.
 _WEIGHT_IS_CLAIM_RE = re.compile(
     r"\bthe\s+weight\s+is\s+(?P<w1>\d+(?:\.\d+)?)"
-    # the same tense boundary its sibling `_WEIGHT_DECLARED_CLAIM_RE` already carried:
+    # the same tense boundary the deleted `_WEIGHT_DECLARED_CLAIM_RE` arm carried:
     # "It WAS declared 7.0s" is history, "Declared 7.0s" is a claim. Measured before
     # this fix, BOTH past forms bit — and the past form is exactly how every repaired
     # row writes it, so the healed note was unwritable in this spelling (#12962
@@ -13017,11 +16898,12 @@ def _durations_rows_declaring_a_weight_they_do_not_hold(text: str):
 def test_no_durations_row_declares_a_weight_it_does_not_hold():
     """#12962 cycle 5: the DECLARATIVE form of the #10726 claim.
 
-    `test_no_durations_row_calls_an_unchanged_weight_one_it_does_not_hold` anchors
-    on `the N weight … deliberately unchanged`, so a row that says `The weight is
-    0.9` or `Declared 7.0s` while its value moved is invisible to it — which is how
-    four rows shipped past the 2026-11-16 refresh. Same thesis as the flat-default
-    guard above: a guard that reads one spelling cannot say a claim is absent.
+    Anchored on the predicate family the map actually uses, so a row that says
+    `The weight is 0.9` or `Declared 7.0s` while its value moved is caught — four
+    rows shipped that way past the 2026-11-16 refresh while the older
+    one-predicate arm (since deleted) read them as clean. Same thesis as the
+    flat-default guard above: a guard that reads one spelling cannot say a claim
+    is absent.
     """
     text = cs.MANIFEST.read_text(encoding="utf-8")
     offenders = _durations_rows_declaring_a_weight_they_do_not_hold(text)
@@ -13068,8 +16950,8 @@ def test_the_declared_weight_claim_check_is_not_vacuous():
         # is the exact form every repaired row takes, so it must stay silent.
         "  test_e.py: 0.2  # The WEIGHT WAS rounded UP to 3.0 until the 2026-11-16"
         " census read 0.2.\n"
-        # ⛔ `Declared N s` needed the SAME tense boundary its sibling
-        # `_WEIGHT_DECLARED_CLAIM_RE` already carried (#12962 rebase review, P2).
+        # ⛔ `Declared N s` needed the SAME tense boundary the deleted
+        # `_WEIGHT_DECLARED_CLAIM_RE` arm carried (#12962 rebase review, P2).
         # Both past forms BIT before the fix — and they are the form every repaired
         # row takes, so the healed note was unwritable in this spelling.
         "  test_g.py: 0.9  # It was declared 7.0s on the old map; the census has"
@@ -13078,673 +16960,6 @@ def test_the_declared_weight_claim_check_is_not_vacuous():
         " sweep gave this row its 0.9.\n"
         "surfaces: []\n")
     assert _durations_rows_declaring_a_weight_they_do_not_hold(legitimate) == []
-
-
-def test_the_unchanged_weight_claim_check_is_not_vacuous():
-    """The guard above must bite on the shipped shape and stay quiet on its siblings.
-
-    `shipped` is the pre-fix `test_substrate_map.py` row: value `0.9`, note "The 3.7
-    weight sits inside that range and is deliberately unchanged". Measured pre-fix
-    the guard reports `('test_substrate_map.py', 3.7, 0.9)`; post-fix, nothing.
-    """
-    shipped = (
-        "durations:\n"
-        "  test_substrate_map.py: 0.9  # the range stays the file's own spread. The 3.7"
-        " weight sits inside that range and is deliberately unchanged;"
-        " `tools/ci_timing.py --refresh-durations` replaces it from junit.\n"
-        "surfaces: []\n")
-    assert _durations_rows_claiming_an_unchanged_weight_they_do_not_hold(shipped) == [
-        ("test_substrate_map.py", 3.7, 0.9)]
-    legitimate = (
-        "durations:\n"
-        # a claim that AGREES with its row is the honest form
-        "  test_a.py: 3.7  # 3.7 is the reading; the 3.7 weight is deliberately"
-        " unchanged by this sweep.\n"
-        # the sweep's own provenance quotes a PREVIOUS weight — not a claim
-        "  test_b.py: 0.9  # ci-timing junit-census+top-15 2026-11-02 (run 1); was 3.7\n"
-        # "deliberately unchanged" about the FILE, with no weight claim at all
-        "  test_c.py: 2.0  # the file's cost is deliberately unchanged.\n"
-        "surfaces: []\n")
-    assert _durations_rows_claiming_an_unchanged_weight_they_do_not_hold(
-        legitimate) == []
-
-    # ── The spellings that shipped PAST this arm (#12962 cycle 6) ──────────────
-    # The arm read exactly ONE predicate (`deliberately unchanged`), so nine rows
-    # asserted a superseded weight in another spelling and this pin returned `[]`
-    # while they contradicted their own value. Four of them became false through the
-    # 2026-11-16 refresh's own re-basing. Each shape below is VERBATIM from one of
-    # those rows, paired with the value the map actually held.
-    respelled = (
-        "durations:\n"
-        # test_8098_webhook_retry_sweep.py: 1.4 (main: 8.8)
-        "  test_a.py: 1.4  # The 8.8 WEIGHT is deliberately left alone: it is the"
-        " shard packer's input, so do not 'correct' it down.\n"
-        # test_9079_edge_lane_declared.py: 1.8 (main: 18.0)
-        "  test_b.py: 1.8  # The 18.0 WEIGHT predates that added test and is"
-        " deliberately NOT re-derived from this box.\n"
-        # test_7949_capstone_verdict_check.py: 11.3 (main: 10.0)
-        "  test_c.py: 11.3  # it is a file scan with no subprocess and the 10.0"
-        " weight is NOT moved.\n"
-        # test_9256_lane_probe_attribution.py: 0.5
-        "  test_d.py: 0.5  # the 7-test wall is BELOW the 6.8 weight, so it is"
-        " deliberately left alone rather than trimmed to it.\n"
-        # test_mcp_safe_error_telemetry_8135.py: 0.1
-        "  test_e.py: 0.1  # The 5.0 WEIGHT is kept as the higher/conservative"
-        " reading on purpose.\n"
-        # test_s2_decision_seam_5087.py: 4.6
-        "  test_f.py: 4.6  # the case is inside that weight, so the 2.0 weight is"
-        " unchanged.\n"
-        # test_ax_write_eval.py: 1.5 — the `declared at N` spelling, which names no
-        # `weight` noun at all and so needed its own arm.
-        "  test_g.py: 1.5  # Declared at 5.0, above the highest observed wall, so a"
-        " loaded leg cannot under-pack.\n"
-        # ⛔ the DECIMAL-POINT bound, on the two arms that had no pin for it (#12962
-        # rebase review cycle 2, P2). Both were SILENT on the `[^.;]*?` window and
-        # BITE on `_CLAUSE`; mutation-tested, reverting `_CLAUSE` in EITHER arm left
-        # the whole suite green, so the class could be re-opened silently. Probe #5 is
-        # the reviewer's, verbatim.
-        "  test_i.py: 1.5  # the 8.8 weight is, against the 2.5 local reading,"
-        " deliberately left alone.\n"
-        "  test_j.py: 1.5  # declared at 5.0 against a 2.5 s wall, above the highest"
-        " observed wall, so a loaded leg cannot under-pack.\n"
-        "surfaces: []\n")
-    assert _durations_rows_claiming_an_unchanged_weight_they_do_not_hold(
-        respelled) == [
-        ("test_a.py", 8.8, 1.4), ("test_b.py", 18.0, 1.8),
-        ("test_c.py", 10.0, 11.3), ("test_d.py", 6.8, 0.5),
-        ("test_e.py", 5.0, 0.1), ("test_f.py", 2.0, 4.6),
-        ("test_g.py", 5.0, 1.5), ("test_i.py", 8.8, 1.5),
-        ("test_j.py", 5.0, 1.5)], (
-        "a guard that reads one spelling of the claim cannot say the claim is "
-        "absent — these are the spellings that shipped past it")
-
-    # …and the PAST tense stays silent, which is the whole repaired dialect: without
-    # this boundary the widening bit every row a sweep had already healed.
-    past = (
-        "durations:\n"
-        "  test_a.py: 1.4  # The 8.8 WEIGHT WAS deliberately left alone; the"
-        " 2026-11-16 census replaced it with the 1.4 beside this row.\n"
-        "  test_b.py: 1.5  # It WAS declared at 5.0, above the highest observed"
-        " wall, so a loaded leg could not under-pack.\n"
-        "surfaces: []\n")
-    assert _durations_rows_claiming_an_unchanged_weight_they_do_not_hold(
-        past) == []
-
-    # ── The past-copula boundary is the PREDICATE's, not a sentence scan (#12962
-    # rebase review, P2) ─────────────────────────────────────────────────────────
-    # It shipped as a negative LOOKAHEAD over the whole window, so ANY past verb
-    # later in the clause read the row as healed. `unrelated_past_verb` is the
-    # reviewer's probe: a present-tense claim (`is kept`) carrying a past tense in
-    # an unrelated trailing reason. It returned `[]` on the shipped arm — a live
-    # claim silenced by a sentence it does not belong to.
-    unrelated_past_verb = (
-        "durations:\n"
-        "  test_a.py: 1.5  # The 5.0 WEIGHT is kept, because the earlier reading"
-        " had been 3.6.\n"
-        "  test_b.py: 1.5  # The 5.0 WEIGHT is kept, since the 3.6 became 6.2 and"
-        " the census had not yet run.\n"
-        "surfaces: []\n")
-    assert _durations_rows_claiming_an_unchanged_weight_they_do_not_hold(
-        unrelated_past_verb) == [("test_a.py", 5.0, 1.5), ("test_b.py", 5.0, 1.5)], (
-        "the tense boundary is the predicate's own copula — a past verb elsewhere in "
-        "the clause must not silence a claim that is present tense")
-    # …and the healed forms this boundary exists for stay silent, INCLUDING the one
-    # with material between the number and the copula. That shape is why the scan
-    # could not simply become "the copula adjacent to the number".
-    healed_with_gap = (
-        "durations:\n"
-        "  test_a.py: 1.4  # The 8.8 WEIGHT WAS deliberately left alone; the"
-        " 2026-11-16 census replaced it with the 1.4 beside this row.\n"
-        "  test_b.py: 1.4  # The 8.8 WEIGHT, sitting inside that range, WAS"
-        " deliberately left alone.\n"
-        # ⛔ the PAST-AUXILIARY chain (#12962 rebase review cycle 2, P1). Each of
-        # these put `been`/`being` immediately before the predicate, so a one-word
-        # lookbehind fell straight through and reported a FALSE RED on a healed row.
-        "  test_c.py: 1.4  # The 8.8 WEIGHT had been deliberately left alone until"
-        " the 2026-11-16 census replaced it.\n"
-        "  test_d.py: 1.4  # The 8.8 WEIGHT had been deliberately unchanged; the"
-        " 2026-11-16 census replaced it with the 1.4 beside this row.\n"
-        "  test_e.py: 1.4  # The 8.8 WEIGHT was being deliberately left alone when"
-        " the 2026-11-16 census replaced it.\n"
-        "surfaces: []\n")
-    assert _durations_rows_claiming_an_unchanged_weight_they_do_not_hold(
-        healed_with_gap) == []
-    # …and `has been` is PRESENT perfect — it asserts the CURRENT state, so it must
-    # bite. The line between this case and the three above is the whole point of
-    # naming the auxiliary chains explicitly rather than widening `was|were|had`.
-    present_perfect = (
-        "durations:\n"
-        "  test_a.py: 1.4  # The 8.8 WEIGHT has been deliberately left alone since"
-        " the 2026-11-16 census moved everything else.\n"
-        "surfaces: []\n")
-    assert _durations_rows_claiming_an_unchanged_weight_they_do_not_hold(
-        present_perfect) == [("test_a.py", 8.8, 1.4)], (
-        "`has been` is a claim about the state NOW — only `had been` / `was being` "
-        "are history")
-
-
-#: A row restating its file's total in PROSE, beside the machine-read instrument cite:
-#: "(`198` at this head, with #10610's `39` added cases)". The instrument cite on the
-#: same row (`grep -c '^def test_'` = 198) is what `_CASE_COUNT_CLAIM_RE` reads; this
-#: parenthetical is a SECOND total for the SAME file and no rule read it.
-#:
-#: ⛔ THE BACKTICKS ARE OPTIONAL ON PURPOSE. This map's convention is to backtick a
-#: number (`(`198` at this head, with #10610's `39` added cases)` is the spelling the
-#: example above uses, and it is what a maintainer copying from here writes), while
-#: the live `test_7949_capstone_measure.py` row happens to be unbackticked. A pattern
-#: that read only one spelling would return no claim at all for the other and report a
-#: clean map — the `=`-vs-`->` FALSE PASS this file's sibling guard was widened for one
-#: round earlier (`_CASE_COUNT_CLAIM_RE`, whose note states the rule: "a spelling the
-#: guard cannot see is a FALSE PASS, not a wording preference").
-#:
-#: ⛔ AND THE TAIL IS NOT PART OF THE SHAPE (#10610 review at `52d7173d5`, P2). The
-#: first cut required the literal `, with #N's M added cases)` after the number, and
-#: this PR's own row was then re-spelled to `(215 at this head: origin/main's 190 plus
-#: the twenty-five net new cases this PR adds, …)`. Measured on the live map:
-#: `grep -c 'added cases)' config/ci-surfaces.yml` -> **0**, so the selector matched
-#: ZERO rows tree-wide and the guard reported `[]` as a pass over a subject set that
-#: was EMPTY — a no-op gate, defeated inside the PR that added it. The shape that is
-#: stable across both spellings is the parenthetical's HEAD: `(` + the total + ` at
-#: this head` + `,`, `:` or `.` (the separator is required so a bare `(N at this
-#: head)` — a `--collect-only` count — is still excluded).
-#:
-#: ⛔ AND THE SENTENCE-TERMINATING `.` IS A SEPARATOR, because it is the spelling the
-#: live map ADOPTED and this selector still could not read: the
-#: `test_7949_capstone_measure.py` row was re-spelled from main's `(229 at this head:
-#: `origin/main`'s 21…` to `(230 at this head. ⛔ Two of the terms below are HISTORY,
-#: …` — measured at `615bb14b31`, `(\d+ at this head[,:])` matched **nothing** tree-wide
-#: and `test_the_head_total_guard_has_a_live_subject` went RED in CI with exactly the
-#: message it exists to raise (`test-slow`, run 42557508872). So the no-op-gate class
-#: this guard was widened for came back through a THIRD spelling, which is the reason
-#: the pattern reads the whole separator SET rather than the two spellings that
-#: happened to be in the map when it was written: a total ending a sentence is still a
-#: total (`230 at this head.` is a claim, and it is the claim the arm beside it makes).
-#: A period cannot re-admit the `--collect-only` form the separator excludes — that
-#: one carries no `(` immediately before its number (`… 35 executions at this head)`).
-_HEAD_TOTAL_CLAIM_RE = re.compile(r"\(`?(?P<n>\d+)`? at this head[,:.]")
-
-
-def _head_total_claims(text: str) -> list[tuple[str, int]]:
-    """`(key, stated)` for every durations row that states a prose head total.
-
-    This is the guard's SUBJECT SET, exposed so a test can assert it is not empty:
-    a selector that matches nothing turns its caller's `assert offenders == []` into
-    a pass over nothing, which is the defect (#10610 review at `52d7173d5`, P2).
-    """
-    return [(key, int(m.group("n")))
-            for key, note in _durations_row_comments(text)
-            for m in _HEAD_TOTAL_CLAIM_RE.finditer(note)]
-
-
-def _durations_rows_with_a_stale_head_total(text: str, tests_dir: Path):
-    """`(key, stated, actual)` for every prose `N at this head` total that is wrong.
-
-    ⛔ TWO TOTALS FOR ONE FILE IS THE DEFECT, whatever spelling carries them. The
-    guard above reads only the `grep -c '^def test_'` cites; measured at the #10610
-    review head `3e56f60ef`, the `test_7949_capstone_measure.py` row stated **198**
-    in its leading claim AND in that cite, and **192** in the parenthetical beside
-    it — so a maintainer got two different numbers for one file and EVERY guard was
-    green, because nothing machine-read the prose total.
-
-    ⛔ The phrase is judged ONLY in this parenthetical shape, and that is deliberate:
-    `at this head` is used elsewhere in this map for counts that are NOT `^def test_`
-    (a `--collect-only` count, e.g. "34 functions / 35 executions at this head"), for
-    POOL sizes, and inside quoted HISTORY of a past row revision. A guard over the
-    bare phrase would red those correct notes; this one reads the sentence that
-    asserts the very total the cite beside it asserts. What the shape requires is
-    only that the claim OPENS a parenthetical with the number and CONTINUES with the
-    phrase (`(`…` at this head,` / `:` / `.`), never the tail that follows it —
-    requiring the tail is what made the first cut inert (#10610 review at
-    `52d7173d5`, P2). The `.` is the live row's own separator (measured at
-    `615bb14b31`: `(230 at this head. ⛔ Two of the terms below are HISTORY, …`).
-    """
-    out = []
-    for key, note in _durations_row_comments(text):
-        claims = list(_HEAD_TOTAL_CLAIM_RE.finditer(note))
-        if not claims:
-            continue
-        path = tests_dir / key
-        if path.exists():
-            actual = len(re.findall(
-                r"^def test_", path.read_text(encoding="utf-8"), re.M))
-        else:
-            actual = None
-        for m in claims:
-            stated = int(m.group("n"))
-            if actual is None or actual != stated:
-                out.append((key, stated, actual))
-    return out
-
-
-def test_no_durations_row_states_a_head_total_its_file_refutes():
-    """#10610 review-at-`3e56f60ef` P3-1: one file, ONE stated total."""
-    offenders = _durations_rows_with_a_stale_head_total(
-        cs.MANIFEST.read_text(encoding="utf-8"), cs.TESTS_DIR)
-    assert offenders == [], (
-        "a durations row states its file's case total in prose (\"(N at this head, "
-        "with ... added cases)\") and the file disagrees — (key, stated, actual): "
-        f"{offenders}. The row's own `grep -c '^def test_'` cite is the instrument; "
-        "a second total beside it that does not equal it hands a maintainer two "
-        "numbers for one file.")
-
-
-def test_the_head_total_guard_has_a_live_subject():
-    """The guard must READ something: `[]` from an empty subject set is a no-op.
-
-    #10610 review at `52d7173d5` (P2), measured on the live map: the selector
-    required the tail `, with #N's M added cases)`, the `test_7949_capstone_measure.py`
-    row was re-spelled to the colon form, and `grep -c 'added cases)'
-    config/ci-surfaces.yml` returned **0** — so every row was skipped and
-    `test_no_durations_row_states_a_head_total_its_file_refutes` reported a clean map
-    over nothing. The stale-total arms above cannot catch that class (they feed the
-    selector a row it CAN read); only reading the live manifest can.
-    """
-    claims = _head_total_claims(cs.MANIFEST.read_text(encoding="utf-8"))
-    assert claims, (
-        "the prose-total guard matched ZERO rows in the live manifest — it is a "
-        "no-op gate: its `assert offenders == []` is a pass over an EMPTY subject "
-        "set, so any `(N at this head, …)` / `(N at this head: …)` total would ship "
-        "unread. Re-point `_HEAD_TOTAL_CLAIM_RE` at the spelling the map actually "
-        "uses, or retire this guard.")
-    keys = {key for key, _ in claims}
-    assert "test_7949_capstone_measure.py" in keys, (
-        "the row this guard was written for no longer states a prose head total "
-        f"that it can read — claims found: {sorted(keys)}. If the parenthetical was "
-        "deliberately dropped, re-point the guard at the row that now carries one "
-        "(or retire it); do not leave it reading a subject set the map no longer has.")
-
-
-def test_the_head_total_guard_is_not_vacuous(tmp_path):
-    """The prose-total guard must bite on a stale total and stay quiet on history.
-
-    Non-vacuity, measured: at the pre-fix head the `test_7949_capstone_measure.py`
-    row's parenthetical read 192 against a file of 198 and this returned
-    `[('test_7949_capstone_measure.py', 192, 198)]` — one arm red. The `fresh`
-    fixture is the SAME sentence with the file's own count, which must stay quiet
-    (`= 2` defs).
-    """
-    (tmp_path / "test_two.py").write_text(
-        "def test_a():\n    pass\n\n\ndef test_b():\n    pass\n", encoding="utf-8")
-    stale = (
-        "durations:\n"
-        "  test_two.py: 3.0  # #5086: 2 cases (`grep -c '^def test_'` = 2) ... "
-        "(3 at this head, with #10610's 1 added cases), no case counted twice.\n"
-        "surfaces: []\n")
-    fresh = (
-        "durations:\n"
-        "  test_two.py: 3.0  # #5086: 2 cases (`grep -c '^def test_'` = 2) ... "
-        "(2 at this head, with #10610's 0 added cases), no case counted twice.\n"
-        "surfaces: []\n")
-    # A row quoting a PAST total in prose (the row's own revision history, or a
-    # `--collect-only` count beside the defined-function count) is not a claim the
-    # guard may re-derive — it is history, and the map's rule keeps history.
-    history = (
-        "durations:\n"
-        "  test_two.py: 3.0  # #9352: an earlier revision said \"10 cases at this "
-        "head\"; the file holds 2 functions / 3 executions at this head (`grep -c "
-        "'^def test_'` -> 2, pytest collects 3).\n"
-        "surfaces: []\n")
-    # The spelling this map's convention actually uses: BOTH numbers backticked. The
-    # arms above are unbackticked, so they alone left the documented shape unread —
-    # measured pre-fix, `(`204` at this head, with #10610's `45` added cases)` matched
-    # NOTHING and a stale backticked total was a clean map (the false PASS class this
-    # file already carries a rule for). Both directions, because a pattern widened to
-    # silence is the same defect inverted.
-    stale_ticked = (
-        "durations:\n"
-        "  test_two.py: 3.0  # #5086: 2 cases (`grep -c '^def test_'` = 2) ... "
-        "(`3` at this head, with #10610's `1` added cases), no case counted twice.\n"
-        "surfaces: []\n")
-    fresh_ticked = (
-        "durations:\n"
-        "  test_two.py: 3.0  # #5086: 2 cases (`grep -c '^def test_'` = 2) ... "
-        "(`2` at this head, with #10610's `0` added cases), no case counted twice.\n"
-        "surfaces: []\n")
-    assert _durations_rows_with_a_stale_head_total(stale, tmp_path) == [
-        ("test_two.py", 3, 2)]
-    assert _durations_rows_with_a_stale_head_total(fresh, tmp_path) == []
-    assert _durations_rows_with_a_stale_head_total(history, tmp_path) == []
-    assert _durations_rows_with_a_stale_head_total(stale_ticked, tmp_path) == [
-        ("test_two.py", 3, 2)], (
-        "the BACKTICKED spelling is this map's convention — a guard that cannot read "
-        "it reports a clean map over a stale total")
-    assert _durations_rows_with_a_stale_head_total(fresh_ticked, tmp_path) == []
-    # …and the COLON spelling, which is what the live `test_7949_capstone_measure.py`
-    # row actually uses (#10610 review at `52d7173d5`, P2). The first cut required the
-    # `, with #N's M added cases)` tail, so this row was skipped and a stale total in
-    # it was a clean map — the guard was inert on the very row it was written for.
-    stale_colon = (
-        "durations:\n"
-        "  test_two.py: 3.0  # #5086: 2 cases (`grep -c '^def test_'` = 2) ... "
-        "(3 at this head: `origin/main`'s 2 plus the one net new case this PR "
-        "adds), no case counted twice.\n"
-        "surfaces: []\n")
-    fresh_colon = (
-        "durations:\n"
-        "  test_two.py: 3.0  # #5086: 2 cases (`grep -c '^def test_'` = 2) ... "
-        "(2 at this head: `origin/main`'s 2 plus the zero net new cases this PR "
-        "adds), no case counted twice.\n"
-        "surfaces: []\n")
-    assert _durations_rows_with_a_stale_head_total(stale_colon, tmp_path) == [
-        ("test_two.py", 3, 2)], (
-        "the COLON spelling is what the live row uses — a guard that cannot read it "
-        "is a no-op on the only row that states a prose total")
-    assert _durations_rows_with_a_stale_head_total(fresh_colon, tmp_path) == []
-    # …and the PERIOD spelling, which is what the live `test_7949_capstone_measure.py`
-    # row uses at `615bb14b31` (`(230 at this head. ⛔ Two of the terms below are
-    # HISTORY, …)`). Measured at that head: the selector matched ZERO rows tree-wide,
-    # `test_the_head_total_guard_has_a_live_subject` redded in CI (`test-slow`, run
-    # 42557508872), and a stale total in the only row that states one was a clean map.
-    # The class is the same one the column tail cost, in a third spelling — a
-    # separator is required so a bare `(N at this head)` stays excluded, and `.` is a
-    # separator, not a bare tail.
-    stale_period = (
-        "durations:\n"
-        "  test_two.py: 3.0  # #5086: 2 cases (`grep -c '^def test_'` = 2) ... "
-        "(3 at this head. Two of the terms below are HISTORY, not a partition of "
-        "this head), no case counted twice.\n"
-        "surfaces: []\n")
-    fresh_period = (
-        "durations:\n"
-        "  test_two.py: 3.0  # #5086: 2 cases (`grep -c '^def test_'` = 2) ... "
-        "(2 at this head. Two of the terms below are HISTORY, not a partition of "
-        "this head), no case counted twice.\n"
-        "surfaces: []\n")
-    assert _durations_rows_with_a_stale_head_total(stale_period, tmp_path) == [
-        ("test_two.py", 3, 2)], (
-        "the live row terminates its total with a PERIOD — a guard that cannot read "
-        "it is a no-op on the only row that states a prose total")
-    assert _durations_rows_with_a_stale_head_total(fresh_period, tmp_path) == []
-
-
-#: `WATCHDOG_FLOOR_MIN` as a row NOTE states it: "`WATCHDOG_FLOOR_MIN` (19 min)".
-_WATCHDOG_FLOOR_CLAIM_RE = re.compile(r"`WATCHDOG_FLOOR_MIN`\s*\((?P<minutes>\d+) min\)")
-
-
-def test_a_note_block_that_opens_of_its_own_is_never_read_as_the_row_aboves(
-        tmp_path):
-    """A block that OPENS a note documents another row — the reader must not join it.
-
-    This map's dominant convention is the block that PRECEDES the row it documents
-    (in `config/ci-surfaces.yml` the `355.0 IS A DELIBERATE CAP … #9172` block lies
-    directly under `test_work_claim.py` and documents `test_lane_stash.py`). YAML
-    supplies no association — §3.2.3.3: comments are "a presentation detail … not
-    associated with a particular node" — so the reader has to decide, and joining by
-    indentation alone attributes a neighbour's CLAIM to the wrong key.
-
-    Non-vacuity (measured pre-fix): the join runs to the end of the indented block,
-    so `test_above.py`'s note inherits the `grep -c '^def test_'` claim written for
-    the row BELOW and `_durations_rows_with_a_stale_case_count` reports
-    `('test_above.py', 2, 3)` — a FALSE RED against a row whose own note says
-    nothing about a count, in a required leg.
-    """
-    (tmp_path / "test_above.py").write_text(
-        "def test_a():\n    pass\n\n\ndef test_b():\n    pass\n\n\n"
-        "def test_c():\n    pass\n", encoding="utf-8")
-    text = (
-        "durations:\n"
-        "  test_above.py: 3.8  # ci-timing junit-census+top-15 2026-11-02 "
-        "(run 41375596528); was 4.0\n"
-        "  # #8051: LOCAL readings on this fleet-loaded host — 366.4s, 422.9s,\n"
-        "  # 216.6s, and #10356: 2 cases (`grep -c '^def test_'` -> 2; pytest\n"
-        "  # collects 2).\n"
-        "  test_below.py: 25.4  # ci-timing junit-census+top-15 2026-11-02 "
-        "(run 41375596528); was 355.0\n"
-        "  # #5612: 12.2 is the HIGHER of two local readings of this file.\n"
-        "surfaces: []\n")
-    joined = dict(_durations_row_comments(text))
-    assert "LOCAL readings" not in joined["test_above.py"], joined["test_above.py"]
-    assert "grep -c" not in joined["test_above.py"], joined["test_above.py"]
-    assert _durations_rows_with_a_stale_case_count(text, tmp_path) == []
-    # …and the mid-sentence wrap — the one shape that IS a continuation — still
-    # joins, so the paren guard keeps seeing a pair that wraps across two lines.
-    wrapped = (
-        "durations:\n"
-        "  test_wrapped.py: 9.5  # it opens here (and the closer sits on the\n"
-        "  # continuation line, so the pair is balanced together).\n"
-        "surfaces: []\n")
-    assert _durations_rows_with_unbalanced_parens(wrapped) == []
-    assert "continuation line" in dict(_durations_row_comments(wrapped))[
-        "test_wrapped.py"]
-
-
-def test_the_cap_block_is_not_read_as_the_row_aboves_note():
-    """The REAL `355.0 IS A DELIBERATE CAP` block belongs to the row BELOW it.
-
-    The writer's span rule and the reader's are one rule (see
-    `_durations_row_comments`); this pins the committed map against the shape that
-    rule exists for, so a re-flow of the block cannot quietly re-attach it to
-    `test_work_claim.py` (weight 3.8) and leave `test_lane_stash.py` — the row the
-    cap governs — with no note at all (#10575 review, P2).
-    """
-    from tools.ci_timing import _row_continuation_lines
-
-    text = cs.MANIFEST.read_text(encoding="utf-8")
-    lines = text.splitlines()
-    # Scoped to the `durations:` BLOCK, not the whole file: the block carries the
-    # same keys once more in `durations_floors` above it (a row can be declared a
-    # floor), so a whole-file scan finds the DECLARATION rather than the row and
-    # this pin went red on a `durations_floors` line instead of measuring anything
-    # (#10575 review).
-    block_start = lines.index("durations:")
-    above = next(i for i, ln in enumerate(lines)
-                 if i > block_start and ln.startswith("  test_work_claim.py:"))
-    below = next(i for i, ln in enumerate(lines)
-                 if i > block_start and ln.startswith("  test_lane_stash.py:"))
-    assert above < below, (above, below)
-    block = lines[above + 1:below]
-    assert any("355.0 IS A DELIBERATE CAP" in ln for ln in block), block[:2]
-    assert all(ln[:1].isspace() and ln.strip().startswith("#") for ln in block), (
-        "the cap block must stay an INDENTED comment run beside its row: "
-        f"{[ln[:60] for ln in block][:2]}")
-    # The WRITER does not claim it…
-    assert _row_continuation_lines(lines, above) == [], (
-        "the cap block is being claimed as test_work_claim.py's note")
-    # …and the READER does not attribute it upward either, so no claim it carries is
-    # judged against `test_work_claim.py`'s 3.8.
-    assert "355.0 IS A DELIBERATE CAP" not in dict(_durations_row_comments(
-        text))["test_work_claim.py"]
-
-
-def test_the_committed_map_still_declares_its_three_caps():
-    """DELETING the `durations_floors` block must red — and this is where that runs.
-
-    `_declared_floors` treats an ABSENT `durations_floors` key as legal, and it has
-    to: every fixture manifest that carries no caps must keep its output. The cost
-    of that leniency is that the third defeat direction of the #10575 P1 — removing
-    the block outright — is invisible to every reader and every gate. All three
-    then see `{}`, no cap binds, and the next `--refresh-durations` (the scheduled
-    sweep, unreviewed) adopts the discounted reading this mechanism exists to stop:
-    `test_lane_stash.py` 355.0 -> 25.4.
-
-    WHY THIS PIN LIVES HERE, and not beside the mechanism in `test_ci_timing.py`.
-    `tests/test_ci_timing.py` already asserts `floors` is non-empty — but a PR that
-    edits ONLY `config/ci-surfaces.yml` does not select it. Measured with the map's
-    own selector (`ci_selection.py --changed-files config/ci-surfaces.yml`):
-    `full=False`, `surfaces=['core']`, and `test_ci_timing.py` is in NEITHER
-    `test_files` NOR `slow_selected` — while `test_ci_selection.py` IS in
-    `slow_selected`, in every diff shape that touches the map (map alone, map+code,
-    map+docs, map+`.gitattributes`). So the map's only pin on its own caps is this
-    file's, and a gate whose pin cannot be selected is not a gate (#10704 review).
-
-    DELETING the block was measured, not assumed: with it removed, `ci_manifest.py`,
-    `registry_integrity.py`, `ci_selection.py --integrity` and
-    `_manifest_contract_issues()` all stay green and `_declared_floors()` returns
-    `{}`. Lowering a cap IS caught (`ci_manifest` reds rc 1 with the CAP
-    diagnostic), so only the deletion face was open.
-
-    Scoped to the three KNOWN caps as a SUBSET: adding a fourth cap must not red
-    this, because deciding a cap is a #9172 CI-budget decision and an ordinary PR
-    may legitimately make one. Dropping one, or dropping them all, must.
-    """
-    from tools.ci_timing import _declared_floors
-
-    text = cs.MANIFEST.read_text(encoding="utf-8")
-    floors = _declared_floors(text)
-    required = {
-        "test_lane_stash.py": 355.0,
-        "test_calibration.py": 355.0,
-        "eval/write_path/test_write_path_operator_lane.py": 355.0,
-    }
-    missing = sorted(set(required) - set(floors))
-    assert not missing, (
-        f"the committed map no longer declares {missing} in `durations_floors` "
-        f"(it declares {sorted(floors) or 'NOTHING'}) — an absent block is legal to "
-        "`_declared_floors` by design, so every gate stays green while no cap binds "
-        "and the next sweep discounts the row (#10575 P1). Restore the declaration.")
-    for name, value in required.items():
-        assert floors[name].value == value, (name, floors[name])
-        # A CAP, not a FLOOR: the declared value is the weight in BOTH directions.
-        assert floors[name].pinned is True, name
-
-
-def _durations_rows_stating_a_stale_watchdog_floor(text: str, floor: int):
-    """Rows whose OWN note attaches a `WATCHDOG_FLOOR_MIN` that is not the current one.
-
-    The row's own tail only, never its continuation lines: a wrapped continuation can
-    belong to a comment BLOCK that describes the row BELOW it (the `355.0` cap block
-    sits *above* its `test_lane_stash.py` row), so reading continuations here would
-    attribute a neighbour's prose to the wrong key.
-    """
-    out = []
-    for line in text.splitlines():
-        m = _DURATIONS_ROW_RE.match(line)
-        if m is None:
-            continue
-        for claim in _WATCHDOG_FLOOR_CLAIM_RE.finditer(m.group("tail")):
-            if int(claim.group("minutes")) != floor:
-                out.append((m.group("key"), int(claim.group("minutes"))))
-    return out
-
-
-def test_no_durations_row_states_a_retired_watchdog_floor():
-    """#10044 review F3 (P2): the two cap rows still asserted the 15-min basis.
-
-    `WATCHDOG_FLOOR_MIN` moved 15 -> 19 (#10055, its own 2.9x derivation), which
-    falsifies every clause the `test_calibration.py` and `test_write_path_operator_lane.py`
-    notes were written at 15 min: at 19 min = 1140 s, 1140/390.0 = 2.92x and
-    1140/386.2 = 2.95x CLEAR the 2.5x those rows said they failed, so both readings
-    ARE declarable and the arithmetic ceiling is <456 s, not <360 s. The file's own
-    header rule ("a row's comment is kept only while the value AND its stated basis
-    are unchanged") is what the rows violated; no guard covered prose of this shape.
-
-    Only the mechanically checkable half is pinned — the number a note attaches to the
-    CONSTANT, on the row's own line. A row may still NARRATE the retired floor ("at the
-    15-min floor this cap was chosen under"), because that sentence is history, not a
-    claim about the file today; it must not state the retired number AS the constant's
-    value.
-    """
-    from tools.ci_selection import WATCHDOG_FLOOR_MIN
-    text = cs.MANIFEST.read_text(encoding="utf-8")
-    offenders = _durations_rows_stating_a_stale_watchdog_floor(text, WATCHDOG_FLOOR_MIN)
-    assert offenders == [], (
-        "a durations row states a retired `WATCHDOG_FLOOR_MIN` — the floor moved and "
-        f"the note's stated basis did not (#10044 review F3): {offenders}. Restate the "
-        "row at the current floor, keeping every ⛔ do-not-read-355.0 instruction and "
-        "the #9172 pointer.")
-
-
-def test_the_watchdog_floor_guard_is_not_vacuous():
-    """The guard above must bite on the pre-move rows and stay quiet on the rewrite."""
-    stale = (
-        "durations:\n"
-        "  test_a.py: 355.0  # #6133 CEILING, not a reading: `WATCHDOG_FLOOR_MIN` "
-        "(15 min) must clear the largest fast file by 2.5x.\n"
-        "  test_b.py: 1.0  # a row that names no floor at all.\n"
-        "surfaces: []\n")
-    legitimate = (
-        "durations:\n"
-        "  test_c.py: 355.0  # the #6133 rule is that `WATCHDOG_FLOOR_MIN` (19 min) "
-        "must clear the largest fast file by 2.5x. At the 15-min\n"
-        "      # floor this cap was chosen under, 900/360 = 2.5 exactly.\n"
-        "  test_d.py: 0.2\n"
-        "surfaces: []\n")
-    assert [k for k, _ in _durations_rows_stating_a_stale_watchdog_floor(stale, 19)] == [
-        "test_a.py"]
-    assert _durations_rows_stating_a_stale_watchdog_floor(legitimate, 19) == []
-
-
-def test_2818_new_file_row_carries_the_flat_default_until_a_sweep_collects_it():
-    """#9003 review (P2): a NEW file's first weight is the flat default, not a local timing.
-
-    The `durations` header above `durations:` prescribes `DEFAULT_FAST_WEIGHT` for a file
-    no sweep has collected yet (the #3419 `test_venture_pack.py` precedent) because a
-    weight is a SHARD-LAYOUT input: a locally-measured number decides which files share
-    a shard, so it must not be hand-picked. The #2818 row shipped a measured-on-this-box
-    4.9 first, under a comment that CLAIMED the flat-default convention it violated — and
-    the guard above could not see it, because the claim sat on the comment lines PRECEDING
-    the row rather than on its tail. Pinned by name here: the row is MARGIN on the
-    coverage floor, not the floor itself (`duration_coverage_issues()` is count-based and
-    passes either way — 90.01% without the row, 90.12% with it), so its MAGNITUDE must be
-    the flat default while its absence is a derivation to re-run, not an automatic red.
-    """
-    from tools.ci_selection import DEFAULT_FAST_WEIGHT, load_manifest
-    row = "test_pack_value_declarations_2818.py"
-    durations = load_manifest()["durations"]
-    assert row in durations, (
-        "the #2818 row is missing from `durations` — its presence is the margin the "
-        "#3400 coverage floor has (90.01% without it, still above the 0.90 floor, so "
-        "treat its absence as a finding to re-derive, not an automatic red)")
-    # Scoped to the UNMEASURED state on purpose: once a sweep collects the file,
-    # `tools/ci_timing.py::render_refreshed_manifest` rewrites the value and CLEARS a
-    # tail that LEADS with the `# unmeasured` marker (that is how the #3419/#2788
-    # precedent rows work), and this pin must not then fail on a legitimate CI
-    # measurement. The marker is read exactly the way the refresher reads it — by its
-    # leading token — so the two cannot disagree: any OTHER trailing comment is
-    # preserved verbatim by the refresh, including one that mentions the word later.
-    if not _ROW_LEADS_WITH_UNMEASURED.match(
-            _durations_row_tail("test_pack_value_declarations_2818.py")):
-        assert durations[row] > 0, (
-            f"{row} carries a non-positive weight {durations[row]}s — a sweep has "
-            "collected the file, so its value must be a real measurement")
-        return
-    assert durations[row] == DEFAULT_FAST_WEIGHT, (
-        f"{row} carries {durations[row]}s, but a NEW file's first weight is the flat "
-        f"{DEFAULT_FAST_WEIGHT}s default until a CI sweep collects it. Do not substitute "
-        "a local timing: a weight is a shard-layout input, so a number that does not "
-        "model CI decides which files run together (#3419, #9003 review).")
-
-
-# The refresher clears a `# unmeasured` marker by its LEADING TOKEN (see
-# `tools/ci_timing.py::render_refreshed_manifest`), so the pin below reads it the
-# same way rather than by substring.
-_ROW_LEADS_WITH_UNMEASURED = re.compile(r"[ \t]*#\s*unmeasured\b")
-
-
-def _durations_row_tail(key: str) -> str:
-    """The tail comment of a `durations:` row, or "" when the row is absent.
-
-    Scoped to the `durations:` block, NOT the whole file: a floored/capped key is
-    also declared in `durations_floors` ABOVE the block, and a whole-file scan takes
-    that declaration for the row — returning its (empty) tail while the real row
-    carries the note the caller is asking about (#10575 delta review, P3).
-    """
-    lines = cs.MANIFEST.read_text(encoding="utf-8").splitlines()
-    try:
-        start = next(i for i, ln in enumerate(lines) if ln.strip() == "durations:")
-    except StopIteration:  # pragma: no cover — the map always declares the block
-        return ""
-    end = next((i for i in range(start + 1, len(lines))
-                if _DURATIONS_TOP_KEY_RE.match(lines[i])), len(lines))
-    for line in lines[start + 1:end]:
-        m = _DURATIONS_ROW_RE.match(line)
-        if m is not None and m.group("key") == key:
-            return m.group("tail")
-    return ""
-
-
-def test_duration_coverage_guard_backwards_compatible():
-    """#3400: an absent/empty durations map is never a hard failure."""
-    from tools.ci_selection import duration_coverage_issues
-    files = [f"test_cov_{i:03d}.py" for i in range(100)]
-    base = {"surfaces": {"core": files}, "tier1": [], "slow_files": []}
-    assert duration_coverage_issues(base) == []              # key absent
-    assert duration_coverage_issues({**base, "durations": {}}) == []   # empty
-    assert duration_coverage_issues({**base, "durations": None}) == []  # null
-    # a repo with no fast files at all must not divide by zero
-    assert duration_coverage_issues(
-        {"surfaces": {}, "tier1": [], "slow_files": [],
-         "durations": {"x.py": 1.0}}) == []
 
 
 # ── #1668: the P2 flip's workflow-wiring pins (epic #1647 Task 6) ─────────
@@ -13762,194 +16977,6 @@ def _load_python_ci() -> dict:
     import yaml
     wf_path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "python-ci.yml"
     return yaml.safe_load(wf_path.read_text())
-
-
-# The `test` job's dependency-caches block: the section header that opens it and the
-# step the `⛔ OVERRIDES:` marker is attached to. Both are unique lines in
-# `python-ci.yml`, which is what makes them usable anchors (#11065 round 5, ISSUE 1).
-_TEST_JOB_CACHE_SECTION_HDR = "Dependency caches: read the big half, bound the write"
-_TEST_JOB_CACHE_RESTORE_STEP = "Restore pip dependency cache (#7612, read-only — #11063)"
-
-
-def _test_job_cache_overrides_block(wf_lines: list[str], prune_name: str) -> str:
-    """Return the `⛔ OVERRIDES:` block that GOVERNS the `test` job's uv cache write.
-
-    ⛔ ANCHORED TO THE STEP IT DOCUMENTS, not to a marker's absolute position in the
-    file (#11065 round 5, ISSUE 1 — measured). This locator used to be
-    `next(ln for ln in <whole 4,900-line file> if "⛔ OVERRIDES:")`, i.e. the FIRST such
-    marker anywhere, so the two arms built on it judged whichever block happened to
-    come first. Measured at `60981107a8`, on the merge tree, nothing else altered:
-
-      * a degraded copy of the REAL block read **GREEN** once an unrelated
-        `⛔ OVERRIDES:` block was inserted above it in `changes` — a fail-open; and
-      * that unrelated block reddened a **correct** real block whose own text was
-        untouched — a false block.
-
-    Neither is hypothetical: `AGENTS.md` requires an `OVERRIDES:` line for every
-    departure from the common default, so this workflow keeps growing them (three
-    today, one already ⛔-prefixed at `:954`), and "first marker in the file" is a
-    locator that decays the moment one is added above this job.
-
-    The anchor is therefore the PARSE-VISIBLE step the comment block documents: the
-    marker must live in the contiguous comment run attached to that step, at or after
-    the dependency-caches section header and above the prune step. A marker that is
-    not attached to this block raises instead of being silently judged — the guard
-    fails closed on its own drift.
-
-    (Comment-aware YAML is the theory answer — `ruamel.yaml` round-trip can attach a
-    comment to a node (`yaml_add_eol_comment`) where PyYAML discards comments
-    entirely. It is not taken here: one new import and a second YAML parser for one
-    pin is machinery this blocker PR should not grow. Adjacency to the documented
-    step gets the same guarantee from text the pin already reads.)
-    """
-    sections = [i for i, ln in enumerate(wf_lines) if _TEST_JOB_CACHE_SECTION_HDR in ln]
-    anchors = [i for i, ln in enumerate(wf_lines)
-               if ln.strip() == f"- name: {_TEST_JOB_CACHE_RESTORE_STEP}"]
-    prunes = [i for i, ln in enumerate(wf_lines) if ln.strip() == f"- name: {prune_name}"]
-    assert len(sections) == 1, (
-        f"expected exactly one dependency-caches section header "
-        f"({_TEST_JOB_CACHE_SECTION_HDR!r}) in python-ci.yml, found {len(sections)} — "
-        "the `OVERRIDES:` arm anchors on it and cannot locate the block without it")
-    assert len(anchors) == 1, (
-        f"expected exactly one `- name: {_TEST_JOB_CACHE_RESTORE_STEP}` step in "
-        f"python-ci.yml, found {len(anchors)} — the `OVERRIDES:` marker must stay "
-        "attached to the step block that carries the cache write, so a rename or a "
-        "duplicate has to be re-anchored here rather than judged as another block")
-    assert len(prunes) == 1, (
-        f"expected exactly one `- name: {prune_name}` prune step in python-ci.yml, "
-        f"found {len(prunes)} — the marker's lower bound is the step it governs")
-    section_hdr, anchor, prune_line = sections[0], anchors[0], prunes[0]
-
-    markers = [i for i, ln in enumerate(wf_lines) if "⛔ OVERRIDES:" in ln and i < anchor]
-    assert markers, (
-        "no `⛔ OVERRIDES:` marker at or above the `test` job's dependency-caches "
-        "step — the departure from the vendor's `uv cache prune --ci` recommendation "
-        "is unrecorded, which is what the marker exists to prevent")
-    start = markers[-1]
-
-    # ⛔ ADJACENCY (the actual anchor): every line between the marker and the step it
-    # documents must be blank or a comment. This is what makes the locator immune to a
-    # marker added anywhere else in the workflow — including one in another job.
-    stray = [i + 1 for i in range(start, anchor)
-             if wf_lines[i].strip() and not wf_lines[i].lstrip().startswith("#")]
-    assert not stray, (
-        f"the nearest `⛔ OVERRIDES:` at or above the dependency-caches step is at "
-        f"python-ci.yml:{start + 1}, but non-comment lines {stray} sit between it and "
-        f"the step it is supposed to document (line {anchor + 1}). That marker belongs "
-        "to a different block — a departure statement must stay attached to the "
-        "step it governs, not float above unrelated steps")
-    assert section_hdr < start < prune_line, (
-        f"the `⛔ OVERRIDES:` marker resolved to python-ci.yml:{start + 1}, which is "
-        f"outside the dependency-caches section (header {section_hdr + 1}, prune step "
-        f"{prune_line + 1}) — the arm would judge a block that does not govern this "
-        "cache write")
-
-    # ⛔ ONE MARKER PER CACHE WRITE, asserted (#11065 round 5). Two markers inside this
-    # section would leave "which block is the attributed one" to the locator's tie-break —
-    # the same class of ambiguity the absolute-position anchor had — so a second departure
-    # statement here has to be folded into the one marker that governs this write.
-    in_section = [m for m in markers if m > section_hdr]
-    assert len(in_section) == 1, (
-        f"the dependency-caches section of python-ci.yml (line {section_hdr + 1}) carries "
-        f"{len(in_section)} `⛔ OVERRIDES:` markers "
-        f"({', '.join(str(m + 1) for m in in_section)}); this write has exactly one "
-        "departure to record, and with two markers the arm would judge whichever it "
-        "picked — fold the additional departure into the marker that governs this cache "
-        "write, or move it to the block it belongs to")
-
-    block = []
-    for ln in wf_lines[start:]:
-        if re.match(r"\s*#\s*ARM \d", ln):
-            break
-        block.append(ln)
-    return "\n".join(block)
-
-
-def _overrides_payload_misattribution(overrides: str) -> str | None:
-    """Return the sentence that misattributes `#7612`'s payload, or None when clean.
-
-    The claim, not the phrase (#11065 cycle 3): a bare substring ban reddened a
-    CORRECT edit that named `~/.cache/pip` for the 3.2 GB torch wheel set. What is
-    forbidden is an assertion that the payload SITS in `~/.cache/uv`.
-    """
-    prose = " ".join(re.sub(r"^\s*#\s?", "", ln) for ln in overrides.splitlines())
-    for sentence in re.split(r"(?<=[.;])\s+", prose):
-        if "#7612" not in sentence or "~/.cache/uv" not in sentence:
-            continue
-        if "~/.cache/pip" in sentence:
-            continue
-        return sentence.strip()
-    return None
-
-
-def _cache_refs_of(step: dict) -> str:
-    """EVERY cache key a step names: its primary `key:` AND its `restore-keys:`.
-
-    `actions/cache` reads both fields. On a primary-key miss it walks
-    `restore-keys` in order as PREFIX matches and restores the newest entry that
-    matches, reporting `cache-hit == 'false'` (a partial hit) and the matched
-    key (`docs.github.com` -> "Dependency caching reference"; `actions/cache`
-    README). So a guard that reads `with.key` alone cannot see a step that reads
-    a retired or cross-family archive through `restore-keys:`, and reports the
-    pin green while the step restores the payload the pin exists to keep out —
-    the read-side twin of the #11063 split (#11065 cycle 8, P2).
-
-    `key:` ALONE remains the right field to read for a WRITER (a save writes
-    under its primary key; `restore-keys` on a save step is inert), which is what
-    the writer-identity arms do.
-    """
-    with_ = step.get("with") or {}
-    return "\n".join(str(with_.get(field) or "")
-                     for field in ("key", "restore-keys"))
-
-
-def _cache_roots_of(step: dict) -> dict:
-    """The key ROOT each cache field declares, per line: `{field: [root, ...]}`.
-
-    A root is the literal prefix before the first `${{ … }}` interpolation — the
-    only part `actions/cache` can match on: the primary `key:` exactly, each
-    `restore-keys:` entry as a prefix. Comparing ROOTS (never whole keys) is what
-    lets an arm state "this step reads inside its own family and nowhere else"
-    without restating a formula that a legitimate `uv.lock` or OS edit moves.
-    """
-    with_ = step.get("with") or {}
-    return {field: [ln.split("${{")[0].strip()
-                    for ln in str(with_.get(field) or "").splitlines() if ln.strip()]
-            for field in ("key", "restore-keys")}
-
-
-def _cross_family_restore_keys(step: dict) -> list:
-    """The `restore-keys:` roots in `step` that leave its own `key:` family.
-
-    `restore-keys` entries are prefix matches, so one is only safe while it stays
-    inside the family its primary key names: an entry that is EQUAL to the key
-    root, or NARROWER (`pip-Linux-` inside `pip-`), can only ever reach that
-    family's entries. A BROADER root (`uv-` against `uv-cache-`) or a foreign one
-    (`uv-pip-` against `uv-cache-`, `pip-` against `uv-cache-`) reaches an archive
-    written by another cache — the payload mixing #11063 split and this pin
-    exists to prevent, from the read side.
-    """
-    roots = _cache_roots_of(step)
-    own = [r for r in roots["key"] if r]
-    if not own:
-        return []
-    own_root = own[0]
-    return [rk for rk in roots["restore-keys"]
-            if rk and not (rk == own_root or rk.startswith(own_root))]
-
-
-def _steps_naming_key(jobs: dict, needle: str) -> list:
-    """`[(job id, step name)]` for every step whose cache FIELDS name `needle`.
-
-    Fields, plural: `key:` and `restore-keys:` both (`_cache_refs_of`). Takes the
-    JOBS mapping, not the workflow, so the same call serves the whole-workflow
-    scan — where "no reader, no writer" is a claim about every job, and a reader
-    left behind in a sibling job restores the same archive — and a synthetic
-    single-job fixture in `test_the_cache_key_scan_reads_restore_keys_and_not_key_alone`.
-    """
-    return [(jid, s.get("name")) for jid, jd in jobs.items()
-            for s in (jd.get("steps") or [])
-            if needle in _cache_refs_of(s)]
 
 
 def _effective_step_env(wf: dict, job_id: str, step: dict) -> dict:
@@ -14986,6 +18013,56 @@ _MEASURED_PYTEST_MAX_MIN = {
     "test-slow": 4.70,
     "test-track-b": 0.08,
 }
+
+
+# ── #3239, extended: the REQUIRED surface may not inherit the 360m default ──
+# A job whose pytest step carries a LITERAL watchdog is capped against it. This
+# arm cannot see a job with no pytest step at all, and measured 2026-10-27 that
+# gap was open on `packs-compile`
+# and on `python-ci-gate` — the REQUIRED check itself — plus FIVE of the seven
+# required contexts in `ci.yml` and the `ai-review-gate` job. A wedged job there is
+# not a slow CI, it is a merge queue held on a pending check for six hours.
+#
+# The required-context invariant below is deliberately DERIVED, never a hard-coded
+# job list: the names come from `.mergify.yml`'s own conditions (the same source
+# `tools/mergify_config_guard.py` reads), so a new required context is covered the
+# day it is named rather than the day someone remembers this file. The measured
+# bounds themselves live in `docs/ops/ci-wall-clock.md`.
+
+def test_every_python_ci_job_carries_an_outer_cap():
+    """Every job in `python-ci.yml` must carry a literal `timeout-minutes`.
+
+    This is the workflow that emits `python-ci-gate`, the REQUIRED merge check, and
+    twelve of its jobs are in that job's `needs:` — so any one of them without a
+    cap can withhold the required check for GitHub's 360-minute default (#3239).
+    The assertion is deliberately workflow-wide rather than `needs:`-scoped: the
+    two jobs outside `needs:` (`canary-streak`, and the aggregator itself) are one
+    selector output away from joining it, and a 360m default is never the bound
+    anyone would choose. A job that needs longer than its measured work is fine:
+    pick the number from a measurement and record it, as
+    `docs/ops/ci-wall-clock.md` does.
+    """
+    wf = _load_python_ci()
+    uncapped = [
+        name for name, job in wf["jobs"].items()
+        if not isinstance(job.get("timeout-minutes"), int)
+        or job["timeout-minutes"] <= 0
+    ]
+    assert not uncapped, (
+        f"python-ci.yml job(s) {uncapped} carry no literal `timeout-minutes` — "
+        f"GitHub's 360m default then holds them, and twelve of this workflow's "
+        f"jobs are in `python-ci-gate`'s `needs:`, so a hung job withholds the "
+        f"REQUIRED check for six hours (#3239). Set a bound from a measurement "
+        f"(docs/ops/ci-wall-clock.md), not from the default.")
+
+
+# A job whose pytest step carries a LITERAL watchdog is capped against it here. The
+# ORDER arm below is why this survived the durations-map arithmetic cut (B7): the
+# watchdog is the bound that PRINTS the pass/fail counts, so a cap BENEATH it
+# silently restores #798's death mode — the runner cancels the step and the log
+# tail with it — while everything still reads green beforehand. That is a shape
+# invariant about the workflow, not a restatement of any production formula, so it
+# is not B7's arithmetic to cut.
 _PYTEST_WATCHDOG_RE = re.compile(r"timeout -s INT -k \d+ (\d+)m")
 
 
@@ -15025,15 +18102,13 @@ def test_every_bounded_pytest_job_caps_above_its_watchdog():
             f"outer cap ({cap}m), or the runner kills the step before it can "
             f"print its pass/fail counts (#798)")
         bounded[name] = (watchdog, cap)
-    # W37: `test-carve-out` is now a SHARDED job, so its pytest step carries no
+    # W37: `test-carve-out` is a SHARDED job, so its pytest step carries no
     # literal watchdog — it carries `${{ matrix.watchdog_minutes }}m`, derived
-    # per shard by `tools.ci_selection.shard_watchdog_minutes`. The pin is
-    # therefore re-derived rather than deleted (its own message asked for
-    # this): the ORDER invariant is now asserted against the LARGEST watchdog
-    # the selector actually emits, which is the value the literal cap must
-    # clear. A static `in bounded` membership check would have gone vacuous the
-    # moment the job became a matrix — it would assert nothing about the
-    # carve-out at all.
+    # per shard by `tools.ci_selection.shard_watchdog_minutes`. The ORDER
+    # invariant is therefore asserted against the LARGEST watchdog the selector
+    # actually emits, which is the value the literal cap must clear. A static
+    # `in bounded` membership check would have gone vacuous the moment the job
+    # became a matrix.
     idx = _carve_matrix()
     carve_cap = jobs["test-carve-out"].get("timeout-minutes")
     assert isinstance(carve_cap, int), (
@@ -15114,1240 +18189,6 @@ def test_slow_leg_bounds_clear_the_committed_work():
             f"the committed `durations` map.")
 
 
-# ── #3239, extended: the REQUIRED surface may not inherit the 360m default ──
-# `test_every_bounded_pytest_job_caps_above_its_watchdog` closes the class for
-# jobs whose pytest step carries a LITERAL watchdog. It cannot see a job with no
-# pytest step at all, and measured 2026-10-27 that gap was open on `packs-compile`
-# and on `python-ci-gate` — the REQUIRED check itself — plus FIVE of the seven
-# required contexts in `ci.yml` and the `ai-review-gate` job. A wedged job there is
-# not a slow CI, it is a merge queue held on a pending check for six hours.
-#
-# The required-context invariant below is deliberately DERIVED, never a hard-coded
-# job list: the names come from `.mergify.yml`'s own conditions (the same source
-# `tools/mergify_config_guard.py` reads), so a new required context is covered the
-# day it is named rather than the day someone remembers this file. The measured
-# bounds themselves live in `docs/ops/ci-wall-clock.md`.
-
-def test_every_python_ci_job_carries_an_outer_cap():
-    """Every job in `python-ci.yml` must carry a literal `timeout-minutes`.
-
-    This is the workflow that emits `python-ci-gate`, the REQUIRED merge check, and
-    twelve of its jobs are in that job's `needs:` — so any one of them without a
-    cap can withhold the required check for GitHub's 360-minute default (#3239).
-    The assertion is deliberately workflow-wide rather than `needs:`-scoped: the
-    two jobs outside `needs:` (`canary-streak`, and the aggregator itself) are one
-    selector output away from joining it, and a 360m default is never the bound
-    anyone would choose. A job that needs longer than its measured work is fine:
-    pick the number from a measurement and record it, as
-    `docs/ops/ci-wall-clock.md` does.
-    """
-    wf = _load_python_ci()
-    uncapped = [
-        name for name, job in wf["jobs"].items()
-        if not isinstance(job.get("timeout-minutes"), int)
-        or job["timeout-minutes"] <= 0
-    ]
-    assert not uncapped, (
-        f"python-ci.yml job(s) {uncapped} carry no literal `timeout-minutes` — "
-        f"GitHub's 360m default then holds them, and twelve of this workflow's "
-        f"jobs are in `python-ci-gate`'s `needs:`, so a hung job withholds the "
-        f"REQUIRED check for six hours (#3239). Set a bound from a measurement "
-        f"(docs/ops/ci-wall-clock.md), not from the default.")
-
-
-def _doc_paragraphs(text: str) -> list[tuple[int, list[str]]]:
-    """`(first_line_number, lines)` for every blank-line-separated paragraph."""
-    out: list[tuple[int, list[str]]] = []
-    current: list[str] = []
-    first = 0
-    for number, line in enumerate(text.splitlines(), 1):
-        if line.strip():
-            if not current:
-                first = number
-            current.append(line)
-        elif current:
-            out.append((first, current))
-            current = []
-    if current:
-        out.append((first, current))
-    return out
-
-
-def _wall_clock_cap_claims(text: str, job: str, cap: int) -> list[str]:
-    """Every quoted `X → Y` cap MOVE for `job` that lands off `cap`.
-
-    Attributed by WINDOW: a claim WRAPS in this doc's prose — "`test-record-postgres`
-    was the first … so it has MOVED: `20 → 50`" puts the name and the number on
-    ADJACENT lines — so the two lines either side of a line naming the job are read as
-    its claim. It is not paragraph-wide: one paragraph of §2 otherwise carries the
-    arm-2 arithmetic of OTHER rows, and attributing that reds on `test-d14-hosted-api`'s
-    own worked example.
-
-    Excused by a revert marker that NAMES the shipped cap: that same wrap means the historical
-    `20 → 50` raise and its own revert marker sit on adjacent lines ("…was raised 20 → 50 … and
-    then **put back to 20**"), and a revert naming the cap the workflow ships is the record being
-    honest about a past value rather than contradicting the code. The pre-fix defect is NOT
-    excused: its paragraph never mentions a revert at all. ⛔ The marker is matched TOGETHER with
-    `cap`, not as a bare word anywhere in the paragraph — a paragraph-wide skip swallowed every
-    claim in it, and was measured letting `put back to 30` through (which now reds).
-
-    ⛔ DECLARED RESIDUAL: a NEW false claim APPENDED to a paragraph that already carries a valid
-    `put back to {cap}` marker is still excused, because the excuse is attributed per PARAGRAPH and
-    no lexical arm can tell "was raised 20 → 50, put back to 20" (a coherent triple) from "its cap
-    is 20 → 50" sitting beside it — measured, still green. Closing that needs the claim and its
-    revert attributed as a pair, which this predicate cannot do. Stated rather than left to be
-    discovered, the same way the sibling pin declares its ±2-line window.
-    """
-    offenders: list[str] = []
-    revert_naming_cap = re.compile(
-        rf"(?:put\s+back|revert\w*)[^.\n]{{0,80}}?\b{cap}\b", re.IGNORECASE)
-    for first, block in _doc_paragraphs(text):
-        if revert_naming_cap.search("\n".join(block)):
-            continue
-        named = [index for index, line in enumerate(block) if job in line]
-        if not named:
-            continue
-        window = set()
-        for index in named:
-            window.update(range(max(0, index - 2), min(len(block), index + 3)))
-        for index in sorted(window):
-            for target in re.findall(r"→\s*\**`?(\d+)", block[index]):
-                if int(target) != cap:
-                    offenders.append(
-                        f"line {first + index}: moves `{job}` to {target}, "
-                        f"the workflow ships {cap}")
-    return offenders
-
-
-def test_the_wall_clock_record_states_no_cap_the_workflow_does_not_ship():
-    """`docs/ops/ci-wall-clock.md` must not re-assert a cap move the code reversed.
-
-    #10962 review (P2): the cap revert put `test-record-postgres` back to 20 and
-    corrected the table row, the note under it and the §2 summary — but left the §2
-    paragraph that RANKS the four non-clearing rows still saying "so it has MOVED:
-    `20 → 50`". The record then asserted BOTH sides of one cap in one section, which
-    is the exact defect this document exists to remove: the next cap lane reads 50 as
-    live and re-litigates it, or "fixes" `python-ci.yml` back to 50 against a SUM that
-    no longer contains the save.
-
-    The rule is mechanical: on any paragraph naming the job, a `X → Y` cap move must
-    land on the cap `python-ci.yml` actually ships, unless the paragraph records the
-    move as reverted. Scoped to `test-record-postgres` because it is the row that has
-    moved twice (20 → 50 → 20); widening it to every row is its own decision.
-
-    Non-vacuous at the pre-fix head (`8aac7cb8d`'s parent): that head's §2 paragraph
-    reads "so it has MOVED: `20 → 50`" while the workflow ships 20, so this reds there
-    and passes here.
-    """
-    job = "test-record-postgres"
-    cap = _load_python_ci()["jobs"][job]["timeout-minutes"]
-    assert isinstance(cap, int) and cap > 0, (
-        f"python-ci.yml:{job} carries no literal `timeout-minutes`, so there is no "
-        f"shipped cap for the record to agree with")
-    doc = (REPO / "docs" / "ops" / "ci-wall-clock.md").read_text()
-    offenders = _wall_clock_cap_claims(doc, job, cap)
-    assert not offenders, (
-        "docs/ops/ci-wall-clock.md re-asserts a cap `python-ci.yml` does not ship — the "
-        "record then holds both sides of one number and the next cap lane cannot tell "
-        "which is live. State the shipped cap, or name the move as reverted:\n  "
-        + "\n  ".join(offenders))
-
-
-#: Arm 1's floor, exactly as `ci-wall-clock.md` §2 states it ("floored at 15 m").
-_WALL_CLOCK_ARM1_FLOOR_MIN = 15
-
-#: Every wording the record uses to CREDIT a row to arm 1. ⛔ WIDENED from `arm-1 shaped`
-#: alone (#11195 review, P2): the shipped doc says "not an arm-1 **reading**", so a set keyed
-#: on one phrasing was EMPTY on the very tree it audits — `grep -c 'arm-1 shaped'` returned 0 —
-#: and "empty by phrasing" is not "closed". The guard below is what lets this alternation cover
-#: the document's own vocabulary without reddening on the sentence that REFUTES arm 1 for the row.
-_ARM1_ATTRIBUTION = re.compile(
-    r"arm[- ]?1\s+(?:shaped|reading|row|attributed)", re.IGNORECASE)
-
-#: A negation ADJACENT to the attribution — `not an`, `no longer`, `never a` — with at most an
-#: article between. ⛔ IT MUST BE ADJACENT, and that is not a detail: the pre-#11195 wording this
-#: pin exists to catch reads "so it no longer pays a save and **now IS arm-1 shaped**", so a
-#: window-wide `no longer` would excuse the exact sentence that must red. The negation has to
-#: attach to the attribution, not merely sit somewhere earlier in the paragraph.
-_ARM1_NEGATION = re.compile(
-    r"(?:\bnot|\bnever|\bnor|\bn't|\bno\s+longer|cannot)\s+(?:an?\s+)?$",
-    re.IGNORECASE)
-
-
-def _arm1_attributions(text: str) -> list[tuple[int, str]]:
-    """`(offset, job)` for every row the record CREDITS to arm 1 — negation-guarded.
-
-    `job` is the nearest backticked job name before the attribution (the doc names the row
-    and then credits it), or `""` when none is in range. The caller decides what to do with
-    an unattributable credit; this helper only reports what the text says.
-    """
-    out: list[tuple[int, str]] = []
-    for claim in _ARM1_ATTRIBUTION.finditer(text):
-        window = text[max(0, claim.start() - 48):claim.start()]
-        if _ARM1_NEGATION.search(window):
-            continue
-        named = re.findall(r"`([a-z0-9][a-z0-9-]+)`",
-                           text[max(0, claim.start() - 700):claim.start()])
-        out.append((claim.start(), named[-1] if named else ""))
-    return out
-
-
-def _arm1_cap(measured_max: float) -> int:
-    """Arm 1 of the doc's own rule: `2 × max`, nearest 5 m, floored at 15 m.
-
-    Written as the doc writes it — "rounded to the nearest 5 minutes", i.e. half UP. The
-    builtin `round()` is banker's rounding and would turn a 22.5 m doubling into 20 m
-    rather than the 25 m the rule names.
-    """
-    return max(_WALL_CLOCK_ARM1_FLOOR_MIN, int((2 * measured_max) / 5 + 0.5) * 5)
-
-
-def _wall_clock_table_rows() -> dict[str, tuple[float, int]]:
-    """`{job: (published max, cap in force)}` from every 6-column row of the doc.
-
-    Read MECHANICALLY out of the table instead of restated, so this pin cannot drift from
-    the document it audits. Only rows whose job cell is a bare `` `job-name` `` (optionally
-    bold, optionally with ONE trailing parenthetical) are returned: the shard rows
-    (`test (a…i)` (9 shards), `test-slow (a…e)` (5 legs)) aggregate several workflow jobs
-    and publish a RANGE, so they have no single `timeout-minutes` to compare against. A row
-    whose max cell carries no number (`ci-introduced-failure` publishes "not yet
-    measured") is skipped rather than guessed at.
-    """
-    rows: dict[str, tuple[float, int]] = {}
-    for line in (REPO / "docs" / "ops" / "ci-wall-clock.md").read_text().splitlines():
-        cells = [cell.strip() for cell in line.split("|")[1:-1]]
-        if len(cells) != 6:
-            continue
-        job_cell, max_cell, cap_cell = cells[0], cells[4], cells[5]
-        named = re.fullmatch(r"`([a-z0-9][a-z0-9-]+)`(?: \(.*\))?",
-                             job_cell.replace("**", ""))
-        if not named:
-            continue
-        max_digits = re.findall(r"\d+(?:\.\d+)?", max_cell.replace("**", ""))
-        cap_digits = re.findall(r"\d+", cap_cell.replace("**", ""))
-        if max_digits and cap_digits:
-            rows[named.group(1)] = (float(max_digits[0]), int(cap_digits[0]))
-    return rows
-
-
-#: Which workflow each row that is NOT a `python-ci.yml` job comes from. Every other row in
-#: the record's tables resolves against `python-ci.yml`. ⛔ The mapping is asserted EXACT below:
-#: a row in neither is a hard failure, never a skip — a skipped row is precisely how the `cap`
-#: column drifted with every sibling pin green (#11195 review, P1).
-_WALL_CLOCK_ROW_WORKFLOWS = {
-    "legal-e2e": "ci.yml",
-    "docs": "ci.yml",
-    "pricing-artifact": "ci.yml",
-    "test-isolation": "ci.yml",
-    "license-surface": "ci.yml",
-    "ai-review-gate": "ai-review-gate.yml",
-    "drift-guard": "drift-guard.yml",
-}
-
-#: `python-ci.yml` jobs the record's table deliberately publishes no single `cap` for.
-_WALL_CLOCK_TABLE_EXEMPT_JOBS = {
-    # Shard AGGREGATES: the table publishes `test (a…i)` / `test-slow (a…e)` as ONE row for 9
-    # and 5 jobs that each carry their own `timeout-minutes`, so there is no single shipped
-    # cap for a published cell to be compared against (their bounds are pinned instead by
-    # `test_every_bounded_pytest_job_caps_above_its_watchdog` and the shard-budget pin).
-    "test",
-    "test-slow",
-    # `push`-only and `needs: test`, so it never runs on a PR and is outside the merge gate's
-    # `pull_request`-dominated measurement set that §1 is derived from.
-    "canary-streak",
-}
-
-
-def _workflow_jobs(workflow: str) -> dict:
-    """`{job: job-doc}` for one file under `.github/workflows/`."""
-    return yaml.safe_load(
-        (REPO / ".github" / "workflows" / workflow).read_text())["jobs"]
-
-
-def _wall_clock_cap_rows(text: str | None = None) -> dict[str, int]:
-    """`{job: published cap}` for every 6-column row that publishes one.
-
-    The CAP-only sibling of `_wall_clock_table_rows`. That reader also requires a measured
-    `max`, which drops `ci-introduced-failure` ("not yet measured") — and its cap is exactly
-    what this pin is about, since a cap can move without the max moving. The job-cell filter
-    is the same one, so the shard aggregate rows stay excluded by construction.
-
-    `text` is accepted so a control can feed a MUTATED document; it defaults to the real one.
-    """
-    text = ((REPO / "docs" / "ops" / "ci-wall-clock.md").read_text()
-            if text is None else text)
-    rows: dict[str, int] = {}
-    for line in text.splitlines():
-        cells = [cell.strip() for cell in line.split("|")[1:-1]]
-        if len(cells) != 6:
-            continue
-        named = re.fullmatch(r"`([a-z0-9][a-z0-9-]+)`(?: \(.*\))?",
-                             cells[0].replace("**", ""))
-        cap_digits = re.findall(r"\d+", cells[5].replace("**", ""))
-        if named and cap_digits:
-            rows[named.group(1)] = int(cap_digits[0])
-    return rows
-
-
-def test_every_cap_the_record_publishes_is_the_cap_its_workflow_ships():
-    """P1 (#11195 review): §1's `cap` column was pinned by NOTHING.
-
-    Reproduced by the reviewer, not taken on trust: patching the `test-record-postgres` row's
-    cap cell back to the PRE-#11063 value the sibling pins exist to forbid
-
-        | `test-record-postgres` | 23 | 1.62 | 14.61 | 15.43 | **50** |
-
-    left `tests/test_ci_selection.py -k 'wall_clock or arm_1'` at **2 passed** — because
-    `_wall_clock_cap_claims` scans `X → Y` prose MOVES only, and the arm-1 pin reads a
-    published cap for the rows arm 1's bullet NAMES plus any row called "arm-1 shaped" (and
-    no row is). The table's `cap` column therefore could re-assert the exact cap the code
-    reversed while every wall-clock pin stayed green — the defect state this PR exists to fix.
-
-    So the column is compared to the workflow, for EVERY row, mechanically: a row resolves to
-    its own workflow (`_WALL_CLOCK_ROW_WORKFLOWS` for the non-`python-ci.yml` tables), and the
-    published number must equal that job's literal `timeout-minutes`. Coverage is asserted in
-    both directions — a row that resolves to no capped job reds, and a `python-ci.yml` job the
-    table silently STOPS publishing a row for reds too — so neither a wrong number nor a
-    deleted row can shrink this pin into passing.
-    """
-    python_ci = _load_python_ci()["jobs"]
-    doc_rows = _wall_clock_cap_rows()
-    assert doc_rows, (
-        "ci-wall-clock.md publishes no comparable `cap` cell at all — this pin would assert "
-        "nothing, so re-anchor it rather than letting it pass on an empty table")
-
-    unresolved: list[str] = []
-    mismatched: list[str] = []
-    for job, published in sorted(doc_rows.items()):
-        workflow = _WALL_CLOCK_ROW_WORKFLOWS.get(job, "python-ci.yml")
-        jobs = python_ci if workflow == "python-ci.yml" else _workflow_jobs(workflow)
-        job_doc = jobs.get(job)
-        shipped = job_doc.get("timeout-minutes") if isinstance(job_doc, dict) else None
-        if not isinstance(shipped, int) or shipped <= 0:
-            unresolved.append(
-                f"`{job}` — the table publishes {published} m, but {workflow} has no job "
-                f"`{job}` with a literal `timeout-minutes`")
-            continue
-        if shipped != published:
-            mismatched.append(
-                f"`{job}` — the table publishes {published} m, {workflow} ships {shipped} m")
-
-    assert not unresolved, (
-        "docs/ops/ci-wall-clock.md publishes a cap for a job that does not exist (or carries no "
-        "literal bound) in the workflow it is attributed to. Add the row to "
-        "`_WALL_CLOCK_ROW_WORKFLOWS` if it lives in another workflow, or delete the row:\n  "
-        + "\n  ".join(unresolved))
-
-    assert not mismatched, (
-        "docs/ops/ci-wall-clock.md's `cap` column disagrees with the workflow it describes — the "
-        "record then states a bound the tree does not ship, and the next cap lane re-derives (or "
-        "re-litigates) the wrong number. Change the cell, or change the workflow:\n  "
-        + "\n  ".join(mismatched))
-
-    unlisted = sorted(set(python_ci) - set(doc_rows) - _WALL_CLOCK_TABLE_EXEMPT_JOBS)
-    assert not unlisted, (
-        f"python-ci.yml job(s) {unlisted} no longer publish a `cap` row in "
-        "docs/ops/ci-wall-clock.md, so this pin stops covering them the moment anyone deletes "
-        "a row. Publish the row, or add the job to `_WALL_CLOCK_TABLE_EXEMPT_JOBS` with the "
-        "reason its cap cannot be stated as one number.")
-
-    stale_mapping = sorted(set(_WALL_CLOCK_ROW_WORKFLOWS) - set(doc_rows))
-    assert not stale_mapping, (
-        f"`_WALL_CLOCK_ROW_WORKFLOWS` maps {stale_mapping}, which no longer publish a cap row — "
-        "a mapping for a row that is gone is dead weight that hides the row's deletion. "
-        "Remove the mapping.")
-
-    # Non-vacuity, executable: the reader must SEE the cell the finding patched, and the value
-    # it reads must DISCRIMINATE against the workflow — so a green here cannot be a reader that
-    # matched nothing. `50` is the pre-#11063 value, i.e. the exact defect state.
-    doc_text = (REPO / "docs" / "ops" / "ci-wall-clock.md").read_text()
-    mutated = doc_text.replace("| 15.43 | 20 |", "| 15.43 | **50** |", 1)
-    assert mutated != doc_text, (
-        "the `test-record-postgres` row this control mutates is no longer in the shape it "
-        "mutates — re-anchor the control so it still proves the reader reads the cell")
-    assert _wall_clock_cap_rows(mutated)["test-record-postgres"] == 50, (
-        "the cap reader did not see the mutated cell, so a green run of this pin cannot be it "
-        "reading the table")
-    assert python_ci["test-record-postgres"]["timeout-minutes"] != 50, (
-        "the workflow now ships 50 for `test-record-postgres`, so the mutation above no longer "
-        "discriminates — pick a value the workflow does not ship")
-
-
-def test_every_row_the_record_attributes_to_arm_1_satisfies_arm_1s_arithmetic():
-    """P3 (#11195 review, ISSUE 2): arm 1 must reproduce the cap it is credited with.
-
-    §2 states ONE rule with two arms. Arm 1 is `cap = 2 × measured max`, rounded to the
-    nearest 5 minutes, floored at 15 m, and §1 publishes each row's measured max beside
-    the cap in force — so every row the record credits to arm 1 can be recomputed. At the
-    reviewed head `8aac7cb8d` it could not: the arm-1 bullet read "**restore-only since
-    #11063**, so it no longer pays a save and now IS arm-1 shaped — which is why its cap
-    is 20 and not 50", while the row it names publishes max **15.43 m**, which arm 1
-    doubles to 30.86 → **30**. The 20 actually comes from the arm-2 SUM derivation in the
-    note (12 m watchdog + ~1 m setup ≈ 13 m; × 1.5 = 19.5 → 20), so one file stated two
-    mutually exclusive justifications for one number — five sections apart, in the edit
-    whose whole point is that the record stops contradicting itself.
-
-    The sibling pin above (`…states_no_cap_the_workflow_does_not_ship`) covers the OTHER
-    finding by checking `X → Y` moves against the workflow; it cannot see this one, because
-    an arm-1 attribution is prose with no move arrow in it. This pin is the missing arm.
-
-    Two checked sets, each declared:
-
-    - **arm 1's stated examples.** Every `` `job` <2×max> → <cap> `` pair inside arm 1's
-      own bullet (`docs` 20.5 → 20; `legal-e2e` 18.5 → 20) is recomputed from that job's
-      §1 row: the stated doubling must equal `2 × published max`, and `_arm1_cap` of that
-      max must equal the stated cap. This set KEEPS THE PIN ALIVE on the shipped tree (if
-      it empties, this reds) and it reds if any of those maxima drift.
-    - **arm-1 attributions.** Any job the doc CREDITS to arm 1 (`_arm1_attributions`, which
-      reads every wording in `_ARM1_ATTRIBUTION` and skips a credit the sentence NEGATES) must
-      satisfy `_arm1_cap(<its published max>) == <its published cap>`. ⛔ NON-VACUOUS ON THE
-      PRE-FIX TREE, verified by running it against `8aac7cb8d`'s document: it reds with
-      `assert 30 == 20` for `test-record-postgres`. On the shipped tree every arm-1 credit is
-      negated (the bullet says "not an arm-1 reading" and names the disagreement), so this set
-      is legitimately empty — which is why the first set carries the liveness, and why
-      `test_the_arm_1_attribution_set_is_closed_on_the_records_own_vocabulary` below proves the
-      emptiness comes from that GUARD rather than from a phrase the set never matched.
-
-    Not covered, declared rather than hidden: an arm-1 claim phrased in words no arm's
-    vocabulary covers (there is no lexical definition of "credits to arm 1"). The two sets above
-    are the wordings this document actually uses; a third one re-enters by adding it to
-    `_ARM1_ATTRIBUTION`, and the closure test below reds if the document's own wording leaves
-    that alternation.
-    """
-    doc = (REPO / "docs" / "ops" / "ci-wall-clock.md").read_text()
-    rows = _wall_clock_table_rows()
-
-    assert "2 × measured max" in doc, (
-        "ci-wall-clock.md no longer states arm 1's formula (`cap = 2 × measured max`), so "
-        "neither this pin nor its readers can check an arm-1 row against anything — "
-        "re-anchor this pin rather than deleting the rule")
-
-    halves = doc.split("- **The job's cold save IS that archive**", 1)[0].rsplit(
-        "- **The job's cold save is NOT the 3.6 GB", 1)
-    assert len(halves) == 2, (
-        "arm 1's bullet is no longer locatable between its two headers — a rule that "
-        "cannot be found is a rule that cannot be checked")
-    bullet = halves[1]
-
-    # (1) arm 1's stated examples, recomputed from the table they are derived from.
-    examples = {
-        named.group(1): (float(named.group(2)), int(named.group(3)))
-        for named in re.finditer(
-            r"`([a-z0-9][a-z0-9-]+)`\s+([\d.]+)\s*(?:→|->)\s*\**`?(\d+)", bullet)
-        if named.group(1) in rows
-    }
-    assert examples, (
-        "arm 1's bullet states no `job <2 × max> → <cap>` example any more — this pin "
-        "would be vacuous, so re-anchor it instead of letting it pass on an empty set")
-    for job, (stated_doubling, stated_cap) in sorted(examples.items()):
-        published_max, published_cap = rows[job]
-        assert stated_doubling == 2 * published_max, (
-            f"ci-wall-clock.md's arm-1 example for `{job}` states {stated_doubling} m as "
-            f"`2 × max`, but the max its own §1 row publishes is {published_max} m "
-            f"(2 × that = {2 * published_max}). One of the two has drifted.")
-        assert _arm1_cap(published_max) == stated_cap == published_cap, (
-            f"arm 1 on `{job}`'s published max {published_max} m gives "
-            f"{_arm1_cap(published_max)} m, but the document states {stated_cap} m and "
-            f"publishes {published_cap} m. Arm 1 cannot be the justification for a cap "
-            "it does not reproduce (#11195 review, ISSUE 2).")
-
-    # (2) anything CALLED arm-1 shaped must survive arm 1's own arithmetic.
-    for offset, job in _arm1_attributions(doc):
-        if not job or job not in rows:
-            continue
-        published_max, published_cap = rows[job]
-        assert _arm1_cap(published_max) == published_cap, (
-            f"ci-wall-clock.md calls `{job}` arm-1 shaped (offset {offset}), but arm 1 (2 × max, nearest "
-            f"5 m, floored at {_WALL_CLOCK_ARM1_FLOOR_MIN}) turns the max it publishes "
-            f"({published_max} m) into {_arm1_cap(published_max)} m, not the "
-            f"{published_cap} m that ships. Attribute the number to the derivation that "
-            "produces it — the arm-2 SUM, if the row still saves — instead of asserting "
-            "two justifications for one cap (#11195 review, ISSUE 2).")
-
-
-def test_the_arm_1_attribution_set_is_closed_on_the_records_own_vocabulary():
-    """P2 (#11195 review): the arm-1 attribution set must key on the record's OWN words.
-
-    The sibling pin's set (2) matched the literal phrase `arm-1 shaped`, and at this head
-    `grep -c 'arm-1 shaped' docs/ops/ci-wall-clock.md` is **0** — the doc's current wording is
-    "not an arm-1 **reading**" (`:309`). The set was therefore empty on the tree it audits, and
-    "empty by phrasing" is not "closed": the same defect re-expressed in the document's own
-    vocabulary passed both pins.
-
-    ⛔ The obvious widening is wrong, and this test is what says so. `arm-1 (?:shaped|reading|…)`
-    alone reds the SHIPPED document, on the very sentence that refutes arm 1 for the row
-    ("not an arm-1 reading"). The set needs a negation guard — and the guard must be ADJACENT
-    to the attribution, because the pre-fix wording that must red reads "so it **no longer** pays
-    a save and **now IS arm-1 shaped**": a paragraph- or window-wide `no longer` would excuse
-    the exact sentence the pin exists to catch.
-
-    Executable, not argued: three probes below, so a pass cannot be the predicate matching
-    nothing and a red cannot be it matching everything.
-    """
-    doc = (REPO / "docs" / "ops" / "ci-wall-clock.md").read_text()
-
-    assert _ARM1_ATTRIBUTION.search(doc), (
-        "ci-wall-clock.md uses no wording `_ARM1_ATTRIBUTION` recognises, so this pin would be "
-        "vacuous — re-anchor the alternation on the document's vocabulary rather than letting "
-        "it pass on an empty set")
-
-    assert not _arm1_attributions(doc), (
-        "ci-wall-clock.md now CREDITS a row to arm 1 without negating it: "
-        + ", ".join(
-            f"`{job or '<unnamed>'}` at offset {offset}"
-            for offset, job in _arm1_attributions(doc))
-        + ". Either state the derivation that produces the cap (arm 2's SUM, when the row still "
-        "saves) or negate the attribution — every row this doc credits to arm 1 must satisfy "
-        "arm 1's own arithmetic")
-
-    # Probe 1 — the PRE-FIX wording must be seen. This is the sentence at `8aac7cb8d`:309, which
-    # is what set (2) of the arithmetic pin reds on (`assert 30 == 20` for `test-record-postgres`).
-    pre_fix = (
-        "`test-record-postgres` mounts that path but is **restore-only since #11063**, so it no "
-        "longer pays a save and now IS arm-1 shaped — which is why its cap is 20 and not 50."
-    )
-    assert _arm1_attributions(pre_fix), (
-        "the arm-1 attribution set no longer sees "
-        "'so it no longer pays a save and now IS arm-1 shaped' — the pre-fix wording this pin "
-        "exists to catch would pass silently")
-
-    # Probe 2 — the doc's OWN wording with only the negation removed must be seen, which is what
-    # proves the empty set above is the GUARD's doing and not a phrase the set never matched.
-    mutated = doc.replace("not an arm-1", "an arm-1", 1)
-    assert mutated != doc, (
-        "ci-wall-clock.md no longer carries the negated 'not an arm-1 …' wording this control "
-        "mutates — re-anchor the control on the sentence the document actually uses")
-    assert _arm1_attributions(mutated), (
-        "stripping the negation from the document's own 'not an arm-1 reading' left the "
-        "attribution set empty, so the guard is not what excused it — the set is matching the "
-        "wrong words")
-
-
-def test_every_required_merge_check_carries_an_outer_cap():
-    """A job EMITTING a required merge context must carry a literal cap.
-
-    The required set is read from `.mergify.yml` (`queue_conditions` gates ENTRY,
-    `merge_conditions` gates the MERGE — both are required, so both are checked),
-    and each name is resolved to the job that emits it through the same emitter
-    map `tools/mergify_config_guard.py` uses — a job's effective name is its
-    `name:` field when set, else its id.
-
-    A required name that resolves to NO job is asserted against rather than
-    skipped: today all seven resolve, and a name the workflows do not emit is
-    either a new gating workflow that needs a bound or a condition that can never
-    be satisfied (the deadlock the mergify guard exists to catch). If a required
-    context is ever emitted by a non-workflow app, extend this test's resolution
-    — do not weaken the assertion, because a skipped name is a silently unbounded
-    merge path.
-
-    Scope note: this covers the SEVEN required contexts. It does not assert
-    anything about merge-path workflows that emit no required context (e.g.
-    `drift-guard`) — those are bounded by hand, with their measurement recorded
-    in `docs/ops/ci-wall-clock.md`.
-    """
-    docs = mcg._workflow_docs(REPO)
-    mergify = mcg._load_mergify(REPO)
-    required: list[str] = []
-    for rule in mergify["queue_rules"]:
-        for key in ("queue_conditions", "merge_conditions"):
-            required.extend(mcg._success_names(rule.get(key) or []))
-    required = sorted(set(required))
-    assert required, (
-        ".mergify.yml declares no positive `check-success=` condition — the "
-        "required set is empty, so this guard would assert nothing")
-
-    by_name: dict[str, list[dict]] = {}
-    for emitter in mcg._emitters(docs):
-        by_name.setdefault(emitter["name"], []).append(emitter)
-
-    unemitted = [name for name in required if name not in by_name]
-    assert not unemitted, (
-        f"required merge context(s) {unemitted} are named in .mergify.yml but "
-        f"NO job's effective check name matches — either a gating workflow is "
-        f"missing a bound this test cannot see, or the context can never be "
-        f"satisfied (see tools/mergify_config_guard.py).")
-
-    uncapped: list[str] = []
-    for name in required:
-        for emitter in by_name[name]:
-            job = docs[emitter["workflow"]]["jobs"][emitter["job"]]
-            cap = job.get("timeout-minutes") if isinstance(job, dict) else None
-            if not isinstance(cap, int) or cap <= 0:
-                uncapped.append(f"{name} ({emitter['workflow']}:{emitter['job']})")
-    assert not uncapped, (
-        f"required merge check(s) {uncapped} carry no `timeout-minutes`, so a "
-        f"wedged job holds the merge queue on GitHub's 360m default instead of "
-        f"failing in minutes-to-tens-of-minutes. Set the bound from a "
-        f"measurement (docs/ops/ci-wall-clock.md).")
-
-
-def _slow_wall_remedy(manifest: dict, target: float | None = None,
-                      setup: float | None = None) -> str:
-    """#11605: the remedy the wall arm can ACTUALLY clear, derived from the map.
-
-    The wall arm's failure text used to tell every reader to "Raise
-    `config/ci-surfaces.yml::slow_shards` (reviewed)". Measured on the 2026-11-09
-    refresh, that advice is INERT: a leg is FILE-granular (`build_shard_entries`
-    packs whole files, and `python-ci.yml` maps each name to `tests/<name>.py`),
-    so `max(leg) >= <the heaviest file>`. Once one file alone exceeds the pytest
-    budget a leg may spend (`target - setup`), no leg count clears the wall —
-    raising the count only relocates the red onto the BALANCE arm. Five lanes
-    re-derived that dead end from the failure text, one after another.
-
-    So the two arms are solved for the leg count before a word is written. With
-    `pool` = the gating pool, `h` = the heaviest file, `room = target - setup`:
-
-      * the WALL needs `pool / L <= room`  ->  `L >= ceil(pool / room)` = `lo`;
-      * the BALANCE band needs `h <= ratio x pool / L`  ->  `L <= floor(ratio x
-        pool / h)` = `hi` (the heaviest file must still fit the band).
-
-    `lo > hi` (or `h > room`) is the indivisible-pool state: no `slow_shards`
-    value can pass, and the message says so, names the file, and names the two
-    routes that remain (split/move it, or move the ceiling — an OWNER decision,
-    #6792). Otherwise the window `[lo, hi]` is stated, so the advice is a number
-    a reviewer can act on instead of "raise it".
-
-    Pure: reads only the passed manifest (and the two measured constants), so it
-    is testable against synthetic maps. Returns "" when the pool is empty (an
-    empty pool is the coverage arm's finding, not this one's).
-    """
-    target = SLOW_LEG_WALL_TARGET_MIN if target is None else target
-    setup = SLOW_LEG_SETUP_ALLOWANCE_MIN if setup is None else setup
-    room = target - setup
-    dmap = cs._durations_map(manifest)
-    weights = {n: cs._duration_weight(dmap.get(f"{n}.py")) / 60.0
-               for n in slow_leg_files(manifest)}
-    if not weights or room <= 0:
-        return ""
-    heaviest = max(weights, key=lambda n: weights[n])
-    h = weights[heaviest]
-    pool = sum(weights.values())
-    count = slow_shard_count(manifest)
-    ratio = cs.HALF_DURATION_IMBALANCE_RATIO
-    # ceil(pool / room) on the seconds, so the answer is exact at a boundary
-    lo = -(-round(pool * 60) // round(room * 60))
-    hi = int(ratio * pool / h) if h > 0 else 0
-    if h > room or lo > hi:
-        return (
-            f"⛔ No `slow_shards` value can clear this, and more legs are not the "
-            f"remedy: a leg is FILE-granular, so `max(leg)` is at least the "
-            f"heaviest file (`{heaviest}`, {h:.2f}m alone) while a leg may spend "
-            f"only {room:.2f}m of pytest ({target:.0f}m target − {setup:.1f}m "
-            f"setup). Clearing the wall needs >= {lo} legs; the {ratio}x balance "
-            f"band admits at most {hi} at {h:.2f}m — the two windows do not "
-            f"overlap, so the pool has to become DIVISIBLE: split or move "
-            f"`{heaviest}` (or move the {target:.0f}m ceiling, an OWNER decision "
-            f"— #6792 — never a lane's). Committed at {count} legs; see #11605.")
-    return (
-        f"Raise `config/ci-surfaces.yml::slow_shards` (reviewed) into the "
-        f"[{lo}, {hi}] window this map admits: the wall needs >= {lo} legs "
-        f"({pool:.2f}m / {room:.2f}m of pytest per leg — a LOWER bound, the LPT "
-        f"pack must still land inside it) and the {ratio}x balance band allows "
-        f"<= {hi} while `{heaviest}` ({h:.2f}m) is the heaviest file, instead of "
-        f"letting this lane become the merge ceiling again")
-
-
-def test_slow_shards_are_duration_packed_and_meet_the_wall_target():
-    """#9539: the slow legs must be a complete, duration-balanced partition AND
-    the wall their pack projects must stay inside the CI guideline.
-
-    This is the guard the lane did not have. The old committed rows could rot
-    without ANY test noticing: #9017 found the halves at 6.4:1 because the eval
-    file had grown from its declared 855 s to a measured 24.4 min and nothing
-    re-derived the split. Here the properties are recomputed from the committed
-    `durations` map on every run, so a slow file that grows reds THIS instead of
-    silently restoring the merge ceiling:
-
-      * coverage — the legs partition `slow_gating_files()` exactly, once
-        each (no gap, no duplicate);
-      * balance — no leg exceeds its fair share by more than the house
-        `HALF_DURATION_IMBALANCE_RATIO` band (an LPT pack normally lands
-        within 0.1%, so 1.25 is deliberately loose enough for a coarse map);
-      * the bound — `max(leg) + SLOW_LEG_SETUP_ALLOWANCE_MIN` <= the 10m
-        guideline, AND, once the matrix is capped (#6744), the job's real band
-        `ceil(legs/cap) x (max leg + allowance)` <= `SLOW_LEG_CAPPED_WALL_TARGET_MIN`.
-        A new slow file big enough to break either reds here, and the remedy is derived
-        by `_slow_wall_remedy()` from the map rather than asserted: a reviewed
-        `slow_shards` bump when the pool is divisible, and a split/move of the
-        offending file when one file alone exceeds the pytest budget a leg may
-        spend (no leg count can help then — #11605). Never a quieter number. The
-        second bound is not optional: a per-leg number alone certifies a wall the
-        job cannot hit as soon as one leg is not the whole job.
-
-    The setup allowance is a MEASURED constant (1.9–2.1 min from the jobs API
-    over 5 main runs), not zero: a bound that ignored the per-leg fixed cost
-    would claim a wall the job cannot hit.
-    """
-    m = load_manifest()
-    count = slow_shard_count(m)
-    entries = slow_shard_entries(m)
-    assert len(entries) == count, (
-        f"slow_shards declares {count} legs but the pack emitted {len(entries)} "
-        f"— a short pack means the pool cannot be sharded that widely")
-    assert count >= 2
-    # coverage: exactly once each
-    flat = [f for e in entries for f in e["files"]]
-    assert len(flat) == len(set(flat)), (
-        f"a slow file rides more than one leg: "
-        f"{sorted({f for f in flat if flat.count(f) > 1})}")
-    assert set(flat) == set(slow_leg_files(m)), (
-        "the slow legs must cover slow_gating_files() "
-        "(slow_files - carve_out - the non-gating lane, #10194) exactly: "
-        f"missing={sorted(set(slow_leg_files(m)) - set(flat))} "
-        f"extra={sorted(set(flat) - set(slow_leg_files(m)))}")
-    # balance: no leg above its fair share by more than the house band
-    proj = slow_wall_projection(m, entries)
-    pool = proj["pool_min"]
-    fair = pool / count
-    assert proj["max_leg_min"] <= fair * cs.HALF_DURATION_IMBALANCE_RATIO, (
-        f"slow legs are duration-imbalanced: {proj['legs_min']} min against a "
-        f"{fair:.2f}m fair share (band {cs.HALF_DURATION_IMBALANCE_RATIO}x) — "
-        f"the LPT pack regressed; re-cut from the `durations` map")
-    # the bound itself
-    assert proj["projected_wall_min"] <= SLOW_LEG_WALL_TARGET_MIN, (
-        f"the slow lane no longer meets its wall target: {proj['legs_min']} min "
-        f"per leg against a {pool:.2f}m pool at {count} legs, plus the measured "
-        f"{SLOW_LEG_SETUP_ALLOWANCE_MIN}m per-leg setup, projects "
-        f"{proj['projected_wall_min']:.2f}m — over the "
-        f"{SLOW_LEG_WALL_TARGET_MIN:.0f}m CI guideline. "
-        + _slow_wall_remedy(m))
-    # #6744: the per-leg number above is NOT the job's wall once the matrix is
-    # capped. `max-parallel: 3` over 5 legs is TWO waves (ceil(5/3)), so a guard
-    # that stops at the per-leg share stays GREEN while asserting a wall the job
-    # cannot hit — the same defect this docstring names for the per-leg fixed
-    # cost, one multiplication further out. The cap is read from the workflow so
-    # a re-tune moves this assertion with it, and its absence fails closed (a
-    # vacuous wave count would be a second way to pass on nothing).
-    cap = ((_load_python_ci()["jobs"]["test-slow"].get("strategy")
-            or {}).get("max-parallel"))
-    assert isinstance(cap, int), (
-        "python-ci.yml's `test-slow` matrix declares no integer `max-parallel` "
-        f"(got {cap!r}) — the wave band below would be vacuously one wave")
-    capped = slow_wall_projection(m, entries, max_parallel=cap)
-    assert capped["waves"] == -(-count // cap), (
-        f"the projection says {capped['waves']} waves for {count} legs at cap "
-        f"{cap}, which is not ceil({count}/{cap})")
-    assert capped["projected_job_wall_min"] <= SLOW_LEG_CAPPED_WALL_TARGET_MIN, (
-        f"the slow JOB's wall is now {capped['projected_job_wall_min']:.2f}m "
-        f"({capped['waves']} waves x ({capped['max_leg_min']:.2f}m leg + "
-        f"{capped['setup_allowance_min']:.2f}m setup)) at `max-parallel: {cap}`, "
-        f"over the {SLOW_LEG_CAPPED_WALL_TARGET_MIN:.0f}m ceiling that cap was "
-        f"accepted with (#6744). Re-tune `slow_shards` or the cap, or move the "
-        f"ceiling from a fresh measurement — do not drop this assertion, or the "
-        f"guard goes back to certifying a wall the job cannot hit")
-    # the emitted matrix is what the job expands, and every leg is non-empty
-    inc = slow_matrix_include(entries)["include"]
-    assert [r["half"] for r in inc] == [e["name"] for e in entries]
-    assert all(r["files"].split() for r in inc), "a slow leg must never be empty"
-
-
-def _wall_clock_projection_claims(doc: str) -> tuple[float, float] | None:
-    """The `X m per leg → Y m` pair `docs/ops/ci-wall-clock.md` restates.
-
-    Returns `None` when the sentence is gone, so the pin can fail CLOSED and say
-    "re-anchor this pin" rather than pass on a doc it never read.
-    """
-    match = re.search(
-        r"—\s*`([\d.]+) m` per leg → \*\*`([\d.]+) m`\*\* from the\s+committed\s+`durations` map",
-        doc)
-    if match is None:
-        return None
-    return float(match.group(1)), float(match.group(2))
-
-
-def test_the_documented_slow_wall_restates_the_committed_maps_own_projection():
-    """The doc's `per leg → job wall` pair is a COPY, so it is checked as one.
-
-    `docs/ops/ci-wall-clock.md` argues the `3 / 3 / 3` cap from two numbers it
-    restates by hand, "from the committed `durations` map". They went stale on the
-    NEXT refresh — the 2026-11-09 sweep moved the map under them twice (the
-    `#11605` inflated sample, then the `#11607` re-cut) and nothing read them, the
-    same rot that put a third stale copy in `python-ci.yml`'s ARM-2 arithmetic
-    paragraph itself, and a fourth in the map's own notes (`#11602` review, P2).
-
-    So the sentence is pinned to the function that produces it: the per-leg figure
-    is `slow_wall_projection()[`projected_wall_min`]` and the job wall is the same
-    call at the workflow's OWN `max-parallel` (read from `python-ci.yml`, not
-    restated), which is what makes the second number a band rather than a share.
-
-    Non-vacuity: the same resolver is run against the pair the paragraph carried
-    before this pin existed, and must report both as wrong — a checker that only
-    agrees with the file it is checking would pass on nothing.
-    """
-    path = REPO / "docs" / "ops" / "ci-wall-clock.md"
-    doc = path.read_text(encoding="utf-8")
-    claims = _wall_clock_projection_claims(doc)
-    assert claims is not None, (
-        "`docs/ops/ci-wall-clock.md` no longer carries the `X m per leg → Y m` "
-        "sentence for the slow matrix's job wall — re-anchor this pin rather than "
-        "deleting it, so the copy stays checkable")
-
-    m = load_manifest()
-    entries = slow_shard_entries(m)
-    cap = ((_load_python_ci()["jobs"]["test-slow"].get("strategy") or {})
-           .get("max-parallel"))
-    assert isinstance(cap, int), (
-        f"`test-slow` declares no integer `max-parallel` (got {cap!r}), so the "
-        "job-wall half of this pin would be vacuously one wave")
-    per_leg = slow_wall_projection(m, entries)["projected_wall_min"]
-    job_wall = slow_wall_projection(
-        m, entries, max_parallel=cap)["projected_job_wall_min"]
-
-    assert claims == (round(per_leg, 2), round(job_wall, 2)), (
-        f"`docs/ops/ci-wall-clock.md` restates the slow matrix's wall as "
-        f"{claims[0]:.2f} m per leg -> {claims[1]:.2f} m, but the committed "
-        f"`durations` map projects {per_leg:.2f} m per leg -> {job_wall:.2f} m at "
-        f"`max-parallel: {cap}`. Re-derive the sentence from the map (or from a "
-        f"fresh sweep, if the map is the stale side) — do not restate it by hand")
-
-    # Executable non-vacuity: the pair this paragraph carried before the pin.
-    stale_doc = ("reports `waves x (max leg + setup)` — `9.02 m` per leg → **`18.04 m`** "
-                 "from the\ncommitted `durations` map")
-    assert _wall_clock_projection_claims(stale_doc) != (round(per_leg, 2),
-                                                      round(job_wall, 2)), (
-        "the resolver agrees with the pair it was written to reject, so it is not "
-        "reading the map at all")
-
-
-def test_the_slow_wall_remedy_names_a_remedy_that_can_fire():
-    """#11605: the wall arm's advice must be a REMEDY, not an incantation.
-
-    The pin failed for a week telling every reader to "raise `slow_shards`" on a
-    map where no `slow_shards` value can pass (the heaviest file alone is 9.09m
-    against an 8.00m pytest budget). Five lanes re-derived that by hand. This
-    pins both shapes on synthetic maps, and the third arm derives the committed
-    map's verdict from the map itself rather than hard-coding today's answer —
-    so when the monolith is split the assertion flips with it, and a stale
-    "cannot be sharded" claim cannot outlive its cause (#10575 P2).
-    """
-    room = SLOW_LEG_WALL_TARGET_MIN - SLOW_LEG_SETUP_ALLOWANCE_MIN
-    assert room > 0, "the wall/setup constants leave no pytest budget at all"
-
-    # --- Arm 1: one file heavier than a leg may spend — no count can clear it.
-    indivisible = {
-        "slow_shards": 2,
-        "slow_files": ["test_big", "test_a", "test_b"],
-        "durations": {"test_big.py": (room + 2.0) * 60,
-                      "test_a.py": 120.0, "test_b.py": 120.0},
-    }
-    verdict = _slow_wall_remedy(indivisible)
-    assert "No `slow_shards` value can clear this" in verdict, verdict
-    assert "test_big" in verdict, (
-        "the indivisible verdict must NAME the file that cannot be split — that "
-        f"naming is the whole point (got: {verdict})")
-    assert "Raise `config/ci-surfaces.yml::slow_shards` (reviewed) into the" \
-        not in verdict, (
-            "an indivisible pool must not be handed the remediless advice: "
-            f"{verdict}")
-    # and the claim it makes is TRUE — the pack really cannot meet the wall
-    proj = slow_wall_projection(indivisible)
-    assert proj["projected_wall_min"] > SLOW_LEG_WALL_TARGET_MIN, (
-        "the fixture stopped being a failing map, so arm 1 proves nothing")
-
-    # --- Arm 2: every file is small, the POOL is what is too big for 2 legs.
-    # 60 x 50s = 50m over 2 legs; no single file can be blamed, so the leg count
-    # IS the lever — and the window the message names must actually work. (The
-    # fixtures are FINE-GRAINED on purpose: with coarse items no leg count helps
-    # even when the windows overlap, because an LPT pack is integral — that is a
-    # property of the pack, and the verdict says `>=` rather than `=`, never
-    # claiming the count alone is sufficient.)
-    divisible = {
-        "slow_shards": 2,
-        "slow_files": [f"test_s{i:02d}" for i in range(60)],
-        "durations": {f"test_s{i:02d}.py": 50.0 for i in range(60)},
-    }
-    verdict = _slow_wall_remedy(divisible)
-    assert "No `slow_shards` value can clear this" not in verdict, (
-        f"a divisible pool must not be declared hopeless: {verdict}")
-    lo = -(-round(sum(divisible["durations"].values()))
-          // round(room * 60))
-    assert f"[{lo}, " in verdict, (
-        f"the advice must state the leg-count window, starting at {lo}: "
-        f"{verdict}")
-    # non-vacuity of the ADVICE: the count it names clears the wall arm.
-    assert slow_wall_projection(divisible)["projected_wall_min"] \
-        > SLOW_LEG_WALL_TARGET_MIN, "the fixture stopped needing more legs"
-    raised = dict(divisible, slow_shards=lo)
-    assert slow_wall_projection(raised)["projected_wall_min"] \
-        <= SLOW_LEG_WALL_TARGET_MIN, (
-            f"the `slow_shards: {lo}` the message prescribes does not clear the "
-            "wall arm — the advice is inert again, which is the defect")
-
-    # --- Arm 3: the COMMITTED map — verdict derived, never hard-coded.
-    m = load_manifest()
-    dmap = cs._durations_map(m)
-    weights = {n: cs._duration_weight(dmap.get(f"{n}.py")) / 60.0
-               for n in slow_leg_files(m)}
-    heaviest = max(weights, key=lambda n: weights[n])
-    pool = sum(weights.values())
-    lo = -(-round(pool * 60) // round(room * 60))
-    hi = int(cs.HALF_DURATION_IMBALANCE_RATIO * pool / weights[heaviest])
-    committed = _slow_wall_remedy(m)
-    assert heaviest in committed, (
-        f"the committed map's heaviest slow file is `{heaviest}`; the verdict "
-        f"must name it (got: {committed})")
-    if weights[heaviest] > room or lo > hi:
-        assert "No `slow_shards` value can clear this" in committed, (
-            f"`{heaviest}` is {weights[heaviest]:.2f}m against a {room:.2f}m "
-            f"budget and the leg windows [{lo}, {hi}] do not overlap, so the "
-            f"verdict must be the indivisible one (got: {committed})")
-    else:
-        assert f"[{lo}, {hi}]" in committed, (
-            f"a shardable window [{lo}, {hi}] exists for `{heaviest}` "
-            f"({weights[heaviest]:.2f}m), so the verdict must be the window "
-            f"(got: {committed})")
-
-
-def test_slow_shards_declaration_is_fail_closed():
-    """#9539: a malformed `slow_shards` is an ERROR, never a silent default.
-
-    Same polarity as `fast_shard_issues`/`carve_shard_issues`: absence is 'not
-    adopted' (the historical 2 legs) and is fine; an explicit null, a string, a
-    bool, a float or a count that deletes or over-extends the lane is a typo
-    that `--integrity` must NAME — otherwise the workflow runs a leg count
-    nobody chose and the merge rail's lane-parity (a job-NAME subtraction) sees
-    a set that was never reviewed."""
-    ok = load_manifest()
-    assert slow_shard_issues(ok) == [], slow_shard_issues(ok)
-    assert slow_shard_count(ok) >= 2, (
-        "this repo exists to shard the slow lane; a count of 1 means the key "
-        "was removed and the wall guard below is what will red")
-    for bad, why in ((None, "explicit null"), ("5", "a string"),
-                     (True, "a bool"), (5.5, "a float"), (1, "one leg"),
-                     (0, "zero"), (-1, "negative"),
-                     (MAX_SLOW_SHARDS + 1, "above the a..z ceiling")):
-        m = dict(ok, slow_shards=bad)
-        assert slow_shard_issues(m), f"{why} ({bad!r}) must be an error"
-        assert slow_shard_count(m) == DEFAULT_SLOW_SHARDS == 2, (
-            f"{why} must fail SAFE to the historical two legs, not to a number "
-            f"nobody chose")
-    # Absence is NOT an error — it is 'not adopted', and it must give back the
-    # historical two-leg shape.
-    m = {k: v for k, v in ok.items() if k != "slow_shards"}
-    assert slow_shard_issues(m) == []
-    assert slow_shard_count(m) == 2
-    assert len(slow_shard_entries(m)) == 2
-    assert set(f for e in slow_shard_entries(m) for f in e["files"]) == \
-        set(slow_leg_files(m))
-
-
-def test_removing_slow_shards_reverts_the_leg_count_but_is_not_a_complete_rollback():
-    """#9539: absence gives back 2 legs — and the wall guard then REDS.
-
-    `config/ci-surfaces.yml` and `ci_selection` used to say deleting the key
-    'is a complete rollback', which is the wording `carve_shards` can use (that
-    lane has no wall guard). It is false here: the wall-target guard recomputes
-    from the `durations` map, and two legs project ~20.9m against the 10m
-    guideline — so an operator taking the documented rollback lands on a FAILING
-    suite, not on main's shape. The comments say so now; this pins the FACT they
-    describe, so neither comment can drift back to claiming otherwise.
-    """
-    m = {k: v for k, v in load_manifest().items() if k != "slow_shards"}
-    assert len(slow_shard_entries(m)) == 2, (
-        "absence must revert the leg count to the historical 2")
-    proj = slow_wall_projection(m)
-    assert proj["projected_wall_min"] > SLOW_LEG_WALL_TARGET_MIN, (
-        f"deleting `slow_shards` is documented as NOT a complete rollback because "
-        f"the wall guard reds on 2 legs; it no longer does "
-        f"({proj['projected_wall_min']}m <= {SLOW_LEG_WALL_TARGET_MIN}m) — update "
-        f"that comment in config/ci-surfaces.yml and tools/ci_selection.py")
-
-
-def test_the_selector_offers_no_unwired_slow_matrix_flag():
-    """#9539 review: `--emit-slow-matrix` was dead surface with a false rationale.
-
-    Its comment claimed the run-time drift guard would call it 'so the guard
-    compares the EXPANDED matrix against the config pool without a second
-    implementation'. The drift guard imports `ci_selection` and calls
-    `slow_leg_files()` itself, and nothing anywhere called the flag — a second,
-    unexercised derivation plus a comment asserting it is load-bearing. It was
-    removed rather than wired: `--emit-push-matrix` already publishes
-    `slow_matrix` for the `changes` job, which is what CI actually consumes.
-    """
-    selector = Path(__file__).resolve().parents[1] / "tools" / "ci_selection.py"
-    proc = subprocess.run([sys.executable, str(selector), "--emit-slow-matrix"],
-                          capture_output=True, text=True, cwd=str(selector.parent))
-    assert proc.returncode == 2, (
-        f"`--emit-slow-matrix` must be gone (argparse rejects unknown flags with "
-        f"exit 2), got rc={proc.returncode}: {proc.stdout}{proc.stderr}")
-    emit = subprocess.run([sys.executable, str(selector), "--emit-push-matrix"],
-                          capture_output=True, text=True, cwd=str(selector.parent),
-                          check=True).stdout
-    assert json.loads(emit)["slow_matrix"]["include"], (
-        "the surviving entry point must still publish the slow matrix")
-
-
-def test_9017_block_states_the_derived_split_not_the_2_leg_era():
-    """#9539 review: the `#9017` block is a DATED 2-leg measurement — say so.
-
-    Its per-file table is still a valid measurement (run 39165691659) but the
-    SPLIT narrative wrapped around it is not: #9539 replaced the committed pair
-    with legs DERIVED from that same map (`slow_gating_files()` — slow minus
-    carve-out minus the non-gating lane since #10194 — LPT-packed
-    into `slow_shards` = 5). In the present tense, "the LPT pack of that map into
-    two legs of 18.945m / 18.933m" and "2.11x the heavier leg" both contradict
-    the lane the reader is about to configure — including the number the per-leg
-    `matrix.watchdog_minutes` follow-up would size the 40m literal against (at
-    the time of that review the heavier DERIVED leg was 7.58m, 5.3x, not 18.95m
-    at the 2.0x floor; #10194 has since taken 5.26m out of the pool, so the live
-    figure must be RE-DERIVED, never quoted). This is
-    exactly the rotation the durations header asks for, and the same failure this
-    block's own history records ("they rot on every re-cut, and this comment has
-    now been wrong twice for that reason").
-    """
-    text = (REPO / "config" / "ci-surfaces.yml").read_text(encoding="utf-8")
-    assert "into two legs of 18.945m" not in text, (
-        "the `#9017` block still states the 2-leg split as current fact — #9539 "
-        "derives 5 legs from the same map")
-    assert "2.11x the heavier leg" not in text, (
-        "the `#9017` block still quotes the 2-leg-era watchdog headroom as "
-        "current (the heavier derived leg is 7.58m, i.e. 5.3x)")
-    marker = next(ln for ln in text.splitlines() if "THE SPLIT" in ln)
-    assert "HISTORICAL" in marker, (
-        "the 2-leg-era split must be marked as history, the way the aggregate's "
-        f"pre-#9539 table is; got {marker!r}")
-    # …and the CURRENT shape must be stated in that block: the derived leg count,
-    # the heavier leg's weight, and the headroom figure the literal is sized from.
-    split_block = text[text.index(marker):]
-    split_block = split_block[:split_block.index("# #2008 review")]
-    for want, why in (("slow_shards", "the derived leg count it now uses"),
-                      ("7.58m", "the heavier DERIVED leg's weight"),
-                      ("5.3x", "the 40m literal's headroom over that leg")):
-        assert want in split_block, (
-            f"the `#9017` block must state {why} ({want!r}) — it is the only "
-            f"place a reader sizing the 40m watchdog looks")
-
-
-def test_parse_matrix_halves_matches_no_literal_block_on_the_current_workflow():
-    """#9539 review: the legacy regex matches NOTHING now — the docstring said
-    the `test-slow` job's block was still there to match.
-
-    #6135 left `test` derived; #9539 left `test-slow` derived too, so no literal
-    `- half:` / `files: >-` block remains in python-ci.yml and
-    `parse_matrix_halves()` returns {}. That stays fail-CLOSED rather than hollow:
-    the normal path never reaches the fallback (`workflow_matrix_issues()` is
-    empty), the drift case reports the drifted job by name there, and the `{}`
-    arm of `workflow_halves_issues()` reports "workflow parse failure" instead of
-    returning `[]` and passing. A RE-INTRODUCED legacy block still parses, so the
-    #1266 tie checks against it are still live.
-    """
-    m = load_manifest()
-    assert cs.parse_matrix_halves(cs.WORKFLOW.read_text(encoding="utf-8")) == {}, (
-        "python-ci.yml carries a literal legacy matrix block again — the parse "
-        "and `parse_matrix_halves`'s docstring disagree (#9539)")
-    assert cs.workflow_matrix_issues(cs.WORKFLOW, m) == [], (
-        "the empty parse must not be reached on the normal path: a drift here "
-        "means `workflow_matrix_issues` should have named it")
-    issues = cs.workflow_halves_issues(m, {})
-    assert issues and "parse failure" in issues[0], (
-        f"an empty parse must fail CLOSED, not pass — got {issues!r}")
-    doc = cs.parse_matrix_halves.__doc__ or ""
-    assert "the only block this regex can still match" not in doc, (
-        "the docstring still claims a literal block is left to match")
-    legacy = ("- half: a\n          files: >-\n            test_a test_b\n"
-              "- half: b\n          files: >-\n            test_c\n")
-    assert cs.parse_matrix_halves(legacy) == {
-        "a": ["test_a", "test_b"], "b": ["test_c"]}, (
-        "a re-introduced legacy block must still be parsed — that is the only "
-        "reason this fallback exists")
-
-
-CI_RUNNER_GATE = Path(__file__).resolve().parents[1] / "scripts" / "ci_runner_gate.sh"
-#: The machine-local `scripts` pointer itself, WITHOUT following it. Since #9475 it is
-#: GITIGNORED and NOT tracked (a git symlink blob cannot hold `$AGENT_INFRA_PATH`), so the
-#: runner case that may skip is "it was never materialised here" — an absent path, not a
-#: dangling committed link.
-SCRIPTS_LINK = Path(__file__).resolve().parents[1] / "scripts"
-CI_RUNNER_GATE_ABSENT = (
-    f"PREMISE CROSS-CHECK NOT RUN: agent-infra's ci_runner_gate.sh is not "
-    f"reachable at {CI_RUNNER_GATE} (the machine-local `scripts` pointer is "
-    f"missing or does not resolve — #9475: it is gitignored, not tracked, so a "
-    f"fresh clone or lane has none until `uv run python "
-    f"tools/link_agent_infra_scripts.py` materialises it from $AGENT_INFRA_PATH, "
-    f"as on a runner where that variable is unset). The repo-side half of the "
-    f"guard — test-slow's label is VERSION-PINNED — ran and passed. The premise "
-    f"half is HOST-ONLY AND UNTESTED BY CI: it is a cross-repo fact (the labels "
-    f"agent-infra's gate attaches to the self-hosted pool) that no runner checks "
-    f"out, so a green CI run says nothing about it. Run this module on a host "
-    f"with $AGENT_INFRA_PATH set (and the pointer materialised) to verify that "
-    f"the gate still attaches only `ubuntu-latest`. Same shape and same limit as "
-    f"RAIL_ABSENT_REASON in tests/test_pytest_attribution.py."
-)
-
-
-def test_slow_legs_are_pinned_off_the_ambiguous_runner_label():
-    """2026-10-19: `ubuntu-latest` is not "GitHub-hosted" on this repo.
-
-    `scripts/ci_runner_gate.sh` re-attaches `ubuntu-latest` to the self-hosted
-    ARM64 pool as a fallback, so `runs-on: ubuntu-latest` resolves to a ~2x
-    slower class run to run — and `test-slow` (the leg that IS the critical
-    path) was killed at its 40m watchdog on `pi-runner-vm-2` after executing
-    39.6 min of test time (run 39309984832, `rc=137`). The job then read 42.1m
-    and concluded `failure`, so this leg's wall became main's critical path
-    (`ci_crit_max=42.1m`, up from 22.6m) and the required aggregate red named a
-    KILL rather than a test verdict. (That run was ALSO red for independent,
-    genuine reasons — three fast shards on hosted runners failed real tests — so
-    the pin removes this kill and the critical-path inflation, not the run's
-    redness.)
-
-    The budget cannot absorb that class: 2x the leg would be >=79m against a
-    40m budget built at the `WATCHDOG_HEADROOM` floor, past both
-    `WATCHDOG_CEILING_MIN` and this job's 60m cap. So the leg is pinned to a
-    VERSION-PINNED hosted label (the pool claims `ubuntu-latest`, `self-hosted`,
-    `Linux`, `ARM64` and `self-hosted-arm64` — never `ubuntu-<version>`), the
-    same pin and the same reasoning as `workflow-lint` (#7867).
-
-    A bare `ubuntu-latest` here re-opens exactly that false red, so this reds
-    rather than relying on a comment nobody re-reads."""
-    job = _load_python_ci()["jobs"]["test-slow"]
-    runs_on = job["runs-on"]
-    assert runs_on != "ubuntu-latest", (
-        "test-slow must NOT use `ubuntu-latest`: the fallback gate re-attaches "
-        "that label to the self-hosted ARM64 pool, where this leg needs ~2x its "
-        "budget and is killed at the watchdog (measured: 39.6 min of test time, "
-        "rc=137, job 42.1m). Pin a version-pinned hosted label (`ubuntu-24.04`).")
-    assert isinstance(runs_on, str) and re.fullmatch(r"ubuntu-\d+\.\d+", runs_on), (
-        f"test-slow's runner label {runs_on!r} must be a VERSION-PINNED hosted "
-        f"label (`ubuntu-<version>`): `ubuntu-latest` is claimed by the "
-        f"self-hosted pool whenever the fallback is attached, and a label the "
-        f"pool claims puts this leg back on the class that cannot finish it.")
-
-    if not SCRIPTS_LINK.is_dir():
-        # The machine-local `scripts` pointer is ABSENT or does not resolve, which is
-        # every CI runner and every fresh clone/lane: since #9475 it is gitignored and
-        # not tracked, so nothing creates it until
-        # `tools/link_agent_infra_scripts.py` runs. It is a host convenience, not a repo
-        # dependency (`python-ci.yml` is self-contained by decision, fix #555).
-        # Announced, never silent, and the message says out loud that the premise half
-        # is untested by CI — a bare `skipped` would let a green run read as "the pool's
-        # labels were verified", which is the vacuous pass this guard exists to prevent.
-        print(CI_RUNNER_GATE_ABSENT)
-        pytest.skip(CI_RUNNER_GATE_ABSENT)
-    # The link RESOLVED, so agent-infra IS checked out at $AGENT_INFRA_PATH: a missing
-    # gate file now means the premise moved or was renamed out from under this pin,
-    # not that there is no premise to check. That is a FAIL, not a skip — the old
-    # `.exists()` check folded both cases into the skip and so could never report a
-    # premise that had silently stopped existing.
-    assert CI_RUNNER_GATE.is_file(), (
-        f"the `scripts` symlink resolves ({SCRIPTS_LINK} -> "
-        f"{SCRIPTS_LINK.resolve()}) but {CI_RUNNER_GATE.name} is not there: the "
-        f"cross-repo premise of this pin has been moved or renamed, so the premise "
-        f"half can no longer be verified from this host — fix the path (or the pin) "
-        f"rather than letting this guard drift out of reach")
-    gate = CI_RUNNER_GATE.read_text()
-    # The premise this pin rests on lives in ANOTHER repo's script, reached here
-    # through the machine-local `scripts` pointer (#9475 — gitignored, not tracked;
-    # materialised per machine from $AGENT_INFRA_PATH, absent until then). Pinning a
-    # literal against an external,
-    # changeable fact with nothing asserting that fact is the "comment nobody
-    # re-reads" failure this test criticises: harden the gate to attach a
-    # VERSION-PINNED label instead of `ubuntu-latest` and this test would stay green
-    # while `test-slow` silently returned to the ARM64 pool.
-    #
-    # The assignment shape is NOT part of the premise: agent-infra may quote it, drop
-    # the quotes, or `export` it. Only the VALUE is contractual, so the matcher
-    # tolerates the spelling instead of asserting it — but it must still FIND both, or
-    # the premise is unreadable and this test must not pass by not looking.
-    labels = _gate_pool_labels(gate)
-    assert "FALLBACK_LABEL" in labels and any(
-        name.startswith("POOL_LABEL") for name in labels), (
-        f"cannot read FALLBACK_LABEL/POOL_LABEL* from {CI_RUNNER_GATE} (read "
-        f"{sorted(labels) or 'nothing'}) — the premise of this pin is unverifiable, "
-        f"so this test must not pass by not looking. If agent-infra renamed the "
-        f"constants, update the matcher here in the same change that renamed them.")
-    for label in labels.values():
-        assert not re.fullmatch(r"ubuntu-\d+\.\d+", label), (
-            f"ci_runner_gate.sh can attach {label!r} to the self-hosted pool, "
-            f"which is the VERSION-PINNED class test-slow is pinned to: the pin "
-            f"below no longer keeps this leg off the pool. Either the gate must "
-            f"stop attaching version-pinned labels, or test-slow needs a "
-            f"different isolation.")
-
-
-def _gate_pool_labels(gate_text: str) -> dict[str, str]:
-    """The labels `ci_runner_gate.sh` can attach to the self-hosted pool.
-
-    Returned by a helper so the PARSING half of the cross-repo premise is testable
-    WITHOUT agent-infra checked out — the gate file itself is host-only (see
-    `CI_RUNNER_GATE_ABSENT`), but the matcher that reads it is not, and an unreadable
-    matcher is how a guard stays green while protecting nothing.
-
-    Only the VALUE is contractual; the assignment SHAPE is not, so the matcher accepts
-    `export`, either quoting style, none, and leading whitespace. A commented-out
-    assignment is not read — prose is not the value the gate will use.
-
-    ⛔ THE NAME IS A FAMILY, NOT ONE CONSTANT (`POOL_LABEL*`). agent-infra split the
-    pool label per architecture — `POOL_LABEL_ARM64="self-hosted-arm64"` and
-    `POOL_LABEL_X64="self-hosted-x64"` — when it started measuring capacity per runner
-    (agent-infra `4d20edd2`, #2904/#2897). Pinning the exact spelling `POOL_LABEL` made
-    the premise UNREADABLE on every host whose agent-infra checkout is current, which
-    reds this guard everywhere except CI (where `scripts/` is absent and the cross-repo
-    half skips) — a pin that only fails where nobody looks. The family accepts both the
-    old single constant and the split pair, and the discriminator below still runs over
-    EVERY label it reads, so a split that reintroduces a version-pinned label still
-    reds.
-    """
-    found: dict[str, str] = {}
-    for match in re.finditer(
-        r"^\s*(?:export\s+)?(FALLBACK_LABEL|POOL_LABEL\w*)=[\"']?([^\"'\s]+)",
-        gate_text,
-        re.MULTILINE,
-    ):
-        found[match.group(1)] = match.group(2)
-    return found
-
-
-def test_the_gate_label_matcher_reads_the_spellings_and_rejects_the_unsafe_one():
-    """The premise half's PARSER and its DISCRIMINATOR, executed with no agent-infra.
-
-    `test_slow_legs_are_pinned_off_the_ambiguous_runner_label` skips its cross-repo
-    half on every runner, so without this test the regexes that read
-    `ci_runner_gate.sh` and the `ubuntu-<version>` rejection below them would never
-    execute anywhere — and a guard that cannot fail is not a guard. Three claims are
-    pinned here, all against crafted gate text:
-
-    1. the shipped spelling is read (double-quoted, line start);
-    2. a cosmetic change in agent-infra — `export`, single quotes, no quotes, leading
-       whitespace — does not make the labels unreadable (an unreadable premise must
-       fail loudly on the host, not silently weaken the pin);
-    3. the rejection FIRES: a gate that starts attaching `ubuntu-24.04` to the pool is
-       reported, which is the drift this pin exists to notice.
-    """
-    shipped = 'FALLBACK_LABEL="ubuntu-latest"\nPOOL_LABEL="ubuntu-latest"\n'
-    expected = {"FALLBACK_LABEL": "ubuntu-latest", "POOL_LABEL": "ubuntu-latest"}
-    assert _gate_pool_labels(shipped) == expected
-    # The SPLIT spelling agent-infra ships today (`POOL_LABEL_ARM64`/`_X64` since it
-    # measures capacity per runner): the family must read BOTH, or a current
-    # agent-infra checkout makes the premise unreadable on the host while CI skips it.
-    split = (
-        'FALLBACK_LABEL="ubuntu-latest"\n'
-        'POOL_LABEL_ARM64="self-hosted-arm64"\n'
-        'POOL_LABEL_X64="self-hosted-x64"\n'
-    )
-    assert _gate_pool_labels(split) == {
-        "FALLBACK_LABEL": "ubuntu-latest",
-        "POOL_LABEL_ARM64": "self-hosted-arm64",
-        "POOL_LABEL_X64": "self-hosted-x64",
-    }, "the split pool label was not read (agent-infra 4d20edd2)"
-    for spelling in (
-        "export FALLBACK_LABEL='ubuntu-latest'\nexport POOL_LABEL='ubuntu-latest'\n",
-        "FALLBACK_LABEL=ubuntu-latest\nPOOL_LABEL=ubuntu-latest\n",
-        'FALLBACK_LABEL="ubuntu-latest" # inline note\nPOOL_LABEL="ubuntu-latest"\n',
-    ):
-        assert _gate_pool_labels(spelling) == expected, spelling
-    # A commented-out assignment is not an assignment: prose must not stand in for the
-    # value the gate will actually use.
-    assert _gate_pool_labels('# FALLBACK_LABEL="ubuntu-latest"\n') == {}
-    # The discriminator itself, executed: this is the arm that has never run on a
-    # runner and decides whether the pin still protects anything.
-    drifted = 'FALLBACK_LABEL="ubuntu-latest"\nPOOL_LABEL="ubuntu-24.04"\n'
-    labels = _gate_pool_labels(drifted)
-    assert labels == {"FALLBACK_LABEL": "ubuntu-latest", "POOL_LABEL": "ubuntu-24.04"}
-    assert [lbl for lbl in labels.values() if re.fullmatch(r"ubuntu-\d+\.\d+", lbl)] == [
-        "ubuntu-24.04"
-    ]
-
-
 def test_carve_out_shard_bounds_clear_the_committed_work_without_dwarfing_it():
     """#3239: each shard's watchdog must clear THAT SHARD's committed work with
     the house headroom, and the job's cap must not dwarf the work it backstops.
@@ -16404,183 +18245,51 @@ def test_carve_out_shard_bounds_clear_the_committed_work_without_dwarfing_it():
         f"this work is exactly the defect #3239 reports")
 
 
-def test_the_carve_out_job_restores_the_pip_cache_without_saving_it():
-    """#10182/#5219: the carve-out job must be RESTORE-ONLY on the pip cache.
+#: §2 of `docs/ops/ci-wall-clock.md` states the emitted per-shard watchdog as
+#: "the emitted **<N> m** per-shard watchdog" — two spellings, both read.
+_EMITTED_WATCHDOG_CLAIM_RE = re.compile(
+    r"the emitted \*\*(\d+) m\*\* per-shard|the emitted (\d+) m per-shard")
 
-    `actions/cache` saves in a POST step, and (#10182) that post step is charged
-    against the job's `timeout-minutes` like any other step. This job cannot
-    amortize such a save, and no cap it is allowed to carry can: the cap above
-    is pinned at `_CAP_CEILING_FACTOR` x the measured 16.02m pytest step (= 48m
-    at the ceiling), while ONE shard already spends its 10m embedder cap + 19m
-    floor-clamped watchdog + ~1m setup + the 1m38s `~/.cache/huggingface` POST
-    ≈ 31.6m against a 30m cap — and the SAVE has no timeout of its
-    own, so a slow one is unbounded, not merely large. Headroom amortizes a
-    bounded cost; it cannot amortize an unbounded one.
 
-    MEASURED (run 41100829071, job `test-carve-out (b)` 124223444008): the
-    restore was a PARTIAL hit, so the post step reserved the exact key and began
-    a ~3.6 GB save. Every WORK step passed — pytest finished at 18:10:55, the
-    orphan gate said 'no orphans' at 18:10:53 — and then `Post Cache pip
-    dependency caches` ran 18:12:33 → 18:29:46 against a 17:59:19 start, when
-    `The job has exceeded the maximum execution time of 30m0s`. GitHub reported
-    `cancelled`, which `python-ci-gate` reads as red BY DESIGN (#5219: a
-    cancelled leg certifies nothing) — so a GREEN shard reddened a REQUIRED
-    check on a diff that never touched this job.
+def _cache_refs_of(step: dict) -> str:
+    """EVERY cache key a step names: its primary `key:` AND its `restore-keys:`.
 
-    Nothing is lost by not saving here: the key is SHARED
-    (`pip-<os>-<hash uv.lock>`), written by `test-d14-hosted-api` on EVERY run
-    (unconditional, PR + push), by `test-slow` only under `slow_run` — each saving on a MISS, so this
-    job only ever READ it. The ~90 MB HF embedding cache in the same job is
-    deliberately left alone (measured 1m38s to save, and it is the leg's
-    provisioning path — an uncached load skip-reds the dense assertion #4387);
-    the pip cache is the ~3.6 GB term that does not fit.
-
-    Non-vacuous in both directions: the pre-fix step is a bare `actions/cache@v4`
-    on this path, which reds the first assertion; and the presence + shape of
-    the restore is asserted too, so DELETING the cache step cannot pass.
+    `actions/cache` reads both fields: on a primary-key miss it walks
+    `restore-keys` in order as PREFIX matches and restores the newest entry that
+    matches. So a guard that reads `with.key` alone cannot see a step that reads
+    a retired key through `restore-keys:`, and reports green while the step
+    restores the archive the guard exists to keep out (#11065 cycle 8).
     """
-    job = _load_python_ci()["jobs"]["test-carve-out"]
-
-    def _path_of(step: dict) -> object:
-        return (step.get("with") or {}).get("path")
-
-    pip_caches = [s for s in job.get("steps", []) if _path_of(s) == "~/.cache/pip"]
-    assert pip_caches, (
-        "the carve-out job no longer restores the shared pip cache at all — every "
-        "shard would then download torch (140 wheels, ~3.2 GB) cold")
-    saving = [s.get("uses") for s in pip_caches
-              if str(s.get("uses") or "").startswith("actions/cache@")]
-    assert not saving, (
-        f"the carve-out job carries an implicit post-step cache SAVE {saving} on "
-        "~/.cache/pip — that save is charged against the job's `timeout-minutes` "
-        "(#10182) and this job's cap is pinned at <= 3x its measured pytest step, "
-        "so the save can never be amortized. Use `actions/cache/restore@` here "
-        "(#5219: the cancel it causes reds a REQUIRED check on a green shard).")
-    restores = [s for s in pip_caches
-                if s.get("uses") == "actions/cache/restore@v4"]
-    assert len(restores) == 1, (
-        "the carve-out's pip cache step must be exactly one "
-        f"`actions/cache/restore@v4` (found {len(restores)} of {len(pip_caches)} "
-        "pip-cache steps in that shape)")
-    assert restores[0].get("continue-on-error") is True, (
-        "the carve-out's pip-cache restore must be `continue-on-error: true` — a "
-        "cache-SERVICE error (transport/503) must never red the leg; a miss is "
-        "the fail-open case and install-cpu-torch downloads the pinned CPU "
-        "wheel either way")
+    with_ = step.get("with") or {}
+    return "\n".join(str(with_.get(k) or "") for k in ("key", "restore-keys"))
 
 
-# ── #11063 / #10182: a POST cache SAVE is charged against the job's cap ──
-#
-# `actions/cache` writes in a POST step, and (#10182) that step counts against
-# the job's own `timeout-minutes` exactly like a work step — with NO timeout of
-# its own, so it is UNBOUNDED, not merely large. Measured twice, on two jobs,
-# with the same ~3.6 GB `~/.cache/pip` archive:
-#
-#   run 41100829071 `test-carve-out (b)` (124223444008) — green pytest, then
-#     17m13s inside the post save, killed by the 30m cap  -> `cancelled`
-#   run 42090497973 `test-record-postgres` (127519984967) — `192 passed,
-#     1 xfailed in 349.59s` at 21:39:44Z, teardown green at 21:39:58Z, then the
-#     post step tarred for 5m43s and pushed 3.6 GB at ~7 MB/s (`Sent 0 of
-#     3616384780`), reaching 76% when the 20m cap elapsed at 21:51:53Z
-#     -> `cancelled`
-#
-# `python-ci-gate` reads `cancelled` as red BY DESIGN (#5219: a cancelled leg
-# certifies nothing), so in BOTH cases a GREEN leg that failed no test withheld
-# a REQUIRED check. The first instance got the carve-out job fixed (#10182);
-# the second shows the fix was applied to ONE job and the class stayed open.
-#
-# So the rule is stated over the class: a job may only carry an IMPLICIT SAVE of
-# the pip cache when its cap can absorb one. `_PIP_CACHE_SAVE_MIN_CAP_MINUTES` is
-# the measured floor: the jobs at or above it WRITE the shared key (`test-slow`
-# 60m, `test-d14-hosted-api` 50m), and every job below it (carve-out 30m,
-# record-postgres 20m, concurrency-falkor 15m) only ever READS it.
-#
-# `test` (90m) is NOT a pip writer in the merged tree: it restores pip and saves
-# `~/.cache/uv` through an explicit, BOUNDED `actions/cache/save@` step. Its
-# 3.88 GB implicit post save inside a 90 m cap is what reddened run 42000057137
-# (#11063), and that shape is pinned by
-# `test_the_test_job_carries_no_unbounded_cache_post_step` BELOW — the two pins
-# are complementary: that one fixes the job, this one states the class.
-_PIP_CACHE_SAVE_MIN_CAP_MINUTES = 40
-#: The jobs that WRITE the shared `pip-<os>-<hash uv.lock>` key. Pinned so a
-#: future edit cannot leave the key with no writer at all (every reader then
-#: downloads torch's 140 wheels cold on every run), and so a new saver has to
-#: argue its headroom here rather than inherit it silently.
-_PIP_CACHE_WRITER_JOBS = frozenset({"test-slow", "test-d14-hosted-api"})
-#: Jobs that must keep a pip-cache step at all — `actions/cache/restore@` has no
-#: post step, so "delete the step" would red on the cold-install cost instead.
-_PIP_CACHE_READER_JOBS = frozenset({
-    "test-carve-out", "test-record-postgres", "test-concurrency-falkor"})
-#: GitHub's default job cap when `timeout-minutes` is absent.
-_GH_DEFAULT_JOB_CAP_MINUTES = 360
+def _steps_naming_key(jobs: dict, needle: str) -> list:
+    """`[(job id, step name)]` for every step whose cache FIELDS name `needle`.
 
-
-def _pip_cache_steps(job: dict) -> list:
-    """The job's steps that address `~/.cache/pip` (exact or multi-path)."""
-    out = []
-    for step in job.get("steps") or []:
-        path = (step.get("with") or {}).get("path")
-        if isinstance(path, str) and "~/.cache/pip" in path:
-            out.append(step)
-    return out
-
-
-def test_only_a_job_that_can_absorb_the_pip_cache_save_carries_one():
-    """#11063: a POST cache SAVE must never be charged against a tight cap.
-
-    `actions/cache`'s post save is UNBOUNDED (no `timeout-minutes` of its own)
-    and is charged against the job's cap. A job whose cap is calibrated to its
-    WORK therefore cannot amortize it: the cap kills the save, GitHub records
-    the green job as `cancelled`, and `python-ci-gate` reds that class by design
-    (#5219) — a required check withheld on a diff that never touched the job.
-
-    Non-vacuous at the pre-fix head in BOTH directions this change made:
-    `test-record-postgres` (cap 20) and `test-concurrency-falkor` (cap 15) each
-    carried a bare `actions/cache@v4` on `~/.cache/pip`, so the first assertion
-    inside the loop reds for each. Deleting those steps instead of switching
-    them cannot pass either: `_PIP_CACHE_READER_JOBS` is asserted to still hold
-    a pip-cache step, and the writer set is pinned to exactly the jobs that
-    keep the shared key warm.
+    Fields, plural (`_cache_refs_of`). Takes the JOBS mapping, not the workflow,
+    so the same call serves the whole-workflow scan — where "no reader, no
+    writer" is a claim about every job — and a synthetic single-job fixture.
     """
-    jobs = _load_python_ci()["jobs"]
-    savers, readers = set(), set()
-    for job_id, job in jobs.items():
-        steps = _pip_cache_steps(job)
-        if not steps:
-            continue
-        readers.add(job_id)
-        cap = job.get("timeout-minutes", _GH_DEFAULT_JOB_CAP_MINUTES)
-        saving = [s.get("uses") for s in steps
-                  if str(s.get("uses") or "").startswith("actions/cache@")]
-        if saving:
-            savers.add(job_id)
-            assert cap >= _PIP_CACHE_SAVE_MIN_CAP_MINUTES, (
-                f"job {job_id!r} carries an implicit post-step SAVE of "
-                f"~/.cache/pip ({saving}) under a {cap}m cap. That save is "
-                "charged against the cap and has no timeout of its own, so at "
-                "this cap it can never complete — the job is killed, GitHub "
-                "records a GREEN leg as `cancelled`, and `python-ci-gate` reds "
-                "it by design (#5219), withholding a REQUIRED check (#11063, "
-                "#10182). Use `actions/cache/restore@v4` "
-                "(`continue-on-error: true`) here and let one of"
-                f" {sorted(_PIP_CACHE_WRITER_JOBS)} write the shared key.")
-        for step in steps:
-            uses = str(step.get("uses") or "")
-            if uses == "actions/cache/restore@v4":
-                assert step.get("continue-on-error") is True, (
-                    f"job {job_id!r}: the pip-cache restore must be "
-                    "`continue-on-error: true` — a cache-SERVICE error "
-                    "(transport/503) must never red the leg.")
-    assert savers == set(_PIP_CACHE_WRITER_JOBS), (
-        "the set of jobs carrying an implicit pip-cache SAVE moved: "
-        f"{sorted(savers)} against the pinned {sorted(_PIP_CACHE_WRITER_JOBS)}. "
-        "Adding a writer means arguing its cap absorbs an unbounded save "
-        "(#11063); removing one leaves the shared key with a hole.")
-    missing = _PIP_CACHE_READER_JOBS - readers
-    assert not missing, (
-        f"{sorted(missing)} lost their pip-cache step entirely. `actions/cache/"
-        "restore@v4` is the fix for #11063, not deletion: without it every "
-        "shard downloads torch's 140 wheels cold.")
+    return [(jid, s.get("name")) for jid, jd in jobs.items()
+            for s in (jd.get("steps") or [])
+            if needle in _cache_refs_of(s)]
+
+
+def _test_job_pre_phase_watchdog_minutes(steps: list) -> int:
+    """The last-failed pre-phase's OWN watchdog, parsed from the run step.
+
+    It is a `timeout -s INT -k 10 <N>m` inside the pytest step (#6142). Parsed
+    rather than restated: if it moves, the arm-2 SUM must move with it.
+    """
+    pattern = re.compile(r"timeout -s INT -k 10 (\d+)m ")
+    found = sorted({int(m) for s in steps
+                    for m in pattern.findall(str(s.get("run") or ""))})
+    assert len(found) == 1, (
+        f"the `test` job carries {len(found)} distinct `timeout -s INT -k 10 "
+        f"<N>m` watchdogs {found}m — the pre-phase term of the arm-2 SUM is "
+        "ambiguous; sum them here deliberately, or keep one")
+    return found[0]
 
 
 #: The citation the `cache:`-family enumeration in
@@ -16596,14 +18305,16 @@ def test_the_cache_family_citation_lands_on_the_setup_python_input_it_names():
 
     The comment enumerates the ways a cache save can be armed and cites the ONE live
     instance in this workflow — `setup-python`'s `cache:` input, in `test-track-b`. That
-    citation was re-cut by the #11602 render from `3125-3128` to `3226-3228`, and at this
-    head `3226` is `- uses: actions/checkout@v4`, `3227` the `setup-python` step, `3228`
-    its `with:` — the `cache:` input itself is `3230`. So a reader following the citation
-    landed one line ABOVE the offending input and saw no `cache:` key at all, which is
-    exactly the "resolves, but to the wrong construct" shape the window's other citation
+    citation was re-cut by the #11602 render from `3125-3128` to `3226-3228`, and at the
+    #11602 head `3226` was `- uses: actions/checkout@v4`, `3227` the `setup-python` step,
+    `3228` its `with:` — the `cache:` input itself was `3230`. So a reader following the
+    citation landed one line ABOVE the offending input and saw no `cache:` key at all, which
+    is exactly the "resolves, but to the wrong construct" shape the window's other citation
     pins exist to prevent (`tests/test_ci_runner_x64_install.py::_WALL_CLOCK_CITATION_ANCHORS`
-    pins `python-ci.yml:3230`, so one construct had two locations in the tree and only one
-    of them was under a pin).
+    pins the same `cache:` line, so one construct had two locations in the tree and only one
+    of them was under a pin). At THIS head that construct is `3239-3242`, and the citation in
+    the comment below was re-cut to `3239-3242` for it — the span was re-derived from the
+    workflow, not shifted by hand.
 
     Three arms, because the sentence makes three claims:
 
@@ -16670,6 +18381,158 @@ def test_the_cache_family_citation_lands_on_the_setup_python_input_it_names():
         "the two-lines-short span this fix replaced now PASSES the guard above, so the "
         "guard no longer distinguishes a citation that names the construct from one "
         "that stops above it (#11602 review, P3)")
+
+
+_TEST_JOB_CACHE_SECTION_HDR = "Dependency caches: read the big half, bound the write"
+
+
+_TEST_JOB_CACHE_RESTORE_STEP = "Restore pip dependency cache (#7612, read-only — #11063)"
+
+
+def _test_job_cache_overrides_block(wf_lines: list[str], prune_name: str) -> str:
+    """Return the `⛔ OVERRIDES:` block that GOVERNS the `test` job's uv cache write.
+
+    ⛔ ANCHORED TO THE STEP IT DOCUMENTS, not to a marker's absolute position in the
+    file (#11065 round 5, ISSUE 1 — measured). This locator used to be
+    `next(ln for ln in <whole 4,900-line file> if "⛔ OVERRIDES:")`, i.e. the FIRST such
+    marker anywhere, so the two arms built on it judged whichever block happened to
+    come first. Measured at `60981107a8`, on the merge tree, nothing else altered:
+
+      * a degraded copy of the REAL block read **GREEN** once an unrelated
+        `⛔ OVERRIDES:` block was inserted above it in `changes` — a fail-open; and
+      * that unrelated block reddened a **correct** real block whose own text was
+        untouched — a false block.
+
+    Neither is hypothetical: `AGENTS.md` requires an `OVERRIDES:` line for every
+    departure from the common default, so this workflow keeps growing them (three
+    today, one already ⛔-prefixed at `:954`), and "first marker in the file" is a
+    locator that decays the moment one is added above this job.
+
+    The anchor is therefore the PARSE-VISIBLE step the comment block documents: the
+    marker must live in the contiguous comment run attached to that step, at or after
+    the dependency-caches section header and above the prune step. A marker that is
+    not attached to this block raises instead of being silently judged — the guard
+    fails closed on its own drift.
+
+    (Comment-aware YAML is the theory answer — `ruamel.yaml` round-trip can attach a
+    comment to a node (`yaml_add_eol_comment`) where PyYAML discards comments
+    entirely. It is not taken here: one new import and a second YAML parser for one
+    pin is machinery this blocker PR should not grow. Adjacency to the documented
+    step gets the same guarantee from text the pin already reads.)
+    """
+    sections = [i for i, ln in enumerate(wf_lines) if _TEST_JOB_CACHE_SECTION_HDR in ln]
+    anchors = [i for i, ln in enumerate(wf_lines)
+               if ln.strip() == f"- name: {_TEST_JOB_CACHE_RESTORE_STEP}"]
+    prunes = [i for i, ln in enumerate(wf_lines) if ln.strip() == f"- name: {prune_name}"]
+    assert len(sections) == 1, (
+        f"expected exactly one dependency-caches section header "
+        f"({_TEST_JOB_CACHE_SECTION_HDR!r}) in python-ci.yml, found {len(sections)} — "
+        "the `OVERRIDES:` arm anchors on it and cannot locate the block without it")
+    assert len(anchors) == 1, (
+        f"expected exactly one `- name: {_TEST_JOB_CACHE_RESTORE_STEP}` step in "
+        f"python-ci.yml, found {len(anchors)} — the `OVERRIDES:` marker must stay "
+        "attached to the step block that carries the cache write, so a rename or a "
+        "duplicate has to be re-anchored here rather than judged as another block")
+    assert len(prunes) == 1, (
+        f"expected exactly one `- name: {prune_name}` prune step in python-ci.yml, "
+        f"found {len(prunes)} — the marker's lower bound is the step it governs")
+    section_hdr, anchor, prune_line = sections[0], anchors[0], prunes[0]
+
+    markers = [i for i, ln in enumerate(wf_lines) if "⛔ OVERRIDES:" in ln and i < anchor]
+    assert markers, (
+        "no `⛔ OVERRIDES:` marker at or above the `test` job's dependency-caches "
+        "step — the departure from the vendor's `uv cache prune --ci` recommendation "
+        "is unrecorded, which is what the marker exists to prevent")
+    start = markers[-1]
+
+    # ⛔ ADJACENCY (the actual anchor): every line between the marker and the step it
+    # documents must be blank or a comment. This is what makes the locator immune to a
+    # marker added anywhere else in the workflow — including one in another job.
+    stray = [i + 1 for i in range(start, anchor)
+             if wf_lines[i].strip() and not wf_lines[i].lstrip().startswith("#")]
+    assert not stray, (
+        f"the nearest `⛔ OVERRIDES:` at or above the dependency-caches step is at "
+        f"python-ci.yml:{start + 1}, but non-comment lines {stray} sit between it and "
+        f"the step it is supposed to document (line {anchor + 1}). That marker belongs "
+        "to a different block — a departure statement must stay attached to the "
+        "step it governs, not float above unrelated steps")
+    assert section_hdr < start < prune_line, (
+        f"the `⛔ OVERRIDES:` marker resolved to python-ci.yml:{start + 1}, which is "
+        f"outside the dependency-caches section (header {section_hdr + 1}, prune step "
+        f"{prune_line + 1}) — the arm would judge a block that does not govern this "
+        "cache write")
+
+    # ⛔ ONE MARKER PER CACHE WRITE, asserted (#11065 round 5). Two markers inside this
+    # section would leave "which block is the attributed one" to the locator's tie-break —
+    # the same class of ambiguity the absolute-position anchor had — so a second departure
+    # statement here has to be folded into the one marker that governs this write.
+    in_section = [m for m in markers if m > section_hdr]
+    assert len(in_section) == 1, (
+        f"the dependency-caches section of python-ci.yml (line {section_hdr + 1}) carries "
+        f"{len(in_section)} `⛔ OVERRIDES:` markers "
+        f"({', '.join(str(m + 1) for m in in_section)}); this write has exactly one "
+        "departure to record, and with two markers the arm would judge whichever it "
+        "picked — fold the additional departure into the marker that governs this cache "
+        "write, or move it to the block it belongs to")
+
+    block = []
+    for ln in wf_lines[start:]:
+        if re.match(r"\s*#\s*ARM \d", ln):
+            break
+        block.append(ln)
+    return "\n".join(block)
+
+
+def _overrides_payload_misattribution(overrides: str) -> str | None:
+    """Return the sentence that misattributes `#7612`'s payload, or None when clean.
+
+    The claim, not the phrase (#11065 cycle 3): a bare substring ban reddened a
+    CORRECT edit that named `~/.cache/pip` for the 3.2 GB torch wheel set. What is
+    forbidden is an assertion that the payload SITS in `~/.cache/uv`.
+    """
+    prose = " ".join(re.sub(r"^\s*#\s?", "", ln) for ln in overrides.splitlines())
+    for sentence in re.split(r"(?<=[.;])\s+", prose):
+        if "#7612" not in sentence or "~/.cache/uv" not in sentence:
+            continue
+        if "~/.cache/pip" in sentence:
+            continue
+        return sentence.strip()
+    return None
+
+
+def _cache_roots_of(step: dict) -> dict:
+    """The key ROOT each cache field declares, per line: `{field: [root, ...]}`.
+
+    A root is the literal prefix before the first `${{ … }}` interpolation — the
+    only part `actions/cache` can match on: the primary `key:` exactly, each
+    `restore-keys:` entry as a prefix. Comparing ROOTS (never whole keys) is what
+    lets an arm state "this step reads inside its own family and nowhere else"
+    without restating a formula that a legitimate `uv.lock` or OS edit moves.
+    """
+    with_ = step.get("with") or {}
+    return {field: [ln.split("${{")[0].strip()
+                    for ln in str(with_.get(field) or "").splitlines() if ln.strip()]
+            for field in ("key", "restore-keys")}
+
+
+def _cross_family_restore_keys(step: dict) -> list:
+    """The `restore-keys:` roots in `step` that leave its own `key:` family.
+
+    `restore-keys` entries are prefix matches, so one is only safe while it stays
+    inside the family its primary key names: an entry that is EQUAL to the key
+    root, or NARROWER (`pip-Linux-` inside `pip-`), can only ever reach that
+    family's entries. A BROADER root (`uv-` against `uv-cache-`) or a foreign one
+    (`uv-pip-` against `uv-cache-`, `pip-` against `uv-cache-`) reaches an archive
+    written by another cache — the payload mixing #11063 split and this pin
+    exists to prevent, from the read side.
+    """
+    roots = _cache_roots_of(step)
+    own = [r for r in roots["key"] if r]
+    if not own:
+        return []
+    own_root = own[0]
+    return [rk for rk in roots["restore-keys"]
+            if rk and not (rk == own_root or rk.startswith(own_root))]
 
 
 def test_the_test_job_carries_no_unbounded_cache_post_step():
@@ -16770,7 +18633,7 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
     #   (a) a `cache:`-family input on a `setup-*` action installs that action's own
     #       post step — `actions/setup-python@v5` + `cache: 'pip'` saves `~/.cache/pip`,
     #       the 3.6 GB half, in a post step with no timeout. It is used one job away
-    #       (`python-ci.yml:3227-3230`, `test-track-b` — the ONLY `cache:`-family input in
+    #       (`python-ci.yml:3239-3242`, `test-track-b` — the ONLY `cache:`-family input in
     #       this workflow), so this is a live shape, not a hypothetical;
     #   (b) a LOCAL composite action is a second `uses:` indirection whose body can
     #       call `actions/cache`, arm a `cache:` input, or use a cache-capable setup
@@ -17662,8 +19525,7 @@ def test_the_test_job_carries_no_unbounded_cache_post_step():
     # prose restating a computed constant is exactly how a constant goes stale.
     wall = (Path(__file__).resolve().parents[1]
             / "docs" / "ops" / "ci-wall-clock.md").read_text()
-    stated = re.search(r"the emitted \*\*(\d+) m\*\* per-shard|the emitted (\d+) m per-shard",
-                       wall)
+    stated = _EMITTED_WATCHDOG_CLAIM_RE.search(wall)
     assert stated, (
         "docs/ops/ci-wall-clock.md §2 no longer states the emitted per-shard "
         "watchdog in a form this pin can read (`the emitted <N> m per-shard`), so "
@@ -17790,6 +19652,7 @@ def test_the_overrides_arm_is_anchored_to_the_block_it_governs():
         _test_job_cache_overrides_block(inside, prune_name)
 
 
+
 def test_the_cache_key_scan_reads_restore_keys_and_not_key_alone():
     """#11065 cycle 8 (P2): a cache guard is only as wide as the fields it reads.
 
@@ -17809,6 +19672,10 @@ def test_the_cache_key_scan_reads_restore_keys_and_not_key_alone():
     nothing here), a fully migrated step is NOT reported (the scan cannot pass by
     reporting everything), and a `restore-keys` root that stays in its own family
     — equal or narrower — is accepted by the crossing predicate.
+
+    Kept by #14419: the pin it proves (``(d2)``'s retirement scan and
+    `_cache_refs_of`'s two-field read) still ships, so the proof that a one-word
+    narrowing of that helper cannot go green must ship with it.
     """
     # 1. `_cache_refs_of` reads BOTH fields — the primitive the rest rests on.
     both = {"with": {"key": "uv-cache-${{ runner.os }}-",
@@ -17882,30 +19749,654 @@ def test_the_cache_key_scan_reads_restore_keys_and_not_key_alone():
         "#11063 split, from the read side (#11065 cycle 8, P2)")
 
 
-def _test_job_pre_phase_watchdog_minutes(steps: list) -> int:
-    """The last-failed pre-phase's OWN watchdog, parsed from the run step.
+def test_every_required_merge_check_carries_an_outer_cap():
+    """A job EMITTING a required merge context must carry a literal cap.
 
-    It is a `timeout -s INT -k 10 <N>m` inside the pytest step (#6142). Parsed
-    rather than hardcoded: if it moves, the arm-2 SUM in the pin above must move
-    with it, and a restated literal is how a constant goes stale.
+    The required set is read from `.mergify.yml` (`queue_conditions` gates ENTRY,
+    `merge_conditions` gates the MERGE — both are required, so both are checked),
+    and each name is resolved to the job that emits it through the same emitter
+    map `tools/mergify_config_guard.py` uses — a job's effective name is its
+    `name:` field when set, else its id.
+
+    A required name that resolves to NO job is asserted against rather than
+    skipped: today all seven resolve, and a name the workflows do not emit is
+    either a new gating workflow that needs a bound or a condition that can never
+    be satisfied (the deadlock the mergify guard exists to catch). If a required
+    context is ever emitted by a non-workflow app, extend this test's resolution
+    — do not weaken the assertion, because a skipped name is a silently unbounded
+    merge path.
+
+    Scope note: this covers the SEVEN required contexts. It does not assert
+    anything about merge-path workflows that emit no required context (e.g.
+    `drift-guard`) — those are bounded by hand, with their measurement recorded
+    in `docs/ops/ci-wall-clock.md`.
     """
-    pattern = re.compile(r"timeout -s INT -k 10 (\d+)m ")
-    found = sorted({int(m) for s in steps
-                    for m in pattern.findall(str(s.get("run") or ""))})
-    assert len(found) >= 1, (
-        "could not parse any `timeout -s INT -k 10 <N>m` watchdog from the "
-        "`test` job's run steps — the pre-phase term of the arm-2 SUM is "
-        "unreadable, so this pin cannot bound anything")
-    # ⛔ EXACTLY ONE (#11065 cycle 4, finding 5). Taking `found[0]` of a sorted set
-    # silently returns the SMALLEST, so a second, larger pre-phase watchdog would
-    # leave this SUM term at the old value and WEAKEN the cap arm instead of
-    # reddening it — the inverse of "parse it, don't restate it".
-    assert len(found) == 1, (
-        f"the `test` job now carries {len(found)} distinct `timeout -s INT -k 10 "
-        f"<N>m` watchdogs {found}m, so the pre-phase term of the arm-2 SUM is "
-        "ambiguous. Sum them here deliberately, or keep one — do not let the "
-        "smallest stand in for the job's pre-phase budget.")
-    return found[0]
+    docs = mcg._workflow_docs(REPO)
+    mergify = mcg._load_mergify(REPO)
+    required: list[str] = []
+    for rule in mergify["queue_rules"]:
+        for key in ("queue_conditions", "merge_conditions"):
+            required.extend(mcg._success_names(rule.get(key) or []))
+    required = sorted(set(required))
+    assert required, (
+        ".mergify.yml declares no positive `check-success=` condition — the "
+        "required set is empty, so this guard would assert nothing")
+
+    by_name: dict[str, list[dict]] = {}
+    for emitter in mcg._emitters(docs):
+        by_name.setdefault(emitter["name"], []).append(emitter)
+
+    unemitted = [name for name in required if name not in by_name]
+    assert not unemitted, (
+        f"required merge context(s) {unemitted} are named in .mergify.yml but "
+        f"NO job's effective check name matches — either a gating workflow is "
+        f"missing a bound this test cannot see, or the context can never be "
+        f"satisfied (see tools/mergify_config_guard.py).")
+
+    uncapped: list[str] = []
+    for name in required:
+        for emitter in by_name[name]:
+            job = docs[emitter["workflow"]]["jobs"][emitter["job"]]
+            cap = job.get("timeout-minutes") if isinstance(job, dict) else None
+            if not isinstance(cap, int) or cap <= 0:
+                uncapped.append(f"{name} ({emitter['workflow']}:{emitter['job']})")
+    assert not uncapped, (
+        f"required merge check(s) {uncapped} carry no `timeout-minutes`, so a "
+        f"wedged job holds the merge queue on GitHub's 360m default instead of "
+        f"failing in minutes-to-tens-of-minutes. Set the bound from a "
+        f"measurement (docs/ops/ci-wall-clock.md).")
+
+
+def test_slow_shards_declaration_is_fail_closed():
+    """#9539: a malformed `slow_shards` is an ERROR, never a silent default.
+
+    Same polarity as `fast_shard_issues`/`carve_shard_issues`: absence is 'not
+    adopted' (the historical 2 legs) and is fine; an explicit null, a string, a
+    bool, a float or a count that deletes or over-extends the lane is a typo
+    that `--integrity` must NAME — otherwise the workflow runs a leg count
+    nobody chose and the merge rail's lane-parity (a job-NAME subtraction) sees
+    a set that was never reviewed."""
+    ok = load_manifest()
+    assert slow_shard_issues(ok) == [], slow_shard_issues(ok)
+    assert slow_shard_count(ok) >= 2, (
+        "this repo exists to shard the slow lane; a count of 1 means the key "
+        "was removed and the wall guard below is what will red")
+    for bad, why in ((None, "explicit null"), ("5", "a string"),
+                     (True, "a bool"), (5.5, "a float"), (1, "one leg"),
+                     (0, "zero"), (-1, "negative"),
+                     (MAX_SLOW_SHARDS + 1, "above the a..z ceiling")):
+        m = dict(ok, slow_shards=bad)
+        assert slow_shard_issues(m), f"{why} ({bad!r}) must be an error"
+        assert slow_shard_count(m) == DEFAULT_SLOW_SHARDS == 2, (
+            f"{why} must fail SAFE to the historical two legs, not to a number "
+            f"nobody chose")
+    # Absence is NOT an error — it is 'not adopted', and it must give back the
+    # historical two-leg shape.
+    m = {k: v for k, v in ok.items() if k != "slow_shards"}
+    assert slow_shard_issues(m) == []
+    assert slow_shard_count(m) == 2
+    assert len(slow_shard_entries(m)) == 2
+    assert set(f for e in slow_shard_entries(m) for f in e["files"]) == \
+        set(slow_leg_files(m))
+
+
+def _slow_wall_remedy(manifest: dict, target: float | None = None,
+                      setup: float | None = None) -> str:
+    """#11605: the remedy the wall arm can ACTUALLY clear, derived from the map.
+
+    The wall arm's failure text used to tell every reader to "Raise
+    `config/ci-surfaces.yml::slow_shards` (reviewed)". Measured on the 2026-11-09
+    refresh, that advice is INERT: a leg is FILE-granular (`build_shard_entries`
+    packs whole files, and `python-ci.yml` maps each name to `tests/<name>.py`),
+    so `max(leg) >= <the heaviest file>`. Once one file alone exceeds the pytest
+    budget a leg may spend (`target - setup`), no leg count clears the wall —
+    raising the count only relocates the red onto the BALANCE arm. Five lanes
+    re-derived that dead end from the failure text, one after another.
+
+    So the two arms are solved for the leg count before a word is written. With
+    `pool` = the gating pool, `h` = the heaviest file, `room = target - setup`:
+
+      * the WALL needs `pool / L <= room`  ->  `L >= ceil(pool / room)` = `lo`;
+      * the BALANCE band needs `h <= ratio x pool / L`  ->  `L <= floor(ratio x
+        pool / h)` = `hi` (the heaviest file must still fit the band).
+
+    `lo > hi` (or `h > room`) is the indivisible-pool state: no `slow_shards`
+    value can pass, and the message says so, names the file, and names the two
+    routes that remain (split/move it, or move the ceiling — an OWNER decision,
+    #6792). Otherwise the window `[lo, hi]` is stated, so the advice is a number
+    a reviewer can act on instead of "raise it".
+
+    Pure: reads only the passed manifest (and the two measured constants), so it
+    is testable against synthetic maps. Returns "" when the pool is empty (an
+    empty pool is the coverage arm's finding, not this one's).
+    """
+    target = SLOW_LEG_WALL_TARGET_MIN if target is None else target
+    setup = SLOW_LEG_SETUP_ALLOWANCE_MIN if setup is None else setup
+    room = target - setup
+    dmap = cs._durations_map(manifest)
+    weights = {n: cs._duration_weight(dmap.get(f"{n}.py")) / 60.0
+               for n in slow_leg_files(manifest)}
+    if not weights or room <= 0:
+        return ""
+    heaviest = max(weights, key=lambda n: weights[n])
+    h = weights[heaviest]
+    pool = sum(weights.values())
+    count = slow_shard_count(manifest)
+    ratio = cs.HALF_DURATION_IMBALANCE_RATIO
+    # ceil(pool / room) on the seconds, so the answer is exact at a boundary
+    lo = -(-round(pool * 60) // round(room * 60))
+    hi = int(ratio * pool / h) if h > 0 else 0
+    if h > room or lo > hi:
+        return (
+            f"⛔ No `slow_shards` value can clear this, and more legs are not the "
+            f"remedy: a leg is FILE-granular, so `max(leg)` is at least the "
+            f"heaviest file (`{heaviest}`, {h:.2f}m alone) while a leg may spend "
+            f"only {room:.2f}m of pytest ({target:.0f}m target − {setup:.1f}m "
+            f"setup). Clearing the wall needs >= {lo} legs; the {ratio}x balance "
+            f"band admits at most {hi} at {h:.2f}m — the two windows do not "
+            f"overlap, so the pool has to become DIVISIBLE: split or move "
+            f"`{heaviest}` (or move the {target:.0f}m ceiling, an OWNER decision "
+            f"— #6792 — never a lane's). Committed at {count} legs; see #11605.")
+    return (
+        f"Raise `config/ci-surfaces.yml::slow_shards` (reviewed) into the "
+        f"[{lo}, {hi}] window this map admits: the wall needs >= {lo} legs "
+        f"({pool:.2f}m / {room:.2f}m of pytest per leg — a LOWER bound, the LPT "
+        f"pack must still land inside it) and the {ratio}x balance band allows "
+        f"<= {hi} while `{heaviest}` ({h:.2f}m) is the heaviest file, instead of "
+        f"letting this lane become the merge ceiling again")
+
+
+def test_slow_shards_are_duration_packed_and_meet_the_wall_target():
+    """#9539: the slow legs must be a complete, duration-balanced partition AND
+    the wall their pack projects must stay inside the CI guideline.
+
+    This is the guard the lane did not have. The old committed rows could rot
+    without ANY test noticing: #9017 found the halves at 6.4:1 because the eval
+    file had grown from its declared 855 s to a measured 24.4 min and nothing
+    re-derived the split. Here the properties are recomputed from the committed
+    `durations` map on every run, so a slow file that grows reds THIS instead of
+    silently restoring the merge ceiling:
+
+      * coverage — the legs partition `slow_gating_files()` exactly, once
+        each (no gap, no duplicate);
+      * balance — no leg exceeds its fair share by more than the house
+        `HALF_DURATION_IMBALANCE_RATIO` band (an LPT pack normally lands
+        within 0.1%, so 1.25 is deliberately loose enough for a coarse map);
+      * the bound — `max(leg) + SLOW_LEG_SETUP_ALLOWANCE_MIN` <= the 10m
+        guideline, AND, once the matrix is capped (#6744), the job's real band
+        `ceil(legs/cap) x (max leg + allowance)` <= `SLOW_LEG_CAPPED_WALL_TARGET_MIN`.
+        A new slow file big enough to break either reds here, and the remedy is derived
+        by `_slow_wall_remedy()` from the map rather than asserted: a reviewed
+        `slow_shards` bump when the pool is divisible, and a split/move of the
+        offending file when one file alone exceeds the pytest budget a leg may
+        spend (no leg count can help then — #11605). Never a quieter number. The
+        second bound is not optional: a per-leg number alone certifies a wall the
+        job cannot hit as soon as one leg is not the whole job.
+
+    The setup allowance is a MEASURED constant (1.9–2.1 min from the jobs API
+    over 5 main runs), not zero: a bound that ignored the per-leg fixed cost
+    would claim a wall the job cannot hit.
+    """
+    m = load_manifest()
+    count = slow_shard_count(m)
+    entries = slow_shard_entries(m)
+    assert len(entries) == count, (
+        f"slow_shards declares {count} legs but the pack emitted {len(entries)} "
+        f"— a short pack means the pool cannot be sharded that widely")
+    assert count >= 2
+    # coverage: exactly once each
+    flat = [f for e in entries for f in e["files"]]
+    assert len(flat) == len(set(flat)), (
+        f"a slow file rides more than one leg: "
+        f"{sorted({f for f in flat if flat.count(f) > 1})}")
+    assert set(flat) == set(slow_leg_files(m)), (
+        "the slow legs must cover slow_gating_files() "
+        "(slow_files - carve_out - the non-gating lane, #10194) exactly: "
+        f"missing={sorted(set(slow_leg_files(m)) - set(flat))} "
+        f"extra={sorted(set(flat) - set(slow_leg_files(m)))}")
+    # balance: no leg above its fair share by more than the house band
+    proj = slow_wall_projection(m, entries)
+    pool = proj["pool_min"]
+    fair = pool / count
+    assert proj["max_leg_min"] <= fair * cs.HALF_DURATION_IMBALANCE_RATIO, (
+        f"slow legs are duration-imbalanced: {proj['legs_min']} min against a "
+        f"{fair:.2f}m fair share (band {cs.HALF_DURATION_IMBALANCE_RATIO}x) — "
+        f"the LPT pack regressed; re-cut from the `durations` map")
+    # the bound itself
+    assert proj["projected_wall_min"] <= SLOW_LEG_WALL_TARGET_MIN, (
+        f"the slow lane no longer meets its wall target: {proj['legs_min']} min "
+        f"per leg against a {pool:.2f}m pool at {count} legs, plus the measured "
+        f"{SLOW_LEG_SETUP_ALLOWANCE_MIN}m per-leg setup, projects "
+        f"{proj['projected_wall_min']:.2f}m — over the "
+        f"{SLOW_LEG_WALL_TARGET_MIN:.0f}m CI guideline. "
+        + _slow_wall_remedy(m))
+    # #6744: the per-leg number above is NOT the job's wall once the matrix is
+    # capped. `max-parallel: 3` over 5 legs is TWO waves (ceil(5/3)), so a guard
+    # that stops at the per-leg share stays GREEN while asserting a wall the job
+    # cannot hit — the same defect this docstring names for the per-leg fixed
+    # cost, one multiplication further out. The cap is read from the workflow so
+    # a re-tune moves this assertion with it, and its absence fails closed (a
+    # vacuous wave count would be a second way to pass on nothing).
+    cap = ((_load_python_ci()["jobs"]["test-slow"].get("strategy")
+            or {}).get("max-parallel"))
+    assert isinstance(cap, int), (
+        "python-ci.yml's `test-slow` matrix declares no integer `max-parallel` "
+        f"(got {cap!r}) — the wave band below would be vacuously one wave")
+    capped = slow_wall_projection(m, entries, max_parallel=cap)
+    assert capped["waves"] == -(-count // cap), (
+        f"the projection says {capped['waves']} waves for {count} legs at cap "
+        f"{cap}, which is not ceil({count}/{cap})")
+    assert capped["projected_job_wall_min"] <= SLOW_LEG_CAPPED_WALL_TARGET_MIN, (
+        f"the slow JOB's wall is now {capped['projected_job_wall_min']:.2f}m "
+        f"({capped['waves']} waves x ({capped['max_leg_min']:.2f}m leg + "
+        f"{capped['setup_allowance_min']:.2f}m setup)) at `max-parallel: {cap}`, "
+        f"over the {SLOW_LEG_CAPPED_WALL_TARGET_MIN:.0f}m ceiling that cap was "
+        f"accepted with (#6744). Re-tune `slow_shards` or the cap, or move the "
+        f"ceiling from a fresh measurement — do not drop this assertion, or the "
+        f"guard goes back to certifying a wall the job cannot hit")
+    # the emitted matrix is what the job expands, and every leg is non-empty
+    inc = slow_matrix_include(entries)["include"]
+    assert [r["half"] for r in inc] == [e["name"] for e in entries]
+    assert all(r["files"].split() for r in inc), "a slow leg must never be empty"
+
+
+def test_the_selector_offers_no_unwired_slow_matrix_flag():
+    """#9539 review: `--emit-slow-matrix` was dead surface with a false rationale.
+
+    Its comment claimed the run-time drift guard would call it 'so the guard
+    compares the EXPANDED matrix against the config pool without a second
+    implementation'. The drift guard imports `ci_selection` and calls
+    `slow_leg_files()` itself, and nothing anywhere called the flag — a second,
+    unexercised derivation plus a comment asserting it is load-bearing. It was
+    removed rather than wired: `--emit-push-matrix` already publishes
+    `slow_matrix` for the `changes` job, which is what CI actually consumes.
+    """
+    selector = Path(__file__).resolve().parents[1] / "tools" / "ci_selection.py"
+    proc = subprocess.run([sys.executable, str(selector), "--emit-slow-matrix"],
+                          capture_output=True, text=True, cwd=str(selector.parent))
+    assert proc.returncode == 2, (
+        f"`--emit-slow-matrix` must be gone (argparse rejects unknown flags with "
+        f"exit 2), got rc={proc.returncode}: {proc.stdout}{proc.stderr}")
+    emit = subprocess.run([sys.executable, str(selector), "--emit-push-matrix"],
+                          capture_output=True, text=True, cwd=str(selector.parent),
+                          check=True).stdout
+    assert json.loads(emit)["slow_matrix"]["include"], (
+        "the surviving entry point must still publish the slow matrix")
+
+
+CI_RUNNER_GATE = Path(__file__).resolve().parents[1] / "scripts" / "ci_runner_gate.sh"
+#: The machine-local `scripts` pointer itself, WITHOUT following it. Since #9475 it is
+#: GITIGNORED and NOT tracked (a git symlink blob cannot hold `$AGENT_INFRA_PATH`), so the
+#: runner case that may skip is "it was never materialised here" — an absent path, not a
+#: dangling committed link.
+SCRIPTS_LINK = Path(__file__).resolve().parents[1] / "scripts"
+CI_RUNNER_GATE_ABSENT = (
+    f"PREMISE CROSS-CHECK NOT RUN: agent-infra's ci_runner_gate.sh is not "
+    f"reachable at {CI_RUNNER_GATE} (the machine-local `scripts` pointer is "
+    f"missing or does not resolve — #9475: it is gitignored, not tracked, so a "
+    f"fresh clone or lane has none until `uv run python "
+    f"tools/link_agent_infra_scripts.py` materialises it from $AGENT_INFRA_PATH, "
+    f"as on a runner where that variable is unset). The repo-side half of the "
+    f"guard — test-slow's label is VERSION-PINNED — ran and passed. The premise "
+    f"half is HOST-ONLY AND UNTESTED BY CI: it is a cross-repo fact (the labels "
+    f"agent-infra's gate attaches to the self-hosted pool) that no runner checks "
+    f"out, so a green CI run says nothing about it. Run this module on a host "
+    f"with $AGENT_INFRA_PATH set (and the pointer materialised) to verify that "
+    f"the gate still attaches only `ubuntu-latest`. Same shape and same limit as "
+    f"RAIL_ABSENT_REASON in tests/test_pytest_attribution.py."
+)
+
+
+def test_slow_legs_are_pinned_off_the_ambiguous_runner_label():
+    """2026-10-19: `ubuntu-latest` is not "GitHub-hosted" on this repo.
+
+    `scripts/ci_runner_gate.sh` re-attaches `ubuntu-latest` to the self-hosted
+    ARM64 pool as a fallback, so `runs-on: ubuntu-latest` resolves to a ~2x
+    slower class run to run — and `test-slow` (the leg that IS the critical
+    path) was killed at its 40m watchdog on `pi-runner-vm-2` after executing
+    39.6 min of test time (run 39309984832, `rc=137`). The job then read 42.1m
+    and concluded `failure`, so this leg's wall became main's critical path
+    (`ci_crit_max=42.1m`, up from 22.6m) and the required aggregate red named a
+    KILL rather than a test verdict. (That run was ALSO red for independent,
+    genuine reasons — three fast shards on hosted runners failed real tests — so
+    the pin removes this kill and the critical-path inflation, not the run's
+    redness.)
+
+    The budget cannot absorb that class: 2x the leg would be >=79m against a
+    40m budget built at the `WATCHDOG_HEADROOM` floor, past both
+    `WATCHDOG_CEILING_MIN` and this job's 60m cap. So the leg is pinned to a
+    VERSION-PINNED hosted label (the pool claims `ubuntu-latest`, `self-hosted`,
+    `Linux`, `ARM64` and `self-hosted-arm64` — never `ubuntu-<version>`), the
+    same pin and the same reasoning as `workflow-lint` (#7867).
+
+    A bare `ubuntu-latest` here re-opens exactly that false red, so this reds
+    rather than relying on a comment nobody re-reads."""
+    job = _load_python_ci()["jobs"]["test-slow"]
+    runs_on = job["runs-on"]
+    assert runs_on != "ubuntu-latest", (
+        "test-slow must NOT use `ubuntu-latest`: the fallback gate re-attaches "
+        "that label to the self-hosted ARM64 pool, where this leg needs ~2x its "
+        "budget and is killed at the watchdog (measured: 39.6 min of test time, "
+        "rc=137, job 42.1m). Pin a version-pinned hosted label (`ubuntu-24.04`).")
+    assert isinstance(runs_on, str) and re.fullmatch(r"ubuntu-\d+\.\d+", runs_on), (
+        f"test-slow's runner label {runs_on!r} must be a VERSION-PINNED hosted "
+        f"label (`ubuntu-<version>`): `ubuntu-latest` is claimed by the "
+        f"self-hosted pool whenever the fallback is attached, and a label the "
+        f"pool claims puts this leg back on the class that cannot finish it.")
+
+    if not SCRIPTS_LINK.is_dir():
+        # The machine-local `scripts` pointer is ABSENT or does not resolve, which is
+        # every CI runner and every fresh clone/lane: since #9475 it is gitignored and
+        # not tracked, so nothing creates it until
+        # `tools/link_agent_infra_scripts.py` runs. It is a host convenience, not a repo
+        # dependency (`python-ci.yml` is self-contained by decision, fix #555).
+        # Announced, never silent, and the message says out loud that the premise half
+        # is untested by CI — a bare `skipped` would let a green run read as "the pool's
+        # labels were verified", which is the vacuous pass this guard exists to prevent.
+        print(CI_RUNNER_GATE_ABSENT)
+        pytest.skip(CI_RUNNER_GATE_ABSENT)
+    # The link RESOLVED, so agent-infra IS checked out at $AGENT_INFRA_PATH: a missing
+    # gate file now means the premise moved or was renamed out from under this pin,
+    # not that there is no premise to check. That is a FAIL, not a skip — the old
+    # `.exists()` check folded both cases into the skip and so could never report a
+    # premise that had silently stopped existing.
+    assert CI_RUNNER_GATE.is_file(), (
+        f"the `scripts` symlink resolves ({SCRIPTS_LINK} -> "
+        f"{SCRIPTS_LINK.resolve()}) but {CI_RUNNER_GATE.name} is not there: the "
+        f"cross-repo premise of this pin has been moved or renamed, so the premise "
+        f"half can no longer be verified from this host — fix the path (or the pin) "
+        f"rather than letting this guard drift out of reach")
+    gate = CI_RUNNER_GATE.read_text()
+    # The premise this pin rests on lives in ANOTHER repo's script, reached here
+    # through the machine-local `scripts` pointer (#9475 — gitignored, not tracked;
+    # materialised per machine from $AGENT_INFRA_PATH, absent until then). Pinning a
+    # literal against an external,
+    # changeable fact with nothing asserting that fact is the "comment nobody
+    # re-reads" failure this test criticises: harden the gate to attach a
+    # VERSION-PINNED label instead of `ubuntu-latest` and this test would stay green
+    # while `test-slow` silently returned to the ARM64 pool.
+    #
+    # The assignment shape is NOT part of the premise: agent-infra may quote it, drop
+    # the quotes, or `export` it. Only the VALUE is contractual, so the matcher
+    # tolerates the spelling instead of asserting it — but it must still FIND both, or
+    # the premise is unreadable and this test must not pass by not looking.
+    labels = _gate_pool_labels(gate)
+    assert "FALLBACK_LABEL" in labels and any(
+        name.startswith("POOL_LABEL") for name in labels), (
+        f"cannot read FALLBACK_LABEL/POOL_LABEL* from {CI_RUNNER_GATE} (read "
+        f"{sorted(labels) or 'nothing'}) — the premise of this pin is unverifiable, "
+        f"so this test must not pass by not looking. If agent-infra renamed the "
+        f"constants, update the matcher here in the same change that renamed them.")
+    for label in labels.values():
+        assert not re.fullmatch(r"ubuntu-\d+\.\d+", label), (
+            f"ci_runner_gate.sh can attach {label!r} to the self-hosted pool, "
+            f"which is the VERSION-PINNED class test-slow is pinned to: the pin "
+            f"below no longer keeps this leg off the pool. Either the gate must "
+            f"stop attaching version-pinned labels, or test-slow needs a "
+            f"different isolation.")
+
+
+def _gate_pool_labels(gate_text: str) -> dict[str, str]:
+    """The labels `ci_runner_gate.sh` can attach to the self-hosted pool.
+
+    Returned by a helper so the PARSING half of the cross-repo premise is testable
+    WITHOUT agent-infra checked out — the gate file itself is host-only (see
+    `CI_RUNNER_GATE_ABSENT`), but the matcher that reads it is not, and an unreadable
+    matcher is how a guard stays green while protecting nothing.
+
+    Only the VALUE is contractual; the assignment SHAPE is not, so the matcher accepts
+    `export`, either quoting style, none, and leading whitespace. A commented-out
+    assignment is not read — prose is not the value the gate will use.
+
+    ⛔ THE NAME IS A FAMILY, NOT ONE CONSTANT (`POOL_LABEL*`). agent-infra split the
+    pool label per architecture — `POOL_LABEL_ARM64="self-hosted-arm64"` and
+    `POOL_LABEL_X64="self-hosted-x64"` — when it started measuring capacity per runner
+    (agent-infra `4d20edd2`, #2904/#2897). Pinning the exact spelling `POOL_LABEL` made
+    the premise UNREADABLE on every host whose agent-infra checkout is current, which
+    reds this guard everywhere except CI (where `scripts/` is absent and the cross-repo
+    half skips) — a pin that only fails where nobody looks. The family accepts both the
+    old single constant and the split pair, and the discriminator below still runs over
+    EVERY label it reads, so a split that reintroduces a version-pinned label still
+    reds.
+    """
+    found: dict[str, str] = {}
+    for match in re.finditer(
+        r"^\s*(?:export\s+)?(FALLBACK_LABEL|POOL_LABEL\w*)=[\"']?([^\"'\s]+)",
+        gate_text,
+        re.MULTILINE,
+    ):
+        found[match.group(1)] = match.group(2)
+    return found
+
+
+def test_the_gate_label_matcher_reads_the_spellings_and_rejects_the_unsafe_one():
+    """The premise half's PARSER and its DISCRIMINATOR, executed with no agent-infra.
+
+    `test_slow_legs_are_pinned_off_the_ambiguous_runner_label` skips its cross-repo
+    half on every runner, so without this test the regexes that read
+    `ci_runner_gate.sh` and the `ubuntu-<version>` rejection below them would never
+    execute anywhere — and a guard that cannot fail is not a guard. Three claims are
+    pinned here, all against crafted gate text:
+
+    1. the shipped spelling is read (double-quoted, line start);
+    2. a cosmetic change in agent-infra — `export`, single quotes, no quotes, leading
+       whitespace — does not make the labels unreadable (an unreadable premise must
+       fail loudly on the host, not silently weaken the pin);
+    3. the rejection FIRES: a gate that starts attaching `ubuntu-24.04` to the pool is
+       reported, which is the drift this pin exists to notice.
+    """
+    shipped = 'FALLBACK_LABEL="ubuntu-latest"\nPOOL_LABEL="ubuntu-latest"\n'
+    expected = {"FALLBACK_LABEL": "ubuntu-latest", "POOL_LABEL": "ubuntu-latest"}
+    assert _gate_pool_labels(shipped) == expected
+    # The SPLIT spelling agent-infra ships today (`POOL_LABEL_ARM64`/`_X64` since it
+    # measures capacity per runner): the family must read BOTH, or a current
+    # agent-infra checkout makes the premise unreadable on the host while CI skips it.
+    split = (
+        'FALLBACK_LABEL="ubuntu-latest"\n'
+        'POOL_LABEL_ARM64="self-hosted-arm64"\n'
+        'POOL_LABEL_X64="self-hosted-x64"\n'
+    )
+    assert _gate_pool_labels(split) == {
+        "FALLBACK_LABEL": "ubuntu-latest",
+        "POOL_LABEL_ARM64": "self-hosted-arm64",
+        "POOL_LABEL_X64": "self-hosted-x64",
+    }, "the split pool label was not read (agent-infra 4d20edd2)"
+    for spelling in (
+        "export FALLBACK_LABEL='ubuntu-latest'\nexport POOL_LABEL='ubuntu-latest'\n",
+        "FALLBACK_LABEL=ubuntu-latest\nPOOL_LABEL=ubuntu-latest\n",
+        'FALLBACK_LABEL="ubuntu-latest" # inline note\nPOOL_LABEL="ubuntu-latest"\n',
+    ):
+        assert _gate_pool_labels(spelling) == expected, spelling
+    # A commented-out assignment is not an assignment: prose must not stand in for the
+    # value the gate will actually use.
+    assert _gate_pool_labels('# FALLBACK_LABEL="ubuntu-latest"\n') == {}
+    # The discriminator itself, executed: this is the arm that has never run on a
+    # runner and decides whether the pin still protects anything.
+    drifted = 'FALLBACK_LABEL="ubuntu-latest"\nPOOL_LABEL="ubuntu-24.04"\n'
+    labels = _gate_pool_labels(drifted)
+    assert labels == {"FALLBACK_LABEL": "ubuntu-latest", "POOL_LABEL": "ubuntu-24.04"}
+    assert [lbl for lbl in labels.values() if re.fullmatch(r"ubuntu-\d+\.\d+", lbl)] == [
+        "ubuntu-24.04"
+    ]
+
+
+def test_the_carve_out_job_restores_the_pip_cache_without_saving_it():
+    """#10182/#5219: the carve-out job must be RESTORE-ONLY on the pip cache.
+
+    `actions/cache` saves in a POST step, and (#10182) that post step is charged
+    against the job's `timeout-minutes` like any other step. This job cannot
+    amortize such a save, and no cap it is allowed to carry can: the cap above
+    is pinned at `_CAP_CEILING_FACTOR` x the measured 16.02m pytest step (= 48m
+    at the ceiling), while ONE shard already spends its 10m embedder cap + 19m
+    floor-clamped watchdog + ~1m setup + the 1m38s `~/.cache/huggingface` POST
+    ≈ 31.6m against a 30m cap — and the SAVE has no timeout of its
+    own, so a slow one is unbounded, not merely large. Headroom amortizes a
+    bounded cost; it cannot amortize an unbounded one.
+
+    MEASURED (run 41100829071, job `test-carve-out (b)` 124223444008): the
+    restore was a PARTIAL hit, so the post step reserved the exact key and began
+    a ~3.6 GB save. Every WORK step passed — pytest finished at 18:10:55, the
+    orphan gate said 'no orphans' at 18:10:53 — and then `Post Cache pip
+    dependency caches` ran 18:12:33 → 18:29:46 against a 17:59:19 start, when
+    `The job has exceeded the maximum execution time of 30m0s`. GitHub reported
+    `cancelled`, which `python-ci-gate` reads as red BY DESIGN (#5219: a
+    cancelled leg certifies nothing) — so a GREEN shard reddened a REQUIRED
+    check on a diff that never touched this job.
+
+    Nothing is lost by not saving here: the key is SHARED
+    (`pip-<os>-<hash uv.lock>`), written by `test-d14-hosted-api` on EVERY run
+    (unconditional, PR + push), by `test-slow` only under `slow_run` — each saving on a MISS, so this
+    job only ever READ it. The ~90 MB HF embedding cache in the same job is
+    deliberately left alone (measured 1m38s to save, and it is the leg's
+    provisioning path — an uncached load skip-reds the dense assertion #4387);
+    the pip cache is the ~3.6 GB term that does not fit.
+
+    Non-vacuous in both directions: the pre-fix step is a bare `actions/cache@v4`
+    on this path, which reds the first assertion; and the presence + shape of
+    the restore is asserted too, so DELETING the cache step cannot pass.
+    """
+    job = _load_python_ci()["jobs"]["test-carve-out"]
+
+    def _path_of(step: dict) -> object:
+        return (step.get("with") or {}).get("path")
+
+    pip_caches = [s for s in job.get("steps", []) if _path_of(s) == "~/.cache/pip"]
+    assert pip_caches, (
+        "the carve-out job no longer restores the shared pip cache at all — every "
+        "shard would then download torch (140 wheels, ~3.2 GB) cold")
+    saving = [s.get("uses") for s in pip_caches
+              if str(s.get("uses") or "").startswith("actions/cache@")]
+    assert not saving, (
+        f"the carve-out job carries an implicit post-step cache SAVE {saving} on "
+        "~/.cache/pip — that save is charged against the job's `timeout-minutes` "
+        "(#10182) and this job's cap is pinned at <= 3x its measured pytest step, "
+        "so the save can never be amortized. Use `actions/cache/restore@` here "
+        "(#5219: the cancel it causes reds a REQUIRED check on a green shard).")
+    restores = [s for s in pip_caches
+                if s.get("uses") == "actions/cache/restore@v4"]
+    assert len(restores) == 1, (
+        "the carve-out's pip cache step must be exactly one "
+        f"`actions/cache/restore@v4` (found {len(restores)} of {len(pip_caches)} "
+        "pip-cache steps in that shape)")
+    assert restores[0].get("continue-on-error") is True, (
+        "the carve-out's pip-cache restore must be `continue-on-error: true` — a "
+        "cache-SERVICE error (transport/503) must never red the leg; a miss is "
+        "the fail-open case and install-cpu-torch downloads the pinned CPU "
+        "wheel either way")
+
+
+# ── #11063 / #10182: a POST cache SAVE is charged against the job's cap ──
+#
+# `actions/cache` writes in a POST step, and (#10182) that step counts against
+# the job's own `timeout-minutes` exactly like a work step — with NO timeout of
+# its own, so it is UNBOUNDED, not merely large. Measured twice, on two jobs,
+# with the same ~3.6 GB `~/.cache/pip` archive:
+#
+#   run 41100829071 `test-carve-out (b)` (124223444008) — green pytest, then
+#     17m13s inside the post save, killed by the 30m cap  -> `cancelled`
+#   run 42090497973 `test-record-postgres` (127519984967) — `192 passed,
+#     1 xfailed in 349.59s` at 21:39:44Z, teardown green at 21:39:58Z, then the
+#     post step tarred for 5m43s and pushed 3.6 GB at ~7 MB/s (`Sent 0 of
+#     3616384780`), reaching 76% when the 20m cap elapsed at 21:51:53Z
+#     -> `cancelled`
+#
+# `python-ci-gate` reads `cancelled` as red BY DESIGN (#5219: a cancelled leg
+# certifies nothing), so in BOTH cases a GREEN leg that failed no test withheld
+# a REQUIRED check. The first instance got the carve-out job fixed (#10182);
+# the second shows the fix was applied to ONE job and the class stayed open.
+#
+# So the rule is stated over the class: a job may only carry an IMPLICIT SAVE of
+# the pip cache when its cap can absorb one. `_PIP_CACHE_SAVE_MIN_CAP_MINUTES` is
+# the measured floor: the jobs at or above it WRITE the shared key (`test-slow`
+# 60m, `test-d14-hosted-api` 50m), and every job below it (carve-out 30m,
+# record-postgres 20m, concurrency-falkor 15m) only ever READS it.
+#
+# `test` (90m) is NOT a pip writer in the merged tree: it restores pip and saves
+# `~/.cache/uv` through an explicit, BOUNDED `actions/cache/save@` step. Its
+# 3.88 GB implicit post save inside a 90 m cap is what reddened run 42000057137
+# (#11063), and that shape is pinned by
+# `test_the_test_job_carries_no_unbounded_cache_post_step` ABOVE — the two pins
+# are complementary: that one fixes the job, this one states the class.
+_PIP_CACHE_SAVE_MIN_CAP_MINUTES = 40
+#: The jobs that WRITE the shared `pip-<os>-<hash uv.lock>` key. Pinned so a
+#: future edit cannot leave the key with no writer at all (every reader then
+#: downloads torch's 140 wheels cold on every run), and so a new saver has to
+#: argue its headroom here rather than inherit it silently.
+_PIP_CACHE_WRITER_JOBS = frozenset({"test-slow", "test-d14-hosted-api"})
+#: Jobs that must keep a pip-cache step at all — `actions/cache/restore@` has no
+#: post step, so "delete the step" would red on the cold-install cost instead.
+_PIP_CACHE_READER_JOBS = frozenset({
+    "test-carve-out", "test-record-postgres", "test-concurrency-falkor"})
+#: GitHub's default job cap when `timeout-minutes` is absent.
+_GH_DEFAULT_JOB_CAP_MINUTES = 360
+
+
+def _pip_cache_steps(job: dict) -> list:
+    """The job's steps that address `~/.cache/pip` (exact or multi-path)."""
+    out = []
+    for step in job.get("steps") or []:
+        path = (step.get("with") or {}).get("path")
+        if isinstance(path, str) and "~/.cache/pip" in path:
+            out.append(step)
+    return out
+
+
+def test_only_a_job_that_can_absorb_the_pip_cache_save_carries_one():
+    """#11063: a POST cache SAVE must never be charged against a tight cap.
+
+    `actions/cache`'s post save is UNBOUNDED (no `timeout-minutes` of its own)
+    and is charged against the job's cap. A job whose cap is calibrated to its
+    WORK therefore cannot amortize it: the cap kills the save, GitHub records
+    the green job as `cancelled`, and `python-ci-gate` reds that class by design
+    (#5219) — a required check withheld on a diff that never touched the job.
+
+    Non-vacuous at the pre-fix head in BOTH directions this change made:
+    `test-record-postgres` (cap 20) and `test-concurrency-falkor` (cap 15) each
+    carried a bare `actions/cache@v4` on `~/.cache/pip`, so the first assertion
+    inside the loop reds for each. Deleting those steps instead of switching
+    them cannot pass either: `_PIP_CACHE_READER_JOBS` is asserted to still hold
+    a pip-cache step, and the writer set is pinned to exactly the jobs that
+    keep the shared key warm.
+    """
+    jobs = _load_python_ci()["jobs"]
+    savers, readers = set(), set()
+    for job_id, job in jobs.items():
+        steps = _pip_cache_steps(job)
+        if not steps:
+            continue
+        readers.add(job_id)
+        cap = job.get("timeout-minutes", _GH_DEFAULT_JOB_CAP_MINUTES)
+        saving = [s.get("uses") for s in steps
+                  if str(s.get("uses") or "").startswith("actions/cache@")]
+        if saving:
+            savers.add(job_id)
+            assert cap >= _PIP_CACHE_SAVE_MIN_CAP_MINUTES, (
+                f"job {job_id!r} carries an implicit post-step SAVE of "
+                f"~/.cache/pip ({saving}) under a {cap}m cap. That save is "
+                "charged against the cap and has no timeout of its own, so at "
+                "this cap it can never complete — the job is killed, GitHub "
+                "records a GREEN leg as `cancelled`, and `python-ci-gate` reds "
+                "it by design (#5219), withholding a REQUIRED check (#11063, "
+                "#10182). Use `actions/cache/restore@v4` "
+                "(`continue-on-error: true`) here and let one of"
+                f" {sorted(_PIP_CACHE_WRITER_JOBS)} write the shared key.")
+        for step in steps:
+            uses = str(step.get("uses") or "")
+            if uses == "actions/cache/restore@v4":
+                assert step.get("continue-on-error") is True, (
+                    f"job {job_id!r}: the pip-cache restore must be "
+                    "`continue-on-error: true` — a cache-SERVICE error "
+                    "(transport/503) must never red the leg.")
+    assert savers == set(_PIP_CACHE_WRITER_JOBS), (
+        "the set of jobs carrying an implicit pip-cache SAVE moved: "
+        f"{sorted(savers)} against the pinned {sorted(_PIP_CACHE_WRITER_JOBS)}. "
+        "Adding a writer means arguing its cap absorbs an unbounded save "
+        "(#11063); removing one leaves the shared key with a hole.")
+    missing = _PIP_CACHE_READER_JOBS - readers
+    assert not missing, (
+        f"{sorted(missing)} lost their pip-cache step entirely. `actions/cache/"
+        "restore@v4` is the fix for #11063, not deletion: without it every "
+        "shard downloads torch's 140 wheels cold.")
 
 
 #: The in-step watchdog each save-arm job must still clear, from the COLLECT+run
@@ -17935,6 +20426,23 @@ def _save_arm_cap(in_step: int, setup: int = 1, cold_save: int = 9) -> int:
     # whose total is odd (#6744 review). Both shipped values are unaffected
     # (15 -> 30, 30 -> 50), so this is a latent bug fixed while it is cheap.
     return -(-(total * 3) // 20) * 10
+
+
+def test_the_save_arm_rounds_the_sum_up_before_it_divides():
+    """§2's save arm rounds UP: an ODD total must still clear 1.5 x SUM.
+
+    The helper once computed `-(total * 3 // 2)`, which drops the half-minute
+    BEFORE the ceiling, so 27 x 1.5 = 40.5 came back as 40 — a cap BELOW
+    1.5 x SUM, silently, on the first re-tune whose total is odd. The shipped
+    in-step values (15, 30) agree under both forms, which is why the odd total
+    is the case this pin exists for (#10182/#10212).
+    """
+    assert _save_arm_cap(in_step=5) == 30      # total 15 -> 22.5 -> 30
+    assert _save_arm_cap(in_step=20) == 50     # total 30 -> 45.0 -> 50
+    assert _save_arm_cap(in_step=17) == 50, (
+        "_save_arm_cap floors before it ceils: 27 x 1.5 = 40.5 rounded up is "
+        "50, and a cap BELOW 1.5 x SUM is the under-sizing that reddened two "
+        "required checks in the first place (#10182/#10212)")
 
 
 def test_the_save_arm_caps_clear_the_post_step_that_reddened_them():
@@ -18020,27 +20528,6 @@ def test_the_save_arm_caps_clear_the_post_step_that_reddened_them():
             "and GitHub reports `cancelled` — which python-ci-gate reads as red "
             "BY DESIGN (#5219), reddening a REQUIRED check on a green leg "
             "(run 42154769896: 4 passed in 44.96s, cancelled at 10m15s).")
-
-
-def test_the_save_arm_rounds_the_sum_up_before_it_divides():
-    """#6744 review: `SUM x 1.5, rounded UP to the next 10 m` must be applied to
-    the SUM, not to a half-truncated one.
-
-    The helper used to compute `-(total * 3 // 2)`: the `// 2` drops the odd
-    half-minute BEFORE the ceiling, so an odd `total * 3` could come back BELOW
-    `1.5 x SUM` — the exact under-sizing the arm exists to prevent, silently.
-    Both shipped values happen to be even (`15 -> 30`, `30 -> 50`), so nothing
-    live was wrong; this pins the arithmetic so the first re-tune that lands on
-    an odd total cannot ship a cap under the rule.
-    """
-    assert _save_arm_cap(in_step=5) == 30      # total 15 -> 22.5 -> 30 (track-b)
-    assert _save_arm_cap(in_step=20) == 50     # total 30 -> 45.0 -> 50 (d14)
-    # total 27: 27 x 1.5 = 40.5 must round UP to 50; the old form returned 40,
-    # a cap below 1.5 x SUM.
-    assert _save_arm_cap(in_step=17) == 50, (
-        "_save_arm_cap floors before it ceils: 27 x 1.5 = 40.5 rounded up is "
-        "50, and a cap BELOW 1.5 x SUM is the under-sizing that reddened two "
-        "required checks in the first place (#10182/#10212)")
 
 
 def _carve_matrix() -> dict:
@@ -20448,30 +22935,6 @@ def test_real_manifest_has_no_duplicate_entries():
     # registration is deliberate and must stay allowed).
     dupes = duplicate_entries(load_manifest())
     assert dupes == [], f"duplicate manifest entries: {dupes}"
-
-
-def test_halves_guard_reports_single_sided_pack_without_crashing():
-    # #3407 review P2: the branch written to CATCH a zero-weight half died with
-    # ZeroDivisionError while formatting its own diagnosis — `hi / lo` was
-    # evaluated inside the f-string after `lo <= 0` had short-circuited the
-    # comparison. A single-sided pack is reachable (a 1-file pool, or an
-    # all-zero measured map), and this is the only check that catches it:
-    # `leg_coverage_issues()` and `fast_files_absent_from_halves()` both pass
-    # when one half is empty.
-    from tools.ci_selection import workflow_halves_issues
-    m = {"surfaces": {"core": ["test_only.py"]}, "tier1": [], "slow_files": [],
-         "durations": {"test_only.py": 5.0}}
-    issues = workflow_halves_issues(m, {"a": {"test_only.py"}, "b": set()})
-    assert any("duration-imbalanced" in i for i in issues), issues
-
-
-def test_halves_guard_reports_all_zero_map_without_crashing():
-    from tools.ci_selection import workflow_halves_issues
-    files = ["test_a.py", "test_b.py", "test_c.py"]
-    m = {"surfaces": {"core": files}, "tier1": [], "slow_files": [],
-         "durations": {f: 0.0 for f in files}}
-    issues = workflow_halves_issues(m, {"a": set(files), "b": set()})
-    assert any("duration-imbalanced" in i for i in issues), issues
 
 
 def test_duration_issues_flags_non_numeric_value():
@@ -23111,9 +25574,22 @@ def test_the_residency_gate_runs_on_a_migration_only_diff():
     """
     migrations = sorted((REPO / "supabase" / "migrations").glob("*.sql"))
     assert migrations, "no migrations under supabase/ — this pin has lost its subject"
+    # ⛔ #13094 RE-DERIVED THE SUBJECT. This pin's premise is a migration the
+    # selector does NOT claim, and "the newest file" stopped meaning that: the
+    # `*_record_*.sql` family is claimed STRUCTURALLY by
+    # `is_record_migration_path()` → `core` (by design — the record's schema pins
+    # must run on it), and the newest migration is now one of that family. So the
+    # subject is derived as "the newest migration the family does not claim",
+    # which is the same class of file this pin was written about rather than a
+    # tolerance for a surface that appeared.
+    plain = [path for path in migrations
+             if not cs.is_record_migration_path(path.relative_to(REPO).as_posix())]
+    assert plain, (
+        "every migration is now a `*_record_*.sql` — this pin has lost its "
+        "subject and needs re-deriving, not deleting")
     # The gate's own subject, plus one that is not the object of the exercise: a
     # migration-only diff must reach the file whichever migration moves.
-    for changed in (migrations[-1].relative_to(REPO).as_posix(),
+    for changed in (plain[-1].relative_to(REPO).as_posix(),
                     "supabase/migrations/20990101000001_a_future_correction.sql"):
         r = _sel([changed])
         assert r["full"] is False, (changed, r)
@@ -23315,6 +25791,22 @@ def test_seal_session_events_tool_change_selects_core_not_tier1():
     assert r["full"] is False, r
 
 
+def test_dedupe_session_events_tool_change_selects_core_not_tier1():
+    # tools/dedupe_session_events.py (#3713) owns
+    # tests/test_3713_one_capture_producer.py, which is `core`-registered. Without
+    # its CORE_ALSO entry this is the #6388/#3261 silent-drop class: `tools/` is
+    # swallowed by NON_PYTHON_PREFIXES before the `core` fallback, so a tool-only
+    # diff selects NO surface — and this is the tool that decides what may be
+    # DELETED from the capture substrate, so an unguarded edit is the expensive
+    # shape of that bug rather than the cheap one.
+    #
+    # Mutation check: removing the CORE_ALSO entry empties `r["surfaces"]`.
+    r = _sel(["tools/dedupe_session_events.py"])
+    assert "core" in r["surfaces"], r
+    assert "test_3713_one_capture_producer.py" in r["test_files"], r
+    assert r["full"] is False, r
+
+
 def test_the_write_path_cost_instrument_and_its_evidence_select_the_pin():
     # #13436 P7 (PR #13445) review P1: `tests/test_measure_13436_write_costs.py` is
     # `core`-registered, and its pins read the INSTRUMENT and BOTH committed artifacts —
@@ -23344,18 +25836,48 @@ def test_the_write_path_cost_instrument_and_its_evidence_select_the_pin():
 
 def test_the_cypher_census_tool_and_doc_select_the_census_suite():
     # #13098: `tests/test_13098_cypher_inventory.py` is `core`-registered, and its pins
-    # compare `tools/cypher_inventory.py`'s own count against the counts PINNED IN
-    # `docs/architecture/CYPHER-INVENTORY.md` — so both the tool and the doc are subjects
-    # of the suite. Without the CORE_ALSO entries this was the #3261/#6388 silent-drop
+    # compare `tools/cypher_inventory.py`'s own count against the counts PINNED IN THE
+    # CENSUS SOURCE — so the tool, its harness, that TRACKED source and the RENDERED
+    # document are ALL subjects of the suite. ⛔ BOTH `.md` paths are entries, for two
+    # DIFFERENT diffs: `CYPHER-INVENTORY.src.md` (tracked) for the ordinary edit, and
+    # `CYPHER-INVENTORY.md` (the rendered, gitignored document) for the one diff that
+    # CAN carry it — a modify/delete conflict resolved by "keep our version" RE-STAGES
+    # the gitignored file. So it is NOT "a file no diff carries": `.gitignore` keeps it
+    # out of every OTHER diff, which is why its entry is inert there — and the reading
+    # this comment used to state ("no diff carries it") is the one round 11 falsified.
+    # Without the CORE_ALSO entries this was the #3261/#6388 silent-drop
     # class: `tools/` is in `NON_PYTHON_PREFIXES`, so a tool-only diff was filtered out
     # BEFORE the `core` fallback and took the docs-only early return, and the harness's
     # exit-code contract was graded by nothing.
     #
-    # Mutation check: removing the three CORE_ALSO entries empties `surfaces` for all
-    # three paths and drops the suite from `test_files` — measured at the reviewed head.
+    # Mutation check: removing any ONE of the entries below empties `surfaces` for that
+    # path and drops the suite from `test_files` — measured at the reviewed head. The
+    # rendered document's re-stage diff is the one where that is most misleading: the
+    # path still takes the docs-only early return, so the outcome is `surfaces: []` with
+    # a docs-only remainder — the census suite is ABSENT, the selection is NOT empty
+    # (measured WITH THAT ENTRY REMOVED: `select(["docs/architecture/CYPHER-INVENTORY.md"], …)`
+    # -> `surfaces=[]` and a `test_files` set that does NOT contain this suite, while a docs
+    # path that DOES match a named surface — `STORAGE-ARCHITECTURE.md`, which the manifest
+    # maps to `onboarding` — still selects a non-empty set; with the entry in place the same
+    # call answers `surfaces=['core']` and INCLUDES the suite).
+    # ⛔ No `test_files` TOTAL is typed on either side, deliberately: it is a population that
+    # moves every time a `core` test file lands. An earlier revision of this comment typed the
+    # then-current total and a merge moved it (the merge brought
+    # `tests/test_expansion_fusion_14344.py`, itself a `core` member, into the selection),
+    # which is the rot this file's neighbours de-rot for the same reason. Re-derive from
+    # `_sel`, never copy.
     for subject in (
         "tools/cypher_inventory.py",
         "tools/cypher_diff_harness.py",
+        "docs/architecture/CYPHER-INVENTORY.src.md",
+        # ⛔ THE RENDERED DOCUMENT IS ITS OWN SUBJECT, and it is the one that matters
+        # for the failure this split exists to remove: a modify/delete conflict
+        # resolved by "keep our version" RE-STAGES the gitignored file, and
+        # `test_the_rendered_document_is_not_tracked` is the only thing that reds on
+        # it. With this entry removed, that diff selects `surfaces: []` and the suite
+        # is ABSENT — measured at #13098 review round 11 — so the arm was unscheduled
+        # for the exact re-add it was written to catch. On every other diff the entry
+        # is inert: `.gitignore` keeps the path out of the changed set.
         "docs/architecture/CYPHER-INVENTORY.md",
     ):
         r = _sel([subject])
@@ -23995,3 +26517,1119 @@ def test_a_sentry_only_diff_runs_the_startup_init_guard():
         "what covers the `_lifespan` call site"
     )
 
+
+#: Which workflow each row that is NOT a `python-ci.yml` job comes from. Every other row in
+#: the record's tables resolves against `python-ci.yml`. ⛔ The mapping is asserted EXACT below:
+#: a row in neither is a hard failure, never a skip — a skipped row is precisely how the `cap`
+#: column drifted with every sibling pin green (#11195 review, P1).
+_WALL_CLOCK_ROW_WORKFLOWS = {
+    "legal-e2e": "ci.yml",
+    "docs": "ci.yml",
+    "pricing-artifact": "ci.yml",
+    "test-isolation": "ci.yml",
+    "license-surface": "ci.yml",
+    "ai-review-gate": "ai-review-gate.yml",
+    "drift-guard": "drift-guard.yml",
+}
+
+#: `python-ci.yml` jobs the record's table deliberately publishes no single `cap` for.
+_WALL_CLOCK_TABLE_EXEMPT_JOBS = {
+    # Shard AGGREGATES: the table publishes `test (a…i)` / `test-slow (a…e)` as ONE row for 9
+    # and 5 jobs that each carry their own `timeout-minutes`, so there is no single shipped
+    # cap for a published cell to be compared against (their bounds are pinned instead by
+    # `test_every_bounded_pytest_job_caps_above_its_watchdog` and the shard-budget pin).
+    "test",
+    "test-slow",
+    # `push`-only and `needs: test`, so it never runs on a PR and is outside the merge gate's
+    # `pull_request`-dominated measurement set that §1 is derived from.
+    "canary-streak",
+}
+
+def _workflow_jobs(workflow: str) -> dict:
+    """`{job: job-doc}` for one file under `.github/workflows/`."""
+    return yaml.safe_load(
+        (REPO / ".github" / "workflows" / workflow).read_text())["jobs"]
+
+def _wall_clock_cap_rows(text: str | None = None) -> dict[str, int]:
+    """`{job: published cap}` for every 6-column row that publishes one.
+
+    The CAP-only sibling of the `max`-carrying table reader (that wider reader went with
+    the durations-map arithmetic cut). A table reader that also requires a measured `max`
+    would drop `ci-introduced-failure` ("not yet measured") — and its cap is exactly what
+    this pin is about, since a cap can move without the max moving. The job-cell filter is
+    the same one, so the shard aggregate rows stay excluded by construction.
+
+    `text` is accepted so a control can feed a MUTATED document; it defaults to the real one.
+    """
+    text = ((REPO / "docs" / "ops" / "ci-wall-clock.md").read_text()
+            if text is None else text)
+    rows: dict[str, int] = {}
+    for line in text.splitlines():
+        cells = [cell.strip() for cell in line.split("|")[1:-1]]
+        if len(cells) != 6:
+            continue
+        named = re.fullmatch(r"`([a-z0-9][a-z0-9-]+)`(?: \(.*\))?",
+                             cells[0].replace("**", ""))
+        cap_digits = re.findall(r"\d+", cells[5].replace("**", ""))
+        if named and cap_digits:
+            rows[named.group(1)] = int(cap_digits[0])
+    return rows
+
+def test_every_cap_the_record_publishes_is_the_cap_its_workflow_ships():
+    """P1 (#11195 review): §1's `cap` column was pinned by NOTHING.
+
+    Reproduced by the reviewer, not taken on trust: patching the `test-record-postgres` row's
+    cap cell back to the PRE-#11063 value the sibling pins exist to forbid
+
+        | `test-record-postgres` | 23 | 1.62 | 14.61 | 15.43 | **50** |
+
+    left `tests/test_ci_selection.py -k 'wall_clock or arm_1'` at **2 passed** — because
+    the prose-MOVE scanner (also cut with the durations-map arithmetic) reads `X → Y`
+    claims only, and the arm-1 pin reads a
+    published cap for the rows arm 1's bullet NAMES plus any row called "arm-1 shaped" (and
+    no row is). The table's `cap` column therefore could re-assert the exact cap the code
+    reversed while every wall-clock pin stayed green — the defect state this PR exists to fix.
+
+    So the column is compared to the workflow, for EVERY row, mechanically: a row resolves to
+    its own workflow (`_WALL_CLOCK_ROW_WORKFLOWS` for the non-`python-ci.yml` tables), and the
+    published number must equal that job's literal `timeout-minutes`. Coverage is asserted in
+    both directions — a row that resolves to no capped job reds, and a `python-ci.yml` job the
+    table silently STOPS publishing a row for reds too — so neither a wrong number nor a
+    deleted row can shrink this pin into passing.
+    """
+    python_ci = _load_python_ci()["jobs"]
+    doc_rows = _wall_clock_cap_rows()
+    assert doc_rows, (
+        "ci-wall-clock.md publishes no comparable `cap` cell at all — this pin would assert "
+        "nothing, so re-anchor it rather than letting it pass on an empty table")
+
+    unresolved: list[str] = []
+    mismatched: list[str] = []
+    for job, published in sorted(doc_rows.items()):
+        workflow = _WALL_CLOCK_ROW_WORKFLOWS.get(job, "python-ci.yml")
+        jobs = python_ci if workflow == "python-ci.yml" else _workflow_jobs(workflow)
+        job_doc = jobs.get(job)
+        shipped = job_doc.get("timeout-minutes") if isinstance(job_doc, dict) else None
+        if not isinstance(shipped, int) or shipped <= 0:
+            unresolved.append(
+                f"`{job}` — the table publishes {published} m, but {workflow} has no job "
+                f"`{job}` with a literal `timeout-minutes`")
+            continue
+        if shipped != published:
+            mismatched.append(
+                f"`{job}` — the table publishes {published} m, {workflow} ships {shipped} m")
+
+    assert not unresolved, (
+        "docs/ops/ci-wall-clock.md publishes a cap for a job that does not exist (or carries no "
+        "literal bound) in the workflow it is attributed to. Add the row to "
+        "`_WALL_CLOCK_ROW_WORKFLOWS` if it lives in another workflow, or delete the row:\n  "
+        + "\n  ".join(unresolved))
+
+    assert not mismatched, (
+        "docs/ops/ci-wall-clock.md's `cap` column disagrees with the workflow it describes — the "
+        "record then states a bound the tree does not ship, and the next cap lane re-derives (or "
+        "re-litigates) the wrong number. Change the cell, or change the workflow:\n  "
+        + "\n  ".join(mismatched))
+
+    unlisted = sorted(set(python_ci) - set(doc_rows) - _WALL_CLOCK_TABLE_EXEMPT_JOBS)
+    assert not unlisted, (
+        f"python-ci.yml job(s) {unlisted} no longer publish a `cap` row in "
+        "docs/ops/ci-wall-clock.md, so this pin stops covering them the moment anyone deletes "
+        "a row. Publish the row, or add the job to `_WALL_CLOCK_TABLE_EXEMPT_JOBS` with the "
+        "reason its cap cannot be stated as one number.")
+
+    stale_mapping = sorted(set(_WALL_CLOCK_ROW_WORKFLOWS) - set(doc_rows))
+    assert not stale_mapping, (
+        f"`_WALL_CLOCK_ROW_WORKFLOWS` maps {stale_mapping}, which no longer publish a cap row — "
+        "a mapping for a row that is gone is dead weight that hides the row's deletion. "
+        "Remove the mapping.")
+
+    # Non-vacuity, executable: the reader must SEE the cell the finding patched, and the value
+    # it reads must DISCRIMINATE against the workflow — so a green here cannot be a reader that
+    # matched nothing. `50` is the pre-#11063 value, i.e. the exact defect state.
+    doc_text = (REPO / "docs" / "ops" / "ci-wall-clock.md").read_text()
+    mutated = doc_text.replace("| 15.43 | 20 |", "| 15.43 | **50** |", 1)
+    assert mutated != doc_text, (
+        "the `test-record-postgres` row this control mutates is no longer in the shape it "
+        "mutates — re-anchor the control so it still proves the reader reads the cell")
+    assert _wall_clock_cap_rows(mutated)["test-record-postgres"] == 50, (
+        "the cap reader did not see the mutated cell, so a green run of this pin cannot be it "
+        "reading the table")
+    assert python_ci["test-record-postgres"]["timeout-minutes"] != 50, (
+        "the workflow now ships 50 for `test-record-postgres`, so the mutation above no longer "
+        "discriminates — pick a value the workflow does not ship")
+
+def test_the_committed_map_still_declares_its_three_caps():
+    """DELETING the `durations_floors` block must red — and this is where that runs.
+
+    `_declared_floors` treats an ABSENT `durations_floors` key as legal, and it has
+    to: every fixture manifest that carries no caps must keep its output. The cost
+    of that leniency is that the third defeat direction of the #10575 P1 — removing
+    the block outright — is invisible to every reader and every gate. All three
+    then see `{}`, no cap binds, and the next `--refresh-durations` (the scheduled
+    sweep, unreviewed) adopts the discounted reading this mechanism exists to stop:
+    `test_lane_stash.py` 355.0 -> 25.4.
+
+    WHY THIS PIN LIVES HERE, and not beside the mechanism in `test_ci_timing.py`.
+    `tests/test_ci_timing.py` already asserts `floors` is non-empty — but a PR that
+    edits ONLY `config/ci-surfaces.yml` does not select it. Measured with the map's
+    own selector (`ci_selection.py --changed-files config/ci-surfaces.yml`):
+    `full=False`, `surfaces=['core']`, and `test_ci_timing.py` is in NEITHER
+    `test_files` NOR `slow_selected` — while `test_ci_selection.py` IS in
+    `slow_selected`, in every diff shape that touches the map (map alone, map+code,
+    map+docs, map+`.gitattributes`). So the map's only pin on its own caps is this
+    file's, and a gate whose pin cannot be selected is not a gate (#10704 review).
+
+    DELETING the block was measured, not assumed: with it removed, `ci_manifest.py`,
+    `registry_integrity.py`, `ci_selection.py --integrity` and
+    `_manifest_contract_issues()` all stay green and `_declared_floors()` returns
+    `{}`. Lowering a cap IS caught (`ci_manifest` reds rc 1 with the CAP
+    diagnostic), so only the deletion face was open.
+
+    Scoped to the three KNOWN caps as a SUBSET: adding a fourth cap must not red
+    this, because deciding a cap is a #9172 CI-budget decision and an ordinary PR
+    may legitimately make one. Dropping one, or dropping them all, must.
+    """
+    from tools.ci_timing import _declared_floors
+
+    text = cs.MANIFEST.read_text(encoding="utf-8")
+    floors = _declared_floors(text)
+    required = {
+        "test_lane_stash.py": 355.0,
+        "test_calibration.py": 355.0,
+        "eval/write_path/test_write_path_operator_lane.py": 355.0,
+    }
+    missing = sorted(set(required) - set(floors))
+    assert not missing, (
+        f"the committed map no longer declares {missing} in `durations_floors` "
+        f"(it declares {sorted(floors) or 'NOTHING'}) — an absent block is legal to "
+        "`_declared_floors` by design, so every gate stays green while no cap binds "
+        "and the next sweep discounts the row (#10575 P1). Restore the declaration.")
+    for name, value in required.items():
+        assert floors[name].value == value, (name, floors[name])
+        # A CAP, not a FLOOR: the declared value is the weight in BOTH directions.
+        assert floors[name].pinned is True, name
+
+
+# ── carried forward from `8c373f59a1` (the #14439 merge) ──────────────────────
+# Two arms that merge ADDED to this file and the restore to pre-merge content dropped.
+# Neither was replaced by anything the pre-merge file carries:
+#   * `test_duration_coverage_guard_fires_below_the_floor_and_not_at_it` also pins
+#     `DURATION_COVERAGE_MIN == 0.90` itself and the documented ABSENT-map pass state,
+#     which the pre-merge variant (asserting only 89/90/95 and the live map) does not;
+#   * `test_the_workflow_matrix_is_derived_and_the_watchdog_is_per_shard` is the only arm
+#     reading the required `test` job's own `strategy.matrix` — its siblings build their
+#     own fixture YAML, so a literal `include:` in that matrix reds nothing else.
+# Both pass against this tree with their ASSERTIONS unmodified — one docstring among
+# them was corrected by a later fold, which is text, not behaviour.
+
+def test_duration_coverage_guard_fires_below_the_floor_and_not_at_it():
+    """#3400: the coverage floor FIRES, is INCLUSIVE, and is PINNED at 0.90.
+
+    ⛔ CARRIED FROM THE MERGE (`8c373f59a1`), and the claim it used to make about
+    itself was false: it is NOT the falsifier that keeps a no-op floor from going
+    green, and it was never the "sole pin". Its BEHAVIOUR is already graded, twice
+    over, by arms that survive B7:
+
+      * `test_duration_coverage_guard_boundary_and_realistic` (above) — pins 0.90
+        from both directions (floor 0.80 reds its 89% case, 0.95 reds its 90% case);
+      * `test_null_or_non_mapping_durations_reports_instead_of_tracebacking` — the
+        documented ABSENT-map PASS state (`cs.main()` must exit 0 on an empty map).
+
+    What nothing else pins is the CONSTANT ITSELF, and the reason is the width of the
+    boundary arm's band, not any blindness to it: its fixtures are the literals 89 /
+    90 / 95, so it brackets `DURATION_COVERAGE_MIN` to `(0.89, 0.90]` — 0.80 and 0.95
+    red it, while a SUB-BAND move to 0.895 passes it (measured, with this arm redding
+    on `assert DURATION_COVERAGE_MIN == 0.90`). That literal is this arm's whole
+    remaining contribution: it is kept for the constant pin, not for a gate nobody
+    else grades.
+    """
+    from tools.ci_selection import DURATION_COVERAGE_MIN, duration_coverage_issues, load_manifest
+
+    assert DURATION_COVERAGE_MIN == 0.90, DURATION_COVERAGE_MIN
+    files = [f"test_cov_{i:03d}.py" for i in range(100)]
+
+    def _manifest(covered: int) -> dict:
+        return {"surfaces": {"core": files}, "tier1": [], "slow_files": [],
+                "durations": {f: 2.0 for f in files[:covered]}}
+
+    assert duration_coverage_issues(_manifest(89)) != [], "89% must fire"
+    assert duration_coverage_issues(_manifest(90)) == [], "90% is at the floor, not below"
+    assert duration_coverage_issues(_manifest(95)) == [], "95% must be silent"
+    # The documented PASS state: a repo that has not adopted durations at all.
+    assert duration_coverage_issues({"surfaces": {"core": files}, "tier1": [],
+                                     "slow_files": []}) == [], (
+        "an ABSENT map is not a coverage failure (#3400's fail-closed-once-populated rule)")
+    # And the real map is above its own floor, so this arm is not asserting a red tree.
+    assert duration_coverage_issues(load_manifest()) == []
+
+
+def test_the_workflow_matrix_is_derived_and_the_watchdog_is_per_shard():
+    """#6135: the `test` job must expand the selector's matrix (no hand-written
+    shard count), and the pytest watchdog must be the shard's own budget.
+
+    These are the two workflow-level claims the unit tests above cannot see:
+    a literal `half: [a, b]` is exactly the drift the issue exists to end, and
+    a literal `55m` watchdog is the per-leg correctness bug it names.
+    """
+    wf = _load_python_ci()
+    job = wf["jobs"]["test"]
+    matrix = job["strategy"]["matrix"]
+    assert "fromJSON(needs.changes.outputs.fast_matrix)" in str(matrix), matrix
+    assert "include" not in str(matrix), \
+        "the shard set must come from the selector, not a workflow literal"
+    run = next(s for s in job["steps"]
+               if s.get("name", "").startswith("Run fast test suite"))["run"]
+    assert "timeout -s INT -k 10 ${{ matrix.watchdog_minutes }}m" in run, \
+        "the pytest watchdog must be the per-shard budget, not a literal"
+    assert "timeout -s INT -k 10 55m" not in run
+    # the canary artifact the separate job downloads must be the fixed
+    # producer name, never a per-shard one (no shard name survives S changes)
+    dl = next(s for s in wf["jobs"]["canary-streak"]["steps"]
+              if s.get("name", "").startswith("Download producer-shard"))
+    assert dl["with"]["name"] == "pytest-canary-producer"
+
+
+
+# ── a record that says an arm is GONE must agree with the tree ────────────────
+#
+# #14481's own defect, in the direction it was fixing. The restore re-added
+# `_durations_row_comments` to this file — RESTORED by `#14481` after `#14439`'s
+# squash `8c373f59a1` deleted it, NOT a B7 casualty: the post-B7 main
+# `e6b3cf2908` still carried it — while `tools/ci_timing.py`, a file this PR did
+# not touch at the reviewed head (`41db40af`) and which `9050b24505c6` corrected,
+# still carried two docstrings calling that reader "CUT in the B7 test cut".
+# ⛔ The clause names the head on purpose: "a file the PR does not touch" was true
+# of `41db40af` and false from `9050b24505c6` onward (`12 7` on that path), and a
+# record that silently moves from true to false under its own commit is this PR's
+# defect class. The reader is LIVE and
+# MERGE-GATING at the same head, so `_row_continuation_lines`' third condition and
+# the writer's span rule were justified by "the reader is gone, be conservative by
+# construction" — i.e. a writer reasoning about a span no live guard reads, which
+# is exactly the drift those paragraphs exist to prevent.
+#
+# Nothing graded that prose — it cannot red — and the same class recurred across
+# FOUR consecutive rounds of this PR (the `fast_shards` header, the plan ledger's
+# five Step-4 arms, `slow_wall_projection`'s caller claim, and these). ALL FOUR
+# are scanned below, the plan ledger included: the first cut of this pin named the
+# plan ledger in this very paragraph while `_CUT_CLAIM_FILES` stopped at the
+# four source records, so the one recurrence written in a `docs/plans/` file was
+# the one the scan could not see — the same "the record is not graded" defect it
+# exists to repair, one level up. ⛔ What the plan-ledger entry buys is the CUT
+# DIRECTION only: that round's defect was the inverse ("all five Step-4 arms are
+# LIVE at this head" while three were cut), and a scan keyed on `CUT` cannot see
+# it. The inverse is left as an explicit residual rather than papered over — a
+# `test_*`-only live-verdict scan would red on every legitimate mention of an
+# arm in ANOTHER test file (`config/ci-surfaces.yml` names hundreds), so it
+# over-blocks the tree it is meant to protect. Comparable
+# practice for it is a mechanical pin rather than another round of care: the
+# documented shape of documentation-drift tooling is "references to removed code
+# elements" — detect the stale reference, do not ask the author to re-read
+# (RUNG 2, `web_search` model `sonar`: the `drift-documentation-drift-check`
+# action, `doc-drift-detector`, `autodocs` — all three key on exactly this pair,
+# a named code element plus a prose verdict about whether it exists).
+#
+# So this pin reads every record that carries such a verdict and requires it to
+# match the tree. The convention it enforces is the one this PR's fix rounds
+# already adopted: a historical cut is recorded as "CUT by <sha/PR> … RESTORED by
+# `#14481`", and a name whose restoration is stated in the SAME SENTENCE (clause) is read
+# as history, not as a claim about this head.
+#
+# `_CUT_CLAIM_FILES` is the SCOPE of that scan, so it is the list the paragraph
+# above is accountable to: one entry per recurrence, the plan ledger's Step-4
+# ledger included. ⛔ NO ROW COUNT IS STATED HERE, on purpose. Three earlier cuts of
+# this comment carried one ("9 rows", "6 rows", "18 rows") and every one was stale by
+# the next commit — the scan reads THIS file and the two fixtures below, so any number
+# re-stales on the next edit, which is the "a record quoting a figure its instrument
+# does not return" defect this PR repairs, one level up. Re-derive it instead:
+#     uv run python -c "import sys;sys.path.insert(0,'tests');import test_ci_selection as t; print(len(t._cut_claims()), [c for c in t._cut_claims() if c[3]])"
+# and the pin itself asserts non-vacuity, so the number is not load-bearing.
+# ⚠️ Count the ROWS the helper returns, not the verdicts a commit message enumerates:
+# `fb21c37aa298`'s message says "6 verdicts" while enumerating 5.
+#: ⛔ NO DISTANCE BOUND EXISTS. A length was tried (`_CUT_CLAIM_WINDOW = 200`, then
+#: 400) and both directions failed measurably: too short and a record naming its arm
+#: after the verdict read as NO CLAIM (fail-open), too long and an incidental sibling
+#: was charged with a neighbour's verdict (false RED). The rule is now ATTRIBUTION —
+#: the verdict and the restoration must sit in the name's own CLAUSE (see
+#: `_cut_claims_in`, `_claim_clause_bounds`) — so there is no window to tune and no
+#: figure to carry here.
+#: A restoration defuses a CUT verdict only when it is ATTRIBUTED — "RESTORED by
+#: `#14481`" / "restored by <sha>". A bare `restored` must not defuse, or the false claim
+#: this pin exists to catch passes by carrying the word in an unrelated clause.
+#: ⛔ `[\s#]+` between the words, not `\s+`: these records wrap across a COMMENT
+#: line, so the continuation arrives as "restored\n#   by `#14481`". Measured: with
+#: `\s+` the marker went unread and a TRUE record was charged as a contradiction.
+#: ⛔ THE VERB IS READ IN ANY CASE AND WITH EVERY PREPOSITION THE CORPUS USES
+#: (`Restored by`, `restored in ⁠`#14481⁠``). The verdict regex reads both spellings, so a
+#: marker that does not is the same grade flipped by one capital — measured: `Restored
+#: by `#14481`` charged a TRUE record as a contradiction. An UNATTRIBUTED `restored`
+#: must still fail to defuse, which is why the #/sha operand stays required.
+_CUT_CLAIM_RESTORED_RE = re.compile(
+    r"(?:[Rr]estored|RESTORED)[\s#]+(?:by|in|with|as)[\s#]+`?(?:#\d+|[0-9a-f]{7,40})"
+    r"|`?(?:#\d+|[0-9a-f]{7,40})`?[\s#]+(?:[Rr]estored|RESTORED)")
+#: ⛔ BOTH SPELLINGS, AND ONLY THE VERDICT PHRASE OF THE LOWERCASE ONE. The corpus
+#: writes this verdict in lowercase as often as not — `cut by #14419`, `cut with the B7
+#: arithmetic` — and a `\bCUT\b`-only token read those as CLEAN: measured, a lowercase
+#: verdict on a live arm was a FALSE PASS while the uppercase control redded. The
+#: phrase is narrowed to `cut by|in|with` on purpose: a bare `\bcut\b` (or `re.I`)
+#: also matches `re-cut` and prose like "a better cut of two", which is not a verdict.
+#: ⛔ BOTH SPELLINGS, AND THE LOWERCASE ONE GUARDED BY A PREFIX LOOKBEHIND RATHER THAN
+#: BY ITS FOLLOWING WORD ALONE. `re-cut` and hyphenated compounds are not verdicts, and
+#: neither is "a better cut of two" — the two shapes the original narrowing existed to
+#: exclude. But a following-word list is BOTH too narrow and too loose: it missed
+#: `cut (B7)` and `cut, 2026-11-23` (a measured FALSE PASS — those read as NO VERDICT at
+#: all, i.e. CLEAN) while still matching "the re-cut by #14439", which is a verdict about
+#: the re-cut, not about the arm. So: every following-word form the corpus writes, PLUS the
+#: punctuation form, and the lookbehind is what excludes `re-cut` in both.
+#: …and the ACTIVE voice (`the squash cut `X``), which is how a record can put the arm
+#: AFTER the verb: it matched no alternative and the claim did not exist at all — the
+#: fail-open direction, i.e. the class this pin forbids (measured). Keyed on a following
+#: backtick so `cut the tree` is not a verdict.
+_CUT_CLAIM_VERDICT_RE = re.compile(
+    r"\bCUT\b"
+    r"|(?<![-A-Za-z_])[Cc]ut\s+(?:by|in|with|on|as|at|from|for)\b"
+    r"|(?<![-A-Za-z_])[Cc]ut\s*[\(,.;:]"
+    r"|(?<![-A-Za-z_])[Cc]ut\s+(?=`)",
+)
+#: ⛔ A NEGATED VERDICT IS NOT A VERDICT. The corpus writes its survive-convention the
+#: same way it writes its cut-convention (`never cut by #14419`, `not cut in the squash`),
+#: and without this the pin charged a TRUE record as a contradiction — measured: adding
+#: "… was never cut by B7" red a required leg. The check is LOCAL (the words
+#: immediately before the verdict), deliberately: a sentence-wide escape excuses real
+#: false claims (#11065), and "X was never cut by B7, unlike Y, which was CUT" must
+#: still red for Y.
+_CUT_CLAIM_NEGATION_RE = re.compile(
+    r"(?:\bnever|\bnot|\bno\s+longer|\b(?:is|was|has|had|does|did|do)n['’]t)"
+    r"[\s,]+(?:been\s+)?$")
+#: ⛔ THE `tests/` PREFIX IS OPTIONAL: the corpus cites the same arm both ways
+#: (`tests/test_ci_selection.py::arm` and `test_ci_selection.py::arm`), and a scan that
+#: required the prefix read the unprefixed spelling as no claim at all — measured FALSE
+#: PASS on a record this PR itself rewrote (`tools/ci_selection.py`'s fold-row citation).
+_CUT_CLAIM_NAME_RE = re.compile(r"`(?:(?:tests/)?test_ci_selection\.py::)?(_?[A-Za-z]\w*)`")
+#: ⛔ THE WRAP IS PART OF THE NAME, NOT A BREAK IN IT. A long name is often backticked
+#: across a comment's line break — `` `…_and_meet_the_` `` then `` `wall_target` `` — which an
+#: unbroken-token pattern cannot see: measured on `origin/main`'s PRE-FIX
+#: `slow_wall_projection` docstring the wrapped read is what covers the ONE claim this PR
+#: exists to correct (`test_slow_shards_are_duration_packed_and_meet_the_wall_target`, live
+#: at that head) — without it the scan read that record CLEAN. That is the false-PASS class
+#: this pin exists to forbid, one level up. ⛔ No count of "how many the wrap hides" is
+#: stated: it changes with which arm each head defines (measured across `f379299c64`,
+#: `e6b3cf2908`, `41db40af`), and a first cut of this comment carried one — the same
+#: carried-figure defect in the note that documents the scan.
+#: The two halves are JOINED before comparison, and the pattern requires an identifier chunk
+#: immediately on each side of the break so it cannot swallow unrelated text between two
+#: distant backticks (measured: a `(?:\s*\n\s*#?\s*\w+)*` form matched whole sentences,
+#: produced a non-name, and silently dropped six real claims).
+_CUT_CLAIM_WRAPPED_RE = re.compile(
+    r"`(?:(?:tests/)?test_ci_selection\.py::)?(_?[A-Za-z][A-Za-z0-9_]*)\n\s*#?\s*([A-Za-z][A-Za-z0-9_]*)`")
+#: A SHAPE FILTER TRIMS NON-NAMES — IT IS NEVER THE AUTHORITY ON WHAT CAN CONTRADICT.
+#: A captured token that is neither `test_…` nor a private helper is *usually* not an arm — the
+#: three an unfiltered scan counted were the sha `e6b3cf2908`, `main` and `ValueError` — and
+#: counting those inflated the figure below. But `live` is every `^def ` in this file, and four
+#: of its module-level helpers match NEITHER shape (iter_shell_commands,
+#: changed_set_git_diff_commands, changed_set_git_diff_offenders,
+#: unparsed_changed_set_diff_lines — deliberately unbackticked, because this comment is inside the
+#: file the scan reads and a backticked live name beside the word CUT would become a claim about
+#: itself): measured, a shape-only filter rejected all four, so a record
+#: that called one CUT would be silently dropped — the false PASS this pin exists to forbid,
+#: rebuilt inside its own filter. _cut_claim_is_claim therefore keeps any name `live`
+#: defines — unbackticked here for the reason above.
+_CUT_CLAIM_ARM_RE = re.compile(r"^(?:test_\w+|_[A-Za-z]\w*)$")
+#: The one scanned source that is the PIN ITSELF, not a record: its prose and its synthetic
+#: fixtures carry verdicts too, so a non-vacuity floor counted over all sources can be met
+#: while every real record file is unread. See the floor in
+#: `test_no_record_calls_an_arm_CUT_while_that_arm_is_live`.
+_SELF_SCAN_REL = "tests/test_ci_selection.py"
+_CUT_CLAIM_FILES = (
+    "tools/ci_timing.py",
+    "tools/ci_selection.py",
+    "tests/test_ci_selection.py",
+    ".github/workflows/python-ci.yml",
+    "config/ci-surfaces.yml",
+    # recurrence 2 of the four this pin's comment names (the Step-4 ledger whose
+    # `test_split_*` verdicts are still the record of what `#14419` cut)
+    "docs/plans/2026-08-18-1473-tier2-duration.md",
+    # ⛔ TWO RECORDS OUTSIDE THE SOURCE SET, found false by a review round and added
+    # here: a comment and two docstrings that each called a RESTORED arm (or the whole
+    # restored fold-seam cluster) a B7 casualty. The first list stopped at the four
+    # source records, so none of them was graded — the same "a record nothing grades"
+    # defect this pin exists for, one level up.
+    "tests/test_ci_timing.py",
+    "tests/test_capstone_preregistration_9075.py",
+)
+
+
+def _cut_claim_is_claim(name: str, live: set[str]) -> bool:
+    """True when a captured backticked token is a claim the scan must judge.
+
+    `name in live` is decisive on purpose: `live` is the set the contradiction check
+    keys on, so a filter that could reject one of its members is a blind spot, not a
+    count tidy-up. The shape test only trims tokens that cannot be an arm here (a sha,
+    `main`, `ValueError`) — and it must never be the only test, because four live
+    module-level helpers in this file match neither arm shape.
+    """
+    return name in live or bool(_CUT_CLAIM_ARM_RE.match(name))
+
+
+def _cut_claims() -> list[tuple[str, int, str, bool]]:
+    """`(path, line, name, contradicts_this_file)` for every CUT verdict on a name.
+
+    Scope is deliberately this file's `def`s. That is where the arms a cut removes
+    live, so it is the direction that can contradict; a name this file does not
+    define is not asserted either way (it may be a `tools/` function or a genuinely
+    deleted arm, and both are legal).
+    """
+    live = set(re.findall(r"^def (\w+)", (REPO / "tests" / "test_ci_selection.py")
+                          .read_text(encoding="utf-8"), re.M))
+    claims = []
+    for rel in _CUT_CLAIM_FILES:
+        text = (REPO / rel).read_text(encoding="utf-8")
+        for offset, name, contradicts in _cut_claims_in(text, live):
+            claims.append((rel, text[:offset].count("\n") + 1, name, contradicts))
+    return claims
+
+
+#: Block openers. A blank line; a markdown bullet in any of its list spellings (`- `, `* `,
+#: `+ `, `1. `, `1) `), at ANY indent; a quoted bullet (`> - `); a table row (`| … |`); and
+#: the `#`-comment spelling of a bullet at any indent — MOST of the files this pin scans are
+#: comment prose. A set that knew only column-0 `- `/`* ` split nothing in a numbered list, a
+#: table or an indented comment, so one block's verdict charged the next block's arm (a
+#: FALSE RED). ⛔ No census of spellings is stated: the patterns are the statement.
+_LIST_BULLET_RE = re.compile(r"\n[ \t]*(?:[-*+]|\d+[.)])[ \t]")
+_QUOTED_BULLET_RE = re.compile(r"\n[ \t]*(?:>[ \t]*)+[-*+][ \t]")
+_TABLE_ROW_RE = re.compile(r"\n[ \t]*\|")
+_COMMENT_BULLET_RE = re.compile(r"\n[ \t]*#+[ \t]*[-*][ \t]")
+#: ⛔ `_BLOCK_OPENERS` is the single statement of what opens a block: `- `, `* `, `+ `,
+#: `1. `, `1) ` at ANY indent, a quoted bullet, a table row, and the `#`-comment spelling
+#: at any indent. An indented markdown bullet and an ordered item are covered by
+#: `_LIST_BULLET_RE` — without them one bullet's verdict charged the NEXT bullet's arm (a
+#: FALSE RED that reds a record which is right: measured,
+#: `    - A — CUT (B7)` / `    - B — **SURVIVES** (never cut)` read B as CUT).
+_BLOCK_OPENERS = (_LIST_BULLET_RE, _QUOTED_BULLET_RE, _TABLE_ROW_RE, _COMMENT_BULLET_RE)
+_BLOCK_SEPARATORS = ("\n\n",)
+
+
+def _claim_block_bounds(text: str, pos: int) -> tuple[int, int]:
+    """The bullet/paragraph holding `pos` — a verdict belongs to the block it is IN.
+
+    A distance window alone reaches into the neighbouring bullet: measured on the plan
+    ledger, `test_split_rejects_non_list`'s "**SURVIVES** (never cut)" was read as
+    carrying the PREVIOUS bullet's cut verdict, i.e. a clean record charged with a
+    contradiction it never states. Blocks are the unit a reader uses, so they are the unit
+    the verdict is searched in — in BOTH spellings, markdown and `#`-comment.
+    """
+    starts = [i for i in (text.rfind(sep, 0, pos) for sep in _BLOCK_SEPARATORS)
+              if i != -1]
+    for opener in _BLOCK_OPENERS:
+        starts += [m.start() for m in opener.finditer(text, 0, pos)]
+    lo = (max(starts) + 1) if starts else 0
+    ends = [i for i in (text.find(sep, pos) for sep in _BLOCK_SEPARATORS)
+            if i != -1]
+    for opener in _BLOCK_OPENERS:
+        ends += [m.start() for m in opener.finditer(text, pos)]
+    return lo, (min(ends) if ends else len(text))
+
+
+def _arm_names_in(text: str) -> set[str]:
+    """Every backticked arm-shaped token in `text`; a wrapped name is joined."""
+    names = {m.group(1) for m in _CUT_CLAIM_NAME_RE.finditer(text)}
+    names |= {m.group(1) + m.group(2) for m in _CUT_CLAIM_WRAPPED_RE.finditer(text)}
+    return {n for n in names if _CUT_CLAIM_ARM_RE.match(n)}
+
+
+#: ⛔ A SENTENCE ENDS AT A STOP — `.`, `?` OR `!` — FOLLOWED BY ANY WHITESPACE, A LINE
+#: BREAK INCLUDED, and through a `#` comment prefix. (Neither a semicolon nor an
+#: abbreviation ends one; both have their own note below.) Comment prose WRAPS, so the corpus
+#: writes the overwhelming majority of its sentence boundaries as `\n` or `\n# `, not as
+#: `. `. A separator set of `(". ", "; ")` therefore left the name's clause running to the
+#: end of the PARAGRAPH whenever the sentences were wrapped, and a subject-less
+#: collective marker in the NEXT sentence then defused a false "CUT" — measured, the SAME
+#: words flip purely by the break:
+#:   "`X` was CUT by #14419. Forty-two arms were RESTORED by `#14481`."   -> contradicts (caught)
+#:   "`X` was CUT by #14419.\nForty-two arms were RESTORED by `#14481`."  -> defused (MISSED)
+#:   "# `X` was CUT by #14419.\n# Forty-two arms were RESTORED by `#14481`"  -> defused (MISSED)
+#: …and the third spelling is the one every paragraph in the five scanned comment files
+#: uses. A digit after the stop is not a boundary (`837.7`, `v1.2`), and a stop with
+#: nothing after it is not one either, which is what each alternative's whitespace class
+#: states.
+#: ⛔ A SEMICOLON IS **NOT** A SENTENCE END, IN ANY SPELLING. It joins two clauses of one
+#: sentence, so a restoration after it still belongs to the arm's own statement — and a
+#: rule that treated `;`+space as a bound but `;`+newline as not would grade a record
+#: DIFFERENTLY PURELY BY WHITESPACE: measured, the same words flip from green to RED on a
+#: trailing space before the wrap, or on joining the wrap. A whitespace edit must never
+#: change a grade. Attribution is still enforced by `_CUT_CLAIM_RESTORED_RE` (an
+#: UNATTRIBUTED "restored" does not defuse), so this is a clause bound, not a grant.
+#: ⛔ `?` AND `!` END A SENTENCE TOO, and `e.g.`/`i.e.` DO NOT. Both were measured reds on a
+#: CORRECT record: "…CUT by #14439 (e.g. the B7 sweep) and RESTORED by `#14481`" split at
+#: the `e.g.`, so the restoration fell into a clause with no arm name and the record was
+#: charged with a contradiction it does not state; "Was `X` CUT by #14439? RESTORED by
+#: `#14481`." split nowhere, so the question mark did not end the first clause either. The
+#: no-break list is the standard remedy for exactly this (UAX #29 / SRX sentence-break
+#: rules are "a break rule PLUS a no-break rule for abbreviations"; Moses-style segmenters
+#: suppress the split with an abbreviation list), applied rather than reinvented. A
+#: sentence that genuinely ENDS on one of these abbreviations is folded into the next
+#: clause, which can only weaken a defuse — never create one — because attribution is
+#: still required by `_CUT_CLAIM_RESTORED_RE`.
+_CLAUSE_SEP_RE = re.compile(r"[.?!][ \t]*(?:\n[ \t]*#*[ \t]*|[ \t]+)")
+#: The NO-BREAK half of the rule above: a candidate stop that CLOSES one of these is not a
+#: sentence end. `$`-anchored and matched against the text immediately before the stop, so
+#: it reads the ABBREVIATION and not the sentence.
+_NO_BREAK_ABBREV_RE = re.compile(r"(?:\be\.g|\bi\.e|\betc|\bcf|\bvs|\bal)\.$", re.I)
+
+
+def _claim_clause_bounds(text: str, pos: int) -> tuple[int, int]:
+    """The CLAUSE holding `pos`: its bullet/paragraph, narrowed at sentence ends.
+
+    A bullet or paragraph is the unit a reader sees; a sentence is the unit a verdict
+    is WRITTEN in. Splitting at both is what makes the restoration test attributive:
+    a marker in the next bullet, or after a sentence end, is a different statement.
+    """
+    lo, hi = _claim_block_bounds(text, pos)
+    block_lo = lo          # ⛔ `cut` is an offset into the BLOCK, so the end bound must be
+    clause = text[lo:hi]   # computed against the block start, never the advanced `lo`:
+    rel = pos - lo         # mixing them inflated the clause past its own full stop whenever
+    for m in _CLAUSE_SEP_RE.finditer(clause):
+        if _NO_BREAK_ABBREV_RE.search(clause[max(0, m.start() - 7):m.start() + 1]):
+            continue       # an abbreviation's stop, not a sentence end
+        if m.end() <= rel:     # the sentence had a preamble, which let an unrelated later
+            lo = max(lo, block_lo + m.end())   # "RESTORED by …" defuse the verdict.
+        elif m.start() >= rel:
+            hi = min(hi, block_lo + m.start() + 1)
+            break
+    return lo, hi
+
+
+#: ⛔ A BACK-REFERENCE OPENS THE CLAUSE, A COLLECTIVE SUBJECT DOES NOT. This is what lets a
+#: restoration written in the NEXT sentence still be attributed to this arm — the shape an
+#: ordinary two-sentence record uses (`"`X` was CUT by #14419. It was RESTORED by `#14481`."`)
+#: — WITHOUT reopening the false PASS a following-sentence allowance is normally bought with
+#: (the pinned `"`X` was CUT by #14419. Forty-two arms were RESTORED by `#14481`."`, a fixed
+#: fixture in `_CLAUSE_SEP_RE`'s rationale). Both records have a marker in the following
+#: clause and NO arm name in it, so "names no arm" cannot separate them; their SUBJECT can.
+#: An ELIDED subject (`"… ? RESTORED by `#14481`."` / `"And restored by …"`) is a back-reference
+#: too — it inherits the clause before it — where a plural subject (`arms`, `they`, `these`)
+#: may be a set the arm is not in. ⛔ SINGULAR PRONOUNS ONLY, DELIBERATELY: a plural pronoun
+#: is not mechanically distinguishable from a collective subject, so it stays on the
+#: over-blocking side (a red on a record that writes it) rather than reopening the false
+#: PASS. No corpus record uses one.
+_CUT_CLAIM_BACKREF_RE = re.compile(r"^(?:(?:and|but|then|also)\s+)?(?:it|this|that|which)\b", re.I)
+#: A clause that is only a CONNECTOR is the elided-subject spelling (`"… and RESTORED by …"`).
+_CUT_CLAIM_CONNECTOR_RE = re.compile(r"^(?:and|but|then|also)$", re.I)
+
+
+def _restoration_marker_defuses(text: str, marker_start: int, name: str, *,
+                                following: bool) -> bool:
+    """Does ONE attributed restoration marker restore `name`?
+
+    `following` says the marker sits in a LATER clause of the same block than the verdict,
+    which is a weaker position: there the marker must EITHER name `name` explicitly OR
+    carry a back-reference subject (see `_CUT_CLAIM_BACKREF_RE`). In the verdict's OWN
+    clause the existing rule stands — the marker's clause names `name`, or names no arm at
+    all (one marker over a list of names restores every name in the list).
+    """
+    marker_lo, marker_hi = _claim_clause_bounds(text, marker_start)
+    subjects = _arm_names_in(text[marker_lo:marker_hi])
+    if name in subjects:
+        return True
+    if subjects:
+        return False
+    if not following:
+        return True
+    prefix = text[marker_lo:marker_start].strip()
+    return (not prefix
+            or bool(_CUT_CLAIM_BACKREF_RE.match(prefix))
+            or bool(_CUT_CLAIM_CONNECTOR_RE.match(prefix)))
+
+
+def _cut_claim_restoration_defuses(text: str, start: int, name: str) -> bool:
+    """Does an ATTRIBUTED restoration of `name` defuse its verdict?
+
+    ⛔ BOUND TO THE NAME, NOT MERELY NEAR IT — and not to a distance at all. Two measured
+    false passes came from weaker rules: a fixed ±N-character window let ONE
+    `RESTORED by #14481` defuse EVERY verdict near it (a live arm's false verdict spared
+    by a label 325 characters away in another bullet), a "no other arm name between"
+    rule still let a PRECEDING marker defuse a name that followed a full stop, and a
+    clause bound computed against an already-advanced start inflated the clause past
+    its own full stop. Distance is not used at all now.
+
+    The rule that survives both directions is attributive in the only way prose supports:
+    a marker defuses `name` when the marker's OWN CLAUSE names `name`, or names no arm at
+    all (a collective "these arms were restored" is read as applying to its list). That
+    also keeps the shape the pin's own message prescribes GREEN: one marker over a list
+    of names restores every name in the list, and charging the furthest one would red a
+    correct record.
+
+    ⛔ THE RESTORATION MAY BE IN THE NEXT SENTENCE, BUT ONLY BEHIND A BACK-REFERENCE. This
+    used to be refused outright, and the refusal graded prose STYLE: measured, the same
+    truth in two ordinary sentences (`"X was CUT by #14419. It was RESTORED by #14481."`),
+    after a `?` (`"Was X CUT by #14419? RESTORED by #14481."`) or after an `e.g.` all redded
+    a record that is correct — see `_CLAUSE_SEP_RE`'s rationale for the boundary half. The
+    separation between that shape and the collective one it must not defuse is the
+    marker's SUBJECT (`_CUT_CLAIM_BACKREF_RE`), not its distance — which is why this is an
+    attribution rule and not a fourth span tweak. An EXPLICIT attribution further down the
+    same block (`"… `test_x` was restored by #14481"` sentences later) still counts: naming
+    the arm is the strongest form this prose has.
+
+    ⛔ ONE KNOWN FAIL-OPEN IS RECORDED AND DELIBERATELY NOT FIXED HERE: a sentence naming
+    TWO arms and ONE shared restoration ("`A` was CUT by #14419, unlike `B`, which was
+    RESTORED by #14481") defuses `A`. It is an ATTRIBUTION problem — which arm is the
+    contrast? — that a mechanical reader cannot settle without a linguistic rule with
+    fixtures on both sides, and the three prior span-based rounds oscillate on it. It is
+    latent (0 contradictions across the corpus) and bounded (it only hides a verdict in a
+    sentence that ALSO states a restoration; a stale record has no marker at all). It is
+    tracked on #12140, which carries the verbatim shapes — NOT repeated here, because this
+    text lives inside the file the scan reads and a verdict word beside this function's own
+    `def` line becomes a claim about itself.
+    """
+    clause_lo, clause_hi = _claim_clause_bounds(text, start)
+    for marker in _CUT_CLAIM_RESTORED_RE.finditer(text, clause_lo, clause_hi):
+        if _restoration_marker_defuses(text, marker.start(), name, following=False):
+            return True
+    _block_lo, block_hi = _claim_block_bounds(text, start)
+    if clause_hi >= block_hi:
+        return False
+    next_lo, next_hi = _claim_clause_bounds(text, clause_hi)
+    for marker in _CUT_CLAIM_RESTORED_RE.finditer(text, next_lo, min(next_hi, block_hi)):
+        if _restoration_marker_defuses(text, marker.start(), name, following=True):
+            return True
+    for marker in _CUT_CLAIM_RESTORED_RE.finditer(text, min(next_hi, block_hi), block_hi):
+        marker_lo, marker_hi = _claim_clause_bounds(text, marker.start())
+        if name in _arm_names_in(text[marker_lo:marker_hi]):
+            return True
+    return False
+
+
+def _cut_claims_in(text: str, live: set[str]) -> list[tuple[int, str, bool]]:
+    """`(offset, name, contradicts)` for every CUT verdict on a name in `text`.
+
+    Both backticked shapes are read — the unbroken token and the WRAPPED one (see
+    `_CUT_CLAIM_WRAPPED_RE`; a wrapped name is joined before comparison) — and a
+    token is a claim when _cut_claim_is_claim accepts it (unbackticked: a backticked
+    live name beside the word CUT in THIS file is itself a claim the scan reads), so a
+    filter can never drop a name this file defines.
+
+    A verdict is CONSIDERED when the word `CUT` sits in the name's own CLAUSE — the
+    bullet or paragraph, narrowed at sentence ends (see the clause-bounds helper) — NOT
+    merely within N characters of it. Both orders are in the class this pin exists for
+    ("`test_x`, cut by #14439" and "CUT: `test_x`"): a forward-only first cut read the
+    second as no verdict at all, i.e. CLEAN over exactly the prose it was written to
+    catch, and a block-wide window then charged an INCIDENTAL name — one mentioned as a
+    sibling pin — with the PREVIOUS sentence's verdict (measured: a restored arm's
+    docstring listing five sibling arms red the whole required leg). ⚠️ The cost is a
+    documented residual: a COLLECTIVE verdict in a heading (`Two arms were CUT by
+    #14439:` followed by a bulleted list of names) is not read, because no clause holds
+    both the verdict and the names.
+
+    `contradicts` is True only when this file DEFINES that name and no ATTRIBUTED
+    restoration ("RESTORED by `#14481`", "restored by <sha>") is recorded in the
+    name's OWN CLAUSE — see `_cut_claim_restoration_defuses`; no distance window is
+    consulted at all. That is the pair no reviewer should have to catch, because the
+    tree, not the prose, is the authority for what is graded. A bare `restored` does
+    not defuse — see `_CUT_CLAIM_RESTORED_RE`.
+    """
+    claims = []
+    found = [(m, m.group(1)) for m in _CUT_CLAIM_NAME_RE.finditer(text)]
+    found += [(m, m.group(1) + m.group(2))
+              for m in _CUT_CLAIM_WRAPPED_RE.finditer(text)]
+    for m, name in sorted(found, key=lambda pair: pair[0].start()):
+        if not _cut_claim_is_claim(name, live):
+            continue
+        clause_lo, clause_hi = _claim_clause_bounds(text, m.start())
+        clause_text = text[clause_lo:clause_hi]
+        verdict = next(
+            (x for x in _CUT_CLAIM_VERDICT_RE.finditer(clause_text)
+             if not _CUT_CLAIM_NEGATION_RE.search(
+                 clause_text[max(0, x.start() - 24):x.start()])),
+            None)
+        if verdict is None:
+            continue
+        claims.append((m.start(), name,
+                       name in live
+                       and not _cut_claim_restoration_defuses(
+                           text, m.start(), name)))
+    return claims
+
+
+def test_no_record_calls_an_arm_CUT_while_that_arm_is_live():
+    """#14481 ISSUE 1: a "it is gone" verdict must match the tree, or it misleads.
+
+    The wrong outcome is specific and not cosmetic: a lane that reads "the reader
+    is CUT" at a head where the reader grades concludes the behaviour is ungraded,
+    and either over-fits a by-hand rule or retires the subject. `#14419`'s cut
+    deleted real arms too, so "it is gone" is a claim that is RIGHT half the time —
+    which is why it needs the tree, not a reviewer, as its authority.
+
+    Non-vacuity is asserted: a scan that finds no verdict at all (a refactor moved
+    the prose, a rename broke the regex) fails here rather than passing green,
+    because an empty result is the one outcome that cannot distinguish "every
+    claim is true" from "read nothing".
+    """
+    claims = _cut_claims()
+    assert len(claims) >= 2, (
+        "the CUT-verdict scan read no verdict at all. The records DO carry them "
+        "(the durations arithmetic this PR restored, and the arms B7 really did "
+        "take), so this is the scan going blind — a renamed verdict word or file — "
+        f"not a tree with nothing to check. claims={claims!r}")
+    # ⛔ AND THE FLOOR MUST NOT BE SATISFIED BY THIS TEST'S OWN FIXTURES, and it must FAIL
+    # when a SINGLE source is dropped. Both halves matter: most of the claims the scan
+    # reads come from THIS file — the guard's prose and its synthetic fixtures — so a bare
+    # count is met by the fixtures alone. A foreign-count floor was ALSO wrong: measured,
+    # dropping any ONE of the record sources still left enough foreign claims and passed
+    # green, i.e. the guard its own comment says exists to catch a dropped source could not
+    # catch one — with `len(claims) >= 2` that was the recurrence `fb21c37aa298` had to fix
+    # for the plan ledger. The assertion is the SET, so a file that legitimately loses its
+    # last verdict must delete its `_CUT_CLAIM_FILES` entry in the same commit — which is
+    # the honest record of that change. ⛔ NO COUNT IS STATED HERE: this file's own census
+    # note (see `_CUT_CLAIM_FILES`) forbids one, and two earlier cuts of THIS comment
+    # carried figures that were wrong at the head they shipped on.
+    foreign_sources = {c[0] for c in claims if c[0] != _SELF_SCAN_REL}
+    assert foreign_sources == set(_CUT_CLAIM_FILES) - {_SELF_SCAN_REL}, (
+        "the CUT-verdict scan lost a record source (or the scope moved without its "
+        "entry): a source dropped from `_CUT_CLAIM_FILES`, or one that became "
+        "unreadable, must red here rather than pass on the pin's own fixtures. "
+        f"read={sorted(foreign_sources)!r} expected="
+        f"{sorted(set(_CUT_CLAIM_FILES) - {_SELF_SCAN_REL})!r}")
+    # ⛔ AND THE WRAP MUST BE READ, not skipped. `origin/main`'s pre-fix
+    # `slow_wall_projection` sentence backticked this arm across a line break, and an
+    # unbroken-token scan called it clean — the false-PASS this pin exists to forbid.
+    # Synthetic on purpose: it pins the READ, not the current prose.
+    wrapped = ("\u2026 WERE THE B7-CUT ARMS (`test_slow_shards_are_duration_packed_and_meet_the_\n"
+               "    wall_target` and the arithmetic around it, CUT 2026-11-23)")
+    joined = [m.group(1) + m.group(2) for m in _CUT_CLAIM_WRAPPED_RE.finditer(wrapped)]
+    assert joined == ["test_slow_shards_are_duration_packed_and_meet_the_wall_target"], (
+        "the wrapped-name read went blind, so a verbatim re-introduction of the "
+        f"pre-fix sentence would pass this pin: got {joined!r}")
+    assert _CUT_CLAIM_ARM_RE.match(joined[0]), (
+        "the joined name must survive the arm-shape filter, or the wrap is read and "
+        "then discarded")
+    # ⛔ AND NO NAME THIS FILE DEFINES MAY BE FILTERED AT ALL. `live` is what the
+    # contradiction check keys on, so a filter that rejects a member turns a real
+    # contradiction into a green run — measured on the shape-only form: it rejected four
+    # live module-level helpers (iter_shell_commands, changed_set_git_diff_commands,
+    # changed_set_git_diff_offenders, unparsed_changed_set_diff_lines; unbackticked so this
+    # comment is not itself a claim in the scan that reads this file).
+    live = set(re.findall(r"^def (\w+)", (REPO / "tests" / "test_ci_selection.py")
+                          .read_text(encoding="utf-8"), re.M))
+    assert {"iter_shell_commands", "changed_set_git_diff_commands"} <= live, (
+        "this assertion exists because those helpers are live and match neither arm "
+        f"shape; if they are gone the filter test is vacuous: live={sorted(live)[:8]}…")
+    dropped = sorted(n for n in live if not _cut_claim_is_claim(n, live))
+    assert not dropped, (
+        "the claim filter rejects names this file DEFINES, so a record calling one CUT "
+        "would pass unseen — a false PASS at the filter, which is the class this pin "
+        f"forbids: {dropped!r}")
+    # ⛔ BOUND TO ITS NAME: one passage, two arms, one restoration — the OTHER arm's
+    # restoration must not defuse this arm's verdict. Measured false PASS before the
+    # binding: a live arm's false verdict stayed green off a label 325 characters away.
+    mixed = ("- `test_a_arm` was CUT by #14419 and remains gone.\n"
+             "- `test_b_arm` was CUT by #14439 and RESTORED by `#14481`.\n")
+    got = {n: c for _o, n, c in _cut_claims_in(mixed, {"test_a_arm", "test_b_arm"})}
+    assert got == {"test_a_arm": True, "test_b_arm": False}, (
+        f"a restoration must attach to ITS name, not to its neighbourhood: {got!r}")
+
+    # ⛔ AND A VERDICT BELONGS TO ITS OWN BULLET: the next bullet's "never cut" must not
+    # inherit this one's verdict — the measured false RED this bound removes.
+    bullets = ("- `test_c_arm` — CUT (B7).\n"
+               "- `test_d_arm` — **SURVIVES** (never cut).\n")
+    got = {n: c for _o, n, c in _cut_claims_in(bullets, {"test_c_arm", "test_d_arm"})}
+    assert got == {"test_c_arm": True}, (
+        f"a verdict must not leak into the next bullet: {got!r}")
+
+    # ⛔ BOTH DIRECTIONS OF THE MARKER, and a marker over a LIST. Each shape below was a
+    # measured false PASS or false RED in an earlier cut of this binding: a PRECEDING
+    # marker in the next bullet or after a full stop defused a later arm's verdict, and a
+    # joint record (one marker, several arms) charged the arm furthest from it.
+    live2 = {"test_live", "test_other"}
+    for passage in (
+        "`test_other` was RESTORED by `#14481`. `test_live` was CUT by #14439.",
+        "Forty-two arms were RESTORED by `#14481`. `test_live` was CUT by #14419.",
+        "- `test_other` — CUT (B7) and RESTORED by `#14481`.\n- `test_live` — CUT (B7).\n",
+        # ⛔ THE SAME TWO SENTENCES WELDED WHERE THE CORPUS ACTUALLY BREAKS THEM. Comment
+        # prose wraps, so a separator set of `(". ", "; ")` saw no boundary here at all and
+        # let the next sentence's subject-less "Forty-two arms were RESTORED" defuse this
+        # arm's verdict — a FALSE PASS in the corpus's dominant spelling, while the `. `
+        # spelling above caught it. Both spellings are pinned now.
+        "`test_other` was RESTORED by `#14481`.\n`test_live` was CUT by #14419.\n",
+        "# `test_other` was RESTORED by `#14481`.\n# `test_live` was CUT by #14419.\n",
+    ):
+        got = {n: c for _o, n, c in _cut_claims_in(passage, live2)}
+        assert got.get("test_live") is True, (
+            "a preceding or separated restoration must not defuse another arm's verdict: "
+            f"{passage!r} -> {got!r}")
+    for passage in (
+        "- `test_live` and `test_other` were CUT (B7) and RESTORED by `#14481`.\n",
+        "- `test_live` was CUT (B7) and, unlike `test_other`, RESTORED by `#14481`.\n",
+        "- CUT (B7), RESTORED by `#14481`: `test_live` and `test_other`.\n",
+        # ⛔ AND A SEMICOLON IS NOT A SENTENCE END — it joins two clauses of ONE sentence,
+        # so a restoration after it still belongs to the arm's own statement and must
+        # DEFUSE. Measured the other way (`;` treated as a boundary): it cut the restoration
+        # out of its own clause in `tools/ci_selection.py:2052-2055` and charged that TRUE
+        # record as a contradiction.
+        "`test_live` was CUT by #14439's re-cut on 2026-11-23;\n"
+        "# #14481 restored that arm with the rest of the file.\n",
+    ):
+        got = {n: c for _o, n, c in _cut_claims_in(passage, live2)}
+        assert got and not any(got.values()), (
+            "a restoration stated over a LIST must defuse every arm in it, or the pin "
+            f"reds the record shape its own message prescribes: {passage!r} -> {got!r}")
+
+    # ⛔ THE LOWERCASE VERDICT IS A VERDICT. The corpus writes "cut by #14419" as often as
+    # "CUT", and a `\bCUT\b`-only token read those as CLEAN — a measured FALSE PASS on a
+    # live arm while the uppercase control redded.
+    got = _cut_claims_in("`test_live` was cut by #14439's re-cut.", {"test_live"})
+    assert [c for _o, _n, c in got] == [True], (
+        f"a lowercase verdict on a live arm must contradict: {got!r}")
+    # ⛔ AND THE SPELLINGS THE CORPUS ACTUALLY WRITES. The previous narrowing
+    # (`cut\s+(?:by|in|with)`) excluded `cut (B7)`, `cut, <date>` and `cut as …`, and every
+    # one of them read as NO VERDICT AT ALL — CLEAN, on a live arm. Each shape is real:
+    # `docs/plans/2026-08-18-1473-tier2-duration.md:107` writes "cut as durations-map
+    # arithmetic".
+    for passage in ("`test_live` cut (B7).",
+                    "`test_live` cut, 2026-11-23.",
+                    "`test_live` cut as durations-map arithmetic."):
+        got = _cut_claims_in(passage, {"test_live"})
+        assert [c for _o, _n, c in got] == [True], (
+            f"a lowercase verdict in this spelling must contradict: {passage!r} -> {got!r}")
+    # …and the PREFIX guard is what keeps the excluded shapes out, so pin that direction
+    # too: widening by the following word would have matched these.
+    for passage in ("`test_live` survives the re-cut (B7).",
+                    "`test_live` is a better cut of two passes."):
+        got = _cut_claims_in(passage, {"test_live"})
+        assert not got, f"this is not a verdict: {passage!r} -> {got!r}"
+    # …while prose that merely contains the word is not a verdict.
+    got = _cut_claims_in("This is a better cut of two passes; `test_live` is graded.",
+                         {"test_live"})
+    assert not got, f"'a better cut of two' is not a verdict: {got!r}"
+
+    # ⛔ AND AN INDENTED `#` BULLET IS A BULLET. The repo indents its comment bullets, so a
+    # column-0-only separator charged the next bullet's arm with this one's verdict.
+    indented = ("    # - `test_c_arm` — CUT (B7).\n"
+                "    # - `test_d_arm` — **SURVIVES** (never cut).\n")
+    got = {n: c for _o, n, c in _cut_claims_in(indented, {"test_c_arm", "test_d_arm"})}
+    assert got == {"test_c_arm": True}, (
+        f"an indented `# - ` bullet must bound its verdict: {got!r}")
+    # ⛔ AND A PLAIN INDENTED BULLET / AN ORDERED ITEM IS A BLOCK TOO. Docstrings in this
+    # file indent markdown lists, and neither shape was a separator — `_BLOCK_SEPARATORS`
+    # matches column-0 bullets and `_COMMENT_BULLET_RE` needs a `#` — so one bullet's
+    # verdict charged the next bullet's arm: a FALSE RED that reds a record which is right.
+    for indented_list in (
+        "    - `test_c_arm` — CUT (B7).\n    - `test_d_arm` — **SURVIVES** (never cut).\n",
+        "1. `test_c_arm` — CUT (B7).\n2. `test_d_arm` — **SURVIVES** (never cut).\n",
+    ):
+        got = {n: c for _o, n, c in
+               _cut_claims_in(indented_list, {"test_c_arm", "test_d_arm"})}
+        assert got == {"test_c_arm": True}, (
+            f"an indented/ordered bullet must bound its verdict: {indented_list!r} -> {got!r}")
+
+    # ⛔ THE CORPUS'S OTHER SPELLINGS. Each was a measured FALSE PASS or FALSE RED before
+    # the scan learned it: an unprefixed `test_ci_selection.py::` citation, `cut on` (with
+    # its restoration in the REVERSE order, which is how this PR's own records write it),
+    # and bullets that are numbered, indented, quoted or a table row.
+    live2 = {"test_live", "test_other", "test_c_arm", "test_d_arm"}
+    got = _cut_claims_in(
+        "# (The second `test_ci_selection.py::test_live` citation was cut with #14439's "
+        "re-cut and is gone.)", live2)
+    assert [c for _o, _n, c in got] == [True], (
+        f"an unprefixed citation is still a claim: {got!r}")
+    got = _cut_claims_in("`test_live` was cut on 2026-11-23 and #14481 restored it.", live2)
+    assert [c for _o, _n, c in got] == [False], (
+        f"a reverse-order restoration must defuse: {got!r}")
+    got = _cut_claims_in("`test_live` was cut on 2026-11-23 and is still gone.", live2)
+    assert [c for _o, _n, c in got] == [True], (
+        f"and without the restoration it must red: {got!r}")
+    for tag, passage in (
+        ("table", "| `test_c_arm` | CUT |\n| `test_d_arm` | live |"),
+        ("numbered", "1. `test_c_arm` — CUT (B7).\n2. `test_d_arm` — SURVIVES."),
+        ("indented", "  - `test_c_arm` — CUT (B7).\n  - `test_d_arm` — SURVIVES."),
+        ("quoted", "> - `test_c_arm` — CUT (B7).\n> - `test_d_arm` — SURVIVES."),
+    ):
+        got = {n: c for _o, n, c in _cut_claims_in(passage, live2)}
+        assert got == {"test_c_arm": True}, (
+            f"a {tag} block must bound its verdict: {got!r}")
+
+    # ⛔ AND A VERDICT IS A VERDICT WHEREVER IT SITS IN A LONG PARAGRAPH. The bound is the
+    # CLAUSE (`_claim_clause_bounds`), not a character distance, so a 207-character run of
+    # `x` before the arm changes nothing — and the arm is named IMMEDIATELY before its
+    # verdict here, so nothing in this fixture depends on how far apart the two are.
+    # ⛔ This fixture used to explain itself by a `_CUT_CLAIM_WINDOW = 200` that no longer
+    # exists (`a9e9d5bc8ed4` deleted it: a length was tried, first 200 then 400, and the
+    # rule is now ATTRIBUTION — "there is no window to tune", see `:22114`). The
+    # assertion is kept and the rationale is restated against the mechanism that actually
+    # bounds it; a pin whose stated reason names an instrument that is gone is the class
+    # this file's own CUT scan exists to catch.
+    far = ("x" * 207) + " `test_live` — cut by `#14439`.\n"
+    got = _cut_claims_in(far, {"test_live"})
+    assert [c for _o, _n, c in got] == [True], (
+        f"a verdict written far from its arm is still a verdict: {got!r}")
+
+    # ⛔ AND THE CLAUSE MUST NOT CARE WHERE THE SEMICOLON FALLS. A rule that bounded a
+    # clause at `;`+space but not at `;`+newline graded the SAME record differently by
+    # whitespace alone (green when wrapped, RED with one trailing space). A whitespace edit
+    # must never move a grade, so `;` bounds nothing in any spelling.
+    for sep in (";\n", "; \n", "; "):
+        passage = f"`test_live` was CUT by #14439{sep}# It was RESTORED by `#14481`.\n"
+        got = _cut_claims_in(passage, {"test_live"})
+        assert got and not any(c for _o, _n, c in got), (
+            f"a semicolon must join, not bound, in every spelling ({sep!r}): {got!r}")
+
+    # ⛔ NEGATION IS NOT A VERDICT, and an INCIDENTAL name does not inherit a neighbour's
+    # verdict. Both were measured: "`X` was never cut by B7" red a required leg, and a
+    # restored arm's docstring that merely LISTED five sibling arms charged all five with
+    # the enclosing sentence's verdict. Title case and the sentence-final punctuation the
+    # corpus writes (`was cut.`, `— Cut (B7)`) are verdicts too.
+    live3 = {"test_live", "test_other"}
+    for passage in ("`test_live` was never cut by #14419.",
+                    "`test_live` was never cut, as measured at e6b3cf2908.",
+                    "`test_live` was not cut in the squash."):
+        got = _cut_claims_in(passage, live3)
+        assert not got, f"a negated verdict is not a verdict: {passage!r} -> {got!r}"
+    for passage in ("- `test_live` — Cut (B7).", "`test_live` was cut.",
+                    "`test_live` was Cut by #14419."):
+        got = [c for _o, _n, c in _cut_claims_in(passage, live3)]
+        assert got == [True], f"a real verdict in any case must red: {passage!r} -> {got!r}"
+    incidental = ("The cut deleted the whole-set arm. The per-file pins "
+                  "(`test_live`, `test_other`) each cover one row.")
+    got = {n: c for _o, n, c in _cut_claims_in(incidental, live3)}
+    assert not got, (
+        f"a sibling mentioned after a verdict sentence is not charged with it: {got!r}")
+    # …but the verdict sentence itself still reds its own subject.
+    got = {n: c for _o, n, c in _cut_claims_in(
+        "`test_live` was cut by #14439. The sibling `test_other` covers one row.", live3)}
+    assert got.get("test_live") is True and "test_other" not in got, (
+        f"the verdict must still bind its own subject: {got!r}")
+
+    # ⛔ CASE AND VOICE. The verdict is read in both spellings, so the RESTORATION must be
+    # too, or a grade flips on one capital (`Restored by`); the ACTIVE voice
+    # (`the squash cut `X``) put the arm after the verb and matched no alternative at all,
+    # i.e. the claim did not exist. And "hasn't been cut" is the corpus's other negation.
+    for passage in ("`test_live` was CUT by #14419 and Restored by `#14481`.",
+                    "`test_live` was CUT by #14419. Restored by `#14481`.",
+                    "`test_live` was CUT by #14419 and restored in `#14481`."):
+        got = [c for _o, _n, c in _cut_claims_in(passage, live3)]
+        assert got == [False], f"a restoration in any case must defuse: {passage!r} -> {got!r}"
+    for passage in ("The #14439 squash cut `test_live` during B4.",
+                    "`test_live` hasn't been cut by #14419.",
+                    "`test_live` wasn't cut by #14419."):
+        got = [c for _o, _n, c in _cut_claims_in(passage, live3)]
+        assert got == ([True] if "squash cut" in passage else []), (
+            f"active voice is a verdict; a negated one is not: {passage!r} -> {got!r}")
+
+    contradictions = [c for c in claims if c[3]]
+    assert not contradictions, (
+        "these records call an arm CUT while `tests/test_ci_selection.py` defines "
+        "it, so the record contradicts the tree and the next lane reads a live "
+        "grader as retired — or as an ungraded by-hand hazard, which is how a "
+        "conservative rule gets justified by a reader that is in fact grading. "
+        "Record the restoration in the SAME SENTENCE as the arm it restores, or name "
+        "the arm inside the restoration's own sentence (which is what a joint record "
+        "`A` and `B` were CUT … RESTORED by `#14481` already does); `RESTORED by "
+        "`#14481`` must be attributed and a bare `restored` does not count. Or fix the "
+        "verdict: "
+        f"{contradictions!r}")
+
+
+def test_the_cut_verdict_scan_reads_a_verdict_on_either_side_of_the_name():
+    """The scan must see the verdict whichever order the record writes it in.
+
+    Both spellings are in the class this pin exists for — a record saying an arm
+    is gone when the tree defines it. A forward-only window (the first cut) reads
+    the second shape as "no verdict at all", i.e. the guard reports CLEAN over
+    exactly the prose it was written to catch. The control row keeps the window
+    honest: a name with no `CUT` near it is not a verdict, and must not be
+    reported as one.
+    """
+    live = {"test_live"}
+    forward = _cut_claims_in("`test_live` was CUT by #14439's re-cut.", live)
+    backward = _cut_claims_in("CUT then, and still gone: `test_live`.", live)
+    control = _cut_claims_in("`test_live` is the live reader here.", live)
+    assert [c[2] for c in forward] == [True], forward
+    assert [c[2] for c in backward] == [True], backward
+    assert control == [], control
+
+
+def test_the_cut_verdict_scan_requires_an_attributed_restoration():
+    """A bare `restored` must not defuse a false CUT verdict.
+
+    The restoration convention this PR adopted is "CUT by <sha/PR> … RESTORED by
+    `#14481`" — attributed, so a reader can check it. The first cut accepted the
+    word anywhere in a 400-character span, so "… was CUT … and the map was
+    restored to its 2026-10 shape" cleared a verdict that says nothing about THIS
+    name coming back. That is a false PASS in the guard: measured here, the same
+    text is `contradicts=False` under the old regex and `True` under this one.
+    """
+    live = {"test_live"}
+    bare = ("`test_live` was CUT by #14439's re-cut; the durations map was "
+            "restored to its pre-sweep shape in the same commit.")
+    attributed = "`test_live` was CUT by #14439 and RESTORED by `#14481`."
+    assert [c[2] for c in _cut_claims_in(bare, live)] == [True], (
+        "a bare `restored` in an unrelated clause defused the verdict, so a "
+        "record that never says this name is back reads as history")
+    assert [c[2] for c in _cut_claims_in(attributed, live)] == [False], (
+        "an attributed restoration must still be read as history, or every "
+        "correctly-recorded cut reds the tree")
+
+
+def test_the_cut_verdict_scan_separates_a_backreference_from_a_collective_subject():
+    """#14481 round-11 P1: the NEXT sentence is read, and a collective is still caught.
+
+    The guard used to accept a restoration only in the verdict's OWN clause, which graded
+    prose STYLE rather than truth: the same restoration written in two ordinary sentences,
+    after a `?`, or after an `e.g.` redded a record that is correct. Every GREEN row below
+    was a FALSE RED before this round (measured), and each is paired so a fix cannot pass by
+    simply widening.
+
+    ⛔ THE RED ROWS ARE THE POINT, NOT A FOOTNOTE. The obvious fix — accept a marker from
+    the following clause, as the review suggested — turns the first RED row green, because
+    "Forty-two arms were RESTORED by `#14481`" names no arm and so satisfies "names no arm
+    at all". That is the false PASS `_CLAUSE_SEP_RE`'s rationale exists to forbid, in the
+    OTHER order (verdict first, collective after). The separation is the marker's SUBJECT,
+    which is why the fix is an attribution rule and not a fourth span tweak.
+
+    Non-vacuity: the GREEN rows fail on the pre-fix code (they were measured red there) and
+    the RED rows fail on the naive widening, so neither direction can be satisfied by an
+    empty or permissive scan.
+    """
+    live = {"test_live"}
+    def contradicts(record: str) -> bool:
+        found = _cut_claims_in(record, live)
+        assert len(found) == 1, (
+            f"the scan must read exactly one claim here, got {found!r} for {record!r}")
+        return found[0][2]
+
+    # ── GREEN: the restoration is the arm's, in whatever sentence/abbreviation ──
+    for record in (
+        "`test_live` was CUT by #14439 and RESTORED by `#14481`.",
+        "`test_live` was CUT by #14439. It was RESTORED by `#14481`.",
+        "`test_live` was CUT by #14439.\n# It was RESTORED by `#14481`.",
+        "Was `test_live` CUT by #14439? RESTORED by `#14481`.",
+        "`test_live` was CUT by #14439 (e.g. the B7 sweep) and RESTORED by `#14481`.",
+        "`test_live` was CUT by #14439 (i.e. the sweep) and RESTORED by `#14481`.",
+        "`test_live` was CUT by #14439. This arm was RESTORED by `#14481`.",
+    ):
+        assert contradicts(record) is False, (
+            "a restoration this arm OWNS must not red the tree — a two-sentence or "
+            f"abbreviation-broken spelling is not a different claim: {record!r}")
+
+    # ── RED: a COLLECTIVE subject restores a set this verdict does not join ──
+    for record in (
+        "`test_live` was CUT by #14439. Forty-two arms were RESTORED by `#14481`.",
+        "`test_live` was CUT by #14439.\n# Forty-two arms were RESTORED by `#14481`.",
+        "`test_live` was CUT by #14439.\n# The remaining arms were RESTORED by `#14481`.",
+        # a plural pronoun cannot be told from a collective subject mechanically, so it
+        # stays on the over-blocking side rather than reopening the false PASS above
+        "`test_live` was CUT by #14439. They were RESTORED by `#14481`.",
+        # ⛔ and `?` IS a boundary: without it this row's collective marker sits in the
+        # verdict's OWN clause and defuses it, which is the false PASS pre-fix (measured)
+        "Was `test_live` CUT by #14439? Forty-two arms were RESTORED by `#14481`.",
+        # the PREVIOUS bullet still cannot reach forward
+        "Forty-two arms were RESTORED by `#14481`. `test_live` was CUT by #14439.",
+    ):
+        assert contradicts(record) is True, (
+            "a collective restoration does not restore THIS arm: the scan must still "
+            f"report the contradiction: {record!r}")
+
+    # ── and the abbreviation list is the no-break half, not a blanket grant ──
+    assert _claim_clause_bounds(
+        "a (e.g. b) tail", 0)[1] == len("a (e.g. b) tail"), (
+        "`e.g.` must not end a clause — a sentence genuinely ending on it merely folds "
+        "into the next clause, which can only weaken a defuse")

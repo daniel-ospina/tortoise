@@ -1380,8 +1380,24 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
     # re-ran this one test to the exclusion of the rest, so one stale locator
     # made the required matrix red repo-wide). Re-derived against the live
     # file, not nudged by a constant, and the brief's §1 row moved with it.
-    ("tortoise/search_engine.py", 2945, "def run_fts_query(",
-     "`tortoise/search_engine.py:2945`"),
+    # ⛔ AND AGAIN AT #14721: its 4-line `SearchResult.superseded_by` hunk at `:2034` sits ABOVE
+    # every row in this group, so all four move **+4** together — re-derived with
+    # `sed -n "<n>p"` on the live file (2949/3161/2791/5078), never by adding 4 to the old number,
+    # and §1 of the brief was re-cut to the same four values.
+    # ⛔ AND ONCE MORE AT #14796 (review round 8, F1): that fix adds 22 lines to
+    # `tortoise/search_engine.py` at `:2043` (`SearchResult`'s two POSITION fields) and `:2183`
+    # (`to_dict`'s additive emit), both ABOVE every row in this group, so all four move **+22**
+    # together — 2949/3161/2791/5078 → 2971/3183/2813/5100, and the in-row Cypher span
+    # `:3161-3170` → `:3183-3192`. Re-derived by `grep -n` on each row's OWN fragment at this
+    # head, never by adding 22 to the old number; §1 of the brief was re-cut to the same four
+    # values in the same commit. ⛔ THEN +7 MORE IN THE SAME ROUND, when the review's comment
+    # corrections were applied to the same two blocks above these rows: the four now read
+    # 2978/3190/2820/5107 and the Cypher span `:3190-3199` — **+29 cumulative over `5fc92e3`**.
+    # Re-grepped per row at the final tree rather than nudged; the lesson is that a comment
+    # rewrite above a pin rotates every pin under it just as surely as a code change does. ⛔ This table and §1 must move TOGETHER: rotating one alone reds
+    # this suite (measured — it did, and the review caught it), which is the whole point of the pin.
+    ("tortoise/search_engine.py", 2978, "def run_fts_query(",
+     "`tortoise/search_engine.py:2978`"),
     # #11609 Phase 2 (PR #12951) repaired two comments inside this file, which
     # moves the two LATE rows and only them: the FTS call +1 and the rank loop
     # +2. Re-derived against the live file after the forward-merge, not nudged
@@ -1390,13 +1406,13 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
     # below are the only place this block may state one — the historical
     # numbers in the rows ABOVE are the record of a drift, not a locator to
     # trust.
-    ("tortoise/search_engine.py", 3157, "CALL db.idx.fulltext.queryNodes",
-     "`:3157-3166`"),
-    ("tortoise/search_engine.py", 2787, "def recency_tie_clause(",
-     "`search_engine.py:2787`"),
-    ("tortoise/search_engine.py", 5074,
+    ("tortoise/search_engine.py", 3190, "CALL db.idx.fulltext.queryNodes",
+     "`:3190-3199`"),
+    ("tortoise/search_engine.py", 2820, "def recency_tie_clause(",
+     "`search_engine.py:2820`"),
+    ("tortoise/search_engine.py", 5107,
      "for rank, (pid, _score) in enumerate(ranked):",
-     "`tortoise/search_engine.py:5074`"),
+     "`tortoise/search_engine.py:5107`"),
     # The three `projection/__init__.py` rows were stale on `main` too (both the
     # brief and this pin still named the pre-#13290 lines), and this branch's own
     # seam work moves them a further +23. Re-derived against the live file, so
@@ -1425,12 +1441,63 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
     # live file with `sed -n "<n>p"`, never nudged by a constant — the three rows did
     # move by the same delta this time, which is a measurement, not an assumption.
     # The SYMBOLS are unchanged; only the numbers moved.
-    ("tortoise/projection/__init__.py", 21042, '("Object", "name", "FULLTEXT")',
-     "`tortoise/projection/__init__.py:21042`"),
-    ("tortoise/projection/__init__.py", 21485, "def _create_fulltext_index(",
-     "`:21485`"),
-    ("tortoise/projection/__init__.py", 21927,
-     "for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:", "`:21927`"),
+    #
+    # ⛔ AND AGAIN, the SAME way (#14639): two merges grew the same module above all
+    # three rows and neither re-derived them — `3bbe5567df24` (#14596) +25, then
+    # `939e37f664e5` (#14567) +124, so the pin sat 149 lines behind `main` and shard
+    # `test (c)` reddened on every head. Measured per hop, not by adding a delta to
+    # the previous number: the same three symbols were located at 21042/21485/21927
+    # (`e0accb8fe63`), 21067/21510/21952 (`3bbe5567df24`) and 21191/21634/22076
+    # (`939e37f664e5`). Uniform shift per hop is a MEASUREMENT here, not an
+    # assumption — the symbol text is what moved the number, and neither changed.
+    #
+    # ⛔ AND ONCE MORE, from this branch (the #14592 read-parity seam): its own
+    # `tortoise/projection/__init__.py` change (`+25/-8`, all four hunks at
+    # 21061–21124, i.e. ABOVE all three rows) is a net **+17**, so `origin/main`'s
+    # 21191/21634/22076 are 21208/21651/22093 here. Re-derived with
+    # `sed -n "<n>p"` on the live file, not by adding 17 to the old number, and
+    # the SYMBOLS are unchanged — only the lines. The rows are therefore no longer
+    # a delta against `main`; that is expected on a branch that edits this module,
+    # and the re-derivation is still the pin's own documented remedy.
+    #
+    # ⛔ AND A THIRD TIME, from #12943: its `tortoise/projection/__init__.py` edits
+    # (the `note_live_write_target` docstring and `_apply_event._skip`'s summary,
+    # both ABOVE all three rows) are a net **+15**, so the previous hop's
+    # 21208/21651/22093 are 21223/21666/22108 here. Measured per row on the live
+    # file (`grep -n`), and the pin's fourth fragment — the `# Ensure pointKind is
+    # present` comment the capstone probe cites — moved 14805 -> 14820 by the same
+    # +15, re-derived by CONTENT in `docs/evidence/7949-capstone/probes/capstone_measure.py`.
+    # The rows below and `docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md`
+    # §1 are ONE fact in TWO carriers: a repair that moves only one side leaves the
+    # other citing a line that holds different text, and the arm below compares them.
+    # ⛔ AND A FOURTH TIME, from #8722: its `rebuild_all` pass-2b
+    # change interleaves the two direct-edge replay legs into ONE seq-ordered
+    # stream, which is a net **+49** lines in `tortoise/projection/__init__.py`,
+    # ALL of it ABOVE the three rows. Re-derived per row on the live file
+    # (`grep -nF`), never by adding 49 to the previous number — the three rows
+    # moved by the same delta this time, which is a measurement, not an
+    # assumption, and the SYMBOLS are unchanged. As before, the rows below and
+    # `docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md` §1 are ONE
+    # fact in TWO carriers: a repair that moves only one side leaves the other
+    # citing a line that holds different text.
+    # ⛔ AND A FIFTH TIME, from this follow-up: its comment rewordings are a net
+    # **+17** ABOVE all three rows (on top of the #8722 +49 above), so
+    # `21272`/`21715`/`22157` became `21289`/`21732`/`22174`.
+    # ⛔ AND A SIXTH, from this branch's OWN `projection` edit: the `fork`-mutability
+    # sentence in `_rebuild_all_replay`'s `# ── Onboarding state snapshot (#4641) ──`
+    # block (the one containing "a lost change is a wrong checklist"), rewritten for
+    # #14907 stage 6 above all three rows (`+5/-2`, net `+3`),
+    # so `21289`/`21732`/`22174` are `21292`/`21735`/`22177` here — the rows below
+    # and `docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md` §1 moved
+    # together, which is the two-carriers rule the #8722 hop above states. Still
+    # re-derived per row on the live file with `grep -nF`, never by adding to a
+    # previous number — the SYMBOLS are unchanged, only the lines.
+    ("tortoise/projection/__init__.py", 21292, '("Object", "name", "FULLTEXT")',
+     "`tortoise/projection/__init__.py:21292`"),
+    ("tortoise/projection/__init__.py", 21735, "def _create_fulltext_index(",
+     "`:21735`"),
+    ("tortoise/projection/__init__.py", 22177,
+     "for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:", "`:22177`"),
 )
 
 

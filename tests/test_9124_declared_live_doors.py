@@ -344,6 +344,18 @@ _NO_JOURNAL = {
     "_reapply_operator_promotion",
     "_record_embedding_marker",
     "_retry_cap_verdict",
+    # #8694: the shared registry `revoked_at` stamp. It writes ONE property on an
+    # ``APIKey`` node — the credential plane, which grows no graph journal record
+    # at all — so there is no append to declare and neither lane applies. Its
+    # peers on the same plane (``_apikey_revoke``, ``_claim_key_revocation``,
+    # ``_apikey_verify``) reach no handle write the enumerator attributes to them,
+    # which is why this is the only #8694 row: it is the one that carries the
+    # statement, on purpose — ONE PLACE for the write (the shared helper) rather
+    # than one spelling of it, so a child is stamped by exactly the function that
+    # stamps its parent and a later change cannot be made in one branch of a
+    # revoke path and forgotten in another. Two statement literals live in it
+    # because the compensation lane adds the org predicate; both are mutations.
+    "_registry_stamp_revoked",
     "_stamp_authored_word",
     "_sweep_dirty_roots",
     "_touch_inherited_at",
@@ -4940,6 +4952,21 @@ _PROVEN_READS: set[tuple[str, str]] = {
     # predicate exists to stop, so the CODE is not the thing to change here;
     # the systemic resolver work is #9387, and this row shrinks when it lands.
     ("tortoise/sdk.py", "TortoiseSDK._hydrate_evidence"),
+    ("tortoise/sdk.py", "TortoiseSDK._hydrate_dirty_roots"),
+    # #14284 follow-up (a main red measured on `2f38053601`): `_endpoint_kind_map`'s
+    # ONLY handle reach, one batched query per label. The label is interpolated
+    # from `self._ENDPOINT_KIND_LABELS` (`f"MATCH (n:{label}) WHERE n.id IN $ids
+    # RETURN n.id, coalesce(...)"`), so `_text` reports '<unresolved>' and the
+    # census's over-report polarity counts it as a write. By hand it is a READ —
+    # `MATCH … RETURN` with no SET/CREATE/MERGE/DELETE/REMOVE arm, no write
+    # procedure, appending no record; the function's own docstring calls it "the
+    # read half of the relation-PAIR leg". What it returns is an in-memory
+    # `dict[str, tuple[label, kind]]`; the graph write it feeds
+    # (`_create_direct_edge`) is a separate censused door, so this read-side
+    # verdict blesses no undeclared write. ⛔ NOT an `_UNRESOLVED` row, for the
+    # reason the `_hydrate_evidence` entry above gives: that inventory satisfies
+    # the census test but leaves the flip gate permanently unproven.
+    ("tortoise/sdk.py", "TortoiseSDK._endpoint_kind_map"),
 }
 
 #: WHAT WAS PROVEN, not only whose statement was — keyed like `_PROVEN_READS`,
@@ -4983,6 +5010,22 @@ _PROVEN_READ_STATEMENTS: dict[tuple[str, str], tuple[str, ...]] = {
     # `writes == [(38824, 'query', '<unresolved>', 0)]` (the fourth element is the
     # control-flow depth), `_is_unresolved_only` True.
     ("tortoise/sdk.py", "TortoiseSDK._hydrate_evidence"): ("query",),
+    # one `g.query`, resolving to `MATCH (n:{label}) WHERE n.id IN $ids … RETURN …`
+    ("tortoise/sdk.py", "TortoiseSDK._endpoint_kind_map"): ("query",),
+    # #13450: `_hydrate_dirty_roots`' ONLY handle reach — the graph-persisted dirty-root
+    # hydration read. It used to be a LITERAL statement with a bound `$terminal` parameter,
+    # so the resolver flattened it and the census proved the read without a register entry;
+    # #13450 replaced that parameter with the shared `live._terminal_excluded('n.status')`
+    # call interpolated into the f-string, which `_text` cannot unfold, so the census's
+    # over-report polarity now counts it as a write. By hand it is a READ: `MATCH (n:Point)
+    # WHERE n.ep_dirty = true AND n.id IS NOT NULL AND <terminal predicate> RETURN n.id` —
+    # no SET/CREATE/MERGE/DELETE/REMOVE, no write procedure, and the function appends no
+    # record; what it fills is the SDK's IN-MEMORY `_dirty_roots` set. ⛔ NOT an
+    # `_UNRESOLVED` row, for the reason the `_hydrate_evidence` entry above gives: that
+    # inventory satisfies the census test but NOT the flip gate. Flattening the predicate
+    # back into a literal is the #2901 defect class the shared predicate exists to stop, so
+    # the CODE is not the thing to change here; the systemic resolver work is #9387.
+    ("tortoise/sdk.py", "TortoiseSDK._hydrate_dirty_roots"): ("query",),
 }
 
 

@@ -33,9 +33,11 @@ rule exists to close.
   DIFFERENT tests and no single one covers all of them: the `module::symbol` half by
   `tests/test_embed_writer_register.py::test_every_declaration_cites_a_seam_and_an_owning_issue`,
   the class AGREEMENT half by `::test_the_instrument_and_the_product_declare_the_same_writers`
-  (which reads no `CENSUS_EVIDENCE` at all), and the `CENSUS_EVIDENCE` needles by
-  `tests/test_dod_5090_probe.py::test_every_census_citation_re_derives_at_this_head` (via
-  `probe.census_evidence_violations()`). A FOURTH half is `stores` (`#11492`), re-derived by
+  (which reads no `CENSUS_EVIDENCE` at all). ⛔ THE `CENSUS_EVIDENCE` NEEDLE HALF IS NOW
+  UNGUARDED: `tests/test_dod_5090_probe.py::test_every_census_citation_re_derives_at_this_head`
+  (via `probe.census_evidence_violations()`) was deleted with the #14544 B-arm cut (PR #14544
+  review F2), so a needle that has left the symbol it is cited for reds nothing today; it is
+  named here rather than implied to be covered. A FOURTH half is `stores` (`#11492`), re-derived by
   `::test_every_declared_label_re_derives_at_this_head` against its own `LABEL_EVIDENCE` needles.
   ⚠️ Census evidence and this register are **not** one population:
   `tortoise.session_indexer::main` is the one entry with no census row (it is the instrument's ONE
@@ -243,8 +245,11 @@ claim and a slogan:
   (`cache_projection::fill_missing_row_vectors`, the `record-restore` half that puts a row's vector
   back or derives it through that same seam). Membership and visibility are different
   questions; the writers whose membership the AST pass actually bought are `api::add_point`,
-  `consistency::_graph_fingerprint`, `sdk::_index_gate_read` and `sdk::_write_capture_turns` (the
-  four named at the start of this bullet), and nothing else.
+  `consistency::_graph_fingerprint` and `sdk::_index_gate_read` (the three named at the start
+  of this bullet), and nothing else. ⛔ `sdk::_write_capture_turns` WAS a fourth until `#14552`,
+  which changed its row build to spell the vector through an `embedding`-named local — so the
+  regex now explains its membership and the AST arm does not. The pin that reads this
+  sentence redded on exactly that, which is the standard it exists for.
   ⚠️ "Every module discovery walks" is not every module in `tortoise/`: the walk SKIPS `tortoise/embeddings.py` on purpose (the
   seam primitives are not write paths), and two functions there use exactly this form —
   `stamp_journal_embedding` (`payload["embedding"] = vec`) and `_drop_journalled_embedding`
@@ -1206,6 +1211,26 @@ _DECLARATIONS: tuple[tuple[str, WriterClass], ...] = (
             "`recognised_producer` entry above reaches a vector THROUGH this function",
             "#10541",
             stores=NO_LIVE_VECTOR,  # renders the clause; the CALLER's `MERGE` names the label
+        ),
+    ),
+    (
+        # ⛔ THE `#14220` LANDING SHIPPED THIS WRITER WITH NO DECLARATION (#14483). The census's
+        # discovery is deliberately OVER-INCLUSIVE at the NAME level and says so, so it credits
+        # any function that produces a vector; a seam carrying a PARSER therefore arrives with no
+        # class at all, and DoD row 2 is held at PARTIAL while a writer's class and label are
+        # unknown. Declared here rather than teaching the census to guess between a parser and a
+        # writer — the register is the product's home for "named, accepted exception" (#11085).
+        "tortoise.embed_seam::_external_rows",
+        WriterClass(
+            EXEMPT,
+            "`tortoise/embed_seam.py::_external_rows` PICKS THE VECTOR TABLE out of an external "
+            "embedding provider's answer and returns `list[list[float]]` — a response PARSER. "
+            "Its own body issues no store and names no graph label: every row it returns is "
+            "handed back to `ExternalBacking.encode`, and from there to the seam's caller, so "
+            "the value never reaches a graph write from this function (#14220 landed it as a "
+            "writer with no declaration; #14483 is that red)",
+            "#14483",
+            stores=NO_LIVE_VECTOR,  # its only assignment is the return list it builds
         ),
     ),
 )

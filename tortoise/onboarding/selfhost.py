@@ -422,10 +422,12 @@ def observe_selfhost_write(*, decision_observed: bool = False,
         if node is None:
             # The node is ABSENT and the step writes below create it on write.
             # Go through the same seam the seed uses first, so fork='self' is
-            # pinned: a create-on-write birth leaves `fork` unset, and because
-            # `fork` is set-once (`ON CREATE SET`) a later successful init
-            # cannot repair it — the node would stay forked-less forever and
-            # the fork card would render on the mode that must never show it
+            # pinned: a create-on-write birth leaves `fork` unset, and this
+            # init fragment is CREATE-ONLY (`MERGE … ON CREATE SET`), so a
+            # LATER init cannot repair it — only an explicit `write_fork` can,
+            # and only while the Organization is open and not `compact`
+            # (#14907 stage 6). Without the seed the node would be born
+            # forked-less on the mode that must never show the fork card
             # (#2007). Idempotent no-op when the node exists.
             ensure_selfhost_onboarding(sdk)
         observed = list(_WRITE_OBSERVED_STEPS)

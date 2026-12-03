@@ -27,6 +27,12 @@ from typing import Any, Callable, Optional  # noqa: UP035
 
 from mcp.types import ToolAnnotations
 
+# #14033: the caller-facing predictability block is owned by the recogniser module
+# (`tortoise/state_intent.py`, stdlib-only — so this import cannot cycle). The
+# SERVED text and the routing test read the same string; see `ROUTING_NOTE`'s own
+# note on why it is not served from a docstring.
+from tortoise.state_intent import ROUTING_NOTE
+
 
 @dataclass(frozen=True)
 class RestSpec:
@@ -297,41 +303,18 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         # the route from the registry-derived set while the surface still
         # claimed it.
     ),
-    ToolDefinition(
-        name="tortoise_query",
-        id="surface.query",
-        description="Query points by pointKind and/or property filters — structural exact-match "
-                    "retrieval for known shapes (Epic #888: paginated_query + query_points_by_tag "
-                    "merged in). BOTH the structural read and the `tag=` arm return at most `limit` "
-                    "rows — default 100, or 20 when you page (`offset=`/`page=`) without an explicit "
-                    "`limit`. The RESPONSE is what is bounded (and a truncated answer is not "
-                    "distinguishable from a complete one): on the structural read, walk "
-                    "offset=/limit= — or 1-based page= — until hasMore is false when you need "
-                    "every row; a bare `limit=` bounds the answer but gives you no "
-                    "hasMore/total. On the `tag=` arm that walk is NOT lossless yet — its "
-                    "accessor has no total order (#5346/#11062) — so treat a walked tag as "
-                    "approximate, not as the complete set. The `tag=` read itself "
-                    "still scans the whole tagged population before slicing, so a very large tag "
-                    "can still be slow. "
-                    "include_retracted=True surfaces tombstones. For "
-                    "semantic relevance use tortoise_search; for a single known ID use "
-                    "tortoise_get_point.",
-        risk="read",
-        http_policy=True,
-        # #10602: `query` → `paginated_query`. The un-paginated path used to call
-        # `sdk.query`, which has no LIMIT in its Cypher (`MATCH (n:Point) WHERE …
-        # RETURN properties(n)`), so `tortoise_query(kind="statement", limit=3)`
-        # returned the whole 15,708-row label and blew the 10 s transport wait
-        # bound with `-32009`. The bound now reaches the accessor that APPLIES a
-        # limit; `sdk.query` is no longer on this tool's path. No tool was
-        # added, removed or renamed — this is the declared binding corrected to
-        # match the handler the AST guard reads.
-        sdk_method="_paginated_query",
-    ),
+    # ⛔ `tortoise_query` ARCHIVED in #11609 lane P12 (batch `b12-last-three`).
+    # Its two retired pointers (`tortoise_paginated_query`,
+    # `tortoise_query_points_by_tag`) now name `tortoise_search_knowledge(mode=…)`
+    # directly, which runs the SAME accessors the door bound to
+    # (`_paginated_query` / `_query_points_by_tag`), so no caller lands on a name
+    # that no longer resolves. Code: `archive/mcp-tools/b12-last-three/
+    # tortoise_query.py`; reason: `tools/bridge_table.py` `REMOVED_IN_LAST_THREE`.
     ToolDefinition(
         name="tortoise_paginated_query",
         id="surface.paginated_query",
-        description="DEPRECATED (Epic #888) — thin alias for tortoise_query(offset=, limit=). "
+        description="DEPRECATED (Epic #888) — thin alias for "
+                    "tortoise_search_knowledge(mode='full_text', offset=, limit=). "
                     "Kept for one release; will be removed in the next release — migrate now.",
         risk="read",
         http_policy=True,
@@ -457,8 +440,9 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name="tortoise_query_points_by_tag",
         id="surface.query_points_by_tag",
-        description="DEPRECATED (Epic #888) — thin alias for tortoise_query(tag=). "
-                    "Returns the raw tag result set (incl. tombstones). It takes no "
+        description="DEPRECATED (Epic #888) — the raw-tag equivalent of "
+                    "tortoise_search_knowledge(mode='tag', tag=, include_retracted=True): raw tag "
+                    "rows incl. tombstones, NO terminal-status filter (unlike mode='tag'). It takes no "
                     "offset/page, so a truncated answer cannot be walked — keep that in mind "
                     "above 10000 tagged rows, where it truncates. "
                     "Kept for one release; will be removed in the next release — migrate now.",
@@ -511,9 +495,16 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name="tortoise_search",
         id="surface.search",
+        # ⛔ THE POINTER IN THIS SERVED TEXT MUST RESOLVE (#11609 lane P12 review,
+        # finding 4). It said "for exact structural/filter queries use tortoise_query",
+        # and P12 ARCHIVED that name — it is in neither registry, so the row this text
+        # points at answers `unknown tool`. `tortoise_query`'s own retired forwarders
+        # (`tortoise_paginated_query`, `tortoise_query_points_by_tag`) name this same
+        # container arm, which is why the container is what the sentence names.
         description="Hybrid semantic search — FTS + vector + structural RRF fusion with EP "
                     "confidence annotation. Use when matching by MEANING (natural-language "
-                    "query); for exact structural/filter queries use tortoise_query. "
+                    "query); for exact structural/filter queries use "
+                    "tortoise_search_knowledge(mode='full_text', kind=..., ...). "
                     "Full-scan mode: omit query, set kind → all Points of kind.",
         risk="read",
         http_policy=True,
@@ -1234,16 +1225,13 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         sdk_method="",  # #11609: the SDK method retired into check_confidence(claim_id, include_provenance=True); the handler answers through it
     ),
     # ── Multi-tenancy (#7001) ─────────────────────────────────────
-    ToolDefinition(
-        name="tortoise_org_create",
-        id="surface.org_create",
-        description="Create isolated team graph via FalkorDB select_graph. "
-                    "EXCLUDED from tenant HTTP — provisioning belongs to "
-                    "/internal/provision behind FASTAPI_INTERNAL_KEY.",
-        risk="admin",
-        http_policy=False,
-        sdk_method="_org_create",
-    ),
+    # ⛔ `tortoise_org_create` ARCHIVED in #11609 lane P12 (batch `b12-last-three`).
+    # Account provisioning is not on the MCP (settled 2026-09-22) and the door was
+    # already excluded from tenant HTTP — it answered only a stdio caller, while the
+    # console path (`/internal/provision`) and the approved SDK tenancy block
+    # (`create_memory_graph`, row 29) serve the operation. Code: `archive/mcp-tools/
+    # b12-last-three/tortoise_org_create.py`; recorded reason: `tools/bridge_table.py`
+    # `REMOVED_IN_LAST_THREE`. Do not re-add without reopening that ruling.
     # ── Entity CRUD (ONTOLOGY v2.5) ───────────────────────────────
     ToolDefinition(
         name="tortoise_create_subject",
@@ -1412,7 +1400,15 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
         description="Get any entity by ID, eventId, or url. `type` selects the node kind "
                     "(point | entity | operator | event | session | events | governance), "
                     "dispatching exactly as the retired per-type getters did; omit it to "
-                    "look the entity up by id. The canonical fetch-by-id tool.",
+                    "look the entity up by id. The canonical fetch-by-id tool. "
+                    "type='governance' returns every entity joined to the Subject by an "
+                    "`ownedBy` edge, each row carrying `direction` relative to that "
+                    "Subject (#14852): \"in\" means the edge runs (entity)->(subject) — "
+                    "the DECLARED orientation, so the Subject owns the row; \"out\" "
+                    "means it runs the other way, i.e. the row owns the Subject and the "
+                    "edge is stored against the declaration. Both are returned because "
+                    "an empty list is a positive claim; filter on direction==\"in\" for "
+                    "owned entities only.",
         risk="read",
         http_policy=True,
         sdk_method="get_entity",
@@ -1565,7 +1561,14 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
                     "Relation: performs, produces, uses, memberOf, ownedBy, managedBy, "
                     "about*, related, dependsOn, etc. Operator-less per the reification "
                     "rule (v3.5 §8) — lazy promotion via operator_action when mitigation "
-                    "is needed. Returns {edge, created, nudges}.",
+                    "is needed. Returns {edge, created, nudges}, plus "
+                    "relation_declaration and warnings[] when the packs declare no "
+                    "relation FOR THAT PREDICATE between the two kinds (or only "
+                    "the reverse one) — the edge still lands (#1934, "
+                    "warn-not-block). Read it per PREDICATE, never per pair: a "
+                    "predicate the packs do not declare for those kinds is "
+                    "reported even when OTHER predicates are declared between "
+                    "them.",
         risk="write",
         http_policy=True,
         sdk_method="_create_edge",
@@ -1573,7 +1576,10 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name="tortoise_get_governance",
         id="surface.get_governance",
-        description="Get all entities owned by a Subject.",
+        description="Get all entities joined to a Subject by an `ownedBy` edge, each row "
+                    "carrying `direction` relative to that Subject (#14852): \"in\" = "
+                    "the edge runs (entity)->(subject), the DECLARED orientation, so the "
+                    "Subject owns it; \"out\" = the reverse, so the row owns the Subject.",
         risk="read",
         http_policy=True,
         sdk_method="_get_owned_entities",
@@ -1659,7 +1665,17 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
                     "entry_points = natural-language query → matching entities; "
                     "issue_insight = 'there is more in the graph' for a would-be issue "
                     "(title/body/repo), call BEFORE filing. For a single known id use "
-                    "tortoise_get_entity.",
+                    "tortoise_get_entity.\n\n"
+                    # ⛔ #14033: the state-question routing table is part of the SERVED
+                    # description, on the LIVE door. `mode="hybrid"` forwards to
+                    # `_tortoise_fts_query`, which is where the state router lives, so
+                    # this is the description a caller reads to predict whether their
+                    # ending question will be answered from the ended population. It is
+                    # owned in `state_intent` (a stdlib-only module, so no cycle) and
+                    # served from here rather than from a handler docstring: FastMCP
+                    # uses an explicit `description=` INSTEAD of the docstring, so
+                    # prose in `mcp_server.tortoise_search.__doc__` reaches no caller.
+                    + ROUTING_NOTE,
         # ⛔ maintenance, NOT read: its `full_text` arm delegates to `list_knowledge`,
         # whose `source_reliability` arm reaches the caching `get_source_reliability` —
         # and #4122 refuses a read-only hint over a declared read-through write (the
@@ -1752,7 +1768,15 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
                     "categorised by layer; node_id + include_content = the full "
                     "payload for one Point, every neighbour's text included; query = "
                     "resolve a natural-language query to the node it names, then walk "
-                    "from it. hops bounds the walk (default 2).",
+                    "from it. hops bounds the walk (default 2). Every neighbour from "
+                    "the BFS arm carries the traversed edge: _relationship (its "
+                    "type), _idx, and _from/_to (#14852) — the edge's two endpoint "
+                    "ids in the edge's own order, so which way it runs is readable "
+                    "from the reply and not only from the order the nodes are listed "
+                    "in. _from/_to are orientation-exact at any depth; a direction "
+                    "token would not be, because a depth-2 neighbour's edge is "
+                    "relative to the depth-1 node rather than to the one you asked "
+                    "about.",
         risk="read",
         http_policy=True,
         # Custom handler, REAL binding — see `tortoise_search_knowledge` above.
@@ -2238,7 +2262,6 @@ def get_tool_by_name() -> dict[str, ToolDefinition]:
 GRAPH_ARGUMENT_EXCLUDED: frozenset[str] = frozenset({
     "tortoise_list_graphs",          # the discovery surface — lists them all
     "tortoise_graph_set_recording",  # names its target with `graph_id`
-    "tortoise_org_create",           # provisions the WORKSPACE
     # workspace-level state (sources / onboarding) — see the note above
     "tortoise_manage_sources",
     "tortoise_onboarding_session_recording",
@@ -2265,10 +2288,12 @@ GRAPH_ARGUMENT_EXCLUDED: frozenset[str] = frozenset({
 #:     self-contradiction that asserted a target the call never had (#10084
 #:     review P2, `mcp_server._manage_sources_call_indexes_into_the_default_graph`).
 #:
-#: ⛔ The remaining excluded writers stay SILENT because they write NO graph at
-#: all, and a graph on them would be the wrong-graph claim this feature removes:
-#: `tortoise_org_create` provisions the WORKSPACE, and
+#: ⛔ The remaining excluded writer stays SILENT because it writes NO graph at
+#: all, and a graph on it would be the wrong-graph claim this feature removes:
 #: `tortoise_onboarding_session_recording` flips a control-plane flag.
+#: (`tortoise_org_create` was the second such writer — it provisioned the
+#: WORKSPACE — and left with the `GRAPH_ARGUMENT_EXCLUDED` row it sat in when
+#: #11609 lane P12 archived it.)
 #:
 #: ⛔ #4282 Phase 3.2 removed the other three members this set used to carry
 #: (`tortoise_onboarding_demo_create`, `tortoise_onboarding_seed` and
@@ -2563,7 +2588,10 @@ GROUP_BY_NAME: dict[str, str] = {
     # memory
     "tortoise_create_point": "memory", "tortoise_update_point": "memory",
     "tortoise_update": "memory",
-    "tortoise_get_point": "memory", "tortoise_query": "memory",
+    "tortoise_get_point": "memory",
+    # ⛔ `tortoise_query` left this map in #11609 lane P12 with the registry row it
+    # classifies — its two served aliases below keep their groups, and those are what a
+    # telemetry reader still resolves.
     "tortoise_paginated_query": "memory", "tortoise_query_points_by_tag": "memory",
     "tortoise_delete_point": "memory", "tortoise_delete": "memory",
     "tortoise_delete_knowledge": "memory",
@@ -2647,7 +2675,7 @@ GROUP_BY_NAME: dict[str, str] = {
     "tortoise_file_human_approval": "journal",
     # admin
     "tortoise_status": "admin", "tortoise_health": "admin",
-    "tortoise_org_create": "admin", "tortoise_get_governance": "admin",
+    "tortoise_get_governance": "admin",
     # onboarding
     # #3540 ruling B: the consolidated source-management tool. The two
     # per-source switches it replaces keep their entries (they are RETIRED via
@@ -2725,10 +2753,15 @@ RETIRED_USE_INSTEAD: dict[str, str] = {
     # The destinations come from `tools/bridge_table.py`'s authored Phase-0.1 map, which
     # is the finer-grained record where the two disagree: `tortoise_issue_insight` goes to
     # `search_knowledge`, and `tortoise_list_graphs` / `_namespaces` / `_topics` go to the
-    # tenancy block and to `list_knowledge` respectively — so those four are NOT retired
-    # here. `tortoise_check_structure` is not retired either, and for a different reason:
-    # it is the one member with a WRAP envelope, so it carries the #8482 failure repair
-    # that a `-> Any` container cannot (see `tortoise_graph_overview`'s docstring). `docs/product/canonical-mcp-tools.md` describes them as absorbed transitively
+    # tenancy block and to `list_knowledge` respectively. ⛔ All four are RETIRED at this
+    # head, in the batch that made each destination live: `issue_insight` in #11609 lane P6,
+    # `list_graphs` in lane P7, `list_namespaces` in lane P11, and `list_topics` with it
+    # (`tortoise_list_knowledge(kind="topic")`). `tortoise_check_structure` was the last of
+    # this family to go: it was held longest because it is the one member with a WRAP
+    # envelope, so it carried the #8482 failure repair a `-> Any` container could not — and
+    # it retired in lane P11, the batch that made `_row_section_envelope` build that same
+    # envelope at the container boundary (see `tortoise_graph_overview`'s docstring).
+    # `docs/product/canonical-mcp-tools.md` describes them as absorbed transitively
     # through `overview`; the authored map names where each capability actually lands, and
     # that is the one `tools/mcp_rename_table.py` cross-checks against.
     "tortoise_summarize_structure": 'tortoise_graph_overview(section="structure")',
@@ -2744,16 +2777,16 @@ RETIRED_USE_INSTEAD: dict[str, str] = {
     # GitHub's own `DeprecatedToolAliases` states the same limit). A member retires
     # only in the batch that lands the container covering it, so no pointer ever
     # names a replacement that does not exist.
-    # ⛔ SIX of this family's members are DELIBERATELY NOT retired here, and the reason is
-    # the one #10914 recorded for `tortoise_check_structure`: `search_sessions`,
-    # `suggest_entry_points`, `list_batches`, `list_namespaces`, `diary_read` and
-    # `expand_relationships` all declare a LIST envelope (`-> list[dict]`), which is what
-    # carries the #8482 failure repair. Their containers return `Any`, so retiring the door
-    # before the container declares an envelope would move that repair off the advertised
-    # path — a `_safe` failure payload the array schema cannot carry. They are covered by
-    # their containers TODAY (the handler answers through the container) and retire in the
-    # batch that gives the container a declared envelope. Pinned in
-    # `tests/test_11609_read_containers.py::TestWrapEnvelopeDoorsStayLive`.
+    # ⛔ SIX of this family's members were DELIBERATELY NOT retired at the time this block
+    # was written, for the reason #10914 recorded for `tortoise_check_structure`:
+    # `search_sessions`, `suggest_entry_points`, `list_batches`, `list_namespaces`,
+    # `diary_read` and `expand_relationships` all declare a LIST envelope (`-> list[dict]`),
+    # which is what carried the #8482 failure repair, and their containers return `Any`.
+    # ⛔ THEY ARE NO LONGER LIVE: #11609 lane P11 retired all six FORWARD, in the batch that
+    # made the reason false by applying `_row_section_envelope` at the containers' list
+    # arms — the hand-built envelope is what carries the repair now. The property is
+    # asserted on the wire (not inferred from the doors' existence) by
+    # `tests/test_11609_read_containers.py::TestTheContainersCarryTheEnvelope`.
     # ⛔ `tortoise_issue_insight` and `tortoise_session_context` USED to sit above, held by
     # "retiring the registry entry deletes its REST route with it". That reason was
     # MEASURED FALSE (#11609 lane P4, `docs/architecture/11609-STRUCTURAL-BLOCKERS.md`
@@ -2839,10 +2872,12 @@ RETIRED_USE_INSTEAD: dict[str, str] = {
     "tortoise_recall":
         'tortoise_check_confidence(recall=True, query=..., mode="state", '
         'min_confidence=..., limit=...)',
-    # ⛔ `tortoise_expand_relationships` is NOT retired here either: it declares a LIST
-    # envelope (`-> list[dict]`) and so carries the #8482 repair, which a `-> Any`
-    # container cannot. Its handler already answers through the container
-    # (`include_content=True`); the name retires with the container's envelope.
+    # ⛔ `tortoise_expand_relationships` retires HERE, in the batch that gave
+    # `explore_connections` the list envelope (#11609 lane P11). Its handler already
+    # answered through the container (`include_content=True`); what held it was that
+    # the container was `-> Any`, so a list came back as a bare text block where the
+    # door shipped `{"result": [...]}` — the #10085 shape. `_row_section_envelope`
+    # at the container boundary closes exactly that, so the reason is now false.
     "tortoise_entity_profile": 'tortoise_explore_connections(node_id, hops=...)',
     "tortoise_traverse": 'tortoise_explore_connections(node_id, hops=...)',
     "tortoise_review_connections": 'tortoise_review_link_candidates(kind="connections", mode=...)',
@@ -2851,14 +2886,25 @@ RETIRED_USE_INSTEAD: dict[str, str] = {
     # read-tier tool; the container keeps that arm and says so.
     "tortoise_get_source_reliability": 'tortoise_list_knowledge(kind="source_reliability", url=...)',
     # Tier 2 — the entry's own description already named its replacement.
-    "tortoise_paginated_query": "tortoise_query(offset=..., limit=...)",
+    # ⛔ #11609 lane P12 RE-POINTED THIS PAIR because `tortoise_query` is ARCHIVED, so a
+    # pointer naming it would land on a name that no longer resolves. Both now name the
+    # container ARM that runs the very accessor the door ran, plus the discriminator that
+    # selects it: `mode="full_text"` is `list_knowledge(kind="claim")` →
+    # `sdk._paginated_query(skip=offset, limit=limit)` — the identical path
+    # `tortoise_query(offset=, limit=)` took on its structural arm, so the walk survives.
+    "tortoise_paginated_query":
+        'tortoise_search_knowledge(mode="full_text", offset=..., limit=...)',
     # #11057 review F3: the walk, not the bare read. `tortoise_query(tag=...)`
     # caps its RESPONSE at the un-paginated default and answers a plain list with
     # no `hasMore`/`total`, so pointing a retired-tool caller at it lands them on a
     # truncated answer they cannot distinguish from a complete one — the #8447 §1
     # shape the alias's own `Migrate to:` text repudiates 1000 lines away. The
     # paged form is the only destination that can be walked to the whole population.
-    "tortoise_query_points_by_tag": "tortoise_query(tag=..., offset=..., limit=...)",
+    # #11609 lane P12: `mode="tag"` keeps BOTH halves — the paged page
+    # (`{results,total,hasMore}`) and the accessor (`_query_points_by_tag`) the tag door
+    # ran, so the walk survives the archive of `tortoise_query`.
+    "tortoise_query_points_by_tag":
+        'tortoise_search_knowledge(mode="tag", tag=..., offset=..., limit=...)',
     # #12948 review F1: these two pointed at `tortoise_index_files`, which THIS batch
     # also retires — so the pointer resolved to a retired name and dead-ended in two
     # hops, the rule `TestEveryPointerResolvesInOneHop` states and neither test covered
@@ -2998,19 +3044,23 @@ RETIRED_USE_INSTEAD: dict[str, str] = {
     # that are safe to take, which is a much smaller set than "every live name
     # absent from the 27-target":
     #
-    # ⛔ EVERY other read door this wave could have retired is protected by a
-    # RECORDED DECISION above, and none of them is retired here:
+    # ⛔ EVERY other read door this wave could have retired was protected by a
+    # RECORDED DECISION above, and none of them retired HERE — every one of them has since
+    # retired in the batch that made its reason FALSE:
     #
     #   · `search_sessions`, `suggest_entry_points`, `list_batches`,
     #     `list_namespaces`, `diary_read`, `expand_relationships` — the SIX the
     #     READ batch left live on purpose. Each declares `-> list[dict]`, the array
     #     envelope that carries the #8482 `_safe` failure repair; their containers
-    #     return `Any`, so retiring the door moves that repair off the advertised
-    #     path. Pinned by
-    #     `tests/test_11609_read_containers.py::TestWrapEnvelopeDoorsStayLive`.
-    #     They retire in the batch that gives the container a declared envelope.
+    #     returned `Any`, so retiring a door would have moved that repair off the advertised
+    #     path. ⛔ RETIRED in #11609 lane P11, the batch that closed that gap:
+    #     `_row_section_envelope` builds `{"result": [...]}` at each container's list arm,
+    #     so the repair is on the container's wire and the door is free to go. The property
+    #     is pinned at the container by
+    #     `tests/test_11609_read_containers.py::TestTheContainersCarryTheEnvelope`.
     #   · `check_structure` and `calibrate_summary` — the same envelope reason
-    #     (`list[dict]`, no `rest_spec`), stated at #10914 and #12951.
+    #     (`list[dict]`, no `rest_spec`), stated at #10914 and #12951. ⛔ RETIRED with the
+    #     six above in #11609 lane P11.
     #   · `issue_insight` and `session_context` — RETIRED in #11609 lane P6, the batch
     #     that ACTED on lane P4's measurement that this reason was FALSE: the only thing
     #     that would derive a route from a `rest_spec` (`FastAPIRouterAdapter.register_all`)
@@ -3026,6 +3076,8 @@ RETIRED_USE_INSTEAD: dict[str, str] = {
     #     `rest_spec` (`GET /v1/search`) is a recorded CELL for a route that exists
     #     independently, and lane P4 measured the coupling FALSE (§1.5) — so "it has a
     #     REST route" is NOT a second reason, and removing that cell would not gate it.
+    #     ⛔ RETIRED in #11609 lane P11 with the six + the two above; its `rest_spec` cell
+    #     STAYS on the retired row as the record that the route exists independently.
     #   · `query` — the paged destination two ALREADY-retired pointers name
     #     (`paginated_query`, `query_points_by_tag`), and the UNION envelope the
     #     #8482 sweep's shrinkage floor measures alone at this head (the second,
@@ -3066,12 +3118,17 @@ RETIRED_USE_INSTEAD: dict[str, str] = {
     #     #9660 ruling keeps: it is the container the two names above retire INTO, which is
     #     why it stays on this side of the line.
     #
-    # The seven below are the residue: `-> dict`, no `rest_spec`, no envelope
+    # The ONE below is the residue: `-> dict`, no `rest_spec`, no envelope
     # repair, and a destination arm that exists and delegates to the very method
-    # the door calls. ⛔ THEY ARE THE RETIRED SEVEN, NOT A SUM TO ADD TO THE HELD ONES: the
-    # `·` bullets above already enumerate every name that stays live, and a retired name is
-    # not one of them. The HELD names above are 17 of the 17 live names off the 27-target —
-    # if you find a live name that is not on the target and not in that list, the list is
+    # the door calls. ⛔ IT IS A RETIRED ROW, NOT A SUM TO ADD TO THE HELD ONES: the
+    # `·` bullets above enumerate every name that STAYS live (or records that it left), and
+    # a retired name is not one of them. The name that remains HELD at this head is ONE of
+    # the live names off the 27-target — `tortoise_ingest` (no MCP destination exists) — and
+    # `tortoise_query` / `tortoise_org_create` LEFT it in #11609 lane P12, each by ARCHIVE
+    # (`archive/mcp-tools/b12-last-three/`).
+    # ⛔ The two tables in `tests/test_11609_door_retirement.py` are what pin that population
+    # (`PROTECTED` is now EMPTY; `NO_CONTAINER_YET` holds the one name above). If you
+    # find a live name that is not on the target and not in those tables, the tables are
     # incomplete and that name is NOT safe to retire. (The earlier form of this sentence read
     # "the names above PLUS these seven are 17 of the 17 live names" — it printed 17, but it
     # folded the seven RETIRED rows INTO that 17, implying the held bullets above add up to 10
@@ -3080,9 +3137,12 @@ RETIRED_USE_INSTEAD: dict[str, str] = {
     # (It was 25 before the #11609 P1, P2 and P6 waves left it there, with their arms:
     # `create_point`/`diary_write` in P1, `compute_confidence`/`recall` in P2, the
     # `rest_spec` pair and the DELETE pair in P6 — 25 -> 23 -> 21 -> 19 -> 17, one pair per
-    # unit. ⛔ THIS BLOCK STILL SAID 21 AND STILL LISTED BOTH P6 PAIRS AS HELD after #13626
-    # merged, which is why `tests/test_11609_door_retirement.py`'s population check (17/10/7)
-    # and this prose disagreed on `main` — #13626 review ISSUE 2.)
+    # unit. P7 then took FIVE, and lane P11 took the last NINE (the envelope category):
+    # 17 -> 12 -> 3. ⛔ THIS BLOCK ONCE SAID 21 AND LISTED BOTH P6 PAIRS AS HELD after #13626
+    # merged, which is why `tests/test_11609_door_retirement.py`'s population check
+    # (17/10/7) and this prose disagreed on `main` — #13626 review ISSUE 2. The same drift
+    # hit the held-door count at lane P11, so the number above is now stated WITH the wave
+    # that moved it.)
     # ⛔ ONE HOP to a live name in every pointer (GitHub's own
     # `DeprecatedToolAliases` states the limit: aliases are not transitive).
     # Arguments are named where dropping one changes the operation — `type=` and
@@ -3185,6 +3245,64 @@ RETIRED_USE_INSTEAD: dict[str, str] = {
     # HTTP tenant filter that is the reason it is a section rather than an SDK
     # read — so "no container row yet" is false, and the door retires forward.
     "tortoise_list_graphs": 'tortoise_graph_overview(section="graphs")',
+    # ── #11609 lane P11 — the LAST NINE envelope doors retire forward ──
+    #
+    # Every one of these was held by the SAME reason: it declares `-> list[dict]`, so
+    # it ships `{"result": [...]}` (FastMCP's `x-fastmcp-wrap-result` envelope), and
+    # its container is annotated `-> Any`, so the container's list arm shipped a bare
+    # text block with NO `structuredContent` (#10085, measured through a connector as
+    # `{"text": "[\"org_…\"]"}`). Retiring the door first would have moved a caller
+    # from a structured reply to an opaque one — the silent shape change those doors
+    # existed to prevent.
+    #
+    # ⛔ THE ENABLING CHANGE IS AT THE CONTAINER, NOT IN THIS MAP. Each container now
+    # runs its result through `_row_section_envelope` (`mcp_server.py`), which wraps a
+    # LIST exactly as FastMCP wraps a wrap-annotated tool and returns a MAPPING
+    # untouched — so the list arms ship the retired door's own bytes, every already-dict
+    # arm keeps its shape, and no customer-visible `structuredContent` re-wrap occurs.
+    # That is why this batch needs no `list[dict] | dict` annotation and therefore no
+    # surface approval: the approval gate was written for the RE-WRAP, and there is none.
+    #
+    # Arguments are named wherever the container RENAMES one — `agent_name` → `agent` and
+    # `last_n` → `limit` on the diary, `kind_filter` → `kind` on entry points,
+    # `point_id` → `node_id` on the relationship walk — because a pointer that drops a
+    # renamed argument either raises `TypeError` for the migrating caller or silently
+    # widens the read. `mode=`/`kind=`/`section=`/`calibrate=` are the containers' OWN
+    # discriminators (bridge table Part A) and every pointer resolves in ONE hop.
+    "tortoise_search":
+        'tortoise_search_knowledge(query=..., kind=..., limit=..., entity_type=..., '
+        'order_by=..., min_confidence=..., threshold=..., relationship_filter=..., '
+        'traversal_path=...)',
+    "tortoise_search_sessions":
+        'tortoise_search_knowledge(mode="sessions", query=..., agent=..., topics=..., '
+        'after=..., before=..., limit=..., offset=...)',
+    "tortoise_suggest_entry_points":
+        'tortoise_search_knowledge(mode="entry_points", query=..., limit=..., kind=...)',
+    "tortoise_list_batches": 'tortoise_list_knowledge(kind="batch", limit=...)',
+    # ⛔ `list_knowledge(kind="namespace")`, NOT `graph_overview(section="namespaces")`,
+    # although the door's own handler reaches `sdk.graph_overview("namespaces")` and that
+    # section ALSO wraps its list today. Two reasons, both recorded artifacts: the authored
+    # Phase-0.1 destination in `tools/bridge_table.py` `DESTINATION` names
+    # `list_knowledge`, and `tools/mcp_rename_table.py` treats a pointer that disagrees with
+    # it as a FINDING (`DISAGREEMENTS`), which the pinned empty set would red on. Reaching
+    # the same body is not the test — agreeing with the map that decides where the
+    # capability lands is.
+    "tortoise_list_namespaces": 'tortoise_list_knowledge(kind="namespace")',
+    # ⛔ `limit=10`, NOT `limit=...`: THE DEFAULT IS PART OF THE MIGRATION. The door's
+    # `last_n` default was 10 and the container's `limit` default is 20 (`mcp_server.py`),
+    # which the SDK forwards as `_diary_read(last_n=limit)`. A caller who migrates without
+    # naming the argument therefore gets TWICE the rows the door gave it — the same "silently
+    # widens the read" class the paragraph above names, riding the DEFAULT rather than the
+    # rename. Naming the value keeps the absorbed read byte-identical, and
+    # `tests/test_11609_door_retirement.py::TestThePointerIsCallableAtTheContainer::
+    # test_a_renamed_argument_keeps_the_door_default` derives it from the retired door's own
+    # signature, so the pointer and the door cannot drift apart.
+    "tortoise_diary_read":
+        'tortoise_list_knowledge(kind="diary", agent=..., limit=10, wing=...)',
+    "tortoise_expand_relationships":
+        'tortoise_explore_connections(node_id, include_content=True, hops=...)',
+    "tortoise_check_structure": 'tortoise_graph_overview(section="structure_check")',
+    "tortoise_calibrate_summary": 'tortoise_check_confidence(calibrate=True)',
 }
 
 

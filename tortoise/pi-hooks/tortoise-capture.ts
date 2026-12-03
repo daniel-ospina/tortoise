@@ -1,4 +1,4 @@
-// tortoise-hook-version: 29
+// tortoise-hook-version: 38
 // tortoise-capture — the in-repo Pi capture extension (#3575, #1727 T1).
 //
 // The `tortoise-hook-version` marker above is the install-contract generation
@@ -53,6 +53,34 @@
 // ("reinstall"), never as `modified-artifact` ("local edit"). Both halves of the
 // Pi seam move together — `contract_version_for("pi")` grades them as ONE
 // contract.
+// Generation 35 (#15002): the two defects the owner read off his own pane.
+// (1) STATUS AND DIAGNOSTIC LINES NO LONGER GO TO THE CONSOLE when an
+// interactive UI is bound — every `log()`/`warn()` now routes to
+// `ctx.ui.setStatus` (the footer) plus `<spool-parent>/capture-status.log`, on a
+// CHANGE only and rate-limited. `console.log` was never an inert log channel
+// here: in an INTERACTIVE session nothing redirects it — `dist/main.js` calls
+// `takeOverStdout()` only when `appMode !== "interactive"` — so the write lands
+// on the same terminal Pi's TUI is drawing on, which is why an extension's
+// console lines interleaved with the editor. The output guard behind the
+// redirect (`dist/core/output-guard.js::takeOverStdout()`, which rewrites
+// `process.stdout.write` onto **stderr**) governs the OTHER mode: a headless run
+// (`pi -p`) binds no UI, so its console channel is stderr — the log stream a lane
+// captures. No message is deleted — failures are shown in the footer and
+// recorded on disk.
+// (2) THE RECOVERY SWEEP RESOLVES THE CLI — `spawn("tortoise")` was a bare PATH
+// lookup, so on a box whose CLI is only `python -m tortoise` (no console script)
+// it raised ENOENT and recorded `cli_missing` forever, leaving the crash/kill
+// recovery backstop INERT. `resolveTortoiseCli` resolves through the same SHAPE
+// of chain the repo's own shell hooks use (`tortoise/claude-hooks/session-turn.sh`),
+// adapted for a seam installed at `<home>/.pi/agent/extensions/`: a usable
+// `$TORTOISE_CLI` → `tortoise` on PATH → the checkout a SHELL-hook install recorded
+// in `<home>/.tortoise/hook-src-dir` (a `pi` install writes none, #4680), then
+// `$TORTOISE_SRC_DIR` (its `.venv/bin/tortoise`
+// first, then `$PYTHON_BIN` / `python3` / `python` with `-m tortoise` and that
+// checkout as cwd). It resolves a candidate that EXISTS and is EXECUTABLE — it
+// does not run a probe (see the boxed contract on the function), so a candidate
+// that starts and cannot run reports its own non-zero exit and one that cannot
+// exec reports `cli_unrunnable`. It never marks a spool entry terminal.
 // Generation 24 (#13039): the capture half's bytes move ONLY so the pair can
 // share one contract number — the behaviour change is entirely in
 // `tortoise-volunteer.ts` (the per-turn READ seam), which `contract_version_for
@@ -293,13 +321,14 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmdirSync,
   renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
-import { basename, dirname, join, resolve as resolvePath } from "node:path";
+import { basename, delimiter, dirname, join, resolve as resolvePath } from "node:path";
 import { spawn } from "node:child_process";
 
 // ── Constants ─────────────────────────────────────────────────────────────
@@ -466,6 +495,74 @@ export const COHORT_COST_CAP_CODE = "cohort_cost_cap";
 /** Every 402 category this client can name. */
 const REFUSAL_CODES = [QUOTA_EXCEEDED_CODE, COHORT_COST_CAP_CODE] as const;
 
+/**
+ * #14350 (D1): the server's machine-readable CAPACITY category
+ * (`hosted_api._CAPTURE_CAPACITY_CODE`).
+ *
+ * ⛔ Why this category is special. Every other refusal here is a verdict about
+ * the ENTRY — its harness is malformed, its org is out of quota, the network
+ * failed — and so it is charged to the entry's `attempts`. A capacity refusal is
+ * a verdict about the BOX, in the same instant, for every entry: the server is
+ * running `_CAPTURE_MAX_IN_FLIGHT` captures right now. Charging it to the entry
+ * is what turned a 908-entry backlog into `attempts` 10–17 — one saturated pass
+ * charged EVERY pending entry, and exponential backoff then pushed most of them
+ * hours out, so the head stopped falling while every surface reported a drain in
+ * progress (#14342 §7.3).
+ */
+export const CAPTURE_CAPACITY_CODE = "capture_capacity_saturated";
+
+/**
+ * #14350: the drain claim — ONE drainer per spool, across BOTH legs.
+ *
+ * The spool directory is shared by this leg and the Python CLI, and both drain
+ * it: every `session_start` fires one, `agent_end` another, shutdown a final
+ * flush, and `tortoise session drain` can be run by hand. N concurrent drains
+ * POST into ONE server ceiling of 8 captures, which is the self-feeding shape
+ * #14342 starts from. The claim is the exclusion; `tortoise/drain_claim.py`
+ * states the protocol (atomic create via `link`, a lease, three staleness rules)
+ * and the Python leg implements the same file. **Anything that changes here must
+ * change there**: a divergence is invisible — each leg would take its own claim
+ * — and it would restore the defect silently.
+ */
+export const DRAIN_CLAIM_FILE = "drain.claim";
+
+/**
+ * #14350: how long a claim stays valid without a refresh — from the transport,
+ * not from comfort. The longest step between refreshes is ONE POST, bounded by
+ * `REQUEST_TIMEOUT_MS` (10 s) plus `CONFIRM_READ_TIMEOUT_MS` on the refusal path
+ * plus local work; the Python drain uses 120 s for the same bound and the two
+ * legs must agree or one would steal the other's live claim.
+ */
+export const DRAIN_CLAIM_TTL_MS = 120_000;
+
+/**
+ * The claim's on-disk format version — MIRRORS `tortoise.drain_claim.CLAIM_VERSION`.
+ *
+ * It is not decoration: `claimIsStale` stales out a record carrying any other
+ * value, because a format this build does not know must never be interpreted by
+ * today's semantics (the whole point of a version field, and the trait that was
+ * missing when review found it read nowhere).
+ *
+ * ⛔ v2 = the timestamps are MILLISECONDS, which is what THIS leg always wrote.
+ * v1 was written in SECONDS by the Python leg, so each leg read the other's live
+ * claim as long expired and STOLE it — two drainers, the exact defect the claim
+ * removes (found in review; measured across processes against the real
+ * predicate). Bumping the version is what makes a surviving v1 record SAFE: it is
+ * unattributable (rule 1) rather than misevaluated by a factor of 1000.
+ */
+export const DRAIN_CLAIM_VERSION = 2;
+
+export interface DrainClaimRecord {
+  version: number;
+  token: string;
+  leg: string;
+  pid: number;
+  host: string;
+  boot_id?: string;
+  started_at: number;
+  expires_at: number;
+}
+
 export interface CaptureConfig {
   apiUrl: string;
   apiKey: string;
@@ -517,6 +614,385 @@ export const _CREDENTIAL_MODE_WARNED = new Set<string>();
  *  machine without it warns ONE time instead of on every session start. */
 export const CANDIDATE_CLIS = ["tortoise"];
 let _SWEEP_UNAVAILABLE_WARNED = false;
+/** The in-flight sweep children, so shutdown/drain can tell when their handlers
+ *  (which call `warn`) have run — a real child outlives the row that spawned it. */
+const _liveSweepChildren = new Set<{ on(ev: string, cb: () => void): unknown }>();
+
+// ── The CLI the sweep runs (#15002, defect 2) ─────────────────────────────
+//
+// `spawn("tortoise")` is a PATH lookup and nothing else. On a box where the
+// `tortoise` console script was never installed — a repo checkout, a `uv run`,
+// any developer machine whose CLI is `python -m tortoise` — the spawn raises
+// ENOENT, the seam records `cli_missing`, and the crash/kill recovery backstop
+// is INERT while the health line keeps saying so. That is the standing state
+// this resolver closes.
+//
+// ⛔ IT IS NOT A PORT OF THE SHELL HOOKS' CHAIN, and saying so would be a lie a
+// maintainer would act on. It is the same SHAPE, with two deliberate
+// divergences, both stated at the rung they apply to:
+//   * `$TORTOISE_CLI` is an input HERE ONLY — no shell hook reads it (they all
+//     ASSIGN `$TORTOISE_BIN`, which is why that name is not an input here), and
+//   * the recorded `hook-src-dir` is tried BEFORE `$TORTOISE_SRC_DIR`, the
+//     reverse of `session-turn.sh`, because this seam is installed under
+//     `~/.pi/agent/extensions/` where `$HOME` is not a checkout.
+// `$PYTHON_BIN` is honoured because the hooks honour it as an interpreter
+// override.
+//
+// ⛔ WHAT IT DOES AND DOES NOT MEASURE. It resolves a candidate that EXISTS and
+// is EXECUTABLE; it does not run the candidate. Probing "does this interpreter
+// import the package" (`tortoise/claude-hooks/session-start.sh`'s
+// `_tortoise_py_qualifies`, the #4848 rule "EXISTENCE IS NOT USABILITY") would
+// mean a blocking python spawn on the `session_start` path this seam is careful
+// to keep cheap (see the `setImmediate` in the handler) — so the probe is NOT
+// done here, and the honest consequence is named instead: a candidate that
+// starts and then cannot import reports its own non-zero exit, and one that
+// cannot exec at all reports `cli_unrunnable` (never `cli_missing`, which would
+// send the operator to install a script they already have).
+//
+// ⛔ It never marks spool entries terminal to make the numbers look better.
+// Nothing here touches the spool.
+export const TORTOISE_CLI_ENV_KEYS = ["TORTOISE_CLI"] as const;
+export const TORTOISE_SRC_DIR_ENV = "TORTOISE_SRC_DIR";
+/** The interpreter override the shell hooks honour as `PYTHON_BIN`; supported
+ *  here too, so one escape hatch works for both seams. */
+export const PYTHON_BIN_ENV = "PYTHON_BIN";
+/** The record a SHELL-hook install writes
+ *  (`hook_install.record_hook_src_dir_for_install`) — Claude/Cursor/Codex only.
+ *  A `pi` install has no shell-hook layout, so it writes NOTHING here
+ *  (`get_layout_optional("pi") is None`, the #4680 ruling); on a Pi-only box the
+ *  record is absent and `$TORTOISE_SRC_DIR` is the way in. */
+export const HOOK_SRC_DIR_RELPATH = join(".tortoise", "hook-src-dir");
+
+/** A CLI invocation the sweep can spawn: `argv[0]` plus any prefix args. */
+export interface TortoiseCli {
+  argv: string[];
+  /** Working directory for a `-m` invocation (the checkout the package is in). */
+  cwd?: string;
+  kind: "path" | "module";
+  /** Which candidate won — recorded so a diagnosis names the resolution. */
+  source: string;
+  /**
+   * The resolved target is a Windows batch shim and `argv` is its ComSpec wrap
+   * (`[comspec, "/d", "/s", "/c", shim]`). The spawn site MUST then build ONE
+   * pre-quoted command line and pass `windowsVerbatimArguments: true` — see
+   * `sweepSpawnArgs`. Flagged explicitly rather than sniffed from `argv`, so a
+   * future wrap shape cannot silently stop matching the spawn.
+   */
+  batch?: boolean;
+}
+
+interface ResolveCliSeams {
+  home?: string;
+  /** `PATH` split on the platform delimiter. */
+  pathVar?: string;
+  isExecutable?: (p: string) => boolean;
+  /** Overrides the existence check for `<dir>/tortoise/__init__.py`. */
+  isModuleDir?: (p: string) => boolean;
+  /** Called when an explicit override was set but is not usable, so the caller
+   *  can record that it was IGNORED rather than silently obeyed or dropped. */
+  onReject?: (key: string, value: string) => void;
+  /** `process.platform`, so the Windows shape of a console script is testable on
+   *  a POSIX box. */
+  platform?: NodeJS.Platform;
+  /** The `PATH` list separator; `;` on Windows. */
+  delimiter?: string;
+}
+
+/** Windows has no execute bit: libuv reports `0o666` (or `0o444` read-only) for
+ *  a perfectly runnable `tortoise.exe`, so an exec-bit test there rejects EVERY
+ *  candidate — including `$TORTOISE_CLI` — and the backstop records
+ *  `cli_missing` forever. That is the #15002 symptom this resolver exists to
+ *  remove, so the platform decides what "executable" means: existence on win32
+ *  (as `cmd` does), the exec bit elsewhere. */
+function _defaultExecutable(p: string, platform: NodeJS.Platform = process.platform): boolean {
+  try {
+    // A REGULAR file on EVERY platform, not merely something with an executable
+    // bit: a `tortoise` DIRECTORY (a checkout on PATH is the natural way to get
+    // one) passes a mode-only test, and `_which` would then STOP there — pinning
+    // rung 2 to something `execvp` cannot start and never reaching a working
+    // `tortoise` later on PATH, so the recovery backstop went inert on a box that
+    // HAS the CLI. `spawn("tortoise")`, which this chain replaced, skipped
+    // non-regular files for exactly that reason.
+    //
+    // win32 additionally has no exec bit (libuv reports 0o666 for a runnable
+    // `.exe`), so there existence IS the test — see the platform note above.
+    const st = statSync(p);
+    return st.isFile() && (platform === "win32" || (st.mode & 0o111) !== 0);
+
+  } catch {
+    return false;
+  }
+}
+
+/** The names a console script can have on this platform. POSIX: the bare name.
+ *  win32: `pip` installs an `entry_points` console script as `name.exe` (and
+ *  `npm`-style launchers as `name.cmd`), and `spawn("tortoise")` — what this
+ *  resolver REPLACED — let libuv resolve those through `PATHEXT`. Probing them
+ *  is what keeps a Windows box working. */
+function _cliNames(name: string, platform: NodeJS.Platform): string[] {
+  return platform === "win32" ? [name, `${name}.exe`] : [name];
+}
+
+/** Names a win32 console script can ALSO have, and that `spawn` refuses to run
+ *  directly: Node's `process_wrap.cc` returns `UV_EINVAL` for any `IsWindowsBatchFile`
+ *  target (`IsWindowsBatchFile` matches an `.cmd`/`.bat` extension) — it requires a
+ *  shell, deliberately, because CreateProcess would otherwise run a batch file it
+ *  was handed. `npm`-installed shims are exactly these, and the bare `spawn("tortoise")`
+ *  this resolver replaced let CreateProcess resolve them, so probing them is only
+ *  honest if we also run them the way Windows requires. */
+function _batchNames(name: string, platform: NodeJS.Platform): string[] {
+  return platform === "win32" ? [`${name}.cmd`, `${name}.bat`] : [];
+}
+
+/** Run a batch shim through `ComSpec`, which is what `spawn` demands — never
+ *  `shell: true`, which would re-quote the argv we control.
+ *
+ *  ⛔ `process.env.ComSpec` is deliberately NOT read here. The caller already
+ *  hands a `{...process.env, ...deps.env}` view, so reaching for the REAL
+ *  environment again was both redundant and unsealed: it made the resolver
+ *  read the developer's box through a seam that is supposed to be hermetic,
+ *  and it made one suite row host-dependent (green on POSIX, red on every
+ *  Windows host, where `ComSpec` is always set). */
+function _wrapBatch(file: string, platform: NodeJS.Platform, env: Env): string[] {
+  if (platform !== "win32" || !/\.(cmd|bat)$/i.test(file)) return [file];
+  const comspec = String(env.ComSpec || env.COMSPEC || "cmd.exe");
+  return [comspec, "/d", "/s", "/c", file];
+}
+
+/** The resolution object for a candidate, wrapped when it is a batch shim. */
+function _resolved(
+  file: string,
+  platform: NodeJS.Platform,
+  env: Env,
+  source: string,
+  extra: { cwd?: string } = {},
+): TortoiseCli {
+  const argv = _wrapBatch(file, platform, env);
+  return {
+    argv,
+    kind: "path",
+    source,
+    ...(argv.length > 1 ? { batch: true } : {}),
+    ...extra,
+  };
+}
+
+/** One token of a verbatim Windows command line.
+ *
+ *  `cmd.exe` treats `&|<>^()` as operators OUTSIDE quotes and literally INSIDE
+ *  them, so quoting is what makes an ordinary path (`C:\Program Files\…`, a
+ *  store under `C:\Users\John Smith\…`) safe.
+ *
+ *  ⛔ THERE IS NO WAY TO PUT A LITERAL `"` IN A QUOTED CMD TOKEN. `cmd.exe` has no
+ *  backslash escape — it toggles on `"` — so `\"` would END the quoted run and
+ *  every `&`/`|` after it would become a command separator: a session id carrying a
+ *  quote would be a shell injection inside the owner's process, not an argument.
+ *  The caller therefore REFUSES such a token (`_batchTokensRepresentable`) rather
+ *  than pretending to escape it. A Windows path cannot contain one, so this is
+ *  about the one token that is not a path.
+ *  ⚠️ `%` and `!` are still expanded inside quotes — pre-existing behaviour for
+ *  every token here, and unchanged by this seam. */
+function _cmdQuote(token: string): string {
+  if (!/[\s&|<>^()]/.test(token)) return token;
+  return `"${token}"`;
+}
+
+/** Can every token be represented in a `cmd.exe` command line at all?
+ *
+ *  A token containing `"` cannot (see `_cmdQuote`), and NEITHER can one containing
+ *  a newline (the command line ends there). An EMPTY token cannot either: it joins
+ *  to nothing, so the argument list SHIFTS and the following token is read as its
+ *  value. The sweep refuses the batch path in every such case and records why,
+ *  instead of building a line whose parse differs from what we intended — the
+ *  fail-open shape every other seam in this file refuses. */
+function _batchTokensRepresentable(tokens: string[]): boolean {
+  return tokens.every((t) => t.length > 0 && !/["\r\n]/.test(t));
+}
+
+/** The batch shim's full command line, wrapped in the ONE pair of quotes that
+ *  `cmd.exe /s` is documented to strip.
+ *
+ *  ⛔ WHY NOT JUST PASS THE SHIM AS AN ARGV ELEMENT. `cmd.exe`'s quote rules
+ *  (`cmd /?`): with `/S`, rule 1 (the preservation rule) NEVER applies and rule
+ *  2 always does — "if the first character is a quote character … strip the
+ *  leading character and remove the LAST quote character on the command line".
+ *  Node quotes ONLY the elements that need it, so a shim path containing a
+ *  space becomes the first quoted token and `/s` deletes its leading quote and
+ *  whatever the last quote on the line happened to close — the child then fails
+ *  to start and the Windows backstop goes inert, the exact #15002 symptom this
+ *  rung exists to remove. `/s` is only safe when EVERYTHING below it is ONE
+ *  pre-quoted string, which is why the whole line is built here and the spawn
+ *  passes `windowsVerbatimArguments: true` so Node does not re-quote it.
+ *  (This is the shape `cross-spawn` — the de-facto implementation of this
+ *  problem — settled on; Node's own docs avoid `/s` altogether.) */
+function _verbatimCmdLine(tokens: string[]): string {
+  return `"${tokens.map(_cmdQuote).join(" ")}"`;
+}
+
+/** The argv the sweep spawn is called with, given the resolved CLI and the
+ *  sweep's own arguments (`store-sync --no-spool --cursor-dir …`).
+ *
+ *  Pure and exported so the quoting is verifiable on a POSIX host: the whole
+ *  point of the fix is the STRING `cmd.exe` will parse, which no `argv`-shape
+ *  assertion can see. */
+export function sweepSpawnArgs(cli: TortoiseCli, tail: string[]): string[] | null {
+  // ⛔ `argv.slice(1)` IS the module rung's `-m tortoise` prefix. Dropping it
+  // spawns `python store-sync --no-spool …`, which cannot start on exactly the box
+  // #15002 was filed about (a checkout with no console script): the sweep records
+  // `exit_1` forever and the backstop is inert — the original defect, back under a
+  // green tree. The end-to-end row cannot see it, because a console script's prefix
+  // is `[]`.
+  if (!cli.batch) return [...cli.argv.slice(1), ...tail];
+  const shim = cli.argv[cli.argv.length - 1];
+  const tokens = [shim, ...tail];
+  if (!_batchTokensRepresentable(tokens)) {
+    // Fail CLOSED and say so: a token we cannot represent would produce a command
+    // line whose parse differs from our intent (a quote ends the quoted run and the
+    // next `&` becomes a separator). `null` — not an empty array — because the
+    // caller must be able to tell REFUSED from "nothing to run", and a caller that
+    // spawned an empty argv would start a bare `cmd.exe`.
+    return null;
+  }
+  return [...cli.argv.slice(1, -1), _verbatimCmdLine(tokens)];
+}
+
+function _which(
+  name: string,
+  pathVar: string,
+  isExecutable: (p: string) => boolean,
+  platform: NodeJS.Platform = process.platform,
+  sep: string = delimiter,
+  names: string[] = _cliNames(name, platform),
+): string | null {
+  for (const dir of pathVar.split(sep)) {
+    if (!dir) continue;
+    for (const candidateName of names) {
+      const candidate = join(dir, candidateName);
+      if (isExecutable(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolve the `tortoise` CLI the recovery sweep should run, or `null`.
+ *
+ * Pure apart from the filesystem probes the seams inject, so the whole chain is
+ * testable on a fixture without spawning anything.
+ */
+export function resolveTortoiseCli(
+  env: Env = typeof process === "undefined" ? {} : process.env,
+  seams: ResolveCliSeams = {},
+): TortoiseCli | null {
+  const home = seams.home ?? homedir();
+  // `deps.env` is the CREDENTIAL seam (`resolveConfig`'s input), and the suite
+  // injects it hermetically — without PATH. The CLI lookup is about the actual
+  // machine, so an injected env that carries no PATH must not blind it.
+  const pathVar = seams.pathVar
+    ?? (String(env.PATH ?? "") || String(process.env.PATH ?? ""));
+  // The platform decides what a console script looks like and what "executable"
+  // means: win32 has no exec bit and its scripts carry `.exe`/`.cmd`.
+  const platform = seams.platform ?? process.platform;
+  const sep = seams.delimiter ?? (platform === "win32" ? ";" : delimiter);
+  const isExecutable = seams.isExecutable ?? ((p: string) => _defaultExecutable(p, platform));
+  const isModuleDir = seams.isModuleDir
+    ?? ((p: string) => existsSync(join(p, "tortoise", "__init__.py")));
+
+
+  // 1. An EXPLICIT override wins WHEN IT IS USABLE. It is validated, not taken
+  //    at its word: a stale or typo'd value that shadowed a perfectly good
+  //    `tortoise` on PATH would turn a working box's backstop inert (review
+  //    finding 1 on cycle 3 of #15019). A value that fails the check falls
+  //    THROUGH to PATH, so the operator's override can never be worse than not
+  //    setting it — and the rejection is recorded so the resolution says why.
+  //
+  //    ⛔ `TORTOISE_BIN` is NOT an input. Every shell hook ASSIGNS it
+  //    (`TORTOISE_BIN="$(command -v tortoise || true)"` then re-resolves), so an
+  //    ambient value is a leftover from some other shell, not a request; the
+  //    only override this seam honours is `TORTOISE_CLI`.
+  for (const key of TORTOISE_CLI_ENV_KEYS) {
+    const explicit = String(env[key] ?? "").trim();
+    if (!explicit) continue;
+    if (isExecutable(explicit)) {
+      // A `.cmd`/`.bat` override is a batch target too: `spawn` refuses one
+      // (`UV_EINVAL`, `IsWindowsBatchFile`), so the rung a Windows operator is MOST
+      // likely to use — their `npm` shim — would record `cli_unrunnable` and leave
+      // the backstop inert, while the identical file on `PATH` was handled.
+      return _resolved(explicit, platform, env, `$${key}`);
+    }
+    // Ignored, not obeyed: say so where the operator will look.
+    seams.onReject?.(key, explicit);
+  }
+
+  // 2. The console script on PATH — the pre-existing behaviour, unchanged.
+  //
+  //    ⛔ DIRECTORY-MAJOR, like `cmd.exe` and libuv: every name is tried in the
+  //    FIRST directory before the second directory is looked at. Scanning all
+  //    directories for `.exe` and only then all directories for `.cmd` would let a
+  //    stale `…\Python\Scripts\tortoise.exe` later on `PATH` beat a freshly
+  //    installed `%APPDATA%\npm\tortoise.cmd` earlier on it — the sweep would run a
+  //    CLI the operator does not have first, and a pre-`store-sync` one leaves the
+  //    backstop inert while a working CLI sits on `PATH`.
+  for (const name of CANDIDATE_CLIS) {
+    const names = [..._cliNames(name, platform), ..._batchNames(name, platform)];
+    const found = _which(name, pathVar, isExecutable, platform, sep, names);
+    if (found) return _resolved(found, platform, env, `PATH:${found}`);
+  }
+
+  // 3. The checkout the installer recorded, then `$TORTOISE_SRC_DIR` LAST —
+  //    the reverse of the shell hooks' order on purpose: from an installed
+  //    extension `../..` is `$HOME`, so an ambient `TORTOISE_SRC_DIR` pointing
+  //    at a half-built tree must not shadow the checkout that installed us.
+  const recorded = (() => {
+    try {
+      const text = readFileSync(join(home, HOOK_SRC_DIR_RELPATH), "utf-8").trim();
+      return text || "";
+    } catch {
+      return "";
+    }
+  })();
+  const dirs = [recorded, String(env[TORTOISE_SRC_DIR_ENV] ?? "").trim()];
+  for (const dir of dirs) {
+    if (!dir || !isModuleDir(dir)) continue;
+    // 3a. A venv console script inside the checkout still beats an interpreter.
+    //     win32 venvs put it in `Scripts/`, with an extension — the same probe
+    //     the PATH rung uses, or a Windows checkout resolves to nothing.
+    const venvDirs = platform === "win32" ? ["Scripts"] : ["bin"];
+    for (const sub of venvDirs) {
+      for (const candidateName of [..._cliNames("tortoise", platform), ..._batchNames("tortoise", platform)]) {
+        const venvBin = join(dir, ".venv", sub, candidateName);
+        if (isExecutable(venvBin)) {
+          return _resolved(venvBin, platform, env, `module-dir:${venvBin}`);
+        }
+      }
+    }
+    // 3b. `python -m tortoise` from the checkout: `-m` puts the CWD on
+    //     `sys.path`, so no PYTHONPATH is needed.
+    //     The interpreter order is the venv's own, then `$PYTHON_BIN` (the
+    //     remedy the shell hooks' recovery text prescribes), then PATH — so a
+    //     box whose `python3` is too old has a documented way out that does not
+    //     require a console script.
+    const venvPy = platform === "win32"
+      ? join(dir, ".venv", "Scripts", "python.exe")
+      : join(dir, ".venv", "bin", "python");
+    const envPy = String(env[PYTHON_BIN_ENV] ?? "").trim();
+    const python = isExecutable(venvPy)
+      ? venvPy
+      : envPy && isExecutable(envPy)
+        ? envPy
+        : _which("python3", pathVar, isExecutable, platform, sep)
+          ?? _which("python", pathVar, isExecutable, platform, sep);
+    if (python) {
+      return {
+        argv: [python, "-m", "tortoise"],
+        cwd: dir,
+        kind: "module",
+        source: `module-dir:${dir}`,
+      };
+    }
+  }
+  return null;
+}
 
 /**
  * #5109 (the capture-hook half): say so when a credential store is
@@ -538,8 +1014,10 @@ let _SWEEP_UNAVAILABLE_WARNED = false;
  * * It NEVER prints the credential — the path and the mode only. A warning
  *   that quotes what it warns about would write the secret into the very
  *   transcript this issue is about.
- * * It goes to **stderr** (`warn`), never stdout: a Pi extension's stdout is
- *   its log channel, and this is a hazard hint, not a capture event.
+ * * It goes to **stderr** (`warn`), never stdout — and since this seam's `warn`
+ *   now routes to the footer/record rather than the console (#15002), the point
+ *   stands: this is a hazard hint, not a capture event, and it must never land
+ *   in an interactive pane.
  * * It cannot fail the command. A store we cannot `stat` is not this check's
  *   business — credential resolution already succeeded by reading it.
  */
@@ -1354,12 +1832,59 @@ export interface FlushSummary {
    *  bounded pass lost nothing, and what tells the caller to continue. */
   remaining: number;
   /** #2100: why the pass stopped early. Absent on a pass that reached the end. */
-  stopped?: "attempts" | "budget" | "quota";
+  stopped?: "attempts" | "budget" | "quota" | "capacity" | "claim";
   /** #2100: the quota refusal this pass hit, if any (402 / `quota_exceeded`).
    *  A quota-blocked box is a NAMED state (`capture: BLOCKED`), not a growing
    *  silent backlog of per-item deferrals. */
   quota?: QuotaRefusal;
+  /** #14350 (D1): this pass did NOT run because another drainer holds the
+   *  spool's claim (`tortoise.drain_claim` / `drain.claim`). The correct answer
+   *  for the second of two concurrent drains: every entry it would have
+   *  attempted is still on the spool and the HOLDER is working the same list. */
+  heldByClaim?: boolean;
+  /** #14350: the operator line naming who holds the claim (leg + pid). */
+  claimHolder?: string;
+  /** #14350: the pass STOPPED because it no longer held the claim (a peer took
+   *  it over after our refresh was missed). Recorded rather than thrown: the
+   *  correct response — stop being the second drainer — has already happened. */
+  lostClaim?: boolean;
+  /** #14350: the claim could not be CREATED (an unwritable spool root), so this
+   *  pass ran WITHOUT the cross-process exclusion. Never a silent state. */
+  claimUnavailable?: boolean;
+  /** ⛔ WHICH unclearable thing made the exclusion unavailable, when one did.
+   *  The Python leg carries the same field (`FlushSummary.claim_unavailable_reason`)
+   *  and the operator line prints it instead of a hard-coded guess: the old text
+   *  said "the spool root is not writable" for a NON-EMPTY DIRECTORY at the claim
+   *  path too, which is a false diagnosis of a real fault (#14423 cycle-7 review,
+   *  P1 — the Pi leg had no such cause at all). */
+  claimUnavailableReason?: string;
+  /** ⛔ Whether THIS pass HELD the drain claim, so a pass that attempts NOTHING
+   *  still clears a stale `claim_unavailable` fact. `attempted > 0` is not a
+   *  proxy: a pass over an empty or backoff-only spool holds the claim, attempts
+   *  nothing, and is exactly the pass that must clear it (#14423 cycle-8 review).
+   *  The Python leg passes the same thing explicitly.
+   *
+   *  ⛔ IT LIVES ON THE PASS SUMMARY, NOT ON `CaptureStatus` (#14480 review, F3):
+   *  `status.json` never carries it, so declaring it on the durable record
+   *  advertised a per-pass field no pass ever writes — and left
+   *  `claim_unavailable`'s own doc block attached to the wrong field. */
+  claimHeld?: boolean;
+  /** #14350: the CAPACITY refusal that ended this pass, if any. Nothing was
+   *  charged to the entry's `attempts` and no backoff was armed — that is the
+   *  difference between this and a per-entry deferral, and it is what keeps the
+   *  head monotone. */
+  capacity?: CapacityRefusal;
   discarded: DiscardRecord[];
+}
+
+/** The server's CAPACITY refusal, as the client can name it (#14350). */
+export interface CapacityRefusal {
+  status: number;
+  /** The server's machine-readable category, when its body carries one. */
+  code?: string;
+  /** The server's own `Retry-After` seconds, when its body carries one. */
+  retry_after?: number;
+  detail?: string;
 }
 
 /** The server's quota refusal, as the client can name it (#2100). */
@@ -1396,6 +1921,16 @@ export interface CaptureStatus {
   detail?: string;
   /** Entries queued when the state was recorded (advisory, never the authority). */
   queued?: number;
+  /** ⛔ The last pass ran WITHOUT the one-drainer claim, and here is what stopped
+   *  it from taking one. DURABLE on purpose, and decorated onto whatever state the
+   *  pass earned: a pass that ran unclaimed may have filed nothing, so no other
+   *  rule in `recordOutcome` writes at all, and the reason would reach only stderr
+   *  — which the firing path discards (`nohup … >/dev/null 2>&1 &`). Without this
+   *  field the box reports `capture: OK`/`DRAINING` while N drainers POST into the
+   *  same ceiling (#14423 cycle-7 review, P1). Mirrors the Python leg's
+   *  `claim_unavailable` / `claim_unavailable_reason` fields exactly. */
+  claim_unavailable?: boolean;
+  claim_unavailable_reason?: string;
   updated_at: string;
 }
 
@@ -1499,18 +2034,44 @@ function serialiseTurn(turn: Turn): string {
  * fewer turns than the digest covers while still stamping the entry FILED.
  * Non-conversational roles are excluded at CAPTURE time (`extractTurns`).
  */
-export function readSpoolTurns(dir: string, sessionId: string): Turn[] {
+export const TURNS_OK = "ok";
+export const TURNS_ABSENT = "absent";
+export const TURNS_UNREADABLE = "unreadable";
+
+/** `readSpoolTurns` PLUS why it is empty (#12487).
+ *
+ *  `readSpoolTurns` returns `[]` for an ABSENT log, an EMPTY log and a log it
+ *  could not open — and `writeSpoolEntry` must tell those apart for the same
+ *  reason it must for the meta: "nothing stored" and "stored bytes I could not
+ *  see" cannot share one decision. A RESYNC (see `writeSpoolEntry`'s
+ *  unusable-prior arm) may move a stored log aside, and moving a log this
+ *  process cannot read is a way to hide a conversation from every surface that
+ *  could deliver it. Mirrors `capture_spool._read_turns_state`.
+ */
+export function readSpoolTurnsState(
+  dir: string,
+  sessionId: string,
+): { turns: Turn[]; state: string } {
   const path = logPathFor(dir, sessionId);
   let text: string;
   try {
     text = readFileSync(path, "utf8");
-  } catch {
+  } catch (err) {
     // Absent, or unreadable (EACCES, a DIRECTORY in its place, ELOOP). Returning
     // [] lets `flushSpool` record a `transcript_empty` discard. Throwing here
     // aborted the WHOLE drain loop — one corrupt entry permanently wedged every
     // other session's filing, with no ledger line (the Python twin guards this).
-    return [];
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    return { turns: [], state: code === "ENOENT" ? TURNS_ABSENT : TURNS_UNREADABLE };
   }
+  return { turns: parseSpoolTurns(text), state: TURNS_OK };
+}
+
+export function readSpoolTurns(dir: string, sessionId: string): Turn[] {
+  return readSpoolTurnsState(dir, sessionId).turns;
+}
+
+function parseSpoolTurns(text: string): Turn[] {
   const turns: Turn[] = [];
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
@@ -1554,17 +2115,24 @@ export function readSpoolTurns(dir: string, sessionId: string): Turn[] {
  *  `tests/test_capture_spool.py` (Python leg) and `tortoise-capture.test.ts`
  *  (this leg), in BOTH directions.
  *
- *  Mirrors `capture_spool.list_spool_metas` EXCEPT on non-UTF-8 bytes, and the
- *  exception is stated rather than papered over: Python's decoder raises
- *  `UnicodeDecodeError` (→ corrupt, entry destroyed) while Node's
- *  `readFileSync(…, "utf8")` never throws and substitutes U+FFFD (→ a usable
- *  meta, entry filed). The two legs drain ONE directory, so this is a
- *  pre-existing divergence, NOT something this change introduced — filed
- *  separately rather than widened here. */
+ *  Non-UTF-8 bytes (#12484): Node's `readFileSync(…, "utf8")` never throws — it
+ *  substitutes U+FFFD and this leg FILES the entry — while Python's decoder
+ *  raised `UnicodeDecodeError` and took the corrupt path, DESTROYING it. Both
+ *  legs drain ONE directory, so whichever touched the file first decided
+ *  delivered-vs-destroyed on the same bytes. Python has moved to the same
+ *  RETAINED class this leg's reader implies (a read-class refusal, never a
+ *  destroy). ⚠️ Stated, not claimed: the legs still do not AGREE on filing —
+ *  filing it on the Python side is unsafe, because every read there derives its
+ *  path from the meta's `session_id` and a recovered-with-replacement id would
+ *  address a different file name. What is gone is the DESTRUCTIVE divergence.
+ *
+ *  Mirrors `capture_spool._scan_spool`, including its third element: the stems
+ *  this scan could NOT read (#12483), so the ceilings can count their bytes
+ *  without a second walk of `entries/`. */
 export function listSpoolEntries(
   dir: string,
   opts: { repair?: boolean } = {},
-): { metas: SpoolMeta[]; discards: DiscardRecord[] } {
+): { metas: SpoolMeta[]; discards: DiscardRecord[]; unreadable: string[] } {
   // `repair: false` reads the same files and SKIPS the corrupt ones: no ledger
   // line, no quarantine, no unlink. For a READER that must not mutate the spool
   // it describes — the health line (`spoolHealthLine` → `spoolSaturated`), the
@@ -1579,6 +2147,11 @@ export function listSpoolEntries(
   // it is recorded ONCE per distinct unreadable SET (see the aggregate below)
   // rather than once per file per scan.
   const unreadable: { stem: string; message: string }[] = [];
+  // Stems whose meta was READ but is unusable (not JSON, wrong shape, no
+  // session_id). Separate from `unreadable` because the LEDGER distinguishes
+  // them — but both are entries this scan cannot see through, so both go back to
+  // the callers that must COUNT them (#14347 review, cycle 2, finding 2).
+  const corrupt: string[] = [];
   const root = entriesDir(dir);
   let names: string[];
   try {
@@ -1591,7 +2164,7 @@ export function listSpoolEntries(
     // spool it could not read, with no ledger line — the same silent-empty
     // failure the guard below exists to close. Any other error is recorded.
     if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
-      return { metas, discards };
+      return { metas, discards, unreadable: [] };
     }
     discards.push(
       recordDiscard(dir, {
@@ -1600,7 +2173,7 @@ export function listSpoolEntries(
         detail: `cannot list ${root}: ${err instanceof Error ? err.message : String(err)}`,
       }),
     );
-    return { metas, discards };
+    return { metas, discards, unreadable: [] };
   }
   for (const name of names) {
     if (!name.endsWith(".meta.json")) continue;
@@ -1617,12 +2190,14 @@ export function listSpoolEntries(
       // ENOENT here is a race with another drain's unlink, not a corruption —
       // wrong MOMENT, not wrong bytes. Every errno in this arm is the same
       // class: the entry was not read, so nothing may be concluded about it.
-      if (repair) {
-        unreadable.push({
-          stem: name.replace(/\.meta\.json$/, ""),
-          message: err instanceof Error ? err.message : String(err),
-        });
-      }
+      // Collected whether or not `repair` is on: collecting is not a mutation,
+      // and the health line — which must not mutate — is one of the two readers
+      // that need the stems (#12483). Only the LEDGER RECORD is gated on
+      // `repair`.
+      unreadable.push({
+        stem: name.replace(/\.meta\.json$/, ""),
+        message: err instanceof Error ? err.message : String(err),
+      });
       continue;
     }
     let meta: SpoolMeta | undefined;
@@ -1633,8 +2208,16 @@ export function listSpoolEntries(
       meta = undefined;
     }
     if (!meta || typeof meta.session_id !== "string" || !meta.session_id) {
-      if (!repair) continue;
       const stem = name.replace(/\.meta\.json$/, "");
+      // ⛔ COLLECTED WHATEVER `repair` IS — the same rule the read class above
+      // follows. A corrupt meta is an entry that occupies disk and that
+      // `metas.length` cannot see, so a read-only scan that silently dropped it
+      // UNDER-COUNTED the ceiling it was asked about; that is how the write
+      // path's admission probe, once it stopped repairing, would have lost a
+      // whole class. Collecting is not a mutation; only the recorded line and the
+      // quarantine below are.
+      corrupt.push(stem);
+      if (!repair) continue;
       discards.push(
         recordDiscard(dir, {
           session_id: `unreadable:${stem}`,
@@ -1683,7 +2266,7 @@ export function listSpoolEntries(
   //  enumerate all of them from the ledger — they read the count here and list
   //  `entries/` for the rest. Boundedness is worth that; an unbounded per-entry
   //  ledger is not an audit trail, it is a second problem.
-  if (unreadable.length) {
+  if (unreadable.length && repair) {
     const stems = unreadable.map((u) => u.stem).sort();
     const stamp = stemSetStamp(stems);
     const example = unreadable[0]!.message;
@@ -1718,7 +2301,66 @@ export function listSpoolEntries(
       ),
     );
   }
-  return { metas, discards };
+  // #12483: the stems go BACK to the caller because a retained-unreadable entry
+  // is on disk and in no parsed list — both ceilings would otherwise compute the
+  // spool's size without it (measured: 5,228 bytes held against a 1,000-byte
+  // ceiling, predicate answering False). One scan, both answers. The CORRUPT
+  // class comes back too: it is just as invisible to `metas.length`, and a
+  // read-only probe that dropped it would stop counting what it cannot parse.
+  //
+  // ⛔ AND SO DOES A META-LESS TURN LOG (#14347 review, cycle 3, finding 3). The
+  // writer stores the log BEFORE the meta and `discardEntry` unlinks the meta
+  // FIRST, so an ENOSPC or a failed second unlink leaves a byte-bearing
+  // `<key>.turns.jsonl` with no meta — in neither `metas`, `unreadable` (built
+  // from `.meta.json` names) nor `orphanPaths` (matches only `.orphan`). Nothing
+  // counted it, so BOTH ceilings were blind to bytes on disk. It goes in the
+  // THIRD element (what the ceilings must count that no parsed meta can) and NOT
+  // into `unreadable`, whose ledger record says "cannot read N spool meta(s)" —
+  // an absent meta is not an unreadable one. Mirrors `capture_spool._scan_spool`.
+  const metaStems = new Set(
+    names
+      .filter((name) => name.endsWith(".meta.json"))
+      .map((name) => name.replace(/\.meta\.json$/, "")),
+  );
+  const strayLogs = names
+    .filter((name) => name.endsWith(".turns.jsonl"))
+    .map((name) => name.replace(/\.turns\.jsonl$/, ""))
+    .filter((stem) => !metaStems.has(stem) && fileSize(join(root, `${stem}.turns.jsonl`)) > 0);
+  return {
+    metas,
+    discards,
+    unreadable: [...unreadable.map((u) => u.stem), ...corrupt, ...strayLogs].sort(),
+  };
+}
+
+/** Bytes on disk for entries whose meta this process could NOT read (#12483).
+ *
+ *  A retained-unreadable entry (#11802) has no parsed meta, so it is in neither
+ *  `metas.length` nor `spoolEntryBytes` — and its turn log keeps its live
+ *  `.turns.jsonl` name, so `orphanPaths` does not see it either. Nothing counted
+ *  it, and the BYTE CEILING therefore stopped enforcing: with a 5,000-byte turn
+ *  log beside one filed entry, `entries/` held 5,228 bytes while
+ *  `spoolSaturated(maxTotalBytes: 1000)` returned false — writes kept being
+ *  admitted past the ceiling with no refusal and no `capture: SATURATED`.
+ *
+ *  ⛔ NOTHING HERE IS EVICTABLE, and that is the point. `pruneSpool` may only
+ *  evict FILED entries and orphans; an entry with no readable meta cannot be
+ *  ranked, its delivered-ness is unknowable, and its class is REVERSIBLE (fix
+ *  the access — #10175's rule for a saturated spool with nothing reclaimable).
+ *  So these bytes count toward `total` and never toward the reclaimable credit.
+ *
+ *  `stat` needs no read permission, so an EACCES meta still contributes its size
+ *  — which is the only reason this reading is possible at all. Mirrors
+ *  `capture_spool._unreadable_entry_bytes`.
+ */
+function unreadableEntryBytes(dir: string, stems: string[]): number {
+  const root = entriesDir(dir);
+  let total = 0;
+  for (const stem of stems) {
+    total += fileSize(join(root, `${stem}.meta.json`));
+    total += fileSize(join(root, `${stem}.turns.jsonl`));
+  }
+  return total;
 }
 
 /** Size on disk of one spool entry (meta + turn log). */
@@ -1816,8 +2458,14 @@ function quarantineLog(log: string): string | undefined {
   try {
     unlinkSync(log);
   } catch {
-    // the orphan name holds the bytes; the log name may linger too
+    // leave it in place — better than deleting it; the orphan name holds the
+    // bytes, the log name may linger too
   }
+  // ⛔ THE SUCCESS PATH MUST RETURN THE TARGET (#14347 review, cycle 2,
+  // finding 5). Without it this function returned `undefined` on SUCCESS too, so
+  // an admitted resync recorded "were QUARANTINED to (none) — preserved on disk"
+  // while the `.orphan` sat right there, and the caller's `undefined &&
+  // fileSize > 0` refusal guard passed only by accident of the missing return.
   return target;
 }
 
@@ -2061,16 +2709,27 @@ function boundsStamp(bounds: SpoolBounds): string {
   return `${bounds.maxEntries}:${bounds.maxTotalBytes}`;
 }
 
-/** `(meta-name count, bytes)` from ONE directory listing, PARSING no file.
+/** `(entry count, bytes)` from ONE directory listing, PARSING no file.
  *
  * The write path asks `spoolSaturated` on EVERY turn — synchronously from the
  * `turn_end` hook — and the real predicate `JSON.parse`s every meta (measured
  * 1.4 s at 20 000 entries, the ceiling this PR raises 20x). Both numbers here
- * are UPPER bounds on what `saturatedForMetas` computes (the count is read from
- * names alone, so it can only over-count a spool carrying corrupt metas, and the
- * byte total sums EVERY regular file in `entries/`, so it can only over-count
- * the live entries plus orphans), which makes "under both ceilings here" a proof
- * of "not saturated there".
+ * are UPPER bounds on what `saturatedForMetas` computes, which makes "under
+ * both ceilings here" a proof of "not saturated there".
+ *
+ * ⛔ THE COUNT IS EXACT, AND THAT MATTERS (#14347 review, cycle 4, P1; cycle 5,
+ * P2). The real count is `metas + unreadable + corrupt + strayLogs`
+ * (`listSpoolEntries`'s return). Every `.meta.json` NAME lands in exactly one of
+ * parsed/unreadable/corrupt, so the meta-name count IS the first three terms —
+ * not merely an upper bound on them. The fourth is a byte-bearing
+ * `<key>.turns.jsonl` with no sibling meta: the shape this writer produces when
+ * it stores the log BEFORE the meta and the meta write fails. A count read from
+ * meta names alone cannot see it, so it is added here from the same listing
+ * (`strayStems` minus `metaStems`), and a ZERO-byte log is skipped because the
+ * real count skips it too. Counting it keeps this exit EXACT rather than
+ * declining it: returning `undefined` whenever such a log existed also worked,
+ * but nothing reaps a meta-less log (`pruneSpool` reaps metas and `.orphan`
+ * only), so one abandoned session left every later turn paying the full parse.
  *
  * Returns `undefined` — never a guess — for anything it cannot bound: an
  * unreadable directory, a dirent whose stat fails, or a NON-REGULAR dirent (a
@@ -2083,11 +2742,20 @@ export function cheapSpoolScan(dir: string): { names: number; total: number } | 
     const base = entriesDir(dir);
     let names = 0;
     let total = 0;
+    const metaStems = new Set<string>();
+    const strayStems = new Set<string>();
     for (const entry of readdirSync(base, { withFileTypes: true })) {
       if (!entry.isFile()) return undefined;
-      total += lstatSync(join(base, entry.name)).size;
-      if (entry.name.endsWith(".meta.json")) names += 1;
+      const size = lstatSync(join(base, entry.name)).size;
+      total += size;
+      if (entry.name.endsWith(".meta.json")) {
+        names += 1;
+        metaStems.add(entry.name.slice(0, -`.meta.json`.length));
+      } else if (entry.name.endsWith(".turns.jsonl") && size > 0) {
+        strayStems.add(entry.name.slice(0, -`.turns.jsonl`.length));
+      }
     }
+    for (const stem of strayStems) if (!metaStems.has(stem)) names += 1;
     return { names, total };
   } catch {
     return undefined;
@@ -2357,13 +3025,47 @@ export function writeSpoolEntry(
   const metaPath = metaPathFor(dir, snapshot.sessionId);
   const logPath = logPathFor(dir, snapshot.sessionId);
 
-  let prior: SpoolMeta | undefined;
-  try {
-    prior = JSON.parse(readFileSync(metaPath, "utf8")) as SpoolMeta;
-  } catch {
-    prior = undefined;
-  }
-  const stored = prior ? readSpoolTurns(dir, snapshot.sessionId) : [];
+  // #12487: `prior === undefined` has TWO causes and only one of them is safe
+  // to treat as a fresh session. When the meta is UNUSABLE, the turn log is
+  // still addressable — its path comes from the CALLER's session id, not from the
+  // meta — so the stored turns are read anyway and the decision below is made on
+  // what is actually on disk. Mirrors `capture_spool.write_spool_entry`.
+  const priorRead = readSpoolEntryState(dir, snapshot.sessionId);
+  const prior = priorRead.meta;
+  // ⛔ AN ABSENT META IS NOT AN EMPTY ENTRY (#14347 review, cycle 3, finding 3).
+  // This function writes the LOG first and the meta second, and `discardEntry`
+  // unlinks the meta first — so an ENOSPC (the normal condition on the box this
+  // PR exists for) or a failed second unlink leaves a byte-bearing
+  // `.turns.jsonl` with no meta. Reading that as a fresh session REPLACED the log
+  // with no record and no `.orphan`, and its bytes are none of `metas`,
+  // `unreadable` or `orphanPaths` — so BOTH ceilings were blind to them: exactly
+  // #12483's false PASS, one state over. The log path comes from the CALLER's
+  // session id, so the stored turns are as addressable here as in the UNUSABLE
+  // arm. Mirrors `capture_spool.write_spool_entry`.
+  const strayLogBytes = fileSize(logPath);
+  const metaAbsent = priorRead.state === PRIOR_META_ABSENT;
+  const unusablePrior =
+    priorRead.state === PRIOR_META_UNUSABLE || (metaAbsent && strayLogBytes > 0);
+  // ⛔ `prior === undefined` IS NOT "THE ENTRY IS ON DISK" (#14347 review F2).
+  // In the UNUSABLE arm `prior` is undefined BY DEFINITION while the entry —
+  // meta AND turn log — still occupies bytes. Every question that is really
+  // about disk occupancy (is this write a REPLACEMENT? is the stored content
+  // over `maxEntryBytes`?) must ask THIS. Asking the wrong one counted a growth
+  // of an unreadable entry TWICE, so the writer refused at ~half the byte
+  // ceiling while the health line reported the same spool healthy. Mirrors
+  // `capture_spool.write_spool_entry`.
+  const entryOnDisk = priorRead.state !== PRIOR_META_ABSENT || strayLogBytes > 0;
+  // ONE spelling of "why this prior cannot be used", so no record below can
+  // describe an ABSENT meta as one it "could not read" (the ledger may not lie
+  // in either direction).
+  const priorDesc = metaAbsent
+    ? `the stored meta (${basename(metaPath)}) is ABSENT and a ${strayLogBytes}-byte` +
+      ` turn log (${basename(logPath)}) is the only record of this entry`
+    : `the stored meta (${basename(metaPath)}) could not be read or used`;
+  const storedRead = entryOnDisk
+    ? readSpoolTurnsState(dir, snapshot.sessionId)
+    : { turns: [] as Turn[], state: TURNS_ABSENT };
+  let stored = storedRead.turns;
 
   // #3516 §B: the entry's lane is set-only-when-present, FIRST-WRITER-WINS, and
   // carried forward — NOT `model`'s rule (that one is not carried forward).
@@ -2431,12 +3133,161 @@ export function writeSpoolEntry(
       (t, i) => t.role === snapshot.turns[i].role && t.content === snapshot.turns[i].content,
     );
 
-  const unusableBytes =
-    !extendsStored &&
-    turnLogHasContent(dir, snapshot.sessionId) &&
-    (stored.length === 0 || !logHasCompleteRecords(logPath));
+  let extendsLog = extendsStored;
+  // ⛔ THE LOG AXIS IS NOT NESTED INSIDE THE META AXIS (#14347 review, cycle 3,
+  // finding F1 — the Python twin is `capture_spool.write_spool_entry`).
+  // `storedRead.state` is resolved for EVERY on-disk entry, but its only reader
+  // used to sit inside `if (unusablePrior)` below — so a READABLE meta beside an
+  // UNREADABLE turn log skipped the guard entirely, `stored` was `[]` so
+  // `extendsStored` was false, and the write reached `atomicWrite(logPath,
+  // logText)`. A rename inside a writable directory needs no read permission on
+  // the target, so a mode-`000` log was REPLACED by the snapshot with
+  // `written: true` and NO record at all. That is #11802's rule — a read refusal
+  // is not a corruption, and NOTHING IS DESTROYED — applied one axis over, which
+  // is also the shape the external comparables take for an unreadable SOURCE
+  // (restic: an *incomplete* snapshot, exit 3, never a valid-empty replacement).
+  // So the refusal runs whenever the state is KNOWN, not only when the meta also
+  // failed: refuse, retain, leave the entry byte-identical.
+  if (entryOnDisk && storedRead.state === TURNS_UNREADABLE) {
+    // The record says which of the two files could NOT be read. Both arms share
+    // `DISCARD_META_UNREADABLE` ("the stored state could not be read", retained,
+    // reversible) because a new reason would have to be mirrored into the
+    // retention set and the Python leg for no behavioural gain; the `detail` is
+    // what a reader needs, and it is exact in both arms.
+    const what = unusablePrior
+      ? `${priorDesc} — and that turn log could not be read either`
+      : `the stored turn log could not be read (its meta ${basename(metaPath)} could)`;
+    discards.push(
+      recordRefusal(
+        dir,
+        {
+          session_id: snapshot.sessionId,
+          capture_key: captureKey(snapshot.sessionId, snapshot.turns),
+          reason: DISCARD_META_UNREADABLE,
+          retained: true,
+          detail:
+            `${what}, so this snapshot was REFUSED and the entry left` +
+            " byte-identical: nothing can be concluded about what is on disk," +
+            " and a resync would hide a conversation that some other uid may" +
+            " still be able to deliver",
+        },
+        {
+          stamp: unusablePrior
+            ? `unusable-meta:${snapshot.sessionId}`
+            : `unreadable-turns:${snapshot.sessionId}`,
+        },
+      ),
+    );
+    return { written: false, bytes: spoolEntryBytes(dir, snapshot.sessionId), discards };
+  }
 
-  const logText = extendsStored
+  // The stored turn count this write would QUARANTINE if it is admitted —
+  // resolved before the guards and APPLIED after them (#14347 review F3).
+  let divergentTurns = 0;
+  let divergentBytes = 0;
+  // ⛔ NOTHING ABOUT THE DISPOSITION IS RECORDED YET (#14347 review, cycle 3,
+  // finding 2). The admission guard ~230 lines below can still REFUSE this
+  // write, and a record emitted here asserted what the write DID — "the write
+  // APPENDED N new turn(s)" — for a write that was refused and never happened.
+  // The disposition is CARRIED and recorded on the admitted path, once the write
+  // it describes has actually happened. Mirrors `capture_spool.write_spool_entry`.
+  let unusableDisposition: "append" | "fresh" | undefined;
+  let appendedTurns = 0;
+  if (unusablePrior) {
+    // ⛔ THE WRITE PATH MUST NOT OVERWRITE WHAT IT COULD NOT USE AS A PRIOR
+    // (#12487). Measured on the Python twin (the same code): `written: true` with
+    // no record, the log fell from 6 lines to 1, and
+    // `filed_key`/`attempts`/`next_attempt_at_ms` were wiped — because `stored`
+    // was assumed empty, so `extendsStored` was false and the log was REWRITTEN
+    // from the snapshot alone.
+    //
+    // THREE DISPOSITIONS, decided by what is actually knowable:
+    //  1. THE LOG CANNOT BE READ EITHER — nothing about this entry is known, and
+    //     a resync would MOVE a conversation no surface could then deliver.
+    //     REFUSE; the state is reversible (fix the access) and the entry is left
+    //     byte-identical. This is #12487's own case.
+    //  2. THE SNAPSHOT EXTENDS THE STORED LOG — an append adds only turns that
+    //     were not on disk, so it cannot destroy anything. ADMIT it and write the
+    //     meta fresh (repairing the entry). The retry/filing state is the one
+    //     thing that cannot be carried (it lived in the unreadable meta); the
+    //     server's capture key makes the resulting re-POST idempotent, and the
+    //     alternative — never spooling this live session again — turns one
+    //     corrupt byte into an ongoing silent loss.
+    //  3. THE SNAPSHOT DIVERGES — RESYNC by QUARANTINING the stored log (its
+    //     bytes are PRESERVED for forensics and still counted by the byte
+    //     ceiling) and writing the fresh snapshot. Never an overwrite.
+    //
+    // The record is stamped by SESSION, not by `entries/` state: an admitted
+    // append rewrites the meta, which moves the directory mtime on every turn, so
+    // a per-state stamp would re-record per turn forever (#4714's amplification
+    // class).
+    // (disposition 1 — the log cannot be read either — is enforced ABOVE,
+    // outside this arm: the log axis is an axis, not a sub-case of the meta one.
+    // See `if (entryOnDisk && storedRead.state === TURNS_UNREADABLE)`.)
+    if (extendsLog) {
+      unusableDisposition = "append";
+      appendedTurns = snapshot.turns.length - stored.length;
+    } else {
+      // ⛔ NOTHING IS MOVED YET (#14347 review F3). The guards BELOW can still
+      // REFUSE this write, and a refusal must leave the entry byte-identical.
+      // Quarantining here renamed the stored log BEFORE the decision, so a
+      // REFUSED write had already moved the only addressable copy of the
+      // transcript its own refusal text promised was "kept". The disarm and the
+      // record are deferred to the admitted path; refusing is not a no-op, it
+      // is a mutation. Mirrors `capture_spool.write_spool_entry`.
+      divergentTurns = stored.length;
+      // ⛔ THE GATE IS "THE LOG HAS BYTES", NOT "THE LOG PARSED TO TURNS"
+      // (#14347 review, cycle 2, finding 1). `stored` is the PARSED list, so a log
+      // that HAS bytes but parses to ZERO turns — a torn first append, a foreign
+      // format — left `divergentTurns == 0`, skipped the quarantine entirely and
+      // was OVERWRITTEN by the full-snapshot write: `written: true`, no record, no
+      // `.orphan`. That is #12487's own signature, reintroduced by gating a BYTE
+      // decision on a PARSE result. Mirrors `capture_spool.write_spool_entry`.
+      divergentBytes = fileSize(logPath);
+      stored = [];
+      extendsLog = false;
+      if (divergentBytes === 0) {
+        // ⛔ THE FOURTH STATE — and it is NOT disposition 3 (#14347 review,
+        // cycle 11, finding 2). The meta is unusable and there is NO stored turn
+        // log at all, so nothing diverges and nothing can be quarantined: the
+        // `divergentBytes > 0` quarantine below is skipped, `quarantineNote`
+        // stays undefined, and the write proceeded with NO record — while both
+        // sibling arms RECORD that the entry's retry/filing state could not be
+        // carried ("it lived in the unreadable meta"). Measured on the Python
+        // twin: `written: true, discards: []` and the meta's `filed_key` gone.
+        // No transcript bytes are at risk here (there are none), so the write is
+        // right and the SILENCE is the defect — #4714's amplification class.
+        // Mirrors `capture_spool.write_spool_entry`.
+        unusableDisposition = "fresh";
+      }
+    }
+  }
+
+  // ⛔ THE GATE IS "BYTES THIS WRITE CANNOT USE" — not "is rewriting", and not
+  // "the meta is unreadable" (#14359). TWO arms produce such bytes:
+  //   * the meta is UNUSABLE ... that is `divergentBytes`, computed above; and
+  //   * the meta is READABLE but the log holds bytes the parse could not turn
+  //     into a prior: it PARSED TO ZERO TURNS (a torn first append, a foreign or
+  //     partial format), or it does not END ON A RECORD BOUNDARY, so its torn
+  //     tail's turn is counted in no meta and no reader (#3963).
+  //     ⛔ THIS ARM IS WHY THE GATE CANNOT LIVE ONLY IN THE `unusablePrior` BRANCH.
+  //     `divergentBytes` was computed THERE, so a readable meta skipped the byte
+  //     test entirely, `stored` was empty so `extendsLog` was false, and the
+  //     full-snapshot write REPLACED the stored bytes with no `.orphan`, no
+  //     record and no accounting (measured on the Python twin: 34 stored bytes
+  //     of `{"note": "half-written"}` + `[1, 2, 3]` went to nothing, silently).
+  // ⛔ A DELIBERATE rewrite — a MAX_TURNS window shift, a branch, a compaction —
+  // PARSED its predecessor and is replacing it on purpose. That is NOT this
+  // class, and must not be: keeping a copy there spends a whole log of the byte
+  // ceiling on every turn of a long session, and `pruneSpool` only reclaims
+  // orphans under a ceiling, so that litter then evicts ANOTHER session's FILED
+  // entry to pay for a copy nothing lost.
+  const unusableBytes =
+    divergentBytes > 0 ||
+    (turnLogHasContent(dir, snapshot.sessionId) &&
+      (stored.length === 0 || !logHasCompleteRecords(logPath)));
+
+  const logText = extendsLog
     ? snapshot.turns.slice(stored.length).map(serialiseTurn).join("")
     : snapshot.turns.map(serialiseTurn).join("");
   const appendedBytes = Buffer.byteLength(logText, "utf8");
@@ -2518,7 +3369,7 @@ export function writeSpoolEntry(
   const metaText = `${JSON.stringify(meta, null, 2)}\n`;
   // Size the entry as it will exist AFTER this write: the new meta, plus the
   // existing log when appending (or only the new log when rewriting).
-  const logBytesAfter = extendsStored
+  const logBytesAfter = extendsLog
     ? fileSize(logPath) + appendedBytes
     : appendedBytes;
   const entryBytes = Buffer.byteLength(metaText, "utf8") + logBytesAfter;
@@ -2537,9 +3388,30 @@ export function writeSpoolEntry(
     // reviewer's 1032-byte conversation, destroyed by one oversized turn — the
     // entry is legal and fileable, and all this write needs is to be REFUSED.
     // Mirrors the Python writer's `capture_spool.write_spool_entry`.
-    if (prior) {
+    if (entryOnDisk) {
       const onDisk = spoolEntryBytes(dir, snapshot.sessionId);
       if (onDisk > bounds.maxEntryBytes) {
+        if (prior === undefined) {
+          // On disk and over the bound, but the META cannot be read — so it
+          // cannot be marked terminal either (#14347 review F2, consequence 4).
+          // This used to fall into the FRESH arm below, recording
+          // `retained: false` / `bytes: 0` about an entry that is on disk.
+          discards.push(
+            recordRefusal(dir, {
+              session_id: snapshot.sessionId,
+              capture_key: meta.capture_key,
+              reason: DISCARD_ENTRY_TOO_LARGE,
+              retained: true,
+              detail:
+                `${detail}, and the content already on disk (${onDisk} bytes) is` +
+                ` also over that bound, so this entry can never be filed — and` +
+                ` ${priorDesc}, so it cannot be marked terminal either. The` +
+                " write is REFUSED and the entry left byte-identical (a retained" +
+                " refusal, never a reported loss)",
+            }),
+          );
+          return { written: false, bytes: onDisk, discards };
+        }
         // The stored entry can never be filed: RETAINED and marked terminal,
         // exactly like a permanent HTTP refusal (`quarantineEntry`, #7708). This
         // branch used to be the one place that deleted a PREVIOUSLY SPOOLED
@@ -2608,10 +3480,40 @@ export function writeSpoolEntry(
   // directions: a new entry could cross the byte ceiling on its own, and an
   // EXISTING entry could grow past it with no eviction path at all (measured
   // 3.07x the byte ceiling with an empty ledger — capture-loss residual 6).
+  const replacesSessionId: string | undefined = entryOnDisk
+    ? snapshot.sessionId
+    : undefined;
   if (
     admissionSaturated(dir, bounds, {
       projectedBytes: entryBytes,
-      replacesSessionId: prior ? snapshot.sessionId : undefined,
+      // #14347 review F2: an entry that occupies disk is a REPLACEMENT, whether
+      // or not its meta was readable. `undefined` here counted the entry twice
+      // and inflated the count term by one for a write that adds no entry.
+      replacesSessionId,
+      // …and a REPLACEMENT adds no COUNT either — the count term now CARRIES
+      // the classes that used to be invisible to it (#14347 review, cycle 5,
+      // finding 1). The cycle-2 F4 operand was `prior === undefined`, written
+      // when `saturatedForMetas` counted `metas.length` alone: back then an
+      // entry whose meta could not be read was in NEITHER that list NOR
+      // anything else, so it had to be added by hand. `parsedCount` became
+      // `metas.length + unreadableCount` in the same commit, so the same entry
+      // is now counted by BOTH operands and the write path over-counts by one:
+      // a spool holding one readable plus one read-refused entry at
+      // `maxEntries: 2` reported `draining` and refused the refused entry's own
+      // growth — permanently, because the refusal stamp replays and the
+      // projection only grows.
+      //
+      // The correct question is the POST-WRITE entry count, and it is the same
+      // question whether or not the meta was readable: an entry already on disk
+      // is already in one of the counted classes, so it adds 0; only a session
+      // that is not there at all adds 1.
+      addsEntry: !entryOnDisk,
+      // The bytes this write is about to quarantine are in neither
+      // `entryBytes` nor the replaced entry's size (#14347 review, cycle 2,
+      // finding 3), so without this an admitted resync could land the spool over
+      // the ceiling and the `pruneSpool` on the SAME call would evict the orphan
+      // it had just promised to keep.
+      pendingOrphanBytes: divergentBytes,
       sessionId: snapshot.sessionId,
     })
   ) {
@@ -2626,7 +3528,7 @@ export function writeSpoolEntry(
           detail:
             `spool is at its ceiling (maxEntries=${bounds.maxEntries},` +
             ` maxTotalBytes=${bounds.maxTotalBytes}) with NOTHING evictable —` +
-            ` this ${prior ? "session GROWTH" : "NEW session"} was REFUSED rather` +
+            ` this ${entryOnDisk ? "session GROWTH" : "NEW session"} was REFUSED rather` +
             " than evicting an UNDELIVERED entry; the turns the spool already" +
             " holds are kept, and any newer turn is still in the harness session log",
         },
@@ -2635,46 +3537,78 @@ export function writeSpoolEntry(
         {
           bounds,
           projectedBytes: entryBytes,
-          replacesSessionId: prior ? snapshot.sessionId : undefined,
+          replacesSessionId,
         },
       ),
     );
     return {
       written: false,
-      bytes: prior ? spoolEntryBytes(dir, snapshot.sessionId) : 0,
+      bytes: entryOnDisk ? spoolEntryBytes(dir, snapshot.sessionId) : 0,
       discards,
     };
   }
 
-  // ⛔ THE QUARANTINE GOES HERE — AFTER every refusal, immediately before the
-  // write — and the ORDER is load-bearing, not style. This block used to sit
-  // above the per-entry-bound and saturation refusals, which `return` without
-  // running the restore on the `catch` path: a REFUSED write therefore left
-  // `<key>.meta.json` beside `<key>.turns.jsonl.orphan` and NO turn log, and the
-  // next `flushSpool` read that as the drain's *provably empty* arm — it UNLINKED
-  // the entry and recorded `transcript_empty` two milliseconds after our own
-  // writer moved the bytes aside. A retained torn capture became a deleted one,
-  // which is the exact class the Python leg's ordering closes
-  // (`capture_spool.write_spool_entry`: the entry bound and admission control
-  // both precede the quarantine). Nothing above this line may move bytes.
-  const quarantined = unusableBytes
-    ? (deps.quarantine ?? quarantineLog)(logPath)
-    : undefined;
-  if (unusableBytes && quarantined === undefined) {
-    discards.push(
-      recordDiscard(dir, {
-        session_id: snapshot.sessionId,
-        capture_key: captureKey(snapshot.sessionId, snapshot.turns),
-        reason: DISCARD_WRITE_FAILED,
-        detail: "could not preserve unusable turn-log bytes before rewrite",
-      }),
-    );
-    return { written: false, bytes: spoolEntryBytes(dir, snapshot.sessionId), discards };
+  let quarantineNote: string | undefined;
+  // The ledger may not lie in EITHER direction, so what was quarantined is
+  // described by the arm that produced it: a READABLE meta is never reported as
+  // one that "could not be read or used".
+  const quarantineArm = unusablePrior ? "unusable-meta" : "readable-meta-unusable-bytes";
+  const quarantineDesc = unusablePrior
+    ? priorDesc
+    : `the stored meta (${basename(metaPath)}) is readable but its turn log holds` +
+      " bytes this write cannot use";
+  let quarantined: string | undefined;
+  if (!extendsLog && unusableBytes) {
+    // The note states the BYTES moved aside, so measure BEFORE the rename (an
+    // `.orphan` is no longer at `logPath`), and let a torn-tail log be described
+    // by its parsed turns as well as its bytes.
+    divergentBytes = divergentBytes || fileSize(logPath);
+    divergentTurns = divergentTurns || stored.length;
+    quarantined = (deps.quarantine ?? quarantineLog)(logPath);
+    if (quarantined === undefined && fileSize(logPath) > 0) {
+      discards.push(
+        recordRefusal(
+          dir,
+          {
+            session_id: snapshot.sessionId,
+            capture_key: meta.capture_key,
+            reason: DISCARD_META_UNREADABLE,
+            retained: true,
+            detail:
+              `${quarantineDesc}, and its stored turn log could not be moved aside` +
+              ` (${divergentTurns} parsed turn(s) still at ${basename(logPath)}) —` +
+              " so this snapshot was REFUSED and the entry left byte-identical:" +
+              " writing it would overwrite the very turns this path exists to" +
+              " preserve",
+          },
+          { stamp: `${quarantineArm}-unquarantinable:${snapshot.sessionId}` },
+        ),
+      );
+      return { written: false, bytes: spoolEntryBytes(dir, snapshot.sessionId), discards };
+    }
+    // ⛔ THE RECORD IS CARRIED, NOT EMITTED (#14347 review, cycle 3, finding 2):
+    // it says the entry WAS rewritten, and the write below can still fail — a
+    // write failure must not leave that claim on the ledger. It is emitted after
+    // the write, under its OWN stamp, because this disposition and the append one
+    // are two different EVENTS about one session and the shared stamp suppressed
+    // the second (a session that appends on turn N and diverges later had its
+    // quarantine record swallowed, leaving the earlier "APPENDED … and
+    // overwrote nothing" as the ledger's account of turns that had left the
+    // queue). The stored log is described by BOTH its bytes and its parsed
+    // turns: the gate is the bytes, so a byte-bearing/zero-parse log must not
+    // report "the stored 0 turn(s) were quarantined" about 22 bytes.
+    quarantineNote =
+      `this snapshot diverges from the stored log, so the stored turn log` +
+      ` (${divergentBytes} byte(s), ${divergentTurns} parsed turn(s)) was QUARANTINED to` +
+      ` ${quarantined === undefined ? "(none)" : basename(quarantined)}` +
+      " — preserved on disk for forensics and still counted against the byte" +
+      " ceiling — and the entry was rewritten from this snapshot; the" +
+      " retry/filing state could not be carried forward";
   }
 
   try {
     const writeAtomic = deps.atomicWrite ?? atomicWrite;
-    if (extendsStored) {
+    if (extendsLog) {
       // fsync the append: this is the path holding the MOST RECENT turns, and a
       // power loss (not just a process kill) must not drop them.
       const fd = openSync(logPath, "a", 0o600);
@@ -2713,16 +3647,80 @@ export function writeSpoolEntry(
     }
     // A filesystem failure (full disk, read-only home) is a LOSS — record it
     // with a reason rather than returning an empty discard list (the silent
-    // drop this issue exists to remove).
+    // drop this issue exists to remove). When the quarantine already ran its
+    // bytes are STILL PRESERVED, and that fact must survive into the ledger too.
+    const errText = err instanceof Error ? err.message : String(err);
     discards.push(
       recordDiscard(dir, {
         session_id: snapshot.sessionId,
         capture_key: meta.capture_key,
         reason: DISCARD_WRITE_FAILED,
-        detail: err instanceof Error ? err.message : String(err),
+        detail: quarantineNote === undefined ? errText : `${errText}; ${quarantineNote}`,
       }),
     );
     return { written: false, bytes: 0, discards };
+  }
+
+  // ⛔ THE DISPOSITION RECORD IS EMITTED HERE — AFTER THE WRITE IT DESCRIBES
+  // (#14347 review, cycle 3, finding 2). Emitted above the admission guard, a
+  // saturated spool returned `[<"the write APPENDED N new turn(s)">,
+  // <spool_saturated refusal>]` for a write that never happened; emitted before
+  // `atomicWrite`, a failed write left "the entry was rewritten" standing. Each
+  // disposition carries its OWN stamp: they share `(session_id, reason)`, and the
+  // dedupe key is that pair plus the stamp, so one stamp made the second
+  // disposition's record a suppressed repeat of the first. Mirrors
+  // `capture_spool.write_spool_entry`.
+  if (unusableDisposition === "append") {
+    discards.push(
+      recordRefusal(
+        dir,
+        {
+          session_id: snapshot.sessionId,
+          capture_key: meta.capture_key,
+          reason: DISCARD_META_UNREADABLE,
+          retained: true,
+          detail:
+            `${priorDesc}; the write APPENDED ${appendedTurns} new turn(s)` +
+            " and overwrote nothing; the entry's retry/filing state could not be" +
+            " carried forward (it lived in the unreadable meta), so the entry may" +
+            " re-POST once",
+        },
+        { stamp: `unusable-meta-append:${snapshot.sessionId}` },
+      ),
+    );
+  } else if (unusableDisposition === "fresh") {
+    discards.push(
+      recordRefusal(
+        dir,
+        {
+          session_id: snapshot.sessionId,
+          capture_key: meta.capture_key,
+          reason: DISCARD_META_UNREADABLE,
+          retained: true,
+          detail:
+            `${priorDesc}; the entry had NO stored turn log, so there was` +
+            " nothing to append to or quarantine; the meta was rewritten from the" +
+            " snapshot and the entry's retry/filing state could not be carried" +
+            " forward (it lived in the unreadable meta), so the entry may re-POST" +
+            " once",
+        },
+        { stamp: `unusable-meta-fresh:${snapshot.sessionId}` },
+      ),
+    );
+  } else if (quarantineNote !== undefined) {
+    discards.push(
+      recordRefusal(
+        dir,
+        {
+          session_id: snapshot.sessionId,
+          capture_key: meta.capture_key,
+          reason: DISCARD_META_UNREADABLE,
+          retained: true,
+          detail: `${priorDesc}; ${quarantineNote}`,
+        },
+        { stamp: `unusable-meta-diverge:${snapshot.sessionId}` },
+      ),
+    );
   }
 
   // Post-write prune: keep the spool inside BOTH ceilings, oldest first. Never
@@ -2833,7 +3831,7 @@ export function pruneSpool(
   bounds: SpoolBounds = DEFAULT_BOUNDS,
 ): DiscardRecord[] {
   const discards: DiscardRecord[] = [];
-  const { metas } = listSpoolEntries(dir);
+  const { metas, unreadable } = listSpoolEntries(dir);
   const orphans = orphanPaths(dir);
   const entryBytes = entryBytesBySession(dir, metas);
   const ranked = metas
@@ -2849,22 +3847,82 @@ export function pruneSpool(
       return compareAge(a.meta, b.meta);
     });
 
-  let count = metas.length;
+  // #14347 review, cycle 6, finding 2: this scan REPAIRS, so a CORRUPT meta is
+  // already unlinked and its log already renamed to `.orphan` by the time we get
+  // here — that stem is in `unreadable` but is NO LONGER AN ENTRY. Counting it
+  // made prune evict one filed entry per corrupt meta for a count overage that
+  // ceased to exist inside the same call. Its bytes are already correct
+  // (`unreadableEntryBytes` reads 0 for it) and its log is credited as an orphan;
+  // only the COUNT was stale. A stem that still has its meta OR its live turn log
+  // is still an entry.
+  // A stem that still has its meta OR its live turn log is still an entry —
+  // one definition, shared with `spoolSaturated` (`liveUnreadableStems`).
+  let count = metas.length + liveUnreadableStems(dir, unreadable).length;
   let total =
     [...entryBytes.values()].reduce((sum, bytes) => sum + bytes, 0) +
+    // #12483: the retained-unreadable class is on disk and can never be evicted
+    // (see `unreadableEntryBytes`), so it counts here too — otherwise the
+    // eviction loop spends the filed class trying to reach a ceiling it cannot.
+    unreadableEntryBytes(dir, unreadable) +
     orphans.reduce((sum, path) => sum + fileSize(path), 0);
+  // ⛔ THE COUNT TERM MUST NAME THE SAME POPULATION AS THE PREDICATE THAT SET
+  // THE CEILING (#14347 review, cycle 5, finding 2). `saturatedForMetas` counts
+  // `metas.length + unreadableCount`; `count` here was `metas.length` alone, so
+  // with K retained-unreadable/stray entries the spool settled at
+  // `maxEntries + K` — every admitted write spent one filed entry and the
+  // predicate's own ceiling was never reached. Measured on the Python twin:
+  // 3 filed + 1 chmod-000 entry at `maxEntries: 3` → `pruneSpool` returned `[]`,
+  // the predicate said not-saturated, and the write was admitted with
+  // `spool_count_exceeded` while the post-write count was STILL 4. The
+  // unreadable class is not evictable (the loop only ever spends filed
+  // entries), so it belongs in the ceiling test and never in the decrement.
+  const orphanBytes = orphans.reduce((sum, path) => sum + fileSize(path), 0);
+  const evictableBytes =
+    // ⛔ ONE COUNT PER SESSION (#14359 shape 2), the same arithmetic as `total`
+    // above: a second meta naming one filed session must not make eviction look
+    // twice as able to relieve the ceiling as it is — this is the operand
+    // `bytesReachable`, and so the loop's own stop, is decided on.
+    [...new Set(ranked.filter((r) => entryFiled(r.meta)).map((r) => r.meta.session_id))]
+      .reduce((sum, sid) => sum + (entryBytes.get(sid) ?? 0), 0) +
+    orphanBytes;
+  // ⛔ DO NOT SPEND THE FILED CLASS FOR ROOM THAT CAN NEVER BE MADE (#12483).
+  // The PERMANENT classes — an undelivered entry (never evicted) and a
+  // retained-unreadable one (no meta to rank) — cannot shrink, so if their bytes
+  // ALONE carry the spool over `maxTotalBytes`, evicting filed entries and
+  // orphans cannot bring it back under and destroying them buys nothing. The
+  // floor is constant while this loop runs (each eviction subtracts the same
+  // bytes it removes from the evictable pool), so one check up front is the whole
+  // test. The COUNT axis is deliberately not folded in: a count overage IS
+  // relievable by a filed entry even when the byte ceiling is not.
+  //
+  // ⛔ THE LOOP BELOW HONOURS THE SAME FLOOR (#14347 review, cycle 3, finding
+  // 1). Without it, a spool breaching BOTH ceilings evicted EVERY filed entry to
+  // relieve one count slot (measured on the Python twin: 5 filed 100-byte
+  // entries + one 2,000-byte undelivered entry at maxEntries=3,
+  // maxTotalBytes=1000 lost all 5) and was still over the byte ceiling
+  // afterwards — the same #10175 violation this floor exists to prevent.
+  const bytesReachable =
+    total > bounds.maxTotalBytes && total - evictableBytes <= bounds.maxTotalBytes;
+  if (count <= bounds.maxEntries && !bytesReachable) return discards;
   // The quarantined-log pass runs AFTER the filed-entry pass below, never before
   // it: a FILED entry is a CERTAIN zero-cost reclaim (its content is on the
   // wire), while an orphan's delivered-ness is unknowable — so the certain
   // option is spent FIRST. An orphan is, however, still preferable to an
-  // UNFILED live entry: nothing can DELIVER it (no drain files one back and no
-  // reader consumes one as a capture; `orphanPaths` lists them for accounting and
-  // this eviction pass only), while an unfiled entry still has a surface that can
-  // deliver it — and an unfiled entry is never evicted at all (capture-loss). The
-  // record names the class in the same `loss` vocabulary the live entries use
-  // (#6388).
+  // UNFILED live entry: it is unreachable to every surface (a corrupt meta moved
+  // it aside, so no drain can file it and no reader can list it), while an
+  // unfiled entry still has a surface that can deliver it — and an unfiled entry
+  // is never evicted at all (capture-loss). The record names the class in the
+  // same `loss` vocabulary the live entries use (#6388).
   for (const { meta } of ranked.filter(({ meta: m }) => entryFiled(m))) {
-    if (count <= bounds.maxEntries && total <= bounds.maxTotalBytes) break;
+    // #14347 review, cycle 3, finding 1: `bytesReachable` false means no eviction
+    // can bring the byte term under the ceiling (the permanent classes alone are
+    // over it), so a loop still testing `total <= maxTotalBytes` never stops on
+    // that axis and spends the whole filed class for a count overage that needed
+    // one eviction.
+    if (count <= bounds.maxEntries && (total <= bounds.maxTotalBytes || !bytesReachable)) break;
+    // ⛔ ONE DEBIT PER SESSION (#14359 shape 2): `spoolEntryBytes` keys off the
+    // meta's `session_id` field, so a second meta naming an already-evicted
+    // session would subtract the same bytes twice and drive `total` below zero.
     const bytes = entryBytes.get(meta.session_id) ?? 0;
     entryBytes.delete(meta.session_id);
     const reason =
@@ -2885,7 +3943,7 @@ export function pruneSpool(
     total -= bytes;
   }
   for (const orphan of orphans) {
-    if (total <= bounds.maxTotalBytes) break;
+    if (total <= bounds.maxTotalBytes || !bytesReachable) break;
     // ⛔ AN ORPHAN CAN BE THE ONLY COPY, and the quarantine that creates one is
     // followed IMMEDIATELY by this prune (`writeSpoolEntry` ends in it). A write
     // that moves unusable bytes aside and then EVICTS them in the same call
@@ -2925,6 +3983,32 @@ export function pruneSpool(
   // rather than destroying old work. Filed-first was already the #6388 ranking;
   // this makes it the whole candidate set.
   return discards;
+}
+
+/** The unreadable stems that are STILL ENTRIES after the scan that found them.
+ *
+ * `listSpoolEntries(repair: true)` unlinks a corrupt meta and renames its turn log
+ * to `.orphan` INSIDE the scan, yet still reports the stem. A COUNT taken from
+ * that list therefore counts an entry the same call deleted, and the two readers
+ * disagreed: `pruneSpool` has excluded those stems since #14347 review cycle 6
+ * ("a count overage that ceased to exist inside the same call"), while
+ * `spoolSaturated` passed the raw length as `unreadableCount` — so the public
+ * predicate answered true for a spool its own repair had just left able to admit
+ * a capture, and answered false on the next call (#14347 review, cycle 11,
+ * finding 1). Measured on the Python twin at `0bd9cec63fb2`: 2 readable
+ * undelivered + 1 corrupt meta at `maxEntries: 3` → `true`, then `false`.
+ *
+ * One definition, both readers. With `repair: false` nothing is unlinked, so
+ * every stem still has its meta and this is a no-op — the health line must keep
+ * counting the corrupt entry it can still SEE (it describes the spool it reads).
+ */
+function liveUnreadableStems(dir: string, stems: string[]): string[] {
+  const entriesPath = entriesDir(dir);
+  return stems.filter(
+    (stem) =>
+      existsSync(join(entriesPath, `${stem}.meta.json`)) ||
+      existsSync(join(entriesPath, `${stem}.turns.jsonl`)),
+  );
 }
 
 /**
@@ -2969,7 +4053,13 @@ export function pruneSpool(
 export function spoolSaturated(
   dir: string,
   bounds: SpoolBounds = DEFAULT_BOUNDS,
-  projection: { projectedBytes?: number; replacesSessionId?: string; keepSessionId?: string } = {},
+  projection: {
+    projectedBytes?: number;
+    replacesSessionId?: string;
+    addsEntry?: boolean;
+    pendingOrphanBytes?: number;
+    keepSessionId?: string;
+  } = {},
   opts: { repair?: boolean } = {},
 ): boolean {
   // `repair: false` keeps the meta scan from MUTATING the spool (no ledger line,
@@ -2980,8 +4070,19 @@ export function spoolSaturated(
   // repair to the `pruneSpool` scan after an admitted write and to `flushSpool`
   // (both scan with repair on). A refused write repairs nothing itself: a refusal
   // is not a change to the spool, and the next drain is the surface that heals it.
-  const { metas } = listSpoolEntries(dir, opts);
-  return saturatedForMetas(dir, metas, bounds, projection);
+  const { metas, unreadable } = listSpoolEntries(dir, opts);
+  return saturatedForMetas(
+    dir,
+    metas,
+    bounds,
+    projection,
+    unreadableEntryBytes(dir, unreadable),
+    // The COUNT population is filtered by what the scan left on disk; the BYTES
+    // are not, because a stem whose meta is still present must still weigh. Both
+    // readers share ONE definition (see `liveUnreadableStems`; #14347 review,
+    // cycle 11, finding 1).
+    liveUnreadableStems(dir, unreadable).length,
+  );
 }
 
 /** Is THIS write refused? The write path's entry point to `spoolSaturated`.
@@ -3006,9 +4107,16 @@ export function spoolSaturated(
 export function admissionSaturated(
   dir: string,
   bounds: SpoolBounds = DEFAULT_BOUNDS,
-  projection: { projectedBytes?: number; replacesSessionId?: string; sessionId?: string } = {},
+  projection: {
+    projectedBytes?: number;
+    replacesSessionId?: string;
+    sessionId?: string;
+    addsEntry?: boolean;
+    pendingOrphanBytes?: number;
+  } = {},
 ): boolean {
-  const { projectedBytes, replacesSessionId, sessionId } = projection;
+  const { projectedBytes, replacesSessionId, sessionId, addsEntry, pendingOrphanBytes } =
+    projection;
   if (
     sessionId !== undefined &&
     refusedAtCurrentState(
@@ -3024,14 +4132,34 @@ export function admissionSaturated(
   }
   const cheap = cheapSpoolScan(dir);
   if (cheap !== undefined) {
-    const added = replacesSessionId === undefined ? 1 : 0;
+    const added = addsEntry === false || (addsEntry === undefined && replacesSessionId !== undefined) ? 0 : 1;
     if (
       cheap.names + added <= bounds.maxEntries &&
-      cheap.total + (projectedBytes ?? 0) <= bounds.maxTotalBytes
+      cheap.total + (projectedBytes ?? 0) + (pendingOrphanBytes ?? 0) <= bounds.maxTotalBytes
     )
       return false;
   }
-  return spoolSaturated(dir, bounds, { projectedBytes, replacesSessionId, keepSessionId: sessionId });
+  // ⛔ THE PROBE MUST NOT REPAIR (#14347 review, cycle 2, finding 2). This fell
+  // through to `spoolSaturated` with `opts` omitted, i.e. `repair` ON — so the
+  // write path called the repairing scanner directly, and on a spool near a
+  // ceiling a write that was then REFUSED had ALREADY had its meta unlinked and
+  // its turn log renamed to `.orphan`, which the next `pruneSpool` evicts. The
+  // refusal text said "the turns the spool already holds are kept" about turns
+  // the probe had just moved. `spoolSaturated`'s own docstring states the rule
+  // this call site broke: "A refused write repairs nothing itself".
+  //
+  // ⚠️ STATED CONSEQUENCE: with `repair: false` a CORRUPT meta counts as
+  // permanent (its orphan-able log is not an orphan yet), so admission is more
+  // conservative than the post-repair state. That refusal loses nothing — the
+  // entry is intact, the conversation is still in the harness session log, and
+  // the DRAIN (`flushSpool`) still repairs and prunes, which unblocks it.
+  // Conservative-and-intact beats admitted-and-destroyed.
+  return spoolSaturated(
+    dir,
+    bounds,
+    { projectedBytes, replacesSessionId, addsEntry, pendingOrphanBytes, keepSessionId: sessionId },
+    { repair: false },
+  );
 }
 
 /** The ceiling arithmetic of `spoolSaturated`, over an ALREADY-READ scan.
@@ -3048,7 +4176,15 @@ function saturatedForMetas(
   dir: string,
   metas: SpoolMeta[],
   bounds: SpoolBounds = DEFAULT_BOUNDS,
-  projection: { projectedBytes?: number; replacesSessionId?: string; keepSessionId?: string } = {},
+  projection: {
+    projectedBytes?: number;
+    replacesSessionId?: string;
+    addsEntry?: boolean;
+    pendingOrphanBytes?: number;
+    keepSessionId?: string;
+  } = {},
+  unreadableBytes = 0,
+  unreadableCount = 0,
 ): boolean {
   // USAGE is every byte on disk, the only-copy orphans included. CREDIT is only
   // what `pruneSpool` may SPEND: an orphan that is the only copy of a capture is
@@ -3065,14 +4201,53 @@ function saturatedForMetas(
     .reduce((sum, path) => sum + fileSize(path), 0);
   let total =
     [...entryBytesBySession(dir, metas).values()].reduce((sum, bytes) => sum + bytes, 0) +
+    // #12483: a RETAINED-UNREADABLE entry occupies bytes and can never be
+    // evicted, so it is added to the total and NOT to the reclaimable credit.
+    // Without this the byte ceiling stopped enforcing the moment an entry became
+    // unreadable — measured 5,228 bytes in `entries/` against a 1,000-byte
+    // ceiling with the predicate answering False.
+    unreadableBytes +
+    // Bytes a resync is about to quarantine are NOT in the projection (#14347
+    // review, cycle 2, finding 3): they become an `.orphan` AFTER the decision,
+    // so an admitted resync could land the spool over the byte ceiling and the
+    // `pruneSpool` on the SAME call would then evict the orphan it had just
+    // promised to keep. They are NOT reclaimable credit either — credit would say
+    // "prune may delete them", which is the outcome being avoided.
+    (projection.pendingOrphanBytes ?? 0) +
+    // ⛔ USAGE, not CREDIT (#14359 cycle 5): an orphan that is the only copy of a
+    // capture still OCCUPIES the disk, so it is in the total; `reclaimableOrphanBytes`
+    // (the only-copy filter) is what every comparison below subtracts.
     orphanBytes;
+  // The COUNT answer and the BYTE answer are different questions (#14347
+  // review, cycle 2, finding 4). The caller's answer is the POST-WRITE entry
+  // count: `addsEntry` is `true` only when the session is not on disk at all —
+  // the write path passes `!entryOnDisk` (#14347 review, cycle 5, finding 1), so
+  // an unreadable, corrupt or meta-less-log REPLACEMENT adds nothing. It is NOT
+  // `prior === undefined`: that operand was written when `parsedCount` was
+  // `metas.length` alone, and it now double-counts the unreadable class, which
+  // `unreadableCount` below already carries. Defaults keep every existing
+  // caller's behaviour. (The wording is the Python twin's, `capture_spool.py`
+  // `_admission_saturated` — see #14347 review, cycle 7, finding 1: this block
+  // stated the operand cycle 5 had already removed, twelve lines above the rule
+  // it contradicted, so a reader believed whichever leg they opened first.)
+  const addsEntry =
+    projection.addsEntry ?? (projection.replacesSessionId === undefined);
+  // #12483 said "both ceilings": `metas.length` cannot see a read-refused or
+  // corrupt entry either, so counting only parsed metas admitted writes past
+  // `maxEntries` without limit (measured: 6 unreadable metas against a ceiling of
+  // 3). Those entries are permanent — no meta to rank, never evicted — so they
+  // belong in the TOTAL and in the FLOOR, exactly like the byte term.
+  const parsedCount = metas.length + unreadableCount;
+  let strict = false;
+  let count = parsedCount;
   if (projectedBytes === undefined && replacesSessionId === undefined) {
     // STRICT: the question is whether ADDING an entry would cross the ceiling, so
     // a spool exactly AT the count ceiling is already saturated.
-    if (metas.length < bounds.maxEntries && total - reclaimableOrphanBytes < bounds.maxTotalBytes)
+    strict = true;
+    if (parsedCount < bounds.maxEntries && total - reclaimableOrphanBytes < bounds.maxTotalBytes)
       return false;
   } else {
-    const count = metas.length + (replacesSessionId === undefined ? 1 : 0);
+    count = parsedCount + (addsEntry ? 1 : 0);
     if (replacesSessionId !== undefined) {
       // A GROWTH replaces this entry's bytes instead of adding a second copy of
       // them, and adds no count.
@@ -3089,7 +4264,49 @@ function saturatedForMetas(
   // The entry being written can never reclaim ITSELF: `pruneSpool` is told to keep
   // it (`keepSessionId`), so counting it would admit a write nothing can make room
   // for.
-  return !metas.some((m) => entryFiled(m) && m.session_id !== replacesSessionId);
+  //
+  // ⛔ BUT "A FILED ENTRY EXISTS" IS NOT "ROOM CAN BE MADE" (#12483). Two classes
+  // are permanent by design: an UNDELIVERED entry (never evicted) and a
+  // retained-UNREADABLE one (no meta to rank, and the state is reversible). Once
+  // those two alone carry the spool over a ceiling, evicting the filed class
+  // cannot bring it back under — so admitting the write spends FILED entries for
+  // room that does not exist, one write at a time, while the spool keeps
+  // reporting "not saturated". The FLOOR below is the size AFTER evicting
+  // everything the spool is allowed to evict; if the floor is still over, the
+  // answer is REFUSED (#10175's rule: refuse new work, never destroy the queue to
+  // admit it). Mirrors `capture_spool._saturated_for_metas`.
+  const filed = metas.filter(
+    (m) => entryFiled(m) && m.session_id !== replacesSessionId,
+  );
+  const floorBytes =
+    total -
+    filed.reduce((sum, m) => sum + spoolEntryBytes(dir, m.session_id), 0) -
+    reclaimableOrphanBytes;
+  // ⛔ THE STRICT ARM'S FLOOR MUST CARRY THE `+1` THE WRITER WILL ADD (#14347
+  // review, cycle 6, finding 1). `strict` means "no projection was offered", and
+  // every caller of that arm is asking the question about a NEW capture —
+  // `captureHealthLine` above all — so the post-write count is
+  // `parsedCount + 1`, exactly as `admissionSaturated` computes it for a fresh
+  // session. Without the `+1` the floor is one short of the writer's, and the two
+  // disagree whenever `parsedCount - filed.length === maxEntries` with at least
+  // one filed entry: measured, three readable undelivered + one FILED at
+  // `maxEntries: 3` gave health `DRAINING (3 queued)` while the writer refused
+  // every NEW capture with `spool_saturated`. The writer is right (after prune
+  // evicts the filed entry the count is 4, still over a ceiling of 3, so room
+  // cannot be made and #10175 requires the refusal) — the health line was the
+  // false PASS. The byte axis is deliberately NOT given the same `+1`: a new
+  // capture's bytes are unknown to a caller that offered no projection, and the
+  // `>=` comparison is the conservative stand-in for them.
+  const floorCount = count + (strict ? 1 : 0) - filed.length;
+  const overCount = strict ? parsedCount >= bounds.maxEntries : count > bounds.maxEntries;
+  const overBytes =
+    strict
+      ? total - reclaimableOrphanBytes >= bounds.maxTotalBytes
+      : total - reclaimableOrphanBytes > bounds.maxTotalBytes;
+  if (overBytes && (strict ? floorBytes >= bounds.maxTotalBytes : floorBytes > bounds.maxTotalBytes))
+    return true;
+  if (overCount && floorCount > bounds.maxEntries) return true;
+  return filed.length === 0;
 }
 
 /**
@@ -3914,7 +5131,152 @@ async function refusalOutcomeVerdict(
  * while the current one is still live (so a live session is never filed
  * mid-conversation and then silently frozen by the server's session_id replay).
  */
+/**
+ * #14350 (D1): ONE drainer per spool — the wrapper that enforces it.
+ *
+ * An UNTARGETED pass (`onlySessionId` absent) takes the spool's claim and does
+ * NOTHING (`heldByClaim`) when another process holds it. Every `session_start`
+ * fires a drain, `agent_end` another, shutdown a final flush, and the Python CLI
+ * drains the same directory — so N passes used to POST into ONE server ceiling of
+ * 8 captures. That is the self-feeding shape #14342 §7.3 measured (908 entries,
+ * `attempts` 10–17).
+ *
+ * ⛔ A TARGETED pass (`onlySessionId`) does NOT take the claim, deliberately:
+ * it files ONE named session (the shutdown flush of the LIVE conversation), one
+ * POST is the most it can hold, and delaying a session's own filing behind a
+ * whole-spool drain is a product regression, not contention control.
+ *
+ * ⛔ `""` counts as UNTARGETED on both sides of that split — the claim here and
+ * the `opts.onlySessionId && …` filter inside the pass — so an empty id can never
+ * mean "drain the whole spool, unclaimed" (review finding: it did).
+ *
+ * The claim is released in a `finally` — a pass that throws must not leave the
+ * spool locked until the lease expires — and it is refreshed between entries
+ * (`renewIfDue`); a `false` from the refresh means a peer took it over, and the
+ * pass then STOPS rather than becoming the second drainer it exists to prevent.
+ */
 export async function flushSpool(
+  cfg: CaptureConfig,
+  opts: {
+    dir?: string;
+    fetchImpl?: FetchLike;
+    now?: number;
+    excludeSessionId?: string;
+    onlySessionId?: string;
+    timeoutMs?: number;
+    bounds?: SpoolBounds;
+    inFlight?: Set<string>;
+    maxAttempts?: number;
+    budgetMs?: number;
+    budgetClock?: () => number;
+  } = {},
+): Promise<FlushSummary> {
+  if (opts.onlySessionId) {
+    return flushSpoolPass(cfg, opts, undefined);
+  }
+  const dir = opts.dir ?? SPOOL_DIR;
+  // ⛔ `raced` is the third state `undefined` cannot carry (#14423 review, P2).
+  // `acquireDrainClaim` answers `undefined` for TWO different situations: the
+  // environment cannot hold a claim at all (`mkdir`/write failed — run UNCLAIMED
+  // and say so) and "both takeover attempts lost a race, the path is momentarily
+  // EMPTY" — which this function used to read, via `existsSync`, as the first one
+  // and therefore run the pass UNCLAIMED beside a peer that is mid-install, i.e.
+  // the two-drainer defect R1 states cannot happen. The Python twin fails closed
+  // here: ANY `None` from `acquire` becomes `held_by_claim` (`capture_spool.py`).
+  const race: { raced: boolean; obstruction?: string } = { raced: false };
+  const claim = acquireDrainClaim(dir, { leg: "pi", state: race });
+  const heldClaim = claim !== undefined;
+  if (!claim) {
+    const record = readDrainClaim(dir);
+    if (record) {
+      const summary = emptyFlushSummary();
+      summary.heldByClaim = true;
+      const who = typeof record.pid === "number" ? `pid ${record.pid}` : "an unnamed process";
+      const leg = typeof record.leg === "string" ? ` (${record.leg} leg)` : "";
+      summary.claimHolder =
+        `another drainer holds this spool${leg}: ${who} — nothing attempted`;
+      return summary;
+    }
+    // ⛔ AN UNCLEARABLE OBSTRUCTION IS NOT A HOLDER (checked BEFORE the
+    // can't-read arm below, because that arm's answer — fail closed — is wrong
+    // here): there is no claim record to honour, only something that cannot be
+    // one. Running unclaimed cannot create a second drainer, while reporting
+    // contention names a process that does not exist and wedges the spool FOREVER
+    // — the permanent block #14350 forbids. The reason NAMES the object, in the
+    // same words the Python leg uses, because both legs write the same
+    // `status.json` for the same spool (R6).
+    if (race.obstruction) {
+      const summary = await flushSpoolPass(cfg, opts, undefined);
+      summary.claimUnavailable = true;
+      summary.claimUnavailableReason =
+        `${race.obstruction} exists and is not a claim record (not a regular file) ` +
+        "and could not be cleared — this pass ran WITHOUT the one-drainer exclusion";
+      return summary;
+    }
+    // ⛔ SOMETHING AT THE CLAIM PATH THAT WE COULD NOT READ IS NOT "NOBODY":
+    // a regular file that a transient error made unreadable (EMFILE, EIO, EACCES)
+    // belongs to a holder that may well be draining right now, and running the
+    // pass UNCLAIMED beside it is the two-drainer defect this mechanism removes.
+    // Fail CLOSED: report it as held, and let the next pass try the read again.
+    if (existsSync(drainClaimPathFor(dir))) {
+      const summary = emptyFlushSummary();
+      summary.heldByClaim = true;
+      summary.claimHolder =
+        "a claim file exists at this spool but could not be read " +
+        "(pid unknown) — nothing attempted";
+      return summary;
+    }
+    // A lost takeover race with an EMPTY path is NOT "the claim cannot be created":
+    // the peer that won is installing. Fail CLOSED exactly as the unreadable case
+    // above does, and let the next pass try again.
+    if (race.raced) {
+      const summary = emptyFlushSummary();
+      summary.heldByClaim = true;
+      summary.claimHolder =
+        "another drainer won the claim while this pass was acquiring it " +
+        "(holder unknown) — nothing attempted";
+      return summary;
+    }
+    // No claim AND nothing at the path: the claim file could not be CREATED (an
+    // unwritable or unlistable spool root). Run the pass UNCLAIMED and say so — a
+    // root that cannot hold a 60-byte claim file cannot hold a spool entry either,
+    // so the pass can only report the broken spool, and refusing to run would hide
+    // that report (the false-PASS direction is the worse error).
+    const summary = await flushSpoolPass(cfg, opts, undefined);
+    summary.claimUnavailable = true;
+    return summary;
+  }
+  try {
+    const summary = await flushSpoolPass(cfg, opts, claim);
+    // The claim was HELD for this pass. Recorded on the summary so whoever writes
+    // the durable fact knows it may CLEAR a stale `claim_unavailable` — a pass over
+    // an empty spool attempts nothing and would otherwise clear nothing.
+    summary.claimHeld = heldClaim;
+    return summary;
+  } finally {
+    try {
+      claim.release();
+    } catch {
+      /* the lease expires on its own */
+    }
+  }
+}
+
+function emptyFlushSummary(): FlushSummary {
+  return {
+    attempted: 0,
+    filed: 0,
+    deferred: 0,
+    skipped: 0,
+    heldByBackoff: 0,
+    heldBack: 0,
+    terminal: 0,
+    remaining: 0,
+    discarded: [],
+  };
+}
+
+async function flushSpoolPass(
   cfg: CaptureConfig,
   opts: {
     dir?: string;
@@ -3937,22 +5299,15 @@ export async function flushSpool(
      *  look instantaneous or infinitely long). */
     budgetClock?: () => number;
   } = {},
+  /** #14350: the claim this pass holds, when it holds one (`flushSpool` owns
+   *  acquire/release; `undefined` is a TARGETED pass, which takes none). */
+  claim?: DrainClaim,
 ): Promise<FlushSummary> {
   const dir = opts.dir ?? SPOOL_DIR;
   const doFetch = opts.fetchImpl ?? (fetch as unknown as FetchLike);
   const nowMs = opts.now ?? Date.now();
   const busy = opts.inFlight;
-  const summary: FlushSummary = {
-    attempted: 0,
-    filed: 0,
-    deferred: 0,
-    skipped: 0,
-    heldByBackoff: 0,
-    heldBack: 0,
-    terminal: 0,
-    remaining: 0,
-    discarded: [],
-  };
+  const summary: FlushSummary = emptyFlushSummary();
 
   const maxAttempts =
     typeof opts.maxAttempts === "number" && Number.isFinite(opts.maxAttempts)
@@ -4028,6 +5383,31 @@ export async function flushSpool(
       summary.stopped ??= "quota";
       summary.remaining += 1;
       continue;
+    }
+    // #14350 (D1): a CAPACITY refusal is the box's, not this entry's, so the
+    // rest of the pass is guaranteed to meet the same condition — stop before
+    // attempting (and refusing) the remaining entries one by one. Like the quota
+    // arm: `remaining`, never `skipped`, and nothing armed on the entries.
+    if (summary.capacity) {
+      summary.stopped ??= "capacity";
+      summary.remaining += 1;
+      continue;
+    }
+    // #14350: refresh the lease between entries. `false` means a peer took the
+    // claim over after a refresh was missed — stop, rather than become the
+    // second drainer this mechanism exists to prevent.
+    if (claim && !claim.renewIfDue()) {
+      // ⛔ `renew` refuses an EXPIRED record, and the scan above is unbounded and runs
+      // inside the lease — so a scan longer than the TTL expired our OWN claim and
+      // this pass would attempt nothing, forever. `reclaim` re-arms it with the same
+      // compare-and-swap and only while the record is OURS; a real takeover still
+      // stops us (#14423 merge-gate review, mirrored from the Python leg).
+      if (!claim.reclaim()) {
+        summary.lostClaim = true;
+        summary.stopped ??= "claim";
+        summary.remaining += 1;
+        continue;
+      }
     }
     if (summary.attempted >= maxAttempts) {
       summary.stopped ??= "attempts";
@@ -4220,6 +5600,25 @@ export async function flushSpool(
         );
         continue;
       }
+      // #14350 (D1): THE BOX, NOT THE ENTRY. Checked BEFORE the marker read and
+      // before any write, and it does all three things the Python leg does in the
+      // same place: name the cause, charge nothing (`attempts` / `next_attempt_at_ms`
+      // untouched), and end the pass (the `summary.capacity` guard at the top of
+      // the loop stops every later entry). No confirm read either: this entry was
+      // not processed at all, so there is no marker direction to decide.
+      //
+      // ⚠️ Stated asymmetry with the Python drain: that leg may YIELD (honouring
+      // `retry_after`) before giving up, because it runs detached. This leg's pass
+      // is AWAITED on `session_shutdown`, so it must not sleep — it ends, and the
+      // next opportunity continues. Both charge nothing, which is the property
+      // that matters.
+      const capacity = capacityRefusal(res);
+      if (capacity) {
+        summary.capacity = capacity;
+        summary.stopped ??= "capacity";
+        summary.deferred += 1;
+        continue;
+      }
       // #12603: THE MARKER DIRECTION, on the refusal path. A retryable refusal is
       // not proof that nothing committed (#4675) — the transport bound ABANDONS
       // its handler rather than cancelling it — so this asks the ONE question the
@@ -4290,12 +5689,54 @@ export async function flushSpool(
 }
 
 /** Read every turn the spool holds for a session (for tests + diagnostics). */
+export const PRIOR_META_OK = "ok";
+export const PRIOR_META_ABSENT = "absent";
+export const PRIOR_META_UNUSABLE = "unusable";
+
 export function readSpoolEntry(dir: string, sessionId: string): SpoolMeta | undefined {
+  return readSpoolEntryState(dir, sessionId).meta;
+}
+
+/** The three states of an entry's meta from a WRITER's seat (#12487).
+ *  `ok` — read and usable. `absent` — nothing on disk for this session.
+ *  `unusable` — SOMETHING IS ON DISK and it could not be read (EACCES/EIO/
+ *  EISDIR) or could not be used as a meta (invalid JSON, no usable
+ *  `session_id`).
+ *
+ *  `readSpoolEntry` answers `undefined` for BOTH non-ok states, which is right
+ *  for a READER and wrong for the WRITER: `writeSpoolEntry` treated them alike
+ *  by building the new entry over `stored = []`, so the log was REWRITTEN from
+ *  the snapshot (destroying stored turns) and `filed_key` / `attempts` /
+ *  `next_attempt_at_ms` were wiped. Measured on the Python twin, which is the
+ *  same code: the log fell from 6 lines to 1 and an already-filed session read
+ *  as undelivered. Mirrors `capture_spool._read_prior_meta`.
+ */
+export function readSpoolEntryState(
+  dir: string,
+  sessionId: string,
+): { meta?: SpoolMeta; state: string } {
+  let raw: string;
   try {
-    return JSON.parse(readFileSync(metaPathFor(dir, sessionId), "utf8")) as SpoolMeta;
-  } catch {
-    return undefined;
+    raw = readFileSync(metaPathFor(dir, sessionId), "utf8");
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    return { state: code === "ENOENT" ? PRIOR_META_ABSENT : PRIOR_META_UNUSABLE };
   }
+  let meta: unknown;
+  try {
+    meta = JSON.parse(raw);
+  } catch {
+    return { state: PRIOR_META_UNUSABLE };
+  }
+  if (
+    !meta ||
+    typeof meta !== "object" ||
+    typeof (meta as SpoolMeta).session_id !== "string" ||
+    !(meta as SpoolMeta).session_id
+  ) {
+    return { state: PRIOR_META_UNUSABLE };
+  }
+  return { meta: meta as SpoolMeta, state: PRIOR_META_OK };
 }
 
 /**
@@ -4326,8 +5767,1050 @@ export function quotaRefusal(res: {
   };
 }
 
+/** The server's machine-readable `detail.code`, or `undefined` (total). */
+function serverRefusalCode(detail: string): string | undefined {
+  if (!detail) return undefined;
+  // The transport detail is `HTTP <status> — <body>`, so the JSON is a SUFFIX.
+  const start = detail.indexOf("{");
+  if (start < 0) return undefined;
+  let node: unknown;
+  try {
+    node = JSON.parse(detail.slice(start));
+  } catch {
+    return undefined;
+  }
+  for (let depth = 0; depth < 2; depth += 1) {
+    if (!node || typeof node !== "object" || Array.isArray(node)) return undefined;
+    const rec = node as Record<string, unknown>;
+    const code = rec.code;
+    if (typeof code === "string" && code !== "") return code;
+    node = rec.detail;
+  }
+  return undefined;
+}
+
 function statusPathFor(dir: string): string {
   return join(dir, SPOOL_STATUS_FILE);
+}
+
+/**
+ * #14350 (D1): the CAPACITY refusal this failed POST represents, if any.
+ *
+ * The sibling of `quotaRefusal`, and typed for the same reason: the server
+ * publishes `detail.code = "capture_capacity_saturated"` precisely so a capture
+ * client — which ships independently of the server's prose — can name the
+ * condition without matching a message.
+ *
+ * ⛔ What `flushSpool` does with this is the whole point of D1, and it is NOT
+ * what it does with a quota refusal: a quota refusal is REPORTED and the entry
+ * deferred on its backoff clock (unchanged); a CAPACITY refusal is evidence
+ * about nothing on the spool, so the entry is not charged, and the pass stops.
+ * `attempts` then measures what it is for — the entry's own refusals — which is
+ * what makes the epic's `attempts <= 3` falsifiable at all.
+ */
+export function capacityRefusal(res: {
+  status?: number | null;
+  detail?: string;
+}): CapacityRefusal | undefined {
+  const detail = typeof res.detail === "string" ? res.detail : "";
+  const status =
+    typeof res.status === "number" && Number.isFinite(res.status) ? res.status : undefined;
+  const typed = detail.includes(CAPTURE_CAPACITY_CODE);
+  // ⛔ THE STATUS IS THE TRIGGER, THE CODE IS THE NAME (the Python leg's rule,
+  // verbatim). Requiring the typed category would leave the measured defect
+  // alive on every deployment that does not send one — the entry would be
+  // charged for a condition that says nothing about it. A 429 IS a saturation
+  // signal by construction.
+  if (status !== 429 && !typed) return undefined;
+  const retryAfter = retryAfterSeconds(detail);
+  return {
+    status: status ?? 429,
+    // ⛔ THE SERVER'S OWN CATEGORY WINS WHEN IT SENT ONE (mirrors
+    // `capture_spool._parsed_refusal_code`). The capture lane has a SECOND 429 —
+    // `ingest_rate_limited`, the per-ORG window — and relabelling it
+    // `capture_capacity_saturated` wrote a cause the server never sent into the
+    // SHARED `status.json`, overwriting the accurate record the Python leg had
+    // just written and telling the operator "wait for a slot" when the answer is
+    // "wait for the org's ingest window". The status still makes it BOX-level for
+    // the charging rule; the code only NAMES it.
+    code: serverRefusalCode(detail) ?? CAPTURE_CAPACITY_CODE,
+    ...(retryAfter !== undefined ? { retry_after: retryAfter } : {}),
+    ...(detail ? { detail } : {}),
+  };
+}
+
+/**
+ * The server's `retry_after` out of a refusal body, or `undefined`.
+ *
+ * TOTAL over every shape — an unparseable body, a scalar, a nested `detail`
+ * object, a string, a negative or non-finite number each answer `undefined` — so
+ * a corrupt body can never throw inside the per-entry loop.
+ */
+function retryAfterSeconds(detail: string): number | undefined {
+  if (!detail) return undefined;
+  // ⚠️ THIS LEG'S `detail` IS NOT ALWAYS A BARE JSON BODY: `post()` composes
+  // `HTTP <status> — <json>` for a non-2xx (see `post`), while the Python drain
+  // carries the raw body. So the parse is attempted on the whole string and,
+  // failing that, from the first `{` — otherwise every refusal this leg reports
+  // would silently lose the server's own `retry_after` and the two legs would
+  // disagree about one refusal body.
+  let body: unknown;
+  const candidates = [detail];
+  const brace = detail.indexOf("{");
+  if (brace > 0) candidates.push(detail.slice(brace));
+  for (const candidate of candidates) {
+    try {
+      body = JSON.parse(candidate);
+    } catch {
+      continue;
+    }
+    const found = retryAfterFrom(body);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+function retryAfterFrom(body: unknown): number | undefined {
+  const candidates: unknown[] = [body];
+  if (body && typeof body === "object" && !Array.isArray(body)) {
+    const nested = (body as Record<string, unknown>).detail;
+    if (nested && typeof nested === "object" && !Array.isArray(nested)) candidates.push(nested);
+  }
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) continue;
+    const raw = (candidate as Record<string, unknown>).retry_after;
+    let value: number | undefined;
+    if (typeof raw === "number" && Number.isFinite(raw)) value = raw;
+    else if (typeof raw === "string" && raw.trim() !== "") {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed)) value = parsed;
+    }
+    if (value !== undefined && value >= 0) return value;
+  }
+  return undefined;
+}
+
+// ── #14350 (D1): the cross-process drain claim ────────────────────────
+
+export function drainClaimPathFor(dir: string): string {
+  return join(dir, DRAIN_CLAIM_FILE);
+}
+
+/** Read the parsed claim, or `undefined`. The SURFACE (drain line, tests).
+ *
+ * ⛔ THE TOLERANCE HERE IS A SAFETY PROPERTY, not convenience (review finding).
+ * `acquireDrainClaim` refuses to take a claim `claimIsStale` judges LIVE; the
+ * caller then asks this function whether the refusal was "somebody holds it" or
+ * "the spool cannot hold a claim". A reader STRICTER than the staleness
+ * predicate answers `undefined` for a record that is live — and the caller then
+ * runs UNCLAIMED beside that holder, which is the two-drainer defect this whole
+ * mechanism removes. So the contract is: **whatever `claimIsStale` can judge is
+ * readable here.** Token-ness is the surface's business, not this reader's.
+ */
+export function readDrainClaim(dir: string): DrainClaimRecord | undefined {
+  const claimPath = drainClaimPathFor(dir);
+  let text: string;
+  try {
+    // ⛔ `lstatSync` FIRST: reading a FIFO or a socket BLOCKS until a writer
+    // appears, so a corrupt object at the claim path used to hang the drain,
+    // `renew`, the holder line and every health surface forever (measured on the
+    // Python twin; review finding). Only a REGULAR file is read.
+    if (!lstatSync(claimPath).isFile()) return undefined;
+    text = readFileSync(claimPath, "utf8");
+  } catch {
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+  const record = parsed as Record<string, unknown>;
+  return typeof record.expires_at === "number" && Number.isFinite(record.expires_at)
+    ? (record as unknown as DrainClaimRecord)
+    : undefined;
+}
+
+/**
+ * Is this process alive on THIS box? Unprovable reads as ALIVE (#14350).
+ *
+ * ERROR is "exists, not ours". Every other failure leaves the question
+ * unanswered, and the answer that cannot create a SECOND drainer is "alive":
+ * honouring a dead claim costs one skipped pass (the next one takes it), while
+ * stealing a live one is the defect the claim exists to remove.
+ */
+export function pidAlive(pid: unknown): boolean {
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return true;
+  try {
+    process.kill(pid, 0);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ESRCH") return false;
+    return true;
+  }
+  return true;
+}
+
+function readBootId(): string | undefined {
+  // Linux only. Absent (macOS, a container without /proc), the pid rule is
+  // skipped and only the lease governs — the safe degradation: the lease still
+  // bounds a dead holder's claim, and the pid rule can never fire on a pid it
+  // cannot disambiguate across reboots.
+  try {
+    return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function thisHost(): string {
+  try {
+    return hostname() || "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+/**
+ * The three staleness rules, as one TOTAL predicate (#14350).
+ *
+ * 1. UNATTRIBUTABLE — unreadable, not an object, no usable `expires_at`.
+ * 2. EXPIRED — `now >= expires_at`. The only rule that applies to a claim from
+ *    another host (a copied spool): this box cannot check that host's pids.
+ * 3. DEAD HOLDER — same `host` AND same `boot_id` (a rebooted box can reuse a
+ *    pid) and `process.kill(pid, 0)` says it is gone.
+ *
+ * Pure, so every staleness test pins it directly.
+ */
+export function claimIsStale(
+  record: unknown,
+  opts: {
+    nowMs: number;
+    host?: string;
+    bootId?: string;
+    alive?: (pid: unknown) => boolean;
+  },
+): boolean {
+  if (!record || typeof record !== "object" || Array.isArray(record)) return true;
+  const rec = record as Record<string, unknown>;
+  // Rule 1 also covers a record whose VERSION this build does not know: a future
+  // format must never be interpreted by today's semantics — the version field
+  // exists to say so, and reading it nowhere made it decoration (review finding).
+  if (rec.version !== DRAIN_CLAIM_VERSION) return true;
+  const expires = rec.expires_at;
+  if (typeof expires !== "number" || !Number.isFinite(expires)) return true;
+  if (opts.nowMs >= expires) return true;
+  if (opts.host === undefined) return false;
+  if (rec.host !== opts.host) return false;
+  if (
+    typeof rec.boot_id === "string" && rec.boot_id !== "" &&
+    typeof opts.bootId === "string" && opts.bootId !== "" &&
+    rec.boot_id !== opts.bootId
+  ) {
+    return true;
+  }
+  const pid = rec.pid;
+  if (typeof pid === "number" && Number.isInteger(pid) && pid > 0) {
+    const alive = opts.alive ?? pidAlive;
+    if (!alive(pid)) return true;
+  }
+  return false;
+}
+
+export interface DrainClaim {
+  token: string;
+  /** Refresh the lease. `false` means the claim is no longer ours. */
+  renew(nowMs?: number): boolean;
+  /** Refresh only when a third of the TTL has gone (the per-entry call). */
+  renewIfDue(nowMs?: number): boolean;
+  /** Re-arm a lease that lapsed while WE were still the holder (mirror of the
+   *  Python `DrainClaim.reclaim`). `renew` refuses an EXPIRED record on purpose, and
+   *  the pass's one unbounded step — the whole-spool scan — runs inside the lease, so
+   *  a scan longer than the TTL expired our OWN claim and every later pass attempted
+   *  nothing, forever (#14423 merge-gate review). Ownership, not the clock, decides:
+   *  the record on disk must still carry OUR token, and the re-arm is the same
+   *  compare-and-swap `renew` uses, so a real takeover still wins. */
+  reclaim(nowMs?: number): boolean;
+  /** Give the claim up. `false` means we no longer held it. */
+  release(): boolean;
+}
+
+/**
+ * Atomically MOVE the claim aside, so the comparison can be trusted.
+ *
+ * ⛔ THE READ-COMPARE-UNLINK SEQUENCE THIS REPLACES WAS RACY, and the race
+ * restored the exact defect the claim exists to remove (review finding, both
+ * legs): two processes that both judged the same claim stale both pass a
+ * compare, then one installs its own claim while the other is between its read
+ * and its unlink — and the second unlink removes the NEW, LIVE claim. Both then
+ * hold it, and the loser only finds out at its next refresh.
+ *
+ * `rename` is the arbiter: exactly one contender can move the file away, and the
+ * CONTENT THAT WAS THERE lands in the quarantine — so the caller compares bytes
+ * it provably owns the moment of. Returns `[quarantine, raw]`, or `undefined`
+ * when the claim was already gone (a peer moved it first; not a failure).
+ *
+ * ⚠️ EXPORTED AS THE TEST SEAM, mirroring the Python twin, which drives
+ * `drain_claim._takedown` directly: the restore branch this pairs with is a
+ * two-writer interleaving that a single-threaded caller can never reach through
+ * `acquireDrainClaim`, so exporting is the only way to test the real bytes
+ * rather than an asserted-away claim.
+ */
+export function takedownClaim(
+  path: string, token: string,
+): { quarantine: string; raw: string } | undefined {
+  // ⚠️ The `.tmp-` INFIX is load-bearing: `sweepStaleTempFiles` collects
+  // abandoned `*.tmp-*` files by mtime, and a taker killed between the rename and
+  // the disposal would otherwise leave a file in the spool root nothing ever
+  // collects. The quarantine lives for microseconds; the sweep bound is minutes.
+  const quarantine = `${path}.tmp-take-${process.pid}-${token}`;
+  try {
+    renameSync(path, quarantine);
+  } catch {
+    return undefined;
+  }
+  let raw: string;
+  try {
+    raw = readFileSync(quarantine, "utf8");
+  } catch {
+    try { unlinkSync(quarantine); } catch { /* best effort */ }
+    return undefined;
+  }
+  return { quarantine, raw };
+}
+
+/**
+ * Drop a quarantined claim, or PUT IT BACK if it was not the one we judged.
+ *
+ * `true` means the bytes really were `expected` and the claim is gone. `false`
+ * means we displaced somebody else's NEW claim — a third process installed it
+ * between our rename and our write — so it is restored by `linkSync`, which
+ * cannot replace a claim a FOURTH process has since installed.
+ *
+ * ⛔ WHAT HAPPENS WHEN EVEN THE RESTORE LOST — stated accurately, because the
+ * earlier version of this sentence ("the displaced holder … stops at its next
+ * refresh — the safe direction") was FALSE, and a false sentence is worse than no
+ * sentence: the displaced holder's claim file is GONE, so it keeps draining until
+ * its next `renew` tells it the claim is not ours — up to `ttlMs / 3` away. Two
+ * drainers can coexist for that window, and it is BOUNDED BY THE LEASE rather than
+ * unbounded, which is the only claim this code makes. The failure is therefore
+ * WARNED rather than swallowed: a silently deleted live claim is exactly the class
+ * this module exists to make visible. Mirrors `drain_claim._dispose_quarantine`.
+ *
+ * ⚠️ EXPORTED AS THE TEST SEAM — see `takedownClaim`.
+ */
+export function disposeQuarantine(
+  quarantine: string, raw: string, path: string, expected: string,
+  //: TEST seams with the module defaults, for the same reason `restoreQuarantine`
+  //: takes them: the failure arms cannot be built portably otherwise.
+  link: (from: string, to: string) => void = linkSync,
+  move: (from: string, to: string) => void = renameSync,
+): boolean {
+  if (raw !== expected) {
+    try {
+      link(quarantine, path);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === "EEXIST") {
+        warn(
+          `a displaced drain claim could not be restored at ${path} ` +
+            `(${code}); its holder keeps draining until its next refresh (up to ttl/3)`,
+        );
+      } else {
+        // ⛔ THE ONLY OTHER COPY (review, cycle 16, P1): the rename vacated `path`, so on a
+        // non-EEXIST failure this quarantined file is all that is left of a live
+        // holder's claim. Deleting it turns "restore failed" into "claim destroyed"
+        // and frees the path for the next `linkSync`. It is not merely spared: while
+        // the path is still FREE the object is renamed BACK (`renameSync` needs no
+        // hard link — `tox-dev/filelock#843`), and only when that also fails is the
+        // copy left in place (BOUNDED — the `*.tmp-*` shape is swept by mtime).
+        let pathFree = false;
+        try { lstatSync(path); } catch { pathFree = true; }
+        if (pathFree) {
+          try {
+            move(quarantine, path);
+            return false;
+          } catch (renameErr) {
+            warn(
+              `a displaced drain claim could not be restored at ${path} ` +
+                `(${code ?? String(err)}; rename: ${
+                  (renameErr as NodeJS.ErrnoException)?.code ?? String(renameErr)
+                }) and is PRESERVED at ${quarantine}; its holder keeps draining ` +
+                "until its next refresh (up to ttl/3)",
+            );
+            return false;
+          }
+        }
+        warn(
+          `a displaced drain claim could not be restored at ${path} ` +
+            `(${code ?? String(err)}) — the path is OCCUPIED, so the copy is ` +
+            `PRESERVED at ${quarantine}; its holder keeps draining until its next ` +
+            "refresh (up to ttl/3)",
+        );
+        // ⛔ AND THE WARNING MUST BE TRUE: this arm used to warn `PRESERVED` and then
+        // FALL THROUGH to the `unlinkSync` below, destroying the only copy of the
+        // displaced holder's claim — the code contradicting its own sentence, which is
+        // this PR's subject. The Python twin returns inside the same arm
+        // (`_dispose_quarantine`), so the fall-through was also a leg divergence
+        // (review, cycle 16, P1).
+        return false;
+      }
+    }
+    // ⛔ FALLING THROUGH IS REACHABLE TWO WAYS, AND ONLY ONE IS A SUCCESSFUL LINK.
+    // ⚠️ Dated rather than round-cited on purpose: the finding was raised by the
+    // confirmation review at `08fd0891`, and a `(review, cycle N, Pn)` tag that names no
+    // row of this record is exactly the dead citation the record itself polices:
+    //   • `linkSync` SUCCEEDED — the displaced claim is back at the path, so this copy
+    //     is a duplicate and is swept;
+    //   • `linkSync` failed EEXIST — a newer claim already holds the path, so this copy
+    //     of a SUPERSEDED claim is swept. The Python twin's `except FileExistsError`
+    //     arm does the same ("the displaced record's bytes are gone, and the only
+    //     honest thing left is to say so"), and its warning never says PRESERVED.
+    // The two PRESERVED arms above both RETURN, which is what keeps THAT warning true.
+    try { unlinkSync(quarantine); } catch { /* best effort */ }
+    return false;
+  }
+  try { unlinkSync(quarantine); } catch { /* best effort */ }
+  return true;
+}
+
+/**
+ * Put a quarantined object BACK, never replacing a newer one.
+ *
+ * `linkSync` is the create-if-absent arbiter, so a claim a peer installs while this
+ * object sits in quarantine SURVIVES at the path and only the quarantined copy is
+ * dropped; `renameSync` would replace it, the "both processes win" hazard
+ * `takedownClaim` exists to avoid.
+ *
+ * This is the disposal for the one object neither leg can judge: a REGULAR file at
+ * the claim path whose bytes could not be read. It is a possible holder (the
+ * doctrine is "an unprovable read is ALIVE"), so it is honoured rather than
+ * deleted — see the call site in `clearUnusableClaimPath` (#14480 review, F3).
+ *
+ * ⛔ THE FAILURE PATH MUST NOT DELETE THE OBJECT EITHER. The first cut unlinked the
+ * quarantine on ANY `linkSync` failure but `EEXIST`, and the claim path had already
+ * been VACATED by the caller's `rename` — so the peer's record existed nowhere
+ * while the peer still believed it held, and this process won the next `linkSync`:
+ * the two-holder window this mechanism exists to close, with the only copy of the
+ * evidence destroyed and the warning on a stderr a session discards (#14480
+ * cycle-17 review, P3).
+ *
+ * A filesystem that refuses hard links (`EPERM`/`EXDEV`/`EMLINK`/`ENOSYS`) is the
+ * reachable case, and it has a restore that needs no link: `rename` the object back
+ * **while the claim path is still free** — the fallback `filelock`'s stale break
+ * takes for exactly this reason (`tox-dev/filelock#843`). `rename` replaces, so it
+ * is used ONLY after `lstat` says the path is empty.
+ *
+ * Returns `true` when the object is back at `path` or a NEWER object holds it, and
+ * `false` when it could not be put back — in which case the quarantined copy is
+ * LEFT IN PLACE, never unlinked. Mirrors `drain_claim._restore_quarantine`.
+ * ⛔ The `link` and `move` parameters are TEST seams with the module defaults: a
+ * filesystem that refuses hard links cannot be built portably in a test, and the
+ * arm that matters is what happens when it does. `move` is the same seam the
+ * caller already takes for its own `rename`, so a test can stand inside the
+ * restore's fallback too.
+ */
+export function restoreQuarantine(
+  quarantine: string,
+  path: string,
+  link: (from: string, to: string) => void = linkSync,
+  move: (from: string, to: string) => void = renameSync,
+): boolean {
+  try {
+    link(quarantine, path);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    // EEXIST is the normal case: a newer object already holds the path, and that is
+    // a holder either way. ANY other errno means the object we could not read could
+    // NOT be put back — and since the rename already vacated `path`, the quarantined
+    // file is then the ONLY copy of a live holder's claim.
+    //
+    // ⛔ SO IT IS NOT DELETED (review, cycle 16, P1). This used to warn and then `unlinkSync`
+    // unconditionally, which destroyed that only copy and answered `held` over an
+    // EMPTY path: the next `linkSync` wins and two holders coexist for up to
+    // `ttl/3`, silently — the window the quarantine rule exists to close, with the
+    // moved-aside evidence gone too. `link(2)` lists
+    // EACCES/EDQUOT/EIO/EMLINK/ENOSPC/EPERM/EROFS/EXDEV beside EEXIST, and
+    // ENOSPC/EDQUOT on a spool directory is the ordinary case, not the exotic one.
+    if (code === "EEXIST") {
+      try { unlinkSync(quarantine); } catch { /* best effort */ }
+      return true;
+    }
+    let pathFree = false;
+    try { lstatSync(path); } catch { pathFree = true; }
+    if (pathFree) {
+      // No hard link on this filesystem, and the path is still free: put the
+      // object BACK rather than strand a live holder's record.
+      try {
+        move(quarantine, path);
+        return true;
+      } catch (renameErr) {
+        warn(
+          `an unreadable drain claim could not be restored at ${path} ` +
+            `(${code ?? String(err)}; rename: ${
+              (renameErr as NodeJS.ErrnoException)?.code ?? String(renameErr)
+            }) and is PRESERVED at ${quarantine}; it is honoured as a holder, so ` +
+            "this pass must not run beside it",
+        );
+        return false;
+      }
+    }
+    warn(
+      `an unreadable drain claim could not be restored at ${path} ` +
+        `(${code ?? String(err)}) — the path is OCCUPIED, so it is not replaced — ` +
+        "and the " +
+        `copy is PRESERVED at ${quarantine}; it is honoured as a holder, so this ` +
+        "pass must not run beside it",
+    );
+    return false;
+  }
+  try { unlinkSync(quarantine); } catch { /* best effort */ }
+  return true;
+}
+
+/**
+ * Remove something at the claim path that is not a readable claim.
+ *
+ * A DIRECTORY, a socket or a dangling symlink there is corruption, not a holder:
+ * `linkSync` fails `EEXIST` at it, nothing reads it as a claim, and leaving it
+ * blocks every future drain forever — the "a stale claim is re-verifiable, not a
+ * permanent block" rule, failing in its worst direction.
+ *
+ * A symlink is removed WITHOUT following it, so this cannot reach outside the
+ * spool. A non-empty directory is left alone (`ENOTEMPTY`): deleting unknown
+ * content is the worse error, and the caller's answer is to report the spool HELD
+ * with no holder named — `flushSpool`'s `existsSync` arm, not `claimUnavailable` —
+ * and retry on the next pass, so the corruption is surfaced once per pass rather
+ * than silently drained beside. (An earlier version of this comment said "run
+ * unclaimed and say so", which is the arm for a root that cannot hold a claim at
+ * all — the opposite direction; corrected in the #14423 cycle-7 review, and the
+ * Python twin `drain_claim._clear_unusable_claim_path` has the same polarity.)
+ * Mirrors that function, which discriminates on `S_ISDIR` and `unlink`s EVERYTHING
+ * else.
+ *
+ * ⛔ THE OBJECT IS MOVED ASIDE ATOMICALLY, AND THE OBJECT THAT LANDED IN THE
+ * QUARANTINE IS WHAT THIS CALL JUDGES. The `lstat` → re-read `(dev, ino)` → `unlink`
+ * version this replaces NARROWED the check-then-unlink window without closing it:
+ * between the re-read and the `unlink` a peer can replace the object with its own
+ * VALID claim, and the `unlink` — which is by NAME, not by inode — deletes that
+ * claim, after which this process wins the next `link` and two holders coexist for
+ * up to `ttl/3`, silently (#14423 cycle-9 review, P2). An inode compare is not sound
+ * evidence on its own either: ext4/xfs hand a freed inode straight to the next file,
+ * so "same dev+ino" can be a DIFFERENT live lockfile — the `filelock` advisory
+ * GHSA-fq56-3cx3-fjxp admits two holders exactly that way. `rename` has neither
+ * problem: exactly one contender can move the file, the CONTENT THAT WAS THERE is
+ * what lands in the quarantine, and the judgement is over bytes this call provably
+ * owns the moment of. Same arbiter as `takedownClaim` (and the Python twin
+ * `drain_claim._clear_unusable_claim_path`), and the consensus outside this repo:
+ * `flufl.lock`, git's lockfile API, and the eviction protocol that renames a stale
+ * lock to a unique path and reports a race rather than unlinking.
+ */
+//: The answers `clearUnusableClaimPath` must be able to give — a BOOLEAN could
+//: not, and collapsing two of them into `false` was a live two-drainer hole
+//: (#14423 cycle-8 review, P1): `GONE` (the object vanished under us — a peer
+//: released or replaced it) must make the caller RETRY, never answer "cannot be
+//: cleared", because that sent `flushSpool` down the unclaimed-pass arm while the
+//: peer's claim sat on disk. `REFUSED` is what "unclearable" actually means.
+//: `HELD` is the fourth: the object moved aside turned out to be a REGULAR file, so
+//: a peer's claim appeared in the window and was put back — there IS a holder to
+//: honour, which is CONTENTION, not "unavailable" (#14480 review, F2: reporting it
+//: as unavailable named an unwritable root that was perfectly writable).
+export type ClaimPathClear = "gone" | "refused" | "done" | "held";
+
+/**
+ * Exported for its own unit tests, which drive the `rename` seam below: the
+ * judged-object-property and the `ENOENT`-means-`gone` answer are the two
+ * properties this function exists for, and neither can be observed without
+ * interleaving.
+ * ⛔ The `rename` parameter is a TEST seam with the module default — the same
+ * interleave the Python leg's tests drive by monkeypatching `os.rename`.
+ */
+export function clearUnusableClaimPath(
+  path: string,
+  rename: (from: string, to: string) => void = renameSync,
+  //: The restore's `link` seam, for the same reason `rename` is a seam: a
+  //: filesystem that refuses hard links cannot be built in a test, and the arm
+  //: that matters is what the restore does when the link is refused.
+  link: (from: string, to: string) => void = linkSync,
+  //: The junk-disposal seam, for the same reason `rename` and `link` are seams: a
+  //: filesystem whose `unlink` refuses (`EIO`/`EACCES`/`EROFS`) cannot be built in
+  //: a test, and the arm that matters is what the clear answers when only the
+  //: ASIDE copy cannot be deleted (#14480 review at `1a0c29c3`, P2).
+  unlink: (target: string) => void = unlinkSync,
+): ClaimPathClear {
+  let before: ReturnType<typeof lstatSync>;
+  try {
+    before = lstatSync(path);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === "ENOENT" ? "gone" : "refused";
+  }
+  if (before.isFile()) return "refused";  // a possible holder: never remove one here
+  if (before.isDirectory()) {
+    try {
+      rmdirSync(path);  // an EMPTY directory; refuses ENOTEMPTY otherwise
+      return "done";
+    } catch (err) {
+      return (err as NodeJS.ErrnoException)?.code === "ENOENT" ? "gone" : "refused";
+    }
+  }
+  // Everything else — a symlink, a FIFO, a socket, a device — is MOVED ASIDE
+  // first. `rename` is the CAS: after it, whatever this call is about to drop is
+  // whatever it can see, and no peer can swap it out from under the decision.
+  // ⚠️ The `.tmp-` infix is load-bearing: the scratch sweeper collects abandoned
+  // `*.tmp-*` files under the spool root by mtime.
+  const quarantine = `${path}.tmp-clear-${process.pid}-${randomToken()}`;
+  try {
+    rename(path, quarantine);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === "ENOENT" ? "gone" : "refused";
+  }
+  let landedRegular = false;
+  let landedRaw: string | undefined;
+  try {
+    landedRegular = lstatSync(quarantine).isFile();
+    landedRaw = landedRegular ? readFileSync(quarantine, "utf8") : undefined;
+  } catch {
+    landedRaw = undefined;
+  }
+  if (landedRaw !== undefined) {
+    // ⛔ A PEER'S CLAIM LANDED IN THE WINDOW. It was not a claim when we looked and
+    // it is one now, so it is put BACK (`linkSync` cannot replace a newer object)
+    // and the answer is `held`: there is a holder to honour, which is not the same
+    // thing as an unclearable path.
+    disposeQuarantine(quarantine, landedRaw, path, "<not a claim we judged>");
+    return "held";
+  }
+  if (landedRegular) {
+    // ⛔ A REGULAR FILE WE COULD NOT READ IS A POSSIBLE HOLDER, NOT JUNK.
+    // `landedRaw` is `undefined` for TWO different facts and only one of them says
+    // "drop it": *not a regular file* (a symlink/FIFO/socket/device — corruption)
+    // and *a regular file whose bytes could not be had* (`EMFILE`, `EIO`, `EACCES`
+    // after a mode drift). The second is a PEER'S CLAIM that arrived in the window;
+    // `unlink`ing it lets this process win the next `linkSync`, so two holders
+    // coexist for up to `ttlMs / 3` — silently. That is the class the `filelock`
+    // advisory GHSA-fq56-3cx3-fjxp describes, and it inverts the doctrine
+    // `acquireDrainClaim` states below: a regular claim we could not read is
+    // HONOURED (`undefined` = somebody holds it) and never unlinked
+    // (#14480 review, F3). The Python twin carries the same branch, and the
+    // restore itself never deletes the object it promised to honour: a refused
+    // `linkSync` renames it back while the path is free, and preserves it
+    // otherwise (cycle-17 review, P3).
+    restoreQuarantine(quarantine, path, link, rename);
+    return "held";
+  }
+  try {
+    unlink(quarantine);
+  } catch (error) {
+    // ⛔ `refused` here would be a lie, and an expensive one (review at
+    // `1a0c29c3`, P2 — reproduced on the Python twin: `refused` while the claim
+    // path was already free). The `rename` above VACATED the claim path; the only
+    // thing this `unlinkSync` was for is the aside copy of junk nobody could ever
+    // hold. `refused` makes `acquireDrainClaim` record an obstruction, and
+    // `flushSpool` then runs the WHOLE PASS UNCLAIMED — the two-drainer window this
+    // module exists to close — over a spool root that is perfectly writable, with a
+    // durable reason that is not true. `done` is the measured answer, and the
+    // leftover is collected by the same `*.tmp-*` mtime sweep the comment above the
+    // rename names, so it is bounded.
+    warn(`the cleared obstruction at ${path} could not be deleted from the ` +
+      `quarantine (${(error as Error)?.message ?? error}); the claim path is FREE ` +
+      `and the leftover is left to the scratch sweeper`);
+  }
+  return "done";
+}
+
+/**
+ * Take the spool's drain claim, or `undefined` when another holder has it.
+ *
+ * `undefined` is NOT an error: it is the correct answer for the second of two
+ * concurrent drains, and the caller must treat it as "do nothing this pass".
+ *
+ * The create is `linkSync` — atomic create-if-absent, and the target becomes
+ * visible WITH ITS FULL CONTENT because the content is written to a temp file
+ * first. `rename` would REPLACE an existing target (both processes "win"), and
+ * plain `wx` gives a window where a reader sees a zero-length claim and reads it
+ * as corrupt while the holder is mid-write. Renewal uses `rename` (atomic
+ * replace) for the mirror-image reason: a reader must never see a torn record.
+ */
+export function acquireDrainClaim(
+  dir: string,
+  opts: {
+    leg: string;
+    ttlMs?: number;
+    nowMs?: number;
+    host?: string;
+    bootId?: string;
+    alive?: (pid: unknown) => boolean;
+    /** ⛔ Set to `{ raced: true }` when the two attempts were lost to a PEER's
+     *  takeover rather than to an environment that cannot hold a claim. The
+     *  caller must then fail CLOSED (treat it as held): the path is momentarily
+     *  empty because the winner is installing, not because nothing can be written
+     *  (#14423 review, P2). Mirrors the Python leg, where any `None` from
+     *  `acquire` is `held_by_claim`. */
+    state?: {
+      raced: boolean;
+      /** ⛔ Set when SOMETHING sits at the claim path that is not a claim record and
+       *  cannot be cleared (a non-empty directory, a FIFO, a device). `undefined`
+       *  cannot carry this: the caller must answer it DIFFERENTLY from both "a
+       *  regular claim we could not read" (fail CLOSED — it may be a live holder)
+       *  and "a lost race, the path is momentarily empty" (fail CLOSED — a peer is
+       *  installing). This one is the opposite: there is no holder to honour, and
+       *  reporting contention would name a process that does not exist and wedge
+       *  the spool FOREVER, which #14350 forbids. Mirrors `capture_spool.py`'s
+       *  `S_ISREG` branch, which discriminates the same three causes
+       *  (#14423 cycle-7 review, P1: the Pi leg collapsed them into `heldByClaim`). */
+      obstruction?: string;
+    };
+    /** ⛔ TEST SEAM for the ORDER of the dispose paths (`release`, and `renew`'s
+     *  compare-and-swap). The not-ours
+     *  release must take NO destructive step, and that is a fact about which
+     *  function was CALLED — not about the bytes afterwards: a rename + restore
+     *  preserves the inode, the mtime and the content, so the pre-fix order is
+     *  byte-indistinguishable from the fixed one whenever no third process fills
+     *  the gap (#14423 review, cycle 7: reverting `release` to takedown-first left
+     *  the whole suite green, including two release tests). The Python leg asserts
+     *  the same fact by monkeypatching `_takedown`; this is the Pi equivalent.
+     *  `renew` uses it too, so the CAS's window (peer claims between our takedown
+     *  and our install) can be driven from this leg instead of only inferred. */
+    takedown?: (
+      path: string, token: string,
+    ) => { quarantine: string; raw: string } | undefined;
+    /** ⛔ TEST SEAM for the OBSTRUCTION CLEAR's window — the same reason `takedown`
+     *  exists above. `clearUnusableClaimPath` takes a `rename` seam already, and a
+     *  test can only stand inside the window that opens between the caller's look
+     *  and the removal by SUPPLYING that seam through `acquireDrainClaim`'s call.
+     *  Without it the primitive can be pinned but the DISPOSITION cannot: the
+     *  `held` arm is the whole difference between "somebody holds it, do nothing"
+     *  and "run the pass UNCLAIMED beside a live claim", and the Python twin's
+     *  end-to-end test (`test_a_peer_claim_landing_in_the_clear_window_is_NOT_an
+     *  _unclaimed_pass`) had no Pi counterpart (#14480 review, F2). */
+    clearClaimPath?: (path: string) => ClaimPathClear;
+  },
+): DrainClaim | undefined {
+  const ttlMs = opts.ttlMs ?? DRAIN_CLAIM_TTL_MS;
+  const host = opts.host ?? thisHost();
+  const bootId = opts.bootId ?? readBootId();
+  const alive = opts.alive ?? pidAlive;
+  const path = drainClaimPathFor(dir);
+  const markRaced = (): void => {
+    if (opts.state) opts.state.raced = true;
+  };
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  } catch {
+    // An unmakeable spool root cannot hold a spool entry either, so the pass
+    // about to run can only report the broken spool. Run UNCLAIMED rather than
+    // hide that report (the false-PASS direction is the worse error) — and say
+    // so on the summary.
+    return undefined;
+  }
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const nowMs = opts.nowMs ?? Date.now();
+    const token = randomToken();
+    const record: DrainClaimRecord = {
+      version: DRAIN_CLAIM_VERSION,
+      token,
+      leg: opts.leg,
+      pid: process.pid,
+      host,
+      ...(bootId ? { boot_id: bootId } : {}),
+      started_at: nowMs,
+      expires_at: nowMs + ttlMs,
+    };
+    const tmp = join(dir, `${DRAIN_CLAIM_FILE}.tmp-${process.pid}-${token}`);
+    try {
+      writeFileSync(tmp, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+      linkSync(tmp, path);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== "EEXIST") {
+        try { unlinkSync(tmp); } catch { /* best effort */ }
+        return undefined;
+      }
+      try { unlinkSync(tmp); } catch { /* best effort */ }
+      let raw: string | undefined;
+      try {
+        // Same `lstat` gate as `readDrainClaim` (a FIFO would block here too).
+        raw = lstatSync(path).isFile() ? readFileSync(path, "utf8") : undefined;
+      } catch {
+        raw = undefined;
+      }
+      let parsed: unknown;
+      try {
+        parsed = raw === undefined ? undefined : JSON.parse(raw);
+      } catch {
+        parsed = undefined;
+      }
+      if (!claimIsStale(parsed, { nowMs, host, bootId, alive })) return undefined;
+      if (raw === undefined) {
+        // The read failed. ⛔ WHAT KIND OF OBJECT IS THERE decides whether we may
+        // delete it: a transient local error (EMFILE, EIO, EACCES after a mode
+        // drift) on a perfectly good REGULAR file is NOT evidence that the file is
+        // junk. The doctrine everywhere else here is "unprovable reads as ALIVE",
+        // so a regular claim we could not read is HONOURED (`undefined` = somebody
+        // holds it) and never unlinked — routing it to the clear path deleted a
+        // LIVE claim (review P0).
+        let mode: ReturnType<typeof lstatSync> | undefined;
+        try {
+          mode = lstatSync(path);
+        } catch {
+          mode = undefined;  // it vanished (a peer released); retry the link
+        }
+        if (!mode) { markRaced(); continue; }
+        if (mode.isFile()) return undefined;
+        // A directory, symlink, FIFO/socket or device: corruption, not a holder.
+        // Leaving it would `EEXIST` every future attempt — a permanent block.
+        const cleared = (opts.clearClaimPath ?? clearUnusableClaimPath)(path);
+        if (cleared === "refused") {
+          if (opts.state) opts.state.obstruction = path;
+          return undefined;
+        }
+        if (cleared === "held") {
+          // A peer's claim appeared in the window and was put back: there IS a
+          // holder, so answer CONTENTION (no obstruction marker). Reporting it as
+          // an obstruction ran the pass UNCLAIMED beside a live claim.
+          //
+          // ⛔ "HELD" WITH NOTHING AT THE PATH IS A FAILED RESTORE (review, cycle 16,
+          // P1): the object is the only copy and now sits in the quarantine, so the
+          // caller's `readDrainClaim` arm finds no record and would fall through to
+          // its UNCLAIMED arm. Mark the lost race instead, so the caller fails CLOSED
+          // and does not name a holder it cannot see.
+          if (!existsSync(path)) markRaced();
+          return undefined;
+        }
+        // `gone` / `done`: the path changed, so RETRY — the next tick either installs
+        // our claim or judges whatever a peer put there.
+        // ⛔ AND IT IS A LOST RACE, so it is MARKED like every other one. This was
+        // the only lost-race arm that did not: two exhausted attempts that way left
+        // `state` empty and the path empty, so `flushSpool` read it as "this root
+        // cannot hold a claim", ran the whole pass UNCLAIMED, and stamped
+        // `claimUnavailable` with the default reason — "the spool root cannot hold
+        // a claim" — which is FALSE (the root is fine; the object moved). The
+        // Python twin fails closed in the same state (`acquire` → `None` →
+        // `held_by_claim`). Reachability is narrow (two consecutive vanishes), which
+        // is why this stayed a P3 rather than a P1 (#14480 review, F4).
+        markRaced();
+        continue;
+      }
+      // ATOMIC TAKEDOWN, then verify in quarantine — see `takedownClaim`.
+      const moved = takedownClaim(path, token);
+      if (!moved) { markRaced(); continue; }  // a peer moved it first; the next attempt decides
+      if (!disposeQuarantine(moved.quarantine, moved.raw, path, raw)) {
+        // We displaced a NEWER claim than the one we judged stale. It is
+        // restored; give up this tick — and this is a LOST RACE, so the path may
+        // be momentarily empty while the winner installs (see `state.raced`).
+        markRaced();
+        return undefined;
+      }
+      // The stale claim IS gone and our own `linkSync` never landed, so the path is
+      // empty for the same reason as every other lost takeover: a peer is
+      // installing. ⛔ THIS ARM WAS MISSED by the first cut of `state.raced`
+      // (#14423 cycle-6 review, P2) — it fell through to the loop-end `undefined`,
+      // which `flushSpool` read as "the root cannot hold a claim" and ran the pass
+      // UNCLAIMED beside that peer.
+      markRaced();
+      continue;
+    }
+    try { unlinkSync(tmp); } catch { /* best effort */ }
+    let renewedAt = nowMs;
+    return {
+      token,
+      renew(nowMsArg?: number): boolean {
+        const at = nowMsArg ?? Date.now();
+        // Read the RAW record first: the CAS below compares BYTES, and a
+        // re-serialised object is not proof of what was on disk. lstat-gated, so a
+        // FIFO at the claim path cannot hang the refresh (the Python twin's
+        // `read_claim` had that bug; see `readDrainClaim`).
+        let rawNow: string;
+        try {
+          if (!lstatSync(path).isFile()) return false;
+          rawNow = readFileSync(path, "utf8");
+        } catch {
+          return false;
+        }
+        let current: unknown;
+        try {
+          current = JSON.parse(rawNow);
+        } catch {
+          return false;
+        }
+        if (!current || typeof current !== "object" || Array.isArray(current)) return false;
+        if ((current as Record<string, unknown>).token !== token) return false;
+        // ⛔ An ALREADY-EXPIRED claim is never resurrected (review finding): a
+        // holder that overran its lease is still the token owner on disk and must
+        // not overwrite the successor a peer legitimately installed.
+        const expires = (current as Record<string, unknown>).expires_at;
+        if (typeof expires === "number" && at >= expires) return false;
+        // ⛔ THE REFRESH IS A COMPARE-AND-SWAP ON THE INODE, not a read followed by
+        // a `rename`. The earlier version read, renamed, and then READ BACK to
+        // verify — which reads the bytes this process just wrote, so it always
+        // matched and the guard was vacuous. The race it claimed to cover is real
+        // (a peer whose takeover lands between our read and our rename has its
+        // fresh claim clobbered, and both processes then hold the spool for up to
+        // `ttl/3`), and the trigger is a renewal landing at the deadline. Reusing
+        // `takedownClaim` (the same arbiter `acquire` uses) and installing the
+        // refresh with `linkSync` makes the window a real CAS: `EEXIST` means a
+        // peer claimed in it and THEIR claim stands, which is the safe direction.
+        // The Python twin states the same reasoning; this is one protocol (R6).
+        // ⛔ THE SAME SEAM `release` USES, for the same reason: the CAS's window
+        // (between our takedown and our install) is a fact about ORDER, and without
+        // a way to stand inside it a test can only pin the primitive. The Python
+        // twin's window test monkeypatches `_takedown`; this is the Pi equivalent
+        // (#14423 cycle-7 review, P2 — the earlier Pi test called `linkSync`
+        // directly, so reverting this line to `renameSync` left it green).
+        const moved = (opts.takedown ?? takedownClaim)(path, token);
+        if (!moved) return false;
+        if (moved.raw !== rawNow) {
+          // We displaced a NEWER record than the one we judged — dispose puts it
+          // back, and we are no longer the holder.
+          disposeQuarantine(moved.quarantine, moved.raw, path, rawNow);
+          return false;
+        }
+        const next: DrainClaimRecord = {
+          ...record,
+          started_at: record.started_at,
+          expires_at: at + ttlMs,
+        };
+        const tmpPath = join(dir, `${DRAIN_CLAIM_FILE}.tmp-${process.pid}-${token}`);
+        try {
+          writeFileSync(tmpPath, `${JSON.stringify(next)}\n`, { mode: 0o600 });
+          try {
+            linkSync(tmpPath, path);  // create-if-absent: a peer's claim is never clobbered
+          } finally {
+            try { unlinkSync(tmpPath); } catch { /* best effort */ }
+          }
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+            // A peer holds the claim now. Their record STANDS; ours is obsolete.
+            disposeQuarantine(moved.quarantine, moved.raw, path, rawNow);
+            return false;
+          }
+          // A failed WRITE is not "not ours" (review finding): reporting it as a
+          // lost claim aborts a pass that still owns the spool AND parks the claim
+          // with a live pid, so every later pass reads `heldByClaim` for up to the
+          // full lease while the operator is told a peer took it. Put ours BACK.
+          try { linkSync(moved.quarantine, path); } catch { /* a peer has it */ }
+          try { unlinkSync(moved.quarantine); } catch { /* best effort */ }
+          const still = readDrainClaim(dir);
+          return !!still && still.token === token;
+        }
+        disposeQuarantine(moved.quarantine, moved.raw, path, rawNow);
+        renewedAt = at;
+        return true;
+      },
+      renewIfDue(nowMsArg?: number): boolean {
+        const at = nowMsArg ?? Date.now();
+        if (at - renewedAt < ttlMs / 3) return true;
+        return this.renew(at);
+      },
+      reclaim(nowMsArg?: number): boolean {
+        const at = nowMsArg ?? Date.now();
+        let rawNow: string;
+        try {
+          if (!lstatSync(path).isFile()) return false;
+          rawNow = readFileSync(path, "utf8");
+        } catch {
+          return false;
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(rawNow);
+        } catch {
+          return false;
+        }
+        if (!parsed || typeof parsed !== "object"
+            || (parsed as Record<string, unknown>).token !== token) {
+          return false;  // a peer's record: their claim stands
+        }
+        // The same CAS `renew` uses: move aside, compare the bytes we judged,
+        // install with `link` so a peer that claimed in the window is never clobbered.
+        const moved = takedownClaim(path, token);
+        if (!moved) return false;
+        if (moved.raw !== rawNow) {
+          disposeQuarantine(moved.quarantine, moved.raw, path, rawNow);
+          return false;
+        }
+        const fresh: DrainClaimRecord = {
+          ...record,
+          started_at: record.started_at,
+          expires_at: at + ttlMs,
+        };
+        try {
+          // ⛔ The quarantined bytes are the CAS evidence and the RESTORE source: they
+          // are never rewritten. The fresh record goes to a scratch name and is
+          // installed with `linkSync` (create-if-absent), so a peer that claimed in the
+          // window keeps its claim.
+          const tmpPath = join(dir, `${DRAIN_CLAIM_FILE}.tmp-${process.pid}-${token}`);
+          writeFileSync(tmpPath, `${JSON.stringify(fresh)}\n`, { mode: 0o600 });
+          try {
+            linkSync(tmpPath, path);
+          } finally {
+            try { unlinkSync(tmpPath); } catch { /* best effort */ }
+          }
+        } catch {
+          // Put back the record we moved aside: never lose a lease to a failed refresh.
+          try { linkSync(moved.quarantine, path); } catch { /* a fourth holder has it */ }
+          try { unlinkSync(moved.quarantine); } catch { /* best effort */ }
+          return false;
+        }
+        try { unlinkSync(moved.quarantine); } catch { /* best effort */ }
+        renewedAt = at;
+        return true;
+      },
+      release(): boolean {
+        // ⛔ A NOT-OURS RELEASE TOUCHES NOTHING — it reads and compares BEFORE it
+        // moves anything (mirror of `tortoise/drain_claim.py`'s `release`, added in
+        // the same review cycle: the two legs must not diverge on the property the
+        // module docstring states). Taking the successor's claim aside first made
+        // this promise false in a THREE-process interleaving: a third process
+        // installing into the momentarily-empty path made the restore `linkSync`
+        // fail `EEXIST`, and the successor's quarantined bytes were then unlinked —
+        // a live claim destroyed by a release that was trying to be polite
+        // (#14423 cycle-6 review, P2; reproduced with these seams).
+        let rawNow: string;
+        try {
+          if (!lstatSync(path).isFile()) return false;
+          rawNow = readFileSync(path, "utf8");
+        } catch {
+          return false;  // gone, unreadable, or not a regular file: nothing to release
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(rawNow);
+        } catch {
+          return false;
+        }
+        if (!parsed || typeof parsed !== "object"
+            || (parsed as Record<string, unknown>).token !== token) {
+          return false;  // not ours: leave it exactly where it is
+        }
+        // Ours. The takedown's quarantine compare is what makes the disposal safe
+        // against a peer that replaces the record between the read above and the
+        // rename below.
+        const moved = (opts.takedown ?? takedownClaim)(path, token);
+        if (!moved) return false;
+        if (moved.raw !== rawNow) {
+          disposeQuarantine(moved.quarantine, moved.raw, path, "\u0000<not-ours>");
+          return false;
+        }
+        try { unlinkSync(moved.quarantine); } catch { /* best effort */ }
+        return true;
+      },
+    };
+  }
+  return undefined;
+}
+
+function randomToken(): string {
+  // 16 hex chars, the same width the Python leg mints — an OWNERSHIP value, not
+  // a secret, so `Math.random` would do, but a per-leg-predictable token makes a
+  // confused-deputy delete conceivable for no gain.
+  let out = "";
+  for (let i = 0; i < 16; i += 1) {
+    out += Math.floor(Math.random() * 16).toString(16);
+  }
+  return out;
 }
 
 /**
@@ -4386,10 +6869,34 @@ export function countPendingEntries(dir: string): number | undefined {
 }
 
 /** Read the recorded per-box status. Absent/corrupt reads as `undefined` (the
- *  health line then falls back to what the spool itself proves). */
+ *  health line then falls back to what the spool itself proves).
+ *
+ *  ⛔ `lstatSync` FIRST, AND ONLY A REGULAR FILE IS READ — the Python twin
+ *  (`capture_spool.read_capture_status`) carries the same gate for the same
+ *  reason. This read sits on the DRAIN path: `recordOutcome` calls it while the
+ *  one-drainer claim is HELD, and `flushSpool` releases the claim only after
+ *  the pass returns, so a FIFO (or a socket) at `status.json` used to block
+ *  `open(2)` FOREVER *inside the claimed section* — the spool stayed claimed
+ *  until its lease was judged stale, and `captureHealthLine` blocked on the same
+ *  path, so the health line hung instead of reporting the box. It is the object
+ *  class `readDrainClaim` already gates on the CLAIM file (cycle-5 P1), applied
+ *  to the status file this PR is what put on the drain path (#14480 review, P1).
+ *
+ *  ⚠️ STATED RESIDUAL: `lstatSync` → `readFileSync` is a REPLACE WINDOW, and CERT C
+ *  `FIO32` ("Prevent Blocking on Special Files") names it — the check and the open
+ *  are two syscalls, so an object swapped for a FIFO between them still blocks. The
+ *  race-free form is `open(O_RDONLY|O_NONBLOCK)` then `fstat` the FD (what `xz`'s
+ *  `file_io.c` does). Not adopted HERE deliberately: `readDrainClaim` gates the CLAIM
+ *  file the same way and the two legs of this feature must be one mechanism. The
+ *  exposure is a local writer replacing the box's own `status.json` with a FIFO,
+ *  which is already a box-takeover primitive. `fifo(7)` and CERT `FIO32` are the
+ *  sources.
+ */
 export function readCaptureStatus(dir: string): CaptureStatus | undefined {
+  const path = statusPathFor(dir);
   try {
-    const parsed = JSON.parse(readFileSync(statusPathFor(dir), "utf8")) as CaptureStatus;
+    if (!lstatSync(path).isFile()) return undefined;
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as CaptureStatus;
     return parsed && typeof parsed === "object" ? parsed : undefined;
   } catch {
     return undefined;
@@ -4564,8 +7071,15 @@ export function captureHealthLine(
  *  cannot read still counts as PENDING (it may be waiting) and is EXCLUDED from
  *  the saturation metas — the same asymmetry the two separate walks had.
  */
-function healthScan(dir: string): { pending: number; metas: SpoolMeta[] } | undefined {
-  const { metas, discards } = listSpoolEntries(dir, { repair: false });
+function healthScan(
+  dir: string,
+): {
+  pending: number;
+  metas: SpoolMeta[];
+  unreadableBytes: number;
+  unreadableCount: number;
+} | undefined {
+  const { metas, discards, unreadable } = listSpoolEntries(dir, { repair: false });
   if (discards.some((d) => d.reason === DISCARD_SPOOL_UNREADABLE)) return undefined;
   let onDisk = 0;
   try {
@@ -4577,31 +7091,259 @@ function healthScan(dir: string): { pending: number; metas: SpoolMeta[] } | unde
   const pending =
     Math.max(0, onDisk - metas.length) +
     metas.filter((m) => terminalMarker(m) === undefined && !entryFiled(m)).length;
-  return { pending, metas };
+  // #12483: the third element is WHY the metas/ceiling asymmetry is no longer a
+  // hole. A meta this leg cannot READ is retained and never evicted, so its
+  // BYTES still count against the byte ceiling — returned here so the health line
+  // reaches the same SATURATED verdict the write path reaches, without a second
+  // walk. A meta it can read but not USE (invalid JSON, no `session_id`) is
+  // COUNTED too (#14347 review F3): `listSpoolEntries` collects those stems
+  // BEFORE its `repair` gate, so a read-only probe still sees the class it would
+  // otherwise drop — and this scan passes `repair: false`, so it quarantines
+  // nothing; the repairing scan (the drain) is what moves such an entry.
+  // Mirrors `capture_spool._health_scan`.
+  //
+  // ⛔ THE COUNT ELEMENT IS THE OTHER HALF (#12483's "both ceilings"):
+  // `metas.length` cannot see either unreadable class, so a health line that
+  // counted only parsed metas described a spool of three entries as having none —
+  // and the write path, which counts them, disagreed with it about one directory.
+  return {
+    pending,
+    metas,
+    unreadableBytes: unreadableEntryBytes(dir, unreadable),
+    unreadableCount: unreadable.length,
+  };
+}
+
+/**
+ * ⛔ ONLY A PASS THAT **HELD** THE CLAIM MAY **CLEAR** THE DURABLE EXCLUSION FACT —
+ * every other write CARRIES IT FORWARD. One function, because the rule is one rule.
+ *
+ * The rule was written as "a pass that holds the claim self-heals it", but the code
+ * cleared it on ANY `attempted > 0` write, and the pass that writes most often never
+ * asks for the claim at all: a TARGETED (live) pass takes no claim by design, so it
+ * reports neither `claimUnavailable` nor `claimHeld`, and its fresh `ok` record — a
+ * record with no claim field — DELETED the fact. The record is the SHARED
+ * `<spool>/status.json`, so a targeted pass on this leg erased the warning the Python
+ * leg's reader renders, reproducing exactly the false PASS the durable field exists to
+ * remove (#14480 review, F1).
+ *
+ * @param next      the record this pass EARNED (quota/capacity/`ok`), or null when it
+ *                  earned none — an empty or backoff-only spool writes nothing.
+ * @param previous  what is on disk now.
+ * @param summary   the pass's own claim observations.
+ * @returns the record to write, or null for "write nothing".
+ */
+export function applyClaimPolicy(
+  next: CaptureStatus | null,
+  previous: CaptureStatus | undefined,
+  summary: Pick<FlushSummary, "claimUnavailable" | "claimUnavailableReason" | "claimHeld">,
+): CaptureStatus | null {
+  const hadFact = Boolean(
+    previous?.claim_unavailable || previous?.claim_unavailable_reason);
+  if (summary.claimUnavailable) {
+    // ⛔ THE EXCLUSION BEING OFF IS A DURABLE FACT, not a console line — a pass that
+    // ran WITHOUT the one-drainer claim may have filed nothing, so every rule above
+    // can write nothing, and the reason reached only stderr, which the firing path
+    // DISCARDS (`session-start.sh`: `nohup … >/dev/null 2>&1 &`). The box then
+    // reports `capture: OK`/`DRAINING` while N drainers POST into the same ceiling
+    // (#14423 cycle-7 review, P1). Decorated rather than replacing, so a
+    // quota-blocked box with a broken claim path keeps BOTH facts.
+    return {
+      ...(next ?? previous ?? { version: 1, state: "ok" }),
+      claim_unavailable: true,
+      claim_unavailable_reason: (summary.claimUnavailableReason
+        || "the spool root cannot hold a claim").slice(0, 300),
+      updated_at: new Date().toISOString(),
+    } as CaptureStatus;
+  }
+  if (summary.claimHeld) {
+    // ⛔ A PASS THAT HELD THE CLAIM CLEARS THE FACT EVEN IF IT ATTEMPTED NOTHING.
+    // `attempted > 0` gates the `ok` record (an empty spool must not erase a recorded
+    // refusal), which left the claim fields STRANDED: a pass holding the claim over an
+    // empty/backoff-only spool wrote nothing, so the operator kept reading
+    // `NO drain exclusion (<path>)` for an obstruction already removed (#14423
+    // cycle-8 review, P2 — reproduced). One write, and only when there is something to
+    // clear; `state`/`reason`/`status` are untouched, so quota-survives-an-empty-pass
+    // still holds.
+    if (next === null && hadFact) next = { ...previous } as CaptureStatus;
+    if (hadFact && next) {
+      delete next.claim_unavailable;
+      delete next.claim_unavailable_reason;
+      next.updated_at = new Date().toISOString();
+    }
+    return next;
+  }
+  if (next && hadFact) {
+    // The pass did not ask for the claim (the targeted/live pass) and did not report
+    // the exclusion as unavailable, so it has NO standing to clear the fact: carry it
+    // onto the record it earned. `updated_at` stays this pass's, because the state
+    // half of the record IS this pass's observation.
+    next.claim_unavailable = true;
+    // ⛔ `null` IS CARRIED BY NEITHER LEG: the Python twin tests `is not None`, so a
+    // JSON `null` there is "no reason" — testing `!== undefined` here carried it and
+    // made the same shared record render differently on the two legs (#14480 review,
+    // P3).
+    if (previous?.claim_unavailable_reason !== undefined
+      && previous?.claim_unavailable_reason !== null) {
+      next.claim_unavailable_reason = previous.claim_unavailable_reason;
+    }
+  }
+  return next;
+}
+
+/** The operator-line term for the one claim arm that blocks PERMANENTLY — the
+ *  Python twin's `_UNREADABLE_CLAIM_TEXT`, byte for byte, because the cross-leg
+ *  parity test compares the FULL rendered line. */
+const UNREADABLE_CLAIM_TEXT = "a regular file exists but could not be read";
+
+/** Whether a REGULAR file sits at the claim path that this process cannot READ.
+ *
+ *  This is the one arm that blocks the drain PERMANENTLY. A regular claim file we
+ *  cannot read is HONOURED, never taken over (`acquireDrainClaim`): a transient
+ *  local error and a mode-`000` file are indistinguishable, so "unprovable reads as
+ *  ALIVE" is the fail-closed answer. The consequence is that every pass returns
+ *  `heldByClaim` with NO holder identity, nothing is attempted, and the spool stops
+ *  moving until a human looks — and until now nothing told the human: the line read
+ *  `capture: DRAINING (n queued)`, which describes a WORKING drain (#14480 review,
+ *  P2; the Python twin is `drain_claim.claim_path_unreadable`).
+ *
+ *  ⛔ A LIVE PROBE, NOT A DURABLE FACT. The other claim-axis fact
+ *  (`claim_unavailable`) is about a PAST pass, so it has to be recorded; this one is
+ *  a property of the spool root at READ time, so the health line can simply ask. A
+ *  probe cannot go stale: the term disappears the moment the file is cleaned up or
+ *  its mode is fixed, and a dead lock (pid recycled, lease long expired) can never
+ *  keep the warning alive.
+ *
+ *  Only a REGULAR file is opened (`lstatSync` first — opening a FIFO or a socket is
+ *  the block this module already removed from the claim read), and `ENOENT` is
+ *  answered `false`: a claim released between the two syscalls is not a stall.
+ *
+ *  ⛔ AND THAT IS A REPLACE WINDOW, NOT AN ABSOLUTE — stated rather than implied,
+ *  because the sibling status gate (`readCaptureStatus`) carries the identical
+ *  `lstat` → open exposure and states it: an object swapped for a FIFO between the
+ *  two syscalls IS opened and this call then blocks. CERT C `FIO32` names exactly
+ *  this TOCTOU and prescribes `O_RDONLY|O_NONBLOCK` then `fstat`/`S_ISREG` on the
+ *  FD; deliberately not adopted here, so this probe and the status gate stay ONE
+ *  mechanism with one stated residual, and because the box owner is by definition
+ *  the only writer that could perform the swap (the confirmation review AT `bcb52e1d` —
+ *  dated rather than round-cited, because the over-claiming sentence did not exist at any
+ *  head cycle 19 reviewed; the earlier wording promised more than two syscalls can).
+ */
+export function claimPathUnreadable(dir: string): boolean {
+  const claimPath = drainClaimPathFor(dir);
+  try {
+    if (!lstatSync(claimPath).isFile()) return false;
+  } catch {
+    return false;
+  }
+  let fd: number;
+  try {
+    fd = openSync(claimPath, "r");
+  } catch (err) {
+    return (err as NodeJS.ErrnoException | undefined)?.code !== "ENOENT";
+  }
+  try {
+    closeSync(fd);
+  } catch {
+    /* the answer is already known */
+  }
+  return false;
+}
+
+/**
+ * Append the claim-axis facts to WHICHEVER verdict was chosen.
+ *
+ * ⛔ A TERM ON EVERY LINE, NOT A SIXTH PRECEDENCE STATE (#14480 review, F1). The
+ * claim axis is a fact about the SPOOL ROOT — true whatever the queue is doing — so
+ * a `SATURATED` box whose claim path is broken must read BOTH, exactly as a
+ * quota-blocked one must. Applying it only to the final `DRAINING`/`OK` verdict
+ * dropped it on the four early returns, and the case the durable fact exists for (a
+ * capacity 429 with a backlog: `state: blocked` AND a broken claim path) is one of
+ * those early returns. Mirrors `capture_spool._with_claim_term` byte for byte — the
+ * cross-leg parity test compares the FULL rendered line.
+ *
+ * ⛔ TWO TERMS, TWO DIFFERENT KINDS OF FACT, and they must not be merged:
+ *
+ *  * `NO drain exclusion` — DURABLE and about a PAST pass: a pass ran without the
+ *    one-drainer claim, and the reason reaches no one unless it is recorded (the
+ *    firing hook discards stderr).
+ *  * `drain claim UNREADABLE` — LIVE and about the PRESENT state: every pass honours
+ *    a holder it cannot name and attempts nothing, so the spool stops moving until a
+ *    human looks. That residual had no surface at all (#14480 review, P2), and it is
+ *    probed rather than recorded because a recorded copy could outlive the
+ *    condition.
+ *
+ * Order is fixed so the rendered line is byte-identical on both legs.
+ */
+function withClaimTerm(
+  health: CaptureHealth,
+  recorded: CaptureStatus | undefined,
+  dir: string,
+): CaptureHealth {
+  const terms: string[] = [];
+  if (recorded?.claim_unavailable) {
+    const reason = recorded.claim_unavailable_reason;
+    // ⛔ BYTE-IDENTICAL TO THE PYTHON LEG'S TERM, for EVERY value the record can
+    // hold — not only for the shapes this leg happens to write. The Python twin
+    // gates on `isinstance(reason, str) and reason`, so a non-string reason (a
+    // hand-edited or foreign `status.json` — the two legs share this file) renders
+    // `…, NO drain exclusion` there and used to render `…, NO drain exclusion (5)` /
+    // `([object Object])` here. This PR's own claim is byte-identical words on both
+    // legs for every verdict (#14480 review, P3).
+    const suffix = typeof reason === "string" && reason ? ` (${reason})` : "";
+    terms.push(`NO drain exclusion${suffix}`);
+  }
+  if (claimPathUnreadable(dir)) {
+    terms.push(`drain claim UNREADABLE (${UNREADABLE_CLAIM_TEXT})`);
+  }
+  if (!terms.length) return health;
+  return { ...health, line: `${health.line}, ${terms.join(", ")}` };
 }
 
 function spoolHealthLine(
   dir: string,
   opts: { apiKey?: string; bounds?: SpoolBounds } = {},
 ): CaptureHealth {
+  // ⛔ THE RECORD IS READ BEFORE THE SCAN, so the durable claim fact reaches the
+  // `UNREADABLE` return too: `status.json` sits in the spool ROOT, not in
+  // `entries/`, so a spool whose entries cannot be listed still has a readable
+  // record — and dropping the fact on the one verdict that says "I cannot even
+  // look" is the wrong way round (#14480 review, F1).
+  let recorded = readCaptureStatus(dir);
+  const previous = recorded;
   const scan = healthScan(dir);
   if (scan === undefined) {
     // A spool we cannot list is UNKNOWN, not empty. Reporting `OK` here would be
     // a false pass on the acceptance's own surface, and it would also let the
     // self-heal below destroy a durable block marker that a later, readable
     // process still needs.
-    return {
+    return withClaimTerm({
       state: "unreadable",
       queued: 0,
       line: `capture: UNREADABLE (cannot list ${entriesDir(dir)})`,
-    };
+    }, recorded, dir);
   }
   const queued = scan.pending;
-  let recorded = readCaptureStatus(dir);
   if (queued === 0 && recorded && recorded.state !== "ok") {
     // Self-healing: the block is over (or another leg filed everything). Never
     // keep a stale verdict on disk that no evidence supports.
-    recorded = { version: 1, state: "ok", queued: 0, updated_at: new Date().toISOString() };
+    // ⛔ EXCEPT the claim axis: it is a fact about the SPOOL ROOT, not about the
+    // queue, so an empty spool does not make it untrue — erasing it here would make
+    // the next capture on a broken box report a healthy drain.
+    // ⛔ KEY-EXISTENCE, NOT TRUTHINESS — the Python twin's self-heal keeps every
+    // claim-axis key the record CARRIES (`{k: v for k, v in previous.items() if k in
+    // (…)`), whatever the value. Copying only the TRUTHY ones made this leg drop a
+    // `claim_unavailable: false` and a JSON `null` reason that Python keeps, so the
+    // ONE shared `status.json` came out different depending on which leg last ran a
+    // health line (#14480 review, P3 — same class as `withClaimTerm`'s suffix).
+    const keep: Partial<CaptureStatus> = {};
+    if (previous && "claim_unavailable" in previous) {
+      keep.claim_unavailable = previous.claim_unavailable;
+    }
+    if (previous && "claim_unavailable_reason" in previous) {
+      keep.claim_unavailable_reason = previous.claim_unavailable_reason;
+    }
+    recorded = { version: 1, state: "ok", queued: 0, updated_at: new Date().toISOString(), ...keep };
     writeCaptureStatus(dir, recorded);
   }
   // A READ-ONLY question (`repair: false`): a health line must not quarantine,
@@ -4613,7 +7355,14 @@ function spoolHealthLine(
   // SATURATED is a statement ABOUT them, so a caller (a test, a fleet surface)
   // that knows the real pair passes it rather than inheriting the module
   // default. Mirrors the Python leg's `capture_health_line(..., bounds=...)`.
-  const saturated = saturatedForMetas(dir, scan.metas, opts.bounds ?? DEFAULT_BOUNDS);
+  const saturated = saturatedForMetas(
+    dir,
+    scan.metas,
+    opts.bounds ?? DEFAULT_BOUNDS,
+    {},
+    scan.unreadableBytes,
+    scan.unreadableCount,
+  );
   // A marker we cannot UNDERSTAND is not a marker — the same rule this file
   // applies to `terminal_failure` and to a corrupt backoff window. A hand-edited
   // or foreign `status.json` carrying `{"state": "blocked"}` (or a status that
@@ -4638,7 +7387,7 @@ function spoolHealthLine(
   // and a ceiling filled by TERMINAL entries (never retried, never counted) read
   // `OK (0 queued)` — byte-identical to a healthy box.
   if (blockedStatus !== undefined && queued > 0) {
-    return {
+    return withClaimTerm({
       state: "blocked",
       queued,
       status: blockedStatus,
@@ -4648,14 +7397,14 @@ function spoolHealthLine(
       // `blocked` alone would name the status and lose the cause, so the
       // marker's own recorded category is reported when it has one.
       line: `capture: BLOCKED (${queued} queued, ${blockedStatus} ${refusalLabel(recorded.reason)})`,
-    };
+    }, recorded, dir);
   }
   if (saturated) {
     // `queued` is the PENDING count, so a ceiling filled by terminal entries
     // reads `SATURATED (0 queued, …)` — true on both counts: nothing will be
     // retried, and nothing new will be admitted. `session drain` names the
     // terminal count and `--retry-terminal` re-arms them.
-    return opts.apiKey === ""
+    return withClaimTerm(opts.apiKey === ""
       ? {
           state: "saturated",
           queued,
@@ -4665,22 +7414,28 @@ function spoolHealthLine(
           state: "saturated",
           queued,
           line: `capture: SATURATED (${queued} queued, refusing new captures)`,
-        };
+        }, recorded, dir);
   }
   if (opts.apiKey === "") {
     // The count is NOT dropped here: a keyless box is exactly the box whose
     // spool grows forever (nothing can file it), so the backlog must stay
     // visible on the line that explains why.
-    return {
+    return withClaimTerm({
       state: "inactive",
       queued,
       line: `capture: INACTIVE (no TORTOISE_API_KEY, ${queued} queued)`,
-    };
+    }, recorded, dir);
   }
-  if (queued > 0) {
-    return { state: "draining", queued, line: `capture: DRAINING (${queued} queued)` };
-  }
-  return { state: "ok", queued, line: "capture: OK (0 queued)" };
+  const verdict = queued > 0
+    ? { state: "draining" as const, queued, line: `capture: DRAINING (${queued} queued)` }
+    : { state: "ok" as const, queued, line: "capture: OK (0 queued)" };
+  // ⛔ AND THE LINE CARRIES IT, byte-identical to the Python leg's
+  // (`_spool_health_line`): the record is the only place a pass that filed nothing
+  // can be heard, so the one line every operator reads is where it must land. A
+  // divergence here is invisible to everyone but a human who ran the other leg.
+  // It goes through `withClaimTerm` like every earlier verdict: the term is an
+  // ADDED FACT, not a precedence state.
+  return withClaimTerm(verdict, recorded, dir);
 }
 
 /**
@@ -4691,9 +7446,18 @@ function spoolHealthLine(
  * allowance) stays exactly that. A DIFFERENT recorded category is named as
  * itself — a spend cap reported as "quota" sends the owner to buy a plan that
  * cannot lift it.
+ *
+ * ⛔ THE CAPACITY ARM IS THE PYTHON TWIN'S (`capture_spool._refusal_label`),
+ * and its absence here was an R6 divergence over a file both legs write: both
+ * legs persist `reason: "capture_capacity_saturated"` into the same
+ * `<spool>/status.json`, so the health line read
+ * `429 capture capacity` on the Python leg and `429 capture_capacity_saturated`
+ * on this one — and the PR body's "Named, durably" row states the first as the
+ * contract (review finding).
  */
 function refusalLabel(reason: string | undefined): string {
   if (!reason || reason === QUOTA_EXCEEDED_CODE || reason === "402") return "quota";
+  if (reason === CAPTURE_CAPACITY_CODE) return "capture capacity";
   return reason;
 }
 
@@ -4754,14 +7518,333 @@ export interface CaptureDeps {
    * detached spawn.
    */
   sweepImpl?: (excludeSessionId?: string) => void;
+  /** Home directory the CLI resolver reads `<home>/.tortoise/hook-src-dir` from.
+   *  Omitted in production (`homedir()`); injected by the behavioral suite so a
+   *  resolver test never reads the developer machine's install record. */
+  home?: string;
+  /** `process.platform` for the CLI resolver, so the Windows shape of the seam is
+   *  exercisable end-to-end on a POSIX box (the resolver decision AND the spawn
+   *  branch it drives). Omitted in production. */
+  platform?: NodeJS.Platform;
 }
 
-function log(message: string): void {
-  // Pi surfaces extension stdout in its session log.
+// ── Where this extension's own words go (#15002) ──────────────────────────
+//
+// A capture STATUS line belongs in the footer or a log file — never in the pane
+// the user is typing into. `console.log` is not inert here: in an INTERACTIVE
+// session nothing redirects it — `dist/main.js` calls `takeOverStdout()` only
+// when `appMode !== "interactive"` — so the write lands on the terminal the TUI
+// is drawing on, which is the interleave the owner saw. The output guard
+// (`dist/core/output-guard.js::takeOverStdout()`, which rewrites
+// `process.stdout.write` onto **stderr**) governs the OTHER mode, and is why a
+// headless run's console output reaches a lane log at all. The comment this
+// block replaced claimed stdout was "surfaced in Pi's session log"; nothing in
+// Pi patches `console`, and the owner's pane is the proof.
+//
+// The contract: when an interactive UI is bound, every status/diagnostic line
+// goes to `ctx.ui.setStatus` (the footer) AND to a log file beside the spool,
+// and the console is not touched. Headless runs (`pi -p`) bind no UI (`hasUI:
+// false`), so they keep `console.*` — which in that mode is stderr, the stream a
+// lane captures. That is also what keeps the behavioral suite's console
+// assertions meaningful.
+export const STATUS_KEY = "tortoise-capture";
+/** Durable record of every line the interactive footer was shown. */
+export const STATUS_LOG_NAME = "capture-status.log";
+export const STATUS_LOG_MAX_BYTES = 1_000_000;
+/** Minimum gap between two footer updates: a status bar is not a transcript. */
+export const STATUS_MIN_INTERVAL_MS = 10_000;
+
+export interface StatusUi {
+  setStatus: (key: string, text?: string) => void;
+}
+
+let _statusUi: StatusUi | null = null;
+let _statusLogPath: string | null = null;
+/** The text the FOOTER currently shows (never a text that was only produced). */
+let _lastShownText = "";
+/** The last text produced at all — the CHANGE test, for both surfaces. */
+let _lastProducedText = "";
+/** Produced while the rate limit held it back, so it can still be shown. */
+let _pendingText: string | null = null;
+let _lastShownAt = 0;
+/** Live value of `STATUS_MIN_INTERVAL_MS`; a test seam, so a row can prove the
+ *  coalesced line is SHOWN later without waiting the production 10 s. */
+let _minIntervalMs = STATUS_MIN_INTERVAL_MS;
+/** The armed pending-flush timer, so a reset can cancel it. */
+let _pendingTimer: ReturnType<typeof setTimeout> | null = null;
+/** Lines produced before any `ctx` existed (the factory's own warnings).
+ *  The KIND travels with the text: replaying a `warn` as an `info` line makes
+ *  the durable record (the only surface a headless run leaves) claim a warning
+ *  was informational. */
+let _preBind: Array<{ text: string; kind: "info" | "warn" }> = [];
+/** Whether a handler has bound a surface yet this instance. */
+let _bindSeen = false;
+
+/**
+ * Bind the interactive surface for this session — `null` in a headless run.
+ *
+ * Also the point at which lines produced before a `ctx` existed are delivered:
+ * the factory warns about a missing key (and about a readable credential store)
+ * BEFORE any handler has run, and those warnings used to go straight to the
+ * console — the very pane this fix exists to keep clear. They are recorded on
+ * disk the moment they are produced, then replayed: to the footer when a UI
+ * binds, to the console when it does not (so `pi -p` loses nothing).
+ */
+export function bindStatusUi(ui: StatusUi | null): void {
+  _statusUi = ui;
+  if (_bindSeen) return;
+  _bindSeen = true;
+  const buffered = _preBind;
+  _preBind = [];
+  if (ui) {
+    // `alreadyLogged`: `deferToBind` filed each line when it was produced, so
+    // the replay must deliver it without filing it a second time.
+    for (const line of buffered) reportStatus(line.text, line.kind, true);
+    return;
+  }
+  // No UI: this IS the log channel (`pi -p`; Pi routes the extension's stdout
+  // onto stderr in every non-interactive mode, and stderr is that mode's log).
+  for (const line of buffered) {
+    if (line.kind === "warn") console.warn(`[tortoise-capture] ${line.text}`);
+    else console.log(`[tortoise-capture] ${line.text}`);
+  }
+}
+/** The file the interactive footer's lines are mirrored into. */
+export function setStatusLogPath(path: string | null): void {
+  _statusLogPath = path;
+}
+/** Test seam for the footer's rate limit (`STATUS_MIN_INTERVAL_MS`). */
+export function _setStatusMinInterval(ms: number): void {
+  _minIntervalMs = Math.max(0, ms);
+}
+/** Test seam: forget both bindings and the change/rate-limit memory. */
+/**
+ * Test-only: wait out a REAL sweep child, then reset the routing state.
+ *
+ * Rows that set `sweepImpl: undefined` spawn a real process. Its `close` handler
+ * runs on a later tick and calls `warn(...)`, which lands in whatever row is
+ * CURRENT by then — so without draining, a late line from row N appends to row
+ * N+1's footer and the suite becomes order- and timing-dependent (measured: a
+ * `store-sync sweep exited 0 but wrote no fresh status` warning overwriting the
+ * held-back line in the next row). Nothing here is production behaviour: the
+ * reset is the same one every row already does.
+ */
+export async function _drainRealSweep(): Promise<void> {
+  // Await the child's OWN close rather than a fixed guess: a real `python -m
+  // tortoise` takes far longer than a shell shim, and a fixed sleep either leaks
+  // (too short) or slows every run (too long).
+  for (let i = 0; i < 100 && _liveSweepChildren.size > 0; i += 1) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  // Their `close` handlers run in the same tick chain as the removal above, so let
+  // one more macrotask pass before the state this drain resets can be re-dirtied.
+  await new Promise((r) => setTimeout(r, 100));
+  _SWEEP_UNAVAILABLE_WARNED = false;
+  _liveSweepChildren.clear();
+  _resetStatusRouting();
+}
+
+export function _resetStatusRouting(): void {
+  if (_pendingTimer) {
+    clearTimeout(_pendingTimer);
+    _pendingTimer = null;
+  }
+  _minIntervalMs = STATUS_MIN_INTERVAL_MS;
+  _statusUi = null;
+  _statusLogPath = null;
+  _lastShownText = "";
+  _lastProducedText = "";
+  _pendingText = null;
+  _lastShownAt = 0;
+  _preBind = [];
+  _bindSeen = false;
+}
+/**
+ * The status surface of a Pi handler, when it is genuinely interactive.
+ *
+ * ⛔ The test is `ctx.hasUI`, NOT `typeof ctx.ui.setStatus === "function"`: Pi
+ * hands a headless run (`pi -p`, every orchestrator lane) a **no-op UI context**
+ * whose `setStatus` is a function that discards its argument
+ * (`dist/core/extensions/runner.js::noOpUIContext`), and `hasUI()` is the
+ * discriminator Pi ships for exactly this question (`docs/extensions.md`).
+ * Reading the shape instead of the flag turns every lane's log silently empty —
+ * no error, nothing to see (review finding 1 on #15019).
+ */
+export function statusUiOf(ctx: unknown): StatusUi | null {
+  const maybe = ctx as
+    | { hasUI?: unknown; ui?: { setStatus?: unknown } }
+    | undefined;
+  if (maybe?.hasUI !== true) return null;
+  const ui = maybe.ui;
+  return ui && typeof ui.setStatus === "function" ? (ui as StatusUi) : null;
+}
+
+/** Append one line to the durable record. Best-effort: a log that cannot be
+ *  written must never fail a capture — the same rule the spool's bookkeeping
+ *  files follow. */
+function appendStatusLog(line: string): void {
+  if (!_statusLogPath) return;
+  try {
+    // The parent is the spool's, which a first-run install may not have created
+    // yet — a factory-time warning must not be lost to ENOENT.
+    mkdirSync(dirname(_statusLogPath), { recursive: true, mode: 0o700 });
+    try {
+      if (statSync(_statusLogPath).size >= STATUS_LOG_MAX_BYTES) {
+        const rotated = `${_statusLogPath}.1`;
+        renameSync(_statusLogPath, rotated);
+        // The rotated file carries the session ids the 0o600 rule is about, so a
+        // pre-fix 0644 log must not survive at its old mode under `.1` (review
+        // suspicion 2 on cycle 3 of #15019).
+        try {
+          chmodSync(rotated, 0o600);
+        } catch {
+          // best-effort, like every other mode this tree pins
+        }
+      }
+    } catch {
+      // absent, or unusable for rotation — the append below decides
+    }
+    // `0o600`, like every other file this tree writes under `~/.tortoise` — the
+    // record carries `spool DISCARD <session_id>` lines and session ids are
+    // identifiers, so the umask must not decide their exposure (the 0700 parent
+    // is a second layer, not the only one). `mode` applies on CREATION only, so
+    // an already-existing file is pinned too, best-effort.
+    appendFileSync(_statusLogPath, `${new Date().toISOString()} ${line}\n`, { mode: 0o600 });
+    try {
+      chmodSync(_statusLogPath, 0o600);
+    } catch {
+      // a mode we cannot pin is not a reason to lose the record
+    }
+  } catch {
+    // never throw: the owner's capture outranks its own log
+  }
+}
+
+/**
+ * Route one line to the surfaces that are not the typing pane.
+ *
+ * Returns `true` when an interactive UI absorbed it (so the caller must NOT
+ * fall through to the console), `false` when there is no UI and the caller's
+ * normal console channel applies.
+ *
+ * Three distinct facts, deliberately kept apart (review finding 2 on #15019):
+ *  - a REPEAT (`text === _lastProducedText`) is neither logged nor shown — and it
+ *    does NOT disarm a held-back line: a repeat is not a change, so the footer
+ *    still shows an OLDER text and the held line is still the current state;
+ *  - every other CHANGE reaches the durable record, always;
+ *  - the FOOTER is rate-limited, and a line held back is **pending**, not lost
+ *    FROM THE DURABLE RECORD — it reaches the footer when the interval elapses
+ *    UNLESS a later production made it stale: re-producing the text the footer
+ *    already shows (`A` → `B` held → `A`) SUPERSEDES the held `B`, and a newer
+ *    SHOWN line clears it (`showStatus`). Treating "not shown yet" as "shown" is
+ *    how the footer ends up permanently displaying an unrelated one-off line
+ *    while the box is DRAINING.
+ */
+function reportStatus(
+  text: string,
+  kind: "info" | "warn",
+  /** `true` when the caller already wrote this line to the durable record (the
+   *  pre-bind buffer does), so the replay must not file it a second time. */
+  alreadyLogged = false,
+): boolean {
+  if (!_statusUi) return false;
+  if (!alreadyLogged && text === _lastProducedText) return true; // a repeat: neither logged nor shown
+  _lastProducedText = text;
+  // The durable record takes EVERY change: a file cannot pollute a pane.
+  if (!alreadyLogged) appendStatusLog(`[${kind}] ${text}`);
+  if (text === _lastShownText) {
+    // ⛔ THE FOOTER ALREADY HOLDS THE LATEST STATE, so anything held back is
+    // SUPERSEDED: without clearing it here, `A` (shown) → `B` (held) → `A` leaves
+    // `B` pending with its timer armed, and the timer fires LATER on top of the
+    // newer `A` — the footer settling on a superseded line while the durable
+    // record says `A, B, A`. The dedupe arm returns before `showStatus()`, so the
+    // unconditional clear there never runs for this path (review finding on #15026).
+    _pendingText = null;
+    if (_pendingTimer) {
+      clearTimeout(_pendingTimer);
+      _pendingTimer = null;
+    }
+    return true; // already on the footer
+  }
+  const now = Date.now();
+  // A failure is never held back: it is the one line worth interrupting for —
+  // and it must not ARM the timer either, or the health line that follows it
+  // would be swallowed on a box whose first word was a warning. `armTimer`
+  // carries that: only an `info` line opens the window.
+  if (kind === "info" && now - _lastShownAt < _minIntervalMs) {
+    _pendingText = text;
+    schedulePendingFlush(text, _minIntervalMs - (now - _lastShownAt));
+    return true;
+  }
+  showStatus(text, now, kind === "info");
+  return true;
+}
+
+/** Put `text` on the footer now. `at` is the wall clock the caller measured.
+ *  `armTimer` is false for a `warn`: a failure is shown without claiming the
+ *  rate-limit window, so the health line right after it is shown too. */
+function showStatus(text: string, at: number, armTimer = true): void {
+  _lastShownText = text;
+  if (armTimer) _lastShownAt = at;
+  // ⛔ CLEARED UNCONDITIONALLY. Starting a newer line means the held-back one is
+  // superseded: leaving it pending let its timer fire LATER and overwrite the
+  // newer footer text — including overwriting a `warn` failure with an older
+  // `info` line (review finding 1 on cycle 2 of #15019).
+  _pendingText = null;
+  try {
+    _statusUi?.setStatus(STATUS_KEY, text);
+  } catch {
+    // a footer write must never break capture
+  }
+}
+
+/**
+ * Show whatever the rate limit held back, once the interval has elapsed.
+ *
+ * The timer carries the text it was scheduled for, so it can only ever show
+ * THAT line: if anything newer was shown in the meantime, this is a no-op.
+ *
+ * `unref()`d: a pending footer update must never keep a finished Pi process
+ * alive — the same rule the spool's follow-up pass follows.
+ */
+function schedulePendingFlush(text: string, delayMs: number): void {
+  if (_pendingTimer) clearTimeout(_pendingTimer);
+  _pendingTimer = setTimeout(() => {
+    _pendingTimer = null;
+    if (_pendingText !== text || !_statusUi) return; // superseded, or unbound
+    showStatus(text, Date.now());
+  }, Math.max(delayMs, 0) + 10);
+  _pendingTimer.unref?.();
+}
+
+/** A line for the durable record ONLY — never the footer, never the console. */
+export function noteDiagnostic(text: string): void {
+  appendStatusLog(`[diag] ${text}`);
+}
+
+/**
+ * Before any handler has bound a surface there is nowhere inert to put a line
+ * and no way to know whether this run is interactive — so buffer it (recorded
+ * on disk immediately, WITH its kind) instead of writing to the console, which
+ * in an interactive session IS the pane. `bindStatusUi` delivers the buffer and
+ * does not file it again.
+ */
+function deferToBind(message: string, kind: "info" | "warn"): boolean {
+  if (_bindSeen || !_statusLogPath) return false;
+  _preBind.push({ text: message, kind });
+  appendStatusLog(`[${kind}] ${message}`);
+  return true;
+}
+
+export function log(message: string): void {
+  if (deferToBind(message, "info")) return;
+  if (reportStatus(message, "info")) return;
   console.log(`[tortoise-capture] ${message}`);
 }
 
-function warn(message: string): void {
+export function warn(message: string): void {
+  if (deferToBind(message, "warn")) return;
+  if (reportStatus(message, "warn")) return;
   console.warn(`[tortoise-capture] ${message}`);
 }
 
@@ -4798,10 +7881,40 @@ function reportFlush(
         (summary.remaining > 0
           ? summary.stopped === "quota"
             ? `, paused ${summary.remaining} (quota refused; not retried in this pass)`
-            : opts.continuing
-              ? `, paused ${summary.remaining} (${summary.stopped ?? "budget"}; continues in the background)`
-              : `, paused ${summary.remaining} (${summary.stopped ?? "budget"}; left for the next opportunity)`
+            // #14350: a CAPACITY stop is the box's, so a follow-up pass would
+            // meet the same ceiling. Named as its own state — and never
+            // described as "continues in the background" — for the same reason
+            // as the quota arm.
+            : summary.stopped === "capacity"
+              ? `, paused ${summary.remaining} (server at capture capacity; nothing charged to any entry)`
+              : opts.continuing
+                ? `, paused ${summary.remaining} (${summary.stopped ?? "budget"}; continues in the background)`
+                : `, paused ${summary.remaining} (${summary.stopped ?? "budget"}; left for the next opportunity)`
           : ""),
+    );
+  }
+  // #14350: the two states that are NOT a failure of any entry, reported even
+  // when nothing else happened — a pass that refused to run, and a pass that
+  // could not take the exclusion, are exactly the cases where a silent drain
+  // reads as "nothing to do".
+  if (summary.heldByClaim) {
+    log(
+      `${summary.claimHolder ?? "another drainer holds this spool"} ` +
+        `— serialized drain: one drainer per box (#14350)`,
+    );
+  }
+  if (summary.claimUnavailable) {
+    warn(
+      summary.claimUnavailableReason
+        ? `spool flush: ${summary.claimUnavailableReason}`
+        : "spool flush: the drain claim is unavailable (the spool root is not writable) " +
+          "— this pass ran WITHOUT the one-drainer exclusion",
+    );
+  }
+  if (summary.lostClaim) {
+    warn(
+      "spool flush: this pass no longer held the drain claim (a peer took it over) " +
+        "— stopped rather than drain twice",
     );
   }
   for (const d of summary.discarded) {
@@ -4810,13 +7923,28 @@ function reportFlush(
 }
 
 export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}): void {
-  const cfg = resolveConfig(deps.env, deps.configPath ?? CONFIG_PATH);
   const doFetch: FetchLike = deps.fetchImpl ?? (fetch as unknown as FetchLike);
   const spoolDir =
     deps.spoolDir ?? process.env.TORTOISE_CAPTURE_SPOOL_DIR ?? SPOOL_DIR;
+  // #15002 (defect 1): every status/diagnostic line this instance emits goes to
+  // the footer and to this file — never to the pane the user is typing into.
+  // The routing is reset per instance so a `/reload` can never keep a dead
+  // session's UI object OR its last-shown memo (an unreset memo swallowed the
+  // new session's identical first health line), and the log path follows the
+  // spool it describes. Installed before `resolveConfig`, because that call can
+  // warn (a group/other-readable credential store) and the factory below warns
+  // again (no API key) — both before any handler has a `ctx` to bind.
+  _resetStatusRouting();
   // Fail-closed isolation guard (#3721 trap, one layer deeper): an extension
   // under `node --test` that reaches the DEFAULT spool would write — and FILE —
   // the developer machine's real captures. Tests must inject `spoolDir`.
+  //
+  // ⛔ The guard runs BEFORE the log path is installed, and that order is
+  // load-bearing: `setStatusLogPath` is what lets `log()`/`warn()` file to disk,
+  // and the path is derived from the SPOOL — so installing it first let the
+  // `resolveConfig` warning below write into the developer machine's real
+  // `~/.tortoise/capture-status.log` on the exact path this guard refuses
+  // (review finding 4 on cycle 4 of #15019).
   if (
     !deps.spoolDir &&
     !process.env.TORTOISE_CAPTURE_SPOOL_DIR &&
@@ -4827,6 +7955,8 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
         "TORTOISE_CAPTURE_SPOOL_DIR) — refusing to touch the real capture spool",
     );
   }
+  setStatusLogPath(join(dirname(spoolDir), STATUS_LOG_NAME));
+  const cfg = resolveConfig(deps.env, deps.configPath ?? CONFIG_PATH);
   const bounds = deps.bounds ?? DEFAULT_BOUNDS;
   const clock = (): number => (deps.now ? deps.now() : Date.now());
   const inFlight = new Set<string>();
@@ -4909,16 +8039,23 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
   const recordOutcome = (summary: FlushSummary): void => {
     try {
       const previous = readCaptureStatus(spoolDir);
+      // ⛔ BUILT, THEN WRITTEN ONCE AT THE TAIL — the Python twin's shape, for the
+      // Python twin's reason (#14480 review, F1). Every arm below used to write the
+      // file immediately, so whether the durable claim fact survived depended on
+      // which arm had run; one of them wrote a record with no claim field at all and
+      // therefore deleted the fact. A single write point is what makes the claim
+      // policy ONE rule instead of a property of four call sites.
+      let next: CaptureStatus | null = null;
       if (summary.quota) {
-        writeCaptureStatus(spoolDir, {
+        next = {
           version: 1,
           state: "blocked",
           reason: summary.quota.code ?? `${summary.quota.status}`,
           status: summary.quota.status,
           ...(summary.quota.detail ? { detail: summary.quota.detail.slice(0, 500) } : {}),
           updated_at: new Date().toISOString(),
-        });
-      } else if (summary.attempted > 0) {
+        };
+      } else if (summary.attempted > 0 && !summary.capacity) {
         // Some POST was ATTEMPTED and none of them was refused for quota, so the
         // recorded cause is superseded: the marker is the LAST OBSERVED
         // 402, not a permanent verdict. Without this, a box that was
@@ -4933,17 +8070,44 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
         // server accepted a capture, not proof the allowance lifted. The window
         // is one pass wide: a still-exhausted quota refuses the NEXT attempt
         // and re-marks it in the same pass that attempted it.
-        writeCaptureStatus(spoolDir, {
+        next = {
           version: 1,
           state: "ok",
           updated_at: new Date().toISOString(),
-        });
+        };
       }
+      if (summary.capacity) {
+        // #14350: the box is at its capture ceiling. Recorded as BLOCKED with the
+        // server's own 429 so `capture: BLOCKED (n queued, 429 capture capacity)`
+        // names the cause — the same durable half the quota arm gets, for the same
+        // reason: the hook that fired this drain threw its stderr away, so a
+        // console line alone leaves the next process to re-POST to find out why
+        // nothing moved. Self-healing: a later pass with a free slot writes `ok`,
+        // and the health line clears it when the queue empties.
+        next = {
+          version: 1,
+          state: "blocked",
+          reason: summary.capacity.code ?? `${summary.capacity.status}`,
+          status: summary.capacity.status,
+          ...(summary.capacity.detail
+            ? { detail: summary.capacity.detail.slice(0, 500) }
+            : {}),
+          updated_at: new Date().toISOString(),
+        };
+      }
+      // ⛔ THE CLAIM POLICY IS ONE EXPORTED FUNCTION, not four call sites: see
+      // `applyClaimPolicy` for the rule and for the review finding (F1) that made it
+      // a rule. The build above only decides which STATE the pass earned.
+      next = applyClaimPolicy(next, previous, summary);
+      if (next) writeCaptureStatus(spoolDir, next);
       // Say the state out loud whenever it MOVED: the start-of-session line was
       // printed from the marker this pass has just superseded, and leaving that
       // as the last thing the lane logged is the misdiagnosis the supersede
       // exists to prevent.
-      if (summary.quota || (previous?.state === "blocked" && summary.attempted > 0)) {
+      if (
+        summary.quota || summary.capacity ||
+        (previous?.state === "blocked" && summary.attempted > 0)
+      ) {
         log(captureHealthLine(spoolDir, { apiKey: cfg.apiKey }).line);
       }
     } catch (err) {
@@ -4977,8 +8141,12 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
         // The report is told whether a continuation is ACTUALLY scheduled — it
         // runs before the decision, so asking it to guess produced "continues in
         // the background" on the last pass of a spent chain (#2100 review 2).
+        // #14350: a CAPACITY stop is the box's, like a quota stop — chaining
+        // would spend the following passes meeting the same ceiling, so neither
+        // continues in the background.
         const willChain =
-          summary.remaining > 0 && !summary.quota && chain + 1 < FLUSH_MAX_CHAIN;
+          summary.remaining > 0 && !summary.quota && !summary.capacity &&
+          chain + 1 < FLUSH_MAX_CHAIN;
         reportFlush(summary, where, { continuing: willChain });
         recordOutcome(summary);
         if (willChain) {
@@ -5047,6 +8215,29 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
       recordSweepFailure(storeDir, reason);
     };
     try {
+      // #15002: resolve the CLI through the chain the repo's shell hooks already
+      // use, instead of a bare PATH lookup. A checkout whose CLI is only
+      // `python -m tortoise` reported `cli_missing` forever and left the
+      // crash/kill recovery backstop inert (see `resolveTortoiseCli`).
+      const cli = resolveTortoiseCli({ ...process.env, ...(deps.env ?? {}) }, {
+        home: deps.home,
+        ...(deps.platform ? { platform: deps.platform } : {}),
+        onReject: (key, value) => noteDiagnostic(
+          `${key}=${value} is not executable — IGNORED; resolving the CLI without it`),
+      });
+      if (!cli) {
+        noteFailure("cli_missing");
+        if (!_SWEEP_UNAVAILABLE_WARNED) {
+          _SWEEP_UNAVAILABLE_WARNED = true;
+          warn("store-sync sweep: no `tortoise` CLI resolved (PATH, $TORTOISE_CLI, "
+            + "$TORTOISE_SRC_DIR, or a checkout in ~/.tortoise/hook-src-dir) — "
+            + "killed/crashed sessions are only caught when it is installed "
+            + "(`tortoise store-sync`)");
+        }
+        return;
+      }
+      noteDiagnostic(`store-sync CLI resolved via ${cli.source} → ${cli.argv.join(" ")}`
+        + (cli.cwd ? ` (cwd ${cli.cwd})` : ""));
       // `--cursor-dir` is EXPLICIT on purpose: the CLI otherwise defaults to
       // `$HOME/.tortoise/store-sync` while both legs of the line read
       // `<spool-parent>/store-sync`, so under the documented
@@ -5054,15 +8245,51 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
       // silently disagreed (the dead-letter count read 0, the failure degraded
       // to `exit_N`). Naming it makes them agree by construction — and it is a
       // no-op under the default, where the two paths are the same.
-      const args = ["store-sync", "--no-spool", "--cursor-dir", storeDir];
-      if (excludeSessionId) args.push("--exclude-session-id", excludeSessionId);
-      const child = spawn(CANDIDATE_CLIS[0], args, { detached: true, stdio: "ignore" });
-      child.on("error", () => {
-        noteFailure("cli_missing");
+      const tail = ["store-sync", "--no-spool", "--cursor-dir", storeDir];
+      if (excludeSessionId) tail.push("--exclude-session-id", excludeSessionId);
+      // A batch shim's `argv` is its ComSpec wrap, so the sweep's OWN arguments
+      // belong INSIDE the single pre-quoted command line — passing them beside it
+      // is what lets `cmd /s` strip a quote that closed something else (see
+      // `_verbatimCmdLine`). `sweepSpawnArgs` is the ONE place that decides, so
+      // the string asserted by the suite is the string spawned here.
+      const spawnArgs = sweepSpawnArgs(cli, tail);
+      if (spawnArgs === null) {
+        // A batch token we cannot represent (a `"` or a newline). Fail CLOSED with a
+        // reason the operator can act on, instead of spawning a line `cmd` would
+        // parse differently — the injection shape this seam refuses everywhere else.
+        noteFailure("unsafe_batch_arg");
+        if (!_SWEEP_UNAVAILABLE_WARNED) {
+          _SWEEP_UNAVAILABLE_WARNED = true;
+          warn("store-sync sweep: the resolved CLI is a batch shim and an argument "
+            + "cannot be passed through `cmd` safely — killed/crashed sessions are not "
+            + "being recovered (install the console script, or clear the session id)");
+        }
+        return;
+      }
+      const child = spawn(cli.argv[0], spawnArgs, {
+        detached: true,
+        stdio: "ignore",
+        // Only the batch arm needs verbatim arguments: it is the one that hands
+        // `cmd` a line this seam already quoted.
+        ...(cli.batch ? { windowsVerbatimArguments: true } : {}),
+        ...(cli.cwd ? { cwd: cli.cwd } : {}),
+      });
+      _liveSweepChildren.add(child);
+      child.on("close", () => { _liveSweepChildren.delete(child); });
+      child.on("error", (err) => {
+        // A CLI that RESOLVED and then could not be STARTED is not `cli_missing`.
+        // That token tells the operator to install a console script, while the
+        // real fault is the override they set, or an interpreter that cannot
+        // exec. The reason token is what the health line renders, so it has to
+        // name the right remedy (review finding 7 on #15019). `cli_missing` is
+        // reserved for the case where NOTHING resolved, above.
+        const e = err as NodeJS.ErrnoException;
+        noteFailure("cli_unrunnable");
         if (_SWEEP_UNAVAILABLE_WARNED) return;
         _SWEEP_UNAVAILABLE_WARNED = true;
-        warn("store-sync sweep: no `tortoise` CLI on PATH — killed/crashed sessions "
-          + "are only caught when it is installed (`tortoise store-sync`)");
+        warn(`store-sync sweep: the resolved CLI could not start (${cli.source} → `
+          + `${cli.argv.join(" ")}: ${e?.code ?? String(err)}) — killed/crashed sessions `
+          + "are not being recovered");
       });
       // `close` (not `exit`) is the listener that covers EVERY end: it fires for
       // a child that ran and failed (`node` too old for the shipped `.ts` worker,
@@ -5141,10 +8368,16 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
   // makes "never blocks turn start" true for the SYNC half too, not just for
   // the network half.
   pi.on("session_start", (_event, ctx) => {
+    bindStatusUi(statusUiOf(ctx));
     void postInstallProbe(cfg, doFetch)
       .then((res) => {
         if (res.ok) {
-          log(`install probe recorded (harness=${HARNESS})`);
+          // Telemetry, not a status the owner is waiting on: it goes to the log
+          // file only. Emitting it to the footer spent the rate-limit window on
+          // a one-off line, so the health line that follows milliseconds later
+          // was held back — and the operator's first view of the box was a
+          // probe receipt instead of `capture: DRAINING`.
+          noteDiagnostic(`install probe recorded (harness=${HARNESS})`);
         } else if (res.detail === "no TORTOISE_API_KEY configured") {
           // Already warned at load; the probe is best-effort install telemetry.
         } else {
@@ -5181,6 +8414,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
   // is what survives an interrupt — the turn is durable before the next one
   // starts, so a kill can lose at most the in-flight turn.
   pi.on("turn_end", (_event, ctx) => {
+    bindStatusUi(statusUiOf(ctx));
     spoolSnapshot(ctx as never);
   });
 
@@ -5197,6 +8431,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
   // 320-entry spool). The snapshot above stays INLINE — that is the durability
   // guarantee this handler exists for.
   pi.on("agent_end", (_event, ctx) => {
+    bindStatusUi(statusUiOf(ctx));
     spoolSnapshot(ctx as never);
     const current = (ctx.sessionManager?.getSessionId?.() ?? "") as string;
     setImmediate(() => drain("agent_end", { excludeSessionId: current || undefined }));
@@ -5211,6 +8446,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
   // the pass where the bounds matter most — an unbounded drain here held a
   // finishing process open for one POST timeout per queued entry.
   pi.on("session_shutdown", async (event, ctx) => {
+    bindStatusUi(statusUiOf(ctx));
     spoolSnapshot(ctx as never);
     if (event.reason === "reload") return;
     try {
@@ -5248,6 +8484,12 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
       reportFlush(summary, "session_shutdown", { continuing: false });
       // The general pass is the LATER evidence, so it writes last (a quota
       // refusal it saw must win over the live session's 2xx).
+      // The targeted (live) pass takes NO claim by design, so it cannot CLEAR a
+      // recorded exclusion — and that is now ENFORCED by `applyClaimPolicy` (the fact
+      // is carried forward), not merely implied by this write ORDER: the general pass
+      // below usually overwrites the record afterwards, but a claim-less leg with a
+      // general pass that writes nothing would have left the erasure standing
+      // (#14480 review, F1).
       if (liveSummary) recordOutcome(liveSummary);
       recordOutcome(summary);
     } catch (err) {

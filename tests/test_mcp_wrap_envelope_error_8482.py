@@ -29,7 +29,8 @@ for them:
 * an object-annotated tool's `_safe` error dict is UNCHANGED (the established
   contract, which works);
 * an `anyOf` envelope is untouched — a dict `result` is VALID there. The only
-  ADVERTISED union door left is `tortoise_query`; `tortoise_delete_entity` was the
+  ADVERTISED union door was `tortoise_query` (ARCHIVED by #11609 lane P12 — the
+  advertised union population is EMPTY at this head); `tortoise_delete_entity` was the
   second one until #11609 lane P6 retired it (#11609), and its retired name keeps the
   union schema on the #3883 shim, which the advertised registry the sweep walks does
   not carry;
@@ -246,9 +247,10 @@ async def test_an_object_tool_keeps_its_structured_error(quiet):
 
 @pytest.mark.asyncio
 async def test_an_anyof_envelope_is_left_alone(quiet):
-    """`tortoise_query` advertises `anyOf`, where a dict `result` is VALID — repairing
-    it would break a working surface. It is the only advertised union door at this head:
-    `tortoise_delete_entity`, the other one when this probe was written, retired in
+    """`tortoise_query` advertised `anyOf`, where a dict `result` is VALID — repairing
+    it would have broken a working surface. It was the only advertised union door until
+    #11609 lane P12 ARCHIVED it, so the advertised union population is EMPTY at this
+    head: `tortoise_delete_entity`, the other one when this probe was written, retired in
     #11609 lane P6 and now lives on the #3883 shim, outside the swept population."""
     def _union() -> list[dict] | dict:
         return {"error": "page must be >= 1 (1-based), got 0"}
@@ -424,9 +426,27 @@ async def test_no_registry_tool_can_deliver_a_payload_its_schema_rejects(
         f"registry tools ({repaired} wrap + {delivered} object) — a skipped row "
         "is a row this guard would pass without measuring")
     # …and both arms stay LIVE, or half this file is dead code.
-    assert repaired >= 1 and delivered >= 1, (
-        f"sweep saw {repaired} wrap + {delivered} object tools — one arm of "
-        "this sweep is dead")
+    # ⛔ #11609 lane P12 ARCHIVED `tortoise_query` — the LAST ADVERTISED tool with a typed
+    # (`x-fastmcp-wrap-result`) return — so the advertised sweep now measures 0 wrap + 28
+    # object, and `repaired >= 1` would red on a RECORDED REMOVAL rather than on a defect
+    # (the direction this file's own doctrine says is not a defect: an owner-approved
+    # shrink toward the 27-tool target). The BRANCH above must still be live or it is dead
+    # code, so liveness is asserted over the population that still carries an envelope: a
+    # RETIRED name is served through the warning shim (#3883) and keeps the door's own
+    # envelope, which is the same population the sibling
+    # `test_every_wrap_envelope_tool_cannot_satisfy_a_failed_payload` measures its typed
+    # floor over. Both halves are asserted, so neither arm can go quietly dead.
+    from tortoise.tool_registry import RETIRED_TOOL_REGISTRY
+
+    wrap_carriers = []
+    for entry in (*TOOL_REGISTRY, *RETIRED_TOOL_REGISTRY):
+        schema = await _registered_schema(entry.name)
+        if isinstance(schema, dict) and schema.get("x-fastmcp-wrap-result"):
+            wrap_carriers.append(entry.name)
+    assert delivered >= 1 and wrap_carriers, (
+        f"sweep saw {repaired} wrap + {delivered} object ADVERTISED tools and "
+        f"{len(wrap_carriers)} wrap-envelope carriers across BOTH registries — an arm "
+        "of this guard measures nothing")
     # The WRAP population is where #8482 lives, so it never shrinks below the
     # baseline it was measured at.
     #
@@ -454,11 +474,24 @@ async def test_no_registry_tool_can_deliver_a_payload_its_schema_rejects(
     # (11 -> 10), which is the same re-cut shape the `unions` floor took for P6 — a floor
     # left one above the measurement is a red on a recorded decision, and a floor
     # lowered WITHOUT the measurement is the drift this file exists to catch.
-    assert repaired >= 10, (
-        f"sweep saw only {repaired} wrap-envelope tools; 10 is the measured "
-        "population at the #11609 P7 merge (11 before it, while "
-        "`tortoise_list_graphs` — a retired-forward, array-wrapped listing door — was "
-        "still advertised), and they are the population #8482 actually occurs in")
+    # ⛔ 10 -> 1 on 2026-11-25 (#11609 lane P11), and the move IS that lane's point: the
+    # nine remaining array-wrapped doors retired forward, so the only wrap-envelope tool
+    # left in the advertised registry is `tortoise_query` (the `anyOf` union). What they
+    # were held for did not leave with them — the ARRAY envelope moved to the CONTAINERS,
+    # which now build it by hand (`_row_section_envelope`) and are measured on the wire by
+    # `tests/test_11609_read_containers.py::TestTheContainersCarryTheEnvelope`.
+    # ⛔ 1 -> 0 on 2026-12-01 (#11609 lane P12): `tortoise_query` itself was **ARCHIVED**,
+    # and an archive is the one removal that leaves NO shim — it is in neither registry —
+    # so the ADVERTISED wrap population is empty at this head by measurement, not by
+    # defect. A floor written as `repaired >= 0` would be inert (the class this file
+    # exists to catch), so the liveness of the wrap arm moved DOWN to the population that
+    # still carries an envelope: a RETIRED name keeps its own schema and is served through
+    # the #3883 shim, and the assertion below measures that population beside the object
+    # arm. The object arm is what keeps this loop's per-tool coverage real here.
+    assert delivered >= 1, (
+        f"sweep saw {repaired} wrap + {delivered} object tools — the OBJECT arm (the one "
+        "this advertised sweep can still measure) is empty, so the per-tool loop above "
+        "proves nothing")
 
 
 def test_the_sweep_helper_can_reject_a_non_wrap_payload():
@@ -585,7 +618,7 @@ async def test_every_wrap_envelope_tool_cannot_satisfy_a_failed_payload():
     legitimately admits is left alone. Had this existed, it would have caught
     the defect for all 13 affected tools at once instead of two.
     """
-    from tortoise.tool_registry import TOOL_REGISTRY
+    from tortoise.tool_registry import RETIRED_TOOL_REGISTRY, TOOL_REGISTRY
 
     #: A `result` the declared schema ACCEPTS, built FROM that schema (its own
     #: `type`, and for an array its `items.type`) rather than hardcoded: a fixed
@@ -609,7 +642,16 @@ async def test_every_wrap_envelope_tool_cannot_satisfy_a_failed_payload():
     _WAIT_BOUND = {"error": {"code": -32001, "message": "x", "data": {}}}
 
     typed = unions = 0
-    for entry in TOOL_REGISTRY:
+    # ⛔ THE POPULATION IS BOTH REGISTRIES. Sweeping only `TOOL_REGISTRY` left this leg
+    # with NOTHING to measure after #11609 lane P11 retired the last nine array-wrapped
+    # doors: `typed` was 0, so `assert typed >= 0` could not fail under any edit and the
+    # typed branch below (the `_SAFE_FAILURE`-admitted arm) ran for ZERO tools while the
+    # floor message still claimed to guard shrinkage. A retired name is still SERVED —
+    # through the warning shim (#3883) — and still advertises the door's own
+    # `x-fastmcp-wrap-result` envelope, so `_registered_schema` resolves it via
+    # `get_tool` and the repair is still asserted on the wire for it. Including them is
+    # what keeps this a measurement rather than a formality (review finding, #14645).
+    for entry in (*TOOL_REGISTRY, *RETIRED_TOOL_REGISTRY):
         schema = await _registered_schema(entry.name)
         if not isinstance(schema, dict) or not schema.get("x-fastmcp-wrap-result"):
             continue
@@ -634,33 +676,42 @@ async def test_every_wrap_envelope_tool_cannot_satisfy_a_failed_payload():
     # Shrinkage is the dangerous direction — the sweep must keep measuring the
     # surface it was written for. Growth (a new envelope tool) is fine and is
     # covered by the loop itself.
-    # ⛔ `unions` is 1 at this head, not 2: the sweep reads the ADVERTISED registry, and
-    # #11609 lane P6 retired `tortoise_delete_entity` — the second `anyOf` door. Its shim
-    # still carries the union schema (a retired name keeps answering, #3883), but a shim is
-    # not advertised, so it is not in this population. The floor stays at the measured
-    # number because its job is NON-VACUITY: with 1 union the `_SAFE_FAILURE`-admitted
-    # branch above still runs, and the moment that door went the branch would be skipped
-    # silently if this were 0.
+    # ⛔ THE POPULATION IS BOTH REGISTRIES, AND THAT IS WHAT MAKES THESE FLOORS REAL.
+    # Sweeping `TOOL_REGISTRY` alone measured 0 typed + 1 union after #11609 lane P11
+    # retired the last array-wrapped ADVERTISED doors — and `assert typed >= 0` cannot
+    # fail, so that half of the guard was inert while its message still claimed to guard
+    # shrinkage. A retired name is still SERVED through the warning shim (#3883) and still
+    # advertises the door's own `x-fastmcp-wrap-result` envelope, so `_registered_schema`
+    # resolves it through `get_tool` and the wire repair is still asserted for it. Adding
+    # those 16 rows back is what keeps this a MEASUREMENT (review finding, #14645).
+    #
     # The floors are NAMED and interpolated so the failure text cannot drift away
     # from them. Restating them as literals in the message is a second copy of the
     # floor, and the copy is what goes stale — this message still claimed "10 + 2"
-    # long after P6 took `unions` to 1, which steered the next operator to a
+    # long after a retirement took `unions` to 1, which steered the next operator to a
     # population that no longer existed (review finding, #13648).
-    # ⛔ `typed` 10 -> 9 on 2026-11-21 (#11609 lane P7), for the SAME reason and by the
-    # same measurement as the wrap floor above: `tortoise_list_graphs` was the one
-    # typed-array door that left the advertised registry (retired forward into
-    # `tortoise_graph_overview(section="graphs")`, which declares no envelope). The
-    # linking verb P7 added is object-shaped and enters neither population, so the
-    # 10 -> 9 is NOT the `create_edge`/`create_operator` swap. The number is the sweep's
-    # own output at that merge (9 typed + 1 union), not a target.
-    floor_typed, floor_unions = 9, 1
+    # History, kept because a floor that moves without its reason is indistinguishable
+    # from a gate quietly widened to pass: `typed` 10 -> 9 (P7 retired
+    # `tortoise_list_graphs` from the ADVERTISED registry) and 9 -> 0 when P11 retired the
+    # remaining nine array-wrapped doors. At that point the advertised half of the sweep
+    # measured nothing — which is why the population, not the number, was the defect. On
+    # `TOOL_REGISTRY + RETIRED_TOOL_REGISTRY` the same sweep measured 16 typed + 2 unions
+    # at that head, and those were the floors.
+    # ⛔ `floor_unions` 2 -> 1 (#11609 lane P12): archiving `tortoise_query` took the ONE
+    # union envelope that was still ADVERTISED out of BOTH registries — the exact case the
+    # message below names, so the floor moves in the same change and the reason is here
+    # rather than inferred from a smaller number. The typed floor is UNMOVED at 16: the
+    # archive removed a union carrier, not a typed one, and a floor that drifts down with
+    # the population it guards stops being a floor.
+    floor_typed, floor_unions = 16, 1
     assert typed >= floor_typed and unions >= floor_unions, (
         f"sweep found {typed} typed + {unions} union envelopes; the floors are "
-        f"{floor_typed} + {floor_unions}, each sitting ON its measured value "
-        "(#11609 P6 retired the second `anyOf` door, so `unions` moved 2 -> 1; P7 "
-        "then retired the array-wrapped `tortoise_list_graphs` forward, so `typed` "
-        "moved 10 -> 9). "
-        "Shrinkage is what this floor guards, so it follows a deliberate "
+        f"{floor_typed} + {floor_unions}, each sitting ON its measured value over "
+        "`TOOL_REGISTRY + RETIRED_TOOL_REGISTRY` (a retired name is served through the "
+        "warning shim and still carries its envelope). The advertised-only sweep measured "
+        "0 + 1 after #11609 P11, which made the typed leg unfalsifiable; a retirement that "
+        "takes one of these names out of BOTH registries must move this floor in the same "
+        "change. Shrinkage is what this floor guards, so it follows a deliberate "
         "removal; growth is covered by the loop itself.")
 
 
@@ -745,8 +796,16 @@ async def test_real_mcp_round_trip_delivers_the_sdk_message(quiet, stdio):
 
     with mock.patch.object(ms, "_get_org_sdk", _RaisingSDK):
         async with Client(ms.mcp) as client:
-            advertised = next(t for t in await client.list_tools()
-                              if t.name == "tortoise_search")
+            # ⛔ READ FROM `get_tool`, NOT `list_tools` (#11609 lane P11):
+            # `tortoise_search` retired forward into `tortoise_search_knowledge`, so it is
+            # no longer ADVERTISED — but its declaration is kept on purpose and the #3883
+            # shim still serves it with the array envelope, which is exactly the subject
+            # of this test (the client validates `structuredContent` against the tool's OWN
+            # advertised `outputSchema`, and that is where the -32602 came from). Reading
+            # the schema by NAME keeps the case measuring the #8482 repair instead of
+            # disappearing with the door; the live container's own no-schema property is
+            # pinned separately in `tests/test_11609_read_containers.py`.
+            advertised = await _registered_schema("tortoise_search")
             result = await client.call_tool(
                 "tortoise_search", {"query": "positioning", "limit": 10},
                 raise_on_error=False)
@@ -760,8 +819,8 @@ async def test_real_mcp_round_trip_delivers_the_sdk_message(quiet, stdio):
     # The message reaches the caller's error channel instead of being replaced
     # by the schema complaint the issue reported.
     assert "VectorF32" in str(raised.value)
-    # ...and the advertised schema is UNCHANGED: this is not a relaxation.
-    assert advertised.outputSchema["properties"]["result"]["type"] == "array"
+    # ...and the schema is UNCHANGED: this is not a relaxation.
+    assert advertised["properties"]["result"]["type"] == "array"
 
 
 @pytest.mark.asyncio

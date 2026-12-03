@@ -731,20 +731,50 @@ AUDIT_FALLBACK_DROP_COUNT = Counter(
 #                             on the journal-less lane);
 #   ``no_tenant``             armed with no tenant in scope — refused rather than
 #                             filed under a guessed tenant (#9192);
-#   ``write_failed``          the record was unreachable or the projection
-#                             refused the record;
-#   ``journal_collision``     the position row holds a record this write does
-#                             NOT continue — a different record, or (when this
-#                             write carries no `ts` to compare) a payload whose
+#   ``write_failed``          the record was UNREACHABLE, or the connection or
+#                             a statement failed — a replay heals an outage and
+#                             re-fails a CHECK on the record's OWN data till fixed;
+#   ``plan_refused``          the PROJECTOR could not BUILD a plan for this
+#                             record, so NO statement ran — an undeclared/refused
+#                             record type, a carrier that carries no snapshot, an
+#                             unusable key or endpoint, or a caller watermark it
+#                             refuses. ⛔ Unlike ``write_failed`` this is not a
+#                             store fact, so a REPLAY re-refuses until the CAUSE
+#                             is fixed: the producer or the record shape. ⛔ And
+#                             NOT every ``RecordProjectionError``: a statement
+#                             that EXECUTED and failed stays ``write_failed``, as
+#                             does a refusal raised after the plan was built (the
+#                             tenant-GUC read-back, a role bypassing RLS, the
+#                             cutover guard) — EXCEPT a record schema that is not
+#                             on disk, which raises INSIDE the plan build and so
+#                             lands here too: that one is a REDEPLOY, not a
+#                             producer change. Split out
+#                             because the two used to share ``write_failed`` and
+#                             182 plan-build refusals therefore read exactly like
+#                             a transport outage while every database probe was
+#                             healthy (#11783);
+#   ``journal_collision``     the position row cannot be indexed by this write —
+#                             a different record type, a different capture time,
+#                             an identity the surviving row contradicts, or (for
+#                             a write with no `ts` to compare) a payload whose
 #                             derivation moved (#9318). ⛔ Unlike ``write_failed``
 #                             a REPLAY CANNOT heal it — the replay re-raises —
 #                             so the remedy is journal identity in the key
 #                             (#12894), not a replay. A same-capture payload
-#                             re-derivation is DRIFT and never reaches this
-#                             counter (#12904) — and neither does a DIFFERENT
-#                             record captured at the same instant, which that
-#                             same split admits silently (the mirror residual in
-#                             `record_projection.JournalPositionCollision`);
+#                             re-derivation whose identities do NOT contradict is
+#                             DRIFT and never reaches this counter (#12904), and
+#                             neither does a DIFFERENT
+#                             record captured at the same instant whose payloads
+#                             do NOT contradict — `agrees` (a shared node
+#                             coordinate), `one_sided` (one side names no
+#                             identity) or `none` (no COMMON comparable
+#                             identity) — which that same split reads as drift.
+#                             ⛔ A same-instant pair whose payloads name
+#                             CONTRADICTING identities DOES reach this counter
+#                             (#9318): a coordinate match is not identity, so
+#                             that pair is refused rather than absorbed — it is
+#                             a second record at the position, OR this record
+#                             re-keyed since, and the message still names both;
 #   ``circuit_open``          a connect to the record FAILED moments ago, so the
 #                             live door refused this write locally instead of
 #                             paying the connect timeout once per record
@@ -766,10 +796,81 @@ AUDIT_FALLBACK_DROP_COUNT = Counter(
 # meaning "nothing was lost".
 #
 # Single writer: ``record_record_write_failure`` (the #501/#3677 house shape).
+#
+# ⛔ THE SECOND LABEL: ``durability`` — LAGGING vs LOST (#14860). Until #14002
+# every refusal was, structurally, LAG: the caller had already appended the
+# journal line, so a replay healed the record even when the write was refused.
+# #14002 correctly took the JSONL off the hosted write path on a cut-over graph,
+# which removed the recovery path with the second allocator: the caller does NOT
+# append there, so a refused write reached NEITHER store and NO line exists for
+# any replay to find. Same counter, same reason token, opposite consequence —
+# and one word (``write_failed``) for both, which is why the hosted app could
+# carry ``{write_failed: 23}`` while nothing said whether those 23 records were
+# merely behind or gone for good.
+#
+# So every counted refusal now states its DURABILITY CLASS at the counting site:
+#
+#   ``lost``      — NO journal line exists for this record (the cut-over arm set
+#                   ``journal_skipped``: the caller did not append), so nothing
+#                   can heal it. This is data loss with a log line, and the
+#                   number to alert on — at a RATE, not at zero (#14860 ask 3).
+#   ``lagging``   — the journal holds the record; a replay heals it (in the form
+#                   the reason's own remedy names — an enumerated replay is
+#                   refused on a cut-over graph). Recoverable, so it must never
+#                   page at the same severity as ``lost``.
+#   ``unstated``  — the counting site cannot answer the question, and saying
+#                   either would be a guess. ⛔ NO production site needs it any
+#                   more: the SDK's three reasons all state their class now
+#                   (``no_journal``/``malformed_dsn`` → LOST on the journal-less
+#                   lane, ``seam_unimportable`` → whatever the write knows).
+#                   The class stays in the CLOSED set because a future counting
+#                   site that cannot answer must land somewhere honest rather
+#                   than guess — and ⛔ it is NOT a synonym for ``lagging``: that
+#                   reading hides exactly the loss this label exists to expose.
+#
+# ⚠️ The REASON label is unchanged, and ``record_write_failure_counts()`` still
+# answers reason → TOTAL across durability (the history an operator already
+# reads). The class is published beside it, never instead of it.
+RECORD_WRITE_DURABILITY_LOST = "lost"
+RECORD_WRITE_DURABILITY_LAGGING = "lagging"
+RECORD_WRITE_DURABILITY_UNSTATED = "unstated"
+
+#: The closed label set, in severity order (``lost`` first — it is the one an
+#: operator pages on). Closed on purpose: ``/health`` zero-pads from it, so a
+#: new class is a code change here rather than a label that appears at runtime.
+RECORD_WRITE_DURABILITIES: tuple[str, ...] = (
+    RECORD_WRITE_DURABILITY_LOST,
+    RECORD_WRITE_DURABILITY_LAGGING,
+    RECORD_WRITE_DURABILITY_UNSTATED,
+)
+
 RECORD_WRITE_FAILURE_COUNT = Counter(
     "tortoise_record_write_failures_total",
-    "Armed record writes that did not happen (#9188)",
-    ["reason"],
+    "Armed record writes that did not happen (#9188), by reason and durability "
+    "class (#14860)",
+    ["reason", "durability"],
+)
+
+#: Bounded-retry channel beside the failure counter (#14860 ask 2).
+#:
+#: ``reason`` is the retryable SQLSTATE's name (``serialization_failure`` /
+#: ``deadlock_detected`` / ``query_cancelled`` — :data:`record_allocator.
+#: RETRYABLE_STATES`), and ``outcome`` is one of:
+#:
+#:   ``retrying``   — an attempt was abandoned and the write is being re-issued;
+#:   ``recovered``  — the retry SUCCEEDED, so nothing was lost (and nothing is on
+#:                    the failure counter: a recovered write is not a lost one);
+#:   ``exhausted``  — the bound was reached and the write is refused, counted as
+#:                    ``lost``/``lagging`` like any other refusal.
+#:
+#: Why it is a counter and not a log line: the bound is what makes the retry
+#: defensible, so an operator must be able to see how often a deployment spends
+#: it (a graph whose writers sit at ``exhausted`` is contended, and that is a
+#: capacity fact, not a record defect).
+RECORD_WRITE_RETRY_COUNT = Counter(
+    "tortoise_record_write_retries_total",
+    "Bounded retries of an aborted live record write (#14860)",
+    ["reason", "outcome"],
 )
 
 #: The CACHE leg's own channel (#12943). Every counter above counts the RECORD
@@ -1287,12 +1388,12 @@ if hasattr(os, "register_at_fork"):        # pragma: no branch - platform
 #: restart, and the cumulative totals keep the history.
 RECORD_REFUSAL_WINDOW_SECONDS = 300.0
 
-#: ``(monotonic_ts, reason)`` of the most recent counted refusal, or ``None``.
-#: Process memory on purpose — the same lifetime as the counter it annotates;
-#: persisting it would need a store the health path may not touch (#2850: no I/O
-#: on ``/health``). A single tuple assignment is atomic under the GIL, so the
-#: read below can never see a torn value.
-_RECORD_LAST_REFUSAL: tuple[float, str] | None = None
+#: ``(monotonic_ts, reason, durability)`` of the most recent counted refusal,
+#: or ``None``. Process memory on purpose — the same lifetime as the counter it
+#: annotates; persisting it would need a store the health path may not touch
+#: (#2850: no I/O on ``/health``). A single tuple assignment is atomic under the
+#: GIL, so the read below can never see a torn value.
+_RECORD_LAST_REFUSAL: tuple[float, str, str] | None = None
 # #9231 review P2: an armed record write into a lane whose log is NOT a journal.
 # SEPARATE from ``RECORD_WRITE_FAILURE_COUNT`` on purpose: this is a DECLINE, not
 # a loss. The record is ``replay(journal)``, and these lanes have no journal at
@@ -2705,16 +2806,43 @@ def record_error() -> None:
     ERROR_COUNT.inc()
 
 
-def record_record_write_failure(reason: str) -> None:
-    """Count one ARMED record write that did not happen (#9188).
+def record_write_durability(lost: bool | None) -> str:
+    """Map the CALLER'S FACT (`is there a journal line?`) onto the label (#14860).
+
+    ONE home for the translation, so a caller states what it knows and never
+    spells a label: ``True`` ⇒ :data:`RECORD_WRITE_DURABILITY_LOST` (no line
+    exists — nothing can heal it), ``False`` ⇒
+    :data:`RECORD_WRITE_DURABILITY_LAGGING` (a line exists; a replay owns it),
+    ``None`` ⇒ :data:`RECORD_WRITE_DURABILITY_UNSTATED` (the site cannot say,
+    and guessing ``lagging`` is the reading that hides loss).
+    """
+    if lost is True:
+        return RECORD_WRITE_DURABILITY_LOST
+    if lost is False:
+        return RECORD_WRITE_DURABILITY_LAGGING
+    return RECORD_WRITE_DURABILITY_UNSTATED
+
+
+def record_record_write_failure(reason: str, *,
+                                lost: bool | None = None) -> None:
+    """Count one ARMED record write that did not happen (#9188), and SAY whether
+    it can be healed (#14860).
+
+    ``lost`` is the fact the CALLING SITE can answer and nothing else can:
+    ``True`` when NO journal line exists for the record (a cut-over graph — the
+    caller did not append), ``False`` when one does, and ``None`` when the site
+    cannot tell. The classes it maps onto are
+    :data:`RECORD_WRITE_DURABILITIES`; ⛔ the default is **not** ``lagging``,
+    because that reading is the one that hides loss.
 
     ``reason`` is the vocabulary documented at ``RECORD_WRITE_FAILURE_COUNT``,
     restated here because THIS function is the definition site an operator
-    reads. SEVEN distinct values: FIVE emitted by ``tortoise/record_writer.py::
+    reads. EIGHT distinct values: SIX emitted by ``tortoise/record_writer.py::
     write_live_record`` (``malformed_dsn``, ``no_tenant``, ``write_failed``,
-    ``circuit_open``, ``journal_collision``) plus THREE SDK-only values —
-    ``malformed_dsn`` is shared, which is why the counts overlap
-    (5 + 3 − 1 = 7). The split is named because each value names a different
+    ``plan_refused``, ``circuit_open``, ``journal_collision``) plus THREE
+    SDK-only values — ``malformed_dsn`` is shared, which is why the counts
+    overlap (6 + 3 − 1 = 8). The split is named because each value names a
+    different
     fix:
 
     * ``malformed_dsn`` — the DSN is configured but unusable (the seam; and
@@ -2743,12 +2871,30 @@ def record_record_write_failure(reason: str) -> None:
       operator can be in: an env pair CONFIGURED but undeclared names the
       missing declaration, and a half-configured pair names the half; with
       neither set it names the graph-bound credential instead;
-    * ``write_failed`` — the record was unreachable or the projection refused
-      the record; ``replay`` heals it from the journal;
+    * ``write_failed`` — the record was UNREACHABLE, or its statement failed
+      (a CHECK over the record's own data included): a replay heals an outage;
+    * ``plan_refused`` — the PROJECTOR could not BUILD a plan for this record,
+      so NO statement ran even though the connection was up: an undeclared or
+      declared-refused record type, a carrier with no snapshot, an unusable key
+      or endpoint, a caller watermark it refuses — and the token a value shape
+      lands on when the shape cannot be projected at all (#11783). ⛔ NOT the
+      same remedy as ``write_failed``: a replay re-refuses until the CAUSE is
+      fixed (the producer or the record shape). ⛔ AND NOT A STORE FACT: a
+      STATEMENT that executed and failed (a CHECK constraint, a driver error, a
+      dropped connection) stays on ``write_failed``, and so does every refusal
+      raised AFTER the plan was built (the tenant-GUC read-back, a role that
+      bypasses RLS, the cutover guard's failed ``SELECT``) — which is why the
+      classification is the phase, not the exception class. ⚠️ One cause IS a
+      deployment fact and lands here anyway: a record schema that is not on disk
+      raises inside the plan build, so a ``plan_refused`` reading must consider a
+      redeploy, not only the producer. Split out of ``write_failed`` because 182
+      plan-build refusals read exactly like a transport outage while every
+      database probe was healthy;
     * ``journal_collision`` — the record WAS reached and refused to file this
-      record under a journal position it does not CONTINUE (#9318): a different
-      record, or — when this write carries no ``ts`` for the capture time to be
-      compared — a payload whose DERIVATION moved. Neither unreachable nor
+      record under a journal position it cannot index (#9318): a different
+      record TYPE, a different CAPTURE TIME, an identity the surviving row
+      CONTRADICTS, or — when this write carries no ``ts`` for the capture time
+      to be compared — a payload whose DERIVATION moved. Neither unreachable nor
       misconfigured: the journal holds the
       record, and what the record cannot do is file it under that position — so
       the fix is not on this deployment at all. The population is any journal
@@ -2756,15 +2902,24 @@ def record_record_write_failure(reason: str) -> None:
       mark — a second durable journal under one tenant (two corpus roots, two
       SDKs with different ``event_log_path``), a journal RESTORE, a rotation, a
       truncation — plus any POSITION TWO RECORDS REACHED at different capture
-      times. ⛔ A payload re-derivation alone is NOT in this population (#12904
+      times, or at the SAME capture time with payloads whose identities
+      CONTRADICT (#9318: an equal instant is a coordinate, not identity).
+      ⛔ A payload re-derivation ALONE is NOT in this population (#12904
       P0-1): `recorded_at` is stamped at capture and survives a re-derivation,
-      so the same record re-derived at the same capture is DRIFT and replays
-      SILENTLY. ``replay`` heals every other failure; it cannot heal this
+      so the same record re-derived at the same capture whose identities do NOT
+      contradict — `agrees`, `one_sided` or `none` — is DRIFT and replays
+      SILENTLY. "Alone" is load-bearing: a re-derivation whose identities DID
+      move IS counted (every state OUTSIDE `_SILENT_IDENTITY_STATES` — `disagrees`,
+      plus anything a later edit leaves unenumerated, #9318), and so is
+      a `ts`-less one, where there is no capture time to compare. ``replay``
+      heals an OUTAGE and re-refuses a PLAN BUILD (the two bullets above); it
+      cannot heal THIS
       one, because the append-only row that owns the position carries that
       other content, and the key carries no journal identity — that is ``#12894``'s
-      schema decision. A genuine REPLAY (same position, same content AND the
-      same ``recorded_at``) never reaches this counter: it compares the surviving
-      row's content and its capture time and stays silent;
+      schema decision. A genuine REPLAY (same position, same content — and, when
+      this write carries a ``ts``, the same ``recorded_at``; a ``ts``-less replay
+      compares no instant at all) never reaches this counter: the conflict query
+      selects no row and it stays silent;
     * ``circuit_open`` — a connect to the record failed within
       ``record_writer.LIVE_WRITE_BREAKER_SECONDS``, so the live door refused this
       write locally: no socket, no timeout. The record is DEGRADED, not
@@ -2784,18 +2939,21 @@ def record_record_write_failure(reason: str) -> None:
     ``record_writer.write_live_record``, whose swallow is deliberate for the
     same reason the journal append's is: the capture already committed.
     """
-    RECORD_WRITE_FAILURE_COUNT.labels(reason=reason).inc()
+    durability = record_write_durability(lost)
+    RECORD_WRITE_FAILURE_COUNT.labels(reason=reason, durability=durability).inc()
     # #10185: the CUMULATIVE counter above can never answer "refusing now", so
-    # every counted refusal also stamps WHEN and WHY. `monotonic` (not wall
-    # clock) because only the AGE is published: a wall-clock read would report a
-    # negative age across an NTP step and read as "not refusing" — the one
-    # direction this signal must never fail in.
+    # every counted refusal also stamps WHEN and WHY — and, since #14860,
+    # WHETHER it can be healed. `monotonic` (not wall clock) because only the
+    # AGE is published: a wall-clock read would report a negative age across an
+    # NTP step and read as "not refusing" — the one direction this signal must
+    # never fail in.
     global _RECORD_LAST_REFUSAL
-    _RECORD_LAST_REFUSAL = (time.monotonic(), reason)
+    _RECORD_LAST_REFUSAL = (time.monotonic(), reason, durability)
 
 
-def record_last_refusal() -> tuple[float, str] | None:
-    """``(monotonic_ts, reason)`` of the most recent counted refusal (#10185).
+def record_last_refusal() -> tuple[float, str, str] | None:
+    """``(monotonic_ts, reason, durability)`` of the newest counted refusal
+    (#10185, #14860).
 
     The RAW stamp, not a verdict — callers that want ``refusing-now`` semantics
     use :func:`record_refusing`, which applies the window.
@@ -2819,7 +2977,8 @@ def record_refusing() -> dict[str, object] | None:
     """The record's CURRENT refusal state, or ``None`` if it is not refusing.
 
     ``{"reason": <the newest counted reason>, "age_s": <seconds since it was
-    counted>}`` inside :data:`RECORD_REFUSAL_WINDOW_SECONDS`, else ``None``.
+    counted>, "durability": <its #14860 class>}`` inside
+    :data:`RECORD_REFUSAL_WINDOW_SECONDS`, else ``None``.
 
     This is the signal #10185 asks for: it CLEARS on a quiet window with no
     restart and without resetting or hiding any cumulative counter (indicator
@@ -2832,7 +2991,8 @@ def record_refusing() -> dict[str, object] | None:
     age = time.monotonic() - stamp[0]
     if age > RECORD_REFUSAL_WINDOW_SECONDS:
         return None
-    return {"reason": stamp[1], "age_s": round(age, 1)}
+    return {"reason": stamp[1], "age_s": round(age, 1),
+            "durability": stamp[2]}
 
 
 def record_non_journal_skip(reason: str = "no_durable_journal") -> None:
@@ -3247,8 +3407,102 @@ def record_last_write_at() -> str | None:
 
 
 def record_write_failure_counts() -> dict[str, int]:
-    """In-process snapshot of ``RECORD_WRITE_FAILURE_COUNT``, by reason (#9188)."""
-    return _collect_by_label(RECORD_WRITE_FAILURE_COUNT, "reason")
+    """In-process snapshot of ``RECORD_WRITE_FAILURE_COUNT``, by reason (#9188).
+
+    ⛔ SUMMED ACROSS ``durability`` (#14860), not read one-sample-per-label: the
+    family now carries two labels, and :func:`_collect_by_label` keeps the LAST
+    sample per label value — it would report whichever class happened to be
+    exported first and silently drop the rest (#5045's class, one label on).
+    This keeps the meaning every existing reader expects: reason → TOTAL, the
+    history. The split is :func:`record_write_failure_durability_counts`.
+    """
+    return _sum_by_label(RECORD_WRITE_FAILURE_COUNT, "reason", cast=int)
+
+
+def record_write_failure_durability_counts() -> dict[str, dict[str, int]]:
+    """durability class → {reason: count}, the #14860 split.
+
+    Closed and zero-padded over :data:`RECORD_WRITE_DURABILITIES`, so a class
+    with no refusals reads ``{}`` (a real zero) rather than being absent — the
+    same rule ``/health`` applies to every counter it publishes (#9548).
+
+    ⛔ Read it as the ANSWER to "can this be healed?": ``lost`` is rows the
+    record will never hold (no journal line exists — nothing replays), and
+    ``lagging`` is rows a replay owns. One token could not say that, which is
+    the whole of #14860's first ask.
+    """
+    split: dict[str, dict[str, int]] = {name: {} for name in
+                                        RECORD_WRITE_DURABILITIES}
+    for family in RECORD_WRITE_FAILURE_COUNT.collect():
+        for sample in family.samples:
+            if (not sample.name.endswith("_total")
+                    or sample.name.endswith("_created_total")):
+                continue
+            reason = sample.labels.get("reason")
+            durability = sample.labels.get("durability")
+            if reason is None or durability not in split:
+                continue
+            bucket = split[durability]
+            bucket[reason] = bucket.get(reason, 0) + int(sample.value)
+    return split
+
+
+def clear_record_write_failure_counters() -> None:
+    """Drop every sample of the record's refusal + retry counters.
+    **TEST ISOLATION ONLY** — no production caller.
+
+    One home for a removal that is a CROSS PRODUCT once a family carries two
+    labels: ``Counter.remove`` takes the FULL label set, so the two call sites
+    that enumerated ``record_write_failure_counts()`` and removed by reason
+    alone raised ``ValueError: Incorrect label count`` the moment #14860 added
+    ``durability`` — in ``tests/conftest.py``'s teardown, i.e. as an ERROR on a
+    leg that had passed. Suppressing that would have hidden the next label
+    change too; this names it once.
+
+    Both families, because a leg that resets one and not the other reads a
+    cumulative number and calls it a measurement (the shape this helper exists
+    to remove). Production must never call it: the counters are the history
+    (#10185's indicator 2), and a reset in-process would recreate the
+    silent-drop shape they exist to remove.
+    """
+    RECORD_WRITE_FAILURE_COUNT.clear()
+    RECORD_WRITE_RETRY_COUNT.clear()
+
+
+def record_write_retry(reason: str, outcome: str) -> None:
+    """Count one bounded retry of an aborted live record write (#14860).
+
+    The retry itself lives in ``record_writer.write_live_record`` — this module
+    counts, it never retries (the same division every counter here keeps).
+    Swallowed by the caller for the same reason every record counter is: the
+    write being retried has already been decided, and a metrics failure may
+    never become the answer to it (#5148).
+    """
+    RECORD_WRITE_RETRY_COUNT.labels(reason=reason, outcome=outcome).inc()
+
+
+#: The retry channel's CLOSED ``outcome`` set, zero-padded by its reader
+#: (#14860, round-1 review P2-1). A reader that returned only OBSERVED outcomes
+#: read ``{}`` on a healthy deployment, so the documented
+#: ``record_write_retries["exhausted"]`` — and any JMESPath
+#: ``record_write_retries.exhausted`` — raised ``KeyError`` on exactly the
+#: deployments with nothing to report. That is the #9548 missing-key class the
+#: durability map beside it already zero-pads against, one key over.
+RECORD_WRITE_RETRY_OUTCOMES: tuple[str, ...] = (
+    "retrying", "recovered", "exhausted",
+)
+
+
+def record_write_retry_outcome_counts() -> dict[str, int]:
+    """outcome → retries, summed across ``reason`` (#14860).
+
+    ``{"retrying": n, "recovered": n, "exhausted": n}`` — always all three, so
+    a READER of the documented shape never has to guard a key that is absent
+    only because nothing went wrong. ``recovered`` is the number of records the
+    bound SAVED from being counted ``lost``.
+    """
+    observed = _sum_by_label(RECORD_WRITE_RETRY_COUNT, "outcome", cast=int)
+    return {name: observed.get(name, 0) for name in RECORD_WRITE_RETRY_OUTCOMES}
 
 
 def record_cache_leg_failure(reason: str) -> None:
@@ -4992,6 +5246,14 @@ async def run_control_plane_call(fn, *, op: str,
     per round-trip would pay N thread hops and interleave unrelated requests
     into the ladder; offloading the helper pays ONE hop and keeps the ladder's
     ordering intact inside one thread.
+
+    ⛔ #8694 ADDS to that ladder rather than beside it: a DELEGATED key's
+    resolution also walks its ``created_by_key_id`` ancestry
+    (``supabase_control.key_lineage_live``), which is ONE point read per hop
+    (one hop today, bounded by ``auth.KEY_LINEAGE_MAX_DEPTH``). It runs INSIDE
+    the offloaded helper for the reason above — a per-hop ``to_thread`` would
+    pay a hop per ancestor and let unrelated requests interleave into a walk
+    whose whole point is that every level is asked in one ordered resolution.
 
     ``pool`` selects the worker: ``"auth"`` (default) for auth-critical
     resolutions, ``"telemetry"`` for best-effort work that must never consume
@@ -8841,6 +9103,16 @@ def metrics(sdk=None, setup_timeout=None, graph_size_timeout=None) -> dict:
         # never reached Postgres is exactly the class #4240 above made
         # observable for the journal.
         "record_write_failures": record_write_failure_counts(),
+        # #14860: the SAME counter, split by whether anything can heal it. Beside
+        # the total above, never instead of it: ``record_write_failures`` is the
+        # history every existing reader keys on, and these two say which half of
+        # it is GONE (no journal line — nothing replays) and which half is merely
+        # BEHIND (a line exists; a replay owns it). One token could not.
+        "record_write_failures_durability":
+            record_write_failure_durability_counts(),
+        # #14860: the bounded-retry channel. ``recovered`` is the count of writes
+        # the bound SAVED from the loss counter above.
+        "record_write_retries": record_write_retry_outcome_counts(),
         # #9231 review P2: an armed write DECLINED because the lane has no journal
         # by design (the M2 capture lane, the demo/MCP scratch logs). A sibling
         # key rather than a value in the counter above, so that counter's zero

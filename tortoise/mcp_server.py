@@ -24,7 +24,7 @@ from tortoise.auth import is_dev_mode as _is_dev_mode
 from tortoise import deletion as _deletion  # #9660 preview-then-confirm
 from tortoise import dotenv_file as _dotenv_file  # #12407 shared .env parser
 from tortoise.config import is_db_uri as _is_db_uri
-from tortoise.sdk import (TortoiseSDK, INGEST_GRANULARITIES,
+from tortoise.sdk import (TortoiseSDK, INGEST_GRANULARITIES, _type_text,
                           INGEST_PROMOTION_POLICIES, _first_non_draft_status,
                           _RESERVED_ACTOR_PROPS, SUPERSEDE_STRUCTURAL_RELS,
                           _supersede_window_end, _now_iso,
@@ -41,7 +41,21 @@ from tortoise import code_freshness as _code_freshness
 # ``create_direct_edge`` / 2a-DIRECT transfer probe it in this exact order) —
 # imported, never re-listed, so the preview cannot drift from the write.
 from tortoise.live import EPISTEMIC_LABELS
-from tortoise.live import is_terminal_status as _is_terminal_status  # #12502/#13034
+# ⛔ `is_terminal_status` is KEPT although no LIVE handler uses it (#11609 lane P12):
+# its one live consumer was `tortoise_query`'s `tag=` arm, and that door was ARCHIVED. The
+# CAPABILITY moved WITH it — `TortoiseSDK.search_knowledge`'s `tag=` arm now asks the
+# predicate with #13034's `is_closed`/`stage_slot` axes, so nothing is lost on the served
+# surface. What is still owed is the ARCHIVE: the frozen handler in
+# `archive/mcp-tools/b12-last-three/tortoise_query.py` reads `_is_terminal_status`, and
+# that record's restore recipe is "copy each block back into the file named in ITS OWN
+# banner" — dropping this name makes a restore `NameError` on its first tombstone
+# question while `archive_surface.py verify-anchors` stays green (it proves byte-identity
+# only). `tests/test_archive.py::TestRestoreDependenciesResolve::\
+# test_every_free_name_in_a_frozen_handler_resolves_in_its_module` is the DERIVED gate
+# that caught exactly this, and the `noqa` below is the same shape as the
+# `ERR_UNAUTHORIZED` one 12 lines down — a name the archived tool needs at RUNTIME, not
+# the tool itself. Delete both this import and the archive record together, or neither.
+from tortoise.live import is_terminal_status as _is_terminal_status  # noqa: F401  (archived-handler dependency)  # #12502/#13034
 from tortoise.mcp_auth import (_current_org_id, _current_org_limits,
                                _current_scopes, _current_legacy_full_access,
                                _current_graph_id, _transport_mode, _tool_group,
@@ -110,8 +124,15 @@ if "pytest" not in sys.modules:
 # volunteer-turn.sh registered via `tortoise install <harness>`).
 _MCP_INSTRUCTIONS = (
     "You are connected to Tortoise, an epistemic memory graph. "
-    "tortoise_search / tortoise_query surface durable facts from prior "
-    "sessions; tortoise_session_capture ingests a session transcript. "
+    # ⛔ THE NAMES HERE ARE SERVED ON EVERY `initialize` — they must be names a client
+    # can actually call (#11609 lane P12 review, finding 3). This text named
+    # `tortoise_query`, which the P12 archive removed from BOTH registries (no shim, no
+    # forwarding row), so every connecting client was pointed at a name that resolves
+    # nowhere; it also still named `tortoise_session_capture`, which is RETIRED and only
+    # answers through the #3883 shim. Both are replaced by their live destinations, read
+    # from `RETIRED_USE_INSTEAD` rather than chosen here.
+    "tortoise_search_knowledge surfaces durable facts from prior "
+    "sessions; tortoise_mine_knowledge_from_session ingests a session transcript. "
     "Only persist information that is durable, factual, and reusable — "
     "not transient task chatter. Cite what you act on, and prefer the "
     "structured pointKinds over free text. If a search/query returns "
@@ -1303,8 +1324,8 @@ def _declared_dry_run_default(name: str):
 #: ONLY the TRUE half is used below — see ``_coerces_to_true`` for why.
 _COERCES_TO_TRUE = frozenset({"true", "1", "yes", "on", "t", "y"})
 
-#: #10602: the `limit` the RETIRED `tortoise_query_points_by_tag` alias passes, so the new
-#: bound in `tortoise_query` cannot silently truncate it to the un-paginated default (100).
+#: #10602: the cap the RETIRED `tortoise_query_points_by_tag` alias applies as its OWN
+#: slice — the accessor it reads is unbounded, so the limit cannot be the container's.
 #: A population-sized cap, NOT a validated ceiling: no SDK limit guard runs on this path at
 #: all (`paginated_query` checks only `limit >= 1`, tortoise/sdk.py, and the `tag=` arm
 #: slices a list — `rows[:eff_limit]` — consulting no validator), so "within the SDK's max"
@@ -2074,8 +2095,9 @@ _SCHEMA_ERROR_META_KEY = "tortoise_error"
 #: JSON-schema ``type`` → the Python type a value must satisfy. Only the types
 #: a wrap envelope can declare for its ``result`` key. A declared ``anyOf`` (or
 #: no ``type`` at all) is deliberately ABSENT: a dict ``result`` is admissible
-#: there, so there is nothing to repair (`tortoise_query` and
-#: `tortoise_delete_entity` are the two registry tools in that form).
+#: there, so there is nothing to repair (`tortoise_delete_entity`, a RETIRED row
+#: with ``dict | bool``, is the served tool in that form; `tortoise_query` was
+#: the other and #11609 lane P12 ARCHIVED it).
 _WRAP_ENVELOPE_TYPE_CHECKS: dict[str, type | tuple[type, ...]] = {
     "array": list,
     "object": dict,
@@ -2089,8 +2111,8 @@ _WRAP_ENVELOPE_TYPE_CHECKS: dict[str, type | tuple[type, ...]] = {
 #: Resolved wrap-envelope schemas, keyed by the LOCAL provider component key
 #: (``tool:<name>@<version>``) the schema belongs to. ``mcp.get_tool`` REBUILDS
 #: the tool on every call (measured p50 ≈ 0.13–0.4 ms), and a UNION envelope's
-#: legitimate non-list success (`tortoise_delete_entity` → bool,
-#: `tortoise_query` → ``{results, total, hasMore}``) reaches the pre-filter on
+#: legitimate non-list success (`tortoise_delete_entity` → bool) reaches the
+#: pre-filter on
 #: EVERY call — without this the classification would be relearned at a full
 #: rebuild, on the product's read path, for a repair the payload never needed.
 #: The key carries the stored VERSION **and the identity of the live component**,
@@ -2928,9 +2950,9 @@ def _disclose_graph_resolution(result: Any, name: str,
     now separated, because "takes no routing argument" does not mean "touches no
     graph":
 
-    * **writes NO graph** (`tortoise_org_create` provisions the workspace,
-      `tortoise_onboarding_session_recording` flips a control-plane flag):
-      SKIPPED.
+    * **writes NO graph** (`tortoise_onboarding_session_recording` flips a
+      control-plane flag — it was joined by `tortoise_org_create` until #11609
+      lane P12 archived that door): SKIPPED.
       Naming the credential's graph on them would assert a target the call never
       had — the wrong-graph claim this issue exists to remove, emitted by us.
     * **writes the workspace DEFAULT graph**
@@ -3747,6 +3769,10 @@ def _enforce_quota(resource: str = "points", *, truth_carried: bool = False) -> 
     default is the protection: only a door whose cache write consumes
     ``allowance_gate.cache_fold_denial()`` may set it, or the over-cap cache
     would simply keep growing on a path that never asks.
+
+    The declaration is per CALL, not only per door: ``_quota_gated`` resolves a
+    callable ``truth_carried`` before it reaches here, because one container's
+    write arms can disagree about whether they carry truth first (#13829).
     """
     from tortoise.mcp_auth import SELFHOST_ORG_ID, _current_org_id, _current_org_limits
     from tortoise.quota import enforce_org_limit, resolve_org_limits
@@ -3834,9 +3860,42 @@ def _quota_gated(fn, resource: str = "points", abuse_weight=None,
     Set it only where both halves are true and tested — an unproven door keeps
     the door-level refusal on the derived-cache dimension, which is the correct
     behaviour where the cache may be the write's only durable copy.
+
+    It accepts a CALLABLE ``(args, kwargs) -> bool`` for a container whose write
+    arms disagree (``tortoise_create_entity``: its ``point``/``diary`` arms reach
+    the chokepoint, the other four do not). The callable is resolved BEFORE the
+    gate runs — see the ``_gated`` body — never after the write it describes.
     """
     def _gated(*args, **kwargs):
-        _enforce_quota(resource, truth_carried=truth_carried)
+        # #13829: `truth_carried` may be a CALLABLE when the answer depends on the
+        # ARGUMENTS rather than on the door — a container with several write arms,
+        # only some of which reach the record first. Resolved HERE, BEFORE the
+        # gate, because unlike `abuse_weight` (whose callable is read after the
+        # write it describes) this value decides whether the write runs at all.
+        _truth_carried = (bool(truth_carried(args, kwargs))
+                          if callable(truth_carried) else truth_carried)
+        try:
+            _enforce_quota(resource, truth_carried=_truth_carried)
+        except BaseException:
+            # ⛔ A REFUSAL THE UNIT NEVER SEES (#14891 review P1).
+            # `enforce_org_limit` publishes the verdict inside `enforce_allowances`
+            # and only THEN runs the legacy per-resource count, whose
+            # `QuotaExceededError` refuses the call BEFORE `fn` is entered — so no
+            # unit-level guard can run and the published verdict would survive into
+            # the next fold in this context (a cache write nobody capped). Spend it
+            # on the PATH, so the property the declaration claims — a raise anywhere
+            # between the gate and the fold spends it — holds for every door,
+            # present and future, and not just for the two raise sites this PR
+            # enumerated.
+            #
+            # Guarded on `_truth_carried`: a call that declared nothing published
+            # nothing, and discarding there could kill a verdict an ENCLOSING
+            # declaring call still owns and has not yet folded.
+            if _truth_carried:
+                from tortoise.sdk import _discard_published_cache_fold_denial
+
+                _discard_published_cache_fold_denial()
+            raise
         try:
             from tortoise.mcp_auth import _current_org_id
             org_id = _current_org_id.get()
@@ -3859,7 +3918,7 @@ def _quota_gated(fn, resource: str = "points", abuse_weight=None,
         # here matches the write-op metering below (`if org_id:`) and the
         # writer's own exemption contract.
         if org_id:
-            with _embed_metering.meted(org_id):
+            with _spend_on_meted_raise_13829(org_id, _truth_carried):
                 result = fn(*args, **kwargs)
         else:
             result = fn(*args, **kwargs)
@@ -3922,8 +3981,8 @@ def _scrub_error(msg: str) -> str:
     """#43 sanitize: strip hostnames, ports, passwords from error messages."""
     import re
     msg = re.sub(r'://[^@]*@', '://***@', msg)  # password in URI
-    msg = re.sub(r'(host=|at |to )[\w.-]+(:\d+)?', r'\1***', msg)  # host:port
-    return msg
+    # `host=…` (any token) and a bare host after `at `/`to ` — the rule, its
+    return _scrub_error_hosts(msg)  # stoplist and why they sit BELOW are below.
 
 
 class _SafeError(dict):
@@ -4272,8 +4331,8 @@ def _reject_server_managed_props(props: dict | None) -> str | None:
 def _http_excluded_error() -> dict:
     """#236: JSON-RPC error for tools excluded from the tenant HTTP surface (D4).
 
-    #9084: an `_SafeError`, not a plain dict — this is ONE funnel feeding ten
-    tool bodies (four live, six retired-but-served), each of which returns it
+    #9084: an `_SafeError`, not a plain dict — this is ONE funnel feeding nine
+    tool bodies (three live, six retired-but-served), each of which returns it
     verbatim, so the dispatch used to be recorded ``status="ok"``. The wire
     payload is unchanged (`_SafeError` is a ``dict`` subclass); the seam matches
     it by value. Its ``error`` is a MAPPING, so the seam's text arm cannot see
@@ -4366,6 +4425,42 @@ def _container_abuse_weight(_result, args, _kwargs) -> int:
     return 1 if str(declared or "").strip().lower() in _POINT_SHAPED_ENTITY_TYPES else 0
 
 
+def _container_truth_carried(args, _kwargs) -> bool:
+    """#13829: does THIS `create_entity` call reach the record before the cache?
+
+    `create_entity` is ONE door with SEVERAL write arms, and only two of them are
+    truth-carried. Its `point`/`diary` arms relay to
+    `TortoiseSDK._create_point` (`sdk.py::_absorbed_point_write`), the method the
+    whole `truth_carried` proof was written about: it appends the journal and
+    applies the record projection BEFORE its `CREATE (:Point)` block, and that
+    block consumes `allowance_gate.cache_fold_denial()` so an over-cap cache is
+    SKIPPED rather than the record refused. Both halves are pinned in
+    `tests/test_13829_cache_cap_at_fold.py`.
+
+    Every other arm (`subject`/`object`/`event`/`document`) keeps the door-level
+    refusal, and that is not conservatism — it is what the arms do not have: they
+    reach `_create_entity`, not `_create_point`, so nothing on their path consumes
+    the verdict. Declaring them truth-carried would leave the derived store both
+    unrefused AND uncapped — the cache growing unbounded on the write's only
+    durable copy.
+
+    A CALLABLE, not a constant (the `type=` argument decides), resolved BEFORE the
+    gate — this value decides whether the write is refused. ⛔ Read by `_type_text`,
+    CONTENT — never a `str` subclass's `str()` rendering, which declares an arm the
+    write never reached (uncapped, #11825); the suite pins both directions.
+
+    ⚠️ The `tortoise_create_point` door that used to carry the declaration is
+    GONE from `tools/list` (`docs/product/canonical-mcp-tools.md`: *"retired
+    FORWARD into `tortoise_create_entity`"*), so before this predicate the whole
+    opt-in was unreachable on the canonical surface: every point write from an
+    over-cap tenant was refused at the door, which is the behaviour the 2026-11-23
+    owner ruling on #13989 rules out (*"the product doesn't refuse on ram
+    alone"*).
+    """
+    declared = args[0] if args else ""
+    return _type_text(declared) in _POINT_SHAPED_ENTITY_TYPES
+
+
 def tortoise_create_point(kind: str, content: str,
                           authoredBy: str | None = None,
                           credibility: str | int | float | None = None,
@@ -4422,7 +4517,7 @@ def tortoise_create_point(kind: str, content: str,
     # the signature so no existing positional argument rebinds.
     if goalState is not None:
         merged["goalState"] = goalState
-    # ⛔ #13829 — THE ONE DOOR OPTED IN SO FAR, and the proof it rests on. The
+    # ⛔ #13829 — THE ORIGINAL OPT-IN, and the proof it rests on. The
     # derived cache's cap (`graph_storage`) must not refuse the RECORD's write;
     # it moves to the cache FOLD instead. That is only sound here because BOTH
     # halves hold, measured in this tree:
@@ -4437,11 +4532,17 @@ def tortoise_create_point(kind: str, content: str,
     #      `allowance_gate.cache_fold_denial()`: an over-cap reading makes it SKIP
     #      the fold and record the named decline, so the cache does not simply
     #      keep growing on a door that never consumes the verdict.
+    # ⛔ THIS DOOR IS NOW A #3883 SHIM (its MCP name retired forward into
+    # `tortoise_create_entity` by #11609), so the declaration below is no longer
+    # the one the CANONICAL surface reads: `create_entity` declares it per arm
+    # (`_container_truth_carried`) for its `point`/`diary` arms, which relay to
+    # this same `_create_point` — the proof is not duplicated, it is SHARED.
     # Every other `_quota_gated` site keeps `truth_carried=False` — including
     # every path that has not been shown to reach the record — because there the
     # derived store may be the write's only durable copy and refusing is correct.
-    # The enumeration is in the PR for #13829; a door is opted in with its own
-    # proof, never by inheriting this one.
+    # A door is opted in with its own proof, never by inheriting this one;
+    # `tests/test_13829_cache_cap_at_fold.py` enumerates the opted-in call sites
+    # so a future consolidation cannot orphan the declaration again.
     result = _safe(_quota_gated(_get_org_sdk()._create_point, "points",
                                 abuse_weight=1, truth_carried=True), kind, content, **merged)
     # #3926: gate on the typed failure result, never on key presence — a user
@@ -4494,6 +4595,19 @@ def _public_filters(filters: Any) -> dict:
     return {k: v for k, v in filters.items() if k not in PRIVATE_FILTER_KEYS}
 
 
+#: ⛔ NO *LIVE* HANDLER READS THIS TABLE ANY MORE, AND IT STAYS ANYWAY (#11609 lane P12
+#: review, finding 2). Its one reader was `tortoise_query`'s `entity_type` refusal, and
+#: that door is ARCHIVED — but the frozen handler in
+#: `archive/mcp-tools/b12-last-three/tortoise_query.py` reads BOTH names at its
+#: ``_ENTITY_TYPE_REMEDY.get(...)`` line, and that record's restore recipe is "copy each
+#: block back into the file named in ITS OWN banner". Deleting the table would leave every
+#: archive gate green and make a restore `NameError` on its first refused entity type —
+#: the derived gate for this obligation is
+#: `tests/test_archive.py::TestRestoreDependenciesResolve::\
+#: test_every_free_name_in_a_frozen_handler_resolves_in_its_module`, which is why "no live
+#: reader" is not "dead code" here. The table and the archive record leave together or not
+#: at all (same reasoning as the `_is_terminal_status` import in this module's header).
+#:
 #: #12372 — where to enumerate each entity type, once `tortoise_query`'s
 #: structural/tag arms have refused it. EVERY entry either completes in one
 #: call, or states the bound it hits and where the layer's SIZE comes from —
@@ -4509,7 +4623,7 @@ def _public_filters(filters: Any) -> dict:
 #: the generic advice looked plausible when this was written.
 _ENTITY_TYPE_REMEDY: dict[str, str] = {
     "operator": (
-        "Enumerate it with tortoise_search(entity_type='operator', "
+        "Enumerate it with tortoise_search_knowledge(entity_type='operator', "
         "limit=10000) — one call at the SDK's maximum. That tool has no "
         "offset walk and slices at `limit` (default 10), so a limit-less "
         "call answers a SILENTLY TRUNCATED layer, and a layer above 10,000 "
@@ -4528,7 +4642,7 @@ _ENTITY_TYPE_REMEDY: dict[str, str] = {
         "limit=...) — reconcilable against the graph's own Event count — "
         "but it DEFAULTS TO 20 and answers a bare list with no total, so a "
         "limit-less call returns a SILENTLY TRUNCATED window: pass the "
-        "limit you need. Or tortoise_search(entity_type='event', "
+        "limit you need. Or tortoise_search_knowledge(entity_type='event', "
         "kind=<eventKind>, limit=10000) — one kind per call, which also "
         "slices at `limit` (default 10, no total) — and that arm carries the "
         "structural leg's SILENT causes too: a 500 ms driver budget and a "
@@ -4538,7 +4652,7 @@ _ENTITY_TYPE_REMEDY: dict[str, str] = {
         "Enumerate it with tortoise_graph_overview(section='sources') — it "
         "lists every provenance Source with its point count, in one call."),
     "document": (
-        "No bulk listing: tortoise_search(entity_type='document', "
+        "No bulk listing: tortoise_search_knowledge(entity_type='document', "
         "kind=<documentKind>, limit=10000) answers ONE kind at a time and "
         "slices at `limit` (default 10, no total). D10 retires :Document — a "
         "document IS a :Source — so the layer is counts.Source in "
@@ -4551,7 +4665,7 @@ _ENTITY_TYPE_REMEDY: dict[str, str] = {
         "answers [] with no field reporting it."),
     "object": (
         "No bulk listing — and none is planned (#12378 keeps these as counts): "
-        "tortoise_search(entity_type='object', kind=<objectKind>, "
+        "tortoise_search_knowledge(entity_type='object', kind=<objectKind>, "
         "limit=10000) answers ONE kind at a time, slices at `limit` (default "
         "10, no total) and reads the CURRENT VIEW — a terminal-status Object "
         "is excluded (`search_engine._STATUS_FILTERED_LABELS`) — so a gap "
@@ -4562,7 +4676,7 @@ _ENTITY_TYPE_REMEDY: dict[str, str] = {
         "reporting it."),
     "subject": (
         "No bulk listing — and none is planned (#12378 keeps these as counts): "
-        "tortoise_search(entity_type='subject', kind=<subjectKind>, "
+        "tortoise_search_knowledge(entity_type='subject', kind=<subjectKind>, "
         "limit=10000) answers ONE kind at a time, slices at `limit` (default "
         "10, no total) and reads the CURRENT VIEW — a terminal-status Subject "
         "is excluded (`search_engine._STATUS_FILTERED_LABELS`) — so a gap "
@@ -4595,782 +4709,93 @@ _ENTITY_TYPE_REMEDY_FALLBACK = (
 # which a documentation note must not move. Recorded here, in-tree, instead of
 # only in a PR comment nobody greps (the
 # `tests/test_orient_direct_consolidation.py:186-189` precedent).
-def tortoise_query(kind: str | None = None,
-                   filters: Any = None,
-                   text: str | None = None,
-                   order_by: str | None = None,
-                   min_confidence: float | None = None,
-                   entity_type: str = "point",
-                   tag: str | None = None,
-                   include_retracted: bool = False,
-                   offset: int | None = None,
-                   limit: int | None = None,
-                   page: int | None = None) -> list[dict] | dict:
-    """Query points by pointKind and/or property filters — structural exact-match
-    retrieval for known shapes (Epic #888 consolidation of paginated_query +
-    query_points_by_tag into this one tool).
+# ⛔ `tortoise_query` ARCHIVED in #11609 lane P12 (batch `b12-last-three`).
+# The handler body is frozen verbatim in
+# `archive/mcp-tools/b12-last-three/tortoise_query.py`. Its two retired pointers
+# now name `tortoise_search_knowledge(mode="full_text"|"tag", ...)`, the container
+# arms that run the same `_paginated_query` / `_query_points_by_tag` accessors.
 
-    - Structural path (text=None): property-filter query, **bounded to `limit`**
-      (default 100 — see the #10602 note below). `min_confidence` and `order_by`
-      are REFUSED on this arm rather than dropped (#12500) — except a FALSY value
-      (`0.0`, `0`, `False`, `""`), which is the shipped spelling of "absent" and
-      stays served so a client that serialises its own defaults is not refused
-      for asking for nothing; both structural arms
-      read through sdk.paginated_query, which declares neither, so an accepted
-      value was discarded: a floor the caller set was replaced by no floor, so
-      rows they excluded came back, and an ordering they asked for was replaced
-      by the accessor's own. They
-      are applied on the text= arm, but each on a different condition:
-      `min_confidence` only for `entity_type="point"` (the fts leg gates the
-      floor on the literal `entity_type == "point"`, sdk.py:43377), and
-      `order_by="confidence"`/`"graph"` for every type except `document` and
-      `source` (both map to the `Source` label: it is outside the ranker's
-      belief sweep, so the graph boost is 0 on every row, and neither hit dict
-      carries the timestamp the recency term reads — rounded out, a confidence
-      ordering collapses to ONE key for every row, while a graph ordering keeps
-      keys that differ only by an identical offset, i.e. monotone in the
-      relevance score, so the order it returns is the one the caller already
-      had. `order_by="relevance"` is applied to every type).
-      A floor on any other `entity_type`, and a confidence or graph ordering on
-      those two, are REFUSED rather than dropped; structural filtering by
-      confidence is Phase 2 in the hybrid-search plan, not a shipped feature.
-    - tag=<name>: filter Points by TAGGED edge (previously
-      tortoise_query_points_by_tag). Tag mode takes precedence over text and
-      REFUSES kind/min_confidence/order_by and `filters=` (see the tag= bullet
-      below — all of them used to be ignored silently, #12455/#12500; a FALSY
-      `kind`/`min_confidence`/`order_by` is the spelling of "absent" and stays
-      served, as on the structural arms); a non-Point
-      `entity_type` is REFUSED there (and on the structural arms) rather than
-      dropped — those arms read the Point label only, and the refusal names the
-      per-type enumerator to use instead (#12372).
-    - Pagination: pass offset=/limit= (or 1-based page=). When offset=/page= is
-      set, returns {results, total, hasMore} (previously
-      tortoise_paginated_query); a plain list is returned otherwise. `limit`
-      alone does NOT switch the return shape — it BOUNDS the plain list. Not
-      combinable with text= (fts has no offset/skip) — error dict returned.
-    - text=<query>: routes through tortoise_fts_query() for hybrid search
-      (unchanged behavior; limit defaults to 100). `filters=` is REFUSED on
-      this arm rather than dropped (#12455): the fts leg takes named knobs
-      (exclude_status, claim_class, relationship_filter, …) and has no
-      property-filter parameter, so an accepted dict used to be silently
-      discarded and the UNFILTERED population served as if it applied. Use the
-      structural path for property filters. `include_retracted` is the one
-      exception: it is promoted to the parameter (never a property filter) and
-      IS applied here, forwarded as the fts leg's include_terminal.
-    - tag=<name> mode: a Point reader keyed on the tag only. It has no
-      property-filter parameter either, so `filters=` is REFUSED here too rather
-      than dropped (#12455). `kind`, `min_confidence` and `order_by` are REFUSED
-      on this arm as well (#12500): `query_points_by_tag(tag)` takes the tag and
-      nothing else, and tag mode reads EVERY kind of tagged Point, so a named
-      kind narrows nothing while looking like it did.
-    - include_retracted=True surfaces tombstones on every path (structural,
-      paginated, text, and tag modes); default False excludes them. The TAG
-      arm excluded only `status != "retracted"` until #13034 — a narrower
-      vocabulary that served superseded/archived/outdated/deprecated rows as
-      current on the one arm whose contract says otherwise (the gap #12502
-      filed). It now asks the same shared predicate as the structural and fts
-      arms (`live.is_terminal_status`), so every mode excludes the whole
-      terminal vocabulary plus the position axis (a closed Object, or one in a
-      `terminal` pipeline stage).
 
-    Validation: page must be >= 1, offset >= 0, limit >= 1 — violations return
-    a structured error dict. A `kind` that is SET but not a string (`True`, `1`,
-    `5`, `["statement"]`) is REFUSED (#12582): a point kind is a string property
-    and the accessor builds an equality against it, so a non-string can never
-    MATCH — serving `kind=True` as an empty page would present "this kind has no
-    rows" as a true answer when the population was simply unfilterable (the #6146
-    wrong-empty class). (The tag arm refuses the same values by its OWN rule —
-    tag mode reads every kind (#12500) — which is why one message for both arms
-    needed the refusal here, above the arms.) A FALSY non-str (`False`, `0`,
-    `0.0`) is "absent" and stays served, as above.
-
-    Use tortoise_query for known shapes; use tortoise_search for semantic
-    relevance; use tortoise_get_point for a single known ID.
-    """
-    filters = _parse(filters)
-    if page is not None and page < 1:
-        return _SafeError({"error": "page must be >= 1 (1-based), got " + str(page)})
-    if offset is not None and offset < 0:
-        return _SafeError({"error": "offset must be >= 0, got " + str(offset)})
-    if limit is not None and limit < 1:
-        return _SafeError({"error": "limit must be >= 1, got " + str(limit)})
-    # #12582: a `kind` that is SET but not a string cannot name a point kind, and
-    # the two ways it failed differ. A HASHABLE non-str (`True`/`1`/`5`) gets
-    # `[kind]` back from both maps (`expand_kind` / `read_filter_kinds` fall back
-    # to `[kind]`, `pack_registry.py`), so the accessor builds an EQUALITY
-    # `n.pointKind = $kind` (`sdk.py`: the `len(expanded) == 1` branch — the
-    # `IN [...]` form is for a string that expands) and no row can carry it: it
-    # matched NOTHING and was served as `[]`, a true-looking "this kind has no
-    # rows" for a filter that could never be applied (the #6146 wrong-empty
-    # class). An UNHASHABLE one (a list) never gets that far — it raises inside
-    # the kind-expansion map BEFORE any read (`_operator_scope_clauses` ->
-    # `_expand_kind` -> `self._kind_expansions.get(kind, [kind])`) and leaked
-    # `unhashable type: 'list'` out as an error dict. Neither is the refusal such
-    # a value deserves. The tag arm
-    # already refuses the same values (#12500), so leaving the structural and fts
-    # arms to answer them as an empty page (or a leaked internal error) made one
-    # argument value answer two ways depending on the arm the caller happened to
-    # use — the defect #12372 removed for `entity_type`. Refused here, above every
-    # arm; a FALSY non-str stays "absent" and is served (see the docstring's
-    # `Validation:` paragraph).
-    if kind and not isinstance(kind, str):
-        return _SafeError({"error": (
-            f"kind must be a string naming a point kind — got "
-            f"{type(kind).__name__} ({kind!r}). Omit kind= for no kind filter "
-            f"(a falsy value such as False/0 already means that), or pass the "
-            f"kind name; a non-string is refused rather than served as an empty "
-            f"page, because it cannot match any kind (#12582).")})
-    # Resolve include_retracted (#888): explicit param wins; else the filters-dict
-    # value (don't silently drop a caller's True intent — review P2-2); else False.
-    # Guard non-dict filters: a malformed-JSON string from _parse passes the substring
-    # `in` check but has no .pop -> unguarded AttributeError (review P1-1).
-    if isinstance(filters, dict) and "include_retracted" in filters:
-        if not include_retracted:
-            include_retracted = bool(filters.pop("include_retracted"))
-        else:
-            filters.pop("include_retracted")
-    paginated = offset is not None or page is not None
-    eff_limit = limit if limit is not None else (20 if paginated else 100)
-    # ── #12372: `entity_type` was DROPPED on every arm except `text=` ────────
-    # The signature has always taken `entity_type`, but only the `text=` arm
-    # forwarded it (into `sdk.tortoise_fts_query`, which honours it). The tag
-    # arm USED to document that it ignores the argument (that sentence was itself
-    # replaced by #12372 — the served tag bullet now says a non-Point
-    # `entity_type` is REFUSED there, and `ToolDefinition.description` does not
-    # mention the argument at all; round-23 P2 1, measured). The paginated arm and
-    # the plain structural arm call `sdk.paginated_query(kind, skip, limit, …)`,
-    # which has no `entity_type` parameter at all — it is a Point reader by
-    # construction (`MATCH (n:Point) …`). Measured against live-v4 on
-    # 2026-11-13: `entity_type="operator", offset=0, limit=5` answered
-    # `{total: 15842, …points…}` — byte-identical to `entity_type="point"` —
-    # for a layer that is 3,727 rows (`structure.operators`), with `total` and
-    # `hasMore` shaped as if they described the REQUESTED population. That is a
-    # false PASS on a read instrument (#6146): the wrong answer is
-    # indistinguishable from the right one.
-    #
-    # So the arms that cannot serve a non-Point type now REFUSE, above the
-    # branch so they refuse BEFORE any read (a guard placed after the read
-    # would still pay it, and could still serve it on an error path).
-    # `entity_type="point"` — the default — is what these arms actually serve
-    # and stays served; the `text=` arm keeps its forward unchanged, because
-    # the fts leg DOES honour the argument (refusing it here would be a false
-    # block on a combination that works).
-    if entity_type in (None, ""):
-        # ONE spelling, one meaning (#12372 review P2). A JSON payload with a
-        # missing key hands us `None`, and `""` is the same caller intent. The
-        # structural arms used to serve both as Points while the `text=` arm
-        # passed the RAW value to the SDK, whose `tortoise_fts_query` refuses it
-        # (`ValueError`, sdk.py:41216-41217) — one argument value answering two
-        # different ways depending on which arm a caller happened to use.
-        # Resolved HERE, above every arm, so all of them see one value.
-        entity_type = "point"
-    # The vocabulary refusal is the OWNER's (tortoise/security.py), and it is
-    # asked ONCE, above every arm — a per-arm copy is how one invalid value ends
-    # up with two different messages (`text=` used to surface the SDK's own
-    # re-typed copy from sdk.py:41217 while the structural arms surfaced this
-    # one), and a second copy of the message is what drifts. `point` is a
-    # member, so the served path cannot be blocked here.
-    from tortoise.security import validate_entity_type
-
-    try:
-        validate_entity_type(entity_type)
-    except ValueError as exc:
-        return _SafeError({"error": str(exc)})
-    # A blank `text` is classified by the legs as "no query" (`query.strip()` in
-    # `tortoise/search_engine.py`), so the structural leg fires with NO condition
-    # and answers `[]` with `reason="empty_results"` — an empty result
-    # indistinguishable from a complete one. Refuse that shape for a non-point
-    # type, with three bounds that keep it exactly as wide as the problem:
-    #   * `not kind` (not `kind is None`): the leg's own predicate is truthiness,
-    #     so `kind=""` leaves it conditionless too;
-    #   * EXCEPT `operator`, whose leg appends its own condition
-    #     (`n.is_operator = true`) and therefore really does answer;
-    #   * and never for a non-str `text`: refusing that is the SDK's job, and
-    #     `.strip()` here would raise out of the tool body instead of returning
-    #     the structured error the docstring promises.
-    _blank_text = (
-        isinstance(text, str) and not text.strip() and not kind
-        and entity_type != "operator"
-    )
-    if entity_type != "point" and (tag is not None or not text or _blank_text):
-        return _SafeError({"error": (
-            f"entity_type={entity_type!r} is not served on this path: "
-            f"tortoise_query's structural and tag arms read the Point label "
-            f"only, and this argument used to be dropped silently (#12372), "
-            f"answering the Points population as if it were the requested "
-            f"one. {_ENTITY_TYPE_REMEDY.get(entity_type, _ENTITY_TYPE_REMEDY_FALLBACK)} "
-            f"For a structural Point read, omit entity_type or pass 'point' "
-            f"(its default).")})
-    # ── #12500: `min_confidence`/`order_by` (and `kind` on the tag arm) ──────
-    # The signature takes `min_confidence` and `order_by`, and this docstring
-    # presented them as general arguments — but ONLY the `text=` arm consumes
-    # them (forwarded into `sdk.tortoise_fts_query`). NOTE the artifact: this
-    # docstring is DEVELOPER-facing. The description a model actually receives
-    # over MCP is `ToolDefinition.description` (`tortoise/tool_registry.py`,
-    # passed by `FastMCPAdapter` and rendered into
-    # `docs/product/mcp-sdk-surface.md`), and it does NOT mention these
-    # arguments at all — so the arm-scoping here is discoverable by reading the
-    # source or by hitting the refusal, never from the wire description (round-9
-    # finding 4, measured with `mcp.list_tools()`; recorded on #12500). Both
-    # structural arms call `sdk.paginated_query(kind, skip, limit,
-    # include_retracted, **filters)`, which declares NEITHER parameter
-    # (sdk.py:26642-26645), and the tag arm calls
-    # `query_points_by_tag(tag, _record_reads=False)` (sdk.py:26964), which declares
-    # no floor and no ordering either. ⛔ The served bullet ABOVE still says
-    # "takes the tag and nothing else" ON PURPOSE: it is a `co_consts` member, so
-    # fixing it moves `served_from` — an owner-gated surface change (#4282).
-    # Measured: `kind="statement",
-    # min_confidence=0.9` reaches the accessor as
-    # `paginated_query(kind='statement', skip=0, limit=100,
-    # include_retracted=False)` — the floor is simply gone and rows below 0.9
-    # come back, the #6146 wrong-answer-indistinguishable-from-right class this
-    # tool has now had removed three times (#12372 `entity_type`, #12455
-    # `filters=`, here).
-    #
-    # This one is NOT forwardable: `docs/plan/2026-08-03-hybrid-search-plan.md`
-    # records the non-text path as **Phase 2** ("structural filtering by
-    # confidence is a separate feature from hybrid search"), so the arguments
-    # were always text-path-only in the design while the served description did
-    # not say so. Teaching `paginated_query` to apply a floor at the
-    # pre-truncation seam would also be an SDK surface change, which this repo's
-    # rule reserves to the owner; filtering AFTER the slice would be a new bug
-    # (a page smaller than `limit`, a `total` that describes another population).
-    # So the arms that cannot apply them REFUSE — the shape #12455 shipped for
-    # `filters=`, placed here for the same two reasons: above the arms, so the
-    # refusal costs no read and cannot serve rows on an error path, and taking the
-    # same `tag=`-first precedence those arms use (`_arm` below), so a caller
-    # passing both keeps a message about the arm that ACTUALLY answers — there is
-    # no separate "precedence split" above this point (round-17 P2 2: the comment
-    # claimed one that did not exist; the tag branch is `if tag is not None:`,
-    # far below — named, not counted, because a line count inside the block it
-    # measures drifts with every edit above it (round-23 P2 4: it was 245 at r17
-    # and 282 at r22, with nothing red when it passed "200-odd").
-    # TRUTHINESS, not `is not None` (round-1 P1, measured): this arm's own
-    # semantics define the falsy values as ABSENT — the `text=` call below
-    # normalises with `min_confidence or 0.0` and `order_by or "relevance"`, and
-    # the sibling `#12455` guard two blocks down keys on `if filters and …` for
-    # the same reason. A client that serialises its own defaults was getting a
-    # refusal where the answer had always been CORRECT — `min_confidence=0.0` and
-    # `order_by=""` on every structural AND tag read, and `kind=""` on the tag arm
-    # (measured: the `is not None` mutant serves `kind=""` alone and refuses
-    # `tag="t", kind=""`). A floor of 0.0 excludes nothing; an empty order names
-    # none.
-    #: (argument, why THIS arm cannot apply it) — one entry per refusal, and the
-    #: reason is built for the arm that ANSWERED. A single shared explanation said
-    #: "the structural arms read through sdk.paginated_query" on the tag= arm, and
-    #: named the floor/ordering harm for a `kind`-only refusal (round-4 P2s 4 and
-    #: 8, both measured on the shipped sentence).
-    _arm = "tag=" if tag is not None else ("text=" if text else "structural")
-    _unapplied: list[tuple[str, str]] = []
-
-    if _arm == "structural":
-        # Both structural arms share `paginated_query`.
-        if min_confidence:
-            _unapplied.append((
-                "min_confidence",
-                "sdk.paginated_query, the accessor both structural arms read "
-                "through, takes no confidence floor"))
-        if order_by:
-            _unapplied.append((
-                "order_by",
-                "the same accessor takes no ordering"
-                if min_confidence else
-                "sdk.paginated_query, the accessor both structural arms read "
-                "through, takes no ordering"))
-
-    elif _arm == "tag=":
-        # Tag mode reads a tag and nothing else.
-        if min_confidence:
-            _unapplied.append((
-                "min_confidence",
-                "tag mode reads a tag and nothing else, so it cannot apply a "
-                "confidence floor"))
-        if order_by:
-            _unapplied.append((
-                "order_by",
-                "tag mode cannot apply an ordering either"
-                if min_confidence else
-                "tag mode reads a tag and nothing else, so it cannot apply an "
-                "ordering"))
-        if kind:
-            # Tag mode reads EVERY kind of tagged Point, so a named kind narrows
-            # nothing while looking like it did.
-            _unapplied.append((
-                "kind",
-                "tag mode reads every kind of tagged Point, so a named `kind` "
-                "narrows nothing"))
-
-    else:
-        # ── the `text=` arm: it DOES apply both, for the rows that carry a
-        # belief, so these two are narrower than the arm itself.
-        if (min_confidence and entity_type != "point"
-                and isinstance(min_confidence, (int, float))
-                and 0.0 <= min_confidence <= 1.0):
-            # The fts leg compares the floor against EP belief under a literal
-            # `entity_type == "point"` gate (sdk.py:43377; `ep` is None for
-            # every other type at sdk.py:43362), so any other
-            # entity_type passed the floor straight through. Round-3 P1,
-            # measured at the tool boundary: `text="…", entity_type="document",
-            # min_confidence=0.9` returned the 0.1-belief rows, and the same read
-            # at 0.0 returned the identical page. NOTE the wording: `operator`
-            # rows ARE Points (security.py:166-174), so the reason is the literal
-            # gate, never "this type has no Point rows" (round-4 P2 3).
-            #
-            # A USABLE floor only (round-20 P2 3, measured): this branch's reason,
-            # its harm ("rows they excluded came back") and its route are all
-            # false of a value the SDK itself rejects — `sdk.py:41222-41223`
-            # range-checks `min_confidence` BEFORE any retrieval, so
-            # `min_confidence=1.5` here was REFUSED BY THE SDK'S OWN CHECK and
-            # never returned rows (it did not "raise" at the tool boundary —
-            # `_safe` turns the exception into an `_SafeError`, round-26 P2 2), and
-            # the offered `entity_type='point'` route lands on that same check.
-            # Out-of-range and non-numeric floors are therefore left to the SDK,
-            # the way `order_by="garbage"` already is (`sdk.py:41228`). The
-            # `isinstance` test is load-bearing: a non-numeric floor makes the
-            # SDK's own `not (0.0 <= …)` raise `TypeError`, and this guard must
-            # not turn that into a scoping paragraph. A `bool` is NOT excluded
-            # (round-21 P2 1, measured): `0.0 <= True <= 1.0` holds, so the SDK
-            # does not reject it, and the fts leg then skips the floor on a
-            # non-Point read (sdk.py:43377) — `min_confidence=True` came back with
-            # the 0.01 rows, while `1` and `1.0` were refused. One floor must not
-            # answer two ways depending on its Python spelling. `False` is still
-            # served: it is falsy, so the first conjunct already excludes it.
-            _unapplied.append((
-                "min_confidence",
-                f"the fts leg applies its floor under a literal `entity_type == "
-                f"'point'` gate, and this read's entity_type={entity_type!r} does "
-                f"not satisfy it"))
-
-        if order_by in ("confidence", "graph") and entity_type in ("document", "source"):
-            # Round-4 P2, measured live: `order_by="confidence"` sorts on the
-            # persisted EP belief that `GraphRanker._fetch_signals` reads for
-            # EPISTEMIC_LABELS = ("Point", "Subject", "Object", "Event")
-            # (live.py:512) — and BOTH `document` and `source` map to the
-            # `Source` label, which is not among them. The sweep answers `{}`,
-            # every row's key falls to `(1, 0.0)`, the stable sort leaves the RRF
-            # order untouched, and nothing on the wire marks it unapplied
-            # (`annotate_belief_order` labels only rows carrying an `ep` dict).
-            # `event`/`subject`/`object`/`operator` DO honour it — measured — so
-            # this is not a blanket non-Point refusal.
-            # Round-7: `graph` is the SAME defect one step further out —
-            # measured live on a `:Source` corpus, `order_by="graph"` returned the
-            # exact relevance order for every input, because BOTH of its
-            # non-similarity terms are constant on those rows: `graph_boost`
-            # needs an EPISTEMIC_LABELS read and `Source` is not one of them, and
-            # `recency_boost` needs `createdAt`/`startedAt`, which a
-            # `document`/`source` hit dict does not carry (`ranking.py` returns
-            # 1.0 for an unknown age). The sort key is therefore monotone in the
-            # same RRF score, so the caller gets a relevance page labelled as a
-            # graph ordering — accepted and not applied, the class this guard
-            # exists for. `relevance` IS applied to every type.
-            _unapplied.append((
-                "order_by",
-                (f"`order_by='confidence'` sorts on an EP belief and the ranker "
-                 f"reads that belief for the four epistemic labels only, so no "
-                 f"entity_type={entity_type!r} row carries one")
-                if order_by == "confidence" else
-                (f"`order_by='graph'` adds an EP belief and a recency term to the "
-                 f"similarity score, and an entity_type={entity_type!r} row "
-                 f"carries neither (its label is outside the belief sweep and its "
-                 f"hit dict carries no timestamp the ranker reads), so both extra "
-                 f"terms are IDENTICAL on every row and the key is monotone in "
-                 f"the relevance score — the order comes back unchanged")))
-
-    if _unapplied:
-        _names = [name for name, _ in _unapplied]
-        # List punctuation, the way `_loss` is built below: a bare " and " chain
-        # rendered a three-argument tag refusal as "min_confidence and order_by and
-        # kind", one sentence after the harm clause spelled the same three as
-        # "A, B and C" (round-31 P2 2, measured). Byte-identical for one or two
-        # names, so no existing pin moves.
-        _named = (", ".join(_names[:-1])
-                  + (" and " if len(_names) > 1 else "") + _names[-1])
-        # Agreement in number: two named arguments shipped as "min_confidence and
-        # order_by IS not applied" (round-3 P2, measured on a real call).
-        _verb = "are" if len(_names) > 1 else "is"
-        _them = "them" if _verb == "are" else "it"
-        # Every refused argument's OWN reason: a join that keeps only the first
-        # names two arguments and explains one (round-6 P2 4, measured).
-        _why = "; ".join(reason for _, reason in _unapplied)
-        # What the caller actually LOST — per argument, not generic: a `kind`
-        # refusal served a WIDER population, it did not serve excluded rows.
-        _losses = []
-        if "min_confidence" in _names:
-            _losses.append("rows they excluded")
-        if "order_by" in _names:
-            _losses.append("an order they did not ask for")
-        if "kind" in _names:
-            _losses.append("a wider population than they asked for")
-        _loss = ", ".join(_losses[:-1]) + (" and " if len(_losses) > 1 else "") + _losses[-1]
-        # The paging requirement is a PRECONDITION of the whole route, so it is
-        # emitted before it (set where the route is built, below).
-        _page_note = ""
-        # The route must terminate HERE. "Pass text=" was the round-1 dead end on
-        # the tag arm (`tag=` takes precedence, so the caller re-reads the same
-        # sentence); it is a second dead end on the text= arm, which is refused
-        # precisely because text= is already set; and it is contradicted by the
-        # `filters=` refusal below, so a caller holding both would ping-pong
-        # between two messages that each undo the other (round-4 P1).
-        if _arm == "tag=":
-            if _names == ["kind"]:
-                # `tag=` wins over `text=`, so with BOTH set, "drop tag=" alone
-                # lands on the text= arm — not the structural arm this route
-                # promises, and a PAGED caller then hits "offset/page not
-                # supported with text" (round-11 P2, measured). Name every
-                # argument that has to go for the destination to be reachable.
-                _route = (
-                    "To narrow by kind, drop tag= and text=, then pass kind= to "
-                    "the structural arm, which applies it"
-                    if text else
-                    "To narrow by kind, drop tag= and pass kind= to the "
-                    "structural arm, which applies it")
-            else:
-                _route = (f"To use {_them}, drop tag= and pass text= — tag= takes "
-                          f"precedence, so keeping it re-reads this same arm")
-        elif _arm == "text=":
-            if "order_by" in _names and "min_confidence" in _names:
-                # Offering order_by='relevance' beside "pass entity_type='point'"
-                # implies both fix `them`, but relevance fixes only the ordering
-                # and the floor is still refused — the caller lands on a second
-                # refusal (round-5 P2, measured verbatim).
-                _route = ("Passing entity_type='point' fixes both; "
-                          "order_by='relevance' would fix only the ordering, "
-                          "leaving the floor refused")
-            elif "order_by" in _names:
-                _route = (f"To use {_them}, pass entity_type='point' (whose rows "
-                          f"carry the signals these orderings read) or "
-                          f"order_by='relevance'")
-            else:
-                _route = "To have the floor applied, pass entity_type='point'"
-        else:
-            _route = (f"To use {_them}, pass text= — the floor and the ordering "
-                      f"are applied on that arm")
-        # The structural and tag arms DROP any value, so the SDK never judges it
-        # — which means the refusal can be about a value the destination would
-        # reject outright. `pass text=` with `min_confidence=1.5` lands on the
-        # SDK's range refusal, and `order_by="garbage"` on its vocabulary one, so
-        # the route must name the domain that arm actually applies rather than
-        # promising the value is applied (round-26 P2 1, measured on both arms).
-        # The clause's SUBJECT is the arguments it actually qualifies, not `_them`:
-        # `_them` counts every refused argument, so a mixed refusal (one value
-        # outside the domain, one inside it, or `kind`, which `text=` DOES apply)
-        # told the caller that the perfectly good value was wrong too — round-27's
-        # own P2 2 defect, reopened through round-27's pronoun fix (round-28 P2 1,
-        # measured: `min_confidence=0.9, order_by="garbage"` "corrected" 0.9, and a
-        # `kind` refusal was folded into an ordering domain).
-        _domain = []
-        _domain_names = []
-        if "min_confidence" in _names and not (
-                isinstance(min_confidence, (int, float))
-                and 0.0 <= min_confidence <= 1.0):
-            _domain.append("a floor of 0.0-1.0")
-            _domain_names.append("min_confidence")
-        if ("order_by" in _names
-                and order_by not in ("relevance", "confidence", "graph")):
-            # Rendered with braces, not "'a', 'b' or 'c'": the trailing `or` landed
-            # immediately before the template's own ", or drop …" (round-27 P2 3c).
-            _domain.append("an order in {'relevance', 'confidence', 'graph'}")
-            _domain_names.append("order_by")
-        if _domain:
-            _accepted = (_domain[0] if len(_domain) == 1
-                         else ", ".join(_domain[:-1]) + " and " + _domain[-1])
-            # No trailing stop: the template appends ", or drop …" to the route,
-            # and a full stop here produced "…0.0-1.0., or drop" — the same
-            # junction defect round 22 removed from the paging note.
-            #
-            # The arm is NAMED, not "That arm" (round-27 P2 3a, measured): on the
-            # tag route this clause lands straight after "…keeping it re-reads this
-            # same arm", so "That arm" bound by proximity to the arm the same
-            # message has just said CANNOT apply a floor — self-contradictory in
-            # adjacent sentences. And the subject is `_domain_names` — only the
-            # arguments actually out of domain — so an in-domain value is never
-            # "corrected" and `kind` is never folded into a floor/ordering domain
-            # (round-28 P2 1; the earlier `{_them}` counted every refused argument,
-            # and restoring it reds EVERY param of the route test — named, not
-            # counted: the count said nine and became ten when round 29 added a
-            # param to that very test, in the same commit that fixed a stale count).
-            _route += (f". The text= arm applies "
-                       f"{' and '.join(_domain_names)} only as: {_accepted}")
-        if paginated and not (_arm == "tag=" and _names == ["kind"]):
-            # `text=` takes no offset/page (measured: following the route with
-            # offset= kept answers "offset/page not supported with text"), so a
-            # route that sends a PAGED caller there lands on a second refusal
-            # (round-9 finding 3). The ONE route that does not land on `text=` is
-            # the kind-only tag route — it sends the caller to the structural arm,
-            # which pages fine — so the suffix there was advice to drop a
-            # capability, naming an arm the route never mentions (round-10 P2).
-            #
-            # Its own SENTENCE, not a trailing parenthetical (round-21 P2 2,
-            # measured): appended at the end of a route with two alternatives it
-            # read as qualifying only the last one, and `text=`+`offset=` is
-            # refused whatever `entity_type` says (the `text=` arm's `if paginated:`
-            # → "offset/page not supported with text" — cited by that string, not
-            # by a line number, because a count INSIDE this file drifts with every
-            # edit above it; four rounds have now re-pointed this one, 2026-11) — so
-            # following the FIRST alternative ("pass entity_type='point'") landed
-            # on "offset/page not supported with text". The drop is required for
-            # EVERY alternative, so it is stated once, for the route.
-            #
-            # It is emitted BEFORE the route (see `_page_note` below), not appended
-            # to it: appended with its own full stop it collided with the
-            # template's ", or drop …" and shipped "… takes no offset., or drop
-            # min_confidence for this read" on every paged refusal (round-22 P2 2,
-            # measured on all six paged shapes).
-            _page_note = " Also drop offset=/page= — text= takes no offset."
-        # Only where a floor/ordering is what was refused: the STRUCTURAL arm
-        # applies `filters=` together with `kind=` quite happily, so this note on
-        # a kind-only tag refusal told the caller to drop a filter that another
-        # arm honours — and the route in the same sentence said to use that arm
-        # (round-5 P2, measured).
-        _filters_note = (
-            " No arm applies a property `filters=` together with a confidence "
-            "floor or an ordering, so drop filters= if you need this argument."
-            if filters and ({"min_confidence", "order_by"} & set(_names)) else ""
-        )
-        return _SafeError({"error": (
-            # "They"/"It" — the SECOND sentence has to agree too. It shipped "It
-            # used to be dropped silently" for two arguments, inside one message
-            # that then says "To use them", and nothing could tell the two apart
-            # (round-30 P2 2, measured: singular kept the gate set green). Same
-            # class as the round-3 aux verb and the round-27 domain pronoun.
-            f"{_named} {_verb} not applied on the {_arm} arm (#12500): {_why}. "
-            f"{'They' if _verb == 'are' else 'It'} "
-            f"used to be dropped silently, so the caller got {_loss}.{_filters_note}"
-            f"{_page_note} {_route}, or drop {_named} for this read."
-        )})
-    # ── #12455: `filters=` was ACCEPTED on the `text=` and `tag=` arms and DROPPED
-    # `filters` is a STRUCTURAL-path argument. `text=` forwards
-    # kind/entity_type/limit/min_confidence/order_by (plus `include_terminal`,
-    # promoted from `include_retracted` — never a property filter) into
-    # `sdk.tortoise_fts_query`, whose knobs are named (`exclude_status`,
-    # `claim_class`, `exclude_turn_echo_session`, `relationship_filter`, …) and
-    # which has NO property-filter parameter (sdk.py:40729-40909). `tag=` reads
-    # `query_points_by_tag(tag)`, which has no filter parameter either. So a dict
-    # a caller passed on EITHER arm was never looked at, and the answer was the
-    # unfiltered population with `total`/ordering computed over it — the #6146
-    # wrong-answer-indistinguishable-from-right class, the same one #12372
-    # removed for `entity_type`.
-    #
-    # Both arms are covered by ONE guard, placed above them, for the reason
-    # #12372 records at length: close the CLASS, not the instance. A guard on
-    # `text=` alone left `tag=…, filters=…` (and `tag=…, text=…, filters=…`,
-    # where tag takes precedence) still answering the unfiltered tag population
-    # — round-1 review proved it with a stub: `[('tag', 'pricing')]`, no error,
-    # every row.
-    #
-    # Honouring it is not the smaller change: it means teaching the fts leg (and
-    # the tag reader) to apply property filters at a pre-truncation seam, i.e.
-    # SDK SURFACE changes, which this repo's rule reserves to the owner. So the
-    # fail-open is closed by REFUSING — the shape `offset=`/`page=` already have
-    # on the `text=` arm.
-    #
-    # `include_retracted` is NOT refused and NOT dropped: it is popped out of
-    # `filters` into its own parameter above, and the `text=` arm now forwards it
-    # as the fts leg's `include_terminal`. Refusing a name that is not a property
-    # filter would be a false block; leaving it unapplied was the same defect one
-    # level down. NOTE the `tag=` arm APPLIES the flag through the SAME shared
-    # predicate the other arms use (#12502, closed by #13034): it used to carry
-    # its own `status != "retracted"` test — a narrower vocabulary than every
-    # sibling arm — and now asks `live.is_terminal_status`, position axis
-    # included.
-    if filters and (text or tag is not None):
-        _arm = "tag=" if tag is not None else "text="
-        # A caller who set BOTH must drop both to reach the structural path —
-        # naming only `tag=` (which wins) sends them back into the guard with
-        # `_arm="text="` and the structural path still unreachable (#12455
-        # round-2 finding 4, measured by re-running with `tag` removed).
-        _also = " and text=" if (tag is not None and text) else ""
-        return _SafeError({"error": (
-            f"filters= is not applied on the {_arm} arm, and it used to be "
-            f"dropped silently (#12455): that arm reads through a leg with no "
-            f"property-filter parameter, so your filters would be ignored and "
-            f"the UNFILTERED population returned as if they had applied. Drop "
-            f"{_arm}{_also} to use the structural path "
-            f"(tortoise_query(kind=..., filters={{...}})), or drop filters= for "
-            f"this read. (`include_retracted` is NOT affected: it is promoted to "
-            f"its own parameter, and the text= arm forwards it as the fts leg's "
-            f"include_terminal.)"
-        )})
-    if tag is not None:
-        # #7983: record what this call SERVES — the page delivered from the
-        # post-filter list (at most `limit`), for a paginated or un-paginated
-        # caller alike. Never inside the accessor: it runs BEFORE the retracted
-        # filter below, so it would count Points the caller never receives
-        # (f HIGH, the direction that must not happen), and the two tag modes
-        # would measure different things.
-        rows = _safe(_get_org_sdk()._query_points_by_tag, tag, _record_reads=False)
-        if not isinstance(rows, list):
-            return rows
-        # #12502: this arm used to carry its OWN tombstone test
-        # (``status != "retracted"``) — a hand-written SUBSET of the terminal
-        # vocabulary, so a superseded / deprecated / archived / ``outdated``
-        # row was served as current on the one arm whose docstring promises
-        # tombstones on every path. #13034: it now asks the ONE shared predicate
-        # (``live.is_terminal_status``) instead of re-spelling a status set, and
-        # passes the POSITION axis too — the rows are full ``properties(p)``
-        # dicts, so a closed Object (``isClosed``) or one parked in a
-        # ``terminal`` pipeline stage is excluded like any other ended record.
-        # ``include_retracted`` is still the escape hatch: an audit caller
-        # asking for tombstones gets every ended row.
-        if not include_retracted:
-            rows = [r for r in rows if not _is_terminal_status(
-                r.get("status"), bool(r.get("outdated")),
-                is_closed=r.get("isClosed"),
-                stage_slot=r.get("pipelineSlot"))]
-        if not paginated:
-            # #10602 review 3: a lone `limit=` used to be ignored HERE too, so a caller
-            # asking for 2 rows of a large tag got the whole tagged population back —
-            # the served description then told them that was capped. Bound the RESPONSE
-            # to `eff_limit` (the same number the structural arm uses); `offset=`/`page=`
-            # remain what switches on `{results,total,hasMore}`.
-            page_rows = rows[:eff_limit]
-            _ledger_record_page("Point", page_rows)  # #7983: the served page
-            return page_rows
-        eff_offset = offset if offset is not None else 0
-        if page is not None:
-            eff_offset = (page - 1) * eff_limit
-        total = len(rows)
-        page_rows = rows[eff_offset:eff_offset + eff_limit]
-        _ledger_record_page("Point", page_rows)  # #7983: the page, not the tag
-        return {"results": page_rows,
-                "total": total,
-                "hasMore": eff_offset + eff_limit < total}
-    if text:
-        if paginated:
-            return _SafeError({"error": "offset/page not supported with text — "
-                                        "use limit only, or tortoise_search"})
-        # #12455 round-1 (P2): `include_retracted` was the same accepted-and-
-        # dropped defect one level down — the tool's docstring promises it
-        # "surfaces tombstones on every path", and this arm never applied it, so
-        # a caller who asked for tombstoned rows got them excluded with no
-        # signal. The fts leg already has the knob (`include_terminal`, an
-        # EXISTING parameter — no surface change), and its documented semantics
-        # are exactly this flag (sdk.py:40915-40924).
-        return _safe(_get_org_sdk()._tortoise_fts_query, text, kind=kind,
-                     entity_type=entity_type, limit=eff_limit,
-                     min_confidence=min_confidence or 0.0,
-                     order_by=order_by or "relevance",
-                     include_terminal=include_retracted)
-    # #10602 review (F3, then round-6 finding 2): `kind`, `skip` and `limit` are
-    # reserved filter keys (`security.validate_filter_key`) AND names the binding
-    # below already binds, so a caller's `filters={"limit": 5}` collides. The two
-    # collisions FAIL DIFFERENTLY, and covering both is the point (both measured on
-    # this tree by neutralising this guard):
-    #   * `skip`/`limit` are passed to `_safe(...)` itself, so the duplicate is
-    #     raised while BINDING THAT CALL — outside `_safe`'s try, which therefore
-    #     never sees it — and escapes the tool body as a bare TypeError.
-    #   * `kind` is the accessor's first POSITIONAL argument, so the duplicate forms
-    #     INSIDE `_safe` (`paginated_query(kind, **{"kind": …})`) and is caught
-    #     there — a structured error, but one carrying the internal signature
-    #     `paginated_query() got multiple values for argument 'kind'` instead of the
-    #     documented "Reserved filter key" refusal. Guarding only {skip, limit}
-    #     left that message wrong, which is why the round-6 review reds it.
-    # Refused ONCE here, above BOTH arms: the F3 finding was that the plain arm was
-    # closed while the `offset=`/`page=` arm still raised (a pre-existing hole eight
-    # lines away), and one guard above the branch closes the class rather than the
-    # one instance of it.
-    # The set is READ from its owner (`tortoise/security.py`), not re-typed here: a
-    # second copy is what drifts. (A `frozenset` literal here ALSO used to make this
-    # handler's fingerprint non-deterministic — `_code_digest` repr'd `co_consts`, and
-    # a multi-element frozenset's repr order follows string hashes, so `served_from`
-    # differed between processes over one unchanged tree. That hazard is FIXED at its
-    # source: both digests now encode a set order-independently, #10602. The
-    # single-owner reason above stands on its own.)
-    # `tag`/`text` forward no caller filters at all, so a refusal on those arms is
-    # redundant-but-harmless rather than a check on a real collision.
-    from tortoise.security import _RESERVED_FILTER_KEYS
-
-    _filters = _public_filters(filters)
-    _collide = sorted(set(_filters) & _RESERVED_FILTER_KEYS)
-    if _collide:
-        return _SafeError({
-            "error": f"Reserved filter key: {_collide[0]!r}. This name collides "
-                     f"with internal query parameters (kind, skip, limit, "
-                     f"kind_<n>). Rename the property.",
-        })
-    if paginated:
-        eff_offset = offset if offset is not None else 0
-        if page is not None:
-            eff_offset = (page - 1) * eff_limit
-        return _safe(_get_org_sdk()._paginated_query, kind, skip=eff_offset,
-                     limit=eff_limit, include_retracted=include_retracted,
-                     # #7983: the SAME underscore drop as the plain path below,
-                     # so one filter dict cannot be a private switch here and a
-                     # property filter there.
-                     **_filters)
-    # #7983: a caller-supplied filter may not set the SDK's PRIVATE switches
-    # (PRIVATE_FILTER_KEYS), or a remote agent could turn the read ledger off
-    # with a query parameter — a caller-controlled switch on a measurement that
-    # is presented as authoritative. A tenant property named `_foo` is still a
-    # filter (validate_filter_key accepts it), so ONLY the known switches go.
-    # #10602 — the plain structural path is BOUNDED. `eff_limit` has always been
-    # computed above (100 when the caller passes none) and was applied only on
-    # the tag/text/paginated branches, so a `limit` passed WITHOUT offset=/page=
-    # was silently dropped here and `sdk.query` was asked for the whole label.
-    # `sdk.query` has no limit of its own (`MATCH (n:Point) WHERE … RETURN
-    # properties(n)`, no LIMIT and no ORDER BY), so on the hosted graph
-    # `tortoise_query(kind="statement", limit=3)` returned all 15,708 statements:
-    # 15,417 ms with no data, and a deterministic `-32009`
-    # "wait budget exceeded / retry_after 10" once the read + serialisation
-    # outlived `mcp_auth._TRANSPORT_WAIT_BOUND_S` (10 s). Measured 2026-11-05;
-    # the same logical read bounded at the source (`offset=0, limit=3`) answers
-    # in 1,362 ms with `total=15708`. So the bound is pushed to the ACCESSOR —
-    # `paginated_query` is the SDK method that applies LIMIT — rather than
-    # slicing the full list here, which would still pay the unbounded read.
-    # (`_filters` was computed once, above the paginated branch — this path does
-    # not recompute it; one dict, one meaning.)
-    bounded = _safe(_get_org_sdk()._paginated_query, kind, skip=0, limit=eff_limit,
-                    include_retracted=include_retracted,
-                    **_filters)
-    # `_safe` returns an `_SafeError` (a dict SUBCLASS) instead of raising, so
-    # reading `.get("results")` off it without this gate would turn every
-    # database failure into a successful empty read — the false PASS #10602's
-    # sibling defect exists to remove.
-    if isinstance(bounded, _SafeError):
-        return bounded
-    # The un-paginated path's contract is a plain list; `paginated_query`
-    # answers {results, total, hasMore}, so take only the page.
-    result = bounded.get("results", []) if isinstance(bounded, dict) else bounded
-    # If empty results and a kind filter was provided, attach suggestion.
-    # #12582: `and kind`, not `kind is not None`. A falsy non-str `kind`
-    # (`False`, `0`) is the shipped spelling of ABSENT — the same contract #12500
-    # gave `min_confidence`/`order_by`, and the same test the SDK itself applies
-    # (`sdk.py`: `if kind:` before it builds the clause) — so the read is served
-    # the whole population, exactly as `kind=""` is. `kind` is provably a
-    # non-empty string by the time this line runs: the validation block above
-    # refuses a truthy non-str, so what is left is either falsy (excluded by
-    # `and kind`) or a str. The old
-    # `is not None` sent that value to `compute_suggestion`, whose `":" not in
-    # kind` raised a bare TypeError out of the tool body: an IN-PROCESS caller
-    # saw the exception instead of the served read this contract documents. (The
-    # answer was never meant to be a refusal — the bullet above says a falsy
-    # `kind` "stays served", and it is; the crash was the tool failing to deliver
-    # what it had already promised.) Over MCP the wire already refuses a non-str
-    # `kind` before dispatch — the published schema is `anyOf[string, null]`,
-    # measured with `mcp.list_tools()` — so no client hit this; the body's
-    # contract must not depend on the transport narrowing its types. The
-    # suggestion feature is unchanged for a non-empty string — the only input it
-    # can say anything about.
-    if isinstance(result, list) and len(result) == 0 and kind:
-        from tortoise.query_suggestions import compute_suggestion
-        suggestion = compute_suggestion(kind)
-        if suggestion:
-            return {"results": result, "suggestion": suggestion}
-    return result
 
 
 def tortoise_paginated_query(kind: str | None = None,
                              skip: int = 0, limit: int = 20,
                              filters: Any = None,
                              include_retracted: bool = False) -> dict:
-    """DEPRECATED (Epic #888) — thin alias for tortoise_query(offset=, limit=).
+    """DEPRECATED (Epic #888) — thin alias for `search_knowledge(mode="full_text")`.
 
     Kept for one release with grace; will be removed in the next release.
-    Migrate to: tortoise_query(kind=..., offset=skip, limit=limit, filters=...)
+    Migrate to: tortoise_search_knowledge(mode="full_text", kind=..., offset=skip,
+    limit=limit, ...) — the SAME `_paginated_query` accessor this alias always read.
+
+    ⛔ `filters=` HAS NO MCP SPELLING, and this alias is the last place it works
+    (#11609 lane P12, measured). The archived `tortoise_query` forwarded an arbitrary
+    property-filter dict into `_paginated_query`; `tortoise_search_knowledge` cannot,
+    because the MCP wrapper refuses a tool function declaring `**kwargs` ("Functions with
+    **kwargs are not supported as tools") while the SDK method's own `**filters` exists and
+    works. So the shim answers through the SDK method DIRECTLY — a deprecated alias may,
+    and its callers keep their whole call for the grace period — and the migration text
+    says plainly that the container's named arguments are the MCP path, with the remaining
+    property filters available on `TortoiseSDK.search_knowledge`/`list_knowledge`.
+
+    ⛔ #11609 lane P12: the body used to delegate to `tortoise_query`, which that lane
+    ARCHIVED, so the delegation goes to the container method its
+    `RETIRED_USE_INSTEAD` pointer names. The non-string `kind` refusal is kept HERE
+    (#12582) as well as on the container: an alias that answered `kind=True` as an
+    empty page would re-introduce the wrong-empty class the door was fixed for.
     """
     filters = _parse(filters)
-    return tortoise_query(kind=kind, filters=filters, offset=skip, limit=limit,
-                          include_retracted=include_retracted)
+    if kind and not isinstance(kind, str):
+        return _SafeError({"error": (
+            f"kind must be a string naming a point kind — got "
+            f"{type(kind).__name__} ({kind!r}). Omit kind= for no kind filter "
+            f"(a falsy value such as False/0 already means that), or pass the kind "
+            f"name (#12582).")})
+    # ⛔ THE DOOR'S `filters=` CONTRACT DID NOT TRAVEL WITH THE DELEGATION (#11609 lane
+    # P12 review, finding 1 — measured on a live `http_policy=True` tool). The first draft
+    # of this body took `extra = filters if isinstance(filters, dict) else {}` and spread
+    # it into the call, which is a DIFFERENT contract from the archived `tortoise_query`'s
+    # three steps, and each step's absence is a served defect:
+    #   · `include_retracted` inside the dict was not promoted to the parameter, so
+    #     `filters={"include_retracted": True}` collided with the binding and raised a bare
+    #     `TypeError: _paginated_query() got multiple values ...` BEFORE `_safe` was
+    #     entered (a raise, not even the structured refusal);
+    #   · `kind` / `skip` / `limit` inside the dict hit the same duplicate-keyword raise
+    #     instead of the documented "Reserved filter key" refusal;
+    #   · a non-mapping (an unparseable JSON string) was silently read as "no filters" —
+    #     the accepted-and-dropped class — where `_public_filters` raises `TypeError`;
+    #   · and `_record_reads` was passed THROUGH as a property filter, so a remote caller
+    #     could still switch the read ledger off / get `total: 0` on a served read (#7983,
+    #     the #6146 wrong-empty class).
+    # Restored verbatim in ORDER (promote, scrub, refuse) because the order is the contract:
+    # promotion first so `include_retracted` cannot be mistaken for a reserved-key
+    # collision, the scrub before the refusal so a private switch is never reported as a
+    # property name.
+    if isinstance(filters, dict) and "include_retracted" in filters:
+        filters = dict(filters)
+        if not include_retracted:
+            include_retracted = bool(filters.pop("include_retracted"))
+        else:
+            filters.pop("include_retracted")
+    from tortoise.security import _RESERVED_FILTER_KEYS
+
+    _filters = _public_filters(filters)
+    _collide = sorted(set(_filters) & _RESERVED_FILTER_KEYS)
+    if _collide:
+        return _SafeError({"error": (
+            f"Reserved filter key: {_collide[0]!r}. This name collides with "
+            f"internal query parameters (kind, skip, limit, kind_<n>). "
+            f"Rename the property.")})
+    # ⛔ The ACCESSOR, not the container: this row's declared `sdk_method` is
+    # `_paginated_query` (#4337's validator reads the handler's first hop), and claiming
+    # `search_knowledge` would both falsify that cell and trip the #4122 read-through-write
+    # rule — `search_knowledge` can reach a dream write, so a `risk="read"` alias may not
+    # advertise it as its bound method. The container's `full_text` arm reaches THIS very
+    # accessor one hop further in, so the caller is served identically either way, and the
+    # `RETIRED_USE_INSTEAD` pointer still names the container because that is what NEW
+    # callers should adopt.
+    return _safe(_get_org_sdk()._paginated_query, kind, skip=skip, limit=limit,
+                 include_retracted=include_retracted, **_filters)
 
 
 def tortoise_check_structure() -> list[dict]:
@@ -5444,32 +4869,54 @@ def tortoise_list_tags() -> list[dict]:
 
 
 def tortoise_query_points_by_tag(tag: str) -> list[dict]:
-    """DEPRECATED (Epic #888) — thin alias for tortoise_query(tag=...).
+    """DEPRECATED (Epic #888) — thin alias for `search_knowledge(mode="tag")`.
 
     Kept for one release with grace; will be removed in the next release.
-    Migrate to: tortoise_query(tag=tag, offset=0, limit=N), walking it while
-    `hasMore` is true. The PAGED form returns {results, total, hasMore}; the bare
-    `tortoise_query(tag=tag)` caps the RESPONSE at the un-paginated default (100)
-    and answers a plain list with no `hasMore`/`total`, so a large read through it
-    cannot be told from a complete one — the loss this alias exists to avoid, and
-    the #8447 §1 shape this tool's users would otherwise walk into.
+    Migrate to: tortoise_search_knowledge(mode="tag", tag=tag, offset=0, limit=N),
+    walking it while `hasMore` is true. The PAGED container returns
+    {results, total, hasMore}; a bare un-paged tag read caps the RESPONSE at its own
+    default and answers a plain list with no `hasMore`/`total`, so a large read through
+    it cannot be told from a complete one — the loss this alias exists to avoid, and the
+    #8447 §1 shape this tool's users would otherwise walk into.
 
-    Note: passes include_retracted=True to preserve this tool's pre-#888 behavior
-    (raw tag results incl. tombstones); the new tortoise_query(tag=...) default
-    excludes retracted points.
+    Note: reads the ACCESSOR, which returns the RAW tag population (tombstones
+    included) — no `include_retracted=` is passed, and the container's `mode="tag"`
+    default would exclude retracted points.
 
-    #10602: `limit` is passed explicitly because this alias's whole purpose is the
-    RAW, complete tag result set. Without it the new bound in `tortoise_query`
-    would silently truncate this tool to the un-paginated default (100), turning
-    an answer this signature cannot page into an incomplete one that looks
-    complete. The value is `_TAG_ALIAS_LIMIT` — a POPULATION-SIZED CAP, not a
-    validated ceiling: no SDK limit guard runs on this path (see that constant's
-    own comment, which this text must keep agreeing with), so it restores the
-    pre-bound behaviour for any realistic tag and TRUNCATES above 10,000 tagged
-    rows. The SERVED description of this tool says so out loud, because this
-    signature offers no `offset`/`page` with which to walk the truncation.
+    #10602: the cap is this alias's own SLICE, because its whole purpose is the RAW,
+    complete tag result set and the accessor it reads is unbounded — no container
+    bound stands between the population and this response. The value is
+    `_TAG_ALIAS_LIMIT` — a POPULATION-SIZED CAP, not a validated ceiling: no SDK limit
+    guard runs on this path (see that constant's own comment, which this text must keep
+    agreeing with), so it restores the pre-bound behaviour for any realistic tag and
+    TRUNCATES above 10,000 tagged rows. The SERVED description of this tool says so out
+    loud, because this signature offers no `offset`/`page` with which to walk the
+    truncation.
+
+    ⛔ #11609 lane P12: the body used to delegate to `tortoise_query`, which that lane
+    ARCHIVED; it now reads the ACCESSOR its `RETIRED_USE_INSTEAD` pointer's `mode="tag"`
+    arm reads (`_query_points_by_tag`), then slices the list itself, because
+    this signature's callers were promised a bare list. ⛔ The accessor rather than the
+    container METHOD: the container answers a page ({results, total, hasMore}) that this
+    signature would have to unwrap, and an alias whose declared `sdk_method`/`risk="read"`
+    does not advertise the container must not be routed through it (#4122, #4337) — the
+    shape the two `test_..._alias_delegates` pins exist to catch.
     """
-    return tortoise_query(tag=tag, include_retracted=True, limit=_TAG_ALIAS_LIMIT)
+    # ⛔ The ACCESSOR, not the container — see the note on `tortoise_paginated_query`
+    # above (the declared `sdk_method`, and #4122). This alias's contract is the RAW tag
+    # population INCLUDING tombstones, so no terminal-status filter is applied here: that
+    # is what `include_retracted=True` meant on the archived door's tag arm.
+    rows = _safe(_get_org_sdk()._query_points_by_tag, tag, _record_reads=False)
+    if not isinstance(rows, list):
+        # A `_SafeError` (or any non-list refusal) must reach the caller as-is: slicing it
+        # would turn a structured error into an empty answer — the #6146 wrong-empty class.
+        return rows
+    # #7983: record the page this call actually SERVES, not the whole population the
+    # accessor read, so `f` is not biased high — the two steps the container performs.
+    page = rows[:_TAG_ALIAS_LIMIT]
+    if page:
+        _ledger_record_page("Point", page, kind="lookup")
+    return page
 
 
 def _read_point_served(id: str) -> dict:
@@ -6465,7 +5912,18 @@ def tortoise_diary_write(agent_name: str, entry: str,
     """Write an agent diary entry (AAAK format suggested).
     Creates a Point with pointKind=diary, authoredBy=agent.
     """
-    return _safe(_quota_gated(_get_org_sdk()._diary_write, "points", abuse_weight=1), agent_name, entry, topic=topic, wing=wing)
+    # ⛔ #13829 — TRUTH-CARRIED, for the SAME reason `tortoise_create_point`'s
+    # shim is: this retired door still ANSWERS, and its write relays to
+    # `TortoiseSDK._create_point` (`sdk.py::_diary_write` → `self._create_point(
+    # "diary", …)`), the one writer whose proof (journal first, then a cache fold
+    # that consumes `cache_fold_denial`) the declaration rests on. ONE write per
+    # call, so one published verdict and one consumer. Left undeclared, an
+    # over-cap tenant's diary write was REFUSED at the door while the SAME write
+    # through `tortoise_create_entity(type="diary")` was served — the two
+    # spellings of one write disagreeing about the ruling on #13989.
+    return _safe(_quota_gated(_get_org_sdk()._diary_write, "points",
+                              abuse_weight=1, truth_carried=True),
+                 agent_name, entry, topic=topic, wing=wing)
 
 
 def tortoise_diary_read(agent_name: str, last_n: int = 10,
@@ -6523,6 +5981,28 @@ def tortoise_status() -> dict:
     return _safe(_get_org_sdk().graph_overview, "status")
 
 
+#: #13526: the truncation bound and marker, DUPLICATED here on purpose.
+#:
+#: ``quota.bounded_reason`` is the one implementation and it is used everywhere
+#: else on this surface. This copy exists for exactly one arm — the hand-built
+#: fallback below, whose whole reason for existing is that ``tortoise.quota``
+#: could not be imported. A fallback that imports its own helper fails with the
+#: module it is standing in for, so the bound is spelled here as well; the test
+#: `test_the_health_block_fallback_arm_carries_the_same_keys` keeps the two in
+#: step, and the defect this bound removes is the unmarked one — an exception's
+#: text cut mid-number with nothing saying anything had been removed.
+_QUOTA_FALLBACK_REASON_MAX = 2000
+_QUOTA_FALLBACK_REASON_MARK = " …[truncated]"
+
+
+def _fallback_reason(exc: BaseException) -> str:
+    """``type: message``, bounded — and MARKED when it has to be cut."""
+    text = f"{type(exc).__name__}: {exc}"
+    if len(text) <= _QUOTA_FALLBACK_REASON_MAX:
+        return text
+    return text[:_QUOTA_FALLBACK_REASON_MAX].rstrip() + _QUOTA_FALLBACK_REASON_MARK
+
+
 def _org_quota_block(sdk=None, timeout: float | None = None) -> dict:
     """The ``health.quota`` block: the ENFORCED boundary, from the gate's numbers.
 
@@ -6544,11 +6024,25 @@ def _org_quota_block(sdk=None, timeout: float | None = None) -> dict:
     carry itself raises, the write gate refuses in that state, so the block says
     ``closed`` and names it rather than shrugging.
 
-    The ruled-dimension *dimensions* are still not modelled (graph MB / Postgres
-    bytes / extraction tokens have their own meters; this block reports the
-    ``points`` node cap) — but their REFUSAL is honoured, because it refuses the
-    same writes. Only the ``points`` resource is modelled: that is the one #11892
-    measured.
+    The ruled dimensions are still not MEASURED here — graph MB / Postgres
+    bytes / extraction tokens each have their own meter, and this block takes no
+    reading of its own; it reports the ``points`` node cap. Their REFUSAL is
+    honoured, because it refuses the same writes, and (below, #13526) the
+    figures the gate compared are reported with it. Only the ``points`` resource
+    is COUNTED: that is the one #11892 measured.
+
+    #13526: when the refusal comes from a RULED DIMENSION, the block now carries
+    that dimension's own facts as fields — ``dimension``, ``dimension_used``,
+    ``dimension_limit``, ``dimension_unit``, ``dimension_estimated`` — instead
+    of only a slice of prose. The gate's ``QuotaExceededError`` already held
+    them (the values it COMPARED, #4614) and this report used to flatten them
+    back into a 160-character string, which on the deployed graph published
+    ``points_used: null`` and a threshold of ``"The hard stop is 15"`` — an
+    order of magnitude under the real 153 MB — to every lane the write mandate
+    tells to read this block first. ``resource``/``points_*`` keep their
+    meaning: the resource ASKED ABOUT and its count, which a refusal may never
+    reach. The five keys are present on every state, ``None`` when no dimension
+    refused, so a consumer never has to infer the arm from the prose.
 
     Never raises and never degrades ``status``: a closed or unmeasurable quota is
     REPORTED, not folded into ``status``. Folding it in would pin a healthy
@@ -6574,6 +6068,7 @@ def _org_quota_block(sdk=None, timeout: float | None = None) -> dict:
         # what failed.
         from tortoise.mcp_auth import SELFHOST_ORG_ID, _current_org_id, _current_org_limits
         from tortoise.quota import (
+            bounded_reason,
             count_resource_now,
             org_quota_state,
             quota_state_refused,
@@ -6615,8 +6110,8 @@ def _org_quota_block(sdk=None, timeout: float | None = None) -> dict:
                 return quota_state_refused(
                     "points",
                     f"the limits could not be resolved/carried for this request "
-                    f"({type(exc).__name__}: {str(exc)[:160]}), and the write "
-                    f"gate refuses in that state")
+                    f"({type(exc).__name__}: {bounded_reason(str(exc))}), and "
+                    f"the write gate refuses in that state")
             # ⛔ INLINE count: we are ALREADY on the single-slot worker, so a
             # nested submit would queue behind our own call and deadlock.
             return org_quota_state(limits, "points", sdk=sdk,
@@ -6626,10 +6121,17 @@ def _org_quota_block(sdk=None, timeout: float | None = None) -> dict:
     except Exception as exc:  # noqa: BLE001, RUF100 — health must answer, always
         # Same shape as every other unmeasurable arm: `unknown` + None values +
         # a reason. NOT `open` and NOT zeros — see org_quota_state's docstring.
+        # ⛔ The ruled-dimension keys are present here too (#13526), as the honest
+        # ``None``: they are spelled LITERALLY rather than imported because this
+        # arm exists precisely for the case where ``tortoise.quota`` could not be
+        # imported — a fallback that imports its own helper fails with the module
+        # it is standing in for.
         return {"resource": "points", "state": "unknown", "points_used": None,
                 "points_limit": None, "points_remaining": None,
-                "error": f"quota state unavailable: {type(exc).__name__}: "
-                         f"{str(exc)[:160]}"}
+                "dimension": None, "dimension_used": None,
+                "dimension_limit": None, "dimension_unit": None,
+                "dimension_estimated": None,
+                "error": f"quota state unavailable: {_fallback_reason(exc)}"}
 
 
 def tortoise_health() -> dict:
@@ -6982,19 +6484,11 @@ def _check_confidence_provenance(point_id: str) -> dict:
         return payload
     return (payload or {}).get("provenance", {}) if isinstance(payload, dict) else payload
 
-def tortoise_org_create(name: str) -> dict:
-    """Create isolated org graph via FalkorDB select_graph.
-    Generates a per-org API key. Returns {name, graph_name, api_key, id}.
-    destructiveHint=true — creates persistent resources.
-    idempotentHint=false — duplicate org names raise an error.
-
-    #236: EXCLUDED from tenant HTTP — provisioning belongs to
-    /internal/provision behind FASTAPI_INTERNAL_KEY (privilege boundary).
-    Stdio-only.
-    """
-    if _transport_mode.get() == "http":
-        return _http_excluded_error()
-    return _safe(_get_org_sdk()._org_create, name)
+# ⛔ `tortoise_org_create` ARCHIVED in #11609 lane P12 (batch `b12-last-three`).
+# The handler body is kept verbatim in
+# `archive/mcp-tools/b12-last-three/tortoise_org_create.py`; account provisioning
+# is a console operation (`POST /internal/provision`) and the approved SDK tenancy
+# block owns the builder path (`create_memory_graph`, row 29).
 
 
 # ── Entity CRUD (ONTOLOGY v2.5) ───────────────────────────────
@@ -7048,7 +6542,15 @@ def tortoise_create_entity(type: str, name: str, props: Any = None,
     result = _safe(_quota_gated(_get_org_sdk().create_entity, "points",
                                 # R1 (#308) — the retired doors' abuse weight,
                                 # decided by the arm the call lands on (N2b).
-                                abuse_weight=_container_abuse_weight),
+                                abuse_weight=_container_abuse_weight,
+                                # #13829 — the SAME per-call rule, for a different
+                                # question: `point`/`diary` relay to
+                                # `_create_point`, which is the one writer whose
+                                # proof (truth first + the fold consuming
+                                # `cache_fold_denial`) this declaration rests on.
+                                # The other four arms stay refused at the door,
+                                # because nothing on their path spends the verdict.
+                                truth_carried=_container_truth_carried),
                    type, name, **(props or {}))
     # ⛔ THE ONBOARDING OBSERVATION MOVED WITH THE DOOR (#11609 lane P1).
     # `tortoise_create_point` carried TWO things: the node write and the
@@ -7432,7 +6934,20 @@ def tortoise_assess_source(url: str, assessor: str, score: float,
     (compute_reputation at write time). Feeds the source's reliability factor
     (clamped [0.1, 2.0]).
     """
-    return _safe(_quota_gated(_get_org_sdk()._assess_source, "points"),
+    # ⛔ #13829 — TRUTH-CARRIED: `_assess_source` creates exactly ONE Point per
+    # call, through `TortoiseSDK._create_point` (`sdk.py:62409`) — the door's ONE
+    # write, and therefore the ONE consumer of the verdict this declaration
+    # publishes. The `outdated` sweep that follows has NO consumer at all (#14891
+    # review rounds 6-7): it marks the older rows with a raw projection
+    # `SET p.outdated = true` (`sdk.py:62429`) plus `_emit_event`/`_mark_dirty`/
+    # `_invalidate_*`, never `_update_point` — which DOES consume a published
+    # verdict at its top (`sdk.py:23495`, #13835). ⛔ So "update" is not a synonym
+    # for "no consumer", and "the sweep would spend the verdict" is not a reason
+    # either: one write, one consumer, both inside `_create_point`, which is what
+    # the declaration rests on.
+    # One write, one consumer.
+    return _safe(_quota_gated(_get_org_sdk()._assess_source, "points",
+                              truth_carried=True),
                  url, assessor, score, rationale)
 
 
@@ -7754,6 +7269,44 @@ def tortoise_delete_entity(id: str, dry_run: bool = False) -> dict | bool:
         return _safe(_preview_delete_entity, _get_org_sdk(), id)
     return _safe(_get_org_sdk()._delete_entity__svc, id)
 
+def _link_entities_scalar_abuse_weight(result, args, kwargs) -> int:
+    """R1 point-create weight for `tortoise_link_entities`' RELATION-DECIDED arm.
+
+    `1` when that call built a carrying OPERATOR, `0` otherwise. The asymmetry is
+    the handler's own: the LIST/`operator=True` arm always writes one operator
+    (`abuse_weight=1`), while the scalar arm — the only arm that reaches this
+    helper — writes one only for an EPISTEMIC RELATION and a plain edge everywhere
+    else (the `operator=True` term in the rule below is belt-and-braces, not a
+    live path; the SCOPE note says why). So a blanket `1` would bill a linking
+    burst of plain edges as Point creates — a false abuse signal on the most
+    ordinary call this door serves — and a blanket `0` (the state this replaces)
+    would let the operator half of the SAME call go uncounted, which is the
+    metering gap the wrapper was added for.
+
+    ⛔ The rule is READ from the SDK, not copied (#4170): `_EPISTEMIC_RELATION_MEANINGS`
+    is the very mapping `TortoiseSDK.link_entities` dispatches on, and `operator=True`
+    is the one other term in that dispatch that reaches `create_operator`. A second,
+    hand-maintained list here would silently disagree with the SDK the day a meaning
+    is added — the parallel-list failure this door's own history is made of.
+
+    ⚠️ SCOPE, MEASURED (#14237 review N2) — the `operator is True` term is UNREACHABLE
+    from this door: `tortoise_link_entities` routes an explicit `operator=true` (and any
+    LIST target) to the OPERATOR arm, which passes `abuse_weight=1` directly and never
+    reaches this helper. The live rule here is "an epistemic relation", full stop. The
+    term is KEPT as belt-and-braces — it cannot add a wrong weight, and it keeps the
+    helper honest if the arm split ever moves — but nothing should read it as a path
+    production takes: `test_an_explicit_operator_true_is_weighted` exercises the helper
+    in isolation, not a call the handler can make.
+    """
+    relation = args[0] if args else kwargs.get("relation")
+    try:
+        upper = str(relation or "").strip().upper()
+        epistemic = getattr(TortoiseSDK, "_EPISTEMIC_RELATION_MEANINGS", None) or {}
+    except Exception:  # metering must never block the write
+        return 0
+    return 1 if (upper in epistemic or kwargs.get("operator") is True) else 0
+
+
 def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
                            target_ids: Any = None,
                            operator: Any = None,
@@ -7922,7 +7475,17 @@ def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
             "RELATION itself is the meaning (e.g. relation='supports'), so it has no "
             "slot here — name the meaning as the relation instead of dropping it."),
             "code": ERR_INVALID})
-    return _safe(_quota_gated(sdk.link_entities, "points"),
+    # ⛔ THE WEIGHT IS DERIVED, NOT ASSUMED (#11609 P7 review, P1 — the metering half
+    # the wrapper alone does not close). `_quota_gated` without `abuse_weight` checks
+    # the cap and counts the write op, but records NO point_create — and this arm DOES
+    # create a Point whenever the relation is epistemic (`link_entities("supports", a, b)`
+    # -> `create_operator`). An explicit `operator=true` does NOT reach this arm — it
+    # takes the OPERATOR arm above, which weighs 1 directly — so "an epistemic relation"
+    # is the whole live rule here. Passing a flat 1 would over-count the plain-edge
+    # majority; passing none under-counts the operator half. The helper reads the SDK's
+    # own dispatch table, so the two spellings cannot drift.
+    return _safe(_quota_gated(sdk.link_entities, "points",
+                              abuse_weight=_link_entities_scalar_abuse_weight),
                  relation, from_id, targets[0],
                  operator=op_flag, direction=direction, confidence=confidence,
                  weight=weight, label=label, batch_id=batch_id,
@@ -7945,7 +7508,14 @@ def tortoise_create_edge(source_id: str, target_id: str, predicate: str) -> dict
     Relation (predicate): performs, produces, uses, memberOf, ownedBy, managedBy,
     about*, related, dependsOn, etc. Operator-less by default — lazy promotion
     via operator_action(action='mitigate') when mitigation becomes needed.
-    Returns {edge, created, nudges}. (Param order kept from the legacy surface:
+    Returns {edge, created, nudges} — plus `relation_declaration` and
+    `warnings[]` when the installed packs declare no relation FOR THAT PREDICATE
+    between the two kinds (or declare it only for the REVERSE orientation): the
+    write still lands (`#1934`, warn-not-block) and the judgement is reported,
+    never used to refuse. ⛔ Read it per PREDICATE, not per pair: `contains`
+    written between two kinds that OTHER predicates connect is still reported,
+    and the payload's `declaredBetweenTheseKinds` names what those are.
+    (Param order kept from the legacy surface:
     source_id, target_id, predicate → SDK create_edge(relation, from_id, to_id).)
     """
     return _safe(_quota_gated(_get_org_sdk()._create_edge, "points"),
@@ -8018,8 +7588,15 @@ def tortoise_ingest(bundle: Any = None, granularity: str = "bulk",
                  bundle, granularity=granularity, promotion_policy=promotion_policy)
 
 def tortoise_get_governance(subject_id: str) -> list:
-    """Get all entities owned by a Subject.
-    Alias → get(id, type='governance') (epic #888 W3)."""
+    """Every entity joined to a Subject by an ownedBy edge, each with its direction.
+
+    Alias → get(id, type='governance') (epic #888 W3). Each row carries
+    `direction` relative to `subject_id` (#14852): "in" is the DECLARED
+    orientation (entity --ownedBy--> subject, so the subject owns it); "out"
+    is the reverse, so the row owns the subject. Both are returned — an empty
+    list is a claim that nothing is governed here, and a one-sided read
+    answered exactly that for a graph written in the old stored order.
+    """
     return _safe(_get_org_sdk()._get_owned_entities, subject_id)
 
 
@@ -8285,7 +7862,27 @@ def _overview_section(section: str, entity_id: str | None,
 
 
 def _row_section_envelope(result: Any) -> Any:
-    """Give a ROW-returning ``overview`` section the wire shape its alias ships.
+    """Give a LIST-returning arm the wire shape its retired alias ships.
+
+    ⛔ SCOPE (#11609 lane P11): this is the envelope mechanism for EVERY
+    ``-> Any`` container, not only the ``overview`` row sections it was
+    introduced for (#10085). It is applied at four container boundaries —
+    ``search_knowledge``, ``list_knowledge``, ``check_confidence`` and
+    ``explore_connections`` — so the list arms those containers absorbed from
+    the retired doors keep answering ``{"result": [...]}``.
+
+    Why this and not a ``list[dict] | dict`` annotation (the S1 shape in
+    ``docs/architecture/11609-STRUCTURAL-BLOCKERS.md`` §2.1): the union's stated
+    cost is that it RE-WRAPS every already-dict arm of the container (worst case
+    ``list_knowledge(kind="claim")``, the default, whose ``{results,total,hasMore}``
+    a client reads at ``sc["results"]``) — a customer-visible ``structuredContent``
+    change on six live tools, and therefore a surface change needing Daniel's
+    approval. Building the envelope at the container does the one thing the
+    retirement actually requires and nothing else: a LIST is wrapped exactly as
+    the door wrapped it, and a MAPPING (or a ``_SafeError`` refusal payload) is
+    returned untouched, so no existing dict arm changes shape and no approval
+    surface is touched. §1.1 of that document records the premise this rests on:
+    "a container may also build the same ``ToolResult`` by hand".
 
     #10085: ``tortoise_overview`` is annotated ``-> Any``, so FastMCP derives NO
     output schema for it, and its ``Tool.convert_result``
@@ -8446,12 +8043,14 @@ def tortoise_graph_overview(section: str | None = None,
       audit             takes  `point_kinds` — was `tortoise_audit`
       dream_health                           — was `tortoise_dream_health`
 
-    `structure_check` KEEPS its own door live on purpose: that read is the one
-    member with a WRAP envelope (`-> list[dict]`), and this container returns
-    `Any`, so retiring the door would move the #8482 failure repair off the
-    advertised path — a `_safe` failure payload the array schema cannot carry.
-    The section and the door return the same rows; the door is what carries the
-    repair, and it retires once the container has a declared envelope.
+    `structure_check` is the one section whose own door this batch ALSO retired
+    (`tortoise_check_structure`, #11609 lane P11): that read is the member with a
+    WRAP envelope (`-> list[dict]`), and this container returns `Any`, so the
+    door's retirement is only safe because `_row_section_envelope` builds the SAME
+    `{"result": [...]}` envelope here BY HAND — which is what carries the #8482
+    failure repair now that no annotation does. The section and the door return
+    the same rows, and that equality is measured on the wire by
+    `tests/test_11609_read_containers.py::TestTheContainersCarryTheEnvelope`.
 
     Omit `section` → the compact combined summary `tortoise_overview` returned.
     That default is deliberately UNCHANGED by this consolidation: the four
@@ -8510,14 +8109,44 @@ def tortoise_search_knowledge(query: str | None = None, mode: str = "hybrid",
     sessions | entry_points | issue_insight). Every arm answers with the rows its
     own read returned, and an unknown mode refuses naming the valid set.
     """
-    return _safe(
+    # ⛔ #12582 CARRIED TO THIS DOOR FROM THE ARCHIVED `tortoise_query` (#11609 lane
+    # P12). A `kind` that is SET but not a string (`True`, `1`, `5`, `["statement"]`)
+    # can never MATCH: the accessor builds an equality against a string property, so
+    # the read answers an empty page and presents "this kind has no rows" as a true
+    # answer when the population was simply unfilterable — the #6146 wrong-empty
+    # class, and the exact defect #12582 removed one door over. The door carrying
+    # that guard is archived, so the guard moves to the read it was protecting rather
+    # than dying with the spelling. A FALSY non-str (`False`, `0`, `0.0`) is the
+    # shipped spelling of "absent" and stays served.
+    if kind and not isinstance(kind, str):
+        return _SafeError({"error": (
+            f"kind must be a string naming a point kind — got "
+            f"{type(kind).__name__} ({kind!r}). Omit kind= for no kind filter "
+            f"(a falsy value such as False/0 already means that), or pass the kind "
+            f"name; a non-string is refused rather than served as an empty page, "
+            f"because it cannot match any kind (#12582).")})
+    # ⛔ NO `**filters` HERE, AND THAT IS A MEASURED CONSTRAINT, not an oversight (#11609
+    # lane P12). `TortoiseSDK.search_knowledge` declares `**filters` (its `full_text` arm
+    # forwards them to `list_knowledge`), and this handler is therefore NARROWER than the
+    # method it calls — but the MCP wrapper REFUSES a tool function with `**kwargs`
+    # ("Functions with **kwargs are not supported as tools", measured by adding it), so the
+    # gap cannot be closed from this side without a schema change on the served surface.
+    # The consequence for the archive: `tortoise_paginated_query`'s `filters=` has no MCP
+    # equivalent, so that alias keeps answering through the SDK method DIRECTLY (a
+    # deprecated shim may), and its migration text says there is no MCP spelling for
+    # `filters=` rather than pointing at one that would TypeError.
+    # ⛔ `_row_section_envelope` at the CONTAINER boundary (#11609 lane P11):
+    # the list arms (`hybrid`, `sessions`, `entry_points`) ship `{"result": [...]}`
+    # exactly as the doors they absorbed did; the dict arms (`tag`'s page,
+    # `issue_insight`) and any `_SafeError` refusal pass through untouched.
+    return _row_section_envelope(_safe(
         _get_org_sdk().search_knowledge, query, mode, kind=kind, tag=tag,
         entity_type=entity_type, limit=limit, offset=offset,
         include_retracted=include_retracted, min_confidence=min_confidence,
         order_by=order_by, threshold=threshold,
         relationship_filter=relationship_filter,
         traversal_path=traversal_path, agent=agent, topics=topics, after=after,
-        before=before, title=title, body=body, repo=repo)
+        before=before, title=title, body=body, repo=repo))
 
 
 def tortoise_list_knowledge(kind: str = "claim",
@@ -8536,10 +8165,16 @@ def tortoise_list_knowledge(kind: str = "claim",
     Browse and filter without a text search; an unknown kind refuses naming the
     valid set.
     """
-    return _safe(
+    # ⛔ `_row_section_envelope` at the CONTAINER boundary (#11609 lane P11):
+    # `source` / `batch` (id-less) / `namespace` / `diary` are lists and ship
+    # `{"result": [...]}` as their absorbed doors did; `claim`'s page,
+    # `source_reliability`, `topic` and `batch` with an `id` are mappings and are
+    # returned untouched — the default arm's `{results,total,hasMore}` keeps its
+    # shape, which is the change the union annotation would have made.
+    return _row_section_envelope(_safe(
         _get_org_sdk().list_knowledge, kind, point_kind=point_kind, id=id,
         url=url, entity_id=entity_id, agent=agent, wing=wing, limit=limit,
-        offset=offset, include_retracted=include_retracted)
+        offset=offset, include_retracted=include_retracted))
 
 
 def tortoise_check_confidence(claim_id: str | None = None,
@@ -8721,10 +8356,20 @@ def tortoise_check_confidence(claim_id: str | None = None,
             centrality_weight=centrality_weight,
             seed=seed, depth=depth, completeness=completeness,
             min_load=min_load, max_support=max_support, max_nodes=max_nodes)
-    return _safe(
+    # ⛔ `_row_section_envelope` at the CONTAINER boundary (#11609 lane P11):
+    # `calibrate=True`, the no-selector default AND the `topic=` arm return a LIST
+    # (the graph-wide audit, and `_belief_timeline` for `topic` — `-> list[dict]`
+    # in the SDK) and ship `{"result": [...]}` as `tortoise_calibrate_summary`
+    # did; `claim_id` / `session=True` return mappings and pass through.
+    # ⚠️ `topic` was classified here as a mapping until the #14645 review (P3):
+    # `check_confidence(topic=...)` returns `_belief_timeline(...)`, a list, so it
+    # IS wrapped — and that is an improvement, because the retired
+    # `tortoise_belief_timeline` shipped `{"result": [...]}` and the container now
+    # agrees with it instead of dropping the envelope.
+    return _row_section_envelope(_safe(
         _get_org_sdk().check_confidence, claim_id, topic=topic, session=session,
         calibrate=calibrate, include_provenance=include_provenance,
-        limit=limit, require_calibration=require_calibration)
+        limit=limit, require_calibration=require_calibration))
 
 
 def tortoise_explore_connections(node_id: str | None = None,
@@ -8738,10 +8383,14 @@ def tortoise_explore_connections(node_id: str | None = None,
     node_id | node_id + include_content (the expand payload) | query (resolve a
     name, then walk from it). `hops` bounds the walk.
     """
-    return _safe(
+    # ⛔ `_row_section_envelope` at the CONTAINER boundary (#11609 lane P11):
+    # the walk arms return a LIST and ship `{"result": [...]}` as
+    # `tortoise_expand_relationships` did; the `error`/`entityProfile` mappings
+    # pass through untouched.
+    return _row_section_envelope(_safe(
         _get_org_sdk().explore_connections, node_id, query=query, hops=hops,
         include_content=include_content, point_kind=point_kind,
-        confidence_min=confidence_min)
+        confidence_min=confidence_min))
 
 
 def tortoise_review_link_candidates(kind: str = "connections",
@@ -9274,7 +8923,23 @@ def _get_auto_detect(id: str) -> dict:
     except Exception:
         resolved = []
     if resolved:
-        return dict(resolved[0]["properties"])
+        # ⛔ This arm applied no filter before (#14593 review P2, measured), so a
+        # plain `:Source` — not only a hybrid — returned its stored map through
+        # `tortoise_get(id)`. It now grades the label SET and filters through the
+        # one `#3998` home.
+        # Nothing is said here about any OTHER read door. Which doors grade, and
+        # under which deployment, is `projection.entities.label_set_publishable`
+        # and #14655 — read it there.
+        entry = resolved[0]
+        props = dict(entry["properties"])
+        from tortoise.projection.entities import filter_source_props, label_set_publishable
+
+        _labs = entry.get("labels")
+        _publishable = label_set_publishable(
+            _labs if _labs else (entry.get("label") or None))
+        if not _publishable:
+            props, _denied = filter_source_props(props)
+        return props
     session = _safe(sdk._get_session, id)
     if isinstance(session, dict) and session:
         return session
@@ -9294,7 +8959,9 @@ def tortoise_get(id: str, type: str | None = None,
     Returns the node properties (same shape as the legacy tool it replaces).
     type='events': id is optional — recent Events list, id used as an
         eventKind filter when given (get_events(eventKind=id, limit=limit)).
-    type='governance': entities owned by the Subject id.
+    type='governance': entities joined to the Subject id by an ownedBy edge,
+      each row carrying `direction` relative to it ("in" = declared, the Subject
+      owns the row; "out" = the row owns the Subject — #14852).
     """
     if not isinstance(type, str) or not type.strip():
         if not isinstance(id, str) or not id.strip():
@@ -10564,12 +10231,16 @@ def _maybe_onboarding_auto_complete(*,
 # ⛔ THE LAST-ERROR EXEMPTION IS EVERY 429, and the tool docstring below still
 # names only the #3060 capacity one — kept that way on purpose, because a
 # docstring edit is a FROZEN-SURFACE change (see the note above). The predicate
-# it describes reads `if (status >= 400 and status != 429 and detail !=
-# _CAPTURE_SESSION_IN_FLIGHT_DETAIL)` — modelled on `hosted_api.py`'s REST
-# wrapper, which carries the same `!= 429` — so since #4051 §3.1 the per-org
-# ingest throttle (#11214) is a THIRD exempt class: a transient server
-# condition that must not paint a harness failure on the dashboard. Recorded
-# here as a comment rather than in the docstring, for the reason above.
+# it describes reads `if (status >= 400 and status != 429 and not
+# _is_capture_in_flight_refusal(detail))` — modelled on `hosted_api.py`'s REST
+# wrapper, which carries the same `!= 429` and the same shared predicate — so
+# since #4051 §3.1 the per-org ingest throttle (#11214) is a THIRD exempt
+# class: a transient server condition that must not paint a harness failure on
+# the dashboard. ⛔ The in-flight 409 arm is `_is_capture_in_flight_refusal`
+# (#14700), NOT the old `detail != _CAPTURE_SESSION_IN_FLIGHT_DETAIL` equality
+# this comment used to quote: after the raise site was typed, an equality
+# compare would have stopped matching it. Recorded here as a comment rather
+# than in the docstring, for the reason above.
 
 
 def tortoise_session_capture(conversation: list[dict],
@@ -10634,12 +10305,12 @@ def tortoise_session_capture(conversation: list[dict],
 
     from tortoise.hosted_api import (
         _CAPTURE_MARKER_EXECUTOR,
-        _CAPTURE_SESSION_IN_FLIGHT_DETAIL,
         SessionRequest,
         _capture_abandoned_marker,
         _capture_lane,
         _capture_session_impl,
         _capture_session_key,
+        _is_capture_in_flight_refusal,
         _observed_capture_harness,
         _record_capture_last_error,
         _reserve_capture_slot,
@@ -10757,7 +10428,7 @@ def tortoise_session_capture(conversation: list[dict],
         # failure — never paint it on the dashboard (REST does the same).
         # #3129: likewise the in-flight 409.
         if (status >= 400 and status != 429
-                and detail != _CAPTURE_SESSION_IN_FLIGHT_DETAIL):
+                and not _is_capture_in_flight_refusal(detail)):
             # #4898: attribute the failure to the SESSION's stored harness, NOT
             # the caller's raw ``harness`` argument — the SAME resolution the
             # REST capture applies to both per-harness keys
@@ -11689,13 +11360,23 @@ def _preview_delete(sdk, id: str) -> dict:
     writer does (`TortoiseSDK._delete`, the method the live door binds), then preview
     the branch it would take.
 
-    ⛔ THE RECEIPT NAMES THE LIVE DOOR (#11609 P7 review, P2). It used to hard-code
-    `tortoise_delete` — the spelling this batch RETIRED forward into
-    `tortoise_delete_knowledge` — so a caller of the ADVERTISED door got back a
-    receipt whose `tool` field was the retired name, i.e. precisely the value such a
-    caller would naturally re-call, and the old name is absent from `tools/list`.
-    Both spellings still reach this preview (the retired shim forwards to the live
-    handler), so a receipt naming the advertisement is honest for either caller.
+    ⛔ THE PREVIEW'S `tool` NAMES THE LIVE DOOR (#11609 P7 review, P2). It used to
+    hard-code `tortoise_delete` — the spelling this batch RETIRED forward into
+    `tortoise_delete_knowledge` — i.e. the value a caller would naturally re-call,
+    while the old name is absent from `tools/list` and so cannot be re-called by a
+    tool-grant client. Both spellings still reach this preview (the retired shim
+    forwards to the live handler), so naming the advertisement is honest for either
+    caller.
+
+    ⚠️ SCOPE, MEASURED — the finding's premise was WIDER than the defect (see
+    `TestThePreviewReceiptIsNotWiderThanTheDefect`). The review said the CALLER's
+    receipt carried the retired name; it did not. `tortoise_delete_knowledge` REBUILDS
+    the reply through `_deletion.receipt(...)`, which carries no `tool` key at all and
+    copies only `target`/`found`/`nodes_removed`/`edges_removed`/`nodes`/`edges` from
+    this dict — so the literal was a DEAD assignment, one future consumer away from the
+    reported bug, never the live one. Recorded because a fix whose stated blast radius
+    is larger than the real one teaches the next reader a false fact about the
+    destructive path's receipt.
 
     #4649: the resolution is the SAME OR-set as the writer's — `by_url=True`
     included. Without it a url-keyed `:Source` (no `id`, minted by
@@ -12390,6 +12071,205 @@ if not getattr(mcp, "_retired_tool_transform_registered", False):
 # import blocks, because each imports modules this body has not (e.g.
 # `tortoise._embedded`, imported only when `main()` runs).
 _code_freshness.observe(deep=True)
+
+# ── bare-host redaction for `_scrub_error` (#43) ──────────────────────────────
+#
+# ⛔ WHY THESE LIVE HERE, BELOW `_scrub_error` AND ABOVE THE `__main__` GUARD —
+# the same reason `live_write.py` carries the #14163 arm-naming helpers. This
+# module's line count is itself cited by the prose corpus: 187 `mcp_server.py:<line>`
+# references under `docs/` (measured 2026-11-29 at this head AND at `origin/main`,
+# which agree: `git grep -oh -E 'mcp_server\.py:[0-9]+' <rev> -- docs` → 187
+# occurrences over 55 files, 171 matching lines, 115 distinct addresses; the count
+# is occurrences, not lines — summing `git grep -c` gives 171). The highest docs
+# address is `:8137` (the highest LINE-NUMBER address anywhere in the tree is
+# `:10879`, in a TEST row — `tests/test_capture_session.py:6833` — and the SAME
+# PATTERN RUN OVER THE WHOLE TREE returns two larger hits, both `served_from:`
+# git shas at `config/surface-manifest.yml:2002,2270`, not line numbers; the cite
+# suites grade neither, they grade `sdk.py` rows and symbol-anchored anchors),
+# addressed by NUMBER and re-derived
+# by no test, so a shift in this file reddens NOTHING while every address past it
+# silently points at different code (fresh-context review of #14846, measured: a
+# 19-line block at `_scrub_error` moved 35 of them, e.g. the D10 retirement prose
+# cited as `:4543` and living at `:4561`).
+#
+# ⛔ THE INVARIANT IS LINE-COUNT NEUTRALITY ABOVE THIS BLOCK, NOT BYTE-IDENTITY:
+# `_scrub_error`'s own body IS rewritten (two lines for two, at `:3925-3926`),
+# which is exactly why the COUNT is what has to hold — and nothing mechanically
+# checks it, so a comment claiming more than that would read as if something did.
+#
+# ⛔ AND BELOW THE GUARD IS NOT AN OPTION (finding P1, same review, verified):
+# `main()` blocks in `mcp.run(transport="stdio")`, so on `python -m
+# tortoise.mcp_server` / `python tortoise/mcp_server.py` the guard runs FIRST and
+# anything defined after it is never bound while the server serves — the first
+# error through `_scrub_error` (the LAST transform on every MCP error, `_safe`)
+# raised `NameError: name '_scrub_error_hosts' is not defined`, replacing the whole
+# error surface of that door, this PR's own headline refusal included. The block
+# sat there in the first cut of this fix. `test_the_scrub_helpers_are_bound_before
+# _the_main_guard` is the instrument: it grades the ORDER, which is the control.
+#
+# The rule they replace was `(host=|at |to )[\w.-]+`, which has NO word boundary
+# before `at`/`to` and no notion of what a host looks like, so it rewrote ordinary
+# ENGLISH: a refusal's own instruction came back as ``configured at ***`` (from
+# ``at all``) and ``treat *** call`` (from the tail of ``treat this``). Two repo
+# tests exist only to keep message wording OUT of those forms — the workaround
+# signature — while every message that did not know about it was mangled silently
+# (measured 2026-11-29 on the hosted graph's own refusal text).
+
+#: The preposition and the token that follows it, with the token's optional port
+#: so `10.0.1.5:6379` is redacted whole — and NOT a trailing full stop, which the
+#: old `[\w.-]+` class swallowed: `at all.` tokenised as `all.`, missed the
+#: stoplist, and came back `at ***` with the sentence's own terminator
+#: deleted — a redaction of prose that IS on the list, contradicting this
+#: block's contract, on the last transform before a caller reads the text
+#: (#14846 review round 6).
+#:
+#: ⛔ THE BRACKETED ALTERNATIVE IS SHAPED, NOT "ANYTHING IN BRACKETS" (#14846
+#: review round 11). A bracketed token is host-shaped only when it is an IPv6
+#: literal, and an IPv6 literal always carries a colon: `[::1]`, `[::ffff:192.0.2.1]
+#: (an IPv4-mapped address — dots inside the brackets) and `[fe80::1%eth0]` (a
+#: zone id) are addresses, while `at [a] rate` and `at [0]` are prose and must
+#: survive. The first cut of this alternative was `\[[0-9a-fA-F:]+\]`, which
+#: leaked the dotted and zone-id forms (fail-OPEN, the direction this rule exists
+#: to close) while redacting `[a]` and `[0]` (prose eaten). The 5326 decision
+#: already counts "a bracketed IPv6 literal" as host-shaped
+#: (`docs/scoping/2026-10-11-5326-connection-url-redaction.md:115`), so this is
+#: that shape test applied, not a new rule.
+#:
+#: ⛔ THE COLON TEST IS A LOOKAHEAD, NOT A SECOND QUANTIFIED CLASS (#14846 review
+#: round 12, measured). Written as `[0-9A-Fa-f:.]*` `:` `[0-9A-Fa-f:.]*`, the
+#: SAME class sits on both sides of a required literal, so every colon in a run
+#: is a split point and each split rescans the tail: on the shipped
+#: `_scrub_error` with `"at [" + ":"*n` and no closing bracket, n=2000 took
+#: 108 ms and n=8000 took 1,977 ms — quadratic. ⛔ THE SLOW FORM IS THIS
+#: BRANCH'S OWN, NOT `main`'s, BUT IT IS NOT ROUND 11's EITHER (#14846 round
+#: 13, corrected after measurement): round 11 shipped a SINGLE class,
+#: `\[[0-9a-fA-F:]+\]`, where the one `+` backtracks one colon at a time — that
+#: measured 0.02 / 0.10 / 0.13 ms at n=2,000 / 8,000 / 16,000, i.e. LINEAR. The
+#: two-class form above is round 12's, and it measured 83 / 1,250 / 4,906 ms at
+#: the same sizes. `main` has no bracket alternative at all (~0.035 ms). So the
+#: quadratic form was introduced here, one round later than the comment first
+#: said, and an earlier revision of this paragraph claimed round 11 was the
+#: slow one — that inverted the measurement this paragraph exists to record.
+#: The lookahead: 0.09 / 0.35 / 0.66 ms.
+#: `_scrub_error` is the LAST transform on
+#: every MCP error (`_safe`) and message text interpolates caller-supplied
+#: strings, so a crafted `at [` + a long colon run stalls the error path. The
+#: lookahead asks the colon question once, then consumes linearly; the pin is
+#: `test_the_bracketed_alternative_does_not_backtrack_quadratically`.
+#:
+#: ⛔ THERE IS NO `\b` HERE, DELIBERATELY (#14846 review round 3, measured). A
+#: boundary is tempting — ``treat this`` matches the `at ` fused inside
+#: ``treat`` — but it also stops the rule matching ANY preposition fused to a
+#: preceding word, and those positions leak real hosts that `main` masked:
+#: ``went into falkordb``, ``written onto cache``, ``that db refused`` all came
+#: back unchanged with it. The prose control is the STOPLIST, per token, not a
+#: boundary: `at all` → `all`, ``treat this`` → `this`, `what next` → `next`, all
+#: exempt by `_SCRUB_PROSE` while the fused-preposition host is still caught
+#: (`into` ends in `to`, so `into falkordb` → `into ***`). Measured: with the
+#: boundary dropped, every prose row is still unchanged and every host row is
+#: still redacted; with it kept, three leak rows returned unchanged.
+_SCRUB_AFTER_PREP = (r'(at |to )'
+                    r'(\[(?=[0-9A-Fa-f:.]*:)[0-9A-Fa-f:.]*(?:%[\w.-]+)?\](?::\d+)?'
+                    r'|[\w-]+(?:\.[\w-]+)*(?::\d+)?)')
+
+#: Prose that may follow `at `/`to ` in a message and must NOT be redacted.
+#:
+#: ⛔ THE SECOND HALF OF THE FIX IS A STOPLIST, NOT A SHAPE GATE. A single-label
+#: service name (`falkordb`, `cache`, `db`) has the SAME shape as an English word,
+#: so requiring a dot or a port (the first cut of this fix) silently stopped
+#: redacting the fleet's own container/k8s names — which is exactly what a
+#: tenant-facing error must not leak, and the leak `docs/scoping/
+#: 2026-10-11-5326-connection-url-redaction.md` rejected for the sibling scrubber
+#: ("deliberately no dotted-host gate"). So every token IS redacted unless it is
+#: on this list: redundancy over recall.
+#:
+#: Deliberately PROSE AND MESSAGE VOCABULARY — the words a refusal's own
+#: instruction uses (`at all`, `at build time`, `to the record`, `at scale`) —
+#: never a service label. `write`/`read`/`build`/`deploy`/`compile` are here
+#: because they name a MOMENT in our messages (`at write time`), not a host; the
+#: boundary is enforced by the direction of the miss, not by the word's class: a
+#: word missing from here reads as a host and IS redacted (fail-SAFE), so adding
+#: `db`/`cache`/`redis`/`falkordb`/`disk`/`run` to this list is the one edit that
+#: re-opens the leak `docs/scoping/2026-10-11-5326-connection-url-redaction.md`
+#: rejected — do not make it.
+#:
+#: ⛔ Every member is a fail-OPEN exemption, so this set IS the control's
+#: boundary; both directions are pinned (`at write time` unchanged, `to db`
+#: redacted), because an unpinned boundary rots into "the list is function words
+#: only, so `db` belongs here".
+_SCRUB_PROSE = frozenset({
+    'a', 'an', 'any', 'all', 'also', 'least', 'most', 'more',
+    'less', 'both', 'each', 'some', 'no', 'not', 'now', 'then',
+    'once', 'the', 'this', 'that', 'these', 'those', 'there', 'here',
+    'what', 'which', 'who', 'whom', 'when', 'where', 'why', 'how',
+    'us', 'we', 'it', 'its', 'them', 'their', 'one', 'two',
+    'three', 'zero', 'first', 'last', 'next', 'same', 'only', 'just',
+    'times', 'scale', 'speed', 'runtime', 'hand', 'build', 'startup', 'boot',
+    'shutdown', 'write', 'read', 'deploy', 'compile', 'best', 'worst', 'minimum',
+    'maximum', 'be', 'is', 'are', 'was', 'were', 'been', 'being', 'am', 'does',
+    'do', 'did', 'has', 'have', 'had', 'for', 'would', 'could', 'should', 'can',
+    'may', 'might', 'must', 'will', 'shall', 'with', 'from', 'and', 'or', 'so',
+    'if', 'of', 'in', 'on', 'by', 'as', 'than',
+})
+
+
+def _scrub_error_hosts(msg: str) -> str:
+    """Redact ``host=<any token>`` and a bare host after `at `/`to ` (#43).
+
+    ``host=`` is EXPLICIT — whatever follows it is a host, so ``host=db`` stays
+    redacted with no shape requirement at all. ⛔ AND SO IS A BRACKETED LITERAL
+    (#14846 review round 11): the plain token class stops at `]`, so
+    ``host=[::1]:6379`` came back ``host=***]:6379`` — the address redacted, the
+    bracket and port left dangling in the operator's text. A bracketed group is
+    therefore its own alternative when `<host=` is explicit. After `at `/`to `
+    the token is redacted unless `_SCRUB_PROSE` says it is prose. Split out of
+    `_scrub_error` for the line-count reason stated at the block above;
+    behaviour is the same one call later.
+    """
+    import re
+
+    msg = re.sub(r'host=(?:\[[^\]]*\](?::\d+)?|[^\s,;)\]}"\']+)', 'host=***', msg)
+
+    def _redact(m: re.Match) -> str:
+        return (m.group(0) if m.group(2).lower() in _SCRUB_PROSE
+                else m.group(1) + "***")
+
+    return re.sub(_SCRUB_AFTER_PREP, _redact, msg)
+
+
+@contextlib.contextmanager
+def _spend_on_meted_raise_13829(org_id, truth_carried: bool):
+    """Arm this call's embedding tally, spending a published verdict on ANY raise.
+
+    ⛔ THE WINDOW IS THE WHOLE SPAN, NOT JUST THE GATE (#14891 review F3).
+    `_gated` spends the verdict when `_enforce_quota` refuses, and the declaring
+    SDK units spend it when THEY raise. Between the two sits
+    `_embed_metering.meted(org_id)`, whose `__enter__` runs after the gate and
+    before `fn` — no unit is entered, so no unit-level guard can fire, and the
+    verdict would survive into the next fold in this context (a cache write
+    nobody capped). Narrow in practice (`_install()` allocates a tally and sets a
+    ContextVar), but the property this door's declaration writes down is that NO
+    raise between the gate and the fold leaves it set; an unnamed exception is
+    how the next lane re-opens it.
+
+    Spending is idempotent — `cache_fold_denial` is consume-once and the declaring
+    units discard on their own raises — and `truth_carried` keeps a call that
+    published nothing from killing a verdict an ENCLOSING declaring call owns.
+
+    Defined here, at the END of the module, for the line-count reason stated at
+    the ``_scrub_error`` block above: this file's `mcp_server.py:NNNN` citations
+    are pinned by ADDRESS across `docs/`, so a fix adds no line above them.
+    """
+    try:
+        with _embed_metering.meted(org_id):
+            yield
+    except BaseException:
+        if truth_carried:
+            from tortoise.sdk import _discard_published_cache_fold_denial
+
+            _discard_published_cache_fold_denial()
+        raise
+
 
 if __name__ == "__main__":
     main()

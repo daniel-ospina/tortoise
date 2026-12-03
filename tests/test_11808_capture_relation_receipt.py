@@ -2,7 +2,7 @@
 
 The defect (measured at ``a7da06cc77``): ``grep -c relation_write
 tortoise/hosted_api.py`` → **0**, while the SDK receipt returns it
-(``sdk.py:16093-16094``) from the relation link's own accounting
+(``sdk.py:20592-20593``) from the relation link's own accounting
 (``relation_write.py`` → ``{written, dropped, folded, …}``). The hosted lane
 builds its own receipt and never calls ``sdk.capture_session``, so the one
 number that says whether a stated connection LANDED was dropped on the door the
@@ -111,7 +111,7 @@ def test_the_advisory_names_extractor_drops_rather_than_claiming_silence():
 def test_the_advisory_never_claims_silence_when_the_link_did_not_report():
     """FAILS if an absent ``relation_write`` with ZERO drops is described as
     "no relation was stated": that is exactly the defensive ``except`` arm
-    (``sdk.py:17388-17395``), where the leg's own warning says the stated
+    (``sdk.py:22329-22335``), where the leg's own warning says the stated
     relations stay uncommitted and this line would contradict it on the same
     receipt. ``stats["relations"]`` is the discriminator, and the raise path is
     ``# pragma: no cover``, so this helper is the only place it can be pinned."""

@@ -6050,12 +6050,75 @@ def _cmd_create_point(args) -> int:
     if api_key is None:
         print("No .tortoise config found. Run 'tortoise init --api-key <key>' first.", file=_sys.stderr)
         return 1
+    # #14424: `_resolve_config_path` returns `TORTOISE_API_URL` VERBATIM (no `rstrip`), so a
+    # user-set value ending in `/` produced `https://…//v1/points` (and a `//v1/search` in the
+    # success hint) -> 404. Normalize once, here, so both the request and the hint agree — the
+    # same `rstrip("/")` the rest of this module applies (e.g. `endpoint` above,
+    # `_doctor_hosted_rows`).
+    # ⛔ COERCE BEFORE `rstrip`. `_resolve_config_path` validates `api_key` is a
+    # `str` but passes `api_url` through VERBATIM, and `./.tortoise` is
+    # repo-controllable — so `{{"api_url": ["https://…"]}}` reaches `.rstrip()`
+    # on a list and raises `AttributeError` with a raw traceback, replacing the
+    # clean refusal BASE shipped (measured on 4993fa083f: the `URLError` arm
+    # answered "Cannot reach API at ['https://a.example.test']: unknown url
+    # type" and returned 1). A repository must not be able to crash the WRITE
+    # verb — the same coercion `_doctor_hosted_rows` applies belongs here.
+    api_url = api_url if isinstance(api_url, str) else str(api_url or "")
+    api_url = (api_url or "https://api.premiselabs.co").rstrip("/")
+    # ⛔ REFUSE A NON-URL **BEFORE** BUILDING THE REQUEST — this is the only place in
+    # this verb that may say "nothing was sent", because nothing has been. The
+    # coercion above only makes the value a STRING, not a URL: a store `api_url`
+    # of `42` becomes `"42"`, and `Request(...)` raises
+    # `ValueError: unknown url type: '42/v1/points'`.
+    #
+    # ⛔ AND IT MUST BE A PRE-FLIGHT, not a `except ValueError` alone. A bare
+    # `except ValueError` over the `try` below ALSO catches the ValueErrors that
+    # `urlopen` raises AFTER the request was sent — `Invalid IPv6 URL` from a
+    # redirect handler, for one (measured: a server that answers the POST with a
+    # `302` whose `Location` is malformed; the server received and processed the
+    # write, and the handler then raised). Saying "nothing was sent" there is the
+    # same false safety fact the neighbouring `URLError` arm was rewritten to
+    # avoid, and `test_an_unreachable_api_does_not_claim_nothing_was_written`
+    # exists to keep that claim out of this verb.
+    # ⛔ THE CHECK MUST BE CASE- AND WHITESPACE-TOLERANT, because the transport is:
+    # `urllib.parse._splittype` lowercases the scheme, so BASE accepted and SENT
+    # `HTTPS://host.example` and `" https://host.example"` (both measured against a
+    # real server, rc 0). An exact `startswith` turned those into a hard refusal
+    # whose message ("not an http(s) URL") asserts the opposite of the truth. Only
+    # the GUARD is normalised — `api_url` itself is not rewritten — so any input
+    # BASE accepted is still accepted and sent as before.
+    if not api_url.strip().lower().startswith(("http://", "https://")):
+        print(f"Cannot reach API at "
+              f"{_printable(_mask_display_target(api_url))}: not an http(s) "
+              f"URL.", file=_sys.stderr)
+        print("The request was never built, so nothing was sent — check the "
+              "configured API URL (it must start with http:// or https://).",
+              file=_sys.stderr)
+        return 1
 
     payload = {
         "content": args.content,
         "kind": args.kind or "statement",
     }
+    if getattr(args, "dedup", False):
+        # #14424: the server's create door accepts `dedup` (content-hash fold,
+        # #1643 P1-2) and defaults it to False. Opting in is what makes a RETRY
+        # after a wait-bound breach safe — the measured failure is 4 attempts
+        # through this verb leaving 4 identical Points, because the refusal
+        # text tells the caller to re-send and nothing made re-sending safe.
+        payload["dedup"] = True
 
+    # ⛔ CONSTRUCT THE REQUEST OUTSIDE THE `try` BELOW. `Request(...)` PARSES the
+    # URL and raises `ValueError` (`Invalid IPv6 URL`) BEFORE any socket exists —
+    # and the pre-flight above ADMITS such a value (`http://[::1` starts with
+    # `http://`). While construction sat inside that `try`, its `ValueError` fell
+    # into the `except ValueError` arm, which is necessarily HEDGED ("that does
+    # not prove it failed to land") because that arm also covers post-send /
+    # redirect-phase errors. So a URL the client could not even build a request
+    # from was reported as a possibly-committed write, inventing a duplicate risk
+    # for a request that was never made. Splitting the two makes BOTH messages
+    # true: construction cannot put a byte on the wire and now says so, and the
+    # hedge stays where it is warranted.
     try:
         data = _json.dumps(payload).encode("utf-8")
         req = Request(
@@ -6067,22 +6130,249 @@ def _cmd_create_point(args) -> int:
             },
             method="POST",
         )
+    except ValueError as e:
+        # Same redaction as the arm below: `{e}` quotes the URL it failed on.
+        _build_text = str(e).replace(api_url, "<api_url>")
+        if api_key:
+            _build_text = _build_text.replace(api_key, "<api_key>")
+        print(f"Cannot reach API at "
+              f"{_printable(_mask_display_target(api_url))}: "
+              f"{_printable(_build_text)}", file=_sys.stderr)
+        print("The request was never built, so nothing was sent — check the "
+              "configured API URL.", file=_sys.stderr)
+        return 1
+
+    try:
         with urlopen(req, timeout=30) as resp:
             result = _json.loads(resp.read())
     except HTTPError as e:
         body = e.read().decode() if e.fp else ""
         print(f"API error ({e.code}): {body}", file=_sys.stderr)
+        # #14424: the wait-bound refusal's own text is "wait for the advertised
+        # delay before retrying, and retry only if repeating the operation is
+        # safe" — and BOTH halves were unactionable here: the advertised delay
+        # is a `Retry-After` HEADER this verb discarded, and nothing told the
+        # caller how to make the repeat safe (the `dedup` fold above does).
+        # Empty for codes whose next action is not "re-send" (a 422 rejects
+        # the body), so nothing is printed that would misadvise one.
+        _hint = _create_point_retry_hint(e, dedup_used=bool(payload.get("dedup")))
+        if _hint:
+            print(_hint, file=_sys.stderr)
         return 1
     except URLError as e:
-        print(f"Cannot reach API at {api_url}: {e.reason}", file=_sys.stderr)
+        # #14424 review P3: mask the base before printing it. Five lines below,
+        # the success hint this verb rewrites prints it through
+        # `_printable(_mask_display_target(...))` for exactly this reason: a
+        # store `api_url` carrying `user:pass@` (or `?token=`) reached stderr
+        # verbatim on any connect failure of the FIRST-RUN verb. The idiom is
+        # the module's own (`_doctor_hosted_rows`, `:5192`).
+        print(f"Cannot reach API at "
+              f"{_printable(_mask_display_target(api_url))}: {e.reason}",
+              file=_sys.stderr)
+        # #14424 review: "nothing was sent" is NOT a fact this error can
+        # establish, and the neighbouring HTTPError arm already says so about
+        # the same write. `urlopen` raises `URLError` from `h.request(...)` — a
+        # send phase an EPIPE/ECONNRESET can cut AFTER the bytes reached the
+        # wire — and it FOLLOWS REDIRECTS, so a 301/302/303 answering this POST
+        # is a request the server already processed and a failure on the SECOND
+        # hop lands here with the write already committed. RFC 9110 permits
+        # retrying a POST only when the client knows the operation is
+        # idempotent OR can determine the original request was never applied;
+        # this error cannot determine the second, so name the override rather
+        # than assert the retry is free.
+        print("The request did not complete — that does not prove it failed to "
+              "land. Re-run with --dedup (or read back first) so a retry "
+              "cannot duplicate the write.", file=_sys.stderr)
+        return 1
+    except (TimeoutError, OSError) as e:
+        # ⛔ A stall while READING the response — after the request was fully
+        # sent — never reaches the `URLError` arm above: `do_open` wraps only
+        # the SEND (`h.request(...)` sits inside `except OSError: raise
+        # URLError(err)`), so the `resp.read()` in this verb raises
+        # `TimeoutError`/`OSError` straight through and the user gets a bare
+        # traceback for a write that was already on the wire. That is the same
+        # dead-end the arms above exist to close, one layer down, and the same
+        # class and treatment are already recorded one command up
+        # (`_cmd_signup`: "without it the D2 contract degrades into a
+        # traceback") and at `:5188`.
+        print(f"Cannot complete the request ({e}).", file=_sys.stderr)
+        print("The request was sent before the connection failed, so the write "
+              "MAY have landed. Reconcile with `GET /v1/points` before "
+              "re-sending, or re-run with `--dedup` to make the retry safe.",
+              file=_sys.stderr)
+        return 1
+    except (UnicodeDecodeError, _json.JSONDecodeError) as e:
+        # #14424 review P3: the server ANSWERED, so this is not the arm above —
+        # the connection did not fail, the body was unreadable (an HTML proxy
+        # page behind a 502, a truncated body). The write still MAY have landed,
+        # so the next action is the same, and the CAUSE is stated apart from it.
+        # ⛔ `UnicodeDecodeError` is named here because it is a `ValueError` but
+        # NOT a `JSONDecodeError`: a binary/undecodable 2xx body (a truncated
+        # gzip, an upstream answering in raw bytes) escaped every arm and
+        # tracebacked out of `main()`, which has no backstop. Widening to bare
+        # `ValueError` was REJECTED — that would also swallow a programming
+        # error in the request construction inside this same `try`.
+        print(f"Cannot read the API's response as JSON ({e}).", file=_sys.stderr)
+        print("The server answered, so the write MAY have landed. Reconcile "
+              "with `GET /v1/points` before re-sending, or re-run with "
+              "`--dedup` to make the retry safe.", file=_sys.stderr)
+        return 1
+    except ValueError as e:
+        # ⛔ HEDGED ON PURPOSE. This arm catches what the pre-flight above could
+        # not: a `ValueError` raised by `urlopen`/the redirect handler AFTER the
+        # request was on the wire (`Invalid IPv6 URL` is the measured one). So it
+        # may NOT claim the write was not sent — see the `URLError` arm for the
+        # same reasoning, and `test_an_unreachable_api_does_not_claim_nothing_was_written`.
+        # ⛔ `Request(...)` CONSTRUCTION IS DELIBERATELY OUTSIDE THIS `try`: it
+        # cannot put a byte on the wire, so its `ValueError` gets the "nothing was
+        # sent" wording at the construction site instead of this hedge. Moving it
+        # back in makes a never-built request read as a possibly-committed write.
+        #
+        # ⛔ AND REDACT THE TEXT: `{e}` quotes the URL it failed on, so a store
+        # `api_url` carrying `?token=…`/`user:pw@` would reach stderr unmasked —
+        # and a malformed `api_key` is echoed too
+        # (`Invalid header value b'Bearer tt_…'`), which is the PRIMARY credential.
+        # The masked target beside it made the line look already handled.
+        _err_text = str(e).replace(api_url, "<api_url>")
+        if api_key:
+            _err_text = _err_text.replace(api_key, "<api_key>")
+        print(f"Cannot reach API at "
+              f"{_printable(_mask_display_target(api_url))}: "
+              f"{_printable(_err_text)}", file=_sys.stderr)
+        print("The request did not complete — that does not prove it failed to "
+              "land. Check the configured API URL and API key, and re-run with "
+              "`--dedup` (or read back first) so a retry cannot duplicate the "
+              "write.", file=_sys.stderr)
         return 1
 
+    # #14424 review P3: a 2xx this verb cannot READ is not a success, and until
+    # here it was a bare traceback on the first-run verb — `result.get` on a
+    # `[]`/`null` body raises AttributeError, out of `main()`, which has no
+    # backstop (`raise SystemExit(main())`). `_cmd_org_keys_list` one command up
+    # guards the same shape the same way ("2xx with a non-object body ([]/null)
+    # — clean error, not AttributeError").
+    if not isinstance(result, dict):
+        # ⛔ A 2xx means the POST most likely COMMITTED, so this arm must say the
+        # same thing as its three siblings in this function (URLError,
+        # Timeout/OSError, decode). It used to print only "Invalid response",
+        # which tells a user to re-run and manufactures exactly the duplicate
+        # Point this PR exists to prevent (measured: 4 attempts, 4 Points).
+        print(f"Invalid response from API: expected a JSON object, got "
+              f"{type(result).__name__}.", file=_sys.stderr)
+        print("The server answered with 2xx, so the write MAY have landed. "
+              "Reconcile with `GET /v1/points` before re-sending, or re-run "
+              "with `--dedup` to make the retry safe.", file=_sys.stderr)
+        return 1
     point_id = result.get("id", result.get("point_id", "unknown"))
     print(f"Created point: {point_id}")
     print(f"  Kind: {args.kind or 'statement'}")
     content_preview = args.content[:100] + "..." if len(args.content) > 100 else args.content
     print(f"  Content: {content_preview}")
+    # #14424: the criterion's real moment is the SEARCH, and this verb is where
+    # a first-run user stands when they need it. The CLI has no search verb
+    # (declared in docs/evidence/14424-onboarding/README.md D5), so the next
+    # action must name the doors that do — otherwise "Created point: <id>" is a
+    # success with no next step, and the memory is never found again.
+    # ⛔ NAME THE STORE THAT ACTUALLY WON. `_resolve_config_path` resolves
+    # env -> ./​.tortoise -> ~/.tortoise/credentials.json, and
+    # `docs/quickstart-cloud.md` tells users to create the PROJECT-LOCAL one with
+    # `tortoise init --api-key`. A hint that always says
+    # `~/.tortoise/credentials.json` therefore names a file the user was never
+    # told to create, and following it sends an empty Bearer to a gated endpoint
+    # (`/v1/search` -> 401). `_cfg_path` is the store that resolved, so print it.
+    _key_src = (_printable(str(_cfg_path)) if _cfg_path is not None
+                else "$TORTOISE_API_KEY")
+    print(f"  Next: search for it — GET "
+          f"{_printable(_mask_display_target(api_url or ''))}/v1/search?q=WORD "
+          f"with an `Authorization: Bearer` header carrying the key from "
+          f"`{_key_src}` — or the `tortoise_search` MCP tool / "
+          "`TortoiseSDK.search_knowledge`. This CLI has no search verb yet "
+          "(#14424).")
     return 0
+
+
+def _create_point_retry_hint(exc, *, dedup_used: bool) -> str:
+    """The next action after a failed `tortoise create-point` (#14424).
+
+    THE DEAD-END THIS CLOSES. Measured on the deployed build (2026-11-23):
+    `tortoise create-point` hit `504` four times and **all four writes
+    committed** — the org read back 4 identical Points. The server's own
+    refusal says *"wait for the advertised delay before retrying, and retry
+    only if repeating the operation is safe"*, and this verb made both halves
+    unactionable: the delay is a `Retry-After` **header** it discarded, and no
+    word of the output said how a repeat could be made safe. The AX rule is
+    that a surface must not refuse where the next action is knowable
+    (`docs/ax/ax-principles.md`, #10183); here it is knowable, so it is stated:
+
+    * what changed — the write MAY have landed even though this command failed;
+    * what to do next — wait the advertised delay, then re-run **with
+      `--dedup`**, which folds the retry onto the same content hash instead of
+      adding a second Point;
+    * how to override — no flag is required to re-send; the cost of omitting
+      `--dedup` is a duplicate, which is the caller's call to make.
+
+    ⛔ WHICH ARM SPEAKS ABOUT THE WRITE — the claims are not transferable. A
+    `504` is the transport's wait-bound breach, whose own text says the work may
+    still complete (measured: it can, and it does not always — two attempts on
+    one content landed once). A `429` is an ADMISSION refusal (`hosted_api`'s
+    ingest/rate-limit refusals are answered before the write runs), so it must
+    not inherit the duplicate warning; a bare `503` may come from a proxy whose
+    origin died mid-write, so it gets the safe-re-send advice and NOT the claim
+    that the write completed. Anything else returns empty — a `422` is the
+    server rejecting the body, and "re-send it" is not the next action.
+
+    Kept out of the handler so the wording is testable without an HTTP mock.
+    """
+    code = getattr(exc, "code", None)
+    if code not in (429, 503, 504):
+        return ""
+    retry_after = None
+    headers = getattr(exc, "headers", None)
+    if headers is not None:
+        try:
+            retry_after = headers.get("Retry-After")
+        except Exception:  # a header object we cannot read
+            retry_after = None
+    lines: list[str] = []
+    if retry_after:
+        # RFC 9110: `Retry-After = HTTP-date / delay-seconds`. Appending " s"
+        # unconditionally renders a proxy's HTTP-date as
+        # "Retry-After: Wed, 21 Oct 2015 07:28:00 GMT s" (#14424 review), so
+        # echo the value as supplied and add the unit only where it IS seconds.
+        _ra = str(retry_after).strip()
+        lines.append(
+            f"The server advertised Retry-After: {_ra}"
+            f"{' s' if _ra.isdigit() else ''} — wait that long before "
+            f"re-sending.")
+    else:
+        lines.append(
+            "The server advertised no Retry-After; wait 10 s — the delay the "
+            "deployed server sends when it advertises one — before re-sending.")
+    if code == 429:
+        # Refused at admission: the write never ran, so a re-send after the
+        # delay cannot duplicate anything.
+        lines.append(
+            "A rate-limit refusal is answered before the write runs, so "
+            "re-sending after that delay is safe.")
+        return "\n".join(lines)
+    if code == 504:
+        lines.append(
+            "This failure does NOT mean nothing was written: the work may have "
+            "completed on the server.")
+    if dedup_used:
+        lines.append(
+            "Re-running is safe with this attempt's --dedup: the server "
+            "folds identical content onto the existing Point instead of "
+            "adding another.")
+    else:
+        lines.append(
+            "Re-running WITHOUT --dedup can create a duplicate Point for "
+            "content that already landed on the HOSTED API, where dedup "
+            "defaults off (measured: 4 attempts, 4 Points). Re-run with "
+            "--dedup to make the retry safe. On a self-hosted server dedup "
+            "already defaults ON, so the flag is a no-op there and the retry "
+            "folds either way (`tortoise/selfhost_api.py:35`).")
+    return "\n".join(lines)
 
 
 def _context_source_label(api_url: str | None) -> str:
@@ -6598,6 +6888,41 @@ _PI_RESTART_GUIDANCE = (
     "keeps the environment (that is where TORTOISE_API_KEY lives)."
 )
 
+def _codex_hook_trust_guidance() -> str:
+    """The Codex trust paragraph — ONE declaration, two entry points.
+
+    #3818 P1-3: the capture registration is HOME-scoped (``$CODEX_HOME/
+    hooks.json`` — the ONE hook source Codex 0.154.0 reads). Codex refuses to
+    RUN an untrusted hook, so a user who trusts only the (dead) project-local
+    ``.codex/hooks.json`` captures nothing. `tortoise install codex` printed this
+    and ``tortoise record on --harness codex`` did NOT — so the newer verb
+    claimed "now records" on exactly the machine where the recorded fact was
+    "the hook will not run yet" (#14907 stage 5 review round 5, P1). Both call
+    sites now read this one function, so they cannot drift again.
+    """
+    from pathlib import Path as _P2
+
+    from tortoise.capture_install import codex_home
+    codex_root = codex_home(_P2.home())
+    return (
+        f"Codex runs a hook only after you TRUST it. The capture hook "
+        f"registered in {codex_root / 'hooks.json'} is HOME-scoped: "
+        "trust it from the Hooks menu on the next interactive `codex` run "
+        "(non-interactive runs need `codex exec "
+        "--dangerously-bypass-hook-trust`). Trusting a project-local "
+        ".codex/hooks.json does NOT cover it - Codex reads hook "
+        "registrations from $CODEX_HOME/hooks.json.")
+
+
+#: Cursor's seam limitation, in one line for the `record` verb (the `install`
+#: verb carries the full disclosure): `sessionEnd`/`sessionStart` are
+#: IDE-lifetime events, so a hosted cloud-agent session is not captured.
+_CURSOR_CLOUD_LIMITATION = (
+    "Cursor's seam is IDE-only: a hosted cloud-agent session has no "
+    "editor-lifetime session boundary, so it is not captured (use the MCP pull "
+    "surface there)."
+)
+
 #: Pi's capture seam is its whole install; the MCP wiring is set up by the
 #: dashboard (or ``tortoise setup``), and the extension only loads in a fresh
 #: Pi process. Printed after a real (non-dry-run) run, whether or not that run
@@ -6606,6 +6931,49 @@ _PI_MCP_GUIDANCE = (
     "The Tortoise MCP config comes from the dashboard's Pi setup (or "
     "`tortoise setup`). " + _PI_RESTART_GUIDANCE
 )
+
+
+def _display_pi_ext_dir() -> str:
+    """pi's extension ROOT as the installer resolves it, for a message to print.
+
+    ⛔ ONE DECLARATION, NEVER A SPELLING: pi's root is `getAgentDir()/extensions` and
+    `PI_CODING_AGENT_DIR` moves it, so a message that spells `~/.pi/agent/extensions`
+    names a path nothing was written to on exactly the boxes this PR taught the
+    installer to honour. A path under this process's home is shortened to `~/…`.
+
+    ⛔ AND IT MUST NOT RAISE (review round 20, P1). `Path.home()` raises `RuntimeError`
+    when `HOME` is unresolvable (`HOME='~'`, a symlink loop), and this helper is reached
+    from `tortoise install --list` — a CATALOGUE command that must print its rows on any
+    box. MEASURED at the parent of this commit, same interpreter:
+
+        $ env HOME='~' … python -m tortoise install --list
+        Install failed: RuntimeError: Could not determine home directory.
+        … 4 of 8 catalogue rows                                    rc=1
+
+    (the parent printed all 8, rc=0 — so this was a regression introduced by the very
+    change that stopped spelling the path). It is the class `hook_install.
+    _pi_extensions_relpath` already answers: with no resolvable home, pi's seam is
+    declared RELATIVE to whatever home a caller supplies. Delegate to that one
+    declaration instead of subtracting a home we do not have.
+    """
+    from tortoise import hook_install
+    from tortoise.capture_install import pi_home
+
+    try:
+        home = Path.home()
+    except RuntimeError:
+        declared = hook_install._pi_extensions_relpath()
+        return str(declared) if declared.is_absolute() else f"~/{declared}"
+    root = pi_home(home)
+    try:
+        return "~/" + str(root.relative_to(home))
+    except ValueError:
+        return str(root)
+
+
+def _display_pi_ext_file(name: str) -> str:
+    """`_display_pi_ext_dir()` with a leaf appended."""
+    return f"{_display_pi_ext_dir()}/{name}"
 
 
 def _pi_capture_extension_name() -> str:
@@ -6889,8 +7257,15 @@ def _install_capture_seam(args, install_capture) -> int:
         # an injection seam that is silent by default (empty graph) is
         # indistinguishable from one that never loaded — so the install says
         # which file carries it and which switch turns on the visible surface.
+        # ⛔ THE PATH IS DERIVED, NOT SPELLED (review round 18, P2). pi's extension
+        # root is `PI_CODING_AGENT_DIR`-relative since this PR (`hook_install.
+        # _pi_extensions_relpath`), so the hardcoded `~/.pi/agent/extensions/…` named a
+        # directory NOTHING was written to on exactly the box the env var moves —
+        # MEASURED with `PI_CODING_AGENT_DIR=<sandbox>/custom/agent`: the action lines
+        # wrote `<sandbox>/custom/agent/extensions/…` and this sentence printed
+        # `~/.pi/agent/extensions/…`. It reads the same declaration the installer does.
         print(f"Per-turn memory injection is installed as "
-              f"~/.pi/agent/extensions/{_pi_volunteer_extension_name()}: "
+              f"{_display_pi_ext_file(_pi_volunteer_extension_name())}: "
               "`before_agent_start` runs the shared reflex over your prompt and "
               "injects the why-context block silently. Set "
               '`{"volunteer": {"display": true}}` in '
@@ -6898,21 +7273,7 @@ def _install_capture_seam(args, install_capture) -> int:
               "surfaced-pointer marker) instead; TORTOISE_VOLUNTEER_DISABLE=1 "
               "switches the seam off.")
     if args.harness == "codex" and not getattr(args, "dry_run", False):
-        # #3818 P1-3: the capture registration is HOME-scoped ($CODEX_HOME/
-        # hooks.json — the ONE hook source Codex 0.154.0 reads). Codex refuses
-        # to RUN an untrusted hook, so a user who only trusts the (dead)
-        # project-local .codex/hooks.json captures nothing while the install
-        # prints success. Name the ACTUAL effective file.
-        from tortoise.capture_install import codex_home
-        codex_root = codex_home(_P.home())
-        print(
-            f"Codex runs a hook only after you TRUST it. The capture hook "
-            f"registered in {codex_root / 'hooks.json'} is HOME-scoped: "
-            "trust it from the Hooks menu on the next interactive `codex` run "
-            "(non-interactive runs need `codex exec "
-            "--dangerously-bypass-hook-trust`). Trusting a project-local "
-            ".codex/hooks.json does NOT cover it - Codex reads hook "
-            "registrations from $CODEX_HOME/hooks.json.")
+        print(_codex_hook_trust_guidance())
     if args.harness == "cursor" and not getattr(args, "dry_run", False):
         # #3819 (owner ruling): the IDE-only limitation is DISCLOSED where the
         # user chooses Cursor — the install surface — not buried. Cursor's own
@@ -7016,6 +7377,239 @@ def _install_capture_seam(args, install_capture) -> int:
             "with `tortoise sessions import --harness openclaw <file>`, e.g. "
             "`for f in ~/.openclaw/tortoise/turns/*.jsonl; do tortoise "
             "sessions import --harness openclaw \"$f\"; done`.")
+    return 0
+
+
+def _cmd_record(args) -> int:
+    """`tortoise record on|off --harness <h>` — the per-machine switch (#14907).
+
+    ``on`` installs the capture seam (the same call `tortoise install` makes —
+    idempotent, and a re-run is the upgrade path); ``off`` is its merge-inverse
+    (:func:`tortoise.capture_install.remove_capture`). Both directions report
+    ONLY what they actually did: an already-stopped machine prints the no-op
+    rather than a claim, which is the #3808 R13 contract applied to the
+    destructive direction.
+
+    The Organization switch is NOT this verb. It is a server-side stop
+    (captures refused) and it lives in Settings → Memory sources; the served
+    onboarding instructions document both, because an agent asked to "stop
+    recording" that found only the Organization switch would stop it for every
+    machine in the org.
+
+    Exit: 0 on success (including a clean no-op), 1 on a refusal.
+    """
+    from pathlib import Path as _P
+
+    from tortoise.capture_consent import (
+        CAPTURE_OPT_IN_ENV,
+        capture_consent_enabled,
+    )
+    from tortoise.capture_install import CONSENT_GATED_SEAMS
+
+    harness = args.harness
+    dry_run = bool(getattr(args, "dry_run", False))
+
+    if args.state == "on":
+        from tortoise.capture_install import install_capture
+
+        # ⛔ `introduce_read_seam=False` (#14907 stage 5 review, P2):
+        # `install_capture` defaults to installing Pi's PER-TURN READ seam as
+        # well (the #2119 pair), which this verb has no business granting —
+        # `record off` deliberately does not remove it, and
+        # `install pi --uninstall` is the verb the user removed it with. Without
+        # this, `record on` would re-install a capability on the way to
+        # starting a recorder, and `on`→`off` would not be a round trip. The
+        # read seam is still REFRESHED when it is already on disk (that is what
+        # the flag means), so a repair path is unaffected.
+        result = install_capture(
+            harness, root=_P(getattr(args, "dir", ".")), dry_run=dry_run,
+            introduce_read_seam=False)
+    else:
+        from tortoise.capture_install import remove_capture
+
+        result = remove_capture(
+            harness, root=_P(getattr(args, "dir", ".")), dry_run=dry_run)
+
+    if not result.ok:
+        # Actions first, then the failure (#10241): a failed run can still have
+        # changed state (a registration removed, a script deleted), and a user
+        # told only FAILED cannot tell what is left on their machine.
+        for action in result.actions:
+            print(action)
+        print(f"record {args.state} FAILED for {harness}: {result.error}",
+              file=sys.stderr)
+        return 1
+    for action in result.actions:
+        print(action)
+
+    # ⛔ THE OUTCOME SENTENCES ARE GATED ON A REAL RUN AND ON THE REAL GATE
+    # (#14907 stage 5 review, two P1/P2 findings, both measured):
+    #   * `changed` keeps its WOULD-CHANGE meaning under `--dry-run`
+    #     (`InstallResult`'s own contract), so printing "now records" after a
+    #     dry run claims a write that did not happen;
+    #   * and on the three consent-gated seams the recorder is NOT the whole
+    #     gate — the machine must also export `TORTOISE_CAPTURE` — so "now
+    #     records" printed over a closed gate was the "instructions that fail"
+    #     defect this stage removes, contradicting its own next line.
+    gated = harness in CONSENT_GATED_SEAMS
+    opt_in_present = capture_consent_enabled() if gated else True
+
+    # ⛔ THE SCOPE IS PART OF THE CLAIM (#14907 stage 5 review round 4, P2).
+    # Claude's seam is PROJECT-scoped: "no longer records on this machine" was
+    # false whenever another checkout still carried its own recorder — the same
+    # absence-from-one-directory error the no-op branch below names. The three
+    # HOME-scoped seams really are machine-wide, so they keep the phrase.
+    if harness == "claude":
+        scope_phrase = (f" in {Path(getattr(args, 'dir', '.')).resolve()}"
+                        " (other checkouts keep their own recorder)")
+    else:
+        scope_phrase = " on this machine"
+
+    if dry_run:
+        print("(dry run — nothing was changed)")
+        return 0
+
+    if args.state == "on":
+        if gated and not opt_in_present:
+            # The recorder IS installed (that is what this verb did); recording
+            # is not yet happening, and the sentence says exactly that.
+            print(f"{harness}'s recorder is installed on this machine — it "
+                  "files nothing until the machine opts in.")
+            print(f"Opt in with {CAPTURE_OPT_IN_ENV}=1 in the shell that "
+                  f"launches {harness} (a credential alone never enables it).")
+        elif harness == "codex":
+            # ⛔ Codex will not RUN the hook until it is trusted, so "now
+            # records" was a claim about a machine where the recorded fact is
+            # "installed, not yet trusted" (#14907 stage 5 review round 5, P1).
+            print(f"{harness}'s recorder is installed{scope_phrase} — it runs "
+                  "once you trust the hook.")
+        elif result.changed:
+            print(f"{harness} now records Tortoise sessions{scope_phrase}.")
+        else:
+            print(f"{harness} already records{scope_phrase} — nothing to do.")
+        if harness == "codex" and result.changed:
+            # Printed on EVERY write, including the consent-closed arm above:
+            # the trust requirement is orthogonal to the opt-in, and a user who
+            # opts in later must not have to re-run the verb to learn it.
+            print(_codex_hook_trust_guidance())
+        if harness == "cursor" and result.changed:
+            print(_CURSOR_CLOUD_LIMITATION)
+        if gated and opt_in_present:
+            print(f"This shell has the capture opt-in ({CAPTURE_OPT_IN_ENV}), "
+                  "so captures from it are filed.")
+        if harness == "pi" and result.changed:
+            print(_PI_RESTART_GUIDANCE)
+    else:
+        # ⛔ The still-loading warnings `_remove_pi` raises are a VERDICT, not
+        # decoration (#14907 stage 5 review, P1): a box whose install failed at
+        # the retire step can carry a legacy producer Pi still loads, so
+        # printing "no longer records" beside the warning said both things in
+        # one run. Keyed off the notes, the claim is only made when nothing else
+        # at that path still loads.
+        still_loading = [a for a in result.actions if a.startswith("⚠️")]
+        if result.changed and not still_loading:
+            print(f"{harness} no longer records Tortoise sessions{scope_phrase}.")
+        elif result.changed:
+            print(f"Removed the {harness} recorder this verb owns, but this "
+                  "machine may STILL record — see the warning above.")
+        elif result.actions:
+            # ⛔ NOT a clean no-op (#14907 stage 5 review, P2): `changed` is the
+            # wrote-something signal, and a REFUSAL to delete appends an action
+            # without setting it. Keying the "nothing to stop" sentence on
+            # `changed` alone printed it directly under a "left … in place"
+            # line — two contradictory sentences about one run.
+            print(f"Nothing of {harness}'s recorder was removed — see the "
+                  "notes above.")
+        else:
+            # An ABSENCE is not a verdict, and this verb only inspected ONE
+            # root: Claude's seam is project-scoped, so "no recorder on this
+            # machine" would be a claim about every other checkout made from a
+            # single directory. Name the root that was read, and offer only the
+            # lever that actually relocates it (#14907 stage 5 review, P2:
+            # `--dir` is ignored by the three HOME-scoped seams, so advising it
+            # there was an instruction that cannot work).
+            if harness == "claude":
+                scope = f"{Path(getattr(args, 'dir', '.')).resolve()}"
+                hint = "re-run with --dir if it was installed elsewhere"
+            else:
+                # ⛔ THE SCOPE IS a RESOLVED PATH, NOT A SHELL EXPRESSION (#14907
+                # stage 5 final review, P2): `$CODEX_HOME/hooks.json` was printed
+                # as "the root that was read", and with CODEX_HOME unset (the
+                # default) it names a path the verb never inspected — the same
+                # absence-is-not-a-verdict error this branch exists to correct.
+                # Each HOME-scoped root has ONE resolver in capture_install; read
+                # it, exactly as `_codex_hook_trust_guidance` already does.
+                from tortoise.capture_install import (
+                    codex_home,
+                    cursor_home,
+                    pi_home,
+                )
+                resolver, hint = {
+                    "codex": (lambda: codex_home(Path.home()) / "hooks.json",
+                              "set $CODEX_HOME to relocate it"),
+                    "cursor": (lambda: cursor_home(Path.home()) / "hooks.json",
+                               "HOME is what relocates it"),
+                    "pi": (lambda: pi_home(Path.home()),
+                           "HOME is what relocates it"),
+                }[harness]
+                scope = str(resolver())
+            print(f"No {harness} recorder found in {scope} — nothing to stop "
+                  f"here ({hint}).")
+        # The copied sentence in Settings promises the MCP line, so the verb that
+        # carries it must keep the promise (and be seen to).
+        # ⛔ AND IT MUST NOT PROMISE WHAT THIS RUN JUST REMOVED (#14907 stage 5
+        # review, P1): the claude and cursor seams ship a session-start INJECTION
+        # hook as part of the SAME install contract (#2122 grades the pair as one
+        # generation), so removing the seam removes that too — `tortoise install
+        # <harness>` is what puts both halves back. Saying "still reaches Tortoise
+        # memory" there was true of the MCP connection and false of the harness.
+        # ⛔ GATED ON THIS RUN'S WRITE (#14907 stage 5 review round 3, P1): the
+        # clause is true only of a run that removed something. Ungated it printed
+        # "the seam's session-start memory INJECTION went with the recorder" after
+        # "nothing to stop here" — announcing the loss of an injection that was
+        # never installed, with an instruction to restore it.
+        # ⛔ AND IT IS GATED ON WHICH ARTIFACTS WERE REMOVED, not on `changed`
+        # (#14907 stage 5 review round 5, P2): a Cursor install predating the
+        # injection half (#8110) removes the capture script, sets `changed`, and
+        # would have announced an injection that was never there.
+        injection_artifacts = {"claude": "session-start.sh",
+                               "cursor": "tortoise-session-start.sh"}
+        seam_has_injection = (injection_artifacts.get(harness)
+                              in result.changed_artifacts)
+        print("The MCP connection was not touched."
+              # ⛔ AND NO CONNECTION CLAIM AT ALL (#14907 stage 5 final review,
+              # P2): earlier cuts printed "{harness} still reaches Tortoise
+              # memory" gated on `result.changed`, but `changed` only proves a
+              # RECORDER ARTIFACT was removed — this module never reads or writes
+              # an MCP config, so the reachability was asserted from a fact that
+              # does not establish it (a box can record without ever configuring
+              # MCP). "Not touched" is the only thing this verb knows, and it is
+              # true on every path.
+              + (" The seam's session-start memory INJECTION went with the "
+                 "recorder (they ship as one install); `tortoise install "
+                 f"{harness}` puts both back." if seam_has_injection else "")
+              + " To stop capture for the WHOLE Organization instead, turn off "
+              "Agent session recording in Settings → Memory sources."
+              # ⛔ AND IT RECONCILES THE DASHBOARD (#14907, review P2): Settings
+              # renders `Recording` from a CAPTURE RECEIPT the server observed in
+              # the PAST, and this verb makes no API call, so nothing clears it —
+              # a user who stops here and then opens that page would read the row
+              # as contradicting this sentence. The reconciling line belongs on
+              # the path that CAUSES the mismatch (`captureStatus.js` names both
+              # carriers, and the served SKILL's "Stopping" bullet is the one that
+              # reaches an agent-mediated user).
+              # ⛔ AND SCOPED TO WHAT THIS VERB KNOWS (review, P2): an
+              # unconditional "keeps showing" is false on two reachable paths —
+              # with the Organization switch already OFF the row reads `Off`, and
+              # deleting the captured sessions clears their receipts
+              # (`_reconcile_capture_receipts`). So the sentence is CONDITIONAL,
+              # and the negative is about THIS RUN, which is the only thing a
+              # no-API-call verb can assert.
+              + " If Settings → Memory sources still shows a session this machine "
+              "filed, that row keeps showing the last session the server saw — "
+              "this verb made no API call, so nothing you ran here clears it; the "
+              "Organization's recording switch (or deleting those sessions) is "
+              "what changes it.")
     return 0
 
 
@@ -7174,8 +7768,9 @@ def _install_read_hook_impl(args) -> int:
         print("  tortoise install devin   → <dir>/.devin/hooks.v1.json "
               "(UserPromptSubmit → volunteer-turn.sh devin; Claude-hooks "
               "output contract)")
-        print("  tortoise install pi      → ~/.pi/agent/extensions/"
-              f"{_pi_capture_extension_name()} (capture) + "
+        print(f"  tortoise install pi      → "
+              f"{_display_pi_ext_dir()}/{_pi_capture_extension_name()} "
+              f"(capture) + "
               f"{_pi_volunteer_extension_name()} (the per-turn READ seam: "
               "`before_agent_start` → the shared reflex → an injected "
               "message). Pi's hooks ARE extensions, so there is no shell-hook "
@@ -8408,6 +9003,7 @@ def _cmd_hooks(args) -> int:
     from tortoise.hook_install import (
         ARTIFACT_CONTRACTS,
         artifact_home,
+        artifact_install_scope,
         artifact_root,
         contract_version_for,
         default_root,
@@ -8658,7 +9254,12 @@ def _cmd_hooks(args) -> int:
         # `hooks_dir` has no layout-driven upgrade, and a second writer would
         # be the two-detectors defect inverted (#5351).  `artifact_home_dir` is
         # the validated HOME: the guard above refused a `--dir` outside it.
-        return _upgrade_artifact_seam(args, root, artifact_home_dir)
+        # ⛔ Its ANCHOR form (`/`, from an absolute `PI_CODING_AGENT_DIR`) is
+        # normalised to the seam's own directory before it is used as a home: the
+        # installer scopes its symlink guard to that argument, and `/` would disable
+        # the guard instead of widening it (#14904 review round 9).
+        return _upgrade_artifact_seam(
+            args, root, artifact_install_scope(args.harness, artifact_home_dir))
     try:
         result = upgrade_install(root, args.harness,
                                  dry_run=getattr(args, "dry_run", False),
@@ -9831,6 +10432,40 @@ def _cmd_session_drain(api_key: str, api_url: str,
               file=_sys.stderr)
     summary = flush_spool(root, _session_post(api_key, api_url),
                           exclude_session_id=exclude_session_id)
+    # #14350 (D1): the two states that are NOT a failure of any entry, printed
+    # even when nothing else happened — a pass that refused to run, and a pass the
+    # box's own capacity stopped, are exactly the cases where a silent drain reads
+    # as "nothing to do".
+    if summary.held_by_claim:
+        print(f"spool drain: {summary.claim_holder or 'another drainer holds this spool'} "
+              "— serialized drain: one drainer per box (#14350)",
+              file=_sys.stderr)
+    if summary.claim_unavailable:
+        # ⛔ THE REASON IS THE SUMMARY'S, not a hard-coded sentence: this arm covers
+        # an unwritable root AND an unclearable obstruction at the claim path, and
+        # telling an operator "unwritable spool root" about a non-empty directory is
+        # a false diagnosis (review finding).
+        print("spool drain: the drain claim could not be created "
+              f"({summary.claim_unavailable_reason or 'unwritable spool root'}) — "
+              "this pass ran WITHOUT the one-drainer exclusion",
+              file=_sys.stderr)
+    if summary.lost_claim:
+        print("spool drain: this pass no longer held the drain claim (a peer took "
+              "it over) — stopping rather than draining twice",
+              file=_sys.stderr)
+    if summary.capacity is not None and summary.capacity_stopped:
+        # ⛔ `capacity_stopped`, not just `capacity`: a pass that was refused once
+        # and then FILED everything has nothing to report — saying "pass ended"
+        # about it would describe a state the box had for one POST (review finding).
+        yields = (f" after {summary.capacity_yields} yield"
+                  f"{'s' if summary.capacity_yields != 1 else ''}"
+                  if summary.capacity_yields else "")
+        print(f"spool drain: server at capture capacity (HTTP "
+              f"{summary.capacity.get('status')}"
+              f"{' ' + str(summary.capacity['code']) if summary.capacity.get('code') else ''}"
+              f") — pass ended{yields}; nothing charged to any entry's attempts, "
+              f"resumes on the next opportunity",
+              file=_sys.stderr)
     # #4197: a store-only 2xx delivered by THIS drain is the same silent loss
     # the ledger exists to close — turns stored, no import receipt (by design),
     # the capture-failure breadcrumb cleared by the 2xx, and no local record
@@ -13313,13 +13948,134 @@ def _is_embedded_default_fallback(target: str,
     return not db_path_env_set
 
 
+def _cmd_mcp_status(args) -> int:
+    """`tortoise mcp-status` — why the MCP is not loaded, in ONE line (#14607).
+
+    Exit codes: 0 loadable · 1 down (named class) · 3 abstention (the probe or the
+    config format could not be read — never a pass).
+    """
+    import json as _json
+    from pathlib import Path as _Path
+
+    from tortoise import mcp_selfcheck
+
+    verdict = mcp_selfcheck.check(
+        getattr(args, "harness", "pi") or "pi",
+        project_dir=_Path(getattr(args, "dir", ".") or "."),
+        live=not bool(getattr(args, "offline", False)))
+    if getattr(args, "json", False):
+        print(_json.dumps({
+            "status": verdict.status,
+            "ok": verdict.ok,
+            "detail": verdict.detail,
+            "fix": verdict.fix,
+            "source": verdict.source,
+            "transport": verdict.transport,
+            "configs_read": verdict.configs_read,
+            # ⛔ SEPARATE FROM `ok`, AND THAT IS THE POINT (#14897): `ok` says the
+            # entry LOADS, which a lazy entry does. `tier` says whether the
+            # `tortoise_*` tools exist when the agent's first turn starts, and a
+            # caller that needs that answer must be able to read it without
+            # parsing prose out of `detail`.
+            "tier": verdict.tier,
+            "tier_source": verdict.tier_source,
+            "exit_code": verdict.exit_code,
+        }, indent=2, ensure_ascii=False))
+    else:
+        # ONE line, on stdout: this is what an agent's turn reads.
+        print(verdict.line())
+    return verdict.exit_code
+
+
+def _cmd_onboard_harness(args) -> int:
+    """`tortoise onboard --harness …` — the AGENT-first install (#14607 part C).
+
+    Register (credential-free bridge) → verify with a live call → install the
+    capture/recall seam → write the two MCP-first sentences (diff shown,
+    idempotent, reversible) → ONE health verdict.
+
+    Exit codes: 0 clean · non-zero otherwise, because a refusal must not be
+    reportable only in prose: **1** when the verdict is DOWN or the install refused
+    anything (a refusal is not only a verification failure — the tier refusal is
+    one), and **3** when the probe could not run, refused or not (the abstention
+    keeps its own code, so a script gating on it does not read "I could not check"
+    as "it is fine").
+    """
+    from pathlib import Path as _Path
+
+    from tortoise import harness_onboard
+
+    result = harness_onboard.onboard(
+        args.harness,
+        project_dir=_Path(getattr(args, "dir", ".") or "."),
+        # ⛔ NO `or DEFAULT_MCP_URL` here. That fallback made `url` never None on
+        # the CLI path, so `onboard` never consulted `harness_onboard.default_url()`
+        # and a box with `TORTOISE_MCP_URL` exported still got the HOSTED default
+        # written into its entry — the exact write-time disagreement the helper
+        # was added to close, passing at the library level and broken on the only
+        # path users run. `default_url()` is the one owner of "no url given".
+        url=getattr(args, "url", None),
+        dry_run=bool(getattr(args, "dry_run", False)),
+        verify_only=bool(getattr(args, "verify", False)),
+        live=not bool(getattr(args, "no_verify", False)),
+        hooks=not bool(getattr(args, "no_hooks", False)),
+        instructions=not bool(getattr(args, "no_instructions", False)),
+        uninstall=bool(getattr(args, "uninstall", False)),
+        scope=getattr(args, "scope", "auto") or "auto",
+    )
+    harness_onboard.render(result)
+    if getattr(args, "uninstall", False):
+        # An uninstall has no health verdict to return (there is nothing left to
+        # verify), but it DID edit the user's instruction file — so a refusal is
+        # non-zero, never a silent 0.
+        return 1 if result.refusals else 0
+    if result.verdict is None:
+        # `--verify` path without a verdict is a programming error, not a pass.
+        print("  ⛔ no verdict was produced — reporting DOWN, never OK")
+        return 1
+    if result.refusals:
+        # ⛔ A REFUSAL THAT EXITS 0 IS NOT A REFUSAL — an unattended caller (CI, a
+        # customer bootstrap) reads the exit status, not the prose. The tier
+        # refusal lives in `refusals`, and `verdict.exit_code` cannot see it
+        # (#14897): that integer grades the ENDPOINT, which is fine either way,
+        # which is why the tier is also a separate field. The `--uninstall` arm of
+        # this same function already folds refusals into a non-zero exit for this
+        # exact reason; the install arm now says the same thing.
+        #
+        # ⛔ BUT IT MUST NOT SWALLOW THE ABSTENTION. The instructions arm appends a
+        # refusal for ANY non-OK verdict, so a plain `return 1` here made the
+        # documented "could not probe" integer (3) UNREACHABLE on the real path —
+        # measured: a `resolves-unprobed` install returned 1 while its verdict was
+        # 3. `or 1` keeps 3 and still turns the tier refusal (verdict 0) into 1.
+        return result.verdict.exit_code or 1
+    return result.verdict.exit_code
+
+
 def _cmd_onboard(args) -> int:
     """Guided onboarding: init → index → demo → doctor.
 
     Chains existing commands into a cohesive flow.
     Non-interactive — skips prompts, just runs.
     Idempotent — re-running skips already-done steps.
+
+    #14607: with ``--harness`` this verb takes the AGENT-first branch instead —
+    register the MCP, verify it, install the seam, write the two instruction
+    sentences. The graph-first flow below is untouched when ``--harness`` is
+    absent, so an existing user's `tortoise onboard` behaves exactly as before.
     """
+    # ⛔ `getattr(args, "harness", None)` is NOT a presence test on a duck-typed
+    # args object. `argparse` always SETS the attribute (its default is `None`),
+    # but a `mock.Mock()` FABRICATES every attribute it is asked for — so the bare
+    # truthiness below was true for an args object that never asked for the
+    # harness branch. That routed the graph-first caller into
+    # `_cmd_onboard_harness`, where `args.dir` was a Mock and `_Path(...)` raised
+    # `TypeError: argument should be a str or an os.PathLike object … not 'Mock'`
+    # in 14 `tests/test_cli_context.py` arms. The branch means "`--harness` came
+    # through the CLI", so only a REAL string selects it and every other shape
+    # keeps the graph-first flow exactly as before.
+    harness = getattr(args, "harness", None)
+    if isinstance(harness, str) and harness:
+        return _cmd_onboard_harness(args)
     import os as _os
     import subprocess as _sp
     import sys as _sys
@@ -16108,13 +16864,137 @@ def _cmd_doctor(args):
             _session_index_reason = ("pre-init-default" if _is_default_target
                                      else "pre-init-configured")
             _icon = "⚠️" if _is_default_target else "❌"
-            _detail = (
-                f"not set up yet — no Tortoise DB at {target}"
-                + (f" ({_missing})" if _missing else "")
-                + ". Run `tortoise init` to create it, or point "
-                "doctor at your setup with TORTOISE_DB_URI / "
-                "TORTOISE_DB_PATH / --db."
-            )
+            # #14424: on the DEFAULT target with a HOSTED credential, "run
+            # `tortoise init`" is the WRONG next action — that verb builds a
+            # local graph the user will never write to. Measured on a clean HOME
+            # with a fresh signup key (2026-11-23): doctor printed "Run
+            # `tortoise init` to create it" to a box whose memory lives at
+            # api.premiselabs.co. The AX rule is that a surface must not refuse
+            # where the next action is knowable (#10183); here it is knowable,
+            # so the row names the hosted action and says `init` is the override.
+            # Resolution is OFFLINE (`_resolve_config_path`, no request), so the
+            # no-credential-means-no-network contract below is untouched.
+            _hosted_identity: tuple[str, str | None] | None = None
+            try:
+                _h_path, _h_cfg, _h_key, _h_url = _resolve_config_path()
+                # ⛔ AN ENV-ONLY `TORTOISE_API_KEY` IS NOT A HOSTED IDENTITY (#11912
+                # review round 15, the predicate `_doctor_hosted_rows` applies
+                # ~1,300 lines below). That variable is ALSO the documented shared
+                # key for a self-hosted `serve --http --auth static`
+                # (`.env.example:149-150`, `tortoise/auth.py` `require_auth`,
+                # `docs/quickstart-selfhosted.md:65`), so without this gate a
+                # healthy self-host box that exports it — exactly what that
+                # quickstart instructs — reads "you have a hosted credential" and
+                # is told its next step is `tortoise create-point`, which resolves
+                # that SAME env key against `TORTOISE_API_URL` or the production
+                # default. Following the advice therefore sends the user's LOCAL
+                # STATIC SECRET to api.premiselabs.co: the #1708 §D1b silent
+                # backend switch, in prose form, and the same shape round 15
+                # refused for the /health probe — which is why the two rows
+                # CONTRADICTED each other in one report.
+                #
+                # Deliberately the SAME three escapes as that predicate: a FILE
+                # store always counts (the whole point of #11912 — a revoked
+                # stored key must never read green), and so does an explicitly
+                # named `TORTOISE_API_URL` or a hosted-shaped key.
+                #
+                # ⛔ "Hosted-shaped" is not just `_HOSTED_KEY_PREFIXES`: the
+                # `Hosted` row ALSO admits the `oat_` family as a hosted identity
+                # (`:15677` — an OAuth access token that is MCP-only by design,
+                # ADR-010). Omitting it here left the same one-screen
+                # contradiction this gate exists to remove, narrowed to `oat_`: a
+                # Graph row saying "Run `tortoise init`" beside a Hosted row
+                # naming an OAuth identity. The row then names the MCP door for
+                # that family rather than `create-point`, because `oat_` tokens
+                # are MCP-only and REST `/v1/*` refuses them — the deferral that
+                # used to excuse this (`the Hosted row below says …`) no longer
+                # ships, and it was wrong anyway: the pointer must name a step
+                # the key can take, not a row that may decline to grade.
+                # ⛔ Do NOT widen `_HOSTED_KEY_PREFIXES` itself —
+                # `test_the_hosted_prefixes_match_the_auth_contract` pins it to
+                # `tortoise/auth.py::API_KEY_PREFIXES`.
+                import os as _hos
+                _h_env_url_explicit = bool(
+                    (_hos.environ.get("TORTOISE_API_URL") or "").strip())
+                _h_hosted_shaped = (_h_key or "").startswith(
+                    (*_HOSTED_KEY_PREFIXES, _OAUTH_ONLY_KEY_PREFIX))
+                if _h_key and _is_default_target and (
+                        _h_path is not None or _h_env_url_explicit
+                        or _h_hosted_shaped):
+                    _hosted_identity = (_h_path.name if _h_path else "env", _h_url)
+            except MemoryError:
+                raise
+            except (_ConfigError, OSError, RuntimeError):
+                # The same state §8's own resolver arm grades: a refused store is
+                # its finding, not this row's — no network was attempted either.
+                _hosted_identity = None
+            if _hosted_identity is not None:
+                _src, _h_url = _hosted_identity
+                # ⛔ `_h_url` is STORE-SUPPLIED and lands in a verdict row, so it
+                # needs the same TWO passes every other row in this verb applies
+                # (see `base = _printable(_mask_display_target(api_url or ""))`
+                # in `_doctor_hosted_rows`), and for the same reason:
+                #   * `_printable` — a store `api_url` of
+                #     `https://a.test\n  ✅ Graph: health: 999 Points, forged`
+                #     printed a SECOND `Graph: health` results row on the
+                #     pre-init path (measured: two rows matched
+                #     `^\s+\S+\s+Graph: health:`), and a verdict report must
+                #     never let a store forge a row; `_health_line` takes the
+                #     FIRST match, so a forged line can win the read.
+                #   * `_mask_display_target` — a `user:pass@` or `?token=` in
+                #     that URL otherwise reaches the transcript, against this
+                #     store's own contract that it NEVER prints the credential.
+                # ⛔ COERCE FIRST. `_resolve_config_path` validates `api_key` is a
+                # `str` but passes `api_url` through VERBATIM, and `./.tortoise` is
+                # repo-controllable — so `{{"api_url": ["https://…"]}}` reaches
+                # `_mask_display_target` -> `.split()` on a list and raises
+                # `AttributeError`, killing the whole verb with no report (measured,
+                # exit 1 after the banner). `_doctor_hosted_rows` (:15554) coerces for
+                # exactly this reason; this arm sits outside every guard, so it must
+                # too.
+                _display_url = _printable(_mask_display_target(
+                    _h_url if isinstance(_h_url, str) else str(_h_url or "")))
+                # ⛔ THE NAMED NEXT STEP MUST BE ONE THIS KEY CAN ACTUALLY TAKE.
+                # `_h_hosted_shaped` admits `_OAUTH_ONLY_KEY_PREFIX`, but an
+                # `oat_` token is MCP-only (ADR-010) and REST `/v1/*` refuses it,
+                # and an unsendable key makes every transmitting verb raise — so
+                # naming `create-point` unconditionally contradicted the Hosted
+                # row printed two lines below and, for a CR/LF key, steered the
+                # user into the one command whose traceback ECHOES the key.
+                _prefix = (
+                    f"not used by this setup — you have a hosted credential "
+                    f"({_src}{', ' + _display_url if _display_url else ''}), "
+                    f"so your memory lives there and a local graph is not "
+                    f"required. "
+                )
+                _override = (" Override: run `tortoise init` only if you ALSO "
+                             "want a local graph.")
+                if not _is_sendable_key(_h_key):
+                    _detail = _prefix + (
+                        "⛔ This credential cannot be sent in a request header "
+                        "(not latin-1 encodable, or contains CR/LF), so no verb "
+                        "here can use it — re-minting is the next step: "
+                        "`tortoise signup`, `tortoise recover`, or `tortoise "
+                        "key create`.") + _override
+                elif (_h_key or "").startswith(_OAUTH_ONLY_KEY_PREFIX):
+                    _detail = _prefix + (
+                        "Your next step is the MCP door, not a REST verb: this "
+                        "is an OAuth access token, and `oat_` tokens are "
+                        "MCP-only (ADR-010), so `/v1/*` refuses them. For "
+                        "`tortoise create-point`, mint a `tt_`/`tk_` API key.") + _override
+                else:
+                    _detail = _prefix + (
+                        "Your next step is `tortoise create-point \"…\"` — "
+                        "`tortoise doctor` without `--offline` checks whether "
+                        "that will work.") + _override
+            else:
+                _detail = (
+                    f"not set up yet — no Tortoise DB at {target}"
+                    + (f" ({_missing})" if _missing else "")
+                    + ". Run `tortoise init` to create it, or point "
+                    "doctor at your setup with TORTOISE_DB_URI / "
+                    "TORTOISE_DB_PATH / --db."
+                )
             results.append(("Graph: health", _icon, _detail))
         else:
             try:
@@ -18193,6 +19073,91 @@ def main(argv: list[str] | None = None) -> int:
              "request to it); the graph-health probe still dials the configured "
              "DB target. Same as `tortoise doctor --offline`",
     )
+    # #14607: `onboard --harness` is the AGENT-first path — register the MCP,
+    # verify it with a live call, install the recall seam, and write the two
+    # instruction sentences into the file this harness's agent actually reads.
+    # Without `--harness`, `onboard` keeps its original graph-first behaviour.
+    onboard.add_argument(
+        "--harness", default=None,
+        choices=["claude", "claude-code", "pi", "codex", "cursor"],
+        help="Onboard an AGENT harness instead of a graph: register the Tortoise "
+             "MCP (credential-free bridge), verify it with a live call, install "
+             "the capture + per-turn recall seam, and write the two MCP-first "
+             "sentences into AGENTS.md/CLAUDE.md (shown as a diff, idempotent, "
+             "reversible with --uninstall). For `pi` the installer DETECTS the "
+             "running loader and writes ITS layers: `mcp-client`'s "
+             "(`.mcp.json` / `~/.pi/agent/.mcp.json`, `lazy:false`/`timeoutMs`) or "
+             "the built-in's (`.pi/mcp.json` / `~/.pi/agent/mcp.json`, "
+             "`exposure:direct`/`timeout`), and refuses when NO loader is enabled "
+             "(#14904). `--scope auto` targets the layer read unconditionally",
+        )
+    onboard.add_argument(
+        "--url", default=None,
+        help="MCP endpoint the bridge forwards to (default: the hosted "
+             "https://api.premiselabs.co/mcp/). Self-hosters point this at "
+             "http://localhost:8000/mcp")
+    onboard.add_argument(
+        "--verify", action="store_true", default=False,
+        help="With --harness: verify only — change nothing, print ONE health line")
+    onboard.add_argument(
+        "--no-verify", action="store_true", default=False,
+        help="With --harness: skip the live call (offline install). The verdict "
+             "is then reported as unverified, never as OK")
+    onboard.add_argument(
+        "--no-hooks", action="store_true", default=False,
+        help="With --harness: register the MCP but install no capture/recall hooks")
+    onboard.add_argument(
+        "--no-instructions", action="store_true", default=False,
+        help="With --harness: do NOT write the two sentences into the harness's "
+             "instruction file (the diff is still printed so you can paste it)")
+    onboard.add_argument(
+        "--dry-run", action="store_true", default=False,
+        help="With --harness: print every planned write as a diff, write nothing")
+    onboard.add_argument(
+        "--scope", default="auto", choices=["auto", "project", "user"],
+        help="With --harness: which config to register the MCP in. `auto` "
+             "(default) writes the layer the RUNNING loader reads "
+             "unconditionally — for pi that is `.mcp.json` when the `mcp-client` "
+             "extension is installed, and `~/.pi/agent/mcp.json` when pi's "
+             "built-in loader is the one running (its project layer "
+             "`.pi/mcp.json` is ignored until the project is trusted). `project` "
+             "forces the project's own config (reviewable in a diff — the "
+             "repo-root file inside a git work tree, never a file above it); "
+             "`user` forces the harness's global catalog (~/.pi/agent/.mcp.json, "
+             "~/.pi/agent/mcp.json or ~/.claude.json). Codex has no project "
+             "scope: its single `~/.codex/config.toml` is TOML, so it is "
+             "refused by name rather than written")
+    onboard.add_argument(
+        "--uninstall", action="store_true", default=False,
+        help="With --harness: remove ONLY the marked instruction block this "
+             "installer wrote (a user's own text is never touched)")
+    # #14607: the one verb whose job is "is the MCP loadable FROM THIS AGENT, and
+    # if not, WHY" — a closed class, one line, non-zero exit. It is separate from
+    # `doctor` on purpose: `doctor` grades the graph and the hosted identity; this
+    # grades the file the HARNESS loads.
+    mcp_status = sp.add_parser(
+        "mcp-status",
+        help="Why is the Tortoise MCP not loaded? One line, one named class")
+    mcp_status.add_argument(
+        "--harness", default="pi",
+        choices=["claude", "claude-code", "pi", "codex", "cursor"],
+        help="Harness whose config to inspect (default: pi)")
+    mcp_status.add_argument(
+        "--dir", default=".",
+        help="Project directory holding the harness config (default: cwd)")
+    mcp_status.add_argument(
+        "--offline", action="store_true", default=False,
+        help="Skip the live call: classify the CONFIG only. The verdict then "
+             "reads UNVERIFIED (exit 3) when the entry resolves — an unprobed "
+             "config is never green")
+    mcp_status.add_argument(
+        "--live", action="store_true", default=True,
+        help="Accepted for symmetry — the live call IS the default (use "
+             "`--offline` to skip it). Its failure is reported as its own class "
+             "— transport vs auth — never folded into a credential verdict")
+    mcp_status.add_argument(
+        "--json", action="store_true", default=False,
+        help="Machine-readable verdict (status, detail, fix, source, exit code)")
     hs = sp.add_parser("health-server", help="Start standalone /health HTTP server")
     hs.add_argument("--port", type=int, default=9090, help="HTTP port (default: 9090)")
     hs.add_argument("--bind", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
@@ -18307,6 +19272,11 @@ def main(argv: list[str] | None = None) -> int:
     cp = sp.add_parser("create-point", help="Create a Point via Tortoise Cloud API")
     cp.add_argument("content", help="Point content (text)")
     cp.add_argument("--kind", default="statement", help="Point kind (default: statement)")
+    cp.add_argument(
+        "--dedup", action="store_true",
+        help="Fold onto an existing Point with the same content instead of "
+             "creating a duplicate — makes a retry after a timeout safe (the "
+             "server's content-hash dedup, #1643) (#14424)")
     # tortoise session <subcommand>
     session = sp.add_parser("session", help="Manage Tortoise Cloud sessions")
     session_sp = session.add_subparsers(dest="session_cmd")
@@ -18429,7 +19399,8 @@ def main(argv: list[str] | None = None) -> int:
     session_verify.add_argument(
         "--dir", default=None,
         help="Install root to verify (claude: project dir; codex: $CODEX_HOME; "
-             "cursor: ~/.cursor; pi: ~/.pi/agent/extensions) — default: the "
+             "cursor: ~/.cursor; pi: ~/.pi/agent/extensions or, when "
+             "PI_CODING_AGENT_DIR is set, <that>/extensions) — default: the "
              "harness's own root")
     session_verify.add_argument(
         "--timeout", type=float, default=90.0,
@@ -18569,6 +19540,33 @@ def main(argv: list[str] | None = None) -> int:
     hooks_upgrade.add_argument(
         "--dry-run", action="store_true",
         help="Print the planned writes without touching anything")
+    # tortoise record on|off — the per-MACHINE recording switch (#14907 stage 5).
+    # The Organization switch is a different, server-side stop (captures
+    # refused); this one starts or stops the RECORDER on this machine. It is
+    # its own verb because the recording decision now lives on the onboarding
+    # harness step (block 4), and the user must be able to change their mind
+    # later without re-running the wizard. Deliberately NOT an MCP tool
+    # (#14907: "we don't add it to the MCP") — stopping a recorder is a local
+    # act that needs the shell.
+    rec = sp.add_parser(
+        "record",
+        help="Start or stop recording Tortoise sessions on THIS machine "
+             "(the Organization-wide switch is Settings → Memory sources)")
+    rec.add_argument(
+        "state", choices=["on", "off"],
+        help="on = install the recorder for this harness; off = remove it")
+    rec.add_argument(
+        "--harness", required=True,
+        choices=["claude", "codex", "cursor", "pi"],
+        help="Harness whose recorder to start or stop")
+    rec.add_argument(
+        "--dir", default=".",
+        help="Project directory the Claude Code recorder installs into "
+             "(default: cwd). Ignored by the HOME-scoped harnesses, which "
+             "resolve $CODEX_HOME / ~/.cursor / ~/.pi")
+    rec.add_argument(
+        "--dry-run", action="store_true",
+        help="Print what would change without touching anything")
     # tortoise volunteer — per-turn volunteering-memory reflex (epic #2080
     # end-state platform seams, #2119/#2123 et al). ONE thin CLI over the
     # shared canonical pipeline (POST /v1/context hosted / SDK
@@ -18819,6 +19817,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_config(args)
     elif args.cmd == "onboard":
         return _cmd_onboard(args)
+    elif args.cmd == "mcp-status":
+        return _cmd_mcp_status(args)
     elif args.cmd == "health-server":
         from tortoise.monitoring import serve_health
         print(f"Health server on http://{args.bind}:{args.port}/health")
@@ -18871,6 +19871,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_context(args)
     elif args.cmd == "install":
         return _cmd_install_hooks(args)
+    elif args.cmd == "record":
+        return _cmd_record(args)
     elif args.cmd == "hooks":
         return _cmd_hooks(args)
     elif args.cmd == "volunteer":

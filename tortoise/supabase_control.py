@@ -135,6 +135,8 @@ _ORG_ADDITIVE_SELECT = [
     "subscription_status", "customer_email",
     # #2406: onboarding-call offer email marker (20260907000001).
     "onboarding_email_sent_at",
+    # #13998: the capacity-notice high-water mark (20261120000001).
+    "storage_notice_pct",
 ]
 # Retry tiers for the fail-soft ladder (#1096): the NEWEST migration is
 # dropped FIRST, so a schema missing only the newest additive (e.g.
@@ -167,6 +169,46 @@ _ORG_ADDITIVE_BILLING_TIER = ["subscription_status", "customer_email"]
 # it as unset → one best-effort send attempt) while all older additive state
 # stays readable. Written by the service-role seam only — no RLS change.
 _ORG_ADDITIVE_ONBOARDING_TIER = ["onboarding_email_sent_at"]
+
+# #13998 capacity-notice high-water mark (20261120000001 — the NEWEST additive
+# migration): its OWN tier, dropped FIRST, so a schema one migration behind
+# degrades just the mark while every older additive stays readable. Written by
+# the service-role seam only — no RLS change.
+#
+# ⛔ THE LADDER DROPS THE TIER; IT DOES NOT MAKE THE SEND SAFE. Reading the mark
+# as unset is right for the QUOTA path (which is what the ladder protects) and
+# wrong for the NOTICE path, which OWNS this column: without a readable ledger
+# every pass would re-send the same one-shot notice, and the provider key only
+# collapses a SAME-threshold replay inside its 24 h window. So `capacity_notice.read_account`
+# deliberately has NO ladder behind it and reports `notice-mark-unavailable`
+# instead of sending — an earlier comment here claimed a "best-effort notice per
+# pass" that no code implements (#14038 review, P2).
+_ORG_ADDITIVE_STORAGE_NOTICE_TIER = ["storage_notice_pct"]
+
+#: THE ORDERED LADDER, one owner (#14038 review, P1). Every `_orgs_row_fail_soft`
+#: caller over `_QUOTA_SELECT` must pass the tiers in NEWEST-migration-first
+#: order, because `_orgs_row_fail_soft` drops `tier[0]`, then `tier[0..1]`, … and a
+#: column added to `_ORG_ADDITIVE_SELECT` without its tier in a caller's list
+#: survives EVERY rung — the for-else then re-raises and the read is a 500 on a
+#: schema one migration behind, instead of a degrade of the one new column.
+#:
+#: ⛔ THAT IS EXACTLY WHAT HAPPENED (#14038): `storage_notice_pct` was appended to
+#: `_ORG_ADDITIVE_SELECT` and TWO of the five ladders (`_session_user_org`,
+#: `_agent_recover_flow` in ``hosted_api``) were missed — a session-authed
+#: management lockout and a key-recovery lockout under drift, both green in tests
+#: because no test drifts those two sites. So the ladder is now declared ONCE
+#: here and every call site passes ``list(_ORG_ADDITIVE_TIERS)``: a future
+#: additive column cannot be added to the select without landing in this tuple,
+#: and a call site cannot spell a subset by accident.
+_ORG_ADDITIVE_TIERS: tuple[list[str], ...] = (
+    _ORG_ADDITIVE_STORAGE_NOTICE_TIER,   # 20261120000001
+    _ORG_ADDITIVE_ONBOARDING_TIER,       # 20260907000001
+    _ORG_ADDITIVE_2040_TIER,             # 20260830000001
+    _ORG_ADDITIVE_IMPORT_TIER,           # 20260817000001
+    _ORG_ADDITIVE_DKL_TIER,              # 20260813000005
+    _ORG_ADDITIVE_0015_TIER,             # 0015
+    _ORG_ADDITIVE_BILLING_TIER,          # 0012 — OLDER than 0015, dropped LAST
+)
 
 # Combined quota read (primary query) — the healthy path stays ONE round-trip.
 _QUOTA_SELECT = _ORG_BASE_SELECT + _ORG_ADDITIVE_SELECT
@@ -868,8 +910,11 @@ def _orgs_row_fail_soft(cp, org_id: str, *, select: list[str],
     """Orgs row with fail-soft additive columns (#1096).
 
     Primary query selects base+additive (one round-trip). When it raises —
-    a missing additive column → PostgREST HTTP 400 (PGRST204 per the
-    error reference; the error-blind seam discards the body) — retry
+    a missing additive column → PostgREST HTTP 400, whose body carries EITHER
+    ``PGRST204`` (a column missing from its schema cache) OR PostgreSQL's own
+    ``42703``; the reference documents both shapes and the error-blind seam
+    discards the body, so which one a given read sees is deliberately NOT
+    claimed — retry
     progressively dropping the additive TIERS (newest migration first:
     tier[0] dropped first), padding the dropped tier's fields to safe
     defaults. Tiered so a schema missing only the NEWEST additive
@@ -1054,6 +1099,16 @@ def resolve_api_key(cp, token: str) -> dict | None:
         scopes = row.get("scopes") or []
         delegation_depth = row.get("delegation_depth")
         created_by_key_id = row.get("created_by_key_id")
+        # #8694: a DELEGATED key is authorized by inheritance, so an ancestor
+        # that is revoked (or attests nothing) takes this branch down WITH it
+        # — at RESOLUTION, not merely out of a listing. This is the gate that
+        # makes every revoke path cascade, and REST ``get_current_org`` + MCP
+        # ``OrgResolutionMiddleware`` both resolve through this function, so a
+        # single check closes both lanes. A directly-minted key has a NULL
+        # lineage and pays no extra round-trip.
+        if created_by_key_id is not None and not key_lineage_live(
+                cp, created_by_key_id):
+            return None
         # D2 (epic key model): legacy full-access = owner-minted (deleg NULL)
         # with an empty allowlist — every pre-C1 key matches (E2E-5 zero
         # migration); a MINTED key (deleg=0) with empty scopes is a no-op
@@ -1071,10 +1126,7 @@ def resolve_api_key(cp, token: str) -> dict | None:
 
     org_row = _orgs_row_fail_soft(
         cp, org_id, select=_QUOTA_SELECT,
-        additive_tiers=[_ORG_ADDITIVE_2040_TIER,
-                         _ORG_ADDITIVE_IMPORT_TIER,
-                         _ORG_ADDITIVE_DKL_TIER, _ORG_ADDITIVE_0015_TIER,
-                         _ORG_ADDITIVE_BILLING_TIER])
+        additive_tiers=list(_ORG_ADDITIVE_TIERS))
     if org_row is None:
         # Key's org vanished — fail closed (401), never authenticate.
         return None
@@ -1516,11 +1568,7 @@ def org_by_id(cp, org_id: str) -> dict | None:
                 "backup_enabled", "backup_latest_at", "backup_restored_at",
                 "created_at", "deleted_at", "grace_hours"]
             + _ORG_ADDITIVE_SELECT,
-        additive_tiers=[_ORG_ADDITIVE_ONBOARDING_TIER,  # newest migration first
-                         _ORG_ADDITIVE_2040_TIER,
-                         _ORG_ADDITIVE_IMPORT_TIER,
-                         _ORG_ADDITIVE_DKL_TIER, _ORG_ADDITIVE_0015_TIER,
-                         _ORG_ADDITIVE_BILLING_TIER])
+        additive_tiers=list(_ORG_ADDITIVE_TIERS))
 
 
 # ── Session-key mint writes (E2E-2 round-trip: mint → api_keys → resolve) ──
@@ -1559,14 +1607,216 @@ def insert_api_key(cp, row: dict) -> None:
     cp.query("api_keys", method="POST", json_body=row)
 
 
-def revoke_api_key(cp, key_id: str, now: str | None = None) -> None:
-    """Set revoked_at on an api_keys row (recovery-cap auto-revoke)."""
+# ── #8694: delegated-key LINEAGE — liveness at resolve + cascade at revoke ──
+#
+# A ``deleg=0`` child key is minted FROM a live caller key: the mint records
+# ``created_by_key_id`` (see ``hosted_api._mint_key``), and that column is the
+# join key every reader already carries. Until #8694 NOTHING on the resolution
+# path consulted those ancestors, so a delegated child was authorized by its
+# OWN row alone: an owner could revoke a compromised ``keys:manage`` parent and
+# every credential it had handed out kept authenticating indefinitely.
+#
+# The fix is two halves, and the RESOLVE half is the load-bearing one:
+#
+#   * :func:`key_lineage_live` is called from ``resolve_api_key`` (the SAME
+#     function REST ``get_current_org`` and MCP ``OrgResolutionMiddleware``
+#     both resolve through) and fails closed on the first ancestor that is
+#     revoked, unresolvable, or beyond ``KEY_LINEAGE_MAX_DEPTH``. Enforcing it
+#     AT RESOLUTION is what makes EVERY revoke path cascade — including the
+#     ones that grow no stamp of their own (graph-delete, the recovery-cap
+#     auto-revoke, an out-of-band UPDATE).
+#   * :func:`revoke_key_descendants` stamps the descendants' own
+#     ``revoked_at`` so ``GET /v1/team/keys``, the key counts and the dashboards
+#     read truthfully. A STAMP ALONE WOULD NOT BE A FIX: it leaves a resolve
+#     window between the two writes, and it only covers the revoke paths that
+#     remember to call it.
+
+
+def key_lineage_live(cp, parent_key_id: str | None) -> bool:
+    """#8694: is this key's DELEGATION LINEAGE still live?
+
+    Walks ``created_by_key_id`` upward from ``parent_key_id`` and returns False
+    as soon as an ancestor cannot be shown live. ``None`` (a directly-minted
+    key — session mint, owner-class mint, or a pre-C1 node with no lineage) is
+    TRIVIALLY live: no lineage means no inherited authority, so the #8694 gate
+    is a no-op for it (acceptance: "No behaviour change for a child whose
+    lineage is NULL").
+
+    Fail-closed on all three unattested cases, on purpose:
+
+      * **revoked ancestor** — the defect this fixes.
+      * **ancestor row missing** — the child claims an authority that does not
+        exist (row purged, hand-seeded lineage). A delegation we cannot verify
+        is not a delegation we can honour; the caller re-mints in one call.
+      * **cycle / depth exceeded** — a corrupt chain must not loop, and must
+        not be read as "no revoked ancestor found".
+
+    Deliberately narrow: only ``revoked_at`` is consulted. ``enabled`` /
+    ``expires_at`` / scope narrowing on the ancestor are DIFFERENT questions
+    (the #8692 permission vocabulary); widening this predicate silently would
+    be a behaviour change nobody ruled on.
+    """
+    from tortoise.auth import KEY_LINEAGE_MAX_DEPTH
+
+    seen: set[str] = set()
+    current = parent_key_id
+    depth = 0
+    while current:
+        if current in seen or depth >= KEY_LINEAGE_MAX_DEPTH:
+            return False
+        seen.add(current)
+        depth += 1
+        # ⛔ REUSE the by-id reader instead of a hand-rolled SELECT: the two
+        # facts this walk needs (``revoked_at`` + ``created_by_key_id``) are
+        # two of the columns ``api_key_by_id`` already projects, and ONE reader
+        # means a column added for one caller cannot be forgotten in the other.
+        row = api_key_by_id(cp, current)
+        if row is None or row.get("revoked_at") is not None:
+            return False
+        current = row.get("created_by_key_id")
+    return True
+
+
+def _stamp_key_revoked(cp, key_id: str, stamp: str) -> None:
+    """#8694: the ONE unconditional ``revoked_at`` stamp on a single row.
+
+    Shared by :func:`revoke_api_key` (the row the caller named) and
+    :func:`revoke_key_descendants` (each descendant the cascade found), so a
+    child is stamped by exactly the statement that stamps its parent — there is
+    no second spelling of the write that a later column change could miss.
+    Unconditional on purpose: the parent leg is the idempotent revoke, whose
+    contract is "this row is revoked when I return", not a claim.
+    """
     cp.query(
         "api_keys",
         method="PATCH",
         filters=[("id", "eq", key_id)],
-        json_body={"revoked_at": now or datetime.now(timezone.utc).isoformat()},  # noqa: UP017
+        json_body={"revoked_at": stamp},
     )
+
+
+def revoke_key_descendants(cp, key_id: str, now: str | None = None) -> list[str]:
+    """#8694: stamp ``revoked_at`` on every DELEGATED DESCENDANT of ``key_id``.
+
+    Returns the ids stamped, so the caller can put the cascade COUNT in its
+    audit event ("one audit event naming the cascade count") instead of leaving
+    the blast radius reconstructible only from the child rows.
+
+    ⛔ ONE read of the org's key table builds the whole tree in memory
+    (``org_api_keys`` — the reader the dashboard already uses, which projects
+    both ``created_by_key_id`` and ``revoked_at``). A recursive filtered PATCH
+    per level would be N round-trips to answer a question the org row already
+    answers once, and it would need a second PATCH spelling of
+    :func:`_stamp_key_revoked`.
+
+    Breadth-first and bounded by ``KEY_LINEAGE_MAX_DEPTH`` — written for depths
+    > 0 even though one level exists today, so a future change that lets a
+    child delegate onward cannot leave grandchildren live behind a revoked
+    grandparent. An id is stamped at most once, so a cyclic chain (which no
+    mint produces) terminates instead of looping, and re-running this is free
+    because an already-revoked descendant is skipped.
+    """
+    from tortoise.auth import KEY_LINEAGE_MAX_DEPTH
+
+    stamp = now or datetime.now(timezone.utc).isoformat()  # noqa: UP017
+    row = api_key_by_id(cp, key_id)
+    if row is None:
+        return []  # nothing to cascade from: the caller's own row is gone
+    children: dict[str, list[str]] = {}
+    live: dict[str, bool] = {}
+    for r in org_api_keys(cp, row["org_id"]):
+        parent = r.get("created_by_key_id")
+        if parent:
+            children.setdefault(parent, []).append(r["id"])
+        live[r["id"]] = r.get("revoked_at") is None
+    stamped: list[str] = []
+    seen = {key_id}
+    frontier = [key_id]
+    depth = 0
+    while frontier and depth < KEY_LINEAGE_MAX_DEPTH:
+        depth += 1
+        nxt = [
+            child
+            for parent in frontier
+            for child in children.get(parent, ())
+            if child not in seen
+        ]
+        seen |= set(nxt)
+        for child in nxt:
+            if live.get(child):
+                _stamp_key_revoked(cp, child, stamp)
+                stamped.append(child)
+        frontier = nxt
+    return stamped
+
+
+def revoke_api_key(cp, key_id: str, now: str | None = None) -> list[str] | None:
+    """Set revoked_at on an api_keys row (recovery-cap auto-revoke).
+
+    #8694: revocation CASCADES — the row's delegated descendants are stamped in
+    the same call, and the ids are returned so a caller can audit the blast
+    radius. The cascade lives on this low-level primitive (not on one endpoint)
+    on purpose: a caller that goes through this primitive (or through
+    :func:`claim_api_key_revocation`, its claiming twin) cannot forget the
+    cascade. The registry lane has its own twins — ``_apikey_revoke`` in
+    ``sdk.py`` and ``_claim_key_revocation`` in ``hosted_api.py`` — and the REST
+    DELETE door carries an arm per lane.
+
+    ⛔ THIS IS NOT A COVERAGE GUARANTEE — a CENSUS, never a proof: the per-key
+    writers MEASURED are below, plus the one RESTORE that leans on the
+    no-cascade; a delegated child of a non-cascading revoke keeps
+    ``revoked_at IS NULL`` (an INVENTORY lie, not an authority hole —
+    ``key_lineage_live`` is the load-bearing half):
+      Python — ``hosted_api.py`` ``SET k.revoked_at``: the ``session_key``
+        recovery-cap claim, the ``session_key`` rotate branch, the REGISTRY arm
+        of the bootstrap-expiry sweep, and ``_force_revoke_key_row``'s REGISTRY
+        arm via ``sdk._registry_stamp_revoked`` (its Supabase arm DOES cascade);
+        ``sdk.py``: the key-cap eviction on mint, which has NO restore — the one
+        compensating ``SET k.revoked_at = NULL`` is the ``session_key``
+        recovery-cap RESTORE, correct only because that revoke cannot cascade.
+      SQL RPC — ``supabase/migrations/*_api_key_mint_serialization.sql``
+        (``session_key_mint``'s cap eviction) and
+        ``*_recover_team_key_expiry.sql`` (``recover_team_key``'s): pure SQL.
+    (ORG-WIDE, hence child-safe: ``revoke_org_api_keys`` here and
+    ``_soft_delete_registry_org`` in ``hosted_api.py`` stamp every live key of the org.)
+    Treat the list as a census of what was measured, not as a proof of
+    exhaustiveness — adding a writer makes it incomplete by construction.
+    Routing these through the same primitive is the follow-up.
+
+    The load-bearing half is still :func:`key_lineage_live` at resolution —
+    a stamp only keeps the INVENTORY truthful.
+
+    ⛔ NOT every revoke DOOR reaches this function: the SDK's ``revoke_key``
+    (supabase arm) and ``_apikey_revoke`` (registry arm) answer ``already: true``
+    on a row that is already revoked and return BEFORE the stamp, so a parent
+    revoked before this rule existed is converged only through the REST DELETE
+    lane (``hosted_api.revoke_api_key``), which re-sweeps on its already-revoked
+    arm. Those arms are no-ops for INVENTORY; authority does not depend on them,
+    because resolution refuses the children of a dead ancestor anyway.
+    """
+    stamp = now or datetime.now(timezone.utc).isoformat()  # noqa: UP017
+    _stamp_key_revoked(cp, key_id, stamp)
+    # ⛔ BEST-EFFORT ON PURPOSE (the same choice as :func:`claim_api_key_revocation`,
+    # and for the same reason). The stamp above IS the revoke; the sweep only
+    # keeps the descendants' inventory truthful, and resolution is the
+    # load-bearing half. Letting a sweep failure escape would answer 500 to a
+    # caller about a row this very call just revoked, and a retry would then
+    # reply `already: true` — an operator told "could not revoke" holding a
+    # revoke that in fact happened.
+    #
+    # ⛔ On a swallowed failure this returns **None**, never `[]`: an empty list
+    # is the FACT "nothing was delegated", a failed sweep is the DIFFERENT fact
+    # "unknown", and a caller writing an audit trail must not record the first
+    # when it means the second.
+    try:
+        return revoke_key_descendants(cp, key_id, stamp)
+    except Exception:
+        _logger.exception(
+            "#8694: the revoke cascade for %s failed AFTER the stamp — the row "
+            "is revoked and the revoke stands; the descendants' inventory stamp "
+            "is stale (resolution still refuses them)",
+            key_id)
+        return None
 
 
 def claim_api_key_revocation(cp, key_id: str, now: str | None = None) -> bool:
@@ -1585,14 +1835,47 @@ def claim_api_key_revocation(cp, key_id: str, now: str | None = None) -> bool:
     whereas a rotate must be able to tell "I released this slot" from "someone
     else already did", so the loser can compensate and refuse. Never raises on
     a lost claim (only on a real transport failure, via the seam).
+
+    ⛔ The CLAIM is the single statement above; #8694's descendant sweep follows
+    it and is BEST-EFFORT (the ``try`` below). The two are deliberately not one
+    verdict: the claim decides ownership of the slot, while the sweep only keeps
+    the descendants' INVENTORY stamp truthful (authority is resolution's,
+    ``key_lineage_live``). A sweep failure therefore must never surface as a
+    LOST claim — that would make a rotate roll back a good replacement and 409
+    over a row this very call revoked.
     """
+    stamp = now or datetime.now(timezone.utc).isoformat()  # noqa: UP017
     updated = cp.query(
         "api_keys",
         select=["id"],
         method="PATCH",
         filters=[("id", "eq", key_id), ("revoked_at", "is", None)],
-        json_body={"revoked_at": now or datetime.now(timezone.utc).isoformat()},  # noqa: UP017
+        json_body={"revoked_at": stamp},
     )
+    if updated:
+        # #8694: the claimant's victory cascades — a rotate (the primitive's
+        # only caller) destroys a credential, so whatever that credential had
+        # delegated dies with it. The WINNER only: the loser must not stamp
+        # anything it did not release.
+        #
+        # ⛔ BEST-EFFORT ON PURPOSE, and this is NOT the same choice as
+        # `revoke_api_key`. The claim's verdict is already decided by the PATCH
+        # above; the cascade only keeps the INVENTORY truthful (resolution is
+        # the load-bearing half — `key_lineage_live`). Letting a cascade raise
+        # escape this function would tell the caller "you LOST the claim"
+        # about a row this very call just revoked, and the rotate would then
+        # roll back its (good) replacement and 409 — leaving a key-auth caller
+        # with NO usable credential, the one thing the create-first contract
+        # forbids. A transient read failure on the cascade must not be able to
+        # do that.
+        try:
+            revoke_key_descendants(cp, key_id, stamp)
+        except Exception:
+            _logger.exception(
+                "#8694: the revoke cascade for %s failed AFTER the claim — the "
+                "row is revoked and the claim stands; the descendants' "
+                "inventory stamp is stale (resolution still refuses them)",
+                key_id)
     return bool(updated)
 
 # ── #1879: durable multi-worker mint serialization ────────────────────────
@@ -2491,7 +2774,7 @@ def set_org_onboarding_email_sent(cp, org_id: str) -> bool:
     NULL (return=representation). True only when THIS call performed the
     stamp (one row updated) — a marker already set (concurrent provision /
     replay raced us) returns False and the provider Idempotency-Key
-    ``onboarding:{org_id}`` collapsed the duplicate send."""
+    ``onboarding:{org_id}`` collapsed the duplicate send, bounded by that key's 24 h window."""
     rows = cp.query(
         "organizations",
         select=["id"],
@@ -2500,6 +2783,99 @@ def set_org_onboarding_email_sent(cp, org_id: str) -> bool:
         method="PATCH",
         json_body={"onboarding_email_sent_at":
                    datetime.now(timezone.utc).isoformat()},  # noqa: UP017
+    )
+    return bool(rows)
+
+
+# ── #13998 capacity-notice high-water mark (migration 20261120000001) ──────
+#
+# The durable "exactly one send per threshold per account, ever" ledger for the
+# 80 %/100 % capacity notices (`tortoise/capacity_notice.py`). ONE integer
+# column holding the HIGHEST threshold ever notified, not one column per
+# threshold: two independent markers let a lagging 80 % pass email "at 80 %"
+# AFTER a 100 % notice went out. A high-water mark makes the legal send
+# `threshold > mark` and the sequence monotone by construction.
+
+def org_storage_notice_pct(cp, org_id: str) -> int | None:
+    """The highest capacity-notice threshold already sent for this account.
+
+    ``None`` means NO NOTICE HAS BEEN SENT — and also covers an org row that
+    does not exist, and a value that is not an integer. None of those are
+    distinguished on purpose: every caller enumerates orgs from the table
+    itself, so a missing row is not a state a caller can be in, and returning a
+    sentinel for it would invite a caller to branch on a case that cannot
+    occur; an unparseable figure is read as NO MARK because a re-send is the
+    safe direction (the provider Idempotency-Key collapses the duplicate inside
+    its 24 h window).
+
+    ⛔ A row whose COLUMN is missing (one migration behind) does NOT read as
+    ``None`` — it RAISES. ``cp.query`` raises ``RuntimeError`` on any status
+    ≥ 300, and PostgREST answers an unknown column with HTTP 400 carrying one of
+    TWO documented body shapes: ``PGRST204`` ("the column specified in the
+    ``columns`` query parameter is not found") or PostgreSQL's own ``42703``
+    forwarded as a 400. WHICH one a ``select=`` rejection carries is neither
+    stated by the reference for ``select=`` nor observable here — this seam
+    renders only the status and discards the body — so it is not claimed, and an
+    earlier cut of this line concluded that ``42703`` "is the shape it would
+    see" (#14038 fix lane, after the review's R2: an unmeasured vendor
+    attribution, the same class the review found in the sentence it replaced). That is
+    deliberate, not an oversight: the mark is the LEDGER, and an unreadable
+    ledger must FAIL CLOSED (the caller reports ``notice-mark-unavailable``)
+    rather than read as “never notified”, which would re-send the one-shot
+    notice every interval forever — ``capacity_notice`` states the same rule at
+    its ``_ACCOUNT_DRIFT_SOFT`` block, which lists the columns whose absence may
+    DEGRADE and DELIBERATELY excludes this one. This reader therefore carries NO
+    ladder (it is
+    not an additive tier): the fail-soft half is the CALLER's
+    ``try``/``except`` around the pre-send re-read, not this function's.
+    """
+    rows = cp.query(
+        "organizations", select=["storage_notice_pct"],
+        filters=[("id", "eq", org_id)],
+    )
+    if not rows:
+        return None
+    value = rows[0].get("storage_notice_pct")
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        # An unreadable figure is NO MARK, and a re-send is the direction that is
+        # safe: the provider Idempotency-Key collapses the duplicate within its
+        # 24 h window, and a customer receiving one extra capacity notice is a far
+        # smaller harm than a mark that silently suppresses every future notice.
+        return None
+
+
+def set_org_storage_notice_pct(cp, org_id: str, pct: int,
+                               *, previous: int | None) -> bool:
+    """Rowcount-gated compare-and-swap of the capacity-notice mark (#13998).
+
+    TRUE only when THIS call moved the mark: the PATCH carries the value the
+    caller READ (``previous``) as its guard, so a concurrent pass holding a
+    stale view cannot stamp over a newer one, and two passes that both saw
+    ``None`` cannot both claim the same first send.
+
+    ⛔ SEND-THEN-STAMP (the #2406 posture, mirrored): the caller stamps only
+    after the provider ACCEPTS, so a failed send stays retryable. The crash
+    window between accept and stamp is covered by the provider Idempotency-Key
+    ``capacity-notice:{org_id}:{pct}``, inside its 24 h window and not beyond it.
+
+    ⛔ MONOTONE: a stamp may never LOWER the mark. The guard already makes that
+    unreachable (a lower threshold only reaches here when it is above the value
+    it read), and the explicit comparison below keeps it true if a future caller
+    arrives with a different read order.
+    """
+    if previous is not None and int(pct) <= int(previous):
+        return False
+    guard: tuple[str, str, object] = (
+        ("storage_notice_pct", "is", None) if previous is None
+        else ("storage_notice_pct", "eq", int(previous)))
+    rows = cp.query(
+        "organizations",
+        select=["id"],
+        filters=[("id", "eq", org_id), guard],
+        method="PATCH",
+        json_body={"storage_notice_pct": int(pct)},
     )
     return bool(rows)
 
@@ -3711,10 +4087,12 @@ def owned_org_replay(cp, org_id: str, user_id: str) -> dict | None:
     retryable 429 and reaches the replay once the window passes — pinned by
     ``test_rate_limited_retry_still_429_before_the_replay``.)
 
-    The MCP surface (``mcp_server.tortoise_org_create``) has the same
-    bounded-abandon vs non-idempotent-create shape; it is stdio-only, declares
+    The MCP surface (``mcp_server.tortoise_org_create``) had the same
+    bounded-abandon vs non-idempotent-create shape; it was stdio-only, declared
     ``idempotentHint=false`` and is out of this change's scope — recorded on
-    #7677 as a bounded sibling.
+    #7677 as a bounded sibling. ⛔ That door is now GONE: #11609 lane P12 archived
+    it (account tenancy is not on the MCP, settled 2026-09-22), so this path is
+    the only remaining creator and the sibling note is history, not a roadmap.
     """
     row = org_by_id(cp, org_id)
     if row is None:
@@ -4184,6 +4562,109 @@ def insert_graph(cp, row: dict) -> None:
     cp.query("graphs", method="POST", json_body=row)
 
 
+def _arming_remedy_for_log(org_id: str) -> str:
+    """The arming remedy, for a log line that must NEVER raise (#14610 review F1).
+
+    The ONE home of the command text is
+    :func:`tortoise.record_writer.uncut_graph_remedy`, and this module keeps the
+    record seam LAZY on purpose — so that name cannot be bound by the ``try``
+    whose failure is being reported: a ``from X import Y`` inside a function makes
+    ``Y`` LOCAL, and when ``X`` is the thing that failed to import, ``Y`` is
+    unbound and the handler raises ``UnboundLocalError`` while BUILDING its
+    message. That is the ONE failure this handler exists for, so the fallback
+    below is the difference between a loud uncut row and an exception that
+    :func:`_mint_default_graph_row_best_effort` swallows into a false "row NOT
+    minted" (and a suppression window for the org).
+
+    ⛔ The literal is duplicated only where the seam cannot be read AT ALL, and
+    the duplication cannot drift: `tests/test_14582_creation_hook.py` asserts it
+    is byte-for-byte :func:`record_writer.uncut_graph_remedy`'s own output.
+    """
+    try:
+        from tortoise.record_writer import uncut_graph_remedy
+
+        return uncut_graph_remedy(org_id)
+    except Exception:  # noqa: BLE001, RUF100
+        return (f"`tools/record_allocator_cli.py backfill --org-id {org_id} --arm "
+                f"--acknowledge-cutover`")
+
+
+def _provision_default_graph_record(org_id: str, graph_id: str) -> None:
+    """#14582 — the CREATION HOOK for the org's `kind='default'` graph row.
+
+    Called at every arm of :func:`ensure_default_graph_row` that yields a row id:
+    the active-row short-circuit, the mint, and the convergent adopt. ⛔ ALL
+    THREE, deliberately — the short-circuit is not just an optimisation here: a
+    (re-)provision of an org whose default row already exists is the path that
+    re-runs this hook over a row it did not mint. `provision_graph_record` is
+    idempotent (`active` ⇒ no-op), so the repeat costs one scoped read.
+
+    ⛔ AND TWO MORE DOORS MINT THIS SAME ROW ON DEMAND, so they call this hook
+    too: :func:`set_graph_name` and :func:`set_graph_recording` create a
+    `kind='default'` row when the org has none (a rename or a recording toggle is
+    a plausible FIRST write), and neither is reachable from
+    :func:`ensure_default_graph_row`. Their PATCH arms do NOT call it — a row
+    that already exists is `backfill`/`sweep`'s population (see the scope note
+    below).
+
+    ⛔ AND IT IS **NOT** A SELF-HEAL FOR A PRE-EXISTING GRAPH (#14624 review
+    ISSUE 2; an earlier revision of this docstring claimed it was, and that
+    sentence is the one a maintainer reads when deciding whether the
+    pre-existing population needs `backfill` at all). The reachability, read off
+    the tree: :func:`ensure_default_graph_row`'s only production caller is
+    :func:`_mint_default_graph_row_best_effort`, and the credential resolvers'
+    one home :func:`default_graph_for_credential` returns a PRESENT row's id at
+    its own short-circuit **without** calling the mint. So an org whose default
+    graph was missed — the hook failed, or the graph predates it; both have the
+    ROW and lack the cursor row — is **not** reached here by its next
+    authenticated request. Its remedy is `tools/record_allocator_cli.py
+    backfill --arm --acknowledge-cutover` (or `sweep`), which is what that CLI's
+    own cutover text says and what `/health`'s `record.armed_but_uncut` entry
+    names — ⛔ NOT a bare `backfill`, which only SEEDS the row and (a `seeded` row
+    allocating nothing) leaves the graph red (#14610 review F1). The population this
+    arm DOES cover is a re-provision (every provisioning wrapper —
+    :func:`provision_org`, :func:`provision_org_with_token`, agent signup, the
+    onboarding sub-org and the checkout replay — calls
+    :func:`_mint_default_graph_row_best_effort`) and the race in
+    which the row appears after the credential path's miss read.
+
+    ⛔ WHEN IT DOES RUN OVER A PRE-EXISTING GRAPH — the re-provision and the race
+    above — the floor is not this caller's business: the SHORT-CIRCUIT arm can
+    select a graph that already exists and may carry a journal this hook never
+    accounted for. The hook derives its floor from
+    `record_allocator.JOURNAL_COUNT_SQL` in the same tenant-scoped transaction, so
+    a graph with journal lines `1..N` seeds to `N` — the count is how many
+    positions already exist. A hard-coded `0` here would refuse exactly the
+    pre-existing population this arm can select (`SeedRefused(reason="divergence")`,
+    with text claiming the record holds positions the journal cannot reproduce,
+    which is false for a healthy pre-existing graph).
+
+    ⛔ BEST-EFFORT, and this one is not even a choice: this function's caller
+    (`_mint_default_graph_row_best_effort`) exists because `#10025` F1 forbids
+    failing the caller — the provisioning RPC's own data-plane graph is already
+    committed, and an agent-signup's plaintext key exists only in the response a
+    raise would replace with a 500. So a record fault here is LOGGED and made
+    VISIBLE (`/health` `record.armed_but_uncut`, and the arming remedy), never
+    raised.
+    """
+    # ⛔ THE HANDLER CANNOT NAME A BINDING THIS `try` ESTABLISHES (#14610 review
+    # F1): the import below is the thing that fails on the arm this handler exists
+    # for, so the remedy text comes from `_arming_remedy_for_log`, which re-reads
+    # the seam and falls back to a pinned literal. Both names used by the handler
+    # are defined before it.
+    try:
+        from tortoise.record_writer import provision_graph_record
+
+        provision_graph_record(org_id=org_id, graph_id=graph_id)
+    except Exception:
+        _logger.error(
+            "the default graph row %s (%s) exists but its record cursor could "
+            "NOT be provisioned (the record seam is unimportable, or the "
+            "provision itself failed) — every record this org writes is refused "
+            "until its row is ARMED: run %s",
+            graph_id, org_id, _arming_remedy_for_log(org_id), exc_info=True)
+
+
 def ensure_default_graph_row(cp, org_id: str,
                             graph_name: str | None = None) -> str | None:
     """Idempotently ensure the org's ``kind='default'`` graphs row (#10025).
@@ -4267,6 +4748,16 @@ def ensure_default_graph_row(cp, org_id: str,
         # IS an active row, while any OTHER value leaves the org unnamed, which
         # is exactly how the migration's `status = 'active'` guard reads it.
         if (row.get("status") or "active") == "active" and row.get("id"):
+            # #14582: the short-circuit arm — a PRESENT default row returns here
+            # without re-running the creation door, because the credential
+            # resolvers reach this function only on their MISS path (see the
+            # docstring: a graph that predates the hook is NOT healed by its next
+            # authenticated request, and `record_allocator_cli.py backfill` is its
+            # remedy). The hook call below therefore fires on the two routes the
+            # docstring names — a re-provision of the default row, and the race in
+            # which the row appears after the credential path's miss read — and it
+            # is idempotent when the record is already `active`.
+            _provision_default_graph_record(org_id, row["id"])
             return row["id"]
     if cp.query("graphs", select=["id"],
                 filters=[("org_id", "eq", org_id),
@@ -4348,8 +4839,14 @@ def ensure_default_graph_row(cp, org_id: str,
             raise insert_error from None
         for row in rows or []:
             if (row.get("status") or "active") == "active" and row.get("id"):
+                # #14582: the CONVERGENT ADOPT arm mints no row of its own — it
+                # adopts the winner's — so the hook runs for the id that
+                # actually became durable, not for the one this call invented.
+                _provision_default_graph_record(org_id, row["id"])
                 return row["id"]
         raise
+    # #14582: the MINT arm — this call created the row, so it owns provisioning.
+    _provision_default_graph_record(org_id, graph_id)
     return graph_id
 
 
@@ -4756,6 +5253,21 @@ def set_graph_name(cp, org_id: str, graph_id: str, name: str) -> bool:
             )
             return True
         raise
+    # ⛔ THE MINT IS A CREATION DOOR, SO IT CALLS THE HOOK (#14624 review — the
+    # finding carried from #14610). Reaching here means the POST above CREATED a
+    # `kind='default'` graphs row; without this call that row is born UNCUT —
+    # `write_live_record` is fail-soft by contract, so every record the graph
+    # writes is refused `cursor_not_active` while nothing reds, and the loss only
+    # surfaces at a rebuild. A rename is a plausible FIRST write for an org (the
+    # default row is created on demand here), so this is a real door, not a
+    # corner.
+    #
+    # ⛔ ONLY THE MINTING ARM. The two PATCH arms above write to a row that
+    # already existed; a graph whose default row exists and lacks a cursor row is
+    # `backfill`/`sweep`'s population, deliberately OUTSIDE the hook's scope
+    # (`docs/plans/2026-11-15-issue-12894-storage-shape.md` §A8.3.13's scope
+    # note), and `_provision_default_graph_record` states the same split.
+    _provision_default_graph_record(org_id, gid)
     return True
 
 
@@ -4849,6 +5361,17 @@ def set_graph_recording(cp, org_id: str, graph_id: str,
             )
             return True
         raise
+    # ⛔ THE MINT IS A CREATION DOOR, SO IT CALLS THE HOOK (#14624 review — the
+    # finding carried from #14610). Same defect as `set_graph_name`'s mint arm,
+    # same consequence: the `kind='default'` row this POST just created is born
+    # UNCUT, so `write_live_record` (fail-soft) refuses every record for it while
+    # reporting success and `/health` stays green until a rebuild finds nothing.
+    # A `set_graph_recording` on a pristine org is a ONE-CLICK first write, which
+    # is why this path, not just the provisioning RPC, needed the hook.
+    #
+    # ⛔ ONLY THE MINTING ARM — the PATCH arms above write to a pre-existing row,
+    # which is `backfill`/`sweep`'s population (§A8.3.13's scope note).
+    _provision_default_graph_record(org_id, gid)
     return True
 
 

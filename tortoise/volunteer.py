@@ -40,8 +40,10 @@ Contract invariants honored here (plan §3.2.3 / §5.4 / §5.6 / §6.8):
   flagged ``superseded`` (status + "see what changed" dig-deeper pointer).
 * **EP confidence + contentiousness participate in the gate** — the gate
   reads the canonical persisted posterior mean (α/(α+β), single-node reads,
-  never full propagation); contested-but-relevant states get a bounded boost
-  (documented on ``_eligible``); contested flags ride flag-first on output.
+  never full propagation); a contested-but-relevant state is admitted by a
+  SECOND, MEAN-FREE rule beside the floor rather than by a discount off it
+  (documented on ``_eligible`` — #14857); contested flags ride flag-first on
+  output.
 * **Zero LLM on the hot path** — graph reads only; no provider key required.
 * **Stateless + deterministic** — pure function of the window/args; the same
   input yields the same output and performs ZERO graph writes (re-POST with
@@ -61,6 +63,12 @@ import logging
 import re
 
 from .live import TERMINAL_EXCLUDED_STATUSES
+from .recall_neighborhood import (
+    excerpt_from_hit,
+    neighborhood,
+    render_pointer_lines,
+    trim_to_budget,
+)
 from .why import assemble_why_blocks
 
 logger = logging.getLogger(__name__)
@@ -78,14 +86,14 @@ MAX_POINTERS_CAP = 5
 DEFAULT_MAX_POINTERS = 3
 DEFAULT_MIN_CONFIDENCE = 0.7
 BLOCK_MAX_BYTES = 8 * 1024
-# A FLOOR for the contested-relevance boost in `_eligible` (0.5), never an
-# absent-belief value. #11702 deleted the "repo convention" this constant used
-# to name: an unmeasured claim answers ``confidence_mean: None`` (state
-# ``absent``), and substituting a Beta(1,1) mean for it is the defect that
-# issue removes — see ``ranking.py``'s note where its own copy was deleted.
-# This 0.5 only bounds how far below the caller's floor a CONFLICT-RELEVANT
-# claim may sit while still being boosted; it is compared against a real mean.
-NEUTRAL_CONFIDENCE = 0.5
+# #14857: the contested-relevance boost used to bound itself 0.1 under the
+# caller's floor via a ``NEUTRAL_CONFIDENCE`` 0.5 constant (deleted with that
+# arithmetic). A floor ANCHORED to the caller's ``min_confidence`` can never
+# reach the band the boost exists for — a birth-contested claim sits 0.21-0.27
+# BELOW it — so the rule is mean-free now (see ``_eligible``'s
+# "Contentiousness" paragraph). ⛔ Do not reintroduce a mean term here; a
+# bounded boost reads as "safe" and silently re-closes the one case the
+# branch was built for.
 SNIPPET_MAX = 160               # privacy-safe synopses (ux-research ≤ 160 chars)
 RESOLVE_POOL_MIN = 8            # bounded resolve pool floor
 RESOLVE_POOL_MAX = 24           # bounded resolve pool cap (never unbounded)
@@ -198,6 +206,10 @@ def validate_request(
       - window must be a non-empty list of {role, content} turns
       - 1..1000 turns, serialized ≤ 15 KB (deterministic bound)
       - min_confidence ∈ [0, 1]; max_pointers int 1..5 (cap 5); why bool
+
+    ``min_confidence`` bounds SETTLED claims only: a window-touched claim that
+    is contested and carries an ACTIVE counterargument is admitted at any
+    measured mean, whatever this floor is set to (#14857) — see ``_eligible``.
     """
     if not isinstance(window, list) or not window:
         raise VolunteerValidationError(
@@ -420,11 +432,71 @@ def _eligible(block: dict, *, min_confidence: float,
     belief" — and one indexing ``ep["measured"]`` raises ``KeyError`` on the
     fallback entry.
 
-    Contentiousness participates: a CONTESTED state (persisted variance >
-    threshold) whose dispute the window actually touches may cross the floor
-    with a bounded boost (mean ≥ max(neutral, floor − 0.1)), so a live,
+    Contentiousness participates — as a SEPARATE ADMISSION, not a discount off
+    the caller's floor. A CONTESTED state (persisted variance > threshold) that
+    carries an ACTIVE counterargument (``conflicts.nands``) and whose dispute
+    the window actually touches is admitted at ANY measured mean, so a live,
     window-touched dispute is surfaced flag-first rather than silenced by a
-    pure belief floor. Balanced-coinflip disputes (mean ≈ 0.5) never fire.
+    pure belief floor.
+
+    ⛔ #14857: this used to be "floor − 0.1" (0.6 at the shipped 0.7 default),
+    and that arithmetic could not reach the ONE case it exists for. A
+    contradiction the write path has just detected leaves both points
+    contested FROM BIRTH, and contention's own down-weighting is what puts
+    their posterior at 0.33–0.39 (measured 2026-11-29: 0.3948 and 0.3294) —
+    0.21–0.27 BELOW the boosted floor. So the documented intent ("a live,
+    window-touched dispute is surfaced flag-first rather than silenced by a
+    pure belief floor") described a state no freshly-detected dispute could
+    reach, and a backtick-fenced demo loop ran "write silently, detect, and
+    then say nothing". The size of the discount was never the question: a
+    belief floor answers "is this claim well supported", and for a DISPUTE
+    that question is not the one worth asking — the dispute's own relevance is.
+    ``min_confidence`` therefore still governs every SETTLED claim, and the
+    dispute branch is a second, mean-free rule beside it — which means a caller
+    CANNOT opt out of dispute admission at any floor: a contested claim at mean
+    0.05 is admitted at ``min_confidence=1.0``. That is deliberate (the floor
+    answers a question a dispute does not pose) and it is pinned at floors
+    0.9/1.0 in ``tests/test_volunteer_contract.py``, and it is stated on the
+    request surface — see the note on ``VolunteerContextRequest`` in
+    ``hosted_api`` (#14857 review).
+
+    The counterargument requirement is what keeps the widened door honest: the
+    pointer's flag is literally "contested — read the counterargument", and
+    ``ep.contested`` is a VARIANCE test that a wobbly posterior with NOTHING
+    attacking it also passes (#11702's own false-flag class). A mean-free
+    admission over a variance-only state would have emitted that flag with no
+    counterargument to read.
+
+    ⛔ The requirement bounds THIS DOOR ONLY, and two consequences are stated
+    here because a reader will otherwise infer them wrongly:
+
+    - The mark itself is unchanged and still derives from ``contested`` alone
+      (``_pointer_flag``, plan §E2E-9 1a / #2385 item 1 — a contested belief
+      that rides the block unmarked reads as settled, so the mark may not be
+      conditional). A variance-only claim that clears the PLAIN floor can
+      therefore still print "read the counterargument" with zero NANDs; that
+      residual is the pre-existing mark-vs-words defect (#14893), not a
+      property of this admission, and it is NOT closed by the condition below.
+    - ``conflict_relevant`` is true when the window's tokens meet the
+      candidate's OWN content or its NANDs' content (stage 4). The candidate's
+      own tokens therefore COUNT — relevance does not require overlap with the
+      counterargument specifically — but retrieval alone does NOT imply it:
+      ``_significant_tokens`` is literal ≥4-char token overlap with no
+      stemming, so a dense/semantic hit whose text shares nothing literal with
+      the window is not relevant (``tests/test_volunteer_pipeline.py``'s
+      unrelated-window arm is exactly that shape). The test is NOT inert, and
+      it must keep being passed: it is what keeps an unrelated contested claim
+      silent. On this branch the OTHER load-bearing guard is the ACTIVE NAND.
+
+    ⛔ **This change is NOT monotone — it also REMOVES an admission.** Before
+    #14857 a variance-contested, NAND-LESS claim whose mean sat in
+    ``[max(NEUTRAL_CONFIDENCE, floor − 0.1), floor)`` was admitted (0.6–0.7 at the
+    shipped default; below a floor of 0.6 the removed rule's own 0.5 clamp is
+    what bounds it, so at floor 0.5 it removed nothing) and
+    printed the counterargument mark with no counterargument to read. It is now
+    silent, which is the same lie this branch exists to stop telling; the
+    contracted arm is pinned in ``tests/test_volunteer_contract.py``
+    (``test_the_counterargument_requirement_also_closes_the_old_boost_window``).
     """
     ep = (block or {}).get("ep") or {}
     # #11702: an ABSENT belief has no mean. This used to substitute the neutral
@@ -439,10 +511,54 @@ def _eligible(block: dict, *, min_confidence: float,
         mean = None
     if mean is not None and mean >= min_confidence:
         return True
-    if mean is not None and conflict_relevant and ep.get("contested"):
-        boost_floor = max(NEUTRAL_CONFIDENCE, min_confidence - 0.1)
-        return mean >= boost_floor
-    return False
+    return _admitted_dispute(block, mean=mean,
+                             conflict_relevant=conflict_relevant)
+
+
+def _admitted_dispute(block: dict, *, mean: float | None,
+                      conflict_relevant: bool) -> bool:
+    """#14857 — the dispute branch of the stage-4 gate: mean-free on purpose.
+
+    Four conditions, and each one is load-bearing (see ``_eligible``'s
+    "Contentiousness" paragraph for why none of them is belief-valued):
+
+    1. a MEASURED mean — an absent belief is not a dispute, and it clears no
+       floor at any threshold (#11702);
+    2. the window actually TOUCHES the dispute (``conflict_relevant``) — the
+       reflex stays silent on an unrelated dispute (read the caveat there: the
+       claim's own tokens satisfy it, so the NAND below is the real guard);
+    3. the block is CONTESTED (``ep.contested``, the persisted-variance test) —
+       a settled claim carrying a NAND is decided by ``min_confidence`` alone,
+       exactly as before #14857;
+    4. there is an ACTIVE counterargument (``conflicts.nands``) — the flag this
+       admission makes REACHABLE says "read the counterargument", so one must
+       exist.
+
+    ⛔ Condition 4 tests only that the row EXISTS — deliberately. A claim is
+    never its own counterargument, but that is the PRODUCER's guarantee, not
+    this gate's: the shape is real (``_supersede_point`` re-points the incident
+    NAND rows onto the successor, so an operator-NAND can resolve its INPUT
+    source to the target itself, measured at mean .375), and
+    ``_CONFLICTS_CYPHER`` refuses it with ``AND (id(src) IS NULL OR
+    id(src) <> id(n))`` — compared on INTERNAL node ids, because the coalesced
+    display identity is not unique (``live.EPISTEMIC_ID_KEYS``) and comparing on
+    it would drop a genuine counter-claim. A display-id check here would repeat
+    that mistake, so the guard lives in exactly one place.
+
+    Consequence, recorded rather than papered over: in that SUPERSEDED-pair
+    shape the successor has no distinct opponent left, so it is silent at every
+    floor ABOVE ITS OWN POSTERIOR (.375) — which is the shipped default. At or
+    below that posterior the PLAIN floor admits it and the mark prints with no
+    counterargument to read; that is the #14893 residual (a variance-only,
+    NAND-less contested claim), unchanged by this branch and left standing on
+    purpose rather than closed by conditioning the mark on a NAND. Making the
+    opposition survive supersession is #14894.
+    """
+    if mean is None or not conflict_relevant:
+        return False
+    if not ((block or {}).get("ep") or {}).get("contested"):
+        return False
+    return bool(((block or {}).get("conflicts") or {}).get("nands"))
 
 
 # Pointer-id / label helpers (deterministic, content-derived).
@@ -576,7 +692,8 @@ def _pointer_flag(cand: dict) -> str:
 
 
 def build_block(pointers: list[dict], surfaced: list[dict],
-                flags: list[str] | None = None) -> str:
+                flags: list[str] | None = None,
+                neighborhoods: dict[str, dict] | None = None) -> str:
     """Deterministic injectable markdown (§3.4 shape — gbrain ADAPT).
 
     Detect + point, never auto-dump bodies; the anti-hallucination
@@ -585,6 +702,12 @@ def build_block(pointers: list[dict], surfaced: list[dict],
     the pointer line (``flags``, one per pointer — see ``_pointer_flag``;
     plan §E2E-9 1a pins the ``block`` half, not only ``why``). Truncated
     deterministically to ≤ 8 KB.
+
+    ``neighborhoods`` (#14607) is the DEPTH half: for each pointer id, its
+    immediate relations with their predicates and the source excerpt it came
+    from. Absent or empty ⇒ the output is BYTE-IDENTICAL to the pre-#14607 block
+    (pinned by the contract suite), so a caller that has not opted in cannot
+    change.
     """
     if not pointers:
         return ""
@@ -595,13 +718,32 @@ def build_block(pointers: list[dict], surfaced: list[dict],
         "Follow a pointer before treating a detail as settled.",
         "",
     ]
-    lines = list(header)
+    bullets: list[list[str]] = []
     for i, ptr in enumerate(pointers):
         flag = flags[i] if flags and i < len(flags) else ""
-        lines.append(
+        bullet = [
             f"- **{ptr['label']}** → point/{ptr['id']}{flag} — "
             f"{ptr['synopsis']}"
-            " (read supports before relying on details)")
+            " (read supports before relying on details)"]
+        hood = (neighborhoods or {}).get(ptr["id"])
+        if hood:
+            bullet.extend(render_pointer_lines(ptr, hood))
+        bullets.append(bullet)
+    if neighborhoods:
+        # #14607: the expansion has its OWN documented token budget
+        # (`recall_neighborhood.NEIGHBORHOOD_TOKEN_BUDGET`, estimate-based and
+        # measured p50/p95 by `tools/measure_recall_tokens.py`). Trim the lowest
+        # signal first, deterministically — never mid-line.
+        return trim_to_budget(header, bullets)
+    lines = list(header)
+    for bullet in bullets:
+        lines.extend(bullet)
+    # ⛔ The trailing empty line is PART OF THE PRE-#14607 BLOCK, not decoration:
+    # `trim_to_budget` ends with `"\n"` (`recall_neighborhood._assemble`), so a
+    # neighborhood call has always kept it. Dropping it here made the two arms
+    # disagree by one byte for EVERY existing caller — the opposite of the
+    # "absent ⇒ byte-identical" property this function's docstring states, and
+    # the reason `tests/test_recall_neighborhood.py` now pins a literal block.
     lines.append("")
     block = "\n".join(lines)
     # Deterministic byte cap (gbrain TURN_CONTEXT_DEFAULT_MAX_BYTES analog —
@@ -865,11 +1007,24 @@ def run_volunteer_pipeline(
             flags.append(_pointer_flag(cand))
             if why:
                 why_entries.append(why_entry(cand["block"]))
+
+        # ── Stage 7b: the NEIGHBOURHOOD (#14607). The why-block read above
+        # already holds each candidate's supports, NANDs and trade-offs, and the
+        # RESOLVE hit already carries the stored `quote` — so the whole expansion
+        # costs ZERO extra graph reads (⛔ a second query for `quote` was
+        # measured pushing the hosted reflex past its 300 ms ceiling into
+        # `degraded_reason: "timeout"`). What it buys is the depth the owner
+        # asked for: relations WITH their predicates, plus the excerpt the item
+        # came from. The budget that bounds it lives in `recall_neighborhood`.
+        neighborhoods: dict[str, dict] = {}
+        for cand in selected:
+            neighborhoods[cand["id"]] = neighborhood(
+                cand["block"], excerpt_from_hit(by_id.get(cand["id"])))
         return {
             "pointers": pointers,
             "why": why_entries,
             "surfaced": surfaced,
-            "block": build_block(pointers, surfaced, flags),
+            "block": build_block(pointers, surfaced, flags, neighborhoods),
             "degraded_reason": None,
         }
     except _UnboundSearchError:

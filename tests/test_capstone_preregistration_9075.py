@@ -2118,7 +2118,16 @@ def test_the_real_machine_record_agrees_with_the_pins():
     # requirement is that no binding of it points anywhere but its own line.
     for symbol, expected_line, entry in (
         ("TORTOISE_STATE_VALUE_VERBATIM", 527, '("TORTOISE_STATE_VALUE_VERBATIM", "1"))'),
-        ("TORTOISE_PARTIAL_GAP_FILL", 498, '"TORTOISE_PARTIAL_GAP_FILL")'),
+        # ⛔ `#14343` put its pin on the SAME source line as the `#11534` entry —
+        # deliberately, because a line inserted inside that tuple moves every
+        # `probes/capstone_measure.py` cite below it — so BOTH symbols bind to
+        # `:498` and share ONE line literal. The binding is what keeps that
+        # deliberate choice from decaying into a bare number nobody re-checks:
+        # splitting the line later reds here until the cite moves with it.
+        ("TORTOISE_PARTIAL_GAP_FILL", 498,
+         '"TORTOISE_PARTIAL_GAP_FILL", "TORTOISE_S4_EMBED_JSON")  # #14343 S4 embed JSON'),
+        ("TORTOISE_S4_EMBED_JSON", 498,
+         '"TORTOISE_PARTIAL_GAP_FILL", "TORTOISE_S4_EMBED_JSON")  # #14343 S4 embed JSON'),
     ):
         bound = {
             int(n) for n in re.findall(
@@ -2236,11 +2245,11 @@ def test_the_real_machine_record_agrees_with_the_pins():
     # `:2726-2728` — a position this window never occupied — so this set pins what the
     # commits actually did (`git show <c>:probes/capstone_measure.py` at each, measured).
     # ⛔ AND A FIFTH: `#11695`'s `E6` producer inserted the sixth row's builder above this
-    # window, moving the live cite `:2747-2749 -> :2800-2802` (+53). The four historical
+    # window, moving the live cite `:2747-2749 -> :2801-2803` (+53). The four historical
     # positions stay — they are what those commits actually did — and the live slot is the
     # last one, so the set grows by exactly one on each such insertion.
     _expected_ranges = {"275-283", "2713-2715", "2724-2726", "2736-2738",
-                        "2738-2740", "2747-2749", "2800-2802"}
+                        "2738-2740", "2747-2749", "2801-2803"}
     assert cited_ranges == _expected_ranges, (
         "the record's cited ranges are "
         f"{sorted(cited_ranges)}; missing={sorted(_expected_ranges - cited_ranges)} "
@@ -2263,8 +2272,8 @@ def test_the_real_machine_record_agrees_with_the_pins():
     assert re.search(r"a1dff7cec8[^:]{0,40}:2713-2715\s*(?:->|→|to)\s*:2724-2726\b", read_back), (
         "the record must attribute the FIRST move to a1dff7cec8 — the SHA in the same clause "
         "as the ranges — at the intermediate position it actually reached")
-    assert read_back.count(":2800-2802") >= 2, (
-        f"the record states :2800-2802 {read_back.count(':2800-2802')} time(s): the LAST "
+    assert read_back.count(":2801-2803") >= 2, (
+        f"the record states :2801-2803 {read_back.count(':2801-2803')} time(s): the LAST "
         "move (#11695's) supplies one mention and the LIVE cite must supply the other")
     # ⛔ The SECOND move, with the same SHA binding as the first — not a count. When `main`
     # merged in, `#11517` (`7dabb59e0f45`) put its `TORTOISE_RENARRATE_KEEP_RATE` arm
@@ -2293,10 +2302,10 @@ def test_the_real_machine_record_agrees_with_the_pins():
         "clause as the ranges — at the position that change actually reached")
     # ⛔ AND THE FIFTH MOVE, which is the one that makes the LIVE cite right at this head:
     # `#11695`'s E6 producer inserted the sixth row's builder above the census window
-    # (`:2747-2749 -> :2800-2802`, +53). Bound to the ISSUE for the same reason as #11534's:
+    # (`:2747-2749 -> :2801-2803`, +53). Bound to the ISSUE for the same reason as #11534's:
     # without it the field could credit any later commit with the live position and every
     # row here stayed green.
-    assert re.search(r"#11695[^:]{0,160}:2747-2749\s*(?:->|→|to)\s*:2800-2802\b", read_back), (
+    assert re.search(r"#11695[^:]{0,160}:2747-2749\s*(?:->|→|to)\s*:2801-2803\b", read_back), (
         "the record must attribute the E6 producer's move to #11695 — the issue in the same "
         "clause as the ranges — at the position the live tree actually reached")
     # ⛔ No separate `":2713-2715" in read_back` arm: the SET pin above already requires
@@ -2305,13 +2314,13 @@ def test_the_real_machine_record_agrees_with_the_pins():
     # never reached it (measured, agent-infra#3442 rule 3: an assertion that can never be
     # the row that reds is not attribution, it is dead weight). The set pin's message
     # already names the missing range, so nothing is lost by deleting it.
-    assert probe[2800 - 1].strip() == "for name, count, anchored in projection.g.query(", (
-        f"capstone_measure.py:2800 reads {probe[2800 - 1].strip()!r}, not the census call")
+    assert probe[2801 - 1].strip() == "for name, count, anchored in projection.g.query(", (
+        f"capstone_measure.py:2801 reads {probe[2801 - 1].strip()!r}, not the census call")
     # Equality, like its two siblings above: a substring let the closing line's SHAPE
     # change while the row stayed green (measured: renaming the `AS anchored` alias broke
     # the very unpacking this arm consumes, and nothing reddened).
-    assert probe[2802 - 1].strip() == '"count(r.sourceVersion) AS anchored ORDER BY t").result_set:', (
-        f"capstone_measure.py:2802 reads {probe[2802 - 1].strip()!r}, not the "
+    assert probe[2803 - 1].strip() == '"count(r.sourceVersion) AS anchored ORDER BY t").result_set:', (
+        f"capstone_measure.py:2803 reads {probe[2803 - 1].strip()!r}, not the "
         "anchored count that closes the query")
 
 
@@ -3750,9 +3759,13 @@ _EXPECTED_AGGREGATE_MARKERS = ("needs.*.result", "failure")
 #:           the two steps that emit `fast_matrix` and nowhere else: both `run:` scripts are byte-identical
 #:           (`_code()` unchanged), neither writes `$GITHUB_PATH`/`$GITHUB_ENV`, neither swallows an exit
 #:           code, and the step set and order are unchanged — so the sibling-shim, shim and `_ALWAYS_RUN`
-#:           checks stay quiet and this allow-list is not widened. The lever still reaches every emitter,
-#:           pinned by `tests/test_ci_selection.py::test_the_opt_in_reaches_every_matrix_emitter_in_the_changes_job`,
+#:           checks stay quiet and this allow-list is not widened. The lever still reaches every emitter
 #:           and job scope is now forbidden by `test_the_changes_job_carries_no_job_scope_env`.
+
+#:           (The second arm this cited was
+#:           `test_the_opt_in_reaches_every_matrix_emitter_in_the_changes_job`, cut by `#14439`'s re-cut
+#:           on 2026-11-23 and RESTORED by `#14481`, so both emitter-reach arms are live again; the
+#:           job-scope half stays with the arm named just above.)
 #:   #10897 — `changes`: `Emit push matrix (#1472/#6135)` + `Tier-2 duration split (#1473)` — digest-only
 #:           movement, and like #10186 it is the `env:` block WIDENED (two keys added beside
 #:           `CI_SHARD_ROUTING`), not the `run:` script. `_code()` is byte-identical on both steps;
@@ -3764,8 +3777,11 @@ _EXPECTED_AGGREGATE_MARKERS = ("needs.*.result", "failure")
 #:           (the operator's declared fold runner class); the DECISION is
 #:           `tools/ci_selection.py::resolve_fold_runner`, so the lever is unit-tested and an unusable
 #:           declaration falls back to the row's own runner rather than routing a required check onto
-#:           a label no runner carries. Reaches every emitter, pinned by
-#:           `tests/test_ci_selection.py::test_the_fold_lever_reaches_every_matrix_emitter_in_the_changes_job`.
+#:           a label no runner carries. (The emitter-reach arm and the whole fold seam's unit
+#:           cluster this cited were cut by `#14439`'s re-cut on 2026-11-23 — NOT by the B7 cut,
+#:           which left them in place — and RESTORED by `#14481`, so `resolve_fold_runner` is
+#:           graded again; the emitter-reach arm that proves the workflow's env KEYS are the
+#:           selector's constants is live too.)
 _GATE_SENTINEL = "<the gate step — pinned by its own allow-list>"
 _EXPECTED_JOB_STEPS: dict[str, tuple[tuple[str, str], ...]] = {
     "changes": (

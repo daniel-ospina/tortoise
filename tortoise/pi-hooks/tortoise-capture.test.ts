@@ -15,6 +15,7 @@ import {
   appendFileSync,
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -27,7 +28,8 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
 import { join, dirname } from "node:path";
 import { createHash } from "node:crypto";
 import {
@@ -35,9 +37,12 @@ import {
   CAPTURE_REFUSAL_STAMP_FILE,
   CAPTURE_REFUSAL_STAMP_MAX,
   COHORT_COST_CAP_CODE,
+  CAPTURE_CAPACITY_CODE,
   DISCARD_COUNT_EXCEEDED,
+  DISCARD_ENTRY_TOO_LARGE,
   DISCARD_HTTP_REJECTED,
   DISCARD_META_UNREADABLE,
+  DISCARD_SPOOL_SATURATED,
   HARNESS,
   MAX_ATTEMPTS,
   MAX_TURNS,
@@ -46,6 +51,7 @@ import {
   RETRY_MAX_MS,
   FLUSH_MAX_ATTEMPTS,
   FLUSH_MAX_CHAIN,
+  SPOOL_DIR,
   SPOOL_MAX_ENTRIES,
   SPOOL_MAX_TOTAL_BYTES,
   SPOOL_STATUS_FILE,
@@ -79,9 +85,27 @@ import {
   normaliseLane,
   normaliseSessionId,
   postInstallProbe,
+  bindStatusUi,
+  _resetStatusRouting,
+  _setStatusMinInterval,
+  setStatusLogPath,
+  log,
+  resolveTortoiseCli,
+  sweepSpawnArgs,
+  _drainRealSweep,
+  STATUS_LOG_MAX_BYTES,
+  STATUS_LOG_NAME,
+  warn,
   pruneSpool,
+  acquireDrainClaim,
+  capacityRefusal,
+  drainClaimPathFor,
+  DRAIN_CLAIM_VERSION,
+  claimIsStale,
   quarantineEntry,
   readCaptureStatus,
+  writeCaptureStatus,
+  readDrainClaim,
   readDiscards,
   readSpoolEntry,
   readSpoolTurns,
@@ -89,11 +113,16 @@ import {
   sourceName,
   spoolEntryBytes,
   spoolSaturated,
+  takedownClaim,
+  disposeQuarantine,
   truncationMarker,
   warnIfCredentialStoreIsReadable,
   writeSpoolEntry,
   admissionSaturated,
   cheapSpoolScan,
+  clearUnusableClaimPath,
+  applyClaimPolicy,
+  restoreQuarantine,
 } from "./tortoise-capture.ts";
 import tortoiseCapture from "./tortoise-capture.ts";
 
@@ -158,7 +187,20 @@ function mockFetch(responses: Array<{ ok: boolean; status?: number }>): {
 // "no capture happened" assertions passed VACUOUSLY (#3721). Inject the
 // resolver's two INPUTS, never a stubbed config: the shipped co-source chain
 // stays in the tested path (its own unit tests above pin its semantics).
-const TEST_ENV = { TORTOISE_API_KEY: "tt_test", TORTOISE_API_URL: "https://h" };
+//: ⛔ SEALED against the CLI resolver too (#15019 review, cycle 4). The sweep
+//: resolves `{...process.env, ...deps.env}`, so an operator who exports the very
+//: remedy this change documents — `TORTOISE_SRC_DIR`, `TORTOISE_CLI`,
+//: `PYTHON_BIN` — would otherwise make the suite read the MACHINE and spawn a
+//: real `tortoise store-sync`, which is the one thing `hermeticDeps` forbids. A
+//: blank value is "unset" to `resolveTortoiseCli`, so these rows pin the
+//: absent-candidate path; rows that want a candidate inject it themselves.
+const TEST_ENV = {
+  TORTOISE_API_KEY: "tt_test",
+  TORTOISE_API_URL: "https://h",
+  TORTOISE_CLI: "",
+  TORTOISE_SRC_DIR: "",
+  PYTHON_BIN: "",
+};
 const NO_CONFIG_PATH = "/nonexistent/tortoise-config.json";
 
 /**
@@ -202,6 +244,9 @@ function hermeticDeps(fetchImpl: unknown, spoolDir: string = tmpSpool()) {
     env: TEST_ENV,
     configPath: NO_CONFIG_PATH,
     spoolDir,
+    // The developer's real `~/.tortoise/hook-src-dir` must never be an input, or
+    // an installed checkout on this machine becomes a candidate the suite runs.
+    home: mkdtempSync(join(tmpdir(), `captnoise-home-${process.pid}-${spoolSeq++}-`)),
     // Sealed, not merely quiet: no test may reach a real CLI process.
     sweepImpl: () => {},
   };
@@ -1580,10 +1625,18 @@ test("a filing that lands DURING the confirm read is not clobbered (#12603)", as
       err.name = "AbortError";
       throw err;
     }
-    // A peer process files the SAME entry while our read is in flight.
+    // A peer files the SAME entry while our read is in flight.
+    //
+    // #14350: the peer is a TARGETED filing (`onlySessionId`), not a second
+    // whole-spool pass — a whole-spool peer is now excluded by the drain claim
+    // (one drainer per box), so a targeted filing is the only racer this CAS can
+    // still see, and it is a real one: `session capture` and the shutdown flush
+    // both take that path. The race this test performs is identical.
     if (!filedDuringRead) {
       filedDuringRead = true;
-      await flushSpool(TEST_CFG, { dir: spool, fetchImpl: healthy as never, now: 5 });
+      await flushSpool(TEST_CFG, {
+        dir: spool, fetchImpl: healthy as never, now: 5, onlySessionId: sid,
+      });
     }
     return { ok: true, status: 200, json: async () => servedDetail(sid, turns) };
   };
@@ -5557,12 +5610,36 @@ test("#2100: a 402 quota refusal is NAMED — BLOCKED, one attempt per pass, dur
   assert.equal(recorded?.state, "blocked", "the block is durable, not just one line in a log");
   assert.equal(recorded?.status, 402);
 
-  // (2) SECOND process, with a healthy endpoint that never answers in time: the
+  // (2) SECOND process, with a healthy endpoint that never answers: the
   // state is reported WITHOUT re-POSTing to discover it.
-  const second = await sessionStartLines(spool, () => new Promise(() => {}));
+  //
+  // #14350: the hanging POST is held open deliberately for this assertion, and
+  // then REJECTED, because a pass in flight HOLDS THE DRAIN CLAIM (one drainer
+  // per box) — part (3) is a later process, so this one has to finish first or
+  // it would correctly be skipped as `heldByClaim`. A real fetch is bounded by
+  // `REQUEST_TIMEOUT_MS`, so "never answers" always ends in production too; the
+  // reject is that same ending, made deterministic.
+  let endHung: ((err: Error) => void) | undefined;
+  let wedged = true;
+  const hanging = () => {
+    if (!wedged) return Promise.reject(new Error("test: endpoint already ended"));
+    return new Promise((_resolve, reject) => {
+      endHung = reject as (err: Error) => void;
+    });
+  };
+  const second = await sessionStartLines(spool, hanging);
   assert.ok(
     second.lines.some((l) => l.includes("capture: BLOCKED (3 queued, 402 quota)")),
     `a fresh process must report the recorded block: ${JSON.stringify(second.lines)}`,
+  );
+  // Every later entry in that abandoned pass must end too, or the claim stays
+  // held: the endpoint stops hanging the moment the first POST is released.
+  wedged = false;
+  endHung?.(new Error("test: end the wedged pass so its drain claim is released"));
+  await settle();
+  assert.equal(
+    readDrainClaim(spool), undefined,
+    "the claim must be RELEASED when the pass ends — else the next drainer is skipped",
   );
 
   // (3) THIRD process: the quota is back (a 2xx), which must CLEAR the marker —
@@ -6255,6 +6332,3898 @@ test("#9599: a not-yet-created transcript under a symlink still keys like Python
   assert.match(localSessionId(join(root, "a", "b", "c.jsonl"))!, /^c-[0-9a-f]{12}$/);
 });
 
+// ── #14342 D2 (#12483 / #12487) — the spool cannot lie ─────────────────────────
+// The Python twin is `tests/test_12483_12487_spool_integrity.py`; both legs drain
+// ONE `entries/` directory, so a rule stated on only one of them is a rule the
+// other can defeat.
+
+test("a retained UNREADABLE entry counts against the byte ceiling (#12483)", () => {
+  // The measured defect: both ceilings computed the spool's size from PARSED
+  // metas, and an unreadable entry's turn log keeps its live `.turns.jsonl` name
+  // so `orphanPaths` does not see it either. Nothing counted it — `entries/` held
+  // 5,228 bytes and `spoolSaturated(maxTotalBytes: 1000)` returned FALSE, so
+  // writes were admitted past the ceiling with no refusal and no SATURATED.
+  //
+  // MUTATION THAT REDS THIS: drop `unreadableEntryBytes` from
+  // `saturatedForMetas`'s total (the pre-fix arithmetic) -> false.
+  const spool = tmpSpool();
+  mkdirSync(join(spool, "entries"), { recursive: true });
+  const filed = join(spool, "entries", `${entryKey("sess-filed")}.meta.json`);
+  writeFileSync(
+    filed,
+    JSON.stringify({
+      version: 1,
+      session_id: "sess-filed",
+      capture_key: "K",
+      filed_key: "K",
+      capture_lane: "hook",
+      filed_lane: "hook",
+    }),
+  );
+  writeFileSync(join(spool, "entries", `${entryKey("sess-filed")}.turns.jsonl`),
+    '{"role":"user","content":"x"}\n');
+  const locked = join(spool, "entries", `${entryKey("sess-locked")}.meta.json`);
+  writeFileSync(locked, JSON.stringify({ version: 1, session_id: "sess-locked" }));
+  writeFileSync(join(spool, "entries", `${entryKey("sess-locked")}.turns.jsonl`),
+    `${JSON.stringify({ role: "user", content: "y".repeat(5000) })}\n`);
+  chmodSync(locked, 0o000);
+  try {
+    const bounds = { maxEntries: 1000, maxTotalBytes: 1000, maxEntryBytes: 1 << 20 };
+    assert.equal(spoolSaturated(spool, bounds), true,
+      "the byte ceiling must ENFORCE against a retained-unreadable entry");
+    assert.deepEqual(pruneSpool(spool, undefined, bounds), [],
+      "and nothing evictable may be spent for room that cannot be made");
+    assert.equal(existsSync(filed), true, "the filed entry is not destroyed for nothing");
+  } finally {
+    if (existsSync(locked)) chmodSync(locked, 0o600);
+  }
+});
+
+test("the health line reaches the same SATURATED verdict (#12483)", () => {
+  // The other ceiling READER: a box whose spool cannot grow must not print a
+  // healthy line. MUTATION THAT REDS THIS: drop `unreadableBytes` from
+  // `healthScan`'s return (or the pass-through in `spoolHealthLine`).
+  const spool = tmpSpool();
+  mkdirSync(join(spool, "entries"), { recursive: true });
+  const locked = join(spool, "entries", `${entryKey("sess-locked")}.meta.json`);
+  writeFileSync(locked, JSON.stringify({ version: 1, session_id: "sess-locked" }));
+  writeFileSync(join(spool, "entries", `${entryKey("sess-locked")}.turns.jsonl`),
+    `${JSON.stringify({ role: "user", content: "y".repeat(5000) })}\n`);
+  chmodSync(locked, 0o000);
+  try {
+    const health = captureHealthLine(spool, {
+      bounds: { maxEntries: 1000, maxTotalBytes: 1000, maxEntryBytes: 1 << 20 },
+    });
+    assert.equal(health.state, "saturated", health.line);
+  } finally {
+    if (existsSync(locked)) chmodSync(locked, 0o600);
+  }
+});
+
+test("an ordinary spool is unaffected by the retained-bytes term (#12483)", () => {
+  // The other direction: the counted term is zero when nothing is unreadable.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-a"));
+  assert.equal(
+    spoolSaturated(spool, { maxEntries: 10, maxTotalBytes: 1 << 20, maxEntryBytes: 1 << 20 }),
+    false,
+  );
+});
+
+test("the writer QUARANTINES a diverged snapshot instead of overwriting (#12487)", () => {
+  // Measured on the Python twin (the same code): with an unreadable meta beside a
+  // six-turn log, one snapshot carrying a single turn returned `written: true`,
+  // the log fell from 6 lines to 1, and the filing stamp was wiped. The stored
+  // turns are now QUARANTINED (bytes preserved, still counted) and the entry is
+  // resynced — never overwritten.
+  //
+  // MUTATION THAT REDS THIS: restore
+  // `prior = JSON.parse(readFileSync(metaPath, "utf8"))` (the pre-fix read).
+  const spool = tmpSpool();
+  mkdirSync(join(spool, "entries"), { recursive: true });
+  const sid = "sess-w";
+  const metaPath = join(spool, "entries", `${entryKey(sid)}.meta.json`);
+  const logPath = join(spool, "entries", `${entryKey(sid)}.turns.jsonl`);
+  writeFileSync(
+    metaPath,
+    JSON.stringify({
+      version: 1,
+      session_id: sid,
+      capture_key: "OLDKEY",
+      filed_key: "OLDKEY",
+      capture_lane: "hook",
+      filed_lane: "hook",
+    }),
+  );
+  const stored = Array.from({ length: 6 }, (_, i) => ({ role: "user" as const, content: `turn-${i}` }));
+  writeFileSync(logPath, stored.map((t) => `${JSON.stringify(t)}\n`).join(""));
+  chmodSync(metaPath, 0o000);
+  try {
+    const res = writeSpoolEntry(spool, snapshot(sid, stored.slice(0, 1)));
+    assert.equal(res.written, true, "the entry must be able to RESYNC");
+    assert.equal(res.discards.at(-1)?.reason, DISCARD_META_UNREADABLE);
+    assert.equal(res.discards.at(-1)?.retained, true);
+    assert.match(res.discards.at(-1)?.detail ?? "", /QUARANTINED/);
+  } finally {
+    if (existsSync(metaPath)) chmodSync(metaPath, 0o600);
+  }
+  const orphans = readdirSync(join(spool, "entries")).filter((n) => n.includes(".orphan"));
+  assert.equal(orphans.length, 1, "every stored turn survives — on disk, off the queue");
+  assert.equal(readFileSync(join(spool, "entries", orphans[0]!), "utf8").split("\n").filter(Boolean).length, 6);
+  assert.equal(readSpoolEntry(spool, sid)?.turns_count, 1, "and the entry is repaired");
+});
+
+test("the writer APPENDS to a live session it could not read (#12487)", () => {
+  // A live session grows every turn. When the snapshot provably EXTENDS the
+  // stored log an append destroys nothing, so it is admitted — refusing here
+  // would turn one corrupt byte into an ongoing silent loss.
+  //
+  // MUTATION THAT REDS THIS: refuse every unusable-prior write (the naive
+  // reading of #12487) -> `written` is false and the new turn is lost.
+  const spool = tmpSpool();
+  mkdirSync(join(spool, "entries"), { recursive: true });
+  const sid = "sess-live";
+  const metaPath = join(spool, "entries", `${entryKey(sid)}.meta.json`);
+  const logPath = join(spool, "entries", `${entryKey(sid)}.turns.jsonl`);
+  writeFileSync(metaPath, JSON.stringify({ version: 1, session_id: sid, filed_key: "K" }));
+  const stored = Array.from({ length: 6 }, (_, i) => ({ role: "user" as const, content: `turn-${i}` }));
+  writeFileSync(logPath, stored.map((t) => `${JSON.stringify(t)}\n`).join(""));
+  chmodSync(metaPath, 0o000);
+  try {
+    const grown = [...stored, { role: "assistant" as const, content: "new" }];
+    const res = writeSpoolEntry(spool, snapshot(sid, grown));
+    assert.equal(res.written, true);
+    assert.equal(res.discards.at(-1)?.retained, true);
+    assert.match(res.discards.at(-1)?.detail ?? "", /APPENDED/);
+  } finally {
+    if (existsSync(metaPath)) chmodSync(metaPath, 0o600);
+  }
+  assert.equal(readFileSync(logPath, "utf8").split("\n").filter(Boolean).length, 7);
+  assert.notEqual(readSpoolEntry(spool, sid), undefined, "the entry is repaired");
+});
+
+test("the writer REFUSES when it cannot read the LOG either (#12487)", () => {
+  // Nothing about the entry is knowable, and a resync would MOVE a conversation
+  // no surface could then deliver. Refuse; leave it byte-identical.
+  //
+  // MUTATION THAT REDS THIS: drop the `TURNS_UNREADABLE` arm -> the writer
+  // quarantines (moves) a log it never read.
+  const spool = tmpSpool();
+  mkdirSync(join(spool, "entries"), { recursive: true });
+  const sid = "sess-hidden";
+  const metaPath = join(spool, "entries", `${entryKey(sid)}.meta.json`);
+  const logPath = join(spool, "entries", `${entryKey(sid)}.turns.jsonl`);
+  writeFileSync(metaPath, JSON.stringify({ version: 1, session_id: sid }));
+  const stored = [{ role: "user" as const, content: "hi" }];
+  writeFileSync(logPath, stored.map((t) => `${JSON.stringify(t)}\n`).join(""));
+  chmodSync(metaPath, 0o000);
+  chmodSync(logPath, 0o000);
+  try {
+    const res = writeSpoolEntry(spool, snapshot(sid, [...stored, { role: "assistant" as const, content: "new" }]));
+    assert.equal(res.written, false);
+    assert.equal(res.discards.at(-1)?.reason, DISCARD_META_UNREADABLE);
+    assert.equal(res.discards.at(-1)?.retained, true);
+    assert.match(res.discards.at(-1)?.detail ?? "", /REFUSED/);
+  } finally {
+    if (existsSync(metaPath)) chmodSync(metaPath, 0o600);
+    if (existsSync(logPath)) chmodSync(logPath, 0o600);
+  }
+  assert.equal(
+    readdirSync(join(spool, "entries")).filter((n) => n.includes(".orphan")).length,
+    0,
+    "a log this process could not read must never be moved aside",
+  );
+  assert.equal(readFileSync(logPath, "utf8").split("\n").filter(Boolean).length, 1);
+});
+
+test("the writer REFUSES when ONLY the LOG cannot be read (#14347 cycle-3 F1)", () => {
+  // The LOG axis is an axis, not a sub-case of the META one. A READABLE meta
+  // beside an UNREADABLE turn log used to skip the `TURNS_UNREADABLE` guard —
+  // its only reader sat inside `if (unusablePrior)` — so `stored` was `[]`,
+  // `extendsStored` was false, and the write reached `atomicWrite(logPath,
+  // logText)`: a rename inside a writable directory needs no read permission on
+  // the target, so the log was REPLACED by the snapshot with `written: true` and
+  // no record at all. Mirrors
+  // `test_the_writer_refuses_when_ONLY_the_LOG_cannot_be_read`.
+  //
+  // MUTATION THAT REDS THIS: re-nest the guard inside `if (unusablePrior)` (or
+  // drop it) -> `written` is true and the log falls from 2 lines to 1.
+  const spool = tmpSpool();
+  mkdirSync(join(spool, "entries"), { recursive: true });
+  const sid = "sess-log-only";
+  const metaPath = join(spool, "entries", `${entryKey(sid)}.meta.json`);
+  const logPath = join(spool, "entries", `${entryKey(sid)}.turns.jsonl`);
+  writeFileSync(
+    metaPath,
+    JSON.stringify({ version: 1, session_id: sid, content_digest: "stale-digest" }),
+  );
+  const stored = [
+    { role: "user" as const, content: "one" },
+    { role: "assistant" as const, content: "two" },
+  ];
+  writeFileSync(logPath, stored.map((t) => `${JSON.stringify(t)}\n`).join(""));
+  const metaBefore = readFileSync(metaPath, "utf8");
+  chmodSync(logPath, 0o000);
+  try {
+    const res = writeSpoolEntry(
+      spool,
+      snapshot(sid, [{ role: "assistant" as const, content: "only this one" }]),
+    );
+    assert.equal(res.written, false, "a log it could not read is never overwritten");
+    assert.ok(res.discards.length > 0, "a refusal must be recorded, not silent");
+    assert.equal(res.discards.at(-1)?.reason, DISCARD_META_UNREADABLE);
+    assert.equal(res.discards.at(-1)?.retained, true);
+    assert.match(res.discards.at(-1)?.detail ?? "", /REFUSED/);
+    assert.match(res.discards.at(-1)?.detail ?? "", /turn log could not be read/);
+  } finally {
+    if (existsSync(logPath)) chmodSync(logPath, 0o600);
+  }
+  assert.equal(
+    readFileSync(logPath, "utf8").split("\n").filter(Boolean).length,
+    stored.length,
+    "the stored turns are byte-identical after the refusal",
+  );
+  assert.equal(readFileSync(metaPath, "utf8"), metaBefore, "the readable meta is not rewritten either");
+  assert.equal(
+    readdirSync(join(spool, "entries")).filter((n) => n.includes(".orphan")).length,
+    0,
+    "a log this process could not read must never be moved aside",
+  );
+});
+
+test("a growth of an unreadable entry is counted ONCE (#14347 F2)", () => {
+  // `prior === undefined` is not "nothing is on disk": in the UNUSABLE arm the
+  // entry occupies bytes while its meta cannot be read. Passing
+  // `replacesSessionId: undefined` counted it twice — retained bytes PLUS a
+  // full-entry projection never subtracted — so a growth under the ceiling was
+  // REFUSED while the health line called the same spool healthy. Mirrors
+  // `test_a_growth_of_an_unreadable_entry_is_counted_ONCE`.
+  //
+  // MUTATION THAT REDS THIS: `replacesSessionId: prior ? snapshot.sessionId :
+  // undefined` (the pre-fix line) -> `written` is false.
+  const spool = tmpSpool();
+  mkdirSync(join(spool, "entries"), { recursive: true });
+  const sid = "sess-growth";
+  const metaPath = join(spool, "entries", `${entryKey(sid)}.meta.json`);
+  const logPath = join(spool, "entries", `${entryKey(sid)}.turns.jsonl`);
+  writeFileSync(metaPath, JSON.stringify({ version: 1, session_id: sid, filed_key: "OLDKEY" }));
+  const stored = Array.from({ length: 6 }, (_, i) => ({ role: "user" as const, content: `turn-${i}` }));
+  writeFileSync(logPath, stored.map((t) => `${JSON.stringify(t)}\n`).join(""));
+  const grown = [...stored, { role: "assistant" as const, content: "turn-6" }];
+
+  // The size this write really lands, measured on a twin spool.
+  const probe = tmpSpool();
+  writeSpoolEntry(probe, snapshot(sid, grown), { maxEntries: 100, maxTotalBytes: 10_000_000, maxEntryBytes: 100_000 });
+  const projected = spoolEntryBytes(probe, sid);
+  const bounds = { maxEntries: 100, maxTotalBytes: projected + 8, maxEntryBytes: 100_000 };
+
+  chmodSync(metaPath, 0o000);
+  let written = false;
+  try {
+    written = writeSpoolEntry(spool, snapshot(sid, grown), bounds).written;
+  } finally {
+    if (existsSync(metaPath)) chmodSync(metaPath, 0o600);
+  }
+  assert.equal(written, true, "the replaced entry must be subtracted from the projection");
+  // The admitted entry is now READABLE (the write repaired it), so the health
+  // line must reach the same "room" verdict rather than contradicting the write.
+  assert.equal(
+    spoolSaturated(spool, bounds),
+    false,
+    "the writer admitted the write, so the health line must not read SATURATED",
+  );
+});
+
+test("a REFUSED write does not quarantine the log it refuses to replace (#14347 F3)", () => {
+  // On the diverging disposition the writer used to move the stored log aside
+  // BEFORE the guards decided, so a REFUSED write had already renamed the only
+  // addressable copy of the transcript its own refusal text promised was kept.
+  //
+  // MUTATION THAT REDS THIS: call `quarantineLog(logPath)` inside the
+  // `unusablePrior` block, above the guards.
+  const spool = tmpSpool();
+  mkdirSync(join(spool, "entries"), { recursive: true });
+  const sid = "sess-refused";
+  const metaPath = join(spool, "entries", `${entryKey(sid)}.meta.json`);
+  const logPath = join(spool, "entries", `${entryKey(sid)}.turns.jsonl`);
+  writeFileSync(metaPath, JSON.stringify({ version: 1, session_id: sid }));
+  const stored = Array.from({ length: 6 }, (_, i) => ({ role: "user" as const, content: `turn-${i}` }));
+  writeFileSync(logPath, stored.map((t) => `${JSON.stringify(t)}\n`).join(""));
+  chmodSync(metaPath, 0o000);
+  try {
+    const res = writeSpoolEntry(spool, snapshot(sid, stored.slice(0, 1)), {
+      maxEntries: 100,
+      maxTotalBytes: 1,
+      maxEntryBytes: 100_000,
+    });
+    assert.equal(res.written, false);
+    assert.equal(res.discards.at(-1)?.reason, DISCARD_SPOOL_SATURATED);
+  } finally {
+    if (existsSync(metaPath)) chmodSync(metaPath, 0o600);
+  }
+  assert.equal(
+    readdirSync(join(spool, "entries")).filter((n) => n.includes(".orphan")).length,
+    0,
+    "a refused write must leave the entry byte-identical",
+  );
+  assert.equal(readFileSync(logPath, "utf8").split("\n").filter(Boolean).length, 6);
+});
+
+// ── cycle 2 — the seams the THIRD state opens (#14347 review) ─────────────────
+// The three-state prior read (OK / ABSENT / UNUSABLE) is right; these pin the
+// places where the NEW state still met arithmetic and control flow written for
+// the old two. The Python twins are in `tests/test_12483_12487_spool_integrity.py`.
+
+test("a byte-bearing log that parses to ZERO turns is QUARANTINED, not overwritten (#14347 cyc2)", () => {
+  // The gate on the diverging disposition is BYTES, not PARSED TURNS. `stored` is
+  // the parsed list, so a log that has bytes but yields zero turns — a torn first
+  // append, a foreign format — left `divergentTurns === 0`, skipped the
+  // quarantine and was OVERWRITTEN: `written: true`, no record, no `.orphan`.
+  // That is #12487's own signature.
+  //
+  // MUTATION THAT REDS THIS: gate the quarantine on `divergentTurns > 0` ->
+  // `written` is true with no record and the stored bytes are replaced.
+  const spool = tmpSpool();
+  mkdirSync(join(spool, "entries"), { recursive: true });
+  const sid = "sess-zero";
+  const metaPath = join(spool, "entries", `${entryKey(sid)}.meta.json`);
+  const logPath = join(spool, "entries", `${entryKey(sid)}.turns.jsonl`);
+  writeFileSync(metaPath, JSON.stringify({ version: 1, session_id: sid }));
+  const foreign = '{"note":"half-written"}\n[1,2,3]\n';
+  writeFileSync(logPath, foreign);
+  chmodSync(metaPath, 0o000);
+  let res: ReturnType<typeof writeSpoolEntry>;
+  try {
+    res = writeSpoolEntry(spool, snapshot(sid));
+  } finally {
+    if (existsSync(metaPath)) chmodSync(metaPath, 0o600);
+  }
+  const orphans = readdirSync(join(spool, "entries")).filter((n) => n.includes(".orphan"));
+  assert.equal(res.written, true);
+  assert.equal(orphans.length, 1, "the stored bytes must be PRESERVED, not overwritten");
+  assert.equal(readFileSync(join(spool, "entries", orphans[0]!), "utf8"), foreign);
+  const detail = res.discards.at(-1)?.detail ?? "";
+  assert.match(detail, /QUARANTINED/);
+  assert.doesNotMatch(detail, /\(none\)/, "the record must name the file it preserved");
+});
+
+test("a FAILED quarantine refuses instead of overwriting the log (#14347 F4 twin)", () => {
+  // `quarantineLog` returns `undefined` for TWO outcomes — "nothing to keep" and
+  // "the rename FAILED" — and the writer used to accept `undefined` and fall
+  // through to `atomicWrite` over the still-present log: a DESTRUCTION disclosed
+  // as `retained: true`. A log that still has bytes after a failed quarantine is
+  // the third disposition: REFUSE, entry byte-identical.
+  //
+  // The failure is produced the way a real one happens: `entries/` is read-only,
+  // so the rename gets EACCES while every read still works.
+  //
+  // MUTATION THAT REDS THIS: accept `undefined` from `quarantineLog` without
+  // checking that the log is gone -> `written` is true and the six stored turns
+  // are replaced by one.
+  const spool = tmpSpool();
+  mkdirSync(join(spool, "entries"), { recursive: true });
+  const sid = "sess-unmovable";
+  const metaPath = join(spool, "entries", `${entryKey(sid)}.meta.json`);
+  const logPath = join(spool, "entries", `${entryKey(sid)}.turns.jsonl`);
+  writeFileSync(metaPath, JSON.stringify({ version: 1, session_id: sid }));
+  const stored = Array.from({ length: 6 }, (_, i) => ({ role: "user" as const, content: `turn-${i}` }));
+  writeFileSync(logPath, stored.map((t) => `${JSON.stringify(t)}\n`).join(""));
+  chmodSync(metaPath, 0o000);
+  chmodSync(join(spool, "entries"), 0o500);
+  let res: ReturnType<typeof writeSpoolEntry>;
+  try {
+    res = writeSpoolEntry(spool, snapshot(sid, stored.slice(0, 1)));
+  } finally {
+    chmodSync(join(spool, "entries"), 0o700);
+    if (existsSync(metaPath)) chmodSync(metaPath, 0o600);
+  }
+  assert.equal(res.written, false);
+  assert.equal(res.discards.at(-1)?.retained, true);
+  assert.match(res.discards.at(-1)?.detail ?? "", /could not be moved aside/);
+  assert.equal(
+    readdirSync(join(spool, "entries")).filter((n) => n.includes(".orphan")).length,
+    0,
+  );
+  assert.equal(
+    readFileSync(logPath, "utf8").split("\n").filter(Boolean).length,
+    stored.length,
+    "a quarantine that failed must never be followed by an overwrite of the log",
+  );
+});
+
+test("the COUNT ceiling counts retained-unreadable entries (#12483, both ceilings)", () => {
+  // #12483 says the entry was invisible to BOTH ceilings; only the byte axis was
+  // fixed first. `metas.length` cannot see an unreadable meta, so six unreadable
+  // entries against `maxEntries: 3` read as no entries at all.
+  //
+  // MUTATION THAT REDS THIS: drop `unreadableCount` from `parsedCount` -> false
+  // with six entries on disk and a ceiling of three.
+  const spool = tmpSpool();
+  mkdirSync(join(spool, "entries"), { recursive: true });
+  const locked: string[] = [];
+  for (let i = 0; i < 6; i += 1) {
+    const sid = `sess-u${i}`;
+    const path = join(spool, "entries", `${entryKey(sid)}.meta.json`);
+    writeFileSync(path, JSON.stringify({ version: 1, session_id: sid }));
+    writeFileSync(join(spool, "entries", `${entryKey(sid)}.turns.jsonl`),
+      '{"role":"user","content":"x"}\n');
+    locked.push(path);
+  }
+  try {
+    for (const path of locked) chmodSync(path, 0o000);
+    assert.equal(
+      spoolSaturated(spool, { maxEntries: 3, maxTotalBytes: 1 << 20, maxEntryBytes: 1 << 20 }),
+      true,
+    );
+  } finally {
+    for (const path of locked) if (existsSync(path)) chmodSync(path, 0o600);
+  }
+});
+
+test("a replacement OVER the count ceiling is REFUSED (#14347 cyc2)", () => {
+  // `entryOnDisk` is the BYTE answer; the COUNT answer is the POST-WRITE entry
+  // count. ⛔ This row originally asserted a refusal AT the ceiling, and that
+  // assertion encoded a defect: `addsEntry: prior === undefined` was written
+  // when `parsedCount` was `metas.length` alone, and `parsedCount` later became
+  // `metas.length + unreadableCount`, so an unreadable entry was counted by BOTH
+  // operands and a replacement that adds no entry was refused on a spool the
+  // health line called relievable — permanently, because the refusal stamp
+  // replays. At `maxEntries: 2` on two stems the replacement is correctly
+  // ADMITTED (the sibling row above pins that); what is refused is one entry
+  // OVER, which is what this row now pins.
+  //
+  // MUTATION THAT REDS THIS: drop `unreadableCount` from `parsedCount`
+  // (`parsedCount = metas.length`) -> `metas.length = 2` with `addsEntry` 0 makes
+  // `2 <= 2` and the write is ADMITTED at `parsedCount = 3 > 2`.
+  //
+  // ⛔ NOT `addsEntry: false`: with `parsedCount = 3` and NO filed entry the floor
+  // refuses independently of that operand, so no value of it can admit here —
+  // naming it was an attribution defect (cycle-6 finding 4, measured GREEN). The
+  // operand is guarded by the AT-the-ceiling row above and by
+  // `an orphan cannot relieve a COUNT ceiling`.
+  //
+  // ⛔ THREE STEMS ON PURPOSE. At `maxEntries: 1` with a single readable plus a
+  // single unreadable stem, `parsedCount` (2) is over the ceiling with or
+  // without the count term, so the row could not discriminate the operand at
+  // all (measured — #14347 review P3).
+  const spool = tmpSpool();
+  for (const sid of ["sess-a", "sess-b"]) writeSpoolEntry(spool, snapshot(sid));
+  const locked = join(spool, "entries", `${entryKey("sess-locked")}.meta.json`);
+  writeFileSync(locked, JSON.stringify({ version: 1, session_id: "sess-locked" }));
+  writeFileSync(join(spool, "entries", `${entryKey("sess-locked")}.turns.jsonl`),
+    '{"role":"user","content":"x"}\n');
+  const bounds = { maxEntries: 2, maxTotalBytes: 1 << 20, maxEntryBytes: 1 << 20 };
+  chmodSync(locked, 0o000);
+  try {
+    const res = writeSpoolEntry(spool, snapshot("sess-locked"), bounds);
+    assert.equal(
+      res.written,
+      false,
+      "with no filed entry to evict, a replacement over the ceiling is refused",
+    );
+    assert.equal(res.discards.at(-1)?.reason, DISCARD_SPOOL_SATURATED);
+  } finally {
+    if (existsSync(locked)) chmodSync(locked, 0o600);
+  }
+});
+
+test("a resync that could not KEEP its orphan is refused BEFORE the rename (#14347 cyc2)", () => {
+  // The quarantine happens after the admission decision, so the bytes that become
+  // the `.orphan` were in neither `entryBytes` nor the replaced entry's size — an
+  // admitted resync could land the spool over the ceiling and the `pruneSpool` on
+  // the SAME call would evict the orphan it had just promised to keep.
+  //
+  // MUTATION THAT REDS THIS: drop `pendingOrphanBytes` from the admission call ->
+  // the write is admitted and the stored six turns are reaped by the prune that
+  // follows it.
+  const spool = tmpSpool();
+  mkdirSync(join(spool, "entries"), { recursive: true });
+  const sid = "sess-o";
+  const metaPath = join(spool, "entries", `${entryKey(sid)}.meta.json`);
+  const logPath = join(spool, "entries", `${entryKey(sid)}.turns.jsonl`);
+  writeFileSync(metaPath, JSON.stringify({ version: 1, session_id: sid }));
+  const stored = Array.from({ length: 6 }, (_, i) => ({ role: "user" as const, content: "z".repeat(100) }));
+  writeFileSync(logPath, stored.map((t) => `${JSON.stringify(t)}\n`).join(""));
+  const before = readFileSync(logPath, "utf8");
+  const bounds = {
+    maxEntries: 1000,
+    maxTotalBytes: Buffer.byteLength(before) + 50,
+    maxEntryBytes: 1 << 20,
+  };
+  chmodSync(metaPath, 0o000);
+  let res: ReturnType<typeof writeSpoolEntry>;
+  try {
+    assert.equal(spoolSaturated(spool, bounds), false,
+      "the premise: today's bytes alone are under the ceiling");
+    res = writeSpoolEntry(spool, snapshot(sid, stored.slice(0, 1)), bounds);
+  } finally {
+    if (existsSync(metaPath)) chmodSync(metaPath, 0o600);
+  }
+  assert.equal(res.written, false);
+  assert.equal(readFileSync(logPath, "utf8"), before);
+  assert.equal(readdirSync(join(spool, "entries")).filter((n) => n.includes(".orphan")).length, 0);
+});
+
+test("a CORRUPT meta is counted by a READ-ONLY probe (#14347 cyc2)", () => {
+  // The admission probe must not repair, so it scans with `repair: false` — and
+  // the corrupt arm used to `continue` before collecting anything, which would
+  // have made a stop-repairing fix silently stop COUNTING.
+  //
+  // MUTATION THAT REDS THIS: collect corrupt stems only under `repair` -> false,
+  // with 5,000 bytes on disk and nothing counted.
+  const spool = tmpSpool();
+  mkdirSync(join(spool, "entries"), { recursive: true });
+  const metaPath = join(spool, "entries", `${entryKey("sess-corrupt")}.meta.json`);
+  writeFileSync(metaPath, "{ this is not json");
+  writeFileSync(join(spool, "entries", `${entryKey("sess-corrupt")}.turns.jsonl`),
+    `${JSON.stringify({ role: "user", content: "y".repeat(5000) })}\n`);
+  const bounds = { maxEntries: 1000, maxTotalBytes: 1000, maxEntryBytes: 1 << 20 };
+  assert.equal(spoolSaturated(spool, bounds, {}, { repair: false }), true);
+  assert.equal(existsSync(metaPath), true, "a read-only probe must not touch the entry");
+  assert.equal(readdirSync(join(spool, "entries")).filter((n) => n.includes(".orphan")).length, 0);
+});
+
+// ── cycle 3 — the floor's LOOP, the ledger's timing, and the meta-less log ──
+//
+// Three findings from the review at `9de49e36b801`, each a seam opened by the
+// FIX for the previous one. Mirrors `tests/test_12483_12487_spool_integrity.py`.
+
+test("prune stops at the COUNT ceiling when the byte ceiling is unreachable (#14347 cyc3)", () => {
+  // `bytesReachable` false means no eviction can bring the byte term under
+  // `maxTotalBytes` (the permanent classes alone are over it), so a loop still
+  // testing `total <= maxTotalBytes` never stops on that axis: it evicted EVERY
+  // filed entry to relieve one count slot and was still over the byte ceiling
+  // afterwards — #10175 ("refuse new work, never destroy the queue to admit it")
+  // violated from inside the guard added to enforce it.
+  //
+  // MUTATION THAT REDS THIS: restore the loop break
+  // `count <= bounds.maxEntries && total <= bounds.maxTotalBytes` -> all five
+  // filed entries are unlinked and only the undelivered one survives.
+  const spool = tmpSpool();
+  const dir = join(spool, "entries");
+  mkdirSync(dir, { recursive: true });
+  const seed = (sid: string, stamp: string, filed: boolean, payload: string) => {
+    const markers = filed
+      ? { capture_key: "K", filed_key: "K", capture_lane: "hook", filed_lane: "hook" }
+      : { capture_key: "U" };
+    writeFileSync(
+      join(dir, `${entryKey(sid)}.meta.json`),
+      JSON.stringify({
+        version: 1,
+        session_id: sid,
+        ...markers,
+        updated_at: stamp,
+        created_at: stamp,
+      }),
+    );
+    writeFileSync(
+      join(dir, `${entryKey(sid)}.turns.jsonl`),
+      `${JSON.stringify({ role: "user", content: payload })}\n`,
+    );
+  };
+  for (let i = 0; i < 5; i += 1) seed(`sess-f${i}`, `2026-01-01T00:00:0${i}Z`, true, "x");
+  seed("sess-undelivered", "2026-01-01T00:00:09Z", false, "y".repeat(2000));
+
+  const bounds = { maxEntries: 3, maxTotalBytes: 1000, maxEntryBytes: 1 << 20 };
+  const discards = pruneSpool(spool, undefined, bounds);
+
+  assert.equal(
+    discards.length,
+    3,
+    `counting six entries against maxEntries=3 needs exactly three evictions; prune spent ${discards.length}`,
+  );
+  assert.equal(
+    existsSync(join(dir, `${entryKey("sess-undelivered")}.meta.json`)),
+    true,
+    "an undelivered entry is never evicted to make room (capture-loss)",
+  );
+  assert.deepEqual(
+    [0, 1, 2, 3, 4].map((i) => existsSync(join(dir, `${entryKey(`sess-f${i}`)}.meta.json`))),
+    [false, false, false, true, true],
+    "oldest-first, and only the count overage",
+  );
+  const surviving = ["sess-f3", "sess-f4", "sess-undelivered"].reduce(
+    (sum, sid) => sum + spoolEntryBytes(spool, sid),
+    0,
+  );
+  assert.ok(
+    surviving > bounds.maxTotalBytes,
+    `the byte ceiling was NOT reached by any of those evictions: ${surviving}`,
+  );
+});
+
+test("a REFUSED append records NOTHING about the append it could not do (#14347 cyc3)", () => {
+  // Measured on the Python twin (the same code): a saturated spool returned
+  // `[<"the write APPENDED 1 new turn(s)">, <spool_saturated refusal>]` for a
+  // write that never happened.
+  //
+  // ⛔ The fixture is genuinely OVER the ceiling. With one `chmod(0o000)` entry
+  // alone at `maxEntries: 1` the spool is exactly AT it, and a REPLACEMENT adds
+  // no entry — so after the cycle-5 finding-1 fix that write is correctly
+  // ADMITTED and this row could no longer reach the refusal whose ledger it is
+  // about. The readable entry beside it is what puts the count over.
+  //
+  // MUTATION THAT REDS THIS: emit the append record inside the `unusablePrior`
+  // arm (above the admission guard) -> the detail claims an append the write did
+  // not perform.
+  const spool = tmpSpool();
+  mkdirSync(join(spool, "entries"), { recursive: true });
+  const other = "sess-other";
+  writeFileSync(
+    join(spool, "entries", `${entryKey(other)}.meta.json`),
+    JSON.stringify({ version: 1, session_id: other }),
+  );
+  writeFileSync(
+    join(spool, "entries", `${entryKey(other)}.turns.jsonl`),
+    [{ role: "user" as const, content: "x" }].map((t) => `${JSON.stringify(t)}\n`).join(""),
+  );
+  const sid = "sess-w";
+  const metaPath = join(spool, "entries", `${entryKey(sid)}.meta.json`);
+  const logPath = join(spool, "entries", `${entryKey(sid)}.turns.jsonl`);
+  writeFileSync(metaPath, JSON.stringify({ version: 1, session_id: sid }));
+  const stored = Array.from({ length: 6 }, (_, i) => ({ role: "user" as const, content: `turn-${i}` }));
+  writeFileSync(logPath, stored.map((t) => `${JSON.stringify(t)}\n`).join(""));
+  chmodSync(metaPath, 0o000);
+  let res;
+  try {
+    const bounds = { maxEntries: 1, maxTotalBytes: 1 << 20, maxEntryBytes: 1 << 20 };
+    res = writeSpoolEntry(spool, snapshot(sid, [...stored, { role: "assistant", content: "new" }]), bounds);
+  } finally {
+    if (existsSync(metaPath)) chmodSync(metaPath, 0o600);
+  }
+  assert.equal(
+    res.written,
+    false,
+    "one readable + one unreadable entry at maxEntries=1 is over the ceiling",
+  );
+  assert.equal(res.discards.at(-1)?.reason, DISCARD_SPOOL_SATURATED);
+  assert.equal(
+    res.discards.some((d) => (d.detail ?? "").includes("APPENDED")),
+    false,
+    `the ledger must not claim a write that was refused: ${JSON.stringify(res.discards)}`,
+  );
+  assert.equal(
+    readFileSync(logPath, "utf8").split("\n").filter(Boolean).length,
+    6,
+    "and the log is byte-identical — which is what makes that claim false",
+  );
+});
+
+test("one session RECORDS BOTH its append and its later quarantine (#14347 cyc3)", () => {
+  // The dedupe key is `(session_id, reason)` plus the stamp, and both
+  // dispositions use `DISCARD_META_UNREADABLE`: one shared stamp made the second a
+  // "repeat" of the first. Measured on the Python twin: a session that appended
+  // on turn N and diverged after a compaction had its QUARANTINE record
+  // swallowed, leaving the earlier "APPENDED … and overwrote nothing" as the
+  // ledger's account of turns that had just left the live queue for an `.orphan`.
+  //
+  // MUTATION THAT REDS THIS: give both records the same `unusable-meta:<sid>`
+  // stamp -> the second is suppressed and the ledger holds no QUARANTINED line.
+  const spool = tmpSpool();
+  mkdirSync(join(spool, "entries"), { recursive: true });
+  const sid = "sess-w";
+  const metaPath = join(spool, "entries", `${entryKey(sid)}.meta.json`);
+  const logPath = join(spool, "entries", `${entryKey(sid)}.turns.jsonl`);
+  writeFileSync(metaPath, JSON.stringify({ version: 1, session_id: sid }));
+  const stored = Array.from({ length: 6 }, (_, i) => ({ role: "user" as const, content: `turn-${i}` }));
+  writeFileSync(logPath, stored.map((t) => `${JSON.stringify(t)}\n`).join(""));
+  chmodSync(metaPath, 0o000);
+  let second;
+  try {
+    const first = writeSpoolEntry(spool, snapshot(sid, [...stored, { role: "assistant", content: "new" }]));
+    assert.equal(first.written, true);
+    assert.match(first.discards.at(-1)?.detail ?? "", /APPENDED/);
+    // The repaired meta is corrupted again: the SAME live session, still
+    // unreadable, now DIVERGING (a compaction moved the window).
+    chmodSync(metaPath, 0o000);
+    second = writeSpoolEntry(spool, snapshot(sid, [{ role: "user", content: "compacted" }]));
+  } finally {
+    if (existsSync(metaPath)) chmodSync(metaPath, 0o600);
+  }
+  assert.equal(second.written, true);
+  assert.match(
+    second.discards.at(-1)?.detail ?? "",
+    /QUARANTINED/,
+    `the quarantine is a DIFFERENT event and must be recorded: ${JSON.stringify(second.discards)}`,
+  );
+  const details = readDiscards(spool).map((d) => d.detail ?? "");
+  assert.ok(details.some((d) => d.includes("APPENDED")), JSON.stringify(details));
+  assert.ok(details.some((d) => d.includes("QUARANTINED")), JSON.stringify(details));
+  const orphans = readdirSync(join(spool, "entries")).filter((n) => n.includes(".orphan"));
+  assert.equal(orphans.length, 1, JSON.stringify(orphans));
+  assert.equal(
+    readFileSync(join(spool, "entries", orphans[0]!), "utf8").split("\n").filter(Boolean).length,
+    7,
+    "the turns that left the live queue are ON DISK — six stored plus the appended one",
+  );
+});
+
+test("a META-LESS turn log is QUARANTINED, not overwritten (#14347 cyc3)", () => {
+  // The writer stores the log BEFORE the meta, and `discardEntry` unlinks the meta
+  // FIRST — so an ENOSPC or a failed second unlink leaves a byte-bearing
+  // `.turns.jsonl` with no meta. Read as a fresh session it was REPLACED with no
+  // record and no `.orphan`: #12487's destroy, one state over.
+  //
+  // MUTATION THAT REDS THIS: `priorRead.state !== PRIOR_META_ABSENT` (the pre-fix
+  // occupancy test) -> written true, one line in the log, no record, no orphan.
+  const spool = tmpSpool();
+  const dir = join(spool, "entries");
+  mkdirSync(dir, { recursive: true });
+  const sid = "sess-orphan";
+  const logPath = join(dir, `${entryKey(sid)}.turns.jsonl`);
+  const stray = Array.from({ length: 3 }, (_, i) => ({ role: "user" as const, content: `orphan-${i}` }));
+  writeFileSync(logPath, stray.map((t) => `${JSON.stringify(t)}\n`).join(""));
+  assert.equal(existsSync(join(dir, `${entryKey(sid)}.meta.json`)), false);
+
+  const res = writeSpoolEntry(spool, snapshot(sid, [{ role: "user", content: "fresh" }]));
+  assert.equal(res.written, true);
+  assert.match(res.discards.at(-1)?.detail ?? "", /QUARANTINED/);
+  assert.match(
+    res.discards.at(-1)?.detail ?? "",
+    /ABSENT/,
+    "the record says which state was found, not that a meta it never saw 'could not be read'",
+  );
+  const orphans = readdirSync(dir).filter((n) => n.includes(".orphan"));
+  assert.equal(orphans.length, 1, JSON.stringify(orphans));
+  assert.equal(
+    readFileSync(join(dir, orphans[0]!), "utf8").split("\n").filter(Boolean).length,
+    3,
+    "every stored turn survives — on disk, even though it left the queue",
+  );
+  assert.equal(
+    readFileSync(logPath, "utf8").split("\n").filter(Boolean).length,
+    1,
+    "the live log now holds only this snapshot",
+  );
+});
+
+test("the writer APPENDS to a meta-less log it could reconcile (#14347 cyc3)", () => {
+  // The append is PROVABLE here too: the log path comes from the caller's session
+  // id, so a snapshot that extends the stored turns destroys nothing.
+  //
+  // MUTATION THAT REDS THIS: the pre-fix occupancy test -> the log is overwritten
+  // (3 lines -> 1) with no record.
+  const spool = tmpSpool();
+  const dir = join(spool, "entries");
+  mkdirSync(dir, { recursive: true });
+  const sid = "sess-orphan";
+  const logPath = join(dir, `${entryKey(sid)}.turns.jsonl`);
+  const stored = Array.from({ length: 2 }, (_, i) => ({ role: "user" as const, content: `orphan-${i}` }));
+  writeFileSync(logPath, stored.map((t) => `${JSON.stringify(t)}\n`).join(""));
+
+  const res = writeSpoolEntry(
+    spool,
+    snapshot(sid, [...stored, { role: "assistant", content: "new" }]),
+  );
+  assert.equal(res.written, true);
+  assert.match(res.discards.at(-1)?.detail ?? "", /APPENDED/);
+  assert.equal(readFileSync(logPath, "utf8").split("\n").filter(Boolean).length, 3);
+  assert.equal(readdirSync(dir).filter((n) => n.includes(".orphan")).length, 0);
+});
+
+test("a meta-less turn log is COUNTED by both ceilings (#14347 cyc3)", () => {
+  // Nothing counted a lone `.turns.jsonl`: not in `metas` (no meta), not in
+  // `unreadable` (built from `.meta.json` names), not in `orphanPaths` (matches
+  // only `.orphan`). Measured on the Python twin: 5,000 bytes on disk with
+  // `maxTotalBytes=1000` answering not-saturated and a health line reading
+  // `draining`.
+  //
+  // MUTATION THAT REDS THIS: drop the stray-log stems from `listSpoolEntries`'s
+  // third element -> both verdicts flip back.
+  const spool = tmpSpool();
+  mkdirSync(join(spool, "entries"), { recursive: true });
+  writeFileSync(
+    join(spool, "entries", `${entryKey("sess-orphan")}.turns.jsonl`),
+    `${JSON.stringify({ role: "user", content: "y".repeat(5000) })}\n`,
+  );
+
+  const byteBounds = { maxEntries: 1000, maxTotalBytes: 1000, maxEntryBytes: 1 << 20 };
+  assert.equal(spoolSaturated(spool, byteBounds), true);
+  assert.equal(captureHealthLine(spool, { bounds: byteBounds }).state, "saturated");
+
+  const countBounds = { maxEntries: 1, maxTotalBytes: 1 << 20, maxEntryBytes: 1 << 20 };
+  assert.equal(
+    spoolSaturated(spool, countBounds),
+    true,
+    "a lone turn log is an entry the COUNT ceiling cannot see without this",
+  );
+});
+
+test("the WRITER and the health line AGREE on a meta-less turn log (#14347 cyc4 P1)", () => {
+  // `listSpoolEntries` counts a byte-bearing `.turns.jsonl` with no meta, so a
+  // lone log IS in the real count. The cheap admission listing read its count
+  // from `*.meta.json` NAMES only, so it could not see that class — and its own
+  // docstring's guarantee ("both numbers here are UPPER bounds … which makes
+  // 'under both ceilings here' a proof of 'not saturated there'") was false for
+  // the count term once cycle 3 introduced the class. Measured at the cycle-4
+  // head: one meta-less log with `maxEntries: 1` gives `spoolSaturated === true`
+  // and health `saturated`, while `writeSpoolEntry` returned `written: true` with
+  // `discards: []`.
+  //
+  // That is the same two-reader disagreement cycle-2 finding 4 fixed on the BYTE
+  // axis, reopened on the COUNT axis by the shape an ENOSPC actually produces —
+  // the writer stores the log BEFORE the meta.
+  //
+  // MUTATION THAT REDS THIS: drop the `logStems`/`metaStems` exit from
+  // `cheapSpoolScan` (count `*.meta.json` names only) -> the cheap exit answers
+  // "under both ceilings" and the write is ADMITTED while the health line says
+  // SATURATED.
+  const spool = tmpSpool();
+  mkdirSync(join(spool, "entries"), { recursive: true });
+  writeFileSync(
+    join(spool, "entries", `${entryKey("sess-stray")}.turns.jsonl`),
+    `${JSON.stringify({ role: "user", content: "y".repeat(10) })}\n`,
+  );
+  const bounds = { maxEntries: 1, maxTotalBytes: 1 << 20, maxEntryBytes: 1 << 20 };
+
+  assert.equal(spoolSaturated(spool, bounds), true, "the premise: the FULL scan counts the lone log");
+  assert.equal(
+    captureHealthLine(spool, { bounds }).state,
+    "saturated",
+    "the premise: so the health line says so too",
+  );
+
+  const res = writeSpoolEntry(
+    spool,
+    { ...snapshot("sess-fresh"), turns: [{ role: "user", content: "n" }] },
+    bounds,
+  );
+
+  assert.equal(res.written, false, "the writer must not admit what the health line calls saturated");
+  assert.equal(res.discards[res.discards.length - 1].reason, "spool_saturated");
+});
+
+test("the cheap listing COUNTS a meta-less log (#14347 cyc4 P1, cyc5 P2)", () => {
+  // The fast exit's COUNT is the real count, not the meta-name count:
+  // `listSpoolEntries` counts `metas + unreadable + corrupt + strayLogs`, and
+  // every `.meta.json` NAME falls in exactly one of the first three — so the
+  // fourth needs the LOG names, which the same listing already has. A number
+  // that omits it is an UNDER-count, the direction that admits a write the real
+  // predicate refuses.
+  //
+  // ⛔ COUNTED, NOT DECLINED (#14347 review, cycle 5, P2): declining the whole
+  // directory also fixed the under-count, but nothing reaps a meta-less log, so
+  // one abandoned session turned the fast path off for every later turn.
+  //
+  // MUTATION THAT REDS THIS: count `*.meta.json` names only -> `{ names: 0, … }`,
+  // an under-count of a spool holding one byte-bearing log.
+  const spool = tmpSpool();
+  mkdirSync(join(spool, "entries"), { recursive: true });
+  writeFileSync(
+    join(spool, "entries", `${entryKey("sess-stray")}.turns.jsonl`),
+    `${JSON.stringify({ role: "user", content: "y" })}\n`,
+  );
+
+  assert.equal(cheapSpoolScan(spool)!.names, 1, "one byte-bearing log, one entry");
+
+  // …and a ZERO-byte lone log is not an entry for the real count either.
+  writeFileSync(join(spool, "entries", `${entryKey("sess-empty")}.turns.jsonl`), "");
+  assert.equal(cheapSpoolScan(spool)!.names, 1, "no bytes, no entry");
+
+  // The ordinary shape counts ONE entry, not the two files it is made of.
+  const ordinary = tmpSpool();
+  writeSpoolEntry(
+    ordinary,
+    { ...snapshot("sess-ok"), turns: [{ role: "user", content: "n" }] },
+    { maxEntries: 100, maxTotalBytes: 1 << 20, maxEntryBytes: 1 << 20 },
+  );
+  const listing = cheapSpoolScan(ordinary)!;
+  assert.equal(listing.names, 1, "one meta, one name");
+});
+
+/** Seed one spool entry directly on disk (`readable: false` chmods the meta). */
+function seedSpoolEntry(
+  spool: string,
+  sid: string,
+  opts: { readable: boolean; filed?: boolean; stamp?: string; payload?: string },
+): { metaPath: string; logPath: string } {
+  const dir = join(spool, "entries");
+  mkdirSync(dir, { recursive: true });
+  const metaPath = join(dir, `${entryKey(sid)}.meta.json`);
+  const logPath = join(dir, `${entryKey(sid)}.turns.jsonl`);
+  const markers = opts.filed
+    ? { capture_key: "K", filed_key: "K", capture_lane: "hook", filed_lane: "hook" }
+    : { capture_key: "U" };
+  writeFileSync(
+    metaPath,
+    JSON.stringify({
+      version: 1,
+      session_id: sid,
+      ...markers,
+      created_at: opts.stamp ?? "2026-01-01T00:00:00Z",
+      updated_at: opts.stamp ?? "2026-01-01T00:00:00Z",
+    }),
+  );
+  writeFileSync(logPath, `${JSON.stringify({ role: "user", content: opts.payload ?? "x" })}\n`);
+  if (!opts.readable) {
+    chmodSync(metaPath, 0o000);
+    try {
+      readFileSync(metaPath);
+      chmodSync(metaPath, 0o600);
+      assert.fail("chmod(0o000) does not deny this runner's user (root): the premise cannot be built");
+    } catch (err) {
+      if (err instanceof assert.AssertionError) throw err;
+    }
+  }
+  return { metaPath, logPath };
+}
+
+test("a replacement AT the count ceiling is ADMITTED (#14347 cyc5 P1)", () => {
+  // The count answer is the POST-WRITE entry count, in both directions. At
+  // `maxEntries: 2` with one readable and one `chmod(0o000)`-unreadable entry,
+  // `parsedCount` is already 2 — so a GROWTH of the unreadable entry adds no
+  // entry and must be admitted. It was refused, permanently, by an
+  // `addsEntry: prior === undefined` operand written when `parsedCount` was
+  // `metas.length` alone: the count term started carrying the unreadable class
+  // in the same commit, so the same entry was counted by both operands and the
+  // write path over-counted by one. Measured on the Python twin (same code):
+  // same spool, same snapshot, only the meta's readability differing —
+  // unreadable ⇒ `written: false ['spool_saturated']`; readable ⇒
+  // `written: true ['spool_count_exceeded']`. The asymmetry IS the defect.
+  //
+  // ⚠️ The health line is deliberately NOT the oracle: with no write in hand it
+  // has no projection, so it takes the STRICT arm and answers "would a NEW
+  // capture be refused?" — a different question from "does THIS replacement
+  // cross the ceiling?".
+  //
+  // MUTATION THAT REDS THIS: pass `addsEntry: prior === undefined` ->
+  // `parsedCount + 1 = 3 > maxEntries = 2` -> the growth is REFUSED.
+  const spool = tmpSpool();
+  seedSpoolEntry(spool, "sess-ok", { readable: true });
+  const { metaPath: lockedMeta } = seedSpoolEntry(spool, "sess-locked", { readable: false });
+
+  const bounds = { maxEntries: 2, maxTotalBytes: 1 << 20, maxEntryBytes: 1 << 20 };
+  let res;
+  try {
+    res = writeSpoolEntry(spool, snapshot("sess-locked"), bounds);
+  } finally {
+    if (existsSync(lockedMeta)) chmodSync(lockedMeta, 0o600);
+  }
+
+  assert.equal(
+    res.written,
+    true,
+    `a replacement at the ceiling crosses nothing and must be admitted: ${JSON.stringify(res.discards)}`,
+  );
+});
+
+test("prune SPENDS a filed entry for a count overage it can see (#14347 cyc5 P2)", () => {
+  // `saturatedForMetas` counts `metas.length + unreadableCount`, but the
+  // eviction loop counted `metas.length` alone, so with K retained-unreadable
+  // entries the spool settled at `maxEntries + K`: every admitted write spent
+  // one filed entry and the predicate's own ceiling was never reached.
+  // Measured on the Python twin (same code), pre-fix (3 filed + 1
+  // `chmod(0o000)`, `maxEntries: 3`): `pruneSpool → []`, and the write admitted
+  // with `spool_count_exceeded` while the post-write count was STILL 4.
+  //
+  // `spoolSaturated` is correctly false here — it answers "nothing EVICTABLE",
+  // and there are three filed entries — so prune is the only surface that can
+  // relieve it, which is exactly why its count term has to see the class.
+  //
+  // MUTATION THAT REDS THIS: `let count = metas.length` -> prune returns `[]`
+  // and nothing is reclaimed.
+  const spool = tmpSpool();
+  for (let i = 0; i < 3; i += 1) {
+    seedSpoolEntry(spool, `sess-f${i}`, {
+      readable: true,
+      filed: true,
+      stamp: `2026-01-01T00:00:0${i}Z`,
+    });
+  }
+  const { metaPath: lockedMeta } = seedSpoolEntry(spool, "sess-u", { readable: false });
+
+  const bounds = { maxEntries: 3, maxTotalBytes: 1 << 20, maxEntryBytes: 1 << 20 };
+  let discards;
+  try {
+    assert.equal(
+      spoolSaturated(spool, bounds),
+      false,
+      "the premise: 3 filed entries ARE evictable, so this is not 'saturated', it is prune's job",
+    );
+    discards = pruneSpool(spool, "sess-new", bounds);
+  } finally {
+    if (existsSync(lockedMeta)) chmodSync(lockedMeta, 0o600);
+  }
+
+  assert.deepEqual(
+    discards.map((d) => d.reason),
+    [DISCARD_COUNT_EXCEEDED],
+    `one filed entry must be spent to reach the ceiling: ${JSON.stringify(discards)}`,
+  );
+  assert.equal(existsSync(lockedMeta), true, "the unreadable entry is never the thing evicted");
+});
+
+test("a REFUSED write mutates NOTHING, even beside a CORRUPT meta (#14347 cyc5 P3)", () => {
+  // The admission probe must not repair — the TS twin of cycle-2 finding 2, and
+  // of the Python pin fixed in cycle 4. A fixture with only a `chmod(0o000)`
+  // read-refused meta cannot see it: a REPAIRING scan RETAINS that class exactly
+  // as a read-only one does, so `{ repair: true }` in `admissionSaturated`
+  // measured GREEN. The class a repairing probe actually mutates is the CORRUPT
+  // (readable, unusable) one, which it unlinks and whose log it quarantines.
+  //
+  // MUTATION THAT REDS THIS: `{ repair: true }` in `admissionSaturated` -> the
+  // corrupt meta is unlinked and its log becomes an `.orphan`, on a write that
+  // was then REFUSED.
+  const spool = tmpSpool();
+  const dir = join(spool, "entries");
+  mkdirSync(dir, { recursive: true });
+  const roomy = { maxEntries: 100, maxTotalBytes: 1 << 20, maxEntryBytes: 1 << 20 };
+  for (const sid of ["sess-a", "sess-b"]) {
+    writeSpoolEntry(spool, { ...snapshot(sid), turns: [{ role: "user", content: sid }] }, roomy);
+  }
+  const corruptPath = join(dir, `${entryKey("sess-c")}.meta.json`);
+  const corruptLog = join(dir, `${entryKey("sess-c")}.turns.jsonl`);
+  writeFileSync(corruptPath, "{ this is not json");
+  writeFileSync(corruptLog, `${JSON.stringify({ role: "user", content: "kept" })}\n`);
+  const before = readFileSync(corruptLog, "utf8");
+
+  const refused = writeSpoolEntry(spool, snapshot("sess-r", [{ role: "user", content: "n" }]), {
+    maxEntries: 2,
+    maxTotalBytes: 1 << 20,
+    maxEntryBytes: 1 << 20,
+  });
+
+  assert.equal(refused.written, false, "three counted entries on a ceiling of two");
+  assert.equal(refused.discards.at(-1)?.reason, DISCARD_SPOOL_SATURATED);
+  assert.equal(existsSync(corruptPath), true, "the probe must not unlink a corrupt meta it only counts");
+  assert.equal(
+    readFileSync(corruptLog, "utf8"),
+    before,
+    "…and must not quarantine the log of an entry it did not repair",
+  );
+  assert.equal(
+    readdirSync(dir).filter((n) => n.includes(".orphan")).length,
+    0,
+    "a REFUSED write is not a mutation: nothing may be moved aside",
+  );});
+
+test("the HEALTH LINE is saturated when the writer refuses new work (#14347 cyc6 P2)", () => {
+  // The strict arm's floor must carry the `+1` the writer will add. `strict`
+  // means "no projection was offered", and every caller of that arm asks about a
+  // NEW capture — `captureHealthLine` above all — so the post-write count is
+  // `parsedCount + 1`. Without the `+1` the floor was one short of the writer's,
+  // and the two disagreed whenever `parsedCount - filed.length === maxEntries`
+  // with at least one filed entry: measured, three readable undelivered + one
+  // FILED at `maxEntries: 3` gave health `DRAINING (3 queued)` — paging nobody —
+  // while the writer refused every NEW capture with `spool_saturated`. The writer
+  // is right (after prune evicts the one filed entry the count is 4, still over
+  // 3, so room cannot be made and #10175 requires the refusal); the health line
+  // was the false PASS, the agent-infra#2100 class it exists to prevent.
+  //
+  // MUTATION THAT REDS THIS: drop the `+1` from `floorCount`
+  // (`const floorCount = count - filed.length`) -> health reads `DRAINING` while
+  // the write is refused.
+  const spool = tmpSpool();
+  for (const sid of ["sess-u0", "sess-u1", "sess-u2"]) seedSpoolEntry(spool, sid, { readable: true });
+  seedSpoolEntry(spool, "sess-filed", { readable: true, filed: true });
+  const bounds = { maxEntries: 3, maxTotalBytes: 1 << 20, maxEntryBytes: 1 << 20 };
+
+  assert.equal(
+    captureHealthLine(spool, { bounds }).state,
+    "saturated",
+    "the health line must not report a spool healthy while every new capture is refused",
+  );
+  const res = writeSpoolEntry(spool, snapshot("sess-new"), bounds);
+  assert.equal(res.written, false, "the premise: the writer refuses new work on this spool");
+  assert.equal(res.discards.at(-1)?.reason, DISCARD_SPOOL_SATURATED);
+});
+
+test("prune does NOT count a corrupt stem its own scan just unlinked (#14347 cyc6 P3)", () => {
+  // `listSpoolEntries` REPAIRS: it unlinks a corrupt meta and renames its log to
+  // `.orphan` inside the same call, so that stem no longer occupies an entry slot
+  // (its bytes are correctly 0, and its log is credited as an evictable orphan).
+  // Counting it made prune evict one filed entry per corrupt meta for a count
+  // overage that had ceased to exist: measured pre-fix, ceiling 2 with two filed
+  // + one corrupt → one filed destroyed and the spool settled one BELOW its
+  // ceiling.
+  //
+  // MUTATION THAT REDS THIS: count the third element as-is
+  // (`metas.length + unreadable.length`) -> one filed entry is evicted.
+  const spool = tmpSpool();
+  for (let i = 0; i < 2; i += 1) {
+    seedSpoolEntry(spool, `sess-f${i}`, {
+      readable: true,
+      filed: true,
+      stamp: `2026-01-01T00:00:0${i}Z`,
+    });
+  }
+  const dir = join(spool, "entries");
+  writeFileSync(join(dir, `${entryKey("sess-corrupt")}.meta.json`), "{ this is not json");
+  writeFileSync(
+    join(dir, `${entryKey("sess-corrupt")}.turns.jsonl`),
+    `${JSON.stringify({ role: "user", content: "x" })}\n`,
+  );
+  const bounds = { maxEntries: 2, maxTotalBytes: 1 << 20, maxEntryBytes: 1 << 20 };
+
+  const discards = pruneSpool(spool, "sess-new", bounds);
+
+  assert.deepEqual(
+    discards,
+    [],
+    `the repairing scan already removed the only over-count; nothing to evict: ${JSON.stringify(discards)}`,
+  );
+  assert.notEqual(
+    readSpoolEntry(spool, "sess-f0"),
+    undefined,
+    "a filed entry is not spent for a count overage that no longer exists",
+  );
+  assert.notEqual(readSpoolEntry(spool, "sess-f1"), undefined);
+});
+
+test("the PREDICATE does not count a corrupt stem its own scan just unlinked (#14347 cyc11 P2)", () => {
+  // The OTHER reader of the third element — and the one that disagreed.
+  // `spoolSaturated`'s default scan REPAIRS, so by the time it computed
+  // `unreadableCount` the corrupt meta it was about to report had already been
+  // unlinked by that same call. It counted the stem anyway, so the public
+  // predicate answered true for a spool its own repair had just left able to
+  // admit a capture — and answered false one call later. `pruneSpool` has
+  // excluded exactly these stems since cycle 6 ("a count overage that ceased to
+  // exist inside the same call"); this is the same rule one reader over. Both
+  // now share ONE definition (`liveUnreadableStems`).
+  //
+  // `repair: false` is the opposite arm and stays TRUE: that scan unlinks
+  // nothing, so the corrupt meta is still an entry it can see (the health line
+  // describes the spool it reads), and the filter must not silently drop it.
+  //
+  // MUTATION THAT REDS THIS: pass `unreadable.length` as `unreadableCount` (the
+  // pre-fix wiring) -> the repair-on assertion below sees saturated.
+  const spool = tmpSpool();
+  for (let i = 0; i < 2; i += 1) {
+    seedSpoolEntry(spool, `sess-u${i}`, { readable: true, stamp: `2026-01-01T00:00:0${i}Z` });
+  }
+  const dir = join(spool, "entries");
+  const corrupt = join(dir, `${entryKey("sess-corrupt")}.meta.json`);
+  writeFileSync(corrupt, "{ this is not json");
+  writeFileSync(
+    join(dir, `${entryKey("sess-corrupt")}.turns.jsonl`),
+    `${JSON.stringify({ role: "user", content: "x" })}\n`,
+  );
+  const bounds = { maxEntries: 3, maxTotalBytes: 1 << 20, maxEntryBytes: 1 << 20 };
+
+  assert.equal(
+    spoolSaturated(spool, bounds, {}, { repair: false }),
+    true,
+    "a read-only scan still SEES the corrupt meta, so it is an entry",
+  );
+  assert.ok(existsSync(corrupt), "the premise: the read-only scan moved nothing");
+
+  assert.equal(
+    spoolSaturated(spool, bounds),
+    false,
+    "the repairing scan unlinked the corrupt meta in this call, so the count it reports" +
+      " must be the count it leaves behind — 2 entries under a ceiling of 3",
+  );
+  assert.equal(existsSync(corrupt), false, "the premise: the repairing scan removed it");
+  assert.equal(
+    spoolSaturated(spool, bounds),
+    false,
+    "the two consecutive calls must agree: the pre-fix predicate said true then false," +
+      " which no caller can act on",
+  );
+});
+
+test("the writer RECORDS a fresh entry it could not use as a prior (#14347 cyc11 P2)", () => {
+  // The fourth disposition: an unusable meta with NO stored turn log at all.
+  // Nothing diverges (there is no log) and nothing extends (there is nothing to
+  // append to), so neither the append nor the diverge arm fires — and the write
+  // proceeded with NO record at all, silently dropping the filing state that
+  // lived in the unreadable meta, while both sibling arms record that exact loss.
+  // The write itself is RIGHT (there are no bytes to preserve); the silence is
+  // the defect — #4714's amplification class.
+  //
+  // MUTATION THAT REDS THIS: drop the `unusableDisposition === "fresh"` record
+  // arm -> no `meta_unreadable` row is emitted for a loss the writer just took.
+  const spool = tmpSpool();
+  mkdirSync(join(spool, "entries"), { recursive: true });
+  const sid = "sess-fresh";
+  const metaPath = join(spool, "entries", `${entryKey(sid)}.meta.json`);
+  const logPath = join(spool, "entries", `${entryKey(sid)}.turns.jsonl`);
+  writeFileSync(metaPath, JSON.stringify({ version: 1, session_id: sid, capture_key: "K", filed_key: "K" }));
+  assert.equal(existsSync(logPath), false, "the premise: this entry has no stored turn log at all");
+  chmodSync(metaPath, 0o000);
+  try {
+    const res = writeSpoolEntry(spool, snapshot(sid, [{ role: "user", content: "hi" }]));
+    assert.equal(res.written, true);
+    const ledger = res.discards.filter((d) => d.reason === DISCARD_META_UNREADABLE);
+    assert.ok(
+      ledger.length > 0,
+      `an unusable prior whose filing state is dropped must leave a record — the sibling arms do: ${JSON.stringify(res.discards)}`,
+    );
+    assert.match(ledger.at(-1)?.detail ?? "", /NO stored turn log/);
+    assert.equal(ledger.at(-1)?.retained, true);
+  } finally {
+    if (existsSync(metaPath)) chmodSync(metaPath, 0o600);
+  }
+  // The record documents the loss; it does not prevent it. Pinned so nobody reads
+  // the record as a restore.
+  const repaired = readSpoolEntry(spool, sid);
+  assert.notEqual(repaired, undefined);
+  assert.equal(repaired?.filed_key, undefined);
+});
+
+test("the over-bound refusal does not call an ABSENT meta unreadable (#14347 cyc6 P3)", () => {
+  // The ledger may not lie in either direction. The over-bound refusal arm is
+  // gated on `prior === undefined`, which is also true for an entry with NO meta
+  // at all — the shape this PR is about, because the writer stores the log before
+  // the meta and an ENOSPC leaves a lone over-bound log. It said the entry's
+  // "meta cannot be read" when there is no meta to read; `priorDesc` exists
+  // precisely so no arm makes that claim.
+  //
+  // MUTATION THAT REDS THIS: use the fixed sentence ("but its meta cannot be
+  // read") instead of `priorDesc` -> the detail claims an unreadable meta.
+  const spool = tmpSpool();
+  const dir = join(spool, "entries");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, `${entryKey("sess-stray")}.turns.jsonl`),
+    `${JSON.stringify({ role: "user", content: "y".repeat(3032) })}\n`,
+  );
+  const bounds = { maxEntries: 1000, maxTotalBytes: 1 << 20, maxEntryBytes: 1000 };
+
+  const res = writeSpoolEntry(
+    spool,
+    { ...snapshot("sess-stray"), turns: [{ role: "user", content: "z".repeat(3032) }] },
+    bounds,
+  );
+
+  assert.equal(res.written, false);
+  assert.equal(res.discards.at(-1)?.reason, DISCARD_ENTRY_TOO_LARGE);
+  const detail = res.discards.at(-1)?.detail ?? "";
+  assert.ok(detail.includes("ABSENT"), `the record must name what is actually on disk: ${detail}`);
+  assert.equal(
+    detail.includes("meta cannot be read"),
+    false,
+    `there is no meta to read: ${detail}`,
+  );
+});
+
+// ── #14350 (D1 of #14342): ONE drainer per spool ────────────────────────────
+//
+// The claim is only as good as the leg that ignores it: the spool is shared by
+// this seam and the Python CLI, so a lock one leg cannot take is a lock the
+// other leg does not have. Every rule below is the SAME rule the Python leg
+// pins in `tests/test_14350_drain_convergence.py` — a divergence between the
+// two would be invisible (each leg would take its own claim) and would restore
+// the defect silently.
+
+test("#14350: a second drainer PASS holds nothing — the claim makes it a no-op", async () => {
+  // MUTATION THAT REDS THIS: drop the claim from the untargeted path (or use
+  // `rename` for the create, which REPLACES an existing claim and lets both
+  // passes believe they own the spool).
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-claimed"));
+  const holder = acquireDrainClaim(spool, { leg: "python" });
+  assert.ok(holder, "the first drainer takes the claim");
+  try {
+    const { fetchImpl, calls } = mockFetch([{ ok: true }]);
+    const summary = await flushSpool(TEST_CFG, { dir: spool, fetchImpl, now: 1 });
+    assert.deepEqual(calls, [], "the second drainer must make NO post");
+    assert.equal(summary.heldByClaim, true);
+    assert.equal(summary.attempted, 0);
+    assert.ok(
+      String(summary.claimHolder).includes("another drainer"),
+      `the report must say WHO holds it: ${summary.claimHolder}`,
+    );
+  } finally {
+    holder.release();
+  }
+});
+
+test("#14350: a TARGETED pass is never blocked by the claim", async () => {
+  // The shutdown flush files the LIVE session, one POST, and must never wait
+  // behind a whole-spool drain — the same exemption the Python leg makes.
+  // MUTATION THAT REDS THIS: take the claim for every pass.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-live"));
+  const holder = acquireDrainClaim(spool, { leg: "python" });
+  assert.ok(holder);
+  try {
+    const { fetchImpl, calls } = mockFetch([{ ok: true }]);
+    const summary = await flushSpool(TEST_CFG, {
+      dir: spool, fetchImpl, now: 1, onlySessionId: "sess-live",
+    });
+    assert.equal(calls.length, 1, "the live session's own filing must proceed");
+    assert.equal(summary.heldByClaim, undefined);
+    assert.equal(summary.filed, 1);
+  } finally {
+    holder.release();
+  }
+});
+
+test("#14350: the claim is RELEASED when the pass ends", async () => {
+  // MUTATION THAT REDS THIS: release after the loop instead of in a `finally`
+  // (a pass that throws then wedges the spool for the whole lease).
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-released"));
+  const { fetchImpl } = mockFetch([{ ok: true }]);
+  await flushSpool(TEST_CFG, { dir: spool, fetchImpl, now: 1 });
+  assert.equal(readDrainClaim(spool), undefined);
+  const again = acquireDrainClaim(spool, { leg: "pi" });
+  assert.ok(again, "the next drainer must be able to take it immediately");
+  again.release();
+});
+
+test("#14350: an EXPIRED claim is taken over; a LIVE one is honoured", async () => {
+  // The issue's own requirement: a stale claim is re-verifiable, not a
+  // permanent block. MUTATION THAT REDS THIS: return undefined for any existing
+  // claim file, or ignore `expires_at`.
+  const spool = tmpSpool();
+  const first = acquireDrainClaim(spool, { leg: "python", nowMs: 1000, ttlMs: 60 });
+  assert.ok(first);
+  assert.equal(
+    acquireDrainClaim(spool, { leg: "pi", nowMs: 1030, ttlMs: 60 }), undefined,
+    "inside the lease the claim is honoured",
+  );
+  const taken = acquireDrainClaim(spool, { leg: "pi", nowMs: 1100, ttlMs: 60 });
+  assert.ok(taken, "an expired claim is not a permanent block");
+  taken.release();
+});
+
+test("#14350: three staleness rules, all fail-closed toward NOT stealing", async () => {
+  const now = 1000;
+  const live = {
+    version: DRAIN_CLAIM_VERSION, token: "t", leg: "pi", pid: process.pid,
+    host: "box-a", boot_id: "boot-1", started_at: 0, expires_at: 2000,
+  };
+  // Rule 1 — unattributable.
+  for (const junk of [undefined, null, [], "text", {}, { expires_at: "soon" }]) {
+    assert.equal(claimIsStale(junk, { nowMs: now }), true, `unstale: ${JSON.stringify(junk)}`);
+  }
+  // Rule 2 — expired (and the ONLY rule for a foreign host).
+  assert.equal(
+    claimIsStale({ ...live, host: "box-b", pid: 999999999 }, { nowMs: now, host: "box-a", bootId: "boot-1" }),
+    false,
+    "a foreign host is judged by its lease alone — this box cannot check its pids",
+  );
+  assert.equal(
+    claimIsStale({ ...live, expires_at: now }, { nowMs: now, host: "box-a", bootId: "boot-1" }),
+    true,
+  );
+  // Rule 3 — same host+boot_id and a dead pid.
+  assert.equal(claimIsStale(live, { nowMs: now, host: "box-a", bootId: "boot-1" }), false);
+  assert.equal(
+    claimIsStale({ ...live, pid: 999999999 }, { nowMs: now, host: "box-a", bootId: "boot-1" }),
+    true,
+  );
+  // …and a REBOOT invalidates the pid (a reused pid is not the holder).
+  assert.equal(
+    claimIsStale(live, { nowMs: now, host: "box-a", bootId: "boot-2" }), true,
+  );
+});
+
+test("#14350: a CAPACITY 429 charges NOTHING and ends the pass", async () => {
+  // #14342 §7.3's mechanism: one saturated pass used to charge EVERY pending
+  // entry and arm an exponential backoff, which is how `attempts` reached 10–17
+  // on a 908-entry spool while every surface reported a drain in progress.
+  //
+  // MUTATION THAT REDS THIS: delete the `capacityRefusal` branch (the refusal
+  // then lands in the per-entry backoff write-back).
+  const spool = tmpSpool();
+  for (let i = 0; i < 3; i += 1) writeSpoolEntry(spool, snapshot(`sess-cap${i}`));
+  const server = statusFetch(429, { code: CAPTURE_CAPACITY_CODE, retry_after: 30 });
+  const { fetchImpl, calls } = mockFetch([]);
+  let n = 0;
+  const refusing = async (url: string, init?: Record<string, unknown>) => {
+    n += 1;
+    return (server.fetchImpl as (u: string, i?: Record<string, unknown>) => Promise<unknown>)(url, init);
+  };
+  const summary = await flushSpool(TEST_CFG, { dir: spool, fetchImpl: refusing as never, now: 1 });
+  assert.equal(summary.stopped, "capacity");
+  assert.equal(summary.capacity?.status, 429);
+  assert.equal(summary.capacity?.code, CAPTURE_CAPACITY_CODE);
+  assert.equal(
+    summary.capacity?.retry_after, 30,
+    "the server's own retry_after is read out of this leg's `HTTP 429 — {…}` detail",
+  );
+  assert.equal(n, 1, "ONE refusal ends the pass — the rest cannot succeed either");
+  assert.deepEqual(calls, []);
+  for (let i = 0; i < 3; i += 1) {
+    const meta = readSpoolEntry(spool, `sess-cap${i}`);
+    assert.equal(meta?.attempts ?? 0, 0, `sess-cap${i} was charged for the box's ceiling`);
+    assert.equal(meta?.next_attempt_at_ms ?? 0, 0);
+  }
+});
+
+test("#14350: a capacity refusal is NAMED durably, and clears on the next pass", async () => {
+  // The hook that fires the drain throws its stderr away, so the console line is
+  // not enough — the cause has to survive into the next process, in the shape
+  // the health line already renders (`capture: BLOCKED (n queued, 429 capture
+  // capacity)`).
+  //
+  // MUTATION THAT REDS THIS: leave a capacity refusal to the `attempted > 0`
+  // arm, which records `ok` for a box that cannot file — the false PASS.
+  const spool = tmpSpool();
+  for (let i = 0; i < 2; i += 1) writeSpoolEntry(spool, snapshot(`sess-capd${i}`));
+  const refused = statusFetch(429, { code: CAPTURE_CAPACITY_CODE });
+  await sessionStartLines(spool, refused.fetchImpl);
+  const recorded = readCaptureStatus(spool);
+  assert.equal(recorded?.state, "blocked");
+  assert.equal(recorded?.status, 429);
+  assert.equal(recorded?.reason, CAPTURE_CAPACITY_CODE);
+
+  const accepted = statusFetch(200);
+  await sessionStartLines(spool, accepted.fetchImpl);
+  assert.equal(readCaptureStatus(spool)?.state, "ok", "a free slot clears the record");
+});
+
+test("#14350: an EXPIRED lease is never RESURRECTED by its own holder", async () => {
+  // `renew` is a read-then-`rename` with no compare, so when OUR claim has
+  // expired but a peer has not yet taken it over, every check `renew` can make
+  // still passes (the token on disk IS ours) and it reinstates a fresh lease —
+  // silently overwriting the peer that took the expired claim in that window.
+  // ⛔ The assertion must be on an EXPIRED-BUT-STILL-OURS claim: after a
+  // successor has taken over, `renew` returns false via the TOKEN check, which is
+  // a different guard (a test written that way passes with this rule deleted —
+  // measured, in the Python twin).
+  // MUTATION THAT REDS THIS: delete the `at >= expires` guard from `renew`.
+  const spool = tmpSpool();
+  const claim = acquireDrainClaim(spool, { leg: "python", nowMs: 1000, ttlMs: 60 });
+  assert.ok(claim);
+  assert.equal(claim.renew(1030), true, "inside the lease it renews");
+  assert.equal(readDrainClaim(spool)?.token, claim.token, "still the token owner");
+  assert.equal(claim.renew(1200), false, "an expired lease is not renewable");
+  assert.ok(
+    (readDrainClaim(spool)?.expires_at ?? 0) <= 1200,
+    "the record must not have been pushed into the future",
+  );
+  const successor = acquireDrainClaim(spool, { leg: "pi", nowMs: 1201, ttlMs: 60 });
+  assert.ok(successor, "and a peer may then take it, as it always could");
+  successor.release();
+});
+
+test("#14350: a takedown never disposes of a claim it did not judge", async () => {
+  // The read-compare-unlink takedown was racy in the direction that restores the
+  // two-drainer defect: the stale taker's `unlink` removes the LIVE claim a peer
+  // installed between its read and its write. The takedown MOVES the file first
+  // and compares in quarantine, so a claim installed underneath it is kept.
+  // MUTATION THAT REDS THIS: make `acquireDrainClaim` return `undefined` for a
+  // stale claim (drop the takeover arm). ⚠️ Reverting to compare-then-unlink does
+  // NOT red THIS test — with one writer there is nothing to interleave — so the
+  // restore behaviour is named by the sibling test below, which drives the
+  // takedown directly (review finding: this row used to claim the wrong mutant).
+  const spool = tmpSpool();
+  const staleBytes = `${JSON.stringify({
+    version: DRAIN_CLAIM_VERSION, token: "gone", leg: "pi", pid: 999999999,
+    host: "box-a", boot_id: "boot-1", started_at: 0, expires_at: 1,
+  })}\n`;
+  writeFileSync(join(spool, "drain.claim"), staleBytes);
+  const fresh = acquireDrainClaim(spool, { leg: "python", nowMs: 5000 });
+  assert.ok(fresh, "a genuinely stale claim IS taken over");
+  const live = readDrainClaim(spool);
+  assert.equal(live?.token, fresh.token);
+  assert.notEqual(live?.token, "gone");
+  fresh.release();
+});
+
+test("#14350: a displaced claim is RESTORED, never disposed of", async () => {
+  // The restore arm itself (the Python twin drives `_takedown` /
+  // `_dispose_quarantine` the same way). A taker reads a claim, judges it stale,
+  // and — between its read and its takedown — a THIRD process installs a fresh,
+  // LIVE claim. The takedown moves the LIVE bytes aside, and the compare in
+  // quarantine must therefore fail: the displaced holder's claim is put BACK with
+  // `linkSync` and only the quarantine is dropped. Deleting it instead is the
+  // two-drainer defect this whole PR exists to remove, and it is silent: the
+  // displaced holder only notices at its next refresh.
+  // MUTATION THAT REDS THIS: make `disposeQuarantine` unlink unconditionally (drop
+  // the `raw !== expected` arm) — the successor's claim vanishes.
+  const spool = tmpSpool();
+  const path = join(spool, "drain.claim");
+  const successor = `${JSON.stringify({
+    version: DRAIN_CLAIM_VERSION, token: "successor", leg: "python",
+    pid: process.pid, host: "box-a", boot_id: "boot-1",
+    started_at: Date.now(), expires_at: Date.now() + 120_000,
+  })}\n`;
+  writeFileSync(path, successor);
+  // What the taker READ before the third process wrote: a different, stale claim.
+  const judged = `${JSON.stringify({
+    version: DRAIN_CLAIM_VERSION, token: "gone", leg: "pi", pid: 999999999,
+    host: "box-a", boot_id: "boot-1", started_at: 0, expires_at: 1,
+  })}\n`;
+  const moved = takedownClaim(path, "gone");
+  assert.ok(moved, "the takedown moves whatever is there into quarantine");
+  assert.equal(moved.raw, successor, "…and the bytes it holds are the SUCCESSOR's");
+  const disposed = disposeQuarantine(moved.quarantine, moved.raw, path, judged);
+  assert.equal(disposed, false, "we did not judge this claim, so it is not ours to drop");
+  assert.equal(
+    readDrainClaim(spool)?.token, "successor",
+    "a claim installed underneath the taker must be RESTORED, not deleted",
+  );
+  assert.equal(existsSync(moved.quarantine), false, "the quarantine is not left behind");
+  assert.equal(
+    readFileSync(path, "utf8"), successor,
+    "the restored bytes are the displaced holder's OWN, byte for byte",
+  );
+  // The other direction, same seam: a claim we DID judge is disposed of.
+  const ours = takedownClaim(path, "successor");
+  assert.ok(ours);
+  assert.equal(disposeQuarantine(ours.quarantine, ours.raw, path, successor), true);
+  assert.equal(existsSync(path), false, "a claim we judged IS dropped");
+  assert.equal(existsSync(ours.quarantine), false);
+});
+
+test("#14350: reclaim re-arms OUR lapsed lease and refuses a peer's", async () => {
+  // `renew` refuses an EXPIRED record (a holder that overran must not overwrite the
+  // successor that took over), and the pass's one unbounded step — the whole-spool
+  // scan — runs inside the lease, so a scan longer than the TTL expired the holder's
+  // OWN claim: every later pass then attempted nothing, forever, blaming a peer that
+  // does not exist (#14423 merge-gate review, runtime finding; mirrored from Python).
+  // `reclaim` decides on OWNERSHIP: the record on disk must still carry our token, and
+  // the re-arm is the same compare-and-swap `renew` uses.
+  // MUTATION THAT REDS THIS: drop the token check in `reclaim` (a peer's claim is then
+  // re-armed under it), or return false unconditionally (the lapsed holder stalls).
+  const spool = tmpSpool();
+  const mine = acquireDrainClaim(spool, { leg: "pi", nowMs: 1000, ttlMs: 60 });
+  assert.ok(mine);
+  assert.equal(mine.renew(1100), false, "renew refuses an expired lease");
+  assert.equal(mine.reclaim(1100), true, "…but our OWN lapsed lease is re-armable");
+  const armed = readDrainClaim(spool);
+  assert.equal(armed?.token, mine.token);
+  assert.equal(armed?.expires_at, 1100 + 60, "re-armed from NOW, in ms");
+  // A peer's record is never re-armed.
+  const peer = acquireDrainClaim(spool, { leg: "python", nowMs: 2000, ttlMs: 60 });
+  assert.ok(peer, "the re-armed lease expired, so a peer may take over");
+  assert.equal(mine.reclaim(2001), false, "a peer's claim must never be re-armed");
+  assert.equal(readDrainClaim(spool)?.token, peer.token);
+  peer.release();
+});
+
+test("#14350: a symlink at the claim path is removed AS A LINK, never followed", async () => {
+  // `clearUnusableClaimPath` unlinks whatever is at the claim path when it is not a
+  // regular file. Removing the LINK is the whole point: following it would delete a
+  // file OUTSIDE the spool. The Python twin pins this
+  // (`test_a_DANGLING_SYMLINK_at_the_claim_path_is_cleared_not_followed`); this leg had
+  // no such case, so the divergence was invisible (#14423 cycle-7 review, P2):
+  // measured, pointing the unlink at `realpathSync(path)` left the suite 249/249 green.
+  // MUTATION THAT REDS THIS: resolve the path before unlinking.
+  const parent = mkdtempSync(join(tmpdir(), `tortoise-capture-symlink-${process.pid}-`));
+  const spool = join(parent, "spool");
+  mkdirSync(spool, { recursive: true });
+  const outside = join(parent, "outside.txt");
+  writeFileSync(outside, "must not be touched");
+  symlinkSync(outside, drainClaimPathFor(spool));
+  const claim = acquireDrainClaim(spool, { leg: "pi", nowMs: 1000, ttlMs: 60 });
+  assert.ok(claim, "a symlink is corruption, not a holder");
+  assert.equal(readFileSync(outside, "utf8"), "must not be touched", "the TARGET was followed");
+  claim.release();
+});
+
+test("#14350: a NOT-OURS release takes NO destructive step — asserted on the CALL", async () => {
+  // The Python leg's `release` reads the token BEFORE moving anything, so a not-ours
+  // release does nothing at all; the Pi leg did not mirror that until `9bc74585`
+  // (#14423 cycle-6 review, P2). What discriminates the two orders is whether the
+  // takedown was CALLED: rename + `linkSync` restore preserves the inode, the mtime
+  // and the content, so a byte-level assertion cannot tell them apart (measured — the
+  // first two versions of this test were green under the pre-fix body).
+  // ⛔ THE SEAM MUST BE ON THE HANDLE WHOSE `release()` IS GRADED. An earlier cut gave
+  // it to a second handle that never acquired anything, so `calls` stayed empty under
+  // ANY `release()` body and the test was vacuous a third time (#14423 cycle-7 review).
+  const spool = tmpSpool();
+  const calls: string[] = [];
+  const slow = acquireDrainClaim(spool, {
+    leg: "python", nowMs: 1000, ttlMs: 60,
+    takedown: (path, token) => {
+      calls.push(token);
+      return takedownClaim(path, token);
+    },
+  });
+  assert.ok(slow);
+  const successor = acquireDrainClaim(spool, { leg: "pi", nowMs: 1100, ttlMs: 60 });
+  assert.ok(successor);
+  assert.equal(slow.release(), false, "the token is no longer ours");
+  assert.deepEqual(calls, [], "a not-ours release must not even MOVE the claim");
+  assert.equal(readDrainClaim(spool)?.token, successor.token);
+  // …and the same instrumented handle DOES take the claim when it owns one.
+  const owner = acquireDrainClaim(spool, {
+    leg: "pi", nowMs: 1200, ttlMs: 60,
+    takedown: (path, token) => {
+      calls.push(token);
+      return takedownClaim(path, token);
+    },
+  });
+  assert.ok(owner, "the lease expired, so the peer may take over");
+  assert.equal(owner.release(), true);
+  assert.deepEqual(calls, [owner.token], "an ours release still takes the claim");
+  // MUTATION THAT REDS THIS: takedown first, compare after (the pre-`9bc74585` body).
+});
+
+test("#14350: an unmakeable root is UNAVAILABLE, not a lost RACE", async () => {
+  // `undefined` from `acquireDrainClaim` means two different things, and the
+  // difference decides whether `flushSpool` may run the pass UNCLAIMED
+  // (#14423 review, P2). An environment that cannot hold a claim at all is the
+  // documented "run unclaimed and say so" arm; a lost takeover race with an EMPTY
+  // path is NOT — the winner is installing, so the pass must fail CLOSED like the
+  // Python leg, where any `undefined`-equivalent becomes `held_by_claim`.
+  // MUTATION THAT REDS THIS: mark every `undefined` with `state.raced = true`
+  // (the unclaimed arm then never runs on a broken spool, hiding its report).
+  const parent = mkdtempSync(join(tmpdir(), `tortoise-capture-race-${process.pid}-`));
+  const dir = join(parent, "not-a-directory");
+  writeFileSync(dir, "a regular file where the spool root should be");
+  const state = { raced: false };
+  assert.equal(acquireDrainClaim(dir, { leg: "pi", state }), undefined);
+  assert.equal(state.raced, false, "a root that cannot hold a claim is not a lost race");
+});
+
+test("#14350: a FUTURE-version claim is unattributable, not reinterpreted", async () => {
+  // The version field is load-bearing: a format this build does not know must be
+  // staled out (then re-verifiable by its lease), never read with today's rules.
+  // MUTATION THAT REDS THIS: drop the version rule from `claimIsStale`.
+  const record = {
+    version: DRAIN_CLAIM_VERSION + 1, token: "t", leg: "pi", pid: process.pid,
+    host: "box-a", boot_id: "boot-1", started_at: 0, expires_at: 2000,
+  };
+  assert.equal(
+    claimIsStale(record, { nowMs: 1000, host: "box-a", bootId: "boot-1" }), true,
+  );
+});
+
+test("#14350: readDrainClaim is never STRICTER than claimIsStale", async () => {
+  // If the reader refuses a record the staleness predicate judges LIVE, the
+  // wrapper concludes "no holder" and runs UNCLAIMED beside it — the two-drainer
+  // defect. A token-less but lease-bearing record must therefore read as HELD.
+  // MUTATION THAT REDS THIS: require `typeof token === "string"` again.
+  const spool = tmpSpool();
+  writeFileSync(join(spool, "drain.claim"), `${JSON.stringify({
+    version: DRAIN_CLAIM_VERSION, leg: "pi", pid: process.pid, host: "x",
+    started_at: 0, expires_at: Date.now() + 60_000,
+  })}\n`);
+  const record = readDrainClaim(spool);
+  assert.ok(record, "a judgeable record must be readable");
+  assert.equal(
+    claimIsStale(record, { nowMs: Date.now() }), false,
+    "…and the same record is judged live, so the two must agree",
+  );
+});
+
+test("#14350: a DIRECTORY at the claim path is cleared, not a permanent block", async () => {
+  // `linkSync` fails EEXIST at a directory, nothing reads it as a claim, so rule 1
+  // says stale — and `continue` would re-link into EEXIST on every attempt, making
+  // EVERY later pass report "somebody holds this spool" with no identity, forever.
+  // MUTATION THAT REDS THIS: restore `if (raw === undefined) continue;`.
+  const spool = tmpSpool();
+  mkdirSync(join(spool, "drain.claim"), { recursive: true });
+  const claim = acquireDrainClaim(spool, { leg: "pi" });
+  assert.ok(claim, "a directory is not a holder — it must not block the drain");
+  claim.release();
+});
+
+test("#14350: a FIFO at the claim path is cleared, not a permanent block", async () => {
+  // A FIFO/socket/device is neither a file nor a symlink, so the previous
+  // `clearUnusableClaimPath` sent it to `rmdirSync` — which raises `ENOTDIR`
+  // (POSIX `rmdir(2)`; Node's `rmdirSync` is that syscall). The catch answered
+  // `false`, the caller answered `undefined` = "somebody else holds it", and
+  // NOTHING on this leg could ever remove the object: every pass reported
+  // "another drainer holds this spool … pid unknown" with zero POSTs, forever, and
+  // the only exit was a PYTHON drain — a dependency a Pi-only host does not have.
+  // The Python twin `unlink`s everything that is not an `S_ISDIR`.
+  // MUTATION THAT REDS THIS: send the non-directory arm back to `rmdirSync`.
+  if (process.platform === "win32") return; // no mkfifo on win32
+  const spool = tmpSpool();
+  const claimPath = join(spool, "drain.claim");
+  try {
+    execFileSync("mkfifo", [claimPath], { stdio: "ignore" });
+  } catch {
+    return; // no `mkfifo` on this box — the object cannot be built, so nothing to grade
+  }
+  // ⛔ THE READER IS ASSERTED WHILE THE FIFO IS STILL THERE. Reading a FIFO blocks
+  // until a writer appears, so an ungated read hangs the drain, `renew`, the holder
+  // line and every health surface forever; this line hanging IS the red.
+  assert.equal(readDrainClaim(spool), undefined, "a FIFO holds no claim");
+  // …and `acquire` must REMOVE it, not report a holder that does not exist.
+  const claim = acquireDrainClaim(spool, { leg: "pi" });
+  assert.ok(claim, "a FIFO is not a holder and must not block the drain");
+  claim.release();
+});
+
+test("#14350: a FIFO at status.json does not HANG the health line or the claimed pass", () => {
+  // ⛔ THE READ THIS PR MOVED ONTO THE DRAIN PATH, gated the way the claim read has
+  // been since cycle 5. `recordOutcome` calls `readCaptureStatus` while the one-drainer
+  // claim is HELD (`flushSpool` releases in its `finally`, AFTER the pass returns), so
+  // a FIFO at `<spool>/status.json` blocked `open(2)` forever INSIDE the claimed
+  // section — the spool stayed claimed until its lease was judged stale — and
+  // `captureHealthLine` read the same path, so the health line hung instead of
+  // reporting the box (#14480 review, P1; the Python twin is
+  // `test_a_FIFO_at_the_STATUS_path_does_not_HANG_inside_the_CLAIMED_section`).
+  //
+  // MUTATION THAT REDS THIS: drop the `lstatSync(...).isFile()` gate from
+  // `readCaptureStatus` — THIS LINE HANGS, which is the red (`node --test` times the
+  // case out), the same way the pre-existing FIFO-at-the-claim-path row beside it
+  // reads.
+  if (process.platform === "win32") return; // no mkfifo on win32
+  const spool = tmpSpool();
+  const statusPath = join(spool, SPOOL_STATUS_FILE);
+  try {
+    execFileSync("mkfifo", [statusPath], { stdio: "ignore" });
+  } catch {
+    return; // no `mkfifo` on this box — the object cannot be built, so nothing to grade
+  }
+  assert.equal(readCaptureStatus(spool), undefined, "a FIFO holds no record");
+  assert.match(captureHealthLine(spool, { apiKey: "present" }).line, /^capture: /,
+    "the health line must render, not block, over a FIFO at status.json");
+});
+
+test("#14350: a slow holder's release leaves a SUCCESSOR's claim alone", async () => {
+  // The restore path: the takedown moves whatever is at the path aside and compares
+  // in quarantine, so a release by a holder whose lease expired — after a successor
+  // installed its own claim — must put the SUCCESSOR's bytes back.
+  // ⛔ This is the Python twin's `test_a_SUCCESSORS_claim_survives_a_slow_holders_release`,
+  // absent here: deleting the `linkSync` restore left this suite 240/240 green
+  // (found in review), i.e. the whole restore path was untested on this leg.
+  // MUTATION THAT REDS THIS: drop the `linkSync(quarantine, path)` in
+  // `disposeQuarantine`.
+  const spool = tmpSpool();
+  const slow = acquireDrainClaim(spool, { leg: "python", nowMs: 1000, ttlMs: 60 });
+  assert.ok(slow);
+  const successor = acquireDrainClaim(spool, { leg: "pi", nowMs: 1100, ttlMs: 60 });
+  assert.ok(successor, "the lease expired, so the peer may take over");
+  const successorToken = successor.token;
+  assert.equal(slow.release(), false, "the token is no longer ours");
+  const onDisk = readDrainClaim(spool);
+  assert.ok(onDisk, "the successor's claim must still exist");
+  assert.equal(onDisk.token, successorToken, "the successor's claim must SURVIVE");
+  assert.equal(successor.renew(1110), true, "and remain renewable");
+  successor.release();
+});
+
+test("#14350: a release that cannot READ a claim it does not own must not DESTROY it", async () => {
+  // A release must prove ownership BEFORE it moves anything. The
+  // takedown-then-compare order `rename`d WHATEVER was at the path aside and only
+  // then compared a token it had not read — and `takedownClaim` unlinks its
+  // quarantine when the displaced bytes cannot be read back, so a successor's
+  // claim that is unreadable BY US is DELETED, not restored. Reading our token
+  // first has no window at all in the not-ours direction, which is the direction
+  // that destroyed a live claim (#14423 cycle-6 review, P2).
+  //
+  // ⛔ AN UNREADABLE CLAIM, NOT THE INODE/MTIME CLAUSE the review named: that
+  // clause CANNOT fail on this order — `rename` keeps the inode and `link`
+  // restores a second name to the SAME inode, so both hold under either order.
+  // The Python twin measured exactly this and replaced its inode/mtime assertion
+  // with a takedown-call count (`test_a_release_does_not_MOVE_a_claim_that_is_not_
+  // ours`), whose docstring records that restoring the pre-fix `release` left its
+  // suite green. An ES module binding cannot be counted from here, so the
+  // discriminating observable used is the destruction itself: under the old order
+  // `takedownClaim` renames the claim aside, cannot read it back, UNLINKS the
+  // quarantine (so no `.tmp-take-` residue is left to assert on) and the claim is
+  // simply GONE.
+  // MUTATION THAT REDS THIS: take the claim aside before reading its token.
+  const spool = tmpSpool();
+  const successorPath = join(spool, "drain.claim");
+  const slow = acquireDrainClaim(spool, { leg: "python", nowMs: 1000, ttlMs: 60 });
+  assert.ok(slow);
+  const successor = acquireDrainClaim(spool, { leg: "pi", nowMs: 1100, ttlMs: 60 });
+  assert.ok(successor, "the lease expired, so the peer may take over");
+  chmodSync(successorPath, 0o000);
+  // A mode the process itself is exempt from (root) cannot build this case: the
+  // read would SUCCEED, the token would simply differ, and the destroyer arm is
+  // not reached. Say so rather than assert on a shape that was never created.
+  let stillReadable = true;
+  try { readFileSync(successorPath, "utf8"); } catch { stillReadable = false; }
+  if (stillReadable) {
+    chmodSync(successorPath, 0o600);
+    successor.release();
+    return;
+  }
+  assert.equal(slow.release(), false, "we no longer held it");
+  assert.ok(
+    existsSync(successorPath),
+    "a release that cannot read the claim must LEAVE IT where it is — the takedown " +
+    "would have renamed it aside and then unlinked the quarantine it could not read",
+  );
+  chmodSync(successorPath, 0o600);
+  assert.equal(successor.renew(1110), true, "the successor still holds it");
+  successor.release();
+});
+
+test("#14350: an EMPTY onlySessionId is UNTARGETED — it takes the claim", async () => {
+  // The per-entry filter is `opts.onlySessionId && …`, so `""` drains EVERYTHING.
+  // Before this change the claim test (`!== undefined`) called it TARGETED and
+  // skipped the claim, so one empty string bypassed the one-drainer rule.
+  // MUTATION THAT REDS THIS: `if (opts.onlySessionId !== undefined)`.
+  const spool = tmpSpool();
+  const entry = writeSpoolEntry(spool, {
+    sessionId: "empty-id-holder", turns: [{ role: "user", content: "hi" }], nowMs: 1,
+  });
+  const holder = acquireDrainClaim(spool, { leg: "python" });
+  assert.ok(holder);
+  let posts = 0;
+  const { fetchImpl } = mockFetch([{ ok: true }], () => { posts += 1; });
+  const summary = await flushSpool(TEST_CFG, { dir: spool, fetchImpl, now: 1, onlySessionId: "" });
+  assert.equal(summary.heldByClaim, true, "an empty session id must not bypass the claim");
+  assert.equal(posts, 0);
+  assert.equal(summary.filed, 0);
+  holder.release();
+  assert.ok(entry);
+});
+
+test("#14350: an UNREADABLE claim file is HONOURED, never drained beside", async (t) => {
+  if (process.getuid && process.getuid() === 0) return t.skip("root reads mode-000");
+  // A regular claim we cannot READ (transient EIO/EACCES, or an object we cannot
+  // parse) belongs to a holder that may be draining right now. The wrapper used to
+  // conclude "no holder" and run the pass UNCLAIMED beside it — the two-drainer
+  // defect (review P0 on the Python twin; this leg had the same shape).
+  // MUTATION THAT REDS THIS: drop the `existsSync(drainClaimPathFor(dir))` arm.
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, {
+    sessionId: "unreadable-claim", turns: [{ role: "user", content: "hi" }], nowMs: 1,
+  });
+  // NOT malformed JSON — an unparseable claim is legitimately stale (rule 1). This
+  // is a claim we cannot READ AT ALL, which is the case that must fail closed.
+  const claimPath = join(spool, "drain.claim");
+  writeFileSync(claimPath, `${JSON.stringify({
+    version: DRAIN_CLAIM_VERSION, token: "t", leg: "python", pid: process.pid,
+    host: "x", started_at: 0, expires_at: Date.now() + 60_000,
+  })}\n`);
+  chmodSync(claimPath, 0o000);
+  let posts = 0;
+  const { fetchImpl } = mockFetch([{ ok: true }], () => { posts += 1; });
+  const summary = await flushSpool(TEST_CFG, { dir: spool, fetchImpl, now: 1 });
+  chmodSync(claimPath, 0o600);
+  assert.equal(summary.heldByClaim, true, "something is at the claim path — fail CLOSED");
+  assert.equal(posts, 0, "nothing may be posted beside an unreadable claim");
+});
+
+test("#14350: the capacity cause renders the SAME words on both legs", async () => {
+  // Both legs persist `reason: "capture_capacity_saturated"` into the SAME
+  // `<spool>/status.json`, so the health line is a shared surface: it read
+  // `429 capture capacity` on the Python leg (`capture_spool._refusal_label`) and
+  // `429 capture_capacity_saturated` here, because this leg's `refusalLabel` had
+  // no capacity arm. The PR body publishes the first as the contract (R6: one
+  // protocol, a divergence is a defect).
+  // MUTATION THAT REDS THIS: delete the `reason === CAPTURE_CAPACITY_CODE` arm
+  // from `refusalLabel` — the line then carries the raw code.
+  const spool = tmpSpool();
+  // A REAL backlog: `queued` is measured from the spool, not read off the record,
+  // and the BLOCKED arm only renders when something is actually waiting.
+  for (let i = 0; i < 2; i += 1) writeSpoolEntry(spool, snapshot(`sess-capname${i}`));
+  writeCaptureStatus(spool, {
+    version: 1,
+    state: "blocked",
+    status: 429,
+    reason: CAPTURE_CAPACITY_CODE,
+    queued: 2,
+    updated_at: new Date(1000).toISOString(),
+  });
+  const line = captureHealthLine(spool, { apiKey: "tt_x" }).line;
+  assert.ok(
+    line.includes("429 capture capacity"),
+    `the capacity cause must render as "capture capacity": ${line}`,
+  );
+  assert.ok(
+    !line.includes(CAPTURE_CAPACITY_CODE),
+    `the raw code must not leak into the operator line: ${line}`,
+  );
+});
+
+test("#14350: the INSTALL PRIMITIVE is create-if-absent (what renew's CAS rests on)", async () => {
+  // `renew` installs its refreshed record with `linkSync` after moving the old one
+  // aside (`takedownClaim`), which makes the refresh a compare-and-swap: a peer
+  // that claimed inside that window makes the install fail `EEXIST` and ITS record
+  // stands. `renameSync` — what this used to do — replaces unconditionally, so the
+  // peer's fresh claim is destroyed and both processes hold the spool.
+  //
+  // ⛔ SCOPE, stated rather than implied: this pins the PROPERTY the CAS depends on
+  // (an existing claim path cannot be overwritten by the install). The full
+  // interleaving (peer claims between the takedown and the install) is covered
+  // deterministically on the Python twin
+  // (`test_a_RENEW_never_clobbers_a_peer_that_claimed_in_the_window`), which drives
+  // the same `_takedown` arbitrage; a single-threaded test here cannot open that
+  // window without injecting into the module under test.
+  // MUTATION THAT REDS THIS: swap the first `linkSync` for `renameSync` — the
+  // `assert.throws(/EEXIST/)` becomes a silent success and the peer's record is
+  // replaced. ⛔ THIS IS THE PRIMITIVE, NOT THE CAS: it cannot see `renew`'s own
+  // ordering, which is why the test BELOW drives the window through the takedown
+  // seam (#14423 cycle-7 review, P2 — this test used to claim the renew mutation,
+  // and reverting `renew` to a `rename` install left it green).
+  const spool = tmpSpool();
+  const claimPath = join(spool, "drain.claim");
+  writeFileSync(claimPath, '{"token":"peer"}\n');
+  const tmp = join(spool, "drain.claim.tmp-probe");
+  writeFileSync(tmp, '{"token":"ours"}\n');
+  assert.throws(() => linkSync(tmp, claimPath), /EEXIST/);
+  assert.equal(
+    JSON.parse(readFileSync(claimPath, "utf8")).token, "peer",
+    "the existing claim must be untouched",
+  );
+  // and the complementary half: `renameSync` WOULD have replaced it.
+  renameSync(tmp, claimPath);
+  assert.equal(
+    JSON.parse(readFileSync(claimPath, "utf8")).token, "ours",
+    "rename replaces unconditionally — which is why the install cannot use it",
+  );
+});
+
+// ── #14423 cycle-7 review: the three answers the claim path owes, PER CAUSE ────
+
+test("#14350: an UNCLEARABLE obstruction runs the pass UNCLAIMED and NAMES it", async () => {
+  // A non-empty directory at `drain.claim` cannot be a claim record and cannot be
+  // cleared (`rmdir` → ENOTEMPTY). The pre-fix caller collapsed it into
+  // `heldByClaim`, i.e. it named a holder that does not exist and attempted
+  // nothing — for EVERY pass, forever: the permanent block #14350 forbids, and a
+  // divergence from the Python leg, which discriminates the object's type.
+  //
+  // MUTATION THAT REDS THIS: drop the `state.obstruction` arm in `flushSpool` (the
+  // `existsSync` fail-closed arm then answers `heldByClaim` and files nothing).
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-obstructed"));
+  const obstruction = join(spool, "drain.claim");
+  mkdirSync(obstruction);
+  writeFileSync(join(obstruction, "keep"), "not a claim\n");
+  const { fetchImpl, calls } = mockFetch([{ ok: true }]);
+  const summary = await flushSpool(TEST_CFG, { dir: spool, fetchImpl, now: 1 });
+  assert.equal(summary.heldByClaim, undefined, "a directory is NOT a holder");
+  assert.equal(summary.claimUnavailable, true, "the exclusion was unavailable");
+  assert.match(
+    String(summary.claimUnavailableReason), /not a claim record/,
+    `the reason must NAME the object, not guess at the root: ${summary.claimUnavailableReason}`,
+  );
+  assert.ok(String(summary.claimUnavailableReason).includes(obstruction),
+    "the operator needs the PATH to clear it");
+  assert.equal(calls.length, 1, "the pass must still run and file");
+  assert.equal(summary.filed, 1);
+});
+
+test("#14350: an UNREADABLE regular claim still reads as CONTENTION (fail closed)", async () => {
+  // The OTHER direction, and the reason the fix above cannot simply be "run
+  // unclaimed whenever the claim is missing": a regular file we cannot read may
+  // belong to a drainer that is working right now, so the answer is fail CLOSED.
+  //
+  // MUTATION THAT REDS THIS: delete the `existsSync` arm (the pass then runs
+  // unclaimed beside a live holder — two drainers).
+  if (typeof process.getuid === "function" && process.getuid() === 0) return;  // root reads anything
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-unreadable"));
+  const claimPath = join(spool, "drain.claim");
+  const holder = acquireDrainClaim(spool, { leg: "python" });
+  assert.ok(holder);
+  chmodSync(claimPath, 0o000);
+  try {
+    const { fetchImpl, calls } = mockFetch([{ ok: true }]);
+    const summary = await flushSpool(TEST_CFG, { dir: spool, fetchImpl, now: 1 });
+    assert.deepEqual(calls, [], "fail closed: nothing attempted");
+    assert.equal(summary.heldByClaim, true);
+    assert.equal(summary.claimUnavailable, undefined);
+  } finally {
+    chmodSync(claimPath, 0o600);
+    holder.release();
+  }
+});
+
+test("#14350: renew's CAS loses the window to a peer, and the PEER'S claim stands", () => {
+  // The window `renew` has to survive: between our takedown (which moves the
+  // judged record aside) and our install, a peer claims the spool. The install is
+  // `linkSync` — create-if-absent — so it fails EEXIST and THEIR record stands; a
+  // `renameSync` install REPLACES it and both processes then hold the spool.
+  //
+  // The window is driven through the same `takedown` seam `release` uses (the
+  // Python twin monkeypatches `_takedown` for the same reason): a test that cannot
+  // stand inside the window can only pin the primitive, which is the defect the
+  // cycle-7 review found in the sibling test above.
+  //
+  // MUTATION THAT REDS THIS: install the refresh with `renameSync` (and drop the
+  // EEXIST arm) — `renew` then returns true and the on-disk token is OURS.
+  const spool = tmpSpool();
+  const claimPath = join(spool, "drain.claim");
+  const peer = {
+    version: DRAIN_CLAIM_VERSION, token: "peer-token", leg: "python",
+    pid: process.pid, host: "peerhost", boot_id: "peerboot",
+    started_at: 0, expires_at: Date.now() + 600_000,
+  };
+  const claim = acquireDrainClaim(spool, {
+    leg: "pi", ttlMs: 60_000,
+    takedown: (p, token) => {
+      const moved = takedownClaim(p, token);       // the real move-aside
+      writeFileSync(p, `${JSON.stringify(peer)}\n`);  // the peer claims in the window
+      return moved;
+    },
+  });
+  assert.ok(claim, "the first acquisition is uncontended");
+  assert.equal(
+    claim.renew(Date.now() + 1_000), false,
+    "we lost the spool to the peer — renew must say so",
+  );
+  assert.equal(
+    JSON.parse(readFileSync(claimPath, "utf8")).token, "peer-token",
+    "the peer's fresh claim must be intact: a replace here is two drainers",
+  );
+});
+
+// ── #14423 cycle-7 review: the exclusion being OFF is a DURABLE fact ─────────
+
+test("#14350: a recorded claim-unavailable FACT is rendered on the health line", () => {
+  // Both legs read the SAME `<spool>/status.json`, so a box whose claim path is
+  // obstructed must say so in the one line an operator reads — not only on a
+  // stderr the firing path discards. The wording is byte-identical to the Python
+  // leg's (`capture_spool._spool_health_line`); if it drifts, a human who ran the
+  // other leg sees two different answers about one box.
+  //
+  // MUTATION THAT REDS THIS: drop the `claim_unavailable` arm from `spoolHealthLine`
+  // (the line then reports a perfectly healthy drain).
+  const spool = tmpSpool();
+  writeCaptureStatus(spool, {
+    version: 1, state: "ok",
+    claim_unavailable: true,
+    claim_unavailable_reason: "/x/drain.claim exists and is not a claim record",
+    updated_at: new Date().toISOString(),
+  });
+  const line = captureHealthLine(spool, { apiKey: "present" }).line;
+  assert.match(line, /NO drain exclusion/, line);
+  assert.match(line, /not a claim record/, "the line must name WHAT stops it: " + line);
+  assert.match(line, /^capture: OK \(0 queued\)/, "the verdict itself must not move");
+});
+
+test("#14350: a PEER's removal during the clear answers `gone`, not `refused`", () => {
+  // ⛔ THE DISTINCTION A BOOLEAN COULD NOT MAKE, and collapsing it ran a whole pass
+  // UNCLAIMED beside a live peer claim: two legs meet at a FIFO at the claim path,
+  // this one looks at it, the peer removes it, and this one's removal step then
+  // answers `ENOENT`. Read as "cannot be cleared", `acquireDrainClaim` returns
+  // `undefined` with `state.obstruction` set and `flushSpool` runs the entire pass
+  // without the exclusion — while the peer's claim sits on disk. `gone` makes the
+  // caller RETRY instead (the Python leg's
+  // `test_a_peer_RELEASING_during_the_clear_is_RETRIED_not_called_unclearable`
+  // drives the same interleave end-to-end).
+  //
+  // The `rename` seam is the same interleave the Python test drives by
+  // monkeypatching `os.rename` — the removal IS a rename since #14480, because
+  // `unlink` is by NAME and could delete a claim a peer installed in the window.
+  //
+  // MUTATION THAT REDS THIS: return `"refused"` from the `ENOENT` arms.
+  // ⛔ THE FIFO IS BUILT THE SAME GUARDED WAY THE PRE-EXISTING TEST ABOVE BUILDS IT
+  // (#14480 review, F4): unguarded, a win32 box (or one without the `mkfifo` binary)
+  // THROWS here, so the suite reds for an environment reason and names none of the
+  // behaviour under test. The Python twin skips instead (`not hasattr(os, "mkfifo")`).
+  if (process.platform === "win32") return; // no mkfifo on win32
+  const fifo = join(tmpSpool(), "drain.claim");
+  try {
+    execFileSync("mkfifo", [fifo], { stdio: "ignore" });
+  } catch {
+    return; // no `mkfifo` on this box — the object cannot be built, so nothing to grade
+  }
+  const peerWins = (): void => {
+    const err = new Error("ENOENT") as NodeJS.ErrnoException;
+    err.code = "ENOENT";
+    throw err;
+  };
+  const outcome = clearUnusableClaimPath(fifo, peerWins);
+  assert.equal(outcome, "gone",
+    "a peer that removed the obstruction is not an unclearable path: " + outcome);
+});
+
+test("#14350: a leftover ASIDE copy does not report the claim path UNCLEARABLE", () => {
+  // `refused` means THE CLAIM PATH could not be cleared — never "an aside copy
+  // survived" (#14480 review at `1a0c29c3`, P2; reproduced on the Python twin,
+  // which answered `refused` while `os.path.lexists(path)` was already false).
+  //
+  // The obstruction is MOVED ASIDE first, so the claim path is FREE by the time the
+  // junk copy is disposed of. Answering `refused` records an obstruction and
+  // `flushSpool` then runs the WHOLE PASS UNCLAIMED over a writable spool root —
+  // beside any peer that took the free path — and stamps a durable reason that is
+  // not true. `done` is the measured answer; the leftover is swept by `*.tmp-*`.
+  //
+  // MUTATION THAT REDS THIS: return "refused" from the disposal `catch`.
+  if (process.platform === "win32") return; // no mkfifo on win32
+  const fifo = join(tmpSpool(), "drain.claim");
+  try {
+    execFileSync("mkfifo", [fifo], { stdio: "ignore" });
+  } catch {
+    return; // no `mkfifo` on this box — nothing to grade
+  }
+  const junkRefuses = (): never => {
+    const err = new Error("EIO") as NodeJS.ErrnoException;
+    err.code = "EIO";
+    throw err;
+  };
+  const outcome = clearUnusableClaimPath(fifo, undefined, undefined, junkRefuses);
+  assert.equal(outcome, "done",
+    "the rename vacated the claim path, so the clear is done: " + outcome);
+  assert.equal(existsSync(fifo), false,
+    "the obstruction must be gone from the claim path");
+});
+
+test("#14350: the clear NEVER deletes an object it did not judge", () => {
+  // The obstruction clear deletes something that is NOT ours, so it goes through
+  // the same atomic arbiter as every other removal: the object is MOVED ASIDE and
+  // the object that LANDED is what gets judged.
+  //
+  // ⛔ THE PREDECESSOR OF THIS TEST DROVE AN `lstat` SEAM and asserted `refused`
+  // when the identity changed — narrowing the check-then-unlink window without
+  // closing it, and pinning the wrong answer while doing so (#14480 review, F2 and
+  // P2-4): between the re-read and the `unlink` a peer can still install its claim,
+  // and `unlink` deletes by NAME. An inode compare is not sound evidence either —
+  // ext4/xfs reuse a freed inode number, so "same dev+ino" can be a DIFFERENT live
+  // lockfile (`filelock` GHSA-fq56-3cx3-fjxp, two holders).
+  //
+  // So the interleave driven here is the REAL one: a peer replaces the FIFO with its
+  // own VALID claim in the window between this leg's look and the removal. The object
+  // that lands in the quarantine is then a regular file, i.e. a claim: it must be put
+  // BACK and reported as CONTENTION — never deleted, and never reported as an
+  // unclearable path (which ran a whole pass unclaimed beside it).
+  //
+  // MUTATION THAT REDS THIS: unlink/quarantine-delete without judging what landed
+  // (drop the `landedRaw` arm).
+  // ⛔ GUARDED LIKE THE PRE-EXISTING FIFO TEST (#14480 review, F4) — see the note in
+  // the `gone` test above for why an unguarded `mkfifo` is an environment red.
+  if (process.platform === "win32") return; // no mkfifo on win32
+  const dir = tmpSpool();
+  const fifo = join(dir, "drain.claim");
+  try {
+    execFileSync("mkfifo", [fifo], { stdio: "ignore" });
+  } catch {
+    return; // no `mkfifo` on this box — the object cannot be built, so nothing to grade
+  }
+  const peerRaw = JSON.stringify({
+    version: 1, token: "peer-token", leg: "pi", pid: process.pid,
+    host: "h", started_at: 0, expires_at: Date.now() + 600_000,
+  });
+  let installed = false;
+  const peerInstallsFirst = (from: string, to: string): void => {
+    if (from === fifo && !installed) {
+      installed = true;
+      unlinkSync(from);                       // the peer's release lands first …
+      writeFileSync(from, peerRaw);           // … and its claim is in the path
+    }
+    renameSync(from, to);
+  };
+  const outcome = clearUnusableClaimPath(fifo, peerInstallsFirst);
+  assert.ok(installed, "the test never reached the removal");
+  assert.equal(outcome, "held",
+    "a claim that appears in the window is CONTENTION, not an unclearable path: " + outcome);
+  assert.ok(existsSync(fifo), "the live claim this call did not judge was deleted");
+  assert.equal(readFileSync(fifo, "utf8"), peerRaw,
+    "the peer's claim must be restored BYTE for byte");
+});
+
+test("#14350: the clear HONOURS a landed REGULAR file it could not READ", () => {
+  // `landedRaw` is `undefined` for TWO different facts and only one of them says
+  // "drop it": *not a regular file* (a symlink/FIFO/socket/device — corruption) and
+  // *a regular file whose bytes could not be had* (`EMFILE`, `EIO`, `EACCES` after a
+  // mode drift). The second is a PEER'S CLAIM that arrived in the window, and
+  // `unlink`ing it lets this process win the next `linkSync` — two holders for up to
+  // `ttl/3`, silently (`filelock` GHSA-fq56-3cx3-fjxp). It also inverts the doctrine
+  // `acquireDrainClaim` states below: a regular claim we could not read is HONOURED
+  // and never unlinked (#14480 review, F3).
+  //
+  // MUTATION THAT REDS THIS: treat `undefined` from the read as "not a claim" and
+  // fall through to `unlinkSync(quarantine)` — the answer becomes `done` and the
+  // peer's claim is gone.
+  if (process.platform === "win32") return; // no mkfifo on win32
+  if (typeof process.getuid === "function" && process.getuid() === 0) return; // root reads anything
+  const fifo = join(tmpSpool(), "drain.claim");
+  try {
+    execFileSync("mkfifo", [fifo], { stdio: "ignore" });
+  } catch {
+    return; // no `mkfifo` on this box — the object cannot be built, so nothing to grade
+  }
+  const peerRaw = JSON.stringify({
+    version: 1, token: "peer-token", leg: "pi", pid: process.pid,
+    host: "h", started_at: 0, expires_at: Date.now() + 600_000,
+  });
+  let installed = false;
+  const peerInstallsFirstThenUnreadable = (from: string, to: string): void => {
+    if (from === fifo && !installed) {
+      installed = true;
+      unlinkSync(from);                       // the peer's release lands first …
+      writeFileSync(from, peerRaw);           // … and its claim is in the path
+    }
+    renameSync(from, to);
+    chmodSync(to, 0o000);                     // a transient read error on a good file
+  };
+  const outcome = clearUnusableClaimPath(fifo, peerInstallsFirstThenUnreadable);
+  assert.ok(installed, "the test never reached the removal");
+  assert.equal(outcome, "held",
+    "a regular file we could not read is a possible HOLDER, not junk: " + outcome);
+  assert.ok(existsSync(fifo), "a live claim this call could not judge was unlinked");
+  chmodSync(fifo, 0o600);
+  assert.equal(readFileSync(fifo, "utf8"), peerRaw,
+    "the peer's claim must be back in the path, byte for byte");
+});
+
+test("#14350: the clear RESTORES by rename when the link is refused", () => {
+  // A filesystem that refuses hard links is the reachable failure of the restore,
+  // and the first cut deleted the object it had just promised to honour: the
+  // `linkSync` raised, the warning went to a stderr the session discards, and the
+  // quarantine was unlinked unconditionally. The claim path had ALREADY been
+  // vacated by the caller's `rename`, so the peer's record existed nowhere while
+  // the peer still believed it held — and this process then won the next
+  // `linkSync`: the two-holder window this mechanism exists to close, with the only
+  // copy of the evidence destroyed (#14480 cycle-17 review, P3).
+  //
+  // `rename` needs no hard link, so it puts the object back while the claim path is
+  // still free — the fallback `filelock`'s stale break takes (`tox-dev/filelock#843`).
+  //
+  // MUTATION THAT REDS THIS: unlink the quarantine on the non-`EEXIST` failure (the
+  // pre-fix body) — the peer's claim is gone and the path is empty.
+  if (process.platform === "win32") return; // no mkfifo on win32
+  if (typeof process.getuid === "function" && process.getuid() === 0) return; // root reads anything
+  const spool = tmpSpool();
+  const fifo = join(spool, "drain.claim");
+  try {
+    execFileSync("mkfifo", [fifo], { stdio: "ignore" });
+  } catch {
+    return; // no `mkfifo` on this box — the object cannot be built, so nothing to grade
+  }
+  const peerRaw = JSON.stringify({
+    version: 1, token: "peer-token", leg: "pi", pid: process.pid,
+    host: "h", started_at: 0, expires_at: Date.now() + 600_000,
+  });
+  let installed = false;
+  const peerInstallsFirstThenUnreadable = (from: string, to: string): void => {
+    if (from === fifo && !installed) {
+      installed = true;
+      unlinkSync(from);                       // the peer's release lands first …
+      writeFileSync(from, peerRaw);           // … and its claim is in the path
+    }
+    renameSync(from, to);
+    chmodSync(to, 0o000);                     // a transient read error on a good file
+  };
+  const linkRefused = (from: string, to: string): void => {
+    if (from.includes(".tmp-clear-")) {
+      throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+    }
+    linkSync(from, to);
+  };
+  const outcome = clearUnusableClaimPath(fifo, peerInstallsFirstThenUnreadable, linkRefused);
+  assert.ok(installed, "the test never reached the restore");
+  assert.equal(outcome, "held",
+    "the object is a possible HOLDER: contention, not an unclearable path: " + outcome);
+  assert.ok(existsSync(fifo),
+    "the restore must not DELETE the object it could not link back: the path " +
+    "was vacated and the quarantined copy is the only one left");
+  chmodSync(fifo, 0o600);
+  assert.equal(readFileSync(fifo, "utf8"), peerRaw,
+    "the peer's claim must be back at the path, byte for byte");
+  assert.deepEqual(readdirSync(spool).filter((n) => n.includes(".tmp-clear-")), [],
+    "a restore that succeeded leaves no quarantine behind");
+});
+
+test("#14350: the clear PRESERVES the copy it cannot restore", () => {
+  // The DOUBLE failure: the link is refused AND the rename back fails. Both
+  // restores are gone, so the quarantined copy is the ONLY surviving evidence of
+  // the holder this call displaced. The answer stays `held`: the displaced holder
+  // still believes it holds, so this pass must not run beside it (`refused` sets
+  // `state.obstruction`, whose flush arm runs the pass UNCLAIMED).
+  //
+  // MUTATION THAT REDS THIS: unlink the quarantine when the restore fails.
+  if (process.platform === "win32") return; // no mkfifo on win32
+  if (typeof process.getuid === "function" && process.getuid() === 0) return; // root reads anything
+  const spool = tmpSpool();
+  const fifo = join(spool, "drain.claim");
+  try {
+    execFileSync("mkfifo", [fifo], { stdio: "ignore" });
+  } catch {
+    return; // no `mkfifo` on this box — the object cannot be built, so nothing to grade
+  }
+  const peerRaw = JSON.stringify({
+    version: 1, token: "peer-token", leg: "pi", pid: process.pid,
+    host: "h", started_at: 0, expires_at: Date.now() + 600_000,
+  });
+  let installed = false;
+  const peerInstallsFirstThenUnreadable = (from: string, to: string): void => {
+    if (from === fifo && !installed) {
+      installed = true;
+      unlinkSync(from);
+      writeFileSync(from, peerRaw);
+    }
+    renameSync(from, to);
+    chmodSync(to, 0o000);
+  };
+  const renameBackRefused = (from: string, to: string): void => {
+    if (from.includes(".tmp-clear-") && to === fifo) {
+      throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    }
+    peerInstallsFirstThenUnreadable(from, to);
+  };
+  const linkRefused = (from: string, to: string): void => {
+    if (from.includes(".tmp-clear-")) {
+      throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+    }
+    linkSync(from, to);
+  };
+  const outcome = clearUnusableClaimPath(fifo, renameBackRefused, linkRefused);
+  assert.ok(installed, "the test never reached the restore");
+  assert.equal(outcome, "held",
+    "the displaced holder still believes it holds: `held`, never `refused` " +
+    "(whose flush arm runs the pass unclaimed): " + outcome);
+  const preserved = readdirSync(spool).filter((n) => n.includes(".tmp-clear-"));
+  assert.equal(preserved.length, 1,
+    "the only surviving copy of an object we could neither judge nor restore must " +
+    "be LEFT IN PLACE: " + JSON.stringify(preserved));
+  chmodSync(join(spool, preserved[0]), 0o600);
+  assert.equal(readFileSync(join(spool, preserved[0]), "utf8"), peerRaw,
+    "the preserved copy must be the peer's claim, byte for byte");
+  assert.equal(existsSync(fifo), false,
+    "both restores failed, so the path stays as the caller left it");
+});
+
+test("#14350: a peer claim landing in the clear window is CONTENTION, not an unclaimed pass", () => {
+  // ⛔ THE DISPOSITION, NOT JUST THE PRIMITIVE. The `held` arm of
+  // `acquireDrainClaim` is the whole difference between "somebody holds it, do
+  // nothing" and "run the pass UNCLAIMED beside a live claim" (`flushSpool` takes
+  // the unclaimed arm whenever `state.obstruction` is set, and that arm also stamps
+  // the false reason "…exists and is not a claim record… could not be cleared").
+  // The sibling test above drives `clearUnusableClaimPath` DIRECTLY and asserts its
+  // return value, so reverting the arm (`opts.state.obstruction = path` inside it)
+  // redded NOTHING — rule 1 of the attribution contract, a new guard with no mutant
+  // of its own (#14480 review, F2). The Python twin's
+  // `test_a_peer_claim_landing_in_the_clear_window_is_NOT_an_unclaimed_pass` drives
+  // `acquire` end to end; this is its Pi counterpart.
+  //
+  // MUTATION THAT REDS THIS: add `if (state) state.obstruction = path;` inside the
+  // `held` arm of `acquireDrainClaim`.
+  if (process.platform === "win32") return; // no mkfifo on win32
+  const spool = tmpSpool();
+  const fifo = join(spool, "drain.claim");
+  try {
+    execFileSync("mkfifo", [fifo], { stdio: "ignore" });
+  } catch {
+    return; // no `mkfifo` on this box — the object cannot be built, so nothing to grade
+  }
+  const peerRaw = JSON.stringify({
+    version: DRAIN_CLAIM_VERSION, token: "peer-token", leg: "pi", pid: process.pid,
+    host: "h", started_at: 0, expires_at: Date.now() + 600_000,
+  });
+  let installed = false;
+  const peerInstallsFirst = (from: string, to: string): void => {
+    if (from === fifo && !installed) {
+      installed = true;
+      unlinkSync(from);                       // the peer's release lands first …
+      writeFileSync(from, peerRaw);           // … and its claim is in the path
+    }
+    renameSync(from, to);
+  };
+  const state: { raced: boolean; obstruction?: string } = { raced: false };
+  const claim = acquireDrainClaim(spool, {
+    leg: "pi",
+    state,
+    clearClaimPath: (p) => clearUnusableClaimPath(p, peerInstallsFirst),
+  });
+  assert.ok(installed, "the test never reached the clear");
+  assert.equal(claim, undefined, "a peer's claim that landed in the window is a HOLDER");
+  assert.equal(state.obstruction, undefined,
+    "CONTENTION is not an unclearable path: reporting it as one runs the pass " +
+      "UNCLAIMED beside a live claim");
+  assert.equal(readFileSync(fifo, "utf8"), peerRaw,
+    "the peer's live claim was deleted by the clear");
+});
+
+test("#14350: the gone/done retry IS a lost race, and marks it", () => {
+  // Every other lost-race arm sets `state.raced`, which makes `flushSpool` fail
+  // CLOSED (treat it as held). The `gone`/`done` arm was the one that did not: two
+  // exhausted attempts that way leave `state` empty, the path empty and no record,
+  // so `flushSpool` reaches the "no claim AND nothing at the path" arm, runs the
+  // WHOLE pass UNCLAIMED, and stamps `claimUnavailable` with the DEFAULT reason —
+  // "the spool root cannot hold a claim" — which is FALSE (the root is fine; the
+  // object moved). The Python leg fails closed in the same state (`acquire` →
+  // `None` → `held_by_claim`) (#14480 review, F4).
+  //
+  // MUTATION THAT REDS THIS: drop `markRaced()` from the `gone`/`done` arm — the
+  // state then reports no race even though both attempts lost one.
+  const spool = tmpSpool();
+  mkdirSync(join(spool, "drain.claim"), { recursive: true });
+  const state: { raced: boolean } = { raced: false };
+  const claim = acquireDrainClaim(spool, {
+    leg: "pi",
+    state,
+    clearClaimPath: () => "gone",
+  });
+  assert.equal(claim, undefined, "both attempts lost the object, so no claim is held");
+  assert.equal(state.raced, true,
+    "the retry lost a race; reading it as 'this root cannot hold a claim' runs the " +
+      "pass unclaimed under a reason that was never measured");
+});
+
+test("#14350: a HEALTHY pass clears the recorded claim fact (no one-way latch)", async () => {
+  // The other direction, and the reason the field cannot simply be kept: a durable
+  // marker nobody clears teaches an operator to ignore the line.
+  //
+  // ⛔ THIS TEST USED TO WRITE THE "HEALTHY" RECORD ITSELF, which made it VACUOUS:
+  // it never called `flushSpool`, so the mutation it named could not reach it
+  // (measured — `pass 1 / fail 0` with the stale field kept on the `ok` write,
+  // while the Python twin redded). It now drives a REAL pass.
+  //
+  // MUTATION THAT REDS THIS: delete the `if (summary.claimHeld)` clearing arm of
+  // `applyClaimPolicy` (cycle 12 moved the clearing there: it is ONE exported policy
+  // for both legs now, not a block inside `recordOutcome`, and the mutation named here
+  // was re-aimed at where the code actually lives — #14480 review F1).
+  // ⛔ NOT "keep `previous?.claim_unavailable` on the `ok` write": this spool is EMPTY
+  // ON PURPOSE (see below), so `summary.attempted === 0`, so the `attempted > 0` `ok`
+  // write NEVER EXECUTES and that mutant cannot reach the assertion below. Naming it
+  // was the same unattributable-catch defect cycle 9 fixed on this very test (#14480
+  // review, F3).
+  //
+  // ⛔ THE PASS IS DRIVEN THROUGH THE EXTENSION, not `flushSpool(cfg, {dir})`: the
+  // durable write lives in the extension's own `recordOutcome`, which records to
+  // the spool it was REGISTERED with. A direct `flushSpool` call therefore clears
+  // nothing and the assertion would pass for the wrong reason.
+  // ⛔ AND THE SPOOL IS EMPTY, DELIBERATELY: this is the shape the finding names. A
+  // pass that FILES clears the field through the `ok` write's fresh record, so a
+  // test with an entry in the spool cannot discriminate the no-op clearing at all
+  // (measured: disabling it left such a test green). The pass here HOLDS the claim
+  // and attempts NOTHING, which is precisely the pass that used to write nothing.
+  const spool = tmpSpool();
+  writeCaptureStatus(spool, {
+    version: 1, state: "ok",
+    claim_unavailable: true,
+    claim_unavailable_reason: "stale obstruction",
+    updated_at: new Date().toISOString(),
+  });
+  const accepted = statusFetch(200);
+  const first = await sessionStartLines(spool, accepted.fetchImpl);
+  assert.equal(
+    first.calls.filter((u) => u.endsWith("/v1/sessions")).length, 0,
+    "this test is about the pass that attempts NOTHING",
+  );
+  const recorded = readCaptureStatus(spool);
+  assert.equal(recorded?.claim_unavailable, undefined,
+    "a pass that HELD the claim must clear the stale fact: " + JSON.stringify(recorded));
+  const line = captureHealthLine(spool, { apiKey: "present" }).line;
+  assert.doesNotMatch(line, /NO drain exclusion/, line);
+});
+
+test("#14350: a TARGETED pass cannot erase the durable claim fact (F1)", () => {
+  // ⛔ ONLY A PASS THAT HELD THE CLAIM MAY CLEAR IT (#14480 review, F1).
+  //
+  // The targeted (live) pass takes NO claim by design, so it reports neither
+  // `claimUnavailable` nor `claimHeld`. Its fresh `ok` record — a record with no claim
+  // field — therefore DELETED the durable fact, and the record is the SHARED
+  // `<spool>/status.json`, so this leg erased the warning the Python leg renders.
+  //
+  // MUTATION THAT REDS THIS: drop the final `next && hadFact` carry-forward arm from
+  // `applyClaimPolicy` (the pre-fix behaviour: the earned record replaces the file
+  // wholesale).
+  const previous = {
+    version: 1 as const, state: "ok" as const,
+    claim_unavailable: true,
+    claim_unavailable_reason: "the spool root cannot hold a claim",
+    updated_at: "2026-01-01T00:00:00.000Z",
+  };
+  const earned = { version: 1 as const, state: "ok" as const,
+                   updated_at: "2026-01-02T00:00:00.000Z" };
+  const out = applyClaimPolicy(earned, previous, {});
+  assert.ok(out, "the pass earned a record, so one is written");
+  assert.equal(out.claim_unavailable, true,
+    "a pass that never asked for the claim cannot clear the fact");
+  assert.equal(out.claim_unavailable_reason,
+    "the spool root cannot hold a claim");
+  assert.equal(out.updated_at, "2026-01-02T00:00:00.000Z",
+    "the state half of the record IS this pass's observation");
+});
+
+test("#14350: the TARGETED pass carries the fact END-TO-END (F1)", async () => {
+  // ⛔ THE POLICY IS NOT THE WIRING (review, cycle 15 P2). Every other F1 row on
+  // this leg calls `applyClaimPolicy` directly, so re-introducing the PRE-FIX call
+  // site — `if (summary.claimHeld || next === null) next = applyClaimPolicy(…)`, i.e.
+  // a claim-less pass with an earned record BYPASSES the policy — left the suite
+  // green while the durable fact was erasable again on this leg. The Python twin
+  // drives a real `flush_spool(only_session_id=…)`; this drives the extension.
+  //
+  // The ONLY writer here is the targeted/live pass: a real peer holds the drain
+  // claim, so the general pass is CONTENTION — it takes no claim, attempts nothing
+  // and writes nothing. That is what makes the assertion about the live pass.
+  //
+  // MUTATION THAT REDS THIS: restore the conditional call site above.
+  const spool = tmpSpool();
+  writeCaptureStatus(spool, {
+    version: 1, state: "ok",
+    claim_unavailable: true,
+    claim_unavailable_reason: "stale obstruction",
+    updated_at: new Date().toISOString(),
+  });
+  // Install a REAL claim through the module's own API (a hand-built directory is
+  // not a claim record and would be broken as stale instead of honoured).
+  const peer = acquireDrainClaim(spool, { leg: "peer" });
+  assert.ok(peer, "the fixture must hold a real claim, or the general pass writes");
+  writeSpoolEntry(spool, snapshot("live-carried"));
+  const { fetchImpl } = mockFetch([{ ok: true }]);
+  const pi = mockPi();
+  tortoiseCapture(pi as never, hermeticDeps(fetchImpl, spool));
+  await pi.handlers.session_shutdown(
+    { reason: "quit" },
+    mockCtx({ entries: PI_ENTRIES, sessionId: "live-carried" }),
+  );
+  const recorded = readCaptureStatus(spool);
+  assert.equal(recorded?.claim_unavailable, true,
+    "a claim-less pass has no standing to clear the fact, and the call site must "
+      + "apply the policy to see that: " + JSON.stringify(recorded));
+  assert.equal(recorded?.claim_unavailable_reason, "stale obstruction",
+    JSON.stringify(recorded));
+});
+
+test("#14350: a TARGETED pass that earned NO record writes nothing at all (F1)", () => {
+  // The other half of the same rule: an empty or backoff-only targeted pass observed
+  // nothing, so it must neither clear the fact nor invent a record.
+  //
+  // MUTATION THAT REDS THIS: return `next ?? previous` from the carry-forward arm
+  // unconditionally, which rewrites the unchanged record (a write nothing observed).
+  const previous = {
+    version: 1 as const, state: "blocked" as const, reason: "quota_exceeded",
+    claim_unavailable: true,
+    claim_unavailable_reason: "the spool root cannot hold a claim",
+    updated_at: "2026-01-01T00:00:00.000Z",
+  };
+  assert.equal(applyClaimPolicy(null, previous, {}), null);
+});
+
+test("#14350: the claim policy agrees between both legs on every summary shape", () => {
+  // ⛔ THE TWO LEGS ARE ONE PROTOCOL on a SHARED file, so their policy is compared
+  // rather than each leg's own opinion of it. This matrix is the SAME one the Python
+  // twin drives (`test_the_claim_policy_agrees_on_every_summary_shape`), so a leg that
+  // drifts reds on its own row.
+  //
+  // MUTATION THAT REDS THIS: make any one row below disagree with the Python twin —
+  // e.g. clear the fact on a pass that did not hold the claim, or write a record from
+  // a targeted pass that observed nothing.
+  const fact = {
+    version: 1 as const, state: "ok" as const,
+    claim_unavailable: true, claim_unavailable_reason: "obstructed",
+    updated_at: "2026-01-01T00:00:00.000Z",
+  };
+  const earned = { version: 1 as const, state: "ok" as const,
+                   updated_at: "2026-01-02T00:00:00.000Z" };
+  // [label, earned, summary, writes?, claim_unavailable on the result, prior?]
+  // ⛔ `prior: false` MEANS THERE IS NO FACT TO CARRY (review, cycle 15 P2). Every
+  // other row starts from an existing fact, so widening "carry it forward" to
+  // "always stamp it" (`if (next)`) was green here — and a healthy box would then
+  // report `NO drain exclusion` forever. It is the false-positive direction, and it
+  // is the only row that can see it.
+  const matrix: Array<[string, object | null, object, boolean, boolean | null,
+    boolean?]> = [
+    ["targeted, earned nothing", null, {}, false, null],
+    ["targeted, earned ok", earned, {}, true, true],
+    ["targeted, earned ok, NO prior fact", earned, {}, true, false, false],
+    ["holder, earned nothing", null, { claimHeld: true }, true, false],
+    ["holder, earned ok", earned, { claimHeld: true }, true, false],
+    ["unclaimed, earned nothing", null, { claimUnavailable: true }, true, true],
+    ["unclaimed AND holder", null, { claimUnavailable: true, claimHeld: true },
+      true, true],
+    // ⛔ THE EMPTY-REASON ROW (review, cycle 14, P3). An empty reason is NO reason:
+    // both legs must fall back to the SAME default, because they write the same
+    // `<spool>/status.json`. This leg used `??` (so `""` was written verbatim) while
+    // the Python leg used `or` (so `""` defaulted) — the predicate class
+    // `client_captured_at_source` was fixed for, missed here because no row carried
+    // `""`.
+    ["unclaimed, reason is EMPTY", null,
+      { claimUnavailable: true, claimUnavailableReason: "" }, true, true],
+  ];
+  for (const [label, earnedRec, summary, writes, expected, prior] of matrix) {
+    // ⛔ A FRESH COPY OF BOTH INPUTS PER ROW (review, cycle 15 P3). One mutable
+    // `earned` object was reused across rows and `applyClaimPolicy` MUTATES its
+    // `next`, so "holder, earned ok" only detected a missing `delete` because the
+    // earlier "targeted, earned ok" row had already stamped the fact onto that shared
+    // object — moved first, it passed with the clearing deleted. Order-dependence
+    // in a matrix is a guard that grades whichever row happened to run earlier.
+    const out = applyClaimPolicy(
+      earnedRec ? { ...earnedRec } : null,
+      prior === false ? undefined : { ...fact },
+      summary as never);
+    assert.equal(out !== null, writes, label + " → writes? " + JSON.stringify(out));
+    if (writes) {
+      assert.equal(Boolean(out?.claim_unavailable), expected,
+        label + " → " + JSON.stringify(out));
+    }
+    if (writes && (summary as { claimUnavailableReason?: string })
+        .claimUnavailableReason === "") {
+      assert.equal(out?.claim_unavailable_reason,
+        "the spool root cannot hold a claim",
+        "an EMPTY reason is no reason on BOTH legs, not empty on one: "
+          + JSON.stringify(out));
+    }
+  }
+});
+
+test("#14350: a FAILED restore does not delete the only copy of a peer claim", () => {
+  // ⛔ `link(2)` FAILS WITH MORE THAN EEXIST (review, cycle 16, P1): the rename
+  // already vacated the claim path, so once the object is in the quarantine it is the
+  // ONLY copy of a live holder's claim. This branch used to warn and then
+  // `unlinkSync` unconditionally, emptying the path for the next `linkSync` — two
+  // holders for up to `ttl/3`, silently, evidence gone. `link(2)` lists
+  // EACCES/EDQUOT/EIO/EMLINK/ENOSPC/EPERM/EROFS/EXDEV beside EEXIST, and ENOSPC on a
+  // spool directory is the ordinary case.
+  //
+  // The failure is produced deterministically at the PRIMITIVE: a restore target
+  // inside a directory that does not exist makes `linkSync` fail with ENOENT — an
+  // errno that is not EEXIST, exactly the class above — so no seam is needed.
+  //
+  // MUTATION THAT REDS THIS: restore the unconditional `unlinkSync(quarantine)` on
+  // the failure branch (then the quarantine is gone and the return value is `true`).
+  const spool = tmpSpool();
+  const quarantine = join(spool, "drain.claim.tmp-clear-1-peer");
+  writeFileSync(quarantine, "peer-claim-bytes");
+  const blockedTarget = join(spool, "no-such-dir", "drain.claim");
+
+  assert.equal(restoreQuarantine(quarantine, blockedTarget), false,
+    "a restore that could not happen must SAY so");
+  assert.equal(existsSync(quarantine), true,
+    "the only copy of the peer's claim was DELETED when the restore failed");
+
+  // …and the displacement path must obey the same rule.
+  const quarantine2 = join(spool, "drain.claim.tmp-clear-2-peer");
+  writeFileSync(quarantine2, "peer-claim-bytes-2");
+  assert.equal(
+    disposeQuarantine(quarantine2, "peer-claim-bytes-2", blockedTarget, "<not ours>"),
+    false,
+  );
+  assert.equal(existsSync(quarantine2), true,
+    "displaceQuarantine deleted the only copy when the restore failed");
+});
+
+test("#14350: the displacement path RENAMES the displaced claim back while the path is free", () => {
+  // Sparing the copy is the floor, not the remedy: a claim left under
+  // `*.tmp-clear-*` is swept by mtime, so the holder it belongs to is doomed
+  // minutes later. `renameSync` needs no hard link — which is the reachable
+  // failure (`tox-dev/filelock#843`) — so while the claim path is FREE the object
+  // goes BACK and the holder keeps holding.
+  //
+  // MUTATION THAT REDS THIS: return `false` without the rename-back (leaving it in
+  // the quarantine), or answer `true` from the rename-back arm (the caller then
+  // believes it may keep the claim).
+  const spool = tmpSpool();
+  const claimPath = join(spool, "drain.claim");
+  const quarantine = join(spool, "drain.claim.tmp-take-9-peer");
+  writeFileSync(quarantine, "peer-claim-bytes");
+  assert.equal(existsSync(claimPath), false, "this row is about the FREE-path arm");
+  const linkFails = (): void => {
+    throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+  };
+  assert.equal(
+    disposeQuarantine(quarantine, "peer-claim-bytes", claimPath, "<not ours>", linkFails),
+    false,
+    "a displaced claim is not ours to keep: the caller must give up this tick",
+  );
+  assert.equal(readFileSync(claimPath, "utf8"), "peer-claim-bytes",
+    "the displaced claim must be BACK at the path — rename needs no hard link");
+  assert.equal(existsSync(quarantine), false,
+    "a successful rename-back leaves no quarantine");
+});
+
+test("#14350: an OCCUPIED path plus a refused link PRESERVES the displaced claim", () => {
+  // ⛔ THE WARNING MUST BE TRUE (review, cycle 16, P1). `disposeQuarantine`'s occupied
+  // arm warned "PRESERVED at <quarantine>" and then FELL THROUGH to the `unlinkSync`
+  // below, destroying the only copy of the displaced holder's claim — the code
+  // contradicting its own sentence, and a divergence from the Python twin, which
+  // returns inside the same arm. Narrow reachability (it needs a `link` refusal that
+  // is not EEXIST arriving before the existence check — an LSM/FUSE/odd FS), but the
+  // invariant is certified as absolute in the record and in both twins.
+  //
+  // MUTATION THAT REDS THIS: delete the `return false;` after the occupied warn (the
+  // quarantine disappears and the preservation assertion fails — measured: 271 pass
+  // before this row existed, i.e. nothing redded).
+  const spool = tmpSpool();
+  const path = join(spool, "drain.claim");
+  const occupied = `${JSON.stringify({
+    version: DRAIN_CLAIM_VERSION, token: "newer-holder", leg: "python",
+    pid: process.pid, host: "box-a", boot_id: "boot-1",
+    started_at: Date.now(), expires_at: Date.now() + 120_000,
+  })}\n`;
+  writeFileSync(path, occupied);          // the path is OCCUPIED by a newer claim
+  const quarantine = join(spool, "drain.claim.tmp-clear-9-occupied");
+  const displaced = "displaced-holder-bytes\n";
+  writeFileSync(quarantine, displaced);
+
+  const refused = () => {
+    const err = new Error("EPERM: link refused") as NodeJS.ErrnoException;
+    err.code = "EPERM";                    // NOT EEXIST, and the path IS occupied
+    throw err;
+  };
+  const disposed = disposeQuarantine(quarantine, displaced, path, "<not ours>", refused);
+  assert.equal(disposed, false, "we did not judge this claim, so it is not ours to drop");
+  assert.equal(existsSync(quarantine), true,
+    "the copy the warning calls PRESERVED was DELETED");
+  assert.equal(readFileSync(quarantine, "utf8"), displaced);
+  assert.equal(readFileSync(path, "utf8"), occupied,
+    "the newer holder's claim is undisturbed");
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// #15002 — the two defects the owner reported from his own pane.
+//
+// (1) A capture STATUS line landed in the editor he was typing into. In an
+//     INTERACTIVE session nothing redirects `console.log`: Pi calls
+//     `takeOverStdout()` (`dist/core/output-guard.js`) only when
+//     `appMode !== "interactive"`, so the write went to the terminal the TUI was
+//     drawing on — that is the interleave. (`takeOverStdout()` is what makes a
+//     HEADLESS run's console output stderr, i.e. a lane's log.) With an
+//     interactive UI bound, this extension must write NOTHING to the console.
+// (2) `store-sync FAILED (cli_missing)` never cleared, because the sweep ran a
+//     bare PATH lookup (`spawn("tortoise")`) on a box whose CLI is only
+//     `python -m tortoise`. The resolution chain here is the same SHAPE as the
+//     repo's own shell hooks', deliberately NOT a port of it (see the boxed
+//     contract on `resolveTortoiseCli`).
+// ══════════════════════════════════════════════════════════════════════════
+
+/** Capture EVERYTHING the console sees while `fn` runs. */
+async function consoleLines<T>(fn: () => Promise<T>): Promise<{ value: T; out: string[] }> {
+  const out: string[] = [];
+  const origLog = console.log;
+  const origWarn = console.warn;
+  console.log = (...a: unknown[]) => { out.push(`log ${a.map(String).join(" ")}`); };
+  console.warn = (...a: unknown[]) => { out.push(`warn ${a.map(String).join(" ")}`); };
+  try {
+    return { value: await fn(), out };
+  } finally {
+    console.log = origLog;
+    console.warn = origWarn;
+  }
+}
+
+/** An env with NO credential at all, so the factory's keyless warning fires.
+ *  `hermeticDeps().configPath` is `NO_CONFIG_PATH`, so the file arm is empty too. */
+function fullyKeylessEnv(): Record<string, string | undefined> {
+  return {};
+}
+
+/** A Pi ctx that can hold a footer status line (an interactive session).
+ *  `hasUI: true` is Pi's OWN discriminator and the extension reads it — a mock
+ *  that only supplies a `setStatus` function models nothing Pi ever sends. */
+function uiCtx(sessionId = "sess-ui"): { ctx: Record<string, unknown>; statuses: string[] } {
+  const statuses: string[] = [];
+  const ctx = {
+    ...mockCtx({ entries: [], sessionId }),
+    hasUI: true,
+    ui: {
+      setStatus: (_key: string, text?: string) => { if (text !== undefined) statuses.push(text); },
+    },
+  };
+  return { ctx, statuses };
+}
+
+/** Pi's PRINT-mode ctx (`pi -p`): `hasUI: false` with a NO-OP `setStatus`.
+ *  Reading the shape instead of the flag silenced every lane's log (#15019). */function printModeCtx(sessionId = "sess-print"): Record<string, unknown> {
+  return {
+    ...mockCtx({ entries: [], sessionId }),
+    hasUI: false,
+    ui: { setStatus: () => {} },
+  };
+}
+
+test("#15002 (defect 1): with a UI bound the status path writes NOTHING to the console", async () => {
+  // MUTATION THAT REDS THIS: return to `console.log` in `log()`/`warn()`, or
+  // bind the UI anywhere but the handler's own `ctx` → the owner's pane is
+  // polluted again, which is the whole defect.
+  _resetStatusRouting();
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-quiet"));
+  const pi = mockPi();
+  // A WORKING probe: `mockFetch([])` returns `undefined` and throws, which skips
+  // the `log("install probe recorded…")` that production emits FIRST. With that
+  // line missing, the rate limit is never armed in this row and the assertion
+  // below passes over a footer the health line never reached (review finding 4).
+  const { fetchImpl } = mockFetch([{ ok: true, status: 200 }]);
+  tortoiseCapture(pi as never, hermeticDeps(fetchImpl, spool));
+  const { ctx, statuses } = uiCtx("live");
+
+  const { out } = await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, ctx as never);
+    await settle();
+    await pi.handlers.agent_end(undefined, ctx as never);
+    await settle();
+  });
+
+  assert.deepEqual(out, [],
+    `an interactive session must not write a single byte to the pane: ${JSON.stringify(out)}`);
+  assert.ok(statuses.length > 0, "the line still has to be SHOWN — in the footer");
+  assert.ok(statuses.some((s) => s.includes("capture: DRAINING (1 queued)")),
+    `the health line is the FIRST thing the footer says: ${JSON.stringify(statuses)}`);
+  // The probe receipt is telemetry: it belongs in the record, not in the footer
+  // (emitting it there spent the rate-limit window on a one-off line).
+  assert.ok(readFileSync(join(dirname(spool), STATUS_LOG_NAME), "utf8")
+    .includes("install probe recorded"),
+  "the probe receipt is still recorded on disk");
+
+  // ...and the durable record exists beside the spool, so nothing was deleted.
+  const logPath = join(dirname(spool), STATUS_LOG_NAME);
+  assert.ok(existsSync(logPath), "the line is also written to the status log");
+  // The record carries `spool DISCARD <session_id>` lines, so its mode is not the
+  // umask's decision (review finding 1 on the final pass of #15019).
+  // MUTATION THAT REDS THIS: drop BOTH `{ mode: 0o600 }` and the chmod in
+  // `appendStatusLog` (they are a belt and braces on one guarantee, so either
+  // alone still holds it).
+  assert.equal(statSync(logPath).mode & 0o777, 0o600,
+    `the status log is 0600, not ${(statSync(logPath).mode & 0o777).toString(8)}`);
+  const logged = readFileSync(logPath, "utf8");
+  assert.ok(logged.includes("capture: DRAINING (1 queued)"),
+    `the log carries the status line: ${logged.slice(-400)}`);
+  _resetStatusRouting();
+});
+
+test("#15002 (defect 1): a HEADLESS run keeps the console channel — `hasUI:false` is not a UI", async () => {
+  // Pi hands print mode (`pi -p`, every orchestrator lane) a NO-OP `setStatus`
+  // whose presence alone looks like a footer. Absorbing lines into it empties
+  // every lane log with no error at all — the failure this row exists to catch.
+  // MUTATION THAT REDS THIS: drop the `hasUI !== true` guard in `statusUiOf`.
+  _resetStatusRouting();
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-print"));
+  const pi = mockPi();
+  const { fetchImpl } = mockFetch([{ ok: true, status: 200 }]);
+  tortoiseCapture(pi as never, hermeticDeps(fetchImpl, spool));
+
+  const { out } = await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, printModeCtx() as never);
+    await settle();
+  });
+  assert.ok(out.some((l) => l.includes("capture: DRAINING (1 queued)")),
+    `a headless run must still say what it is doing on stdout: ${JSON.stringify(out)}`);
+  _resetStatusRouting();
+});
+
+test("#15002 (defect 1): an UNCHANGED line is reported once — a change, not a repeat", async () => {
+  // The owner's complaint is volume. `agent_end` fires on every run, so a
+  // status line printed unconditionally is a line per run.
+  _resetStatusRouting();
+  const spool = tmpSpool();
+  const pi = mockPi();
+  const { fetchImpl } = mockFetch([{ ok: true, status: 200 }]);
+  tortoiseCapture(pi as never, hermeticDeps(fetchImpl, spool));
+  const { ctx, statuses } = uiCtx();
+  await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, ctx as never);
+    await settle();
+  });
+  const afterStart = statuses.length;
+  assert.ok(afterStart > 0, "the first pass has to say something");
+
+  // Four idle passes over an EMPTY spool produce no line at all, so asserting
+  // "no new line" here would pass with the dedupe DELETED — the passes measure
+  // nothing (review finding 5). The discriminating half is below, and the
+  // coalesce-then-SHOW behaviour is its own row after it.
+  for (let i = 0; i < 4; i += 1) {
+    await consoleLines(async () => {
+      await pi.handlers.agent_end(undefined, ctx as never);
+      await settle();
+    });
+  }
+  assert.equal(statuses.length, afterStart,
+    `an idle pass has nothing to report: ${JSON.stringify(statuses)}`);
+
+  // The dedupe itself, directly: the same text twice is one footer write.
+  _resetStatusRouting();
+  const seen: string[] = [];
+  bindStatusUi({ setStatus: (_k, text) => { if (text !== undefined) seen.push(text); } });
+  setStatusLogPath(join(mkdtempSync(join(tmpdir(), "captnoise-log-")), STATUS_LOG_NAME));
+  log("capture: OK (0 queued)");
+  log("capture: OK (0 queued)");
+  assert.deepEqual(seen, ["capture: OK (0 queued)"], "a repeat is not a report");
+  _resetStatusRouting();
+});
+
+test("#15002 (defect 1): a rate-limited line is DELAYED, never dropped", async () => {
+  // The footer is a status bar, not a transcript — but "coalesced" must mean
+  // "shown later", not "discarded". The earlier shape marked the suppressed
+  // text as already-shown, so a one-off line (the install probe's) permanently
+  // occupied the footer while the box was DRAINING (review finding 2).
+  // MUTATION THAT REDS THIS: assign the shown-memo before the rate-limit check,
+  // or drop `schedulePendingFlush`.
+  _resetStatusRouting();
+  _setStatusMinInterval(20);
+  const statuses: string[] = [];
+  bindStatusUi({ setStatus: (_k, text) => { if (text !== undefined) statuses.push(text); } });
+  setStatusLogPath(join(mkdtempSync(join(tmpdir(), "captnoise-log-")), STATUS_LOG_NAME));
+  log("capture: OK (0 queued)");
+  log("capture: DRAINING (2 queued)");     // rate-limited → pending
+  assert.deepEqual(statuses, ["capture: OK (0 queued)"],
+    "the second line is held back by the interval");
+  await new Promise((r) => setTimeout(r, 80));
+  assert.deepEqual(statuses, ["capture: OK (0 queued)", "capture: DRAINING (2 queued)"],
+    "the held-back line is SHOWN once the interval elapses — not thrown away");
+  _resetStatusRouting();
+});
+
+test("#15002 (defect 1): a failure does not ARM the rate limit, so the health line after it is shown", async () => {
+  // The comment above `reportStatus`'s interval check claims a `warn` "must not
+  // ARM the timer either, or the health line that follows it would be swallowed
+  // on a box whose first word was a warning" — and `showStatus` used to set
+  // `_lastShownAt` for EVERY line, warn included. Measured then: warn → health
+  // line held for the whole STATUS_MIN_INTERVAL_MS (10 s in production), and in
+  // an interactive session that ends sooner the per-box health line the README
+  // calls "the surface an operator reads" never appeared at all.
+  // MUTATION THAT REDS THIS: restore the unconditional `_lastShownAt = at` in
+  // `showStatus` (drop the `armTimer` argument) — the second assert fails.
+  _resetStatusRouting();
+  const statuses: string[] = [];
+  bindStatusUi({ setStatus: (_k, text) => { if (text !== undefined) statuses.push(text); } });
+  setStatusLogPath(join(mkdtempSync(join(tmpdir(), "captnoise-log-")), STATUS_LOG_NAME));
+  warn("store-sync sweep FAILED (exit 1)");
+  log("capture: DRAINING (2 queued)");
+  assert.deepEqual(statuses, ["store-sync sweep FAILED (exit 1)", "capture: DRAINING (2 queued)"],
+    "a warning is shown AND does not open the window: the health line follows it immediately");
+  _resetStatusRouting();
+});
+
+test("#15002 (defect 1): a failure is never held back by the rate limit", async () => {
+  _resetStatusRouting();
+  const statuses: string[] = [];
+  bindStatusUi({ setStatus: (_k, text) => { if (text !== undefined) statuses.push(text); } });
+  setStatusLogPath(join(mkdtempSync(join(tmpdir(), "captnoise-log-")), STATUS_LOG_NAME));
+  log("capture: OK (0 queued)");
+  log("capture: DRAINING (2 queued)");   // inside STATUS_MIN_INTERVAL_MS
+  warn("store-sync sweep FAILED (exit 1)"); // must NOT be coalesced away
+  assert.deepEqual(statuses, ["capture: OK (0 queued)", "store-sync sweep FAILED (exit 1)"],
+    "a plain update coalesces; a failure is shown immediately");
+  _resetStatusRouting();
+});
+
+// ── defect 2: the CLI resolution chain ────────────────────────────────────
+function cliFixture(): { dir: string; bin: string } {
+  const dir = mkdtempSync(join(tmpdir(), "captnoise-cli-"));
+  const bin = join(dir, "bin");
+  mkdirSync(bin, { recursive: true });
+  return { dir, bin };
+}
+
+test("#15002 (defect 2): an explicit, USABLE TORTOISE_CLI wins over PATH", () => {
+  const { dir, bin } = cliFixture();
+  const shim = join(bin, "tortoise");
+  writeFileSync(shim, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const custom = join(dir, "custom-tortoise");
+  writeFileSync(custom, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const cli = resolveTortoiseCli(
+    { TORTOISE_CLI: custom, PATH: bin },
+    { home: join(bin, "nohome") },
+  );
+  assert.equal(cli?.argv[0], custom);
+  assert.equal(cli?.source, "$TORTOISE_CLI");
+});
+
+test("#15002 (defect 2): a WIN32 box resolves `tortoise.exe`, where no file has an exec bit", () => {
+  // The resolver REPLACED `spawn("tortoise")`, which let libuv resolve through
+  // PATHEXT. A resolver that requires a POSIX exec bit and the bare name turns a
+  // working Windows box into `cli_missing` forever — the exact symptom #15002 is
+  // about, reintroduced by the fix. libuv reports `0o666`/`0o444` for a runnable
+  // `tortoise.exe`, so "executable" on win32 means EXISTS, as it does for `cmd`.
+  // MUTATION THAT REDS THIS: drop `${name}.exe` from `_cliNames`, or make
+  // `_defaultExecutable`'s win32 arm exec-bit-based again.
+  const { dir, bin } = cliFixture();
+  const exe = join(bin, "tortoise.exe");
+  writeFileSync(exe, "MZ\x00", { mode: 0o644 });   // a real Windows file has no exec bit
+  // A batch shim WITH the exec bit: on POSIX the exec test alone would accept it,
+  // so this is what pins the NAME LIST (not just the executable predicate) to the
+  // platform — otherwise a platform-blind `_cliNames` would have POSIX probing
+  // `tortoise.exe`/`.cmd` and nothing would notice.
+  writeFileSync(join(bin, "tortoise.cmd"), "@echo off\r\n", { mode: 0o755 });
+  // POSIX semantics on the same fixture MUST NOT find either: that is the assertion
+  // that makes the win32 arm the thing under test, not an accident of the host.
+  assert.equal(
+    resolveTortoiseCli({ PATH: bin }, { home: join(dir, "home") }),
+    null,
+    "on POSIX the name list is the bare name — no `.exe`, no `.cmd`",
+  );
+  const cli = resolveTortoiseCli(
+    { PATH: bin },
+    { home: join(dir, "home"), platform: "win32" },
+  );
+  assert.equal(cli?.argv[0], exe, "the win32 lookup finds the .exe libuv would have found");
+  assert.equal(cli?.source, `PATH:${exe}`);
+  // An extension-less console script is still probed on win32 (a wrapper, a
+  // dev install): the bare name is rung 1 there, not dropped for `.exe` only.
+  // MUTATION THAT REDS THIS: win32 names → `[`${name}.exe`]`.
+  const bareOnly = join(dir, "bare-only");
+  mkdirSync(bareOnly, { recursive: true });
+  const bare = join(bareOnly, "tortoise");
+  writeFileSync(bare, "MZ\x00", { mode: 0o644 });
+  const fromBare = resolveTortoiseCli(
+    { PATH: bareOnly },
+    { home: join(dir, "home"), platform: "win32" },
+  );
+  assert.equal(fromBare?.argv[0], bare, "the bare name is still a candidate on win32");
+  // And a checkout's venv script, which lives in `Scripts/` with an extension.
+  const checkout = join(dir, "checkout");
+  mkdirSync(join(checkout, "tortoise"), { recursive: true });
+  writeFileSync(join(checkout, "tortoise", "__init__.py"), "");
+  mkdirSync(join(checkout, ".venv", "Scripts"), { recursive: true });
+  const venvExe = join(checkout, ".venv", "Scripts", "tortoise.exe");
+  writeFileSync(venvExe, "MZ\x00", { mode: 0o644 });
+  const fromCheckout = resolveTortoiseCli(
+    { PATH: join(dir, "empty"), TORTOISE_SRC_DIR: checkout },
+    { home: join(dir, "home"), platform: "win32" },
+  );
+  assert.equal(fromCheckout?.argv[0], venvExe,
+    "a Windows checkout's console script is under Scripts/ with .exe");
+
+  // ⛔ AND THE PATH IS SPLIT ON `;` THERE. With `:` (node's POSIX delimiter) a real
+  // win32 `PATH` is ONE bogus directory, nothing resolves, and the backstop records
+  // `cli_missing` forever — the symptom this whole commit exists to remove. A
+  // single-directory fixture cannot catch that, so this one has TWO.
+  // MUTATION THAT REDS THE LAST ASSERTION: `seams.delimiter ?? delimiter`.
+  const second = join(dir, "second-bin");
+  mkdirSync(second, { recursive: true });
+  const secondExe = join(second, "tortoise.exe");
+  writeFileSync(secondExe, "MZ\x00", { mode: 0o644 });
+  const joined = resolveTortoiseCli(
+    { PATH: [join(dir, "first-empty"), second].join(";") },
+    { home: join(dir, "home"), platform: "win32" },
+  );
+  assert.equal(joined?.argv[0], secondExe,
+    "a win32 PATH is `;`-separated: the second directory must be reachable");
+
+  // A batch shim is real (`npm` installs these) but `spawn` REFUSES to run one
+  // (UV_EINVAL, `IsWindowsBatchFile`), so it must go through ComSpec — resolving it
+  // and then spawning it directly would record `cli_unrunnable` and stay inert,
+  // which is worse than not finding it.
+  // MUTATION THAT REDS THESE: drop the ComSpec wrap (return `[file]`).
+  const cmdOnly = join(dir, "cmd-only");
+  mkdirSync(cmdOnly, { recursive: true });
+  const shim = join(cmdOnly, "tortoise.cmd");
+  writeFileSync(shim, "@echo off\r\n", { mode: 0o644 });
+  const wrapped = resolveTortoiseCli(
+    { PATH: cmdOnly, ComSpec: "C:\\Windows\\system32\\cmd.exe" },
+    { home: join(dir, "home"), platform: "win32" },
+  );
+  assert.equal(wrapped?.source, `PATH:${shim}`, "the shim itself is what was found");
+  assert.deepEqual(wrapped?.argv.slice(0, 4),
+    ["C:\\Windows\\system32\\cmd.exe", "/d", "/s", "/c"],
+    "a batch shim is run through ComSpec, never handed to spawn directly");
+  assert.equal(wrapped?.argv[4], shim);
+  assert.equal(wrapped?.argv.length, 5, "and the shim is the LAST argv element");
+
+  // ⛔ RUNG 1 IS WRAPPED TOO. A Windows operator who sets `$TORTOISE_CLI` to their
+  // `npm` shim is the LIKELIEST batch case, and leaving that rung unwrapped
+  // re-creates `cli_unrunnable` for the file the PATH rung below already handles.
+  // MUTATION THAT REDS THIS: rung 1 returns `[explicit]` instead of the wrap.
+  const viaEnv = resolveTortoiseCli(
+    { PATH: join(dir, "empty"), TORTOISE_CLI: shim, ComSpec: "C:\\Windows\\system32\\cmd.exe" },
+    { home: join(dir, "home"), platform: "win32" },
+  );
+  assert.equal(viaEnv?.source, "$TORTOISE_CLI");
+  assert.deepEqual(viaEnv?.argv.slice(0, 4),
+    ["C:\\Windows\\system32\\cmd.exe", "/d", "/s", "/c"],
+    "a batch `$TORTOISE_CLI` goes through ComSpec as well");
+  assert.equal(viaEnv?.argv[4], shim);
+
+  // An EMPTY `ComSpec` is ABSENT, not a command: with `??` the chain stopped at `""`,
+  // `spawn("")` failed ENOENT, and the hard-coded default was unreachable in exactly
+  // the case it exists for. MUTATION THAT REDS THIS: `||` → `??`.
+  //
+  // ⛔ AND THE ROW IS HOST-INDEPENDENT BY CONSTRUCTION (#15026 review finding 2).
+  // While `_wrapBatch` also read `process.env.ComSpec`, this row passed on POSIX and
+  // RED'd on every Windows host — there `ComSpec` is always set, so the "absent" case
+  // is unreachable and the resumed value is a full path, not `cmd.exe`. The resolver
+  // is a SEAM: it must read the `env` it was handed, never the real environment a
+  // second time, so the reference to `process.env` was removed from the seam (not
+  // merely from this assertion) and the row now exercises the same fallback
+  // everywhere. Real calls pass `{...process.env, ...deps.env}`, so the fallback is
+  // still reached on a real Windows box only when that merged view carries neither
+  // spelling — exactly what `env.ComSpec || env.COMSPEC || "cmd.exe"` says.
+  const emptySpec = resolveTortoiseCli(
+    { PATH: cmdOnly, ComSpec: "" },
+    { home: join(dir, "home"), platform: "win32" },
+  );
+  assert.equal(emptySpec?.argv[0], "cmd.exe", "an empty ComSpec falls back to the default");
+});
+
+test("#15026 (review finding 1): a batch shim is spawned as ONE pre-quoted line — cmd /s strips that pair and nothing else", () => {
+  // ⛔ THE POINT OF THIS ROW IS THE STRING `cmd.exe` PARSES, NOT THE ARGV SHAPE.
+  // `cmd /?` rule 2 (the one `/S` forces, because rule 1 needs "no /S switch"):
+  // "if the first character is a quote character … strip the leading character
+  // and remove the LAST quote character on the command line". Node quotes ONLY
+  // the argv elements that need it, so passing the shim as its own element left
+  // `C:\Program Files\tortoise.cmd` as the first quoted token — `/s` deleted its
+  // leading quote and the LAST quote on the line, which may close a DIFFERENT
+  // token. The child then failed to start and the Windows backstop went inert,
+  // which is the exact #15002 symptom this whole rung exists to remove. The fix
+  // is one pre-quoted line + `windowsVerbatimArguments: true`, so the only pair
+  // `/s` strips is the one this seam added.
+  //
+  // MUTATION THAT REDS THIS: make `sweepSpawnArgs` return the tail unwrapped
+  // (drop the `cli.batch` arm) — the first two assertions fail. Drop only the
+  // outer `"…"` wrapper and the third fails. Stop `_cmdQuote` quoting a token
+  // with a space and the third fails again.
+  //
+  // This runs on POSIX on purpose: the defect is in the QUOTING LOGIC, which is
+  // platform-independent once `platform: "win32"` is injected — and no Windows
+  // host is available here, so asserting the built string is the strongest
+  // executable proof this suite can give (disclosed, not implied).
+  const { dir } = cliFixture();
+  const shimDir = join(dir, "Program Files");
+  mkdirSync(shimDir, { recursive: true });
+  const spacedShim = join(shimDir, "tortoise.cmd");
+  writeFileSync(spacedShim, "@echo off\r\n", { mode: 0o644 });
+  assert.ok(spacedShim.includes(" "), "the fixture must contain a space or it proves nothing");
+
+  const cli = resolveTortoiseCli(
+    { PATH: shimDir, ComSpec: "C:\\Windows\\system32\\cmd.exe" },
+    { home: join(dir, "home"), platform: "win32" },
+  );
+  assert.equal(cli?.batch, true, "a batch resolution is flagged for the spawn site");
+
+  // A spool under a space-containing home — the ordinary `C:\Users\John Smith` box.
+  const spacedStore = join(dir, "John Smith", ".tortoise", "store-sync");
+  const tail = ["store-sync", "--no-spool", "--cursor-dir", spacedStore];
+  const argv = sweepSpawnArgs(cli!, tail)!;
+
+  assert.deepEqual(argv.slice(0, 3), ["/d", "/s", "/c"],
+    "the ComSpec flags stay argv elements — only the command line is pre-quoted");
+  assert.equal(argv.length, 4,
+    `the sweep's args must live INSIDE the quoted line, not beside it: ${JSON.stringify(argv)}`);
+  const line = argv[3];
+  assert.ok(line.startsWith('"') && line.endsWith('"'),
+    `the ONE pair cmd /s strips must enclose the whole line: ${line}`);
+  const inner = line.slice(1, -1);
+  assert.ok(inner.startsWith('"'), `the shim path is quoted as one token: ${inner}`);
+  assert.ok(inner.includes(`"${spacedStore}"`),
+    `and so is the store path, or the reader and the writer disagree: ${inner}`);
+  // ⛔ THE WHOLE LINE, ASSERTED EXACTLY (agent-infra#3442 rule 3). A quote-COUNT
+  // parity check was here first and it is invariant under every mutation of this
+  // diff: `_verbatimCmdLine` emits exactly one matched pair per quoted token and
+  // `_batchTokensRepresentable` has already refused any token carrying `"`, so
+  // the count is even BY CONSTRUCTION and no edit can red it. Pinning the built
+  // string is the assertion that actually varies — it reds whichever half breaks,
+  // the token quoting or the single enclosing pair `/s` strips.
+  //
+  // MUTATION THAT REDS THIS: `_cmdQuote` returns the token bare → the two expected
+  // quotes around each spaced token are gone. Drop the outer wrapper in
+  // `_verbatimCmdLine` → the leading and trailing quote are gone. Quote only the
+  // shim → the store's pair is gone. Join with a comma → the separators differ.
+  const expectedLine =
+    '"'                     // the ONE pair cmd /s strips, opener
+    + '"' + spacedShim + '"'  // the shim, as one quoted token
+    + ' store-sync --no-spool --cursor-dir '
+    + '"' + spacedStore + '"' // the store, as one quoted token
+    + '"';                  // the ONE pair cmd /s strips, closer
+  assert.equal(line, expectedLine,
+    "the line cmd will parse must be exactly one quoted command line, every spaced token quoted");
+
+  // The control: a NON-batch resolution is untouched — no wrap, no verbatim line.
+  const plain = resolveTortoiseCli(
+    { PATH: join(dir, "empty"), TORTOISE_CLI: process.execPath },
+    { home: join(dir, "home"), platform: "win32" },
+  );
+  assert.equal(plain?.batch, undefined, "a plain executable carries no batch flag");
+  assert.deepEqual(sweepSpawnArgs(plain!, tail), tail,
+    "a non-batch CLI gets its arguments verbatim, unwrapped");
+
+  // ⛔ A `"` CANNOT BE REPRESENTED in a quoted cmd token — `cmd` has no backslash
+  // escape, it toggles on `"` — so a token carrying one would end the quoted run and
+  // turn every following `&`/`|` into a command separator: an injection inside the
+  // owner's process, not an argument. The seam REFUSES (empty argv ⇒ no spawn)
+  // instead of building a line whose parse differs from its intent.
+  // MUTATION THAT REDS THIS: re-add `.replace(/"/g, '\\"')` and drop the refusal.
+  assert.equal(
+    sweepSpawnArgs(cli!, ["store-sync", "--exclude-session-id", 'x" & calc.exe & "y']),
+    null,
+    "an unrepresentable token fails CLOSED — no command line is built at all",
+  );
+  assert.equal(
+    sweepSpawnArgs(cli!, ["store-sync", "--exclude-session-id", "line\nbreak"]),
+    null,
+    "and neither does one carrying a newline",
+  );
+  // An EMPTY token joins to nothing, so the list SHIFTS: `--cursor-dir` would swallow
+  // the next flag and its value would become a stray argument. Refused for the same
+  // reason as the other two — a shorter line than we intended is still a different
+  // parse. MUTATION THAT REDS THIS: drop `t.length > 0 &&` from the predicate.
+  assert.equal(
+    sweepSpawnArgs(cli!, ["store-sync", "--cursor-dir", "", "--exclude-session-id", "abc"]),
+    null,
+    "an empty token shifts the argument list — refused, not silently dropped",
+  );
+  // ⛔ AN OPERATOR CHARACTER IS WHY `_cmdQuote` QUOTES AT ALL — and a space-only
+  // test cannot see it. In a VERBATIM command line an unquoted `&` is a command
+  // separator, so `--exclude-session-id abc&calc.exe` becomes a SECOND command
+  // inside the owner's process. This token carries an operator and NO space, so
+  // the `\s` branch alone does not quote it; only the operator class does.
+  // EVERY character in the class, not one sample of it: `&` is the "obvious"
+  // separator, so a tidy-up that keeps `&` and drops `|<>^()` would ride a
+  // single-character assertion to green while a session id carrying `|` or a path
+  // carrying `(` is emitted bare inside the verbatim line. Measured, each mutant that
+  // drops ANY ONE of these reds this loop (the whole suite stays green otherwise —
+  // that is how the gap was found).
+  // MUTATION THAT REDS THIS: narrow `_cmdQuote`'s class from `[\s&|<>^()]` to `\s`,
+  // or to any subset that drops one of these characters.
+  for (const op of ["&", "|", "<", ">", "^", "(", ")"]) {
+    const withOperator = sweepSpawnArgs(
+      cli!, ["store-sync", "--exclude-session-id", `abc${op}calc.exe`],
+    );
+    assert.ok(Array.isArray(withOperator) && withOperator.length === 4,
+      `an operator-bearing token is REPRESENTABLE — quoted, not refused (${op})`);
+    assert.ok(String(withOperator![3]).includes(`"abc${op}calc.exe"`),
+      `an unquoted ${op} is a cmd operator inside the owner's process: ${withOperator![3]}`);
+  }
+});
+
+test("#15026: PATH resolves DIRECTORY-major, like cmd.exe and libuv", () => {
+  // Scanning every directory for `.exe` before trying `.cmd` anywhere lets a stale
+  // `…\Python\Scripts\tortoise.exe` LATER on PATH beat a freshly installed
+  // `%APPDATA%\npm\tortoise.cmd` EARLIER on it, so the sweep runs a CLI the operator
+  // does not have first — and a pre-`store-sync` one leaves the backstop inert while
+  // a working CLI sits on PATH. `cmd.exe` (and libuv, which the old
+  // `spawn("tortoise")` used) resolve directory-major, extension-minor.
+  // MUTATION THAT REDS THIS: scan all dirs for `_cliNames` first, then all dirs for
+  // `_batchNames`.
+  const dir = mkdtempSync(join(tmpdir(), "captnoise-order-"));
+  const npm = join(dir, "AppData", "npm");
+  const scripts = join(dir, "Python", "Scripts");
+  mkdirSync(npm, { recursive: true });
+  mkdirSync(scripts, { recursive: true });
+  const shim = join(npm, "tortoise.cmd");
+  writeFileSync(shim, "@echo off\r\n", { mode: 0o644 });
+  const staleExe = join(scripts, "tortoise.exe");
+  writeFileSync(staleExe, "MZ\x00", { mode: 0o644 });
+  const cli = resolveTortoiseCli(
+    { PATH: [npm, scripts].join(";") },
+    { home: join(dir, "home"), platform: "win32" },
+  );
+  assert.equal(cli?.source, `PATH:${shim}`,
+    "the FIRST directory wins, whatever the extension — as cmd itself resolves it");
+  // ...while within one directory the exe still beats the batch shim of the same name.
+  const both = join(dir, "both");
+  mkdirSync(both, { recursive: true });
+  writeFileSync(join(both, "tortoise.cmd"), "@echo off\r\n", { mode: 0o644 });
+  writeFileSync(join(both, "tortoise.exe"), "MZ\x00", { mode: 0o644 });
+  assert.equal(
+    resolveTortoiseCli({ PATH: both }, { home: join(dir, "home"), platform: "win32" })?.source,
+    `PATH:${join(both, "tortoise.exe")}`,
+    "extension order only breaks a tie INSIDE a directory",
+  );
+});
+
+test("#15026: the UNREPRESENTABLE-token refusal actually stops the spawn", async () => {
+  // The half that DECIDES is the production branch, and it is the half that matters:
+  // with it deleted, the seam spawns a BARE `cmd.exe` (empty argv), records no
+  // reason, and the health line keeps the PREVIOUS verdict over a backstop that
+  // never ran — the silent-inert-backstop class #15002 exists to end.
+  // MUTATION THAT REDS THIS: delete the `spawnArgs === null` arm (the
+  // `noteFailure("unsafe_batch_arg")`, the warn, the `return`).
+  _resetStatusRouting();
+  const { dir } = cliFixture();
+  const bin = join(dir, "win-npm");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "tortoise.cmd"), "@echo off\r\n", { mode: 0o644 });
+  // A ComSpec that LEAVES PROOF if anything spawns it — on POSIX it is a shell
+  // shim, which is enough: the assertion is "nothing ran", not "cmd parsed it".
+  const proof = join(dir, "comspec-ran.txt");
+  const comspec = join(dir, "fake-cmd");
+  writeFileSync(comspec, `#!/bin/sh\nprintf 'ran\\n' > ${JSON.stringify(proof)}\n`, { mode: 0o755 });
+  const spool = tmpSpool();
+  const storeDir = join(dirname(spool), "store-sync");
+  const pi = mockPi();
+  const { fetchImpl } = mockFetch([]);
+  tortoiseCapture(pi as never, {
+    ...hermeticDeps(fetchImpl, spool),
+    sweepImpl: undefined,
+    home: join(dir, "home"),
+    platform: "win32",
+    env: { ...TEST_ENV, PATH: bin, ComSpec: comspec },
+  });
+  const hostileId = 'sid" & calc.exe & "x';
+  await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, {
+      ...mockCtx({ entries: [], sessionId: "sid-live" }) as object,
+      sessionManager: { getSessionId: () => hostileId },
+    } as never);
+    await settle();
+  });
+  let status: { ok?: boolean; reason?: string } | undefined;
+  for (let i = 0; i < 30; i += 1) {
+    status = readSweepStatus(storeDir) as { ok?: boolean; reason?: string } | undefined;
+    if (status) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(status?.reason, "unsafe_batch_arg",
+    "the refusal is RECORDED, so the health line cannot keep a stale OK");
+  assert.equal(existsSync(proof), false,
+    "and NOTHING was spawned — no bare cmd.exe, no command line");
+  // The spool is untouched: the refusal is about the sweep's argv, never the queue.
+  const entries = existsSync(join(spool, "entries")) ? readdirSync(join(spool, "entries")) : [];
+  assert.equal(entries.length, 0, "no entry was marked, moved or dropped by the refusal");
+});
+
+test("#15002 (defect 2): the console script on PATH is found (pre-existing behaviour kept)", () => {
+  const { bin } = cliFixture();
+  const shim = join(bin, "tortoise");
+  writeFileSync(shim, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const cli = resolveTortoiseCli({ PATH: bin }, { home: join(bin, "nohome") });
+  assert.equal(cli?.argv[0], shim);
+  assert.equal(cli?.kind, "path");
+});
+
+test("#15002 (defect 2): a DIRECTORY named `tortoise` on PATH is skipped, not pinned", () => {
+  // `spawn("tortoise")` — the code this chain replaced — goes through `execvp`,
+  // which skips non-regular files and keeps scanning. A mode-only executable test
+  // does NOT: a `tortoise` DIRECTORY (a checkout on PATH is the natural way a
+  // developer gets one) passes `mode & 0o111`, so the resolver stopped there and
+  // the working CLI further along PATH was never reached — the sweep then failed
+  // `EACCES` and the recovery backstop went inert while the box had a working CLI.
+  // MUTATION THAT REDS THIS: drop `st.isFile()` from `_defaultExecutable` — the
+  // resolver returns the directory and both assertions fail.
+  const { dir } = cliFixture();
+  const first = join(dir, "first");
+  const second = join(dir, "second");
+  mkdirSync(first, { recursive: true });
+  mkdirSync(second, { recursive: true });
+  mkdirSync(join(first, "tortoise"), { recursive: true, mode: 0o755 });
+  const real = join(second, "tortoise");
+  writeFileSync(real, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const cli = resolveTortoiseCli(
+    { PATH: `${first}:${second}` },
+    { home: join(dir, "nohome") },
+  );
+  assert.equal(cli?.argv[0], real, "the working CLI later on PATH is the one that wins");
+  assert.equal(cli?.source, `PATH:${real}`);
+});
+
+test("#15002 (defect 2): THE CASE THAT WAS BROKEN — a recorded checkout resolves to `python -m tortoise`", () => {
+  // No console script anywhere (the real box: `which tortoise` → not found), so
+  // the OLD code spawned `tortoise`, got ENOENT, and recorded `cli_missing` on
+  // every session start for as long as the box lived.
+  const { dir, bin } = cliFixture();
+  const checkout = join(dir, "checkout");
+  mkdirSync(join(checkout, "tortoise"), { recursive: true });
+  writeFileSync(join(checkout, "tortoise", "__init__.py"), "");
+  const python = join(bin, "python3");
+  writeFileSync(python, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const home = join(dir, "home");
+  mkdirSync(join(home, ".tortoise"), { recursive: true });
+  writeFileSync(join(home, ".tortoise", "hook-src-dir"), `${checkout}\n`);
+
+  const cli = resolveTortoiseCli({ PATH: bin }, { home });
+  assert.ok(cli, "a recorded checkout MUST resolve — this is the cli_missing defect");
+  assert.equal(cli.kind, "module");
+  assert.deepEqual(cli.argv, [python, "-m", "tortoise"]);
+  assert.equal(cli.cwd, checkout, "`-m` needs the checkout as its working directory");
+  assert.equal(cli.source, `module-dir:${checkout}`);
+});
+
+test("#15002 (defect 2): a checkout's own venv console script beats the interpreter", () => {
+  const { dir, bin } = cliFixture();
+  const checkout = join(dir, "checkout");
+  mkdirSync(join(checkout, "tortoise"), { recursive: true });
+  writeFileSync(join(checkout, "tortoise", "__init__.py"), "");
+  mkdirSync(join(checkout, ".venv", "bin"), { recursive: true });
+  const venvBin = join(checkout, ".venv", "bin", "tortoise");
+  writeFileSync(venvBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const cli = resolveTortoiseCli(
+    { PATH: bin, TORTOISE_SRC_DIR: checkout },
+    { home: join(dir, "home") },
+  );
+  assert.equal(cli?.argv[0], venvBin);
+  assert.equal(cli?.kind, "path");
+  assert.equal(cli?.cwd, undefined, "a console script needs no cwd");
+});
+
+test("#15002 (defect 2): nothing resolvable stays `cli_missing` — never a guess", () => {
+  const { dir, bin } = cliFixture();
+  const cli = resolveTortoiseCli({ PATH: bin }, { home: join(dir, "home") });
+  assert.equal(cli, null, "an unresolvable box must report, not invent a command");
+});
+
+test("#15002 (defect 2): the sweep RUNS the resolved CLI end-to-end (a fixture, no network)", async () => {
+  // The resolution is only worth anything if the sweep spawns IT. A shim placed
+  // at the resolved path records its argv; the sweep must reach it, with the
+  // store it was told to write.
+  _resetStatusRouting();
+  const { dir, bin } = cliFixture();
+  const checkout = join(dir, "checkout");
+  mkdirSync(join(checkout, "tortoise"), { recursive: true });
+  writeFileSync(join(checkout, "tortoise", "__init__.py"), "");
+  mkdirSync(join(checkout, ".venv", "bin"), { recursive: true });
+  const marker = join(dir, "spawned.txt");
+  const venvBin = join(checkout, ".venv", "bin", "tortoise");
+  writeFileSync(venvBin, `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(marker)}\n`, { mode: 0o755 });
+  const home = join(dir, "home");
+  mkdirSync(join(home, ".tortoise"), { recursive: true });
+  writeFileSync(join(home, ".tortoise", "hook-src-dir"), `${checkout}\n`);
+
+  const spool = tmpSpool();
+  const storeDir = join(dirname(spool), "store-sync");
+  const pi = mockPi();
+  const { fetchImpl } = mockFetch([]);
+  tortoiseCapture(pi as never, {
+    ...hermeticDeps(fetchImpl, spool),
+    sweepImpl: undefined,          // the REAL spawn, resolved through the fixture
+    home,
+    env: { ...TEST_ENV, PATH: bin },
+  });
+  await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, mockCtx({ entries: [], sessionId: "sid-live" }) as never);
+    await settle();
+  });
+  // Wait for the marker to have CONTENT, not merely to exist: the shim creates it
+  // and writes in two steps, so an `existsSync` poll can read an empty file and
+  // report "" as argv[0] — a race that read as `cli_missing` under load.
+  for (let i = 0; i < 50 && !(existsSync(marker) && readFileSync(marker, "utf8").trim().length > 0); i += 1) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(existsSync(marker) && readFileSync(marker, "utf8").trim().length > 0,
+    "the sweep never ran the resolved CLI — cli_missing again");
+  const argv = readFileSync(marker, "utf8").trim().split("\n");
+  assert.equal(argv[0], "store-sync", "the subcommand the backstop needs");
+  assert.ok(argv.includes("--cursor-dir"), `--cursor-dir is explicit: ${argv.join(" ")}`);
+  assert.ok(argv.includes(storeDir), `it names the SAME store the health line reads: ${argv.join(" ")}`);
+  // The resolution is what an operator debugs `cli_missing` with, and the runbook
+  // points at this exact line (review finding 2 on the final pass of #15019).
+  // MUTATION THAT REDS THIS: drop the `noteDiagnostic(\`store-sync CLI resolved via…\`)`.
+  const log = readFileSync(join(dirname(spool), STATUS_LOG_NAME), "utf8");
+  assert.match(log, /store-sync CLI resolved via module-dir:/,
+    `the resolution is recorded for the operator: ${log.slice(-400)}`);
+  assert.ok(log.includes(venvBin), `the record names the command, not just the rung: ${log.slice(-400)}`);
+  await _drainRealSweep();   // the shim's close handler warns on a later tick
+});
+
+test("#15002 (defect 2): the MODULE rung's `-m tortoise` prefix reaches the sweep", async () => {
+  // `cli.argv.slice(1)` is the only thing that turns `python -m tortoise` into
+  // `python -m tortoise store-sync …`. Drop it and the sweep spawns
+  // `python store-sync --no-spool …`, which cannot start on exactly the box #15002
+  // was filed about (a checkout with no console script), so the backstop records
+  // `exit_1` forever and stays inert — the original defect, silently reintroduced
+  // under a green tree. The end-to-end row cannot catch it: its CLI is `kind:"path"`
+  // (a console script) whose prefix is `[]`.
+  // MUTATION THAT REDS THIS: `const args = [...cli.argv.slice(1), …]` → without the slice.
+  _resetStatusRouting();
+  const { dir, bin } = cliFixture();
+  const checkout = join(dir, "checkout");
+  mkdirSync(join(checkout, "tortoise"), { recursive: true });
+  writeFileSync(join(checkout, "tortoise", "__init__.py"), "");
+  // A fake interpreter that records its argv: no `.venv`, so rung 3b is chosen.
+  const marker = join(dir, "module-argv.txt");
+  const py = join(bin, "python3");
+  writeFileSync(py, `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(marker)}\n`, { mode: 0o755 });
+  const spool = tmpSpool();
+  const storeDir = join(dirname(spool), "store-sync");
+  const pi = mockPi();
+  const { fetchImpl } = mockFetch([]);
+  tortoiseCapture(pi as never, {
+    ...hermeticDeps(fetchImpl, spool),
+    sweepImpl: undefined,
+    home: join(dir, "home"),
+    env: { ...TEST_ENV, PATH: bin, TORTOISE_SRC_DIR: checkout },
+  });
+  await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, mockCtx({ entries: [], sessionId: "sid-module" }) as never);
+    await settle();
+  });
+  for (let i = 0; i < 50 && !(existsSync(marker) && readFileSync(marker, "utf8").trim().length > 0); i += 1) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const argv = readFileSync(marker, "utf8").trim().split("\n");
+  // The drain runs even if an assertion above throws: a live child whose `close`
+  // handler fires into the NEXT row turns one real failure into two, the second
+  // blaming a row that is innocent.
+  try {
+    assert.deepEqual(argv.slice(0, 4), ["-m", "tortoise", "store-sync", "--no-spool"],
+      `the interpreter's own prefix is preserved: ${argv.join(" ")}`);
+    assert.ok(argv.includes(storeDir), `and the store is named: ${argv.join(" ")}`);
+  } finally {
+    await _drainRealSweep();
+  }
+});
+
+test("#15002 (defect 2): a recorded path that is NOT a checkout is not a module dir", () => {
+  // `isModuleDir` is the only thing stopping rung 3 from resolving a stale or
+  // typo'd `$TORTOISE_SRC_DIR` to `python -m tortoise` with a bogus cwd — which then
+  // records `exit_1` forever instead of the `cli_missing` that names the remedy.
+  // Rung 1's own comment states the rule ("a stale override must never be worse
+  // than not setting it"); this pins it on rung 3.
+  // MUTATION THAT REDS THIS: `if (!dir || !isModuleDir(dir)) continue;` → `if (!dir) continue;`.
+  const { dir, bin } = cliFixture();
+  const notACheckout = join(dir, "not-a-checkout");
+  mkdirSync(notACheckout, { recursive: true });
+  const py = join(bin, "python3");
+  writeFileSync(py, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  assert.equal(
+    resolveTortoiseCli(
+      { PATH: bin, TORTOISE_SRC_DIR: notACheckout },
+      { home: join(dir, "home") },
+    ),
+    null,
+    "an empty directory is not a checkout, so rung 3 must not claim it",
+  );
+  // ...and the same path IS accepted once it really holds the package.
+  mkdirSync(join(notACheckout, "tortoise"), { recursive: true });
+  writeFileSync(join(notACheckout, "tortoise", "__init__.py"), "");
+  const cli = resolveTortoiseCli(
+    { PATH: bin, TORTOISE_SRC_DIR: notACheckout },
+    { home: join(dir, "home") },
+  );
+  assert.equal(cli?.kind, "module");
+  assert.equal(cli?.cwd, notACheckout);
+});
+
+test("#15002 (defect 2): an UNRESOLVABLE box records `cli_missing` and spawns nothing", async () => {
+  // The other half of the chain: when nothing resolves, the reason the health
+  // line renders must be `cli_missing` and NOTHING may be spawned. Without this
+  // row, an implementation that silently spawned nothing and recorded a success
+  // would be green everywhere else.
+  _resetStatusRouting();
+  const { dir, bin } = cliFixture();
+  const spool = tmpSpool();
+  const storeDir = join(dirname(spool), "store-sync");
+  const pi = mockPi();
+  const { fetchImpl } = mockFetch([]);
+  tortoiseCapture(pi as never, {
+    ...hermeticDeps(fetchImpl, spool),
+    sweepImpl: undefined,
+    home: join(dir, "home"),
+    env: { ...TEST_ENV, PATH: bin },   // an empty PATH: nothing to find
+  });
+  const { out } = await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, mockCtx({ entries: [], sessionId: "sid-live" }) as never);
+    await settle();
+  });
+  let status: { ok?: boolean; reason?: string } | undefined;
+  for (let i = 0; i < 30; i += 1) {
+    status = readSweepStatus(storeDir) as { ok?: boolean; reason?: string } | undefined;
+    if (status) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(status, "an unresolvable CLI must still leave a record, never silence");
+  assert.equal(status?.ok, false);
+  assert.equal(status?.reason, "cli_missing",
+    "the reason the operator acts on: install the CLI, or point us at the checkout");
+  // `cli_missing` alone does not say what a Pi-only box can DO about it: that
+  // install writes no `hook-src-dir` record (#4680), so the warning must name
+  // `$TORTOISE_SRC_DIR` — the one route such a box has. Without this the message
+  // can silently degrade to naming a record that never exists.
+  // MUTATION THAT REDS THE LAST ASSERTION: drop "$TORTOISE_SRC_DIR, or " from the
+  // warning — the template literal starting `no \`tortoise\` CLI resolved (PATH,` in
+  // `tortoise-capture.ts` (grep for that text rather than trusting a line number).
+  const warned = out.join("\n");
+  assert.match(warned, /no `tortoise` CLI resolved \(PATH, \$TORTOISE_CLI, /,
+    `the warning names the sources it tried: ${JSON.stringify(out)}`);
+  assert.match(warned, /\$TORTOISE_SRC_DIR/,
+    `and the route a Pi-only box can act on: ${JSON.stringify(out)}`);
+});
+
+test("#15002 (defect 2): a CLI that RESOLVED but cannot start records `cli_unrunnable`", async () => {
+  // `cli_missing` tells the operator to install a console script. When they set
+  // `$TORTOISE_CLI` and it cannot exec, that advice is wrong — and the `[diag]`
+  // line three lines earlier says the CLI DID resolve, so the health line would
+  // contradict the record. MUTATION THAT REDS THIS: restore
+  // `noteFailure("cli_missing")` in the spawn `error` arm.
+  _resetStatusRouting();
+  const { dir, bin } = cliFixture();
+  const spool = tmpSpool();
+  const storeDir = join(dirname(spool), "store-sync");
+  const pi = mockPi();
+  const { fetchImpl } = mockFetch([]);
+  // A REGULAR file that passes the executable-bit test but cannot EXEC: its
+  // shebang names an interpreter that does not exist, so `execvp` fails ENOENT.
+  // That is the "resolved but cannot start" shape a nonexistent override no
+  // longer produces — such an override is now IGNORED and falls through to PATH.
+  // `_defaultExecutable` requires a regular file (see the directory-on-PATH row
+  // below), so this fixture is accepted on purpose.
+  const notAProgram = join(dir, "tortoise-broken");
+  writeFileSync(notAProgram, "#!/nonexistent-interpreter-for-this-test\nexit 0\n",
+    { mode: 0o755 });
+  tortoiseCapture(pi as never, {
+    ...hermeticDeps(fetchImpl, spool),
+    sweepImpl: undefined,
+    home: join(dir, "home"),
+    env: { ...TEST_ENV, PATH: bin, TORTOISE_CLI: notAProgram },
+  });
+  await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, mockCtx({ entries: [], sessionId: "sid-live" }) as never);
+    await settle();
+  });
+  let status: { ok?: boolean; reason?: string } | undefined;
+  for (let i = 0; i < 30; i += 1) {
+    status = readSweepStatus(storeDir) as { ok?: boolean; reason?: string } | undefined;
+    if (status) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(status, "a failed start must still leave a record");
+  assert.equal(status?.ok, false);
+  assert.equal(status?.reason, "cli_unrunnable",
+    "a CLI that RESOLVED and cannot start is not `cli_missing` — the remedy is different");
+  await _drainRealSweep();   // `error` fires on a later tick than the status write
+});
+
+test("#15002 (defect 1): the factory's own warning never reaches the pane, but IS recorded once", async () => {
+  // The factory warns about a missing key BEFORE any handler has a `ctx`. That
+  // line used to go straight to the console — the exact defect this fixes — and
+  // a buffered replay that re-files it double-writes the only durable record.
+  // MUTATION THAT REDS THIS: delete `deferToBind` (console at factory time), or
+  // replay the buffer through `reportStatus` without `alreadyLogged`.
+  _resetStatusRouting();
+  const spool = tmpSpool();
+  const pi = mockPi();
+  const { fetchImpl } = mockFetch([]);
+  const keyless = { ...fullyKeylessEnv() };
+  tortoiseCapture(pi as never, { ...hermeticDeps(fetchImpl, spool), env: keyless });
+  const { ctx, statuses } = uiCtx();
+  const { out } = await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, ctx as never);
+    await settle();
+  });
+  assert.deepEqual(out, [], `the factory warning must not reach the pane: ${JSON.stringify(out)}`);
+  assert.ok(statuses.some((s) => s.includes("capture is INACTIVE")),
+    `it reaches the footer instead: ${JSON.stringify(statuses)}`);
+
+  const logged = readFileSync(join(dirname(spool), STATUS_LOG_NAME), "utf8")
+    .split("\n")
+    .filter((l) => l.includes("capture is INACTIVE"));
+  assert.equal(logged.length, 1, `recorded exactly ONCE: ${JSON.stringify(logged)}`);
+  assert.ok(logged[0]?.includes("[warn]"),
+    `recorded as the warning it is, not as info: ${logged[0]}`);
+  _resetStatusRouting();
+});
+
+test("#15002 (defect 1): a HEADLESS factory warning still reaches the log stream", async () => {
+  _resetStatusRouting();
+  const spool = tmpSpool();
+  const pi = mockPi();
+  const { fetchImpl } = mockFetch([]);
+  tortoiseCapture(pi as never, { ...hermeticDeps(fetchImpl, spool), env: fullyKeylessEnv() });
+  const { out } = await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, printModeCtx() as never);
+    await settle();
+  });
+  assert.ok(out.some((l) => l.startsWith("warn ") && l.includes("capture is INACTIVE")),
+    `a lane captures it on its console channel, with its kind intact: ${JSON.stringify(out)}`);
+  _resetStatusRouting();
+});
+
+test("#15002 (defect 1): a repeat is not logged N times — the record stays readable", async () => {
+  // A backlogged box re-emits the same flush line every pass; the record is what
+  // the runbook now tells an operator to read, so copies of one line rotate the
+  // distinct evidence out early. MUTATION THAT REDS THIS: append unconditionally.
+  _resetStatusRouting();
+  _setStatusMinInterval(0);
+  const dir = mkdtempSync(join(tmpdir(), "captnoise-log-"));
+  const statuses: string[] = [];
+  bindStatusUi({ setStatus: (_k, text) => { if (text !== undefined) statuses.push(text); } });
+  setStatusLogPath(join(dir, STATUS_LOG_NAME));
+  log("capture: OK (0 queued)");
+  log("capture: OK (0 queued)");
+  log("capture: OK (0 queued)");
+  const filed = readFileSync(join(dir, STATUS_LOG_NAME), "utf8")
+    .split("\n").filter((l) => l.includes("capture: OK (0 queued)"));
+  assert.equal(filed.length, 1, `one production of one line is one entry: ${JSON.stringify(filed)}`);
+  // And it is still said once on the footer, not three times.
+  assert.deepEqual(statuses, ["capture: OK (0 queued)"]);
+  _resetStatusRouting();
+});
+
+test("#15002 (defect 1): a held-back line can never overwrite a shown failure", async () => {
+  // The cycle-2 P2: `_pendingText` survived a newer show, so its timer later
+  // replaced the newer text — including replacing a `warn` with an older `info`.
+  // MUTATION THAT REDS THIS: keep `_pendingText` in `showStatus` when it differs,
+  // or drop the timer's `_pendingText !== text` guard.
+  _resetStatusRouting();
+  _setStatusMinInterval(20);
+  const statuses: string[] = [];
+  bindStatusUi({ setStatus: (_k, text) => { if (text !== undefined) statuses.push(text); } });
+  setStatusLogPath(join(mkdtempSync(join(tmpdir(), "captnoise-log-")), STATUS_LOG_NAME));
+  log("capture: OK (0 queued)");            // shown
+  log("capture: DRAINING (2 queued)");      // held back → pending
+  warn("store-sync sweep FAILED (exit 1)"); // shown immediately
+  await new Promise((r) => setTimeout(r, 90));
+  assert.deepEqual(statuses, ["capture: OK (0 queued)", "store-sync sweep FAILED (exit 1)"],
+    `the stale pending line must never appear after the failure: ${JSON.stringify(statuses)}`);
+  _resetStatusRouting();
+});
+
+test("#15002 (defect 2): an unusable $TORTOISE_CLI is IGNORED, not obeyed", () => {
+  // A stale or typo'd override that shadowed a working CLI would turn a healthy
+  // box's backstop inert (cycle-3 finding 1). It must fall through to PATH, and
+  // the rejection must be reported.
+  const { dir, bin } = cliFixture();
+  const shim = join(bin, "tortoise");
+  writeFileSync(shim, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const rejected: string[] = [];
+  const cli = resolveTortoiseCli(
+    { PATH: bin, TORTOISE_CLI: join(dir, "does-not-exist") },
+    { home: join(dir, "home"), onReject: (k, v) => rejected.push(`${k}=${v}`) },
+  );
+  assert.equal(cli?.argv[0], shim, "the usable CLI on PATH wins over an unusable override");
+  assert.equal(rejected.length, 1, "the ignored override is reported, not silently dropped");
+});
+
+test("#15002 (defect 2): the rejection is FILED for the operator, not just the seam's array", async () => {
+  // cycle-3 finding 1's fix is only useful if it reaches the durable record: an
+  // ignored override that says nothing on disk looks identical to no override at
+  // all — the runbook tells the operator to read it there (final-pass finding 2).
+  // MUTATION THAT REDS THIS: `onReject: () => {}` in the factory's sweep wiring.
+  _resetStatusRouting();
+  const { dir, bin } = cliFixture();
+  writeFileSync(join(bin, "tortoise"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const spool = tmpSpool();
+  const pi = mockPi();
+  const { fetchImpl } = mockFetch([]);
+  tortoiseCapture(pi as never, {
+    ...hermeticDeps(fetchImpl, spool),
+    sweepImpl: undefined,
+    env: { ...TEST_ENV, PATH: bin, TORTOISE_CLI: join(dir, "does-not-exist") },
+  });
+  await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, mockCtx({ entries: [], sessionId: "sid-reject" }) as never);
+    await settle();
+  });
+  const log = readFileSync(join(dirname(spool), STATUS_LOG_NAME), "utf8");
+  assert.match(log, /is not executable — IGNORED/,
+    `the ignored override is recorded: ${log.slice(-400)}`);
+  await _drainRealSweep();   // it really spawned the shim; its close warns later
+});
+
+test("#15002 (defect 1): a rotated status log is re-pinned to 0600", async () => {
+  // `renameSync` carries the OLD mode to `.1`, so a pre-fix 0644 log would keep
+  // the session ids it holds readable to every user on the box (review suspicion
+  // 2 on cycle 3, made a finding on the final pass).
+  // MUTATION THAT REDS THIS: drop the rotated-file `chmodSync(rotated, 0o600)`.
+  _resetStatusRouting();
+  const dir = mkdtempSync(join(tmpdir(), "captnoise-rot-"));
+  const logPath = join(dir, STATUS_LOG_NAME);
+  writeFileSync(logPath, "x".repeat(STATUS_LOG_MAX_BYTES + 1), { mode: 0o644 });
+  chmodSync(logPath, 0o644);
+  assert.equal(statSync(logPath).mode & 0o777, 0o644, "the fixture really is permissive");
+  setStatusLogPath(logPath);
+  await consoleLines(async () => { log("rotate me"); });
+  const rotated = `${logPath}.1`;
+  assert.ok(existsSync(rotated), "the oversized log was rotated, not lost or overwritten");
+  assert.equal(statSync(rotated).mode & 0o777, 0o600,
+    `the rotated record is 0600 too, not ${(statSync(rotated).mode & 0o777).toString(8)}`);
+  assert.equal(statSync(logPath).mode & 0o777, 0o600, "the fresh log is created 0600");
+  _resetStatusRouting();
+});
+
+test("#15002 (defect 2): $TORTOISE_BIN is NOT an input — the shell hooks assign it", () => {
+  // Honouring an ambient `TORTOISE_BIN` would let some other shell's leftover
+  // shadow a working CLI. The chain must ignore it — and the leftover must be a
+  // REAL EXECUTABLE here, or this row only re-tests the exec-bit rejection that
+  // the `$TORTOISE_CLI` row already covers and stays green with `TORTOISE_BIN`
+  // put back in the chain (review finding 2 on cycle 4 of #15019).
+  const { dir, bin } = cliFixture();
+  const shim = join(bin, "tortoise");
+  writeFileSync(shim, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const stale = join(dir, "stale-tortoise");
+  writeFileSync(stale, "#!/bin/sh\nexit 0\n", { mode: 0o755 }); // usable, still not an input
+  const cli = resolveTortoiseCli(
+    { PATH: bin, TORTOISE_BIN: stale },
+    { home: join(dir, "home") },
+  );
+  assert.equal(cli?.argv[0], shim, "a leftover $TORTOISE_BIN must not shadow PATH");
+  assert.equal(cli?.source, `PATH:${shim}`);
+});
+
+test("#15002 (defect 2): $PYTHON_BIN is honoured, and only when it is executable", () => {
+  const { dir, bin } = cliFixture();
+  const checkout = join(dir, "checkout");
+  mkdirSync(join(checkout, "tortoise"), { recursive: true });
+  writeFileSync(join(checkout, "tortoise", "__init__.py"), "");
+  const pathPy = join(bin, "python3");
+  writeFileSync(pathPy, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const custom = join(dir, "py312");
+  writeFileSync(custom, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+  const honoured = resolveTortoiseCli(
+    { PATH: bin, TORTOISE_SRC_DIR: checkout, PYTHON_BIN: custom },
+    { home: join(dir, "home") },
+  );
+  assert.deepEqual(honoured?.argv, [custom, "-m", "tortoise"],
+    "the documented interpreter remedy must be the one that runs");
+
+  const notExec = join(dir, "py-not-exec");
+  writeFileSync(notExec, "#!/bin/sh\nexit 0\n");   // no exec bit
+  const fellThrough = resolveTortoiseCli(
+    { PATH: bin, TORTOISE_SRC_DIR: checkout, PYTHON_BIN: notExec },
+    { home: join(dir, "home") },
+  );
+  assert.deepEqual(fellThrough?.argv, [pathPy, "-m", "tortoise"],
+    "an unusable $PYTHON_BIN falls through to PATH, never gets spawned");
+});
+
+test("#15002 (defect 1): re-producing the SHOWN line SUPERSEDES the held-back one", async () => {
+  // `A` (shown) → `B` (held) → `A` again. `A` is now the CURRENT state — the durable
+  // record reads `A, B, A` — so the held `B` is stale and its timer must not fire on
+  // top of it. Leaving it armed is how the footer settles on a superseded line: it
+  // then reads `B` while `_lastProducedText` is `A`, so the NEXT `A` is swallowed as a
+  // repeat and the wrong line sticks until a third distinct text arrives.
+  // (This row previously asserted the opposite — `["A", "B"]`, "B is still the current
+  // state" — which was inverted: the third production made `A` current. It pinned the
+  // very behaviour the `showStatus()` clear exists to prevent.)
+  // MUTATION THAT REDS THIS: drop the `_pendingText = null` / `clearTimeout` block in
+  // the `text === _lastShownText` arm of `reportStatus()`.
+  _resetStatusRouting();
+  _setStatusMinInterval(20);
+  const statuses: string[] = [];
+  bindStatusUi({ setStatus: (_k, text) => { if (text !== undefined) statuses.push(text); } });
+  const logPath = join(mkdtempSync(join(tmpdir(), "captnoise-log-")), STATUS_LOG_NAME);
+  setStatusLogPath(logPath);
+  log("A");
+  log("B");            // held back → pending
+  log("A");            // the SAME text the footer already shows — and the LATEST
+  await new Promise((r) => setTimeout(r, 90));
+  assert.deepEqual(statuses, ["A"],
+    `the held B is superseded by the newer A, so it must never reach the footer: ${JSON.stringify(statuses)}`);
+  // ...and the footer/log agreement holds afterwards: a further `A` is still a repeat
+  // (nothing re-shows), while the durable record keeps all three productions.
+  log("A");
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(statuses, ["A"],
+    `A is still current, so nothing further is shown: ${JSON.stringify(statuses)}`);
+  const logged = readFileSync(logPath, "utf8").trim().split("\n").map((l) => l.split(" ").slice(1).join(" "));
+  assert.deepEqual(logged, ["[info] A", "[info] B", "[info] A"],
+    `the record keeps every change, including the superseded one: ${JSON.stringify(logged)}`);
+  _resetStatusRouting();
+});
+
+test("#15002 (defect 1): a REPEAT of the held line must not disarm it", async () => {
+  // `A` (shown) → `B` (held) → `B` again. A repeat is not a change: the footer is
+  // still showing the OLDER `A`, so `B` is still the current state and must be shown
+  // when the window elapses. Clearing the pending line on a repeat (e.g. by hoisting
+  // the supersession clear above the `_lastProducedText` check) leaves the footer on
+  // `A` forever while the durable record reads `A, B` — the same divergence the
+  // supersession row exists to prevent, reached from the other side. The two arms are
+  // deliberately OPPOSITE: a CHANGE to the shown text supersedes the pending line, a
+  // REPEAT of it does not.
+  // MUTATION THAT REDS THIS: move the `_pendingText = null` / `clearTimeout` block
+  // above the `text === _lastProducedText` repeat arm in `reportStatus()`.
+  _resetStatusRouting();
+  _setStatusMinInterval(20);
+  const statuses: string[] = [];
+  bindStatusUi({ setStatus: (_k, text) => { if (text !== undefined) statuses.push(text); } });
+  setStatusLogPath(join(mkdtempSync(join(tmpdir(), "captnoise-log-")), STATUS_LOG_NAME));
+  log("A");
+  log("B");            // held back → pending
+  log("B");            // the same line again: a repeat, not a supersession
+  await new Promise((r) => setTimeout(r, 90));
+  assert.deepEqual(statuses, ["A", "B"],
+    `B is still the current state, so the repeat must not drop it: ${JSON.stringify(statuses)}`);
+  _resetStatusRouting();
+});
+
+test("#15002: the real-spool isolation guard fires BEFORE the log path is installed", async () => {
+  // The order is load-bearing: installing the status-log path first let a
+  // `resolveConfig` warning file into the developer machine's real
+  // `~/.tortoise/capture-status.log` from under `node --test` — the exact write
+  // the guard below refuses. Nothing else in the suite exercises the guard at
+  // all (review finding 1 on cycle 5 of #15019).
+  // MUTATION THAT REDS THIS: move `setStatusLogPath(...)` back above the guard
+  // (the module state then survives the throw and the sentinel write lands), or
+  // delete the guard.
+  //
+  // ⛔ COMPARE BYTES, NOT EXISTENCE (#15026 review finding 3). `before` used to be
+  // `existsSync(realLog)`, so on ANY box that has ever run this extension
+  // interactively the file already exists, `before === true`, and the mutated code
+  // APPENDS the sentinel to the existing file — leaving existence at `true` and the
+  // assertion GREEN WITH THE FIX REVERTED. The row therefore did not pin the
+  // ordering it advertises on precisely the machines where the ordering matters (a
+  // developer box, never a bare CI container). `existsSync` is kept only to say
+  // WHICH failure it is: the file vanishing or appearing is a different bug from
+  // the sentinel landing.
+  const realLog = join(dirname(SPOOL_DIR), STATUS_LOG_NAME);
+  const readLog = (): string | null => {
+    try {
+      return readFileSync(realLog, "utf8");
+    } catch {
+      return null;
+    }
+  };
+  const before = readLog();
+  let threw: Error | null = null;
+  await consoleLines(async () => {
+    try {
+      // deliberately NO `spoolDir`: this is the shape the guard exists to refuse.
+      tortoiseCapture(mockPi() as never, {
+        env: TEST_ENV,
+        configPath: NO_CONFIG_PATH,
+      } as never);
+    } catch (err) {
+      threw = err as Error;
+    }
+    assert.ok(threw, "a test context with no injected spool must refuse to start");
+    assert.match(threw!.message, /refusing to touch the real capture spool/);
+    // If the log path had been installed before the refusal it is still set now,
+    // and this write lands in the developer's real ~/.tortoise.
+    warn("isolation-guard sentinel — must not be filed");
+  });
+  assert.equal(existsSync(realLog), before !== null,
+    `the refused instance must leave the log's EXISTENCE untouched: ${realLog}`);
+  assert.equal(readLog(), before,
+    `the refused instance must not APPEND to the real log — a pre-existing file is
+     the case this row is for, so existence alone proves nothing: ${realLog}`);
+  _resetStatusRouting();
+});
+
+test("#15002: hermeticDeps seals the resolver's home against the developer's box", () => {
+  // The sweep merges `{...process.env, ...deps.env}`, so a developer who exports
+  // the documented remedy would otherwise make these rows read the MACHINE and
+  // spawn a real CLI. The seal is `home`: a temp dir, never `homedir()`.
+  // MUTATION THAT REDS THIS: drop `home:` from `hermeticDeps`.
+  const deps = hermeticDeps(mockFetch([]).fetchImpl);
+  assert.equal(typeof deps.home, "string", "the helper must supply a home");
+  assert.notEqual(deps.home, homedir(), "the developer's home must never be the input");
+  assert.equal(existsSync(join(deps.home, ".tortoise", "hook-src-dir")), false,
+    "a recorded checkout from this box must not be reachable through the fixture");
+});
 test("#14359: a failed rewrite restores unusable transcript bytes and refuses failed quarantine", () => {
   const spool = tmpSpool();
   const sid = "sess-preserve-rewrite";
@@ -6282,7 +10251,16 @@ test("#14359: a failed rewrite restores unusable transcript bytes and refuses fa
   }, undefined, { quarantine: () => undefined });
   assert.equal(refused.written, false);
   assert.equal(readFileSync(log, "utf8"), original, "failed quarantine must not overwrite the source");
-  assert.ok(refused.discards.some((d) => d.reason === "spool_write_failed"));
+  // The REASON is `main`'s (#14347 review F3/F4), not this PR's original
+  // `spool_write_failed`: nothing was written, so a write-failure code claimed an
+  // event that never happened. A failed quarantine is a READ-class refusal —
+  // retained and reversible — which is the same code the corrupt-meta and
+  // unreadable-log refusals carry, and the same one the Pi leg mirrors. The
+  // behaviour this row exists to pin is unchanged: the write is REFUSED and the
+  // source bytes are left byte-identical.
+  assert.ok(refused.discards.some(
+    (d) => d.reason === DISCARD_META_UNREADABLE && d.retained === true,
+  ));
 });
 
 test("#14359: an orphan that is the only copy for the session being written is not credited", () => {

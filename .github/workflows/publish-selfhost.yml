@@ -91,11 +91,18 @@ jobs:
           # isolated env; without load the image is never in the local
           # daemon and the `docker run` assertion below cannot find it.
           load: true
-          tags: tortoise-selfhost:smoke
+          # #14733: a RUN-UNIQUE tag, for the reason the `smoke` job's container
+          # name is run-unique (`NAME` below): this job is reachable by any
+          # `ubuntu-latest` runner, and a pool box runs several agents against ONE
+          # docker daemon. A fixed `tortoise-selfhost:smoke` lets a CONCURRENT run
+          # overwrite the tag between this build and the assertion below — the
+          # assertion would then PASS on a different run's image, which is a false
+          # PASS on the pre-publish gate.
+          tags: tortoise-selfhost:smoke-${{ github.run_id }}
           cache-from: type=gha
       - name: In-container pack assertion (no boot, no secrets)
         run: |
-          docker run --rm --entrypoint python tortoise-selfhost:smoke -c '
+          docker run --rm --entrypoint python tortoise-selfhost:smoke-${{ github.run_id }} -c '
           from pathlib import Path
           from tortoise.domain_loader import _get_registry
           from tortoise.pack_state import DEFAULT_STARTER_PACKS
@@ -125,7 +132,15 @@ jobs:
           '
 
   build-and-publish:
-    runs-on: ubuntu-latest
+    # #14733: POOL-ONLY pin — `docs/ops/ci-runner-x64.md`, departure 5. The image
+    # is published SINGLE-PLATFORM (linux/amd64, pinned at `platforms:` below), so
+    # the job that BUILDS it and the job that RUNS it (`smoke`) must share one
+    # architecture. `ubuntu-latest` is a custom label this fleet's ARM64 pool also
+    # answers, so an arm64 landing built — and pushed to `:latest` — an arm64-only
+    # image that the amd64 smoke could not run, and that an amd64 consumer of the
+    # README quickstart could not pull. Measured 2026-12-02: the tag's platform
+    # flipped with whichever runner won the label.
+    runs-on: [self-hosted, self-hosted-x64]
     # Hard gate (intentional): a publish path never ships unverified — the
     # selfhost image smoke must pass before push. Unlike deploy-hosted (which
     # has skip-pack-smoke for incident-fix deploys), a publish flake is
@@ -166,29 +181,70 @@ jobs:
           context: .
           file: Dockerfile.selfhost
           push: true
+          # #14733: DECLARED, never inherited from the host. Without this the
+          # artifact's architecture was whichever runner won the `ubuntu-latest`
+          # race — measured: an arm64-only `:latest` index from `pi-runner-vm-5`,
+          # an amd64-only one from a GitHub-hosted run — so the SAME tag served one
+          # architecture and broke the other, whichever way the coin landed. On an
+          # x64 host this line is a no-op; if the pool pin above is ever removed it
+          # makes the build either FAIL (no emulator registered) or publish the
+          # RIGHT arch emulated — never the host's arch by accident.
+          platforms: linux/amd64
           tags: ${{ steps.meta.outputs.tags }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
   smoke:
     needs: build-and-publish
-    runs-on: ubuntu-latest
+    # #14733: POOL-ONLY pin — `docs/ops/ci-runner-x64.md`, departure 5. This job
+    # RUNS the single-platform (linux/amd64) image published above, so its host
+    # must be amd64; `ubuntu-latest` is a dice roll that includes the ARM64 pool.
+    runs-on: [self-hosted, self-hosted-x64]
     steps:
+      # #14733: the image is published for linux/amd64 ALONE (the `platforms:` pin
+      # above). If this job is ever moved back onto a label the ARM64 pool answers,
+      # the invariant is named HERE — the alternative is the daemon's "no matching
+      # manifest for linux/arm64/v8", which reads as a broken image and cost two
+      # lanes a diagnosis on 2026-12-02.
+      - name: Assert the host architecture matches the image's
+        run: |
+          set -euo pipefail
+          host="$(docker info --format '{{.Architecture}}')"
+          case "$host" in
+            x86_64|amd64) echo "host arch OK: $host" ;;
+            *) echo "::error::smoke host is '$host' but the selfhost image in this run is published for linux/amd64 only; this job is pinned to [self-hosted, self-hosted-x64] (#14733)"; exit 1 ;;
+          esac
+
       - name: Run self-host image (embedded eval) and verify
         run: |
           set -euo pipefail
           # Use the tag the build job actually published (single source of
           # truth — works for tag pushes, main pushes, and manual dispatch).
           IMG="$(echo "${{ needs.build-and-publish.outputs.image }}" | cut -d',' -f1)"
-          docker run -d --name tortoise-smoke -p 18000:8000 \
+          # #14733: a RUN-UNIQUE container name and an EPHEMERAL host port. The
+          # pool boxes this pin targets run two agents against ONE docker daemon
+          # (`tools/install-ci-runner-x64.sh`, `DEFAULT_COUNT=2`), so a fixed
+          # `--name`/`-p 18000:8000` is host-global: a run that dies without its
+          # trap — a lost runner, a force-cancel — leaves the name behind and reds
+          # every LATER smoke on that box ("container name is already in use"),
+          # and two runs of this workflow (a `main` push and a `v*` tag push are
+          # DIFFERENT concurrency groups, `publish-selfhost-${{ github.ref }}`)
+          # collide on the port. Both are the #6673 class, measured on this fleet.
+          NAME="tortoise-smoke-$GITHUB_RUN_ID"
+          trap 'docker rm -f "$NAME" >/dev/null 2>&1 || true' EXIT
+          docker rm -f "$NAME" >/dev/null 2>&1 || true
+          docker run -d --name "$NAME" -p 127.0.0.1::8000 \
             -e TORTOISE_DB_URI='' \
             -e TORTOISE_DB_PATH=/data/smoke.db \
             "$IMG"
-          trap 'docker rm -f tortoise-smoke >/dev/null 2>&1 || true' EXIT
+          # The daemon picked the host port; read it back rather than assuming.
+          PORT="$(docker port "$NAME" 8000/tcp | head -1 | sed 's/.*://')"
+          [ -n "$PORT" ] || { echo "::error::could not read the host port mapped to $NAME:8000"; exit 1; }
+          BASE_URL="http://127.0.0.1:$PORT"
 
           # Wait for /health (up to 60s)
           for i in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:18000/health >/dev/null 2>&1; then
+            if curl -fsS "$BASE_URL/health" >/dev/null 2>&1; then
               echo "health OK"
               break
             fi
@@ -207,7 +263,7 @@ jobs:
           # Still fail-closed on exhaustion: an unhealthy image must not smoke
           # green. (Not to be "tidied" into a warning — #4771/#4545.)
           for i in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:18000/health/ready 2>/dev/null | grep -q '"ready"'; then
+            if curl -fsS "$BASE_URL/health/ready" 2>/dev/null | grep -q '"ready"'; then
               echo "health/ready OK"
               break
             fi
@@ -220,7 +276,7 @@ jobs:
           # → /mcp/ (trailing-slash redirect). Real MCP clients follow the
           # redirect; bare curl -fsS does not, which made this smoke fail on
           # every run since it shipped (#fix). -L mirrors client behavior.
-          curl -fsSL -X POST http://127.0.0.1:18000/mcp \
+          curl -fsSL -X POST "$BASE_URL/mcp" \
             -H 'Content-Type: application/json' \
             -H 'Accept: application/json, text/event-stream' \
             -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}' \

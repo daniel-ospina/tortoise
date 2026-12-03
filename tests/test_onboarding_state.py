@@ -5,7 +5,8 @@ Pins (scope doc §4.1/§4.3, plan T1):
 - fork-aware completion gate (self/build/compact, compact-first, fork=None→'self')
 - validate_step_id
 - #3451 restart_pending derivation (both directions)
-- set-once/LWW/server-owned semantics constants
+- set-once/LWW/server-owned semantics constants (the fork's set-once rule is
+  OVERRIDDEN by `CHANGEABLE_WHILE_OPEN` — #14907 stage 6)
 - module is importable without hosted_api (no circular import)
 """
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 from tortoise.onboarding import state as onboarding_state
 from tortoise.onboarding.state import (
     CARD_STEPS,
+    CHANGEABLE_WHILE_OPEN,
     FLOW_KEYS,
     FWW,
     LWW,
@@ -178,8 +180,12 @@ class TestSemanticsTable:
         for step in STEP_IDS:
             assert PER_KEY_SEMANTICS[step] == FWW
 
-    def test_fork_compact_set_once(self):
-        assert PER_KEY_SEMANTICS["fork"] == SET_ONCE
+    def test_fork_changeable_compact_set_once(self):
+        # #14907 stage 6 — **OVERRIDES** the fork's set-once rule: the answer
+        # is changeable while the Organization's setup is open (unless it
+        # INHERITED the fork, a compact org), and final once
+        # it is complete. `compact` keeps the set-once contract.
+        assert PER_KEY_SEMANTICS["fork"] == CHANGEABLE_WHILE_OPEN
         assert PER_KEY_SEMANTICS["compact"] == SET_ONCE
 
     def test_last_decide_attempt_lww(self):
@@ -187,8 +193,10 @@ class TestSemanticsTable:
 
     def test_fork_unsure_at_lww(self):
         # #2407: the deferral record is LWW — a repeat "not sure yet" answer
-        # re-stamps, never a set-once 409 (the set-once contract belongs to
-        # the fork VALUE, which stays None until an explicit self/build pick).
+        # re-stamps, never a set-once 409. ⛔ The parenthetical here used to read
+        # "the set-once contract belongs to the fork VALUE", which stage 6
+        # retired one screen up: the fork writer is `CHANGEABLE_WHILE_OPEN` now,
+        # and a deferral also writes `fork = NULL` over an existing answer.
         assert PER_KEY_SEMANTICS["fork_unsure_at"] == LWW
 
     def test_status_version_server_owned(self):

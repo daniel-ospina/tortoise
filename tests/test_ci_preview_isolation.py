@@ -52,6 +52,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 from pathlib import Path
@@ -131,16 +132,100 @@ def _child_pids(pid: int) -> list[int]:
     return kids
 
 
-def _spawn(cmd: list[str], cwd: Path, executable: str | None = None) -> subprocess.Popen:
+def _decoy_env() -> dict[str, str]:
+    """The decoy's environment: the REAL interpreter under a FOREIGN `argv[0]`.
+
+    ⛔ `PYTHONHOME` IS LOAD-BEARING, NOT DEFENSIVE (#14122 root cause, measured on
+    #14459). `executable=` decides what RUNS while `argv[0]` stays the decoy's own
+    path, and CPython resolves its install PREFIX from `argv[0]` — so when the
+    prefix that resolution yields carries no stdlib landmark the child aborts in
+    `init_fs_encoding`: `Could not find platform independent libraries <prefix>`
+    and `ModuleNotFoundError: No module named 'encodings'`, exit 1, in
+    milliseconds. (A BARE `argv[0]` has a second way in: CPython resolves it on
+    `$PATH` and adopts whatever program of that name it finds as its own
+    executable — `sys._base_executable = '<host>/…/pi'`, the measured root cause of
+    #14506 on the self-hosted runner. This decoy's `argv[0]` is a path, not a bare
+    name, so that arm does not reach it.)
+    Measured in-process on `cpython-3.9` (uv-managed): the identical spawn with
+    `executable=sys.executable` and a `/tmp/…/bin/workerd` argv[0] returns rc=1 with
+    that message; adding `PYTHONHOME=sys.base_prefix` returns rc=0. `/usr/bin/python3`
+    is unaffected because its prefix is compiled in — which is why the same fixture
+    passed on some hosts, and why the failure arrived as a RACE: the decoy was always
+    dying, and only the sample timing decided whether a pin saw it.
+
+    `PYTHONHOME` is CPython's own named remedy (it prints the variable in that error).
+    It costs the decoy the venv's `site-packages`, which the decoy never uses — it
+    imports `ctypes` and `time` from the stdlib only.
+
+    ⛔ "RELOCATABLE" IS NOT THE DISCRIMINATOR, and an earlier revision of this
+    docstring said it was (review of #14459, executed there). A venv over a
+    uv-managed `3.12.14` STARTS under the same foreign `argv[0]` — rc=0, a warning
+    on stderr, no abort. The load-bearing property is the PREFIX, not the
+    interpreter's packaging; the structural assert in the pin below holds the
+    variable in place rather than resting on that diagnostic story.
+    """
+    return {**os.environ, "PYTHONHOME": sys.base_prefix}
+
+
+def _spawn(cmd: list[str], cwd: Path, executable: str | None = None,
+           env: dict[str, str] | None = None) -> subprocess.Popen:
     """A detached process, like `wrangler pages dev` under a runner step.
 
     `executable=` decouples WHAT RUNS from `argv[0]`: the census/`pkill` name and the
     program are then two different things, which is the only portable way to put an
-    arbitrary name in front of a live process (#12039).
+    arbitrary name in front of a live process (#12039). ⛔ `env` exists because that
+    decoupling is NOT free: CPython derives its prefix from `argv[0]`, so an
+    interpreter spawned under a foreign name needs :func:`_decoy_env` to start
+    wherever that prefix has no stdlib landmark (#14122).
+
+    ⛔ THE DECOY'S STDERR IS KEPT, NOT DISCARDED (#14122). It used to go to
+    `subprocess.DEVNULL`, which made the two very different failures produce the SAME
+    message: a decoy the census could not SEE, and a decoy that had already DIED. Both
+    surfaced as `ps -p <pid> -o command=` naming `[comm] <defunct>` and the harness
+    could only say "the harness cannot measure" — true, but silent on the reason. The
+    log is captured per pid so `_await_exec` can print what the child itself said as it
+    went; that is the only thing that can explain WHY it exited.
     """
-    return subprocess.Popen(cmd, cwd=str(cwd), stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, start_new_session=True,
-                            executable=executable)
+    fd, path = tempfile.mkstemp(prefix="decoy-stderr-", suffix=".log")
+    os.close(fd)
+    errlog = Path(path)
+    fh = errlog.open("wb")
+    try:
+        proc = subprocess.Popen(cmd, cwd=str(cwd), stdout=subprocess.DEVNULL,
+                                stderr=fh, start_new_session=True,
+                                executable=executable, env=env)
+    except BaseException:
+        # ⛔ A `Popen` THAT RAISES NEVER REACHES `_DECOY_STDERR`, so nothing would ever
+        # remove this log: the registry is the only handle on it (review of #14388, F4).
+        _discard_decoy_stderr_path(errlog)
+        raise
+    finally:
+        fh.close()
+    _DECOY_STDERR[proc.pid] = errlog
+    return proc
+
+
+#: Captured decoy stderr, keyed by pid (#14122) — see `_spawn`.
+_DECOY_STDERR: dict[int, Path] = {}
+
+
+def _discard_decoy_stderr_path(log: Path) -> None:
+    """Remove ONE captured stderr log, tolerating that it is already gone."""
+    with contextlib.suppress(OSError):
+        log.unlink()
+
+
+def _discard_decoy_stderr(pid: int) -> None:
+    """Remove `pid`'s captured stderr log from the registry (#14122 / review F4).
+
+    ⛔ EVERY `_spawn` CREATES ONE `mkstemp` FILE (#14388 review F4). Only the dead-decoy
+    branch used to unlink it, so a decoy that BEHAVED — and this file spawns dozens per
+    run, on long-lived self-hosted runners — left `/tmp/decoy-stderr-*.log` behind
+    forever. The reapers are the places that own a decoy's lifetime, so they own its log.
+    """
+    log = _DECOY_STDERR.pop(pid, None)
+    if log is not None:
+        _discard_decoy_stderr_path(log)
 
 
 def _wait_alive(pid: int, timeout: float = 5.0) -> None:
@@ -193,6 +278,30 @@ def _await_exec(pid: int, argv0: str, timeout: float = 5.0) -> None:
         time.sleep(0.05)
     why = (f"the last row read for it named {seen!r}, not {argv0!r}" if seen
            else "the table had no row for it")
+    # ⛔ A ZOMBIE IS NOT A CENSUS GAP — it is a decoy that EXITED (#14122). The kernel
+    # renders an unreaped dead process's command row as `[<comm>] <defunct>` and its
+    # `/proc/<pid>/cmdline` reads EMPTY, so no later sample can EVER name `argv0` again.
+    # The loop above already BREAKS on the first sample that finds it dead (`:213-214`),
+    # so the deadline is NOT what this costs — the NAME is: without this branch the
+    # report reads "the harness cannot measure", which is true of a census gap and false
+    # of a decoy that died, and that misattribution is what #14122 was filed for. Say
+    # which of the two it was, and print the decoy's own captured stderr — the only
+    # evidence of WHY it went.
+    if not _pid_alive(pid):
+        log = _DECOY_STDERR.get(pid)
+        said = ""
+        if log is not None:
+            try:
+                said = log.read_text(errors="replace").strip()
+            except OSError:
+                said = ""
+        _discard_decoy_stderr(pid)
+        pytest.fail(
+            f"decoy pid {pid} EXITED before any census row could name {argv0!r} — a DEAD "
+            f"DECOY, not a harness that cannot measure ({why}; the decoy's own stderr"
+            + (f" said {said!r}" if said else " was EMPTY")
+            + ")"
+        )
     pytest.fail(
         f"decoy pid {pid} never showed a row starting {argv0!r} — the harness cannot "
         f"measure ({why})"
@@ -398,6 +507,24 @@ def _reap(*pids: int) -> None:
         # helper killed them, not that we did. SIM105's `suppress` is the idiom.
         with contextlib.suppress(ProcessLookupError):
             os.kill(pid, 9)
+        # The decoy's captured stderr is a real file; whoever ends the decoy's life
+        # ends the file's too, or one `/tmp` entry leaks per spawn (#14388 review F4).
+        _discard_decoy_stderr(pid)
+
+
+def _reap_wait(proc: subprocess.Popen, timeout: float = 20.0) -> None:
+    """Reap by `wait()` AND drop the decoy's captured stderr log (#14388 review F6).
+
+    ⛔ `_reap`/`_reap_group` ARE NOT THE ONLY WAY A DECOY DIES. `test_alive_calls_a_
+    zombie_GONE_not_alive` must let its child EXIT without being reaped — the unreaped
+    `Z` IS the subject — and then end it with `Popen.wait()`, so it can use neither
+    reaper. That was the one spawn site F4's fix missed: one `/tmp/decoy-stderr-*.log`
+    leaked per run of that test, and `_DECOY_STDERR` kept a dead pid's entry forever.
+    Whoever ends the decoy's life ends its log; this is that, for the wait-reaped arm.
+    """
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=timeout)
+    _discard_decoy_stderr(proc.pid)
 
 
 def _reap_group(pid: int) -> None:
@@ -413,6 +540,9 @@ def _reap_group(pid: int) -> None:
     """
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(pid, 9)
+    # `start_new_session=True` makes `pid` the group leader and the process we spawned,
+    # so its stderr log is exactly this pid's (#14388 review F4).
+    _discard_decoy_stderr(pid)
 
 
 @pytest.fixture()
@@ -662,6 +792,60 @@ def test_every_preview_boot_tolerates_a_dead_pid_from_record() -> None:
 
 # ── 2. the mechanism: stop() is pid-scoped, and it refuses a recycled pid ───
 
+def test_the_decoy_interpreter_STARTS_and_survives_the_foreign_argv0(tmp_path: Path) -> None:
+    """The decoy must be a LIVE interpreter, not one that aborts at startup (#14122).
+
+    ⛔ WHAT THIS PIN EXISTS FOR, measured on #14459's shard `test (d)` (run
+    45367815168). Every mechanism pin in this file stands a decoy up with
+    `executable=sys.executable` and `argv[0]` set to the decoy's own path, and
+    CPython derives its install PREFIX from `argv[0]`. When that prefix carries no
+    stdlib landmark the spawn dies in `init_fs_encoding` (`Could not find platform
+    independent libraries` / `ModuleNotFoundError: No module named 'encodings'`) in
+    milliseconds, so the decoy only looked alive when the sample happened to win
+    the race. That is why these pins were chronically red on main at ~35% and green
+    locally. ⛔ The discriminator is the PREFIX, not "relocatable" — a venv over a
+    uv-managed python was measured to start (see :func:`_decoy_env`).
+    `_decoy_env()`'s `PYTHONHOME` is the fix; this test is its falsifier.
+
+    FALSIFIER (executed): delete `PYTHONHOME` from `_decoy_env()` and this reds on
+    `the decoy died` with the child's own stderr quoted — the message the harness
+    could not print before #14388 captured it. ⚠️ The structural assertion is
+    deliberate: on an interpreter whose prefix is compiled in (`/usr/bin/python3`)
+    the behavioural arm cannot red at all, so the env rule is also stated directly
+    rather than inferred from timing.
+    """
+    # ⛔ `.get(...)`, never `["PYTHONHOME"]`: the pin's own falsifier deletes the
+    # key, so a subscript reds as `KeyError` and the crafted message never renders
+    # (review, delta cycle 2 on #14459).
+    assert _decoy_env().get("PYTHONHOME") == sys.base_prefix, (
+        "the decoy's env must carry PYTHONHOME: `executable=` leaves a FOREIGN "
+        "argv[0] in front of the interpreter, and CPython resolves its prefix "
+        "from it — without this the decoy exits rc=1 before it sleeps (#14122)")
+    peer_bin = tmp_path / "bin"
+    peer_bin.mkdir()
+    peer_workerd = peer_bin / "workerd"
+    decoy = _spawn([str(peer_workerd), "-c", "import time\ntime.sleep(120)\n"],
+                   tmp_path, executable=sys.executable, env=_decoy_env())
+    try:
+        # Long enough to be out of every plausible start-up path (the abort is
+        # measured in tens of milliseconds), short enough not to slow the file.
+        time.sleep(0.5)
+        said = ""
+        log = _DECOY_STDERR.get(decoy.pid)
+        if log is not None:
+            with contextlib.suppress(OSError):
+                said = log.read_text(errors="replace").strip()
+        assert decoy.poll() is None, (
+            f"the decoy interpreter EXITED rc={decoy.returncode} instead of sleeping "
+            "120 s, so every decoy pin in this file measures a DEAD process and only "
+            "the sample timing decides green or red (#14122). The child's own stderr"
+            + (f" said {said!r}" if said else " was EMPTY"))
+    finally:
+        _reap(decoy.pid)
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            decoy.wait(timeout=10)
+
+
 def test_stop_all_leaves_a_peer_jobs_decoy_workerd_alone(tmp_path: Path, state) -> None:
     """#10283's own indicator (a): job A's cleanup leaves job B's decoy alive.
 
@@ -705,7 +889,7 @@ def test_stop_all_leaves_a_peer_jobs_decoy_workerd_alone(tmp_path: Path, state) 
          "    pass\n"              # no prctl (macOS): `comm` stays the interpreter's,
          "                        #  and the name pin below cannot run without /proc\n"
          "time.sleep(120)\n"],
-        tmp_path, executable=sys.executable,
+        tmp_path, executable=sys.executable, env=_decoy_env(),
     )
     # ⛔ THE DECOY IS SPAWNED BEFORE THE `try:` THAT OWNS ITS `finally: _reap(...)`
     # further down, so every assertion between the two is a leak path for a 120 s
@@ -1097,8 +1281,9 @@ def test_await_exec_REFUSES_a_decoy_that_never_shows_its_name(tmp_path: Path) ->
     victim = _spawn(["/bin/sleep", "60"], tmp_path)
     try:
         _wait_alive(victim.pid)
-        # THE DISCRIMINATING ARM: alive, and the table names something else.
-        with pytest.raises(pytest.fail.Exception):
+        # THE DISCRIMINATING ARM: alive, and the table names something else. It must fail
+        # on the CENSUS-GAP branch — a live process is not a `DEAD DECOY` (#14388 F2).
+        with pytest.raises(pytest.fail.Exception, match="the harness cannot measure"):
             _await_exec(victim.pid, "/nonexistent/never-shown", timeout=0.3)
     finally:
         _reap(victim.pid)
@@ -1108,9 +1293,121 @@ def test_await_exec_REFUSES_a_decoy_that_never_shows_its_name(tmp_path: Path) ->
     assert not _pid_alive(victim.pid), "the harness cannot measure: the decoy survived its own kill"
 
     # The cheap arm, kept: a pid that is gone is still rejected — legibly, without waiting
-    # out the deadline.
-    with pytest.raises(pytest.fail.Exception):
+    # out the deadline, and CLASSIFIED. ⛔ `match=` is the pin (#14388 review F2): without
+    # it, deleting the dead-decoy branch restores the pre-fix message verbatim and this
+    # arm stays green, so the file's headline claim ("a zombie is not a census gap") would
+    # be protected by nothing at all.
+    with pytest.raises(pytest.fail.Exception, match="DEAD DECOY"):
         _await_exec(victim.pid, "/nonexistent/never-shown", timeout=0.3)
+
+
+def test_await_exec_repeats_a_dead_decoys_own_stderr(tmp_path: Path) -> None:
+    """⛔ THE CAPTURED STDERR IS THE ONLY EVIDENCE OF WHY A DECOY WENT (#14122).
+
+    `_spawn` used to send the child's stderr to `DEVNULL`, so a decoy that died in
+    `execve` — the renamed multi-call binary shape `_start_fake_pi` documents,
+    `coreutils: unknown program 'pi'` — explained itself to nobody and the report was
+    "the harness cannot measure".
+
+    Non-vacuity: put `stderr=subprocess.DEVNULL` back in `_spawn` and the message says
+    `was EMPTY` instead of quoting the line below, so the assertion reddens.
+    """
+    loud = tmp_path / "dies-loudly.sh"
+    loud.write_text("#!/bin/sh\necho 'coreutils: unknown program' >&2\nexit 3\n")
+    loud.chmod(0o755)
+    decoy = _spawn(["/nonexistent/never-shown"], tmp_path, executable=str(loud))
+    try:
+        with pytest.raises(pytest.fail.Exception, match="DEAD DECOY") as caught:
+            _await_exec(decoy.pid, "/nonexistent/never-shown", timeout=0.5)
+        assert "coreutils: unknown program" in str(caught.value), (
+            f"the dead decoy's own stderr was not repeated: {str(caught.value)!r}"
+        )
+    finally:
+        _reap(decoy.pid)
+
+
+def _record_mkstemp(monkeypatch) -> list[Path]:
+    """Record every temp file `_spawn` creates, so a leaked one is observable."""
+    made: list[Path] = []
+    real_mkstemp = tempfile.mkstemp
+
+    def recording_mkstemp(*args, **kwargs):
+        fd, path = real_mkstemp(*args, **kwargs)
+        made.append(Path(path))
+        return fd, path
+
+    monkeypatch.setattr(tempfile, "mkstemp", recording_mkstemp)
+    return made
+
+
+def test_a_reap_leaves_no_decoy_stderr_log_behind(tmp_path: Path, monkeypatch) -> None:
+    """⛔ ONE `mkstemp` PER `_spawn` IS UNBOUNDED `/tmp` LITTER IF NOTHING REMOVES IT (#14388 F4).
+
+    Only the dead-decoy branch used to unlink the log, so every decoy that BEHAVED left
+    `/tmp/decoy-stderr-*.log` behind forever — and this file spawns dozens per run, on
+    long-lived self-hosted runners.
+
+    Non-vacuity: remove the `_discard_decoy_stderr(pid)` call from `_reap` and the file
+    survives its reaping, so the assertion reddens.
+    """
+    made = _record_mkstemp(monkeypatch)
+    decoy = _spawn(["/bin/sleep", "30"], tmp_path)
+    assert made, "the pin never reached `mkstemp` — the assertion below would be vacuous"
+    log = made[0]
+    try:
+        assert log.exists(), "`_spawn` created no log, so there is nothing to leak"
+        _reap(decoy.pid)
+        assert not log.exists(), (
+            f"`_reap` left {log} behind — one leaked temp file per decoy"
+        )
+        assert decoy.pid not in _DECOY_STDERR, (
+            "the registry still names a log that no longer exists"
+        )
+    finally:
+        _reap(decoy.pid)
+
+
+def test_a_wait_reaped_decoy_leaves_no_decoy_stderr_log_behind(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The `Popen.wait()` reaper is a reaper too (#14388 review F6).
+
+    `test_alive_calls_a_zombie_GONE_not_alive` cannot use `_reap`/`_reap_group` (the
+    unreaped `Z` is its subject), so it ended its decoy with a bare `wait()` and left one
+    `/tmp/decoy-stderr-*.log` per run — the one site F4's fix missed.
+
+    Non-vacuity: drop the `_discard_decoy_stderr` call from `_reap_wait` and the file
+    survives the reap, so both assertions redden.
+    """
+    made = _record_mkstemp(monkeypatch)
+    decoy = _spawn(["/bin/true"], tmp_path)
+    assert made, "the pin never reached `mkstemp` — the assertions below would be vacuous"
+    log = made[0]
+    assert log.exists(), "`_spawn` created no log, so there is nothing to leak"
+    _reap_wait(decoy, timeout=20)
+    assert not log.exists(), (
+        f"the wait-reaper left {log} behind — one leaked temp file per decoy"
+    )
+    assert decoy.pid not in _DECOY_STDERR, (
+        "the registry still names a log that no longer exists"
+    )
+
+
+def test_a_raising_spawn_leaves_no_decoy_stderr_log_behind(tmp_path: Path, monkeypatch) -> None:
+    """A `Popen` that raises never reaches `_DECOY_STDERR`, so nothing would ever remove
+    its log — the registry is the only handle on it (#14388 F4).
+
+    Non-vacuity: drop the `except BaseException:` unlink in `_spawn` and the file
+    survives the raise, so the assertion reddens.
+    """
+    made = _record_mkstemp(monkeypatch)
+    with pytest.raises(OSError):
+        _spawn(["/bin/true"], tmp_path, executable=str(tmp_path / "no-such-binary"))
+    assert made, "the pin never reached `mkstemp` — the assertion below would be vacuous"
+    assert not made[0].exists(), (
+        f"a raising `_spawn` leaked {made[0]} — no registry entry points at it, so it is "
+        "unreachable from every reaper"
+    )
 
 
 def test_stop_refuses_a_pid_whose_start_time_changed(tmp_path: Path, state) -> None:
@@ -1298,8 +1595,16 @@ def test_alive_calls_a_zombie_GONE_not_alive(tmp_path: Path, state) -> None:
         assert "GONE" in result.stdout and "DIED MID-RUN" in result.stdout, result.stdout
         assert " is ALIVE" not in result.stdout, result.stdout
     finally:
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            child.wait(timeout=20)
+        # ⛔ THE `wait()` REAPER OWNS THE LOG TOO (#14388 review F6). A bare
+        # `child.wait()` here left one `/tmp/decoy-stderr-*.log` per run — the single
+        # spawn site F4's fix did not reach. Asserted, not just called: reverting this
+        # line to `child.wait(...)` must REDDEN this test, not silently re-leak.
+        log = _DECOY_STDERR.get(pid)
+        _reap_wait(child, timeout=20)
+        assert log is not None and not log.exists(), (
+            "the wait-reaped decoy left its captured stderr log behind — one leaked "
+            "temp file per run of this test (#14388 F6)"
+        )
 
 
 def test_alive_refuses_a_recycled_pid(tmp_path: Path, state) -> None:

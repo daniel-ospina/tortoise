@@ -12,6 +12,39 @@ aboutObjects: "#11609, TOOL_REGISTRY, PROTECTED, NO_CONTAINER_YET, FastAPIRouter
 # #11609 — the three structural blockers that hold twelve protected doors
 
 **Status:** PLAN + PIN. Nothing in this change retires a door or alters a wire shape.
+
+> ## ⛔ SUPERSEDED IN PART — #11609 lane P11 (2026-11-25)
+>
+> The nine envelope doors **have retired**, and they retired WITHOUT the approval gate
+> §2.1 describes — because the gate was written for a step that turned out not to be
+> necessary. Read §2.1's Decision as *one route that was considered*, not the route taken.
+>
+> §2.1 chose the union `list[dict] | dict` and named its cost precisely: it RE-WRAPS every
+> already-dict arm of six live tools (§1.3's heterogeneity is the reason), so it is a
+> customer-visible `structuredContent` change needing Daniel's approval. That cost is real
+> and it is unchanged — but it is the cost of the UNION, not of the envelope.
+>
+> This document's own §1.1 already records the other route: *"a container may also build
+> the same `ToolResult` by hand"*. `_row_section_envelope` is that route, already shipped
+> for `tortoise_graph_overview` (#10085), and §1.6 measures it as wire-equivalent to a
+> declared wrap annotation. Applied at a container boundary it wraps a **LIST** and returns
+> a **MAPPING** untouched — so the list arms ship the retired door's own bytes, every
+> existing dict arm keeps its shape, and no customer-visible re-wrap occurs. Lane P11
+> applied it to `search_knowledge`, `list_knowledge`, `check_confidence` and
+> `explore_connections` and retired all nine doors forward.
+>
+> What this changes below:
+>
+> - §2.1's decision stands as a RECORD and is **not** reversed: the union remains available
+>   if a paged arm ever needs a declared `anyOf`. Nothing in the tree annotates a container.
+> - §2.3 (`query`) and §1.4 (`org_create`, `ingest`) are UNCHANGED and still hold: those
+>   three doors are the only ones left off the target, each with the reason recorded there.
+> - §4's S1/S2 are **DONE** by the mechanism above; S3 landed in P6; S4 and S5 remain.
+> - The `#8482` failure-channel finding in §1.6 stands and is why the failure half of the
+>   old reason was reported false before it was acted on. The success half is now pinned on
+>   the wire by
+>   `tests/test_11609_read_containers.py::TestTheContainersCarryTheEnvelope`, so removing
+>   `_row_section_envelope` reds instead of silently un-enveloping a container.
 **Lane:** P4 (`feat/11609-p4-envelope-and-routes`).
 **Authority for the population:** `tests/test_11609_door_retirement.py` (`PROTECTED`, `NO_CONTAINER_YET`).
 
@@ -163,8 +196,8 @@ tortoise_session_context tool_registry.py:994   GET /v1/context        (-> dict)
 tortoise_issue_insight   tool_registry.py:1054  GET /v1/issue-insight  (-> dict)
 ```
 
-Paged destination: `tortoise_query`, `mcp_server.py:4437`, `-> list[dict] | dict` — the only
-container-shaped door on main that already carries a pageable union.
+Paged destination: `tortoise_query`, `archive/mcp-tools/b12-last-three/tortoise_query.py:67`, `-> list[dict] | dict` — the only
+container-shaped door on main at that measurement, and it already carried a pageable union.
 
 Containers, measured: the **advertised (registry)** tools whose `output_schema` is `None` —
 `get_entity`, `graph_overview`, `search_knowledge`, `list_knowledge`, `check_confidence`,
@@ -188,7 +221,7 @@ warning shim with `None` schemas and are excluded because they are not advertise
 One annotation cannot honestly describe that. That heterogeneity is the real reason the
 annotation is `Any`, and it is what makes the re-wrap cost asymmetric.
 
-### 1.4 `NO_CONTAINER_YET` — the two doors, verified live-or-not
+### 1.4 `NO_CONTAINER_YET` — the one door, verified live-or-not
 
 Checked against `TOOL_REGISTRY` **and** `TortoiseSDK` (the pointer must resolve to a live MCP
 door, per `TestEveryPointerResolvesInOneHop`):
@@ -196,7 +229,12 @@ door, per `TestEveryPointerResolvesInOneHop`):
 | door | destination | MCP door live? | SDK method exists? |
 |---|---|---|---|
 | `tortoise_ingest` | `sdk:write_knowledge_batch` | **no** (`sdk:` is a method, not a door) | yes — `TortoiseSDK.write_knowledge_batch` |
-| `tortoise_org_create` | `tenancy:create_memory_graph` | **no** (hosted API router) | yes — `TortoiseSDK.create_memory_graph` |
+
+⛔ **`tortoise_org_create` LEFT THIS TABLE IN #11609 LANE P12** and the door is now
+**archived**, not forwarded: tenancy is not on the MCP (settled 2026-09-22), the door was
+already excluded from tenant HTTP, and the operation is served by the console path
+(`POST /internal/provision`) and the approved SDK tenancy block (`create_memory_graph`,
+row 29). The archive is `archive/mcp-tools/b12-last-three/tortoise_org_create.py`.
 
 ⛔ **THIS TABLE HELD NINE DOORS WHEN IT WAS WRITTEN; TWO LEFT IN #11609 LANE P6 AND FIVE MORE IN
 LANE P7.** `tortoise_delete_point` / `tortoise_delete_entity` shared the `delete_knowledge` row;
@@ -215,26 +253,41 @@ MCP doors** and retired each door in the same change:
   `graphs` section has dispatched to that very body since #4282, including the #9340 HTTP
   tenant filter, so "no container row yet" was already false.
 
-The population is now **2**, pinned by `NO_CONTAINER_YET` in
-`tests/test_11609_door_retirement.py` (10 `PROTECTED` + 2 = the 12 live names off the 27-target)
+The population is now **1**, pinned by `NO_CONTAINER_YET` in
+`tests/test_11609_door_retirement.py` (0 `PROTECTED` + 1 = the one live name off the 27-target)
 and by `NO_CONTAINER_DESTINATIONS` in `tests/test_11609_structural_blockers.py`.
 
-**Verdict: both remaining reasons hold — and neither is a forwarding problem.** Neither door has
-an MCP destination of any kind (`sdk:` is a method, `tenancy:` is the hosted router), so no
-pointer inside `TOOL_REGISTRY` can name them. Removing them is the **archive** mechanism (owner
-ruling 2026-11-12: everything outside the target is removed, not forwarded), and each needs a
-precondition outside this lane:
+**Verdict: the one remaining reason holds — and it is not a forwarding problem.** The door has
+no MCP destination of any kind (`sdk:` is a method, never a tool), so no pointer inside
+`TOOL_REGISTRY` can name it. Removing it is the **archive** mechanism (owner ruling
+2026-11-12: everything outside the target is removed, not forwarded), and it needs its
+precondition cleared first:
 
-- **`tortoise_ingest`** — the MCP door has a LIVE product caller: `tortoise/curation.py`'s
-  `IngestWriter` (`TOOL = "tortoise_ingest"`) writes through it against a hosted deployment.
-  Archiving the door breaks that writer, so the batch must move the caller first.
-- **`tortoise_org_create`** — tenancy is SDK/REST-only (settled 2026-09-22) and the capstone
-  suite (`tests/test_13036_capstone_v2.py`) still drives this door as part of the live surface.
+- **`tortoise_ingest`** — **STILL OPEN AT THIS HEAD, and #14919 is its record.** The MCP door
+  has a LIVE product caller: `tortoise/curation.py`'s `IngestWriter`
+  (`TOOL = "tortoise_ingest"`, `:1246`) is constructed once in the tree
+  (`tools/curate_graph.py:1771`) and writes through `_live_call_tool`
+  (`:1098` → `tortoise.mcp_client.call_tool`) to a **remote** hosted server. ⛔ The approved
+  SDK row exists (`TortoiseSDK.write_knowledge_batch`, `sdk.py:35884`) and is SERVER-SIDE
+  ONLY: it takes `bundle`/`granularity`/`promotion_policy` and runs inside the process that
+  holds the DB handle, which is precisely why the MCP door exists — the door is how a caller
+  outside that process reaches it. There is also no REST route to move the caller onto
+  (`rg '/v1/ingest'` finds none; `POST /v1/batches` is document CAPTURE, not a structured
+  bundle write), and the nearest approved doors (`create_entity`, `register_source`) are
+  per-item and carry neither the bundle atomicity nor the ingest-side content-hash dedup the
+  writer relies on. So archiving now would fail a shipped CLI **mid-run**, after earlier
+  batches landed — a partial migration reported as a refusal. #14919 names both acceptable
+  destinations (a REST ingest route, preferred; or `IngestWriter` re-expressed over approved
+  doors with the losses stated).
+- **`tortoise_org_create`** — **CLEARED IN #11609 LANE P12.** Tenancy is SDK/REST-only
+  (settled 2026-09-22), the door was already excluded from tenant HTTP, and the capstone
+  (`tests/test_13036_capstone_v2.py`) drove it only as an `UNDRIVEN` probe of that exclusion.
+  P12 removed the probe and pins the SDK tenancy equivalent instead, then archived the door.
 
 ⛔ A retirement pointer inside `TOOL_REGISTRY` must name a live **tool**
 (`tools/bridge_table.py`'s `DESTINATION` map is what `_destination()` asserts against), so
-"the SDK method exists" never makes a door retirable on its own — which is exactly why these
-two are archive candidates rather than forward ones.
+"the SDK method exists" never makes a door retirable on its own — which is exactly why this
+door is an archive candidate rather than a forward one.
 
 ### 1.5 The REST route — question (b)
 
@@ -362,7 +415,7 @@ containers is S1, gated on that approval.
 ### 2.1 Envelope doors — declare the list containers `list[dict] | dict`
 
 One design, applied to every list container. It is not invented here: it is
-`tortoise_query`'s shipped shape (`mcp_server.py:4437`). The property that makes it the
+`tortoise_query`'s shipped shape (`archive/mcp-tools/b12-last-three/tortoise_query.py:67`). The property that makes it the
 *smallest* change is precise, and it is narrower than "nothing changes": **for the list arms,
 the migrated caller's `structuredContent` envelope is byte-identical** — a retiring door was
 already `list[dict]`, so it already answered `{"result": [...]}`, and the container's list arm

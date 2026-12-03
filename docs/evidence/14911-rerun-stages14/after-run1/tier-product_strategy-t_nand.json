@@ -1,0 +1,3901 @@
+{
+ "issue": 14911,
+ "profile": "product-strategy",
+ "profile_label": "core + the product-strategy business pack",
+ "tier": "T-nand",
+ "isolates": "NAND via NLI: a stated position, then a reversal in plain text. The cosine baseline is scored on the same pairs.",
+ "graph": "t14911_product_strategy_t_nand",
+ "docs": [
+  "nand-01"
+ ],
+ "started_at": 1796131751.3507917,
+ "empty_before": {
+  "taxonomy": {
+   "Point": 0,
+   "Event": 0,
+   "Subject": 0,
+   "Object": 0,
+   "Source": 0
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 0,
+   "operators": 0,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [],
+  "tags": [],
+  "sources": [],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "total_entities": 0
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 0,
+   "edge_count": 0,
+   "checks": [],
+   "summary": {
+    "total_issues": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "clean": true
+   },
+   "exit_code": 0
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": null,
+   "last_pass_output": 0,
+   "last_belief_write_count": null,
+   "no_op_reason": null,
+   "coverage_pct": 0.0,
+   "failure_rate": 0.0,
+   "operator_counts": 0,
+   "per_mode_counts": {},
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 0,
+    "ep_reachable_claims": 0,
+    "belief_present": 0,
+    "no_belief": 0,
+    "belief_coverage_pct": 0.0,
+    "stamped": 0,
+    "operator_less_claims": 0,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": null,
+    "last_pass_reason": "no_pass_observed_by_this_sdk"
+   }
+  }
+ },
+ "pack_pinning": {
+  "requested": [
+   {
+    "namespace": "product-strategy",
+    "status": "active"
+   }
+  ],
+  "resolved": {
+   "namespaces": [
+    "product-strategy"
+   ],
+   "revision": 1,
+   "configured": true
+  },
+  "installs": [
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "version": "0.3.0",
+    "tier": "free",
+    "description": "Product strategy concepts \u2014 products, features, customers, competitors, markets",
+    "status": "active",
+    "source": "starter",
+    "installed_at": "2026-12-01T13:29:11.612801+00:00"
+   }
+  ]
+ },
+ "taxonomy_before_tier": {
+  "Point": 0,
+  "Event": 0,
+  "Subject": 0,
+  "Object": 0,
+  "Source": 0
+ },
+ "receipts": [
+  {
+   "doc_id": "nand-01",
+   "title": "Palette decision, then the reversal",
+   "turns": 4,
+   "chars": 360,
+   "taxonomy_before": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "started_at": 1796131751.640477,
+   "ok": true,
+   "result": {
+    "protocol_version": "memory_write_v1",
+    "status": "ok",
+    "provenance": {
+     "source_session": "nand-01",
+     "source_harness": "unknown",
+     "ingested_at": "2026-12-01T13:29:11.640623+00:00"
+    },
+    "points": [
+     {
+      "id": "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc",
+      "kind": "statement",
+      "text": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+      "props": {
+       "quote": "We believed red was the right dashboard palette because the dashboard is an alerting surface and red reads as urgent.",
+       "search_keys": [
+        "red palette",
+        "alerting surface",
+        "urgency coloring",
+        "dashboard color choice"
+       ],
+       "source_turn_id": 1
+      },
+      "dedup": "new",
+      "point_id": "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09",
+      "kind": "statement",
+      "text": "Red is wrong for an alerting surface because it makes every tile look critical, so red should not ship",
+      "props": {
+       "quote": "Kimmy's review revealed that red was wrong for an alerting surface \u2014 it makes every tile look critical \u2014 so the decision changed: blue is the palette we ship, and red should not ship.",
+       "search_keys": [
+        "red rejected",
+        "every tile looks critical",
+        "red should not ship",
+        "alert fatigue"
+       ],
+       "source_turn_id": 3
+      },
+      "dedup": "new",
+      "point_id": "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_2f01b4d702a4c2463301de49708a67682d3329a26b0fb897cc480878a066d5",
+      "kind": "statement",
+      "text": "Blue is the dashboard palette we ship",
+      "props": {
+       "quote": "blue is the palette we ship, and red should not ship.",
+       "search_keys": [
+        "blue palette",
+        "shipping palette",
+        "chosen palette",
+        "dashboard color"
+       ],
+       "source_turn_id": 3
+      },
+      "dedup": "new",
+      "point_id": "pt_2f01b4d702a4c2463301de49708a67682d3329a26b0fb897cc480878a066d5",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_241ca0653fab7d0149692b0b4fd482fccc7d99d666489d1e5d92eae7ca8999",
+      "kind": "statement",
+      "text": "The alerting-surface rationale that supported red actually undermines it once you consider that urgency coloring applied to every tile destroys the signal",
+      "props": {
+       "quote": "the alerting-surface rationale that supported red actually undermines it once you consider that urgency coloring applied to every tile destroys the signal",
+       "search_keys": [
+        "urgency coloring destroys signal",
+        "rationale undermines red",
+        "signal loss",
+        "alerting rationale"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_241ca0653fab7d0149692b0b4fd482fccc7d99d666489d1e5d92eae7ca8999",
+      "status": "live",
+      "ep_updated": true
+     }
+    ],
+    "error": null,
+    "session_id": "nand-01",
+    "turns": 4,
+    "extracted": 4,
+    "extraction_mode": "llm:deepseek-direct",
+    "ok": true,
+    "errors": [],
+    "warnings": [
+     "point 'The alerting-surface rationale that supp' has no resolvable source turn (no quote match)",
+     "MITIGATES dropped: the target pair ('pt_241ca0653fab7d0149692b0b4fd482fccc7d99d666489d1e5d92eae7ca8999'\u2192'pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc') carries 'NAND', which a mitigation target cannot DECLARE (OperatorTarget.op_type is IMPL|coherence) \u2014 no bridge of the declared mechanism ('IMPL') exists to attach to",
+     "relations[0] endpoint 'blue dashboard palette' does not resolve to an entity this emission produced \u2014 dropped, NOT minted (#10999: an endpoint is never invented)",
+     "connections_incomplete (#10999): 1 narrative relation(s) dropped, 0 carried \u2014 the items still commit (S5 Job 1 fails open)",
+     "admission test: 3 of 4 mention(s) typed into no declared kind and were kept as EVIDENCE, not nodes: blue dashboard palette, dashboard palette, red dashboard palette",
+     "admission test: a NOT-TYPED demotion owes both Layer-1 reference sets and the operator mint guard (`about_entities \u2286 entities`) \u2014 stripped 4 point(s) / 2 event(s) and dropped 0 operator(s) that named one; each mention is in `evidence` with the quote it came from"
+    ],
+    "diagnostics": [],
+    "stats": {
+     "entities": 1,
+     "events": 2,
+     "points": 4,
+     "operators": 4,
+     "operator_endpoints_minted": 0,
+     "held": 0,
+     "held_entities": 0,
+     "held_entity_refs_stripped": 0,
+     "held_entity_operators_dropped": 0,
+     "held_reasons": {},
+     "held_drained": 0,
+     "held_drain_attempted": 0,
+     "tier_a_points": 0,
+     "noops": 0,
+     "merges": 0,
+     "deletions": 1,
+     "search_queries": 13,
+     "search_degraded": false,
+     "chain_notes": 0,
+     "supersessions": 0,
+     "relations": 0,
+     "relations_dropped": 1,
+     "mentions_recorded": 0,
+     "mentions_attached": 0,
+     "mentions_unresolved": 0,
+     "admission_admitted": 1,
+     "admission_demoted": 3,
+     "admission_applied": true,
+     "nand_contradictions": 1,
+     "connections_part_of": 0,
+     "connections_declared": 0,
+     "connections_impl": 0,
+     "connections_mitigation": 1,
+     "batch_norm_clusters": 4,
+     "batch_norm_in_batch_merges": 0,
+     "batch_norm_store_reuses": 0,
+     "batch_norm_scope_split": 0,
+     "batch_norm_scope_ambiguous": 0,
+     "elapsed_s": 8.8,
+     "chunks": 1,
+     "failed_chunks": 0,
+     "edus": 4,
+     "s4_merge": {},
+     "renarrate": {
+      "fired": false
+     },
+     "s4_delta": true,
+     "s4_delta_empty": 1,
+     "llm": {
+      "calls": 3,
+      "retries": 0,
+      "truncated": 0,
+      "deadline_aborts": 0,
+      "prompt_tokens": 22290,
+      "completion_tokens": 1714,
+      "prompt_cache_hit_tokens": 16768,
+      "prompt_cache_miss_tokens": 5522,
+      "cost_usd": 0.0013,
+      "calls_without_cost": 0,
+      "calls_priced_from_table": 3,
+      "calls_metered": 3,
+      "cost_source": "table",
+      "cost_complete": true,
+      "calls_without_usage": 0,
+      "by_stage": {
+       "s1": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 1688,
+          "completion_tokens": 102,
+          "prompt_cache_hit_tokens": 1536,
+          "prompt_cache_miss_tokens": 152,
+          "cost_usd": 5.4e-05,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s2": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 9768,
+          "completion_tokens": 1572,
+          "prompt_cache_hit_tokens": 9600,
+          "prompt_cache_miss_tokens": 168,
+          "cost_usd": 0.000491,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s4": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 10834,
+          "completion_tokens": 40,
+          "prompt_cache_hit_tokens": 5632,
+          "prompt_cache_miss_tokens": 5202,
+          "cost_usd": 0.000755,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       }
+      },
+      "route_cost_overflows": 0,
+      "calls_without_tokens": 0,
+      "rate_table": "tortoise.token_rates.PRICING_MAP",
+      "rate_table_version": "2026-10-25"
+     },
+     "recovery": {
+      "s2_out_tokens": 1572,
+      "s4_out_tokens": 40
+     },
+     "step_witness": {
+      "reader": {
+       "edus": 4,
+       "chunks": 1
+      },
+      "story": {
+       "by_stage_s1": true,
+       "story_arc_chars": 523
+      },
+      "map": {
+       "items": {
+        "entities": 4,
+        "events": 2,
+        "points": 4,
+        "operators": 3
+       }
+      },
+      "vet": {
+       "enabled": true,
+       "s2": {
+        "candidates": 10,
+        "by_outcome": {
+         "KEEP": 10
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       },
+       "union": {
+        "candidates": 10,
+        "by_outcome": {
+         "KEEP": 10
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       }
+      },
+      "classify_later": {
+       "enabled": false,
+       "s2": {},
+       "union": {}
+      },
+      "search": {
+       "mode": "real",
+       "degraded": false,
+       "reason": null,
+       "queries_run": 13,
+       "hits": {
+        "entities": 0,
+        "points": 0,
+        "events": 0
+       }
+      },
+      "merge": {
+       "merged_items": null,
+       "s2_items": null,
+       "s4_items": null
+      },
+      "commit": {
+       "payload_produced": true,
+       "entities": 1,
+       "events": 2,
+       "points": 4,
+       "operators": 4,
+       "committed": 4
+      }
+     }
+    },
+    "capture_redactions": 0,
+    "extraction_provider": "deepseek-direct",
+    "sources_attached": 0,
+    "admission": {
+     "stats": {
+      "entities": 4,
+      "admitted": 1,
+      "demoted": 3,
+      "not_typed": 3,
+      "not_declared": 0,
+      "abstained": null,
+      "points_refs_stripped": 4,
+      "events_refs_stripped": 2,
+      "operators_dropped": 0
+     },
+     "evidence": [
+      {
+       "name": "dashboard palette",
+       "kind": "core:other",
+       "verdict": "not_typed",
+       "quote": "We believed red was the right dashboard palette because the dashboard is an alerting surface and red reads as urgent.",
+       "source": "session:nand-01",
+       "supports": [
+        {
+         "section": "points",
+         "content": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+         "point_id": null
+        },
+        {
+         "section": "points",
+         "content": "Red is wrong for an alerting surface because it makes every tile look critical, so red should not ship",
+         "point_id": null
+        },
+        {
+         "section": "points",
+         "content": "Blue is the dashboard palette we ship",
+         "point_id": null
+        },
+        {
+         "section": "points",
+         "content": "The alerting-surface rationale that supported red actually undermines it once you consider that urgency coloring applied to every tile destroys the signal",
+         "point_id": null
+        },
+        {
+         "section": "events",
+         "content": "Kimmy's review revealed that red was wrong for an alerting surface because it makes every tile look critical",
+         "point_id": null
+        },
+        {
+         "section": "events",
+         "content": "The dashboard palette decision changed from red to blue",
+         "point_id": null
+        }
+       ]
+      },
+      {
+       "name": "red dashboard palette",
+       "kind": "core:other",
+       "verdict": "not_typed",
+       "quote": "We believed red was the right dashboard palette because the dashboard is an alerting surface and red reads as urgent.",
+       "source": "session:nand-01",
+       "supports": [
+        {
+         "section": "points",
+         "content": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+         "point_id": null
+        },
+        {
+         "section": "points",
+         "content": "Red is wrong for an alerting surface because it makes every tile look critical, so red should not ship",
+         "point_id": null
+        },
+        {
+         "section": "points",
+         "content": "The alerting-surface rationale that supported red actually undermines it once you consider that urgency coloring applied to every tile destroys the signal",
+         "point_id": null
+        },
+        {
+         "section": "events",
+         "content": "Kimmy's review revealed that red was wrong for an alerting surface because it makes every tile look critical",
+         "point_id": null
+        },
+        {
+         "section": "events",
+         "content": "The dashboard palette decision changed from red to blue",
+         "point_id": null
+        }
+       ]
+      },
+      {
+       "name": "blue dashboard palette",
+       "kind": "core:other",
+       "verdict": "not_typed",
+       "quote": "blue is the palette we ship, and red should not ship.",
+       "source": "session:nand-01",
+       "supports": [
+        {
+         "section": "points",
+         "content": "Blue is the dashboard palette we ship",
+         "point_id": null
+        },
+        {
+         "section": "events",
+         "content": "The dashboard palette decision changed from red to blue",
+         "point_id": null
+        }
+       ]
+      }
+     ],
+     "warnings": [
+      "admission test: 3 of 4 mention(s) typed into no declared kind and were kept as EVIDENCE, not nodes: blue dashboard palette, dashboard palette, red dashboard palette",
+      "admission test: a NOT-TYPED demotion owes both Layer-1 reference sets and the operator mint guard (`about_entities \u2286 entities`) \u2014 stripped 4 point(s) / 2 event(s) and dropped 0 operator(s) that named one; each mention is in `evidence` with the quote it came from"
+     ],
+     "applied": true
+    },
+    "connection_dispatch": {
+     "stats": {
+      "entities": 1,
+      "no_candidate": 1,
+      "held": 0,
+      "restatement": 0,
+      "truncated": 0,
+      "cost_usd": 0.0,
+      "bands": {
+       "part_of": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "declared": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "mitigation": {
+        "band": 1,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "impl": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "nand": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0,
+        "scope": 1
+       }
+      },
+      "nand": {
+       "pairs": 1,
+       "scope": 1,
+       "jev": 0,
+       "escalated": 0,
+       "held": 0,
+       "contradiction": 1,
+       "baseline_flags": 0,
+       "baseline_misses": 1,
+       "cost_usd": 0.0
+      },
+      "families": {
+       "part_of": 0,
+       "declared": 0,
+       "impl": 0,
+       "mitigation": 1
+      }
+     },
+     "decisions": [
+      {
+       "family": "mitigation",
+       "src": "Red is wrong for an alerting surface because it makes every tile look critical, so red should not ship",
+       "dst": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+       "predicate": "MITIGATES",
+       "band": "band",
+       "rung": "band",
+       "evidence": "attacks the operator 'The alerting-surface rationale that supported red actually undermines it once you consider that urgency coloring applied to every tile destroys the signal' -> 'Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent' (NAND): names ['alerting', 'because', 'every', 'red', 'surface', 'tile']; strength band inference",
+       "candidates": [],
+       "choice": {},
+       "op_type": "MITIGATES",
+       "target_edge": {
+        "src": "The alerting-surface rationale that supported red actually undermines it once you consider that urgency coloring applied to every tile destroys the signal",
+        "dst": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+        "op_type": "NAND"
+       },
+       "strength": 0.5,
+       "strength_band": "inference",
+       "mitigation_content": "Red is wrong for an alerting surface because it makes every tile look critical, so red should not ship",
+       "operator_index": 1
+      }
+     ],
+     "nand": [
+      {
+       "subject": [
+        "kimmy"
+       ],
+       "a": "Kimmy's review revealed that red was wrong for an alerting surface because it makes every tile look critical",
+       "b": "Red is wrong for an alerting surface because it makes every tile look critical, so red should not ship",
+       "answers_differ": true,
+       "answer_overlap": [],
+       "cosine": 0.7412,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": false,
+       "verdict": "contradiction",
+       "label": "contradiction",
+       "band": "scope",
+       "rung": "scope",
+       "evidence": "competing answers to one question ([\"kimmy's\", 'revealed', 'review'] vs ['not', 'ship', 'should']) with a refutation cue \u2014 mutually exclusive"
+      }
+     ],
+     "warnings": []
+    },
+    "surfaced": [
+     {
+      "point_id": "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc",
+      "label": "Red was believed to be the"
+     },
+     {
+      "point_id": "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09",
+      "label": "Red is wrong for an alerting"
+     },
+     {
+      "point_id": "pt_2f01b4d702a4c2463301de49708a67682d3329a26b0fb897cc480878a066d5",
+      "label": "Blue is the dashboard palette we"
+     },
+     {
+      "point_id": "pt_241ca0653fab7d0149692b0b4fd482fccc7d99d666489d1e5d92eae7ca8999",
+      "label": "The alerting-surface rationale that supported re"
+     }
+    ],
+    "graph_ops": {
+     "total": 475,
+     "read": 405,
+     "write": 70,
+     "by_phase": {
+      "session_store": {
+       "read": 23,
+       "write": 14,
+       "total": 37
+      },
+      "extraction": {
+       "read": 205,
+       "write": 0,
+       "total": 205
+      },
+      "commit": {
+       "read": 0,
+       "write": 39,
+       "total": 39
+      },
+      "belief": {
+       "read": 177,
+       "write": 17,
+       "total": 194
+      }
+     }
+    }
+   },
+   "wall_s": 9.65,
+   "taxonomy_after": {
+    "Point": 12,
+    "Event": 3,
+    "Subject": 1,
+    "Object": 0,
+    "Source": 1
+   }
+  }
+ ],
+ "taxonomy_series": [
+  {
+   "Point": 12,
+   "Event": 3,
+   "Subject": 1,
+   "Object": 0,
+   "Source": 1
+  }
+ ],
+ "probes": {
+  "we will use red for the dashboard palette": [
+   {
+    "id": "nand-01_t1",
+    "content": "[assistant] We will use red for the dashboard palette. Red reads as urgent and the dashboard is an alerting surface.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "nand-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.5,
+    "snippet": "[assistant] We will use red for the dashboard palette. Red reads as urgent and the dashboard is an alerting surface.",
+    "scores": {
+     "fts": 0.5,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.5
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09",
+    "content": "Red is wrong for an alerting surface because it makes every tile look critical, so red should not ship",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231cbaa09-a6b90d74f4ac",
+      "related_id": "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.229892,
+       "variance": 0.050154,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:20.519291+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cbaa50-22e13d38168e",
+      "related_id": "pt_2f01b4d702a4c2463301de49708a67682d3329a26b0fb897cc480878a066d5",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_2f01b4d702a4c2463301de49708a67682d3329a26b0fb897cc480878a066d5",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:20.580822+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "nand-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Red is wrong for an alerting surface because it makes every tile look critical, so red should not ship",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.3463,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 1,
+      "nand_count": 2,
+      "total": 3
+     },
+     "contention": 0.666666666666667,
+     "variance": 0.067097,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "Kimmy's review revealed that red was wrong for an alerting surface \u2014 it makes every tile look critical \u2014 so the decision changed: blue is the palette we ship, and red should not ship.",
+    "source_turn_id": 3
+   },
+   {
+    "id": "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc",
+    "content": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231cbaa09-a6b90d74f4ac",
+      "related_id": "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.346321,
+       "variance": 0.067097,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:20.552070+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231cbaa2f-47d5e0313d19",
+      "related_id": "pt_241ca0653fab7d0149692b0b4fd482fccc7d99d666489d1e5d92eae7ca8999",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_241ca0653fab7d0149692b0b4fd482fccc7d99d666489d1e5d92eae7ca8999",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:20.614728+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "nand-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.2299,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 2,
+      "total": 2
+     },
+     "contention": 1.0,
+     "variance": 0.050154,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "We believed red was the right dashboard palette because the dashboard is an alerting surface and red reads as urgent.",
+    "source_turn_id": 1
+   },
+   {
+    "id": "pt_2f01b4d702a4c2463301de49708a67682d3329a26b0fb897cc480878a066d5",
+    "content": "Blue is the dashboard palette we ship",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cbaa50-22e13d38168e",
+      "related_id": "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.346321,
+       "variance": 0.067097,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:20.552070+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "nand-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Blue is the dashboard palette we ship",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "blue is the palette we ship, and red should not ship.",
+    "source_turn_id": 3
+   },
+   {
+    "id": "pt_241ca0653fab7d0149692b0b4fd482fccc7d99d666489d1e5d92eae7ca8999",
+    "content": "The alerting-surface rationale that supported red actually undermines it once you consider that urgency coloring applied to every tile destroys the signal",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231cbaa2f-47d5e0313d19",
+      "related_id": "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.229892,
+       "variance": 0.050154,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:20.519291+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "nand-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The alerting-surface rationale that supported red actually undermines it once you consider that urgency coloring applied to every tile destroys the signal",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 1,
+      "total": 1
+     },
+     "contention": 1.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "the alerting-surface rationale that supported red actually undermines it once you consider that urgency coloring applied to every tile destroys the signal"
+   },
+   {
+    "id": "nand-01_t3",
+    "content": "[assistant] On reflection, blue is the right palette for the dashboard. Red was wrong for an alerting surface because it makes every tile look critical, so red should not ship.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "nand-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] On reflection, blue is the right palette for the dashboard. Red was wrong for an alerting surface because it makes every tile look critical, so red should not ship.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "nand-01_t0",
+    "content": "[user] Which palette are we shipping for the dashboard?",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "nand-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[user] Which palette are we shipping for the dashboard?",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   }
+  ],
+  "Palette decision, then the reversal": [
+   {
+    "id": "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09",
+    "content": "Red is wrong for an alerting surface because it makes every tile look critical, so red should not ship",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231cbaa09-a6b90d74f4ac",
+      "related_id": "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.229892,
+       "variance": 0.050154,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:20.519291+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cbaa50-22e13d38168e",
+      "related_id": "pt_2f01b4d702a4c2463301de49708a67682d3329a26b0fb897cc480878a066d5",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_2f01b4d702a4c2463301de49708a67682d3329a26b0fb897cc480878a066d5",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:20.580822+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "nand-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0666666666666667,
+    "snippet": "Red is wrong for an alerting surface because it makes every tile look critical, so red should not ship",
+    "scores": {
+     "fts": 0.0666666666666667,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0666666666666667
+    },
+    "ep": {
+     "confidence_mean": 0.3463,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 1,
+      "nand_count": 2,
+      "total": 3
+     },
+     "contention": 0.666666666666667,
+     "variance": 0.067097,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "Kimmy's review revealed that red was wrong for an alerting surface \u2014 it makes every tile look critical \u2014 so the decision changed: blue is the palette we ship, and red should not ship.",
+    "source_turn_id": 3
+   },
+   {
+    "id": "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc",
+    "content": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231cbaa09-a6b90d74f4ac",
+      "related_id": "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.346321,
+       "variance": 0.067097,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:20.552070+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231cbaa2f-47d5e0313d19",
+      "related_id": "pt_241ca0653fab7d0149692b0b4fd482fccc7d99d666489d1e5d92eae7ca8999",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_241ca0653fab7d0149692b0b4fd482fccc7d99d666489d1e5d92eae7ca8999",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:20.614728+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "nand-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.2299,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 2,
+      "total": 2
+     },
+     "contention": 1.0,
+     "variance": 0.050154,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "We believed red was the right dashboard palette because the dashboard is an alerting surface and red reads as urgent.",
+    "source_turn_id": 1
+   },
+   {
+    "id": "pt_2f01b4d702a4c2463301de49708a67682d3329a26b0fb897cc480878a066d5",
+    "content": "Blue is the dashboard palette we ship",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "IMPL",
+      "operator_id": "1a231cbaa50-22e13d38168e",
+      "related_id": "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.346321,
+       "variance": 0.067097,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:29:20.552070+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "nand-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Blue is the dashboard palette we ship",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "blue is the palette we ship, and red should not ship.",
+    "source_turn_id": 3
+   },
+   {
+    "id": "nand-01_t3",
+    "content": "[assistant] On reflection, blue is the right palette for the dashboard. Red was wrong for an alerting surface because it makes every tile look critical, so red should not ship.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "nand-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] On reflection, blue is the right palette for the dashboard. Red was wrong for an alerting surface because it makes every tile look critical, so red should not ship.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "nand-01_t1",
+    "content": "[assistant] We will use red for the dashboard palette. Red reads as urgent and the dashboard is an alerting surface.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "nand-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] We will use red for the dashboard palette. Red reads as urgent and the dashboard is an alerting surface.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "nand-01_t0",
+    "content": "[user] Which palette are we shipping for the dashboard?",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "nand-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[user] Which palette are we shipping for the dashboard?",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   }
+  ]
+ },
+ "gaps": [],
+ "overview": {
+  "taxonomy": {
+   "Point": 12,
+   "Event": 3,
+   "Subject": 1,
+   "Object": 0,
+   "Source": 1
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 8,
+   "operators": 4,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [
+   {
+    "kind": "event",
+    "count": 4,
+    "pack": ""
+   },
+   {
+    "kind": "statement",
+    "count": 4,
+    "pack": ""
+   }
+  ],
+  "tags": [],
+  "sources": [
+   {
+    "url": "session:nand-01",
+    "sourceKind": "agentSession",
+    "points": 4
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 12,
+    "Event": 3,
+    "Subject": 1,
+    "Object": 0,
+    "Source": 1
+   },
+   "total_entities": 17
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 12,
+   "edge_count": 7,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 4,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:nand-01",
+       "detail": "Source 'session:nand-01' (backing evidence 'Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:nand-01', tier='T0'..'T4') or tortoise_register_source('session:nand-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:nand-01",
+       "detail": "Source 'session:nand-01' (backing evidence 'Red is wrong for an alerting surface because it makes every tile look critical, so red should not ship') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:nand-01', tier='T0'..'T4') or tortoise_register_source('session:nand-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:nand-01",
+       "detail": "Source 'session:nand-01' (backing evidence 'Blue is the dashboard palette we ship') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:nand-01', tier='T0'..'T4') or tortoise_register_source('session:nand-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:nand-01",
+       "detail": "Source 'session:nand-01' (backing evidence 'The alerting-surface rationale that supported red actually undermines it once you consider that urgency coloring applied to every tile destroys the signal') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:nand-01', tier='T0'..'T4') or tortoise_register_source('session:nand-01', kind, tier=...)"
+      }
+     ]
+    },
+    {
+     "id": "impl_instead_of_nand",
+     "severity": "low",
+     "count": 1,
+     "legacy": false,
+     "capped": true,
+     "samples": [
+      {
+       "node_id": "1a231cbaa50-22e13d38168e",
+       "detail": "IMPL edge 1a231cbaa50-22e13d38168e \u2192 'Red is wrong for an alerting surface because it makes every tile look critical, ' (keyword: 'not') \u2014 verify whether NAND applies",
+       "fix": "Verify semantic contradiction BEFORE converting \u2014 if confirmed: tortoise_link_entities('NAND', '1a231cbaa50-22e13d38168e', ['pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09'])"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 5,
+    "high": 0,
+    "medium": 4,
+    "low": 1,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": "2026-12-01T13:29:21.283852+00:00",
+   "last_pass_output": 5,
+   "last_belief_write_count": 5,
+   "no_op_reason": null,
+   "coverage_pct": 1.0,
+   "failure_rate": 0.0,
+   "operator_counts": 4,
+   "per_mode_counts": {
+    "local": 1
+   },
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 4,
+    "ep_reachable_claims": 4,
+    "belief_present": 4,
+    "no_belief": 0,
+    "belief_coverage_pct": 1.0,
+    "stamped": 4,
+    "operator_less_claims": 0,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": {
+     "mode": "local",
+     "max_hops": 2,
+     "affected": 5,
+     "window_reachable": 5,
+     "graph_ep_reachable": 4
+    },
+    "last_pass_reason": null
+   }
+  }
+ },
+ "overview_sections": {
+  "topics": {
+   "error": "ValueError: graph_overview(section='topics') requires entity_id= \u2014 name the entity whose topics to read"
+  },
+  "sources": [
+   {
+    "url": "session:nand-01",
+    "sourceKind": "agentSession",
+    "points": 4
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "audit": {
+   "node_count": 12,
+   "edge_count": 7,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 4,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:nand-01",
+       "detail": "Source 'session:nand-01' (backing evidence 'Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:nand-01', tier='T0'..'T4') or tortoise_register_source('session:nand-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:nand-01",
+       "detail": "Source 'session:nand-01' (backing evidence 'Red is wrong for an alerting surface because it makes every tile look critical, so red should not ship') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:nand-01', tier='T0'..'T4') or tortoise_register_source('session:nand-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:nand-01",
+       "detail": "Source 'session:nand-01' (backing evidence 'Blue is the dashboard palette we ship') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:nand-01', tier='T0'..'T4') or tortoise_register_source('session:nand-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:nand-01",
+       "detail": "Source 'session:nand-01' (backing evidence 'The alerting-surface rationale that supported red actually undermines it once you consider that urgency coloring applied to every tile destroys the signal') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:nand-01', tier='T0'..'T4') or tortoise_register_source('session:nand-01', kind, tier=...)"
+      }
+     ]
+    },
+    {
+     "id": "impl_instead_of_nand",
+     "severity": "low",
+     "count": 1,
+     "legacy": false,
+     "capped": true,
+     "samples": [
+      {
+       "node_id": "1a231cbaa50-22e13d38168e",
+       "detail": "IMPL edge 1a231cbaa50-22e13d38168e \u2192 'Red is wrong for an alerting surface because it makes every tile look critical, ' (keyword: 'not') \u2014 verify whether NAND applies",
+       "fix": "Verify semantic contradiction BEFORE converting \u2014 if confirmed: tortoise_link_entities('NAND', '1a231cbaa50-22e13d38168e', ['pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09'])"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 5,
+    "high": 0,
+    "medium": 4,
+    "low": 1,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "taxonomy": {
+   "Point": 12,
+   "Event": 3,
+   "Subject": 1,
+   "Object": 0,
+   "Source": 1
+  },
+  "pointkinds": [
+   {
+    "kind": "event",
+    "count": 4,
+    "pack": ""
+   },
+   {
+    "kind": "statement",
+    "count": 4,
+    "pack": ""
+   }
+  ],
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 8,
+   "operators": 4,
+   "gate_total": 0
+  },
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 12,
+    "Event": 3,
+    "Subject": 1,
+    "Object": 0,
+    "Source": 1
+   },
+   "total_entities": 17
+  }
+ },
+ "vocabulary_source": {
+  "core_kinds": 21,
+  "packs_available": {
+   "objectKinds": 41,
+   "eventKinds": 19,
+   "pointKinds": 10,
+   "documentKinds": 12,
+   "actionKinds": 0
+  },
+  "total": 62
+ },
+ "kind_vocabulary": [
+  "object:core:Problem",
+  "object:core:Project",
+  "object:core:WorkItem",
+  "object:core:agent",
+  "object:core:agreement",
+  "object:core:goal",
+  "object:core:other",
+  "object:core:plan",
+  "object:core:skill",
+  "object:core:standard",
+  "object:core:strategy",
+  "object:core:tag",
+  "object:core:target",
+  "object:core:tool",
+  "object:core:user",
+  "object:core:workflow",
+  "subject:core:legalPerson",
+  "subject:core:naturalPerson",
+  "subject:core:organization",
+  "subject:core:role",
+  "subject:core:team",
+  "object:agent-ops:rule",
+  "object:dev:epic",
+  "object:dev:issue",
+  "object:dev:code",
+  "object:dev:api",
+  "object:dev:database",
+  "object:dev:software",
+  "object:dev:infrastructure",
+  "object:dev:indicator",
+  "object:dev:theme",
+  "object:dev:pullRequest",
+  "object:dev:bug",
+  "object:dev:incident",
+  "object:portfolio:mandate",
+  "object:portfolio:allocationTarget",
+  "object:marketing:campaign",
+  "object:marketing:content",
+  "object:marketing:channel",
+  "object:marketing:audience",
+  "object:marketing:keyword",
+  "object:marketing:competitorContent",
+  "object:product-strategy:product",
+  "object:product-strategy:feature",
+  "object:product-strategy:customer",
+  "object:product-strategy:competitor",
+  "object:product-strategy:customerSegment",
+  "object:product-strategy:market",
+  "object:product-strategy:requirement",
+  "object:product-strategy:architecture",
+  "object:product-strategy:customerProblem",
+  "object:pm:issue",
+  "object:pm:sprint",
+  "object:pm:kanbanBoard",
+  "object:pm:card",
+  "object:venture:investment",
+  "object:venture:program",
+  "object:venture:asset",
+  "object:venture:fundingAgreement",
+  "object:venture:tranche",
+  "object:venture:condition",
+  "object:venture:actionItem"
+ ],
+ "scans": {
+  "object:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 1,
+   "rows": [
+    {
+     "id": "1a231cba97a-0cdfe5dacfe4",
+     "content": "Kimmy",
+     "point_kind": "core:naturalPerson",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "Kimmy",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     }
+    }
+   ]
+  },
+  "event:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  }
+ },
+ "entities": [
+  {
+   "id": "1a231cba97a-0cdfe5dacfe4",
+   "kind": "core:naturalPerson",
+   "layer": "subject",
+   "name": "Kimmy",
+   "row": {
+    "id": "1a231cba97a-0cdfe5dacfe4",
+    "content": "Kimmy",
+    "point_kind": "core:naturalPerson",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "Kimmy",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    }
+   }
+  }
+ ],
+ "neighbours": {
+  "1a231cba97a-0cdfe5dacfe4": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "kimmy",
+     "createdAt": "2026-12-01T13:29:20.506761+00:00",
+     "id": "1a231cba97a-0cdfe5dacfe4",
+     "is_episodic": false,
+     "name": "Kimmy",
+     "subjectKind": "core:naturalPerson"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "kimmy",
+      "createdAt": "2026-12-01T13:29:20.506761+00:00",
+      "id": "1a231cba97a-0cdfe5dacfe4",
+      "is_episodic": false,
+      "name": "Kimmy",
+      "subjectKind": "core:naturalPerson",
+      "type": "Subject"
+     },
+     "connected": {
+      "points": [],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.229892037884192,
+     "content": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+     "content_hash": "9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc6b",
+     "createdAt": "2026-12-01T13:29:20.519291+00:00",
+     "ep_alpha": 0.581615437360445,
+     "ep_beta": 1.9483348937312,
+     "eventId": "ev_a93887ec3f14ea3d676ebf1d563caa8318537d00fdb095633016efa55073f6",
+     "extractedFrom": "session:nand-01",
+     "id": "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc",
+     "ingested_at": "2026-12-01T13:29:11.640623+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:29:21.216915+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 0.581615437360445,
+     "posterior_beta": 1.9483348937312,
+     "quote": "We believed red was the right dashboard palette because the dashboard is an alerting surface and red reads as urgent.",
+     "search_keys": "red palette alerting surface urgency coloring dashboard color choice",
+     "session_id": "nand-01",
+     "sourceVersionTransit": [
+      [
+       "session:nand-01",
+       "2895ca27d1e3f134e8352d0158e0dd77759125093332737b7728f35121a9c6bb"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "nand-01",
+     "source_turn_id": 1,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:29:21.216915+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.229892037884192,
+      "content": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+      "content_hash": "9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc6b",
+      "createdAt": "2026-12-01T13:29:20.519291+00:00",
+      "ep_alpha": 0.581615437360445,
+      "ep_beta": 1.9483348937312,
+      "eventId": "ev_a93887ec3f14ea3d676ebf1d563caa8318537d00fdb095633016efa55073f6",
+      "extractedFrom": "session:nand-01",
+      "id": "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc",
+      "ingested_at": "2026-12-01T13:29:11.640623+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:29:21.216915+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 0.581615437360445,
+      "posterior_beta": 1.9483348937312,
+      "quote": "We believed red was the right dashboard palette because the dashboard is an alerting surface and red reads as urgent.",
+      "search_keys": "red palette alerting surface urgency coloring dashboard color choice",
+      "session_id": "nand-01",
+      "sourceVersionTransit": [
+       [
+        "session:nand-01",
+        "2895ca27d1e3f134e8352d0158e0dd77759125093332737b7728f35121a9c6bb"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "nand-01",
+      "source_turn_id": 1,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:29:21.216915+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:nand-01",
+        "sourceKind": "agentSession",
+        "title": "session:nand-01",
+        "canonicalUrl": "session:nand-01",
+        "urlAliases": [
+         "session:nand-01"
+        ],
+        "contentHash": "2895ca27d1e3f134e8352d0158e0dd77759125093332737b7728f35121a9c6bb",
+        "ingestedAt": "2026-12-01T13:29:11.640623+00:00",
+        "is_episodic": true,
+        "sessionId": "nand-01",
+        "capturedAt": "2026-12-01T13:29:11.640623+00:00",
+        "updatedAt": "2026-12-01T13:29:11.640623+00:00",
+        "summary": "session capture topics: dashboard, red, palette, alerting, surface, blue",
+        "topics": [
+         "dashboard",
+         "red",
+         "palette",
+         "alerting",
+         "surface",
+         "blue"
+        ],
+        "_searchText": "dashboard, red, palette, alerting, surface, blue",
+        "eventId": "ev_a93887ec3f14ea3d676ebf1d563caa8318537d00fdb095633016efa55073f6",
+        "id": "session:nand-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc",
+        "_to": "session:nand-01"
+       },
+       {
+        "id": "1a231cbaa09-a6b90d74f4ac",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_a93887ec3f14ea3d676ebf1d563caa8318537d00fdb095633016efa55073f6",
+        "source_session": "nand-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:29:11.640623+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc",
+        "_to": "1a231cbaa09-a6b90d74f4ac"
+       },
+       {
+        "id": "1a231cbaa2f-47d5e0313d19",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_a93887ec3f14ea3d676ebf1d563caa8318537d00fdb095633016efa55073f6",
+        "source_session": "nand-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:29:11.640623+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc",
+        "_to": "1a231cbaa2f-47d5e0313d19"
+       },
+       {
+        "id": "nand-01",
+        "created_at": "2026-12-01T13:29:11.640623+00:00",
+        "turn_count": 4,
+        "is_episodic": true,
+        "turn_max_index": 3,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "nand-01",
+        "_to": "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.346321125030851,
+     "content": "Red is wrong for an alerting surface because it makes every tile look critical, so red should not ship",
+     "content_hash": "a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09b8",
+     "createdAt": "2026-12-01T13:29:20.552070+00:00",
+     "ep_alpha": 0.822155437651297,
+     "ep_beta": 1.55181305063557,
+     "eventId": "ev_a93887ec3f14ea3d676ebf1d563caa8318537d00fdb095633016efa55073f6",
+     "extractedFrom": "session:nand-01",
+     "id": "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09",
+     "ingested_at": "2026-12-01T13:29:11.640623+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:29:21.216915+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 0.822155437651297,
+     "posterior_beta": 1.55181305063557,
+     "quote": "Kimmy's review revealed that red was wrong for an alerting surface \u2014 it makes every tile look critical \u2014 so the decision changed: blue is the palette we ship, and red should not ship.",
+     "search_keys": "red rejected every tile looks critical red should not ship alert fatigue",
+     "session_id": "nand-01",
+     "sourceVersionTransit": [
+      [
+       "session:nand-01",
+       "2895ca27d1e3f134e8352d0158e0dd77759125093332737b7728f35121a9c6bb"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "nand-01",
+     "source_turn_id": 3,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:29:21.216915+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.346321125030851,
+      "content": "Red is wrong for an alerting surface because it makes every tile look critical, so red should not ship",
+      "content_hash": "a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09b8",
+      "createdAt": "2026-12-01T13:29:20.552070+00:00",
+      "ep_alpha": 0.822155437651297,
+      "ep_beta": 1.55181305063557,
+      "eventId": "ev_a93887ec3f14ea3d676ebf1d563caa8318537d00fdb095633016efa55073f6",
+      "extractedFrom": "session:nand-01",
+      "id": "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09",
+      "ingested_at": "2026-12-01T13:29:11.640623+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:29:21.216915+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 0.822155437651297,
+      "posterior_beta": 1.55181305063557,
+      "quote": "Kimmy's review revealed that red was wrong for an alerting surface \u2014 it makes every tile look critical \u2014 so the decision changed: blue is the palette we ship, and red should not ship.",
+      "search_keys": "red rejected every tile looks critical red should not ship alert fatigue",
+      "session_id": "nand-01",
+      "sourceVersionTransit": [
+       [
+        "session:nand-01",
+        "2895ca27d1e3f134e8352d0158e0dd77759125093332737b7728f35121a9c6bb"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "nand-01",
+      "source_turn_id": 3,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:29:21.216915+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:nand-01",
+        "sourceKind": "agentSession",
+        "title": "session:nand-01",
+        "canonicalUrl": "session:nand-01",
+        "urlAliases": [
+         "session:nand-01"
+        ],
+        "contentHash": "2895ca27d1e3f134e8352d0158e0dd77759125093332737b7728f35121a9c6bb",
+        "ingestedAt": "2026-12-01T13:29:11.640623+00:00",
+        "is_episodic": true,
+        "sessionId": "nand-01",
+        "capturedAt": "2026-12-01T13:29:11.640623+00:00",
+        "updatedAt": "2026-12-01T13:29:11.640623+00:00",
+        "summary": "session capture topics: dashboard, red, palette, alerting, surface, blue",
+        "topics": [
+         "dashboard",
+         "red",
+         "palette",
+         "alerting",
+         "surface",
+         "blue"
+        ],
+        "_searchText": "dashboard, red, palette, alerting, surface, blue",
+        "eventId": "ev_a93887ec3f14ea3d676ebf1d563caa8318537d00fdb095633016efa55073f6",
+        "id": "session:nand-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09",
+        "_to": "session:nand-01"
+       },
+       {
+        "id": "1a231cbaa09-a6b90d74f4ac",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_a93887ec3f14ea3d676ebf1d563caa8318537d00fdb095633016efa55073f6",
+        "source_session": "nand-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:29:11.640623+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09",
+        "_to": "1a231cbaa09-a6b90d74f4ac"
+       },
+       {
+        "id": "1a231cbaa50-22e13d38168e",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_a93887ec3f14ea3d676ebf1d563caa8318537d00fdb095633016efa55073f6",
+        "source_session": "nand-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:29:11.640623+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09",
+        "_to": "1a231cbaa50-22e13d38168e"
+       },
+       {
+        "id": "1a231cbaa70-bfa3f6c57752",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_a93887ec3f14ea3d676ebf1d563caa8318537d00fdb095633016efa55073f6",
+        "source_session": "nand-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:29:11.640623+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09",
+        "_to": "1a231cbaa70-bfa3f6c57752"
+       },
+       {
+        "id": "nand-01",
+        "created_at": "2026-12-01T13:29:11.640623+00:00",
+        "turn_count": 4,
+        "is_episodic": true,
+        "turn_max_index": 3,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "nand-01",
+        "_to": "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_2f01b4d702a4c2463301de49708a67682d3329a26b0fb897cc480878a066d5": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "Blue is the dashboard palette we ship",
+     "content_hash": "2f01b4d702a4c2463301de49708a67682d3329a26b0fb897cc480878a066d5bb",
+     "createdAt": "2026-12-01T13:29:20.580822+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_a93887ec3f14ea3d676ebf1d563caa8318537d00fdb095633016efa55073f6",
+     "extractedFrom": "session:nand-01",
+     "id": "pt_2f01b4d702a4c2463301de49708a67682d3329a26b0fb897cc480878a066d5",
+     "ingested_at": "2026-12-01T13:29:11.640623+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:29:21.216915+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "blue is the palette we ship, and red should not ship.",
+     "search_keys": "blue palette shipping palette chosen palette dashboard color",
+     "session_id": "nand-01",
+     "sourceVersionTransit": [
+      [
+       "session:nand-01",
+       "2895ca27d1e3f134e8352d0158e0dd77759125093332737b7728f35121a9c6bb"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "nand-01",
+     "source_turn_id": 3,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:29:21.216915+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "Blue is the dashboard palette we ship",
+      "content_hash": "2f01b4d702a4c2463301de49708a67682d3329a26b0fb897cc480878a066d5bb",
+      "createdAt": "2026-12-01T13:29:20.580822+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_a93887ec3f14ea3d676ebf1d563caa8318537d00fdb095633016efa55073f6",
+      "extractedFrom": "session:nand-01",
+      "id": "pt_2f01b4d702a4c2463301de49708a67682d3329a26b0fb897cc480878a066d5",
+      "ingested_at": "2026-12-01T13:29:11.640623+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:29:21.216915+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "blue is the palette we ship, and red should not ship.",
+      "search_keys": "blue palette shipping palette chosen palette dashboard color",
+      "session_id": "nand-01",
+      "sourceVersionTransit": [
+       [
+        "session:nand-01",
+        "2895ca27d1e3f134e8352d0158e0dd77759125093332737b7728f35121a9c6bb"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "nand-01",
+      "source_turn_id": 3,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:29:21.216915+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:nand-01",
+        "sourceKind": "agentSession",
+        "title": "session:nand-01",
+        "canonicalUrl": "session:nand-01",
+        "urlAliases": [
+         "session:nand-01"
+        ],
+        "contentHash": "2895ca27d1e3f134e8352d0158e0dd77759125093332737b7728f35121a9c6bb",
+        "ingestedAt": "2026-12-01T13:29:11.640623+00:00",
+        "is_episodic": true,
+        "sessionId": "nand-01",
+        "capturedAt": "2026-12-01T13:29:11.640623+00:00",
+        "updatedAt": "2026-12-01T13:29:11.640623+00:00",
+        "summary": "session capture topics: dashboard, red, palette, alerting, surface, blue",
+        "topics": [
+         "dashboard",
+         "red",
+         "palette",
+         "alerting",
+         "surface",
+         "blue"
+        ],
+        "_searchText": "dashboard, red, palette, alerting, surface, blue",
+        "eventId": "ev_a93887ec3f14ea3d676ebf1d563caa8318537d00fdb095633016efa55073f6",
+        "id": "session:nand-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_2f01b4d702a4c2463301de49708a67682d3329a26b0fb897cc480878a066d5",
+        "_to": "session:nand-01"
+       },
+       {
+        "id": "1a231cbaa50-22e13d38168e",
+        "is_operator": true,
+        "op_type": "IMPL",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_a93887ec3f14ea3d676ebf1d563caa8318537d00fdb095633016efa55073f6",
+        "source_session": "nand-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:29:11.640623+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_2f01b4d702a4c2463301de49708a67682d3329a26b0fb897cc480878a066d5",
+        "_to": "1a231cbaa50-22e13d38168e"
+       },
+       {
+        "id": "nand-01",
+        "created_at": "2026-12-01T13:29:11.640623+00:00",
+        "turn_count": 4,
+        "is_episodic": true,
+        "turn_max_index": 3,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "nand-01",
+        "_to": "pt_2f01b4d702a4c2463301de49708a67682d3329a26b0fb897cc480878a066d5"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_241ca0653fab7d0149692b0b4fd482fccc7d99d666489d1e5d92eae7ca8999": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "The alerting-surface rationale that supported red actually undermines it once you consider that urgency coloring applied to every tile destroys the signal",
+     "content_hash": "241ca0653fab7d0149692b0b4fd482fccc7d99d666489d1e5d92eae7ca89993c",
+     "createdAt": "2026-12-01T13:29:20.614728+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_a93887ec3f14ea3d676ebf1d563caa8318537d00fdb095633016efa55073f6",
+     "extractedFrom": "session:nand-01",
+     "id": "pt_241ca0653fab7d0149692b0b4fd482fccc7d99d666489d1e5d92eae7ca8999",
+     "ingested_at": "2026-12-01T13:29:11.640623+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:29:21.216915+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "the alerting-surface rationale that supported red actually undermines it once you consider that urgency coloring applied to every tile destroys the signal",
+     "search_keys": "urgency coloring destroys signal rationale undermines red signal loss alerting rationale",
+     "session_id": "nand-01",
+     "sourceVersionTransit": [
+      [
+       "session:nand-01",
+       "2895ca27d1e3f134e8352d0158e0dd77759125093332737b7728f35121a9c6bb"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "nand-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:29:21.216915+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "The alerting-surface rationale that supported red actually undermines it once you consider that urgency coloring applied to every tile destroys the signal",
+      "content_hash": "241ca0653fab7d0149692b0b4fd482fccc7d99d666489d1e5d92eae7ca89993c",
+      "createdAt": "2026-12-01T13:29:20.614728+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_a93887ec3f14ea3d676ebf1d563caa8318537d00fdb095633016efa55073f6",
+      "extractedFrom": "session:nand-01",
+      "id": "pt_241ca0653fab7d0149692b0b4fd482fccc7d99d666489d1e5d92eae7ca8999",
+      "ingested_at": "2026-12-01T13:29:11.640623+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:29:21.216915+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "the alerting-surface rationale that supported red actually undermines it once you consider that urgency coloring applied to every tile destroys the signal",
+      "search_keys": "urgency coloring destroys signal rationale undermines red signal loss alerting rationale",
+      "session_id": "nand-01",
+      "sourceVersionTransit": [
+       [
+        "session:nand-01",
+        "2895ca27d1e3f134e8352d0158e0dd77759125093332737b7728f35121a9c6bb"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "nand-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:29:21.216915+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:nand-01",
+        "sourceKind": "agentSession",
+        "title": "session:nand-01",
+        "canonicalUrl": "session:nand-01",
+        "urlAliases": [
+         "session:nand-01"
+        ],
+        "contentHash": "2895ca27d1e3f134e8352d0158e0dd77759125093332737b7728f35121a9c6bb",
+        "ingestedAt": "2026-12-01T13:29:11.640623+00:00",
+        "is_episodic": true,
+        "sessionId": "nand-01",
+        "capturedAt": "2026-12-01T13:29:11.640623+00:00",
+        "updatedAt": "2026-12-01T13:29:11.640623+00:00",
+        "summary": "session capture topics: dashboard, red, palette, alerting, surface, blue",
+        "topics": [
+         "dashboard",
+         "red",
+         "palette",
+         "alerting",
+         "surface",
+         "blue"
+        ],
+        "_searchText": "dashboard, red, palette, alerting, surface, blue",
+        "eventId": "ev_a93887ec3f14ea3d676ebf1d563caa8318537d00fdb095633016efa55073f6",
+        "id": "session:nand-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_241ca0653fab7d0149692b0b4fd482fccc7d99d666489d1e5d92eae7ca8999",
+        "_to": "session:nand-01"
+       },
+       {
+        "id": "1a231cbaa2f-47d5e0313d19",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_a93887ec3f14ea3d676ebf1d563caa8318537d00fdb095633016efa55073f6",
+        "source_session": "nand-01",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:29:11.640623+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_241ca0653fab7d0149692b0b4fd482fccc7d99d666489d1e5d92eae7ca8999",
+        "_to": "1a231cbaa2f-47d5e0313d19"
+       },
+       {
+        "id": "nand-01",
+        "created_at": "2026-12-01T13:29:11.640623+00:00",
+        "turn_count": 4,
+        "is_episodic": true,
+        "turn_max_index": 3,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "nand-01",
+        "_to": "pt_241ca0653fab7d0149692b0b4fd482fccc7d99d666489d1e5d92eae7ca8999"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  }
+ },
+ "expanded": {
+  "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09",
+    "related_kind": "statement",
+    "related_content": "Red is wrong for an alerting surface because it makes every tile look critical, so red should not ship",
+    "direction": "incoming",
+    "operator_id": "1a231cbaa09-a6b90d74f4ac",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_241ca0653fab7d0149692b0b4fd482fccc7d99d666489d1e5d92eae7ca8999",
+    "related_kind": "statement",
+    "related_content": "The alerting-surface rationale that supported red actually undermines it once you consider that urgency coloring applied to every tile destroys the signal",
+    "direction": "incoming",
+    "operator_id": "1a231cbaa2f-47d5e0313d19",
+    "related_status": "live"
+   }
+  ],
+  "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc",
+    "related_kind": "statement",
+    "related_content": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+    "direction": "outgoing",
+    "operator_id": "1a231cbaa09-a6b90d74f4ac",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_2f01b4d702a4c2463301de49708a67682d3329a26b0fb897cc480878a066d5",
+    "related_kind": "statement",
+    "related_content": "Blue is the dashboard palette we ship",
+    "direction": "incoming",
+    "operator_id": "1a231cbaa50-22e13d38168e",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "ev_70cd51e10a38816197509a89a27685beadf1c4862c5ec483ee2a177f039d9c",
+    "related_kind": "review",
+    "related_content": "Kimmy's review revealed that red was wrong for an alerting surface because it makes every tile look critical",
+    "direction": "incoming",
+    "operator_id": "1a231cbaa70-bfa3f6c57752",
+    "related_status": ""
+   }
+  ],
+  "pt_2f01b4d702a4c2463301de49708a67682d3329a26b0fb897cc480878a066d5": [
+   {
+    "predicate": "",
+    "mechanism": "IMPL",
+    "related_id": "pt_a182ed2bf4917d549a17e7fb47eca08f97dd08a47a052b4d146e4a2afddb09",
+    "related_kind": "statement",
+    "related_content": "Red is wrong for an alerting surface because it makes every tile look critical, so red should not ship",
+    "direction": "outgoing",
+    "operator_id": "1a231cbaa50-22e13d38168e",
+    "related_status": "live"
+   }
+  ],
+  "pt_241ca0653fab7d0149692b0b4fd482fccc7d99d666489d1e5d92eae7ca8999": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_9305a7c156bce1bcb81752bd7d1bb9b4c59aa784e67efbab9d2b955b15f1fc",
+    "related_kind": "statement",
+    "related_content": "Red was believed to be the right dashboard palette because the dashboard is an alerting surface and red reads as urgent",
+    "direction": "outgoing",
+    "operator_id": "1a231cbaa2f-47d5e0313d19",
+    "related_status": "live"
+   }
+  ],
+  "1a231cba97a-0cdfe5dacfe4": []
+ },
+ "sources": [
+  {
+   "url": "session:nand-01",
+   "sourceKind": "agentSession",
+   "points": 4
+  }
+ ],
+ "taxonomy_final": {
+  "Point": 12,
+  "Event": 3,
+  "Subject": 1,
+  "Object": 0,
+  "Source": 1
+ },
+ "ok": true,
+ "wall_s": 11.31,
+ "usage": {
+  "prompt_tokens": 22290,
+  "completion_tokens": 1714,
+  "calls": 3,
+  "calls_without_cost": 0,
+  "cost_usd": 0.0013
+ }
+}

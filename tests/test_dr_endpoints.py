@@ -178,9 +178,10 @@ def _sweep_diagnosis(body: dict) -> str:
 
     pytest truncates a dict used as the assertion message BEFORE it reaches
     ``graph_failures`` — the one field that names why a graph was not backed
-    up, and effectively the only place that cause survives: the per-graph
-    error paths return without logging, so the failure message and the app log
-    both carry nothing. Surfacing it explicitly makes a red attributable from
+    up, and effectively the only place that cause survives: the per-graph error
+    paths that return `_graph_read_error` do not log (the mirror leg and a raised
+    per-graph sweep ARE logged), so the failure message and the app log can both
+    carry nothing. Surfacing it explicitly makes a red attributable from
     the log instead of from a re-run (#5049 — a verdict from ambient machine
     state must still say what happened).
 
@@ -445,6 +446,117 @@ class TestDrStatus:
         # to None, which is exactly the state that leaves a wrong-dialect run
         # indistinguishable from an empty deployment.
         assert ls["source"] == "supabase"
+
+    def test_status_publishes_a_degraded_eligibility_read(
+            self, client, dr_env, mem_storage, monkeypatch):
+        """#14984 (raised by PR #14985's review): /status must say whether the
+        `per_team` it serves is THIS poll's census.
+
+        `_eligible_set` catches ANY exception and returns the last-known-good
+        set (`backup_watcher.py:603-613`) while the poll still COMPLETES — so
+        `running` and `age_minutes` look perfectly healthy and a reader that
+        grades the labels alone cannot tell a cached classification from a
+        measured one. The flag already rode the heartbeat and `_last_status`;
+        the DR driver's scope gate can only REQUIRE it once it is published
+        here, which is #14984 option 2.
+
+        The value must come from `_last_status` — the SAME object `per_team`
+        comes from — so the flag describes the payload beside it. No heartbeat
+        is written: a body that graded `hb` instead would report `None` next to
+        a `per_team` it took from the degraded poll, which is the mix this
+        pins against. The paired `False` call is the anti-blindfold arm (an
+        unconditional `true` would pass the first assertion alone).
+        """
+
+        class _Alive:
+            def is_alive(self):
+                return True
+
+        class _Inner:
+            def __init__(self, degraded):
+                self._last_status = {
+                    "per_team": {"teamA": "not_eligible"},
+                    "eligible_degraded": degraded,
+                }
+
+        class _Outer:
+            _thread = _Alive()
+
+            def __init__(self, degraded):
+                self._watcher = _Inner(degraded)
+
+        monkeypatch.setattr(ha_mod, "_WATCHER", _Outer(True))
+        body = client.get("/v1/internal/backups/status",
+                          headers=INTERNAL_HEADERS).json()
+        assert body["watcher"]["eligible_degraded"] is True, (
+            "a degraded eligibility read must be visible on the watcher block "
+            "— otherwise the driver trusts the cached classification: "
+            f"{body['watcher']}"
+        )
+        assert body["per_team"] == {"teamA": "not_eligible"}, (
+            "this test must exercise the same payload the flag describes"
+        )
+
+        monkeypatch.setattr(ha_mod, "_WATCHER", _Outer(False))
+        body = client.get("/v1/internal/backups/status",
+                          headers=INTERNAL_HEADERS).json()
+        assert body["watcher"]["eligible_degraded"] is False, (
+            "a CONFIRMED read must report false, not a blanket true"
+        )
+
+    def test_status_reports_unknown_when_nothing_was_classified(
+            self, client, dr_env, mem_storage, monkeypatch):
+        """#14981 review P3 (round 11): an ABSENT classification is not `false`.
+
+        `_last_status` starts as `{}` — the watcher's loop waits 60 s before its
+        first poll — and `/status` used to publish `unknown: false` beside
+        `per_team: {}` for that state. The DR driver's scope gate treats a
+        trustworthy `unknown: false` as "the classification was read", so it
+        published `CONFIRMED — 0 org(s) outside the sweep's eligible set` about
+        a classification the run had never read. That is a VERIFIED claim about
+        an unread payload, the exact class this PR's other disclosure arms
+        exist to refuse.
+
+        The second arm is the anti-blindfold: a poll that DID carry a
+        classification must still report `false`, so the fix cannot be a
+        blanket `true`.
+        """
+
+        class _Alive:
+            def is_alive(self):
+                return True
+
+        # `ClassVar`, not a plain mutable default: these are the watcher's own
+        # class-level status slots, and RUF012 refuses a mutable class attribute
+        # that is not declared as one (the repo-wide convention — see
+        # tests/test_10047_record_every_lane.py:97).
+        class _NeverPolled:
+            _last_status: ClassVar[dict] = {}
+
+        class _Polled:
+            _last_status: ClassVar[dict] = {
+                "per_team": {"teamA": "ok"}, "unknown": False}
+
+        class _Outer:
+            _thread = _Alive()
+
+            def __init__(self, inner):
+                self._watcher = inner
+
+        monkeypatch.setattr(ha_mod, "_WATCHER", _Outer(_NeverPolled()))
+        body = client.get("/v1/internal/backups/status",
+                          headers=INTERNAL_HEADERS).json()
+        assert body["unknown"] is True, (
+            "a watcher that has not polled yet has NO classification, so /status "
+            f"must not report it as a confirmed one: {body}"
+        )
+
+        monkeypatch.setattr(ha_mod, "_WATCHER", _Outer(_Polled()))
+        body = client.get("/v1/internal/backups/status",
+                          headers=INTERNAL_HEADERS).json()
+        assert body["unknown"] is False, (
+            f"a completed classification must still report false: {body}"
+        )
 
     def test_status_last_sweep_is_none_before_any_sweep(self, client, dr_env,
                                                         mem_storage):
@@ -1471,6 +1583,42 @@ class TestDrRebaseline:
         assert state[_COMPLETED_REPAIRS_KEY] == 1, (
             "re-baseline left the count window open, so the next sweep could "
             "explain a real OnboardingStep loss as an already-absorbed repair")
+
+    def test_rebaseline_stamps_label_counts_provenance(
+            self, client, dr_env, mem_storage):
+        """#12136 (2): a re-baseline must stamp the content definition it
+        refreshed ``label_counts`` with.
+
+        The re-baseline MERGES the prior state, so a stamp the sweep wrote
+        survives on its own — but a LEGACY baseline that never carried one
+        would stay unstamped forever, which is exactly the undiagnosable shape
+        the stamp exists to end (and precisely the baselines an operator
+        re-baselines to clear these incidents). RED (pre-fix): no
+        ``label_counts_provenance`` key at all.
+        """
+        from tortoise.backup_sweep import (
+            _LABEL_COUNTS_PROVENANCE_KEY,
+            _label_counts_provenance,
+        )
+
+        _seed_team("team_x", nodes=3)
+        # A pre-#12136 baseline: counts, no provenance.
+        mem_storage.upload(
+            "ops/teams/team_x/state.json",
+            json.dumps({
+                "node_count": 16,
+                "label_counts": {"OnboardingStep": 4},
+            }).encode(),
+        )
+        r = client.post(
+            "/v1/internal/backups/re-baseline", headers=INTERNAL_HEADERS,
+            json={"org_id": "team_x"},
+        )
+        assert r.status_code == 200, r.text
+        state = json.loads(mem_storage.download("ops/teams/team_x/state.json"))
+        assert state[_LABEL_COUNTS_PROVENANCE_KEY] == _label_counts_provenance(), (
+            "re-baseline left the baseline unstamped, so the next content-"
+            "definition change is again indistinguishable from a 100% loss")
 
     def test_rebaseline_survives_a_resolve_failure(self, client, dr_env, mem_storage,
                                                     monkeypatch):

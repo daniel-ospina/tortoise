@@ -668,6 +668,47 @@ def _isolate_process_env():
             os.environ[k] = v
 
 
+@pytest.fixture(autouse=True)
+def _isolate_record_health_registry():
+    """⛔ PROCESS-MEMORY HEALTH STATE MUST NOT CROSS TESTS (#14624 review F2).
+
+    ⛔ THIS *IS* #14610's `_no_ambient_uncut_graphs`, under a different name.
+    #14610 calls the same fixture `_no_ambient_uncut_graphs`; a grep for that
+    name in this tree returns nothing, which reads as "the isolation is missing"
+    when it is present and autouse. Do not add a second one: two autouse fixtures
+    resetting one registry is one reset too many to reason about, and the census
+    that compares the two branches by GREPPED NAME is what produced the false
+    absence. The reset itself now also clears the per-graph warning throttle,
+    because #14610 review cycle 3 fixed `reset_uncut_graphs` to clear it and this
+    fixture deliberately does not reach into the module's private maps.
+
+    `tortoise.record_writer`'s two `/health` populations (`_UNCUT_GRAPHS`,
+    `_UNCUT_HALTED`) and their overflow counters are MODULE GLOBALS fed from the
+    WRITE PATH, so a live leg that writes a real point on a graph with no cursor
+    row legitimately leaves an entry for the rest of the process. The next
+    module's health rows then read `record.ok: false` over a registry they never
+    touched.
+
+    MEASURED: `tests/test_14002_record_only_journal.py` followed by
+    `tests/test_9548_record_arming_health.py` in ONE invocation reds SIX of that
+    module's rows — including `test_a_usable_value_is_still_accepted` — while
+    either file alone is green. The red names the wrong file, which is the
+    order-dependent class `_isolate_process_env` above exists for, one layer
+    down: env was not the leak, the module global was. Reset BEFORE each test so
+    the registry is clean at the start of every assertion, and a test that wants
+    entries seeds them itself.
+    """
+    try:
+        from tortoise import record_writer
+    except Exception:  # a missing optional import must not red a suite
+        yield
+        return
+    reset = getattr(record_writer, "reset_uncut_graphs", None)
+    if reset is not None:
+        reset()
+    yield
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _no_ambient_dotenv():
     """#12407: a developer's repo-root `.env` is invisible to the suite.
@@ -800,9 +841,10 @@ def _no_ambient_record_refusal():
 
     * the REFUSAL STAMP the window verdict is read from (#10185) — clearing a
       counter does NOT clear it;
-    * the CUMULATIVE counter, per reported reason through the public
-      ``remove(reason)``, so a reason added later is cleared too rather than
-      silently re-introducing the bleed;
+    * the CUMULATIVE counter, through the module's own
+      ``clear_record_write_failure_counters()`` — ONE call, because the family
+      carries TWO labels now and ``Counter.remove`` takes the full set, so a
+      per-reason ``remove(reason)`` raises ``ValueError`` (#14860);
     * …on BOTH sides, because a leg that stamps a refusal must not hand it to the
       next one either (the per-file copies this replaces cleared at setup only
       in ``test_9548``, which is exactly how the stamp outlived its file).
@@ -819,7 +861,6 @@ def _no_ambient_record_refusal():
 
 def _clear_record_refusal_state() -> None:
     """Clear the record seam's process-global refusal state (both facts)."""
-    import contextlib
     import sys
 
     monitoring = sys.modules.get("tortoise.monitoring")
@@ -831,13 +872,14 @@ def _clear_record_refusal_state() -> None:
     # Isolation hygiene must never be the thing that errors: this teardown runs
     # before a later-created `monkeypatch` is undone, and a raise here would
     # report that leg as an ERROR for a reason unrelated to what it asserts.
+    # ⛔ ONE CALL, NOT A PER-REASON `remove()` LOOP (#14860): the family carries
+    # TWO labels now, and `Counter.remove` takes the full label set — removing by
+    # reason alone raises ``ValueError: Incorrect label count``, which this
+    # teardown would have surfaced as an ERROR on a leg that had just passed.
     try:
-        reasons = list(monitoring.record_write_failure_counts())
+        monitoring.clear_record_write_failure_counters()
     except Exception:  # a snapshot this test broke on purpose
         return
-    for reason in reasons:
-        with contextlib.suppress(KeyError):  # already gone — nothing to do
-            monitoring.RECORD_WRITE_FAILURE_COUNT.remove(reason)
 
 
 @pytest.fixture(autouse=True)
@@ -988,6 +1030,39 @@ def _fresh_default_row_mint_window():
     _DEFAULT_ROW_MINT_RETRY.clear()
     yield
     _DEFAULT_ROW_MINT_RETRY.clear()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_embed_seam(monkeypatch):
+    """#14186: every test starts on the in-process embedder seam.
+
+    The seam is PROCESS state (a resolved backing, its collector thread, an
+    optional worker subprocess) plus ELEVEN env levers, so without a reset a test
+    that installs a fake backing or points at a worker would leave the next test
+    — and the whole read/write path it exercises — encoding somewhere else. Same
+    rationale as ``_fresh_commit_ingest_budget`` above: reset the state, do not
+    change the defaults.
+
+    ⛔ It also CLEARS the levers, and that half is load-bearing: a leaked
+    ``TORTOISE_EMBED_BACKING=worker`` makes every later test's ``compute_embeddings``
+    skip the local-model availability check and try to spawn a process, which
+    would present as a scatter of unrelated failures rather than one.
+
+    ⛔ THE LIST IS NOT SPELLED HERE (review F8). It is
+    :data:`tortoise.embed_seam.SEAM_ENV_LEVERS`, the module's own census, so a
+    lever added there is cleared here automatically — the hand-written tuple this
+    replaced had missed ``ENV_WORKER_STARTUP_S``, and a shell that exported it
+    made ``test_a_real_worker_starts_answers_and_dies_with_its_stdin`` depend on
+    the ambient environment. One row in the seam's suite pins that census against
+    the module's ``ENV_*`` constants, so the tuple cannot drift either.
+    """
+    from tortoise import embed_seam
+
+    for name in embed_seam.SEAM_ENV_LEVERS:
+        monkeypatch.delenv(name, raising=False)
+    embed_seam.reset_seam()
+    yield
+    embed_seam.reset_seam()
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -1164,12 +1239,57 @@ def provision_test_user():
         # sdk.py L1115-1123) — "e2e-tests" would mint the non-test
         # team_e2e-tests graph on the server, shared by the whole suite.
         # URI unset → today's namespace unchanged (P1 zero-change).
+        # ⛔ MIRROR THE REDIRECT'S OWN PREDICATE, not a lookalike. The SDK's
+        # redirect asks `projection._is_supported_uri_scheme` (scheme compared
+        # LOWERCASED); `config.is_db_uri` compares the scheme verbatim, so an
+        # upper-case `DOCKER://…` made `is_db_uri` False while the SDK still
+        # redirected to the server — and this gate would then skip the teardown
+        # entirely, leaking 2-3 graphs per `test_user` call with every test
+        # green (#14858 review 10). Ask the same function the redirect asks; the
+        # `is_db_uri` form stays as a harmless fallback for older trees.
         from tortoise.config import is_db_uri as _is_db_uri
+        from tortoise.projection import (
+            _is_supported_uri_scheme as _supported_uri,
+        )
+        # Recorded as a FACT, not re-derived at teardown: the decision that "a
+        # temp dir reclaims nothing here" belongs to the setup that minted the
+        # graphs, and re-reading the environment later is a second, independent
+        # state read that can disagree with it.
+        _db_uri = os.environ.get("TORTOISE_DB_URI")
+        _uri_backed = bool(_db_uri) and (
+            _supported_uri(_db_uri) or _is_db_uri(_db_uri))
         _ns = "e2e-tests"
-        if _is_db_uri(os.environ.get("TORTOISE_DB_URI")):
+        if _uri_backed:
             _ns = f"test_e2e_{os.urandom(4).hex()}"
         sdk = TortoiseSDK(os.path.join(tmpdir, "e2e.db"), namespace=_ns)
-        team = sdk._org_create(f"e2e-{os.urandom(4).hex()}")
+        # ⛔ RECORD BEFORE ANYTHING CAN RAISE — INCLUDING `_org_create` ITSELF.
+        #
+        # Under a supported URI the SDK's redirect sends this instance to the
+        # SERVER, and `_org_create` materialises graphs *before* it returns: its
+        # first two statements are `_get_proj()` / `_get_registry()`, each of
+        # which creates a graph on the server (`test_e2e_<ns>_tortoise` and its
+        # `_control_plane` twin), and its own rollback deletes only the `Team`
+        # node (sdk.py:51711-51716). Measured (#14858 review 4): a raise inside
+        # `_org_create` leaves BOTH graphs present with nothing naming them, and
+        # a setup ERROR is exactly the state nobody inspects for leaks. The
+        # provisional record carries the namespace, which is enough to find and
+        # drop those graphs even though no org id was ever returned.
+        # ⛔ THE ORG NAME IS GENERATED BEFORE `_org_create` SO IT CAN BE
+        # RECORDED. `_org_create` materialises the org's DEFAULT graph as
+        # `org_<org_name>` — which does NOT start with the fixture's
+        # `test_e2e_<hex>` namespace — so a namespace-only provisional record
+        # could not name it, and a raise after the eager init left it behind
+        # with nothing reporting it (#14858 review 5).
+        _org_name = f"e2e-{os.urandom(4).hex()}"
+        record = {"sdk": sdk, "org_id": None, "namespace": _ns,
+                  "graph_name": f"org_{_org_name}", "uri_backed": _uri_backed}
+        created.append(record)
+
+        team = sdk._org_create(_org_name)
+        # The org exists now, so the record can name it — the teardown can then
+        # use the product's own cascade instead of only dropping graphs.
+        record["org_id"] = team["id"]
+        record["graph_name"] = team["graph_name"]
         lim = tier_limits(tier)
         # #310 (review fix 16b): mirror production CREATE semantics — write
         # max_points (= max_graph_nodes, GAP-B mapping). #4010: max_sessions is
@@ -1192,21 +1312,62 @@ def provision_test_user():
                 pass
         user_id = f"user-{os.urandom(4).hex()}"
         sdk._membership_create(team["id"], user_id, "owner")
-        created.append(sdk)
         return {"sdk": sdk, "org_id": team["id"], "api_key": team["api_key"],
                 "graph_name": team["graph_name"], "org_name": team["name"],
                 "user_id": user_id}
 
     yield factory
-    for sdk in created:
+    # #14858: TEAR DOWN WHAT WAS MINTED, on the store that actually holds it.
+    #
+    # The `rmtree` below reclaims an EMBEDDED store — the graphs live in the
+    # temp dir and vanish with it. It reclaims NOTHING on a RECORD/CLOUD-backed
+    # session: under a supported TORTOISE_DB_URI the SDK's redirect
+    # (projection/__init__.py: explicit_path AND _uri AND TORTOISE_TEST_MODE)
+    # sends `TortoiseSDK(<tmpdir>)` to the SERVER, so one fixture call minted
+    # three graphs on the instance (measured at the #14858 head:
+    # `test_e2e_<hex>_tortoise`, its `_control_plane` twin, and
+    # `org_<name>`) while the temp dir held none of them. That is the leak
+    # `tools/reap_empty_test_graphs.py` measured at 148 empty graphs / 216 MB
+    # (#13205) — the row was reclaimed, the graph was not.
+    #
+    # Strict on purpose: `teardown_org` re-reads presence after every drop and
+    # raises, so a teardown that stops working fails the test that created the
+    # org instead of passing with a leak (#14858 acceptance).
+    #
+    # ⛔ ONE ORG'S FAILURE MUST NOT SKIP THE OTHERS' TEARDOWN, AND MUST NOT SKIP
+    # THE CLOSE/RECLAIM BELOW. A bare `teardown_org(...)` in this loop would
+    # let the first raise abort the remaining orgs (leaking their graphs on the
+    # shared store — the very defect, amplified) and leave every SDK and temp
+    # dir open for the rest of the session. So: attempt EVERY teardown, always
+    # close and reclaim, then re-raise so the test is still red.
+    _teardown_errors: list[str] = []
+    for rec in created:
+        if not rec.get("uri_backed"):
+            continue  # an embedded store died with its temp dir below
+        try:
+            # ⛔ ONE PLACE INTERPRETS A RECORD (`teardown_record`), so the loop
+            # cannot drop the provisional `org_<name>` argument that the
+            # setup-failure path needs — a mutant that removed it here used to
+            # survive every behavioural test (#14858 review 12).
+            from tests._org_teardown import teardown_record
+            teardown_record(rec)
+        except Exception as exc:
+            _teardown_errors.append(f"org {rec.get('org_id')}: {exc}")
+    for rec in created:
         try:  # noqa: SIM105
-            sdk.close()
+            rec["sdk"].close()
         except Exception:
             pass
     # #4096: close first (above), then reclaim — removing the tree under a live
     # redislite server would orphan it.
     for d in tmpdirs:
         shutil.rmtree(d, ignore_errors=True)
+    if _teardown_errors:
+        raise RuntimeError(
+            "provision_test_user teardown left orgs behind on a RECORD/CLOUD-"
+            "backed store (#14858) — the graphs leak on every run. Every org "
+            "was attempted and every SDK/temp dir was reclaimed; the failures "
+            "are:\n  " + "\n  ".join(_teardown_errors))
 
 
 @pytest.fixture
@@ -2137,6 +2298,72 @@ from tests._verdict import (  # noqa: E402
     reset_process_globals,
 )
 
+#: The window the SUITE opens `_CAPTURE_ACK_DEADLINE_S` to. Deliberately far larger
+#: than any real capture, because the grace is anchored on ARRIVAL and must survive a
+#: COLD record phase: measured 2026-11-22 on this box, the first capture in a process
+#: reached the join with `arrival_age = 123.6 s`. A window below that is already spent
+#: when the join starts, so the ACK defers and a pre-existing in-budget assertion reds.
+_CAPTURE_ACK_WINDOW_S = 300.0
+
+
+@pytest.fixture(autouse=True)
+def _capture_ack_window_is_deterministic(monkeypatch):
+    """#14232: the suite pins the IN-BUDGET capture, never the deferral.
+
+    The handler joins the extraction for at most ``_CAPTURE_ACK_DEADLINE_S``
+    (0.5 s in production, anchored on arrival and clamped to half the transport
+    bound) and answers with the
+    async `accepted` receipt when the join misses. Whether the join misses on a
+    given run is a question about MACHINE LOAD — the offline `MockModel` seam's
+    whole capture measured 0.008 s to 0.95 s on one host depending on the test
+    that preceded it — so leaving the production window in place would make every
+    pre-existing "the POST body reports what was extracted" assertion a wall-clock
+    race. `#5049` rule 1 forbids exactly that: a deadline expiry may not produce a
+    verdict about the code under test.
+
+    So the window is opened for the whole suite AND the clamp is opened with it
+    (`_capture_ack_ceiling_s` is overridden below), so the join is genuinely
+    unbounded here. Both halves are load-bearing: opening only the window, as an
+    earlier cut of this fixture did at 30 s, left the production clamp
+    `min(30.0, _TRANSPORT_WAIT_BOUND_S / 2.0)` = **5 s** in force, which is shorter
+    than a cold `build_master_list` (~12 s; measured), so the rows this fixture
+    exists to protect still raced a deadline on a cold shard — review round 5. The
+    deferral is exercised WHERE IT IS THE PROPERTY — `tests/test_14232_ingest_ack_split.py`
+    commutes this same value to 0 for the ack-path tests. Nothing in the product
+    reads this constant differently; it is the test substrate that must not race.
+
+    ⛔ THE WINDOW MUST COVER THE **RECORD** PHASE, not only the extraction. The
+    grace is anchored on ARRIVAL (`_capture_ack_grace_s`), so by the time the join
+    is reached the record phase has already spent part of it — and a COLD one is
+    expensive: measured on this box 2026-11-22, the first capture in a process had
+    `arrival_age = 123.6 s` at the join, which is a spent window at ANY deadline
+    below that and defers the ACK. That is how
+    `test_hosted_api.py::TestSessionCapture::test_capture_session_returns_expected_shape`
+    (a pre-existing row asserting the in-budget receipt) reds — measured RED
+    identically with the pre-change 5 s clamp and with 30 s, so it was never the
+    clamp alone. `_CAPTURE_ACK_WINDOW_S` therefore carries a cold-start margin.
+    """
+    module = sys.modules.get("tortoise.hosted_api")
+    if module is not None:
+        monkeypatch.setattr(module, "_CAPTURE_ACK_DEADLINE_S",
+                            _CAPTURE_ACK_WINDOW_S)
+        # ⛔ THE CLAMP IS OPENED WITH THE WINDOW, or the sentence above is false.
+        # The production clamp is `min(window, half the transport bound)`, i.e.
+        # `min(300.0, 5.0) = 5.0` — five seconds of wall clock in front of every
+        # "the POST body reports what was extracted" assertion in the suite. The
+        # seam is ONE function so this stays a single override, and it reads the
+        # LIVE deadline so a row that pins the deadline itself (`_force_join`) still
+        # gets the value it pinned rather than this fixture's window.
+        monkeypatch.setattr(module, "_capture_ack_ceiling_s",
+                            lambda: module._CAPTURE_ACK_DEADLINE_S)
+        # A tail left pending by a torn-down loop can never run again (its loop is
+        # gone), so holding a strong reference to it only makes the registry lie
+        # about what is live.
+        module._CAPTURE_TAIL_TASKS.clear()
+    yield
+    if module is not None:
+        module._CAPTURE_TAIL_TASKS.clear()
+
 
 @pytest.fixture(autouse=True)
 def _process_global_isolation(monkeypatch):
@@ -2862,6 +3089,28 @@ def _operator_alert_isolation(monkeypatch):
     # case — nothing an individual test dispatched is still running when it ends.
     assert oa.join_operator_alerts(timeout=5.0) == 0, (
         "operator-alert pool did not drain")
+
+
+@pytest.fixture(autouse=True)
+def _abuse_alert_delivery_isolation():
+    """Clear the abuse notification delivery ledger between tests (#14407).
+
+    ``notify._delivery`` is a PROCESS-wide bound: one message per
+    ``(kind, subject)`` per window (24h for an incident class, 6h for an
+    activity digest). Left shared, the first test to notify ``abuse_flag`` for
+    ``t1`` would silently swallow an unrelated test's expected message — a
+    latent cross-test collision rather than anything a test asked for, exactly
+    the hazard the #3968 ``MemoryStorage`` singleton taught on the storage side.
+
+    No test asserts the pre-bound behaviour by ACCIDENT: a test that means to
+    pin the bound resets the ledger itself and drives its own clock (see
+    ``tests/test_14407_alert_delivery.py``).
+    """
+    import tortoise.notify as notify
+
+    notify.reset_abuse_delivery_for_tests()
+    yield
+    notify.reset_abuse_delivery_for_tests()
 
 
 @pytest.fixture

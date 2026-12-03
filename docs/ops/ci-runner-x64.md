@@ -22,10 +22,10 @@ Every pool-eligible job in this repo asks for a **label**, never an architecture
 
 | `runs-on:` | count | who claims it |
 | --- | --- | --- |
-| `ubuntu-latest` | 78 | GitHub-hosted **and** (while the fallback is engaged) the self-hosted pool — was 76 until `release-artifact-canary` added its `canary` + `report` jobs (#12422, which did not re-derive this row: 78), then the `consent-key-drift` scheduled job (#12464), then `cypher-diff.yml`'s `differential` job (#13098), and now `closes-coherence.yml`'s `closes-coherence` and `redis-guard.yml`'s `redis-guard` have LEFT this row for the fleet's x64 pool (#13596, departures 3 and 4 below) |
+| `ubuntu-latest` | 78 | GitHub-hosted **and** (while the fallback is engaged) the self-hosted pool — was 76 until `release-artifact-canary` added its `canary` + `report` jobs (#12422, which did not re-derive this row: 78), then the `consent-key-drift` scheduled job (#12464), then `cypher-diff.yml`'s `differential` job (#13098), and now `closes-coherence.yml`'s `closes-coherence` and `redis-guard.yml`'s `redis-guard` have LEFT this row for the fleet's x64 pool (#13596, departures 3 and 4 below), `test-graph-reaper.yml`'s `reap` job ADDED one (#14559: the empty-test-graph reaper's schedule), `fly-secret-declaration-drift.yml`'s `report` job ADDED one more (#14585: the hourly read-only drift report, which did not re-derive this row either — it left the page at 79 against a measured 80 — and `sweep` is the resolve body INSIDE that job, not a job id; measured at this head: the file's only job key is `report`, `:187`), and `publish-selfhost.yml`'s `build-and-publish` + `smoke` have LEFT it too (#14733, departure 5 below: the image they build and run is single-platform, so an `ubuntu-latest` landing on the ARM64 side published — or tried to run — an image of the wrong architecture). That workflow contributes TWO pre-strip lines against ONE job — its job's `runs-on:` plus the single whole-line comment below it that quotes the label — which is why the `N / M` figure below moves by two while this row moved by one. (`fly-secret-declaration-drift.yml` is that case; `publish-selfhost.yml`'s departure below contributes two pre-strip lines against TWO jobs — one `runs-on:` each, no label-quoting comment — so both figures fell by two with it) |
 | `ubuntu-24.04` | 10 | **GitHub-hosted, plus — as a temporary mitigation since 2026-10-29 — the self-hosted pool.** Pinned to hosted on purpose (#6897/#7867); the pin deadlocks while hosted is unavailable, so the pool now claims it too (see the label contract). |
 
-Counts are JOBS (not files), re-measured 2026-11-18 at this head (`yaml.safe_load` each workflow,
+Counts are JOBS (not files), re-measured 2026-12-02 at this head (`yaml.safe_load` each workflow,
 count each job's `runs-on`): **78 / 10** — the label classes `--status`'s `label-coverage` block
 measures, though that block reports RUNNER counts per label, not job counts: measured on the live
 pool on 2026-10-29 it printed `ubuntu-24.04 = 7 of 7
@@ -33,11 +33,11 @@ online runner(s)` (a bare version pin is measured against the x64 sub-pool, its 
 and only ONLINE runners are counted — an offline runner cannot be handed a job) and
 `ubuntu-latest = 0 of 12 online runner(s)` (a report — the gate is simply not routing that label
 here). ⛔ On THIS tree that block refuses instead — `exit 4` and NO row — because one job has no
-static label set at all (see *Verify it*); it counted 88 / 13 before it stripped whole-line
-comments. Both rows count only jobs whose `runs-on` names a single `ubuntu-*` label, so FOUR jobs
-here are in neither — `python-ci.yml`'s `test` (`${{ fromJSON(matrix.runner) }}`, the refusal below),
-`ci.yml`'s `repo-harnesses` (the #10237 canary), plus the two #13596 housekeeping pins
-(`closes-coherence.yml`, `redis-guard.yml`) — none of whose `runs-on` names an `ubuntu-*` label; `--status` reads every documented `runs-on` form (scalar, array, block
+static label set at all (see *Verify it*); it counted 89 / 13 before it stripped whole-line
+comments. Both rows count only jobs whose `runs-on` names a single `ubuntu-*` label, so SIX jobs
+here whose `runs-on:` names no `ubuntu-*` label are in neither — `python-ci.yml`'s `test` (`${{ fromJSON(matrix.runner) }}`, the refusal below),
+`ci.yml`'s `repo-harnesses` (the #10237 canary), the two #13596 housekeeping pins
+(`closes-coherence.yml`, `redis-guard.yml`), and the two #14733 selfhost pins (`publish-selfhost.yml`) — none of whose `runs-on` names an `ubuntu-*` label; `--status` reads every documented `runs-on` form (scalar, array, block
 sequence, and a `group:`/`labels:` mapping) and refuses with `exit 4` rather than guess on an
 expression it cannot resolve to a static label set — including when the expression is only ONE
 member of a list that otherwise parses, since a parsed sibling must not answer for an unparsed
@@ -47,34 +47,34 @@ refusal is a **content** test, not a prefix one: the expression may be the whole
 a label (`ubuntu-24.04-${{ matrix.arch }}`), and a token this parser cannot carry as one static
 label — a space-bearing scalar, or a YAML alias (`runs-on: *pool`) — is refused for the same
 reason: the `runs-on:` has no static label set, so there is nothing to verdict. The `ubuntu-latest`
-row was previously written as 83 against a measured 79, so treat both rows as a dated measurement
+row was previously written as 83 against a then-measured 79, so treat both rows as a dated measurement
 and re-derive them rather than trusting the numbers.
 
 The architecture labels are **derived by GitHub from the host at registration** and cannot be
 set by hand: the ARM64 VMs register `self-hosted, Linux, ARM64, self-hosted-arm64, ubuntu-latest`,
 and this box registers `self-hosted, Linux, X64, self-hosted-x64, ubuntu-latest`. So:
 
-- `ARM64`/`X64` are **ornaments in DEFAULT routing** — exactly three jobs in the default tree name
-  one (`ci.yml`'s `repo-harnesses`, the #10237 canary below, and the two #13596 housekeeping pins
-  `closes-coherence` + `redis-guard`), and nothing else in the tree is class-sensitive today.
+- `ARM64`/`X64` are **ornaments in DEFAULT routing** — exactly five jobs in the default tree name
+  one (`ci.yml`'s `repo-harnesses`, the #10237 canary below, the two #13596 housekeeping pins
+  `closes-coherence` + `redis-guard`, and the two #14733 selfhost pins `build-and-publish` + `smoke` — departure 5 below), and nothing else in the tree is class-sensitive today.
   They are NOT unroutable: labels match cumulatively and a custom label routes on its own (that is
   how `ubuntu-latest` reaches the pool, next bullet), so a bare `runs-on: self-hosted-x64` DOES
   select this box. What the repo refuses **as a default** is not a spelling but a CLASS — any
   POOL-ONLY label: `self-hosted`, and equally the bare custom `self-hosted-x64` above, since no
   GitHub-hosted runner carries either. The `test-slow` pin's
-  header in `.github/workflows/python-ci.yml:2181` is "Do NOT change it back to `ubuntu-latest`, and
+  header in `.github/workflows/python-ci.yml:2187` is "Do NOT change it back to `ubuntu-latest`, and
   never to `self-hosted`", and the reason is recorded at `:2151-2181` — a `self-hosted` pin removes
   the GitHub-hosted half of the race, so during a hosted outage the required leg WAITS and "the
   aggregate stays pending — not answered yet" instead of being answered by the pool.
-  **Four departures are recorded below** — `CI_SHARD_ROUTING=pool-split` names
-  `[self-hosted, self-hosted-x64]` on the ODD rows (OPT-IN), the #10237 canary pins it by DEFAULT on a non-required job, and the two #13596 housekeeping pins do the same on non-required legs (all carry `OVERRIDES:` + outage-wait exposure).
+  **Five departures are recorded below** — `CI_SHARD_ROUTING=pool-split` names
+  `[self-hosted, self-hosted-x64]` on the ODD rows (OPT-IN), the #10237 canary pins it by DEFAULT on a non-required job, the two #13596 housekeeping pins do the same on non-required legs, and the #14733 selfhost pair does it because it is arch-coupled end to end (all carry `OVERRIDES:` + outage-wait exposure).
 - `ubuntu-latest` is a **custom label** on the pool. `scripts/ci_runner_gate.sh:289`
   (`fallback_on`) attaches it, `:292` (`fallback_off`) detaches it.
 - The ARM64-ness is an accident of the first runner's hardware (OrbStack VMs on an
   Apple-Silicon Mac — `mirror-images.yml:104` records `orbctl run -m pi-runner uname -m` →
-  `aarch64`). No workflow depends on an arm64 binary, container image, or wheel: the only
-  arch-sensitive job in the repo (`mirror-images`) copies a **manifest list** and is pinned to
-  a hosted label for an unrelated reason (a fresh egress IP).
+  `aarch64`). Arch-coupled jobs are NOT only `mirror-images` (a **manifest list** copy, pinned to a
+  hosted label for a fresh egress IP): `publish-selfhost.yml`'s `build-and-publish` + `smoke` BUILD
+  and RUN a single-platform image — pinned to the x64 pool (#14733, departure 5 below).
 
 **Contradiction test.** The recorded decision is that the local pool is **fallback-only**
 (`scripts/ci_runner_gate.sh:1-30`: jobs landing on local hardware compete with the agent fleet
@@ -796,20 +796,20 @@ belongs to). It drives the script as a subprocess in a hermetic env — a temp b
    follow-up, tracked by open **#10237** — and re-measuring (`--status`, then `gh api …/runners`) is
    still the way to know.
 2. **The pool is still the slower class for long legs.** These runners are not pinned off the
-   fast matrix (`test (a)…(i)`), so a 20m watchdog leg can still be killed here if this box
+   fast matrix (`test (a)…(k)`), so a 28m watchdog leg can still be killed here if this box
    turns out slower than hosted under load. That is the #6897 measurement, unchanged — and while hosted
    is unavailable the version-pinned legs are exactly the ones this pool now has to serve, at that
    measured risk. The rest of the fast matrix is unaffected.
 3. **`ubuntu-latest` remains ambiguous by design.** Any job asking for it can land on
    GitHub-hosted, an ARM64 runner, or one of these — that ambiguity is what the fallback is
    for, and why the legs that need a specific class are version-pinned.
-4. **The OPT-IN split (`CI_SHARD_ROUTING=pool-split`) makes the pool a PIN on 4 of 9 required legs,
-   and that exposure is deliberate but uncomfortable.** It is off by default and it is recorded in
+4. **The OPT-IN split (`CI_SHARD_ROUTING=pool-split`) makes the pool a PIN on 5 of 12 required legs,
+   and that exposure is deliberate but uncomfortable.** It is off as a DEFAULT and it is recorded in
    its own section, with an `OVERRIDES:` line (`→ The fast-matrix split is OPT-IN`). In one line:
-   under `pool-split`, `test (b)`, `(d)`, `(f)` and `(h)` name `[self-hosted, self-hosted-x64]`, so a
-   pool outage or a contended box holds those required checks **pending** rather than answering them
-   from GitHub-hosted — the exact trade the "any POOL-ONLY label" rule refuses, taken
-   deliberately for those four rows and nowhere else.
+   under `pool-split`, `test (b)`, `(d)`, `(f)`, `(h)` and `(j)` name `[self-hosted, self-hosted-x64]`,
+   so a pool outage or a contended box holds those required checks **pending** rather than answering
+   them from GitHub-hosted — the exact trade the "any POOL-ONLY label" rule refuses, taken
+   deliberately for those five rows and nowhere else. ⛔ It is LIVE in this repo: see the EOF record.
 5. **Two housekeeping jobs are POOL-ONLY pins too (#13596).** `closes-coherence` and `redis-guard`
    now name `[self-hosted, self-hosted-x64]` — neither is a required context, and both carry their
    own `OVERRIDES:` record with the three failure modes and the idling measurement (`→ Residual: the
@@ -895,8 +895,8 @@ The lever is carried by **both emitter STEPS** on `python-ci.yml`'s `changes` jo
 (`--emit-push-matrix`, every event) and `split` (`--split`, tier-2 PRs, where its output OVERRIDES
 the push matrix) — and by nothing else. Scoped to ONE step the variable is silently absent on the
 other and the PR surface never splits (measured on head `3db8f7d78`, where only the push step
-carried it); `tests/test_ci_selection.py::test_the_opt_in_reaches_every_matrix_emitter_in_the_changes_job`
-discovers the emitters from their `run:` commands, so a third one cannot miss the lever either.
+carried it); `tests/test_ci_selection.py::test_the_changes_job_carries_no_job_scope_env` DISCOVERS
+the emitters from their `run:` commands and requires each to carry it, so a third cannot miss it.
 
 ⛔ **Not job scope, and that is a pin, not a preference.** An earlier cut of this lever sat on the
 `changes` JOB; that job also owns the capstone pre-registration gate step, and
@@ -907,20 +907,20 @@ Measured at head `3eaf43fda`, job scope returned one `ci_ordering_half_violation
 a REQUIRED fast shard (run `41002293616`, `test (e)`). `tests/test_ci_selection.py::test_the_changes_job_carries_no_job_scope_env`
 now forbids the job-scope form, so "put it back on the job" is a red check, not a simplification.
 
-### Residual: under `pool-split` the pool is a PIN on 4 of 9 required legs
+### Residual: under `pool-split` the pool is a PIN on 5 of 12 required legs
 
 **OVERRIDES:** the "any POOL-ONLY label" rule recorded above — `pool-split` names
-`[self-hosted, self-hosted-x64]` on the odd rows (`test (b)`, `(d)`, `(f)`, `(h)`), because a mode
-whose odd rows still raced for a hosted label would not route at all; the departure is OPT-IN, off by
-default, and its cost is stated here rather than inherited silently.
+`[self-hosted, self-hosted-x64]` on the odd rows (`test (b)`, `(d)`, `(f)`, `(h)`, `(j)`), because a mode
+whose odd rows still raced for a hosted label would not route at all; the departure is OPT-IN, off as a
+DEFAULT — ⛔ but ENGAGED here (`CI_SHARD_ROUTING=pool-split`, 2026-11-18), so its cost is LIVE; EOF record.
 
 Label matching is cumulative — a runner must carry EVERY label named in `runs-on` — so the pair
 `[self-hosted, self-hosted-x64]` matches only these x64 runners, which carry both; a bare
 `self-hosted-x64` would select them too. What that costs is exactly the trade the rule refuses:
 
-- **No hosted half on those four legs.** With the gate in `fallback_off` (the normal state on a
+- **No hosted half on those five legs.** With the gate in `fallback_off` (the normal state on a
   healthy day), or the box simply down, a `self-hosted` pin does not degrade to anything — it
-  WAITS. `test (b)`, `(d)`, `(f)`, `(h)` sit `queued`/`pending` with no GitHub-hosted runner able to
+  WAITS. `test (b)`, `(d)`, `(f)`, `(h)`, `(j)` sit `queued`/`pending` with no hosted runner able to
   answer them, so `python-ci-gate` stays pending and the PR does not merge until the pool is back.
   This is what turns "the pool is slower" (residual 2 above) into "the gate is blocked": measured
   2026-10-27..30, three pool legs were killed at their own watchdogs while hosted legs finished in
@@ -928,7 +928,7 @@ Label matching is cumulative — a runner must carry EVERY label named in `runs-
 - **The even rows keep the opposite residual.** `ubuntu-latest` is answered by GitHub-hosted *or* by
   the pool while the gate carries the fallback label, so a pool runner can take an even shard:
   `test (i)` — the canary — was taken by `pi-runner-vm-5` (ARM64) and killed at 32 m 12 s in run
-  `40986603502`. Neither half is class-safe in either mode; that is why the split is off.
+  `40986603502`. Neither half is class-safe in either mode; that is why the split's DEFAULT is off.
 
 Changing the DEFAULT is a decision, and its home is #6897: it needs idle pool capacity at schedule
 time **and** a pool job wall within ~1.2x hosted on these rows, neither of which the runs above
@@ -972,7 +972,7 @@ Why it was taken: `ubuntu-latest` is answered by **0 of the pool's 12 runners** 
 and job queue waits in run `41320964047` were 15.3, 17.8, 19.0, 25.5, 33.7, 34.5, 37.6 and 39.0
 **minutes** while 10 of 12 pool runners sat idle. The required legs cannot absorb that fix: a
 `self-hosted` pin on them removes the GitHub-hosted half of the race, which the refusal recorded at
-`python-ci.yml:2181` and above forbids.
+`python-ci.yml:2187` and above forbids.
 
 The residual recorded there is a WAIT, which is only one of its two modes — both measured on this
 job itself:
@@ -986,17 +986,17 @@ job itself:
   self-hosted runner lost communication with the server"*. The zero-step count is the
   discriminator: none of the job's own steps ran, so none of them caused it. Re-run before
   investigating a harness — a red here READS as a harness defect, which is #9018's misdiagnosis one
-  layer up. Absence from the required aggregate's `needs:` (`python-ci.yml:5551`) buys no landing:
+  layer up. Absence from the required aggregate's `needs:` (`python-ci.yml:5620`) buys no landing:
   the rail blocks on any red on the PR's tree, so this one costs a re-run.
 
 ⛔ **Do not copy this pin onto a required leg.** The override is scoped to NON-REQUIRED jobs whose red
 costs a re-run before that head can land — `repo-harnesses` here, and the two #13596 housekeeping
 pins recorded in *Residual: the two #13596 housekeeping pins* below. A required leg's red also
 reddens the aggregate, which is why
-no required leg is pinned **by default**: the one exception is `pool-split`, which pins the ODD rows
-of a REQUIRED shard (`test (b)`, `(d)`, `(f)`, `(h)`), is OPT-IN and off by default, and records its
-own cost under its `OVERRIDES:` block above (`:910-927`). It bypasses the label attachment
-`scripts/ci_runner_gate.sh` performs, so it has no hosted fallback at all.
+no required leg is pinned **by default**: the one exception is `pool-split`, which is OPT-IN, pins
+the ODD rows of a REQUIRED shard (`test (b)`, `(d)`, `(f)`, `(h)`, `(j)`), and records its own cost
+under its `OVERRIDES:` block above (`:910-935`). It bypasses the label attachment
+`scripts/ci_runner_gate.sh` performs, so it has no hosted fallback at all — see the EOF record.
 
 ### Scope of the #10237 canary's proof — scheduling only; the ask's proof list is NOT discharged
 
@@ -1015,10 +1015,10 @@ docker, no `uv`, no pytest, no DB, and they make no network calls themselves. So
   `actions/setup-python` fetches a toolchain when the tool cache has none and the guard checkout
   fetches from GitHub — "needs no network" is true of the HARNESSES, not of the job.
 
-It does **NOT** discharge ask 1's proof list (docker / image pull / `uv sync` / a real test file
-green). Ask 2 — *"Only then the five `python-ci-gate` legs"* — rests on that proof list, so its
-precondition is deliberately **unmet**: no required leg is pinned to the pool, and this canary's
-green is not licence to move one.
+It does **NOT** discharge the proof list on the CANARY (docker / image pull / `uv sync` / a real test
+file green) — but that list is no longer met only by hope: it is MEASURED GREEN on pool hardware at
+the job class the required legs run in, and required legs ARE on the pool (the split is engaged), so
+"no required leg is pinned to the pool" was true when written and is FALSE now — see the EOF record.
 
 Two further facts measured on the canary, so the next author copies the right premise:
 
@@ -1093,6 +1093,89 @@ repair, one layer up. ⛔ Its limit, stated so it is not over-read: it checks th
 job are BOTH NAMED in some departure record, not that the record attributed them correctly (the
 page could swap the two jobs between their files and stay green). Attribution is the reviewer's
 job; the guard's job is that an unrecorded pin cannot land silently.
+
+### Residual: the #14733 selfhost publish + smoke pins are POOL-ONLY — departure 5
+
+**OVERRIDES:** the "any POOL-ONLY label" rule recorded above — `publish-selfhost.yml`'s
+`build-and-publish` job and its `smoke` job now read `runs-on: [self-hosted, self-hosted-x64]`
+(#14733), because the artifact they build and run is published **single-platform**
+(`platforms: linux/amd64`, pinned in the same change) and the label they used to name,
+`ubuntu-latest`, is answered by **both** architectures in this fleet. An arch-coupled pair cannot be
+split across a dice roll: the job that RUNS the image must be the architecture the job that BUILT it
+published for.
+
+Measured 2026-12-02 — three pushes, one workflow, the same file each time:
+
+| push | `build-and-publish` ran on | published | `smoke` ran on | verdict |
+| --- | --- | --- | --- | --- |
+| `94d9d7c3f3d3` | `pi-runner-vm-5` (**aarch64**) | arm64-only `:latest` | GitHub-hosted (x64) | **RED** — `no matching manifest for linux/amd64` |
+| `f0753381ca09` | GitHub-hosted (x64) | amd64-only `:latest` | GitHub-hosted (x64) | green |
+| `ace9ddaf9498` | GitHub-hosted (x64) | amd64-only `:latest` | `pi-runner-vm-6` (**aarch64**) | **RED** — `no matching manifest for linux/arm64/v8` |
+
+Both reds are the same coin landing twice, from opposite sides — and the tag's platform is whatever
+built last. Read at ~03:05Z on 2026-12-02, `:latest` was an OCI index (its own digest
+`f53c969c…`) holding exactly ONE platform manifest (`linux/amd64`, `c963ba2a…`) plus an attestation
+entry. It had been written by the amd64 push at `02:14:38Z`, which replaced the amd64 index
+`d8796fb3…` pushed at `00:45:10Z` — which had in turn replaced the **arm64-only** index `973ea32f…`
+the `pi-runner-vm-5` push wrote at `00:09:57Z`: three different indexes — two architectures, three
+commits — owned one tag in just over two hours. That is a **consumer** defect and not only a CI
+one: this workflow's own header says the tag exists "for the README quickstart", so a merge that
+built on the ARM64 pool published an image an amd64 user cannot pull — and the reverse. #14733
+scoped this class to `smoke` and declared `build-and-publish` "not affected" because it "neither
+pulls a platform-specific manifest"; that PREMISE is true and its VERDICT is not — a build that does
+not pull one still WRITES one, and the local build is precisely what tagged the wrong arch.
+
+What the pin costs, in the modes this page records. **No hosted half**: the pin names only pool
+labels, so while the x64 pool is down or those labels are detached, `build-and-publish` waits with
+no hosted half to race and `smoke` is never dispatched. ⛔ Price it exactly, because both directions
+are easy to overstate.
+
+- A **never-dispatched** `smoke` freezes NOTHING, and it is not a pending check: `admin-merge.sh`
+  reports the base's pending/absent surface as "CONTEXT ONLY: it never blocks", and
+  `tools/merge_throughput.py::base_blocking_reds` filters REDS only. The cost of a pool outage is the
+  loss of the verdict — the self-host publish path goes dark with nothing red to show for it.
+- A **red** `smoke` IS a code-measuring base red (`push` is not in `NON_CODE_EVENTS`), so every lane
+  is told it is a base red the PR must not certify without measuring — the loop actually observed on
+  2026-12-02 ("Base red(s) this PR has not measured: smoke"). It does not freeze main outright: 56
+  commits landed between the 2026-11-26 red and this change, and the rail deliberately still lands a
+  PR that REPAIRS a red base. #14733's "no commit has landed on `main` since" was true AT ITS FILING
+  (`2026-11-26T14:25Z`, ~90 minutes after that red); quote it as that filing-time observation, never
+  as a standing property.
+
+What the pin buys is not a smaller blast radius but an EARNED verdict: before it, `smoke` reddened on
+an ambient property (which runner won the label) that no operator action could fix — 3 of this
+workflow's last 50 runs failed on EXACTLY that mismatch (measured 2026-12-02; two more failed
+elsewhere: a pool-side `buildx`/`pip` timeout in `packaging-smoke` that skipped `smoke` entirely, and
+one `docker: invalid reference format`), and with the pair drawn independently from a pool two architectures answer, the
+conditional mismatch rate once BOTH halves land on pool hardware is about half. ⛔ It is NOT free
+either: `smoke` **pulls** the image, measured at **3.44 GB compressed** (~10 GB on disk, 15 layers)
+onto a pool runner whose sizing unit is 8 GB (`tools/install-ci-runner-x64.sh`,
+`DISK_PER_RUNNER_GB`); the daemon caches layers, so only a cold box pays the pull — and NOTHING in
+this tree prunes images (`tools/container_reaper.py` reaps containers only, and `docker system prune
+-a` is recorded there as never attempted), so the boxes accumulate them. Size the disks accordingly
+rather than assuming a reclaimer that does not exist.
+
+Why this is not the regression it resembles: it REMOVES the ARM64 leg instead of adding one. On the
+same image, `build-and-publish` took **~71 minutes** on `pi-runner-vm-5` (`22:58:24Z` start →
+`00:09:57Z` manifest push) against **~6 minutes** on a GitHub-hosted x64 runner (a ~9½-minute job) —
+so the heavy build
+no longer lands on the ARM64 pool at all, and no run can publish an image for an architecture its
+`smoke` cannot run.
+
+⛔ The alternative that needs NO pin is a MULTI-ARCH publish (`platforms: linux/amd64,linux/arm64`,
+with `docker/setup-qemu-action` for the emulated leg), which makes the tag arch-independent and lets
+`smoke` stay on `ubuntu-latest`. It is rejected **on measurement, not taste**: every code merge would add a second,
+EMULATED leg to an image whose native arm64 build already took ~71 minutes, and the queue is this
+fleet's binding constraint (the 8-hour waits recorded above). If that cost is ever paid down, this
+departure is the thing to revisit — the pin exists because single-platform publishing forces the
+pair onto one architecture, not because the pool is the preferred home for a docker build.
+
+**The audit rule this leaves behind** (the reason the pinned pair is not a one-off): *The finding*
+above used to say "No workflow depends on an arm64 binary, container image, or wheel" — TRUE while
+every job that publishes or runs such an image does so on ONE host it shares an architecture with
+(`packaging-smoke` builds and runs on the same runner, so the label cannot split it), and FALSE the
+moment the two halves are scheduled by a label two architectures answer. Audit a new arch-sensitive
+job against THAT shape, not against the absence of an `arm64` string in its `runs-on:`.
 
 ## A runner can be ONLINE, IDLE and serve NOTHING — the wedged work dir
 
@@ -1271,3 +1354,94 @@ MemoryMax=8G
 Knobs (all validated at startup; a value systemd would silently drop is REFUSED): `CI_RUNNER_RESTART_SEC`
 (30s), `CI_RUNNER_START_LIMIT_INTERVAL` (1h), `CI_RUNNER_START_LIMIT_BURST` (20),
 `CI_RUNNER_MEM_MAX_FACTOR` (4).
+
+## Measured 2026-11-27 — `pool-split` is LIVE, and #10237's ask-1 capability list is discharged
+
+Appended at EOF on purpose: this page's cited `:NNN` references are read by name, so the corrections
+in the body above keep their line count and any NEW record lands here.
+
+### The state that is RUNNING, not the state the page describes
+
+`CI_SHARD_ROUTING` is a repo variable, so nothing in this checkout can read it — the tree can state
+the DEFAULT only. Measured 2026-11-27T09:0xZ:
+
+```text
+$ gh api repos/daniel-ospina/tortoise/actions/variables \
+    --jq '.variables[]|"\(.name)=\(.value)  set \(.created_at)"'
+CI_SHARD_ROUTING=pool-split  set 2026-11-18T16:41:44Z
+```
+
+So the split is **engaged**, and the `test` job's own matrix shows it — five required fast shards ask
+for `[self-hosted, self-hosted-x64]` and seven for `ubuntu-latest`:
+
+```text
+run 45969747799 — every job of the run, grouped by the label class it asked for
+  5x self-hosted,self-hosted-x64 -> in_progress=2 queued=3      test (b) (d) (f) (h) (j)
+  7x ubuntu-24.04               -> completed=5 in_progress=2
+ 16x ubuntu-latest              -> completed=11 in_progress=1 queued=4
+```
+
+Every sentence above that says "off by default", "4 of 9", or "no required leg is pinned to the
+pool" describes the SHIP state and the shard set as it stood at 9 shards. Both moved without the
+prose moving with them: the variable was set 2026-11-18, and `config/ci-surfaces.yml::fast_shards`
+is now **12**, which silently added `test (j)` to the pool-routed set — the departure-count drift this
+page has been corrected for once already (#13596), one layer over.
+`tests/test_ci_runner_x64_install.py::test_the_pool_split_rows_are_counted_and_named_in_the_departure_record`
+now derives the pool-routed set from the real selector (`fast_matrix_include(..., routing="pool-split")`)
+and reds when the record disagrees, which is why "4 of 9" above reads "5 of 12".
+
+### Ask 1's capability list — MEASURED GREEN on pool hardware
+
+Ask 1 of #10237 waits for *"docker available, the FalkorDB image pullable, `uv sync --extra
+embeddings --extra parity` working, and a representative test file green"*, taken on a NON-required
+canary. The canary (`repo-harnesses`) can discharge SCHEDULING only — it runs stubbed shell harnesses
+with no docker, no `uv`, no pytest, no DB. The capability list itself is measured on the class the
+required legs actually run in, and it is green:
+
+`test (b)` — job `140402179039` (run `45967751519`), runner **`pi-runner-x64-6`**, labels
+`["self-hosted", "self-hosted-x64"]`, `conclusion: success`, 18 m 50 s:
+
+| proof item | evidence in that job's own log |
+| --- | --- |
+| docker available | `#6673 starting passworded service from falkordb/falkordb-server:v4.20.6` — a container was started on the box |
+| FalkorDB image pullable | `#6673 image falkordb/falkordb-server:v4.20.6 already present locally (requested …)` → `#6673 provisioned …` |
+| `uv sync` incl. the extras | step `Install package + test extras` = **success** |
+| a representative test file green | `= 4280 passed, 85 skipped, 1 xfailed, 16 warnings, 241 subtests passed in 965.72s (0:16:05) =` |
+
+The live-FalkorDB guard also ran and passed (`Skip-fail guard: live-FalkorDB tests must run, never
+skip (#1436)` = success). That step is what makes this a GREEN and not an empty one: it reds if the
+DB is absent and the DB-backed tests skipped silently.
+
+### ⛔ The residual this does NOT close: capability is not headroom
+
+Three pool legs completed green in the same hour, each cited with the run it actually ran in — `test (b)` on
+`pi-runner-x64-6` (run `45967751519`) and `test (d)` on `pi-runner-c5-x64-3` (run `45964954107`), `test (b)`
+on `pi-runner-c5-x64-4` (run `45964252900`) — and **one was killed at its own watchdog with ZERO test failures**:
+
+```text
+job 140392397172  test (b)  pi-runner-cell3-x64-1  conclusion: failure
+  WATCHDOG: pytest killed after 28m (3856 passed, 0 failed, 0 errored so far)
+  runner class 'self-hosted' (pi-runner-cell3-x64-1/Linux-X64)
+```
+
+28 m was that shard's committed budget — `WATCHDOG_HEADROOM` 2.0x its estimate, above the 19 m
+floor — and every one of the twelve fast rows currently derives **27 m** (11 rows at 28 m when that kill was recorded). The same shard finished in
+**16 m 05 s of pytest** on `pi-runner-x64-6`, so this is not the class: it is ONE box taking about
+twice as long under load, killed at 88% of its population.
+
+The budget is per-SHARD and class-blind by construction (`tools/ci_selection.py::shard_watchdog_minutes()`
+takes the estimate and nothing else), and the repair is deliberately NOT a bigger budget: sizing for
+the slowest box needs >55 m (`WATCHDOG_CEILING_MIN`) on a required leg, and a budget built for the
+slowest class would also let a genuinely hung HOSTED leg hold the aggregate red for 55 m — the
+regression #6135/#6145 exists to prevent. The leg names its own class and its own kill, so the red is
+attributable rather than silent; what it is not is free, because the rail merges with `--admin` and
+any red on the PR's tree blocks that head until it is re-run.
+
+⚠️ **The live engagement is itself an unrecorded adoption, and this page does not ratify it.** The only
+recorded decision on this departure is #6897 (2026-10-30): *"Making the pool a primary class for those
+legs is still **this issue's decision** … it is not a side effect of #10186, which ships the split off."*
+The variable measured above (`CI_SHARD_ROUTING=pool-split`, 2026-11-18) **is** that adoption already
+running in production, and the 28 m kill recorded in this section is #6897's own precondition — "a pool
+job wall within ~1.2× hosted on these rows" — coming out unmet. So the engagement is a state this page
+*records* because it is live and its cost is real; the decision that would authorise it belongs to issue #6897, and the measurement is relayed there
+(2026-11-27) rather than assumed here.

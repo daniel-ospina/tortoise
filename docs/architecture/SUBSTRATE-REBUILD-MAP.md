@@ -209,7 +209,7 @@ each module, at `4f68a2aa7`): `fanout` **2** · `source_identity` **4** ·
 `extractor_v2.py:157` (`from . import vet_gate as _vet_gate`, a module-level
 import beside `value_gate`), which is what reaches
 `vet_gate.vet_candidates` at `extractor_v2.py:8464` (⛔ as-of the PIN — §5's numbers below are
-`measured_at_commit`'s by rule, while at HEAD the same call is `:14498`, so re-pointing this one names
+`measured_at_commit`'s by rule, while at HEAD the same call is `:14958`, so re-pointing this one names
 two heads in a single paragraph; `e87d8108c0` did exactly that, `#14183` final review). That importer is L3's
 declared family (§3), so the single inbound edge is inside one lane rather than
 across the dependency graph: a `vet_gate` interface change is L3's business.
@@ -254,12 +254,16 @@ none.
 `aboutDocument` **edge** is retargeted at `:Source` — that asymmetry is the
 whole fold, and it is why L1 and L2 could close. The retirement mechanism is a
 symbol pair this guard does check: the writers' retired-key allowlist
-`_DOC_RETIRED_KEYS` (`projection/entities.py:2343`, at this head — re-derived by
+`_DOC_RETIRED_KEYS` (`projection/entities.py:2379`, at this head — re-derived by
 `grep -nF '_DOC_RETIRED_KEYS: frozenset' tortoise/projection/entities.py`, which
 returns that one line; the sentence has followed the symbol through `2297` → `2313` →
 `2343` as `#13971`'s review round corrected the capture path's own docstring above and then
-added the restore-door residual there, and before that
-`2257`, a comment at that head, and `1584` at `4f68a2aa7`) and the graph migration
+added the restore-door residual there → `2363` (`#14596`) → `2379` (`#14567`), each of those
+two growing this module above the declaration, and before that
+`2257`, a comment at that head, and `1584` at `4f68a2aa7` — ⛔ and the reading is the
+`grep -nF` above, never the number beside it: this diff touches no line of that module,
+which `git diff --name-only origin/main...HEAD -- tortoise/projection/entities.py` prints
+as nothing) and the graph migration
 `relabel_legacy_documents` (`migrate_kinds.py:167`).
 
 **How to read a line pointer in this section:** the LINE NUMBERS from §5's
@@ -280,9 +284,9 @@ it ("at `4f68a2aa7`"). Without that sentence the conventions look like one, and 
 reader who re-derives the stale half concludes the live half is stale too.
 
 ⚠️ **The claim "`:Document` is not minted" is deliberately NOT regex-checked**,
-and the reason is measured: `:Document` occurs on **74** lines across **23**
-files under `tortoise/` (`git grep -n ':Document' -- tortoise/` → 74 lines,
-`git grep -l ':Document' -- tortoise/` → 23 files — the file count is not the line count).
+and the reason is measured: `:Document` occurs on **77** lines across **24**
+files under `tortoise/` (`git grep -n ':Document' -- tortoise/` → 77 lines,
+`git grep -l ':Document' -- tortoise/` → 24 files — the file count is not the line count).
 It was **55** across **17** when this was first measured at `4f68a2aa7`, and
 nine moves have since been made, one per workstream: the #10976
 census's own note on why node labels do not partition the node set
@@ -292,8 +296,8 @@ count, being a new file), #8447's ingest door (`tortoise/ingest.py`, the
 `tortoise/hosted_backup.py` — a file the population had not previously reached,
 carrying no `:Document` mention at `4f68a2aa7`, whose served-label bound added
 the pre-D10 dump/restore refusal and repair prose — #11682's BM25 corpus-join
-comment (`tortoise/search_engine.py:3508` — the counted `:Document` line; the block opens at
-`:3506`, one added line in an existing file, re-measured at this head because the
+comment (`tortoise/search_engine.py:3541` — the counted `:Document` line; the block opens at
+`:3539`, one added line in an existing file, re-measured at this head because the
 `:2107`/`:2109` this sentence used to carry was true only at `d06c001ff9` and had
 drifted since) — #12015's edge-vector prose, which added three lines to that same
 `hosted_backup.py` bound and one to `tortoise/cache_projection.py` (a file the
@@ -304,22 +308,22 @@ the two files this population had never reached: the KIND and STATUS rules that
 now say which layers carry a `status` family, and name the retired label where
 they say what does NOT (`live.KIND_PROPERTIES`' scope note, `kind_expression`'s
 docstring, and `_entity_label`'s record of why the local copy of the canonical
-map had to go) — measured at this head as `tortoise/live.py:1237,1247` and
+map had to go) — measured at this head as `tortoise/live.py:1371` and `:1381`, and
 `tortoise/why.py:200`. That move is the same kind as the five before it — prose that
 names the retired label in order to explain a rule about it — and it is the first
 one whose point is a WIDENING rather than a retirement. The seventh, #12434's `:Document`
-retirement prose in `tortoise/mcp_server.py:4543`, IS a retirement. The eighth
+retirement prose in `tortoise/mcp_server.py:4656`, IS a retirement. The eighth
 is #12915's (`#4282` Phase 2, lane B) `record_decision` docstring —
-`tortoise/sdk.py:37547` and `_file_human_approval`'s `:37589`, one line each in a file this population already
+`tortoise/sdk.py:38240` and `_file_human_approval`'s `:38282`, one line each in a file this population already
 reached (⛔ **the `:4382` and `:36687,36718` addresses this sentence carried are
-DELETED, re-measured at this head: `mcp_server.py:4448` is the `# prop named "error"
+DELETED, re-measured at this head: `mcp_server.py:4548` is the `# prop named "error"
 must not suppress the onboarding observation.` comment and the
-`:Document` retirement prose is at `:4543`; `sdk.py:37126` is a
-``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:37157`
+`:Document` retirement prose is at `:4656`; `sdk.py:37740` is a
+``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:37771`
 is `conds.append("o.label IS NULL")`, neither naming `:Document` — the two
-`:Document` docstring lines are `:37547` in `record_decision` (opening `:37527`;
-`:37545` is the `url of the document Source` line above it, which is what a re-measure by that
-phrase alone lands on) and `:37589` in `_file_human_approval` (opening `:37567`)**), whose
+`:Document` docstring lines are `:38240` in `record_decision` (opening `:38220`;
+`:38239` is the `:Source` line immediately above it) and `:38282` in `_file_human_approval`
+(opening `:38260`)**), whose
 `Args:` block for `artifact_id` says the artifact may be "the url of the document
 Source" and parenthesises the D10 rule ("a document is a ``:Source``, not a
 ``:Document`` node") because the retired label is what a reader arriving from the
@@ -330,7 +334,13 @@ module's opening paragraph names `:Object`/`:Subject`/`:Event`/`:Document`/`:Sou
 to say which labels the one derive-and-encode rule spans, i.e. prose that names
 the retired label to state a rule about it, in a file this population had not
 previously reached, so it lifts the FILE count as well as the line count
-(like #10976 and #11729 before it). All nine are the point
+(like #10976 and #11729 before it). The tenth is #14592's
+`tortoise/entity_reads.py`, the REST read layer: its `_RELATION_ENDPOINT_NAME`
+comment names the retired label to say why a bare `(:Document {id})` left behind
+by an interrupted `relabel_legacy_documents` must not answer a name from its
+stored `content` — prose that names the retired label to state a rule about it,
+in a file this population had not reached at all, so it lifts the FILE count too.
+All ten are the point
 rather than an accident: this population grows for good reasons, so the figure tracks the tree
 and not a past commit.
 `tests/test_substrate_map.py` re-derives both numbers over the **same**
@@ -340,7 +350,7 @@ of those lines is prose that *names the retired label* —
 a docstring, a comment, a printed message, or an RST literal in
 `migrate_kinds.py` describing the pre-D10 shape. A pattern loose enough to
 catch a mint also catches those,
-and one narrow enough to skip them (`\(\w*:Document`) still matches **nine**
+and one narrow enough to skip them (`\(\w*:Document`) still matches **eleven**
 lines — the RST literals in `migrate_kinds.py` (the pre-D10 shape comment and
 `relabel_legacy_documents`'s docstring), that same
 `cache_eviction.py:956` comment, and the `hosted_backup.py` ones (the
@@ -348,9 +358,13 @@ served-label declaration, the validator's docstring and `restore_backup`'s),
 which arrived with #11729, plus three more in that file from #12015's own
 docstring constants and comments — the unlabelled dump entry, and the composed
 remedy's two notes — each naming `MATCH (n:Document)` as the relabel walk's
-scope, which is the reason a label-less target may not be promised that repair.
-Those three match the narrow pattern by spelling, not by shape: a Cypher scope,
-not an RST literal. The exception is still an exception, so the exclusion
+scope, which is the reason a label-less target may not be promised that repair,
+plus #14592's two: `entity_reads.py`'s note on a bare `(:Document {id})` left by
+an interrupted relabel, and `hosted_api.py`'s on the `(:Document:Source)` shape
+that interrupt produces.
+The #12015 three match the narrow pattern by spelling, not by shape: a Cypher
+scope, not an RST literal. #14592's two are prose as well — a node shape quoted in
+a comment and in a docstring — so the exclusion argument is unchanged by them. The exception is still an exception, so the exclusion
 argument stands; a guard carrying a hand-maintained allowlist of docstrings is a
 guard nobody can trust, so the label claim stays evidence recorded here rather
 than a check that would have to be argued with.

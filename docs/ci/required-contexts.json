@@ -378,6 +378,12 @@
         "queue-health"
       ]
     ],
+    "reap": [
+      [
+        "test-graph-reaper.yml",
+        "reap"
+      ]
+    ],
     "reconcile": [
       [
         "e2e-live-reconcile.yml",
@@ -427,6 +433,10 @@
       ]
     ],
     "report": [
+      [
+        "fly-secret-declaration-drift.yml",
+        "report"
+      ],
       [
         "release-artifact-canary.yml",
         "report"
@@ -557,7 +567,7 @@
       ]
     ]
   },
-  "gate_digest": "40ce94e0f2d6ae69884ebb6435651072f212d13f5ff3cb422c0a6d43a161359c",
+  "gate_digest": "5cb62cd56cec8819f8843188e0aa365a90ebf9ab055b5aeeb9ac1e63d4866576",
   "live_checked_at": "2026-09-29T02:35:26Z",
   "live_observed_contexts": [
     "ai-review-gate",
@@ -581,5 +591,5 @@
     "test-isolation"
   ],
   "settings_home_consistent": false,
-  "verified_at": "2026-11-17T08:01:20Z"
+  "verified_at": "2026-11-24T22:25:44Z"
 }

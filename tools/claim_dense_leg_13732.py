@@ -2043,7 +2043,7 @@ def run_measurement(args: argparse.Namespace) -> int:
         # reads" is only HALF of arming (#13839 review, finding 1). The write
         # seam's predicate asks the DSN question with NO ARGUMENT —
         # `record_writer._live_write_verdict` reads `record_dsn()`, i.e. the
-        # ENVIRONMENT (tortoise/record_writer.py:2754-2759) — so a `--dsn`-only run
+        # ENVIRONMENT (`record_writer.record_dsn` on the ENVIRONMENT) — so a `--dsn`-only run
         # armed every READ (`record_vector.coverage(record_dsn=dsn)`,
         # `record_population_vectors(..., dsn)`) while `live_write.write` answered
         # "unarmed": nothing written, no fold emitted, `record_armed: false` in the

@@ -29,7 +29,7 @@ multisets per type, and the verdict is:
 ⛔ **`covered` IS THE HARDER ANSWER TO REACH, ON PURPOSE.** Three things that
 would otherwise read as coverage are named deficits: a type the record carries
 under a DIFFERENT name (the hard-delete lane writes `PointRetracted` to the store
-and `EntityMutated` to the journal, `sdk.py:3801`) is reported as
+and `EntityMutated` to the journal, `sdk.py:3831`) is reported as
 ``mapped_types`` and makes the verdict ``not_covered``, because its row coverage
 is not comparable — the two payloads are different shapes; an EMPTY feed on
 either side produces **no verdict at all** (exit 2), never a vacuous ``covered``;
@@ -37,11 +37,11 @@ and a partial read produces **no verdict** rather than a verdict over the part i
 managed to read.
 
 ⛔ THE VERDICT IS NOT A LICENCE TO RE-POINT. Even at ``covered`` this verb cannot
-see the two refusals `#13083` §6.3 established from the code, which are properties
+see the two refusals `#13083` established from the code, which are properties
 of the PRODUCER and not of any tenant's data: `_emit_event` skips the journal
 entirely when a payload-only emit carries no `point`/`id`/`turns`
-(`sdk.py:16225-16226`), and the hard-delete lane deliberately writes `PointRetracted` to the store and
-`EntityMutated` to the journal (`sdk.py:3786-3801`, "two stores, one meaning
+(`sdk.py:16377-16378`), and the hard-delete lane deliberately writes `PointRetracted` to the store and
+`EntityMutated` to the journal (`sdk.py:3890-3912`, "two stores, one meaning
 each"). ``covered`` on a tenant therefore means "this tenant's history happens to
 be reproducible", never "the producers agree".
 
@@ -165,9 +165,9 @@ def _strip_noise(statement: str) -> str:
 #: plus the sites of the label-agnostic scan, which would therefore carry the label
 #: into (or drop it from) a new home.** ⚠️ The UNIT is the site, not the statement
 #: text (#14183 review round 11, verified): that scan's text occurs FOUR times in
-#: `hosted_backup.py` — the two restore decisions censused here (`:1333` pre-check,
-#: `:1534` node-count verification), the live read inside
-#: `_restore_into_temp_verify_swap` (`:3603`) and a docstring mention — and those
+#: `hosted_backup.py` — the two restore decisions censused here (`:1382` pre-check,
+#: `:1583` node-count verification), the live read inside
+#: `_restore_into_temp_verify_swap` (`:3652`) and a docstring mention — and those
 #: two rows pin the EXACT count in `occurrences`, so the third CODE occurrence is
 #: covered by that pin rather than by a row of its own.
 #:
@@ -200,7 +200,7 @@ def _strip_noise(statement: str) -> str:
 READERS: tuple[dict[str, Any], ...] = (
     {
         "file": "tortoise/event_store.py",
-        "line": "992",
+        "line": "1066",
         "reader": "read_after",
         "snippets": ("MATCH (e:GraphEvent) WHERE e.seq > $after",
                      "RETURN properties(e) ORDER BY e.seq ASC LIMIT $limit"),
@@ -213,7 +213,7 @@ READERS: tuple[dict[str, Any], ...] = (
     },
     {
         "file": "tortoise/event_store.py",
-        "line": "801",
+        "line": "813",
         "reader": "append_event (dedupe pre-check)",
         "snippets": ("MATCH (e:GraphEvent {event_id:$id}) RETURN count(e)",),
         "min_occurrences": 2,
@@ -225,7 +225,7 @@ READERS: tuple[dict[str, Any], ...] = (
     },
     {
         "file": "tortoise/event_store.py",
-        "line": "816",
+        "line": "828",
         "reader": "append_event (the write)",
         "snippets": ("CREATE (e:GraphEvent {seq:$seq, ts:$ts, type:$type, ",
                      "event_id:$event_id, payload:$payload})"),
@@ -280,7 +280,7 @@ READERS: tuple[dict[str, Any], ...] = (
     },
     {
         "file": "tortoise/event_store.py",
-        "line": "879",
+        "line": "953",
         "reader": "_event_row_exists",
         "snippets": ("MATCH (e:GraphEvent {event_id:$id}) RETURN count(e)",),
         "min_occurrences": 2,
@@ -292,7 +292,7 @@ READERS: tuple[dict[str, Any], ...] = (
     },
     {
         "file": "tortoise/event_store.py",
-        "line": "1029",
+        "line": "1191",
         "reader": "purge_expired",
         "snippets": ("MATCH (n:GraphEvent) WHERE n.ts < $cutoff",
                      "WITH n LIMIT 10000 DETACH DELETE n RETURN count(*)"),
@@ -302,7 +302,7 @@ READERS: tuple[dict[str, Any], ...] = (
     },
     {
         "file": "tortoise/event_store.py",
-        "line": "1043",
+        "line": "1205",
         "reader": "purge_overflow (count)",
         "snippets": ("MATCH (n:GraphEvent) RETURN count(n)",),
         "needs": "a whole-label count",
@@ -311,7 +311,7 @@ READERS: tuple[dict[str, Any], ...] = (
     },
     {
         "file": "tortoise/event_store.py",
-        "line": "1053",
+        "line": "1215",
         "reader": "purge_overflow (delete)",
         "snippets": ("MATCH (n:GraphEvent) WITH n ORDER BY n.seq ASC LIMIT $overflow",
                      "DETACH DELETE n RETURN count(*)"),
@@ -322,26 +322,27 @@ READERS: tuple[dict[str, Any], ...] = (
     {
         "file": "tortoise/event_store.py",
         "line": "645",
-        "reader": "capture_watermark",
+        "reader": "reestablish_watermark",
         "snippets": ("MATCH (e:GraphEvent) RETURN max(e.seq), min(e.seq)",),
         "needs": "aggregate (max, min)",
         "class": "maintenance",
-        "why": "the pre-wipe capture; aggregates only.",
+        "why": "the POST-WIPE re-establishment (the pre-wipe capture reads `:GraphEventMeta`, not `:GraphEvent`); aggregates only.",
     },
     {
         "file": "tortoise/event_store.py",
-        "line": "1104",
+        "line": "1266",
         "reader": "_refresh_first_seq",
         "snippets": ("OPTIONAL MATCH (e:GraphEvent)",),
         "needs": "aggregate (min) computed inside an RMW on :GraphEventMeta",
         "class": "maintenance",
         "why": "the purge floor; note the RMW itself is on the SIBLING label and is "
-               "not this shape's reader (§2.7 of the audit draws that line).",
+               "not this shape's reader — a statement whose pattern names only a SIBLING "
+               "label is that label's reader, not this shape's.",
     },
     {
         "file": "tortoise/webhook_delivery.py",
         "line": "1049",
-        "reader": "_head_seq fallback",
+        "reader": "_events_head (the subscription head fallback)",
         "snippets": ("MATCH (e:GraphEvent) RETURN max(e.seq)",),
         "needs": "aggregate (max)",
         "class": "maintenance",
@@ -351,42 +352,42 @@ READERS: tuple[dict[str, Any], ...] = (
     {
         "file": "tortoise/hosted_backup.py",
         "line": "892",
-        "reader": "backup footprint",
+        "reader": "_restore_event_meta",
         "snippets": ("MATCH (e:GraphEvent) RETURN max(e.seq), min(e.seq)",),
         "needs": "aggregate (max, min)",
         "class": "maintenance",
-        "why": "reported beside the backup's other counts.",
+        "why": "written into the restored TEMP graph before the swap, beside the backup's other counts.",
     },
     {
         "file": "tortoise/hosted_backup.py",
-        "line": "1333",
+        "line": "1382",
         "reader": "whole-graph scan (restore's dirty-target pre-check)",
         "snippets": ("MATCH (n) RETURN labels(n), properties(n)",),
         "min_occurrences": 2,
         "occurrences": 4,
         "needs": "a full label-agnostic read of the target graph",
         "class": "maintenance",
-        "why": "this is `restore_graph`'s pre-check (`hosted_backup.py:1333`, inside "
-               "`def restore_graph` at `:1098`), NOT the export: it refuses a dirty target "
+        "why": "this is `restore_graph`'s pre-check (`hosted_backup.py:1382`, inside "
+               "`def restore_graph` at `:1147`), NOT the export: it refuses a dirty target "
                "before the rebuild, so a re-home must keep it reading every node whatever "
                "shape it carries. ⚠️ It is censused because the restore must decide what "
                "it does with a `:GraphEvent` node, not because it reads one. ⚠️ NEITHER "
                "EXPORT-SIDE READER IS IN THIS CENSUS: the paged dump's node statement is "
                "`_DUMP_NODE_PAGE_QUERY` (`hosted_backup.py:454`, consumed by `dump_graph` "
                "at `:647`), and the export endpoint's own whole-graph scan is "
-               "`hosted_api.py:33404` (`_export_graph_snapshot`; the `"
-               "\"GraphEvent\" in labels` branch is `:33420` and the append `:33428` — a "
+               "`hosted_api.py:37677` (`_export_graph_snapshot`; the `"
+               "\"GraphEvent\" in labels` branch is `:37707` and the append `:37715` — a "
                "SERVING reader under this census's own class rule, so the `serving: 1` "
                "count in this file excludes it). No row carries either (#14204). ⚠️ This "
-               "statement occurs FOUR times in `hosted_backup.py` — `:1333`, `:1534`, the "
-               "live read at `:3603` (`_restore_into_temp_verify_swap`) and a docstring "
-               "mention at `:3442` — and the exact count is pinned, so deleting any of "
+               "statement occurs FOUR times in `hosted_backup.py` — `:1382`, `:1583`, the "
+               "live read at `:3652` (`_restore_into_temp_verify_swap`) and a docstring "
+               "mention at `:3491` — and the exact count is pinned, so deleting any of "
                "them reds. What the pin cannot do is say WHICH occurrence a row addresses: "
                "the `line` is that address and nothing grades it.",
     },
     {
         "file": "tortoise/hosted_backup.py",
-        "line": "1534",
+        "line": "1583",
         "reader": "whole-graph scan (restore's node-count verification)",
         "snippets": ("MATCH (n) RETURN labels(n), properties(n)",),
         "min_occurrences": 2,
@@ -394,7 +395,7 @@ READERS: tuple[dict[str, Any], ...] = (
         "needs": "a full label-agnostic read of the graph",
         "class": "maintenance",
         "why": "the second restore-side scan (the restore's `actual_nodes` verification, "
-               "`hosted_backup.py:1533-1534`): "
+               "`hosted_backup.py:1582-1583`): "
                "the same statement shape as the line above, so both rows require two "
                "occurrences — see the residual noted on that row.",
     },
@@ -414,7 +415,7 @@ GRAPH_EVENT_TYPES = frozenset({
 #:
 #: ⛔ A MAPPED TYPE IS NOT COVERAGE. `PointRetracted` (store) and `EntityMutated`
 #: (journal) are the same removal announced to two surfaces with **different
-#: payload shapes** (`sdk.py:3786-3801`: *"Two stores, one meaning each"*), so the
+#: payload shapes** (`sdk.py:3890-3912`: *"Two stores, one meaning each"*), so the
 #: payload digests can never be compared across that pair. The mapping exists so
 #: the report says "the record carries this event under another name, and its ROW
 #: coverage is not comparable" instead of the false "the record has no such type",
@@ -451,10 +452,31 @@ class RecordUnavailable(RuntimeError):
 # ── the graph side ─────────────────────────────────────────────────────────
 
 def _graph_connection(uri: str):
+    """The graph-side handle, with the product's BOUNDED read policy (#3065/#8118).
+
+    ``falkordb.FalkorDB`` defaults ``socket_timeout=None`` and hands that to
+    redis-py explicitly, which OVERRIDES redis-py's own default — so a raw
+    client built without the kwarg is not "5s by default", it is UNBOUNDED.
+    Against a stalled engine (the #2969 defrag loop, #2838's MERGE lock) the
+    read parks in ``recv()`` forever: alive, 0% CPU, no error, no exit — on a
+    verb whose whole contract is "read the feed and produce a verdict".
+
+    ⛔ This site landed without the bound (#14164) and reddened
+    ``tests/test_bounded_raw_clients_3065.py``'s tool-surface guard, which is
+    the systemic half of #8118: the bound is not a product-package privilege,
+    and a new raw client in ``tools/`` must carry it BEFORE it ships. The
+    resolver, not a literal, so the package's knobs
+    (``TORTOISE_DB_SOCKET_TIMEOUT`` / ``TORTOISE_DB_SOCKET_CONNECT_TIMEOUT``)
+    reach this client too.
+    """
     from falkordb import FalkorDB
 
-    from tortoise.projection import _bounded_server_socket_kwargs as socket_kwargs
-    return FalkorDB.from_url(uri.replace("docker://", "redis://"), **socket_kwargs())
+    from tortoise.projection import _bounded_server_socket_kwargs
+
+    return FalkorDB.from_url(
+        uri.replace("docker://", "redis://"),
+        **_bounded_server_socket_kwargs(),
+    )
 
 
 def _known_graphs(db) -> list[str]:
@@ -717,7 +739,7 @@ def superset(graph_rows: list[dict[str, Any]],
     """The verdict: is the RECORD's row multiset a superset of the graph's?
 
     Per event type, because the two stores' vocabularies are allowed to differ
-    (`#13083` §6.3: `PointRetracted` on the graph side is `EntityMutated` in the
+    (`#13083`: `PointRetracted` on the graph side is `EntityMutated` in the
     journal) and a type-level absence is the failure a subscriber cannot see.
 
     ⚠️ An EMPTY side returns ``no_verdict``, not ``covered`` — and that is BOTH
@@ -785,7 +807,7 @@ def superset(graph_rows: list[dict[str, Any]],
         "record_only_types": record_only_types,
         "per_type": per_type,
         "caveat": (
-            "EVEN AT `covered` THE PRODUCERS DISAGREE (#13083 §6.3): a "
+            "EVEN AT `covered` THE PRODUCERS DISAGREE (#13083): a "
             "payload-only emit writes no journal record at all (`sdk.py` "
             "`_emit_event`), and the hard-delete lane writes `PointRetracted` to "
             "the store and `EntityMutated` to the journal. A tenant-level "
@@ -798,7 +820,8 @@ def superset(graph_rows: list[dict[str, Any]],
 #: these is NOT a `record_only` candidate, whichever class it was filed under.
 #:
 #: ⛔ The ADJACENCY arm is the one that matters most and is the easiest to miss.
-#: `#13083` §2 / `CAPABILITY-PLACEMENT-AUDIT.md` define "adjacency" and the EP walk
+#: The `#13083` census (its document was deleted on 2026-11-23, `#11081` audit row B2 — the
+#: passage is in git history) defined "adjacency" and the EP walk
 #: by **fixed-length** patterns — `(new:Point {id:$n})-[r]->(t)`, `NOT (n)--()`,
 #: `MATCH (a)-[r:IMPL|NAND]-(b)` — so a variable-length-only detector (`-[*`) sees
 #: neither, and a one-hop reader filed as `maintenance` would pass. Measured at
@@ -809,8 +832,8 @@ def superset(graph_rows: list[dict[str, Any]],
 #: `-[r]->` are one shape rather than two, and `` CALL `algo.pageRank`(…) `` is the
 #: same shape as `CALL algo.pageRank(…)` — the engine accepts all three spellings
 #: (this repo's own write gate documents the backticked procedure name as valid
-#: Cypher; `tortoise/projection/__init__.py:3572` carries the explicit `` `? ``
-#: in `_CALL_PROC_RE`, and `:3594` states that a backtick-quoted name is valid).
+#: Cypher; `tortoise/projection/__init__.py:3626` carries the explicit `` `? ``
+#: in `_CALL_PROC_RE`, and `:3648` states that a backtick-quoted name is valid).
 #:
 #: ⛔ THE BACKTICK IS THE FALSE-PASS DIRECTION, which is why it is STRIPPED rather
 #: than declared away (`#14183` round-8 review, P2/P3). A contiguous arm sees
@@ -915,7 +938,7 @@ GRAPH_CAPABILITY_CYPHER = (
     "call db.idx.vector", "db.idx.vector",
 )
 
-#: The audit's own vocabulary (`#13083` §2) — a graph engine's four capabilities
+#: The audit's own vocabulary (the `#13083` census) — a graph engine's four capabilities
 #: plus EP state — for a row whose author describes the need in words instead.
 GRAPH_CAPABILITY_WORDS = (
     "traversal", "adjacency", "fulltext", "vector", "ep walk",

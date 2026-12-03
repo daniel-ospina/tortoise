@@ -461,6 +461,17 @@ CALL_TIME_REL: tuple[tuple[str, str, str], ...] = (
         "without its type being named)",
     ),
     (
+        "tortoise/projection/__init__.py",
+        "_replay_created_edge",
+        "`etype`, the `edge_type` field of a journaled `DirectEdgeCreated` record "
+        "— the CREATED leg of `_rebuild_all_replay`'s seq-ordered direct-edge "
+        "stream (#8722), lifted into its own helper so the two legs can be "
+        "interleaved by journal seq instead of applied block-by-block. It "
+        "re-creates a replayed edge BY TYPE rather than reading one for a "
+        "referent, and it is the same code fact the `_rebuild_all_replay` row "
+        "states: the helper moved, the read did not",
+    ),
+    (
         "tortoise/projection/entities.py",
         "_fold_edge_message_changed",
         '`rel`, from the event, gated to `("IMPL", "NAND")` before the query — '

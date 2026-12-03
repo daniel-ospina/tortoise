@@ -71,6 +71,7 @@ import pytest
 
 from tests.test_hosted_api import TEST_ORG_ID, TEST_TEAM  # noqa: F401  (fixture side effects)
 from tests.test_hosted_api import client as client
+from tortoise import record_projection as rp
 from tortoise.sdk import TortoiseSDK
 
 _CONV = [
@@ -95,6 +96,33 @@ def _is_sync_callable(raw) -> bool:
                 or inspect.isasyncgenfunction(raw))
 
 
+#: The `record_projection` schema readers the census charges as their own legs (#4625).
+#: ⛔ ONE tuple, used by the wrap loop AND by the probe below, so a reader can never be
+#: wrapped without being driven (or driven without being wrapped). The ASSERTION names its
+#: names a second time on purpose: narrowing this tuple would otherwise shrink the wrap loop,
+#: the probe and the expectation together — reddening nothing, which is exactly the
+#: unpinned-instrument shape the #4625 review found here (F3).
+_RP_READERS = ("table_columns", "refused_props_names", "jsonb_columns")
+
+
+async def _charge_one_schema_read() -> None:
+    """A `record_projection` schema read ON a running loop — in BOTH shapes.
+
+    The census charges a leg only when `_on_loop()` is true, so the only way to
+    prove its second surface intercepts is to call a reader from inside a
+    coroutine. `asyncio.run(...)` around this gives exactly that: a real loop,
+    one DIRECT read of every reader, and one read made from INSIDE a charged SDK
+    leg — the shape a capture actually uses, and the one a SHARED re-entry guard
+    swallows.
+
+    The scratch leg is installed on `TortoiseSDK` by the caller (so the census's
+    own wrap loop instruments it) and deleted afterwards.
+    """
+    for name in _RP_READERS:
+        getattr(rp, name)()
+    TortoiseSDK._census_scratch_read()  # type: ignore[attr-defined]
+
+
 def _undeclared_blocking(totals: dict[str, float]) -> dict[str, float]:
     """The census's verdict: legs at/above the bar that no issue owns.
 
@@ -111,9 +139,14 @@ def _undeclared_blocking(totals: dict[str, float]) -> dict[str, float]:
 #: one capture request. ⛔ Deliberately a MAGNITUDE and not the noise floor: the
 #: legs that matter here are tens to hundreds of milliseconds (the mint 552 ms
 #: before the fix; `_get_registry` 16-36 ms on this tree), while the largest
-#: UNDECLARED leg on the path (`_emit_event`, inside the provenance stamp) reads
-#: 0.51-0.92 ms and 1.20 ms under coverage — so a 1 ms bar put that leg 0.1 ms
-#: from reding a gate whose own docstring argues against timing sensitivity.
+#: UNDECLARED leg on the path WHEN THE BAR WAS SET (`_emit_event`, inside the
+#: provenance stamp) read 0.51-0.92 ms and 1.20 ms under coverage — so a 1 ms bar
+#: put that leg 0.1 ms from reding a gate whose own docstring argues against
+#: timing sensitivity. ⛔ THAT LEG IS NO LONGER ON THE PATH AND IS NOT THE BAR'S
+#: JUSTIFICATION ANY MORE: #13722 moved the stamp chain onto the capture worker,
+#: so `_emit_event` writes no census row at all (the note in `_ON_LOOP_RESIDUAL`
+#: records the move). The band is quoted because it is the reading the 5 ms
+#: margin was sized against, not because a leg of that size is on the loop today.
 #: 5 ms leaves ~4x margin over the measured overhead band and is still ~110x
 #: below the 552 ms the mint cost, i.e. every leg worth declaring is caught
 #: (#14086 review, P2).
@@ -140,65 +173,40 @@ _ON_LOOP_RESIDUAL: dict[str, str] = {
     # said "4 on-loop calls, 81.5 ms" for the same commits (#14086 cycle-4
     # review, F2). State a magnitude once, or not at all.
     "_get_registry": "#4451 (metering registry read inside `record_write_ops`)",
-    # The two provenance stamps in `_capture_session_impl`
-    # (`_stamp_capture_provenance` and the `_capture_stamp_targets` call beside
-    # it — cited by NAME, not line: this PR's own tail rewrite moves every
-    # `hosted_api.py` line below it) go through this ONE retry wrapper —
-    # but the stamp is JOURNAL-FIRST, so it is TWO synchronous legs per stamp on
-    # the loop and the census observes BOTH: this wrapper, and the journal
-    # `_emit_event` that precedes it (`sdk.py:11590` — re-derived after the
-    # `origin/main` `e0accb8fe6` merge moved it +31 from `11559`). Measured on FOUR
-    # consecutive runs of this test on this tree: `_emit_event` 0.51 / 0.56 /
-    # 0.83 / 0.92 ms and this wrapper 0.99–3.62 ms per row. ⛔ An earlier cut of
-    # this comment said "the census sees a single leg and not two": the second
-    # leg was there and sat under the bar, i.e. the figure was stated wider than
-    # the measurement (#14086 review, P2). Neither leg is listed separately —
-    # this entry is the declaration for the stamp, and both legs are the same
-    # owned work.
-    # ⛔ THE PREMISE THIS PARAGRAPH USED TO STATE IS WITHDRAWN, SO IT IS GONE.
-    # It read: "`_stamp_capture_provenance` is JOURNAL-FIRST (#9350) … so moving
-    # it to another thread changes which thread OWNS that lane, which is a
-    # behaviour change, not a move of WHERE the same callable runs. It needs its
-    # own measurement (#14104)." That reasoning is false and #14104's closing
-    # comment withdraws it in full: the lane identity is a `ContextVar`
-    # (`_CACHE_WRITE_AUTHORIZED`), opened inside the stamp's OWN body, and
-    # `_run_off_loop` confines contextvars by design (`_submit_off_loop` →
-    # `confine_context`, deliberately not a bare `run_in_executor`) — so
-    # relocating these changes WHERE they run and nothing else. Keeping both
-    # paragraphs in one comment block asserted P and ¬P about the same move, which
-    # is why the refuted one is replaced rather than annotated (#14086 round-2
-    # review, R2-2).
-    # ⚠️ This entry is keyed on a GENERIC retry wrapper — measured 36 call sites
-    # in `tortoise/sdk.py` (34 besides the two provenance stamps; the only other
-    # references in `tortoise/` are prose, in `exceptions.py` and `retry.py`), so
-    # it exempts any FUTURE on-loop use of it at any cost, and the size of that
-    # exemption is the number that sizes the residual. An earlier cut of this
-    # comment said "~9 other call sites", understating it ~4× (#14086 review,
-    # P2).
-    # ⛔ ITS OWNER IS AN OPEN ISSUE: #14112 off-loads the four stamp sites as ONE
-    # closure and then DELETES this entry — deleting it is what
-    # closes the generic-wrapper hole above. ⛔ An earlier cut pointed at #14104,
-    # which is CLOSED (NOT_PLANNED); an entry whose owner cannot act is a
-    # permanent unowned exemption, the one thing this table exists to prevent, and
-    # this file's contract says every entry NAMES the issue that owns removing it
-    # (#14086 round-2 review, R2-1).
-    "_graph_write_with_retry": "#14112 (the capture's four provenance stamp sites, still "
-    "inline — the issue lists them; no line number here, because this table's "
-    "figures are the ones that rot)",
+    # ⛔ THE `_graph_write_with_retry` ENTRY IS DELETED, AND THIS NOTE IS WHAT
+    # STANDS IN ITS PLACE. It read: "#14112 (the capture's four provenance stamp
+    # sites, still inline — the issue lists them)". #13722 IS that off-load: the
+    # four sites are now `_stamp_chain`'s body, handed to
+    # `_run_off_loop(_CAPTURE_EXECUTOR, _stamp_chain)` and awaited, so the stamp's
+    # journal `_emit_event` and this retry wrapper both run on the capture worker
+    # and write no census row at all. #14112's removal trigger has therefore
+    # fired, and the entry is DELETED rather than re-stated (which is the action
+    # #14112 itself named): it was keyed on a GENERIC retry wrapper — 36 call
+    # sites in `tortoise/sdk.py` — so it exempted ANY future on-loop use of it at
+    # any cost, and deleting it is what closes that hole (#14086 round-2 review,
+    # R2-1). A leg that comes BACK to the loop through the wrapper now reds the
+    # census instead of joining an unowned exemption, which is the fail-closed
+    # direction this table wants; if that red ever appears, the entry comes back
+    # with the issue that owns removing it, not with a figure.
     # NOT observed on the measured path (the checkpoint that reached it is now
     # off-loaded). Listed because the census drives ONE branch of this handler
     # and the completion gate is reached from others; an entry here is a
     # declaration about ownership, not a claim that the leg runs today.
-    # ⚠️ AND, LIKE THE `_graph_write_with_retry` ROW ABOVE, ITS SIZE IS THE
-    # PROBLEM: the verdict is keyed on the METHOD NAME alone, so this line
-    # exempts EVERY on-loop `sdk._get_proj()` on the capture path, at any cost,
-    # whatever its caller — and `_get_proj` is not a capture-specific leg
-    # (measured on this tree with `git grep -c '_get_proj('`: 395 lines under
-    # `tortoise/`, 394 besides the one `def`; 207 in `tortoise/sdk.py`, where it
-    # is defined, i.e. 206 besides that `def` — and the sibling row's 36 for
-    # `_graph_write_with_retry(` is likewise its `sdk.py` lines minus its `def`
-    # (37 with it), so compare 206 with 36 and not with the def-included 207),
-    # it is the cold
+    # ⚠️ ITS SIZE IS THE PROBLEM: the verdict is keyed on the METHOD NAME alone,
+    # so this line exempts EVERY on-loop `sdk._get_proj()` on the capture path,
+    # at any cost, whatever its caller — and `_get_proj` is not a
+    # capture-specific leg. ⛔ TWO DIFFERENT COUNTS, EACH LABELLED (review cycle 6,
+    # P2): the `git grep -c '_get_proj('` figures below are LINES, which include
+    # prose mentions and the `def`; the population the name EXEMPTS is CALL SITES,
+    # measured with an `ast` walk — 199 in `tortoise/sdk.py` and 322 across
+    # `tortoise/` at this head. An earlier cut glossed the LINE count as "the
+    # population the name exempts", and a line count OVERSTATES both figures the
+    # sentence sizes: 208 lines − the `def` = 207 lines, of which eight are prose
+    # mentions, leaving 199 call sites; and 395 lines against 322 calls tree-wide.
+    # The lines, labelled as lines: 396 under `tortoise/`, 395 besides the one
+    # `def`; 208 in `tortoise/sdk.py`, where it is defined, i.e. 207 besides that
+    # `def` (re-derived at this head after `024387f533` added a call; was
+    # 395/394 and 207/206). `_get_proj` is the cold
     # projection attach. `#4451` owns the completion-gate leg named here and
     # NOT that population; a future on-loop `_get_proj` elsewhere joins the
     # exemption silently and is then reported as `#4451`'s. Declared rather
@@ -263,26 +271,37 @@ def test_capture_event_mint_runs_off_the_event_loop(client, llm_mock,
 
 def test_no_sync_sdk_leg_runs_on_the_event_loop_during_a_capture(
         client, llm_mock):
-    """THE CENSUS: every sync `TortoiseSDK` method, observed on the loop.
+    """THE CENSUS: every sync `TortoiseSDK` method, plus the record-projection
+    schema readers (#4625), observed on the loop.
 
-    The invariant test above pins one leg. This one pins the CLASS: it wraps all
-    381 synchronous SDK methods (guarding against nested re-entry, which would
-    otherwise charge a whole call tree to its outer method) and asserts that the
+    The invariant test above pins one leg. This one pins the CLASS: it wraps every
+    synchronous SDK method the filter below selects (the count is whatever the SDK
+    has — the failure message prints `methods wrapped: N` rather than this
+    docstring restating a figure that re-stales; it read 381 when the SDK had a
+    different surface) guarding against nested re-entry, which would
+    otherwise charge a whole call tree to its outer method — and asserts that the
     set of them observed running on the loop is the declared residual — each
-    entry naming its owning issue.
+    entry naming its owning issue. It also wraps the three `record_projection`
+    schema readers as their own legs (`rp.table_columns`,
+    `rp.refused_props_names`, `rp.jsonb_columns`), because they are reached from
+    INSIDE an SDK leg and a file read there is otherwise invisible to this
+    census — see `saved_rp`, which states both why they get no exemption and
+    that the capture this test drives does not reach them (so the surface is
+    proven live by a direct on-loop call, not by the capture).
 
     A leg that costs effectively nothing on the loop (a flag read, an
     environment probe) is not a blocker and is not required to be listed; the
     bar is `_ON_LOOP_BAR_MS` of TOTAL on-loop time for the request — two orders
     of magnitude below the 552 ms the mint cost, and set with margin over the
     probe's OWN overhead rather than at the noise floor. ⛔ It used to be 1 ms,
-    and the largest UNDECLARED leg on this path (`_emit_event`, 0.51-0.92 ms
-    measured here) sat 0.1-0.5 ms inside that: under coverage the same leg
-    measured 1.20 ms and flipped this test to FAILED on a leg the table
-    deliberately does not require — a false block in a gate whose own docstring
-    argues against timing sensitivity (#14086 review, P2). The bar is about
-    MAGNITUDE: a leg that matters is tens to hundreds of ms (the mint 552 ms,
-    `_get_registry` 16-36 ms here), so 5 ms still catches every leg worth
+    and the largest UNDECLARED leg on this path THEN (`_emit_event`, inside the
+    provenance stamp as it was before #13722 moved that chain to the capture
+    worker — 0.51-0.92 ms measured here) sat 0.1-0.5 ms inside that: under
+    coverage the same leg measured 1.20 ms and flipped this test to FAILED on a
+    leg the table deliberately does not require — a false block in a gate whose
+    own docstring argues against timing sensitivity (#14086 review, P2). The bar
+    is about MAGNITUDE: a leg that matters is tens to hundreds of ms (the mint
+    552 ms, `_get_registry` 16-36 ms here), so 5 ms still catches every leg worth
     declaring while no longer reding on the probe's own cost.
 
     Which entries the census Actually OBSERVES on the path this test drives is
@@ -292,7 +311,8 @@ def test_no_sync_sdk_leg_runs_on_the_event_loop_during_a_capture(
     no UNDECLARED leg may appear at all. ⛔ An earlier cut of this paragraph
     said "ONE on-loop leg, `_get_registry`", and the table two screens up
     contradicted it in the same file ("measured 2.50 ms + 4.11 ms on the loop"
-    for `_graph_write_with_retry`) — a figure stated wider than the measurement
+    for `_graph_write_with_retry`, a row #13722 has since deleted — see the
+    deleted-entry note in `_ON_LOOP_RESIDUAL`) — a figure stated wider than the measurement
     is the same defect this cycle's reviews kept correcting, so the number is
     gone rather than re-copied (#14086 review F3).
 
@@ -308,9 +328,60 @@ def test_no_sync_sdk_leg_runs_on_the_event_loop_during_a_capture(
     """
     rows: list[dict] = []
     depth = threading.local()
+    #: A SECOND re-entry guard, for the record-projection readers (#4625). They
+    #: are LEAVES of the SDK legs that call them (`_emit_event` →
+    #: `_write_record_projection` → `replay_plan` → `table_columns()`), so a
+    #: SHARED guard makes the reader probes take the re-entry early-return and
+    #: record NOTHING on the only path that matters — the cost stays absorbed in
+    #: the `_emit_event` row, which is the blindness this surface exists to end.
+    #: ⛔ MEASURED on a first cut that shared `depth`: reached from inside a
+    #: charged SDK leg → `rows == ['_emit_event']`; a direct on-loop call →
+    #: `rows == ['rp.table_columns']`. The self-check below therefore drives BOTH
+    #: shapes and counts them, because a direct call alone cannot see that bug.
+    rp_depth = threading.local()
     saved: dict[str, object] = {}
+    #: ⛔ THE SECOND SURFACE THIS CENSUS CHARGES (#4625). Wrapping the SDK alone
+    #: made the record-projection schema readers INVISIBLE as legs: they are
+    #: reached from inside an SDK leg (`_emit_event` → `_write_record_projection`
+    #: → `replay_plan`), so their cost was folded into that SDK row — and a
+    #: 20-file `Path.read_text` sweep inside `replay_plan` cannot be told apart
+    #: from the emit that contains it. #4625 is exactly that shape in production
+    #: (the loop blocked 52.406 s, the captured leaf a migration `read_text`).
+    #: Charged by NAME, on the module every caller looks them up on —
+    #: `record_projection`'s own sites, `cache_projection`
+    #: (`from .record_projection import table_columns`, resolved at call time) and
+    #: `outside_view` (`_rp.table_columns()`) — so patching here intercepts every
+    #: production caller.
+    #: ⛔ THEY CARRY THEIR OWN GUARD (`rp_depth`), not the SDK's: sharing it makes
+    #: every read reached from inside an SDK leg record nothing, which is the
+    #: shape a first cut shipped and this lane's VGATE reproduced.
+    #: ⚠️ WHAT THE CAPTURE THIS TEST DRIVES ACTUALLY REACHES, measured rather
+    #: than assumed: nothing on this surface. The record write is not armed here
+    #: (the only SDK legs observed are `_emit_event`, `_graph_write_with_retry`,
+    #: `_get_registry` and `_probe_embedded_busy`), so wrapping the readers alone
+    #: would leave a SILENT instrument — which is why the wrap is proven live by
+    #: the self-check below instead of by this capture.
+    #: ⛔ SO THIS SURFACE IS NOT #4625's FALSIFIER, and must not be read as one.
+    #: The falsifier is `tests/test_4625_schema_reads_off_write_path.py` (executed:
+    #: restoring the per-consult fingerprint reds it with 360 `stat`/`exists`
+    #: operations for three records; restoring the TTL shape reds it with 360 too
+    #: on this pin — re-measured: 720 is the figure of the two restorations
+    #: COMBINED, not the TTL's own). What
+    #: this surface adds is that a schema read a capture DOES reach on the loop is
+    #: priced instead of absorbed into `_emit_event`'s row — the blindness #14112
+    #: names, one module over.
+    #: ⛔ AND THERE IS NO EXEMPTION FOR THESE READS, deliberately: after #4625
+    #: the warm path performs NO filesystem operation, so they price at ~0 and
+    #: need no row. A row keyed on a reader name would be the generic-wrapper
+    #: hole (#14112) one module over — it would exempt any FUTURE on-loop cost
+    #: added inside them — so this surface only makes the cost VISIBLE.
+    saved_rp: dict[str, object] = {}
+    #: A SCRATCH sync method, so the census's OWN wrap loop instruments it and
+    #: the self-check can drive the NESTED shape (a schema read made from inside
+    #: a charged SDK leg). Deleted in the `finally` below.
+    _SCRATCH = "_census_scratch_read"
 
-    def _wrap(name: str, fn):
+    def _wrap(name: str, fn, guard: threading.local | None = None):
         # ⛔ `*a, **kw` and NO named `self`: the probe is installed back under
         # the SAME descriptor kind it was read from (plain / `staticmethod` /
         # `classmethod`), so the descriptor machinery binds exactly the first
@@ -325,15 +396,17 @@ def test_no_sync_sdk_leg_runs_on_the_event_loop_during_a_capture(
         # on `_dedup_match_clauses`, `sdk.py:32756` (+31 from `32725` after the same
         # merge), on the point-creation
         # path).
+        guard = depth if guard is None else guard
+
         def _probe(*a, **kw):
             # Re-entry guard: a sync SDK method calling another one must be
             # charged to the OUTER method, or the census reports the whole call
             # tree as one leg per level.
-            if getattr(depth, "n", 0):
+            if getattr(guard, "n", 0):
                 return fn(*a, **kw)
             if not _on_loop():
                 return fn(*a, **kw)
-            depth.n = 1
+            guard.n = 1
             t0 = time.monotonic()
             err = None
             try:
@@ -342,7 +415,7 @@ def test_no_sync_sdk_leg_runs_on_the_event_loop_during_a_capture(
                 err = f"{type(exc).__name__}: {exc}"
                 raise
             finally:
-                depth.n = 0
+                guard.n = 0
                 rows.append({"method": name,
                              "ms": (time.monotonic() - t0) * 1000.0,
                              "thread": threading.current_thread().name,
@@ -352,6 +425,19 @@ def test_no_sync_sdk_leg_runs_on_the_event_loop_during_a_capture(
         _probe.__doc__ = getattr(fn, "__doc__", None)
         return _probe
 
+    # ⛔ WARM THE READERS BEFORE PROBING (#4625). The FIRST consult in a process
+    # RESOLVES the schema — a read of every registered migration, measured at
+    # ~10.5 ms on this tree (`rp.table_columns`, cold) — and that one-off would
+    # otherwise be charged to this capture and red the bar on whichever shard
+    # runs this test first, i.e. a gate that is red only on the first run and
+    # green on every later one. The one-off is real, but it is
+    # `tests/test_4625_schema_reads_off_write_path.py`'s subject (its cold
+    # assertion SEES the read and pins that it is once, not per record); what
+    # this census prices is the per-request path, which is now zero.
+    rp.table_columns()
+    rp.refused_props_names()
+    rp.jsonb_columns()
+
     # ⛔ THE INSTALLATION IS INSIDE THE `try` THAT RESTORES IT. The check below
     # RAISES on purpose — a `staticmethod` installed as an instance method is the
     # one defect it exists to make loud — and a raise between `setattr` and this
@@ -360,6 +446,17 @@ def test_no_sync_sdk_leg_runs_on_the_event_loop_during_a_capture(
     # that no longer named its cause. Registering each wrap in `saved` before it
     # is installed, and wrapping the whole loop in the same `try/finally`, is what
     # makes the restore unconditional (#14086 review F1).
+    def _census_scratch_read(*_a, **_kw):
+        """A charged SDK leg whose BODY reads the schema — the nested shape.
+
+        Installed on `TortoiseSDK` BEFORE the wrap loop, so the census's own loop
+        instruments it like any other sync method; the self-check then calls it
+        on the loop and every reader it reaches must still be charged (#4625).
+        """
+        for name in _RP_READERS:
+            getattr(rp, name)()
+
+    setattr(TortoiseSDK, _SCRATCH, _census_scratch_read)
     try:
         for name, attr in list(vars(TortoiseSDK).items()):
             if name.startswith("__"):
@@ -398,10 +495,49 @@ def test_no_sync_sdk_leg_runs_on_the_event_loop_during_a_capture(
                     "the loop, where this census records nothing, so the run "
                     "would look clean over a broken capture.")
 
+        # ⛔ THE RECORD-PROJECTION READERS, charged as their own legs (#4625),
+        # under their OWN re-entry guard: sharing the SDK's `depth` makes a read
+        # reached from INSIDE an SDK leg record nothing, which is the only path a
+        # capture reaches them by (see `rp_depth`).
+        for name in _RP_READERS:
+            raw = getattr(rp, name)
+            saved_rp[name] = raw
+            setattr(rp, name, _wrap(f"rp.{name}", raw, guard=rp_depth))
+
+        # ⛔ THE INSTRUMENT CHECKS ITSELF, because the capture below does NOT
+        # reach this surface (see `saved_rp`). It drives BOTH shapes and counts
+        # them: a DIRECT on-loop call, and one made from inside a CHARGED SDK leg
+        # — the shape a shared guard silently swallows, and the only shape a
+        # capture ever uses. One call would pass over that bug.
+        asyncio.run(_charge_one_schema_read())
+        # ⛔ EVERY wrapped reader is counted, not only `table_columns` (#4625 review
+        # F3): with one name in the expectation, dropping `refused_props_names` or
+        # `jsonb_columns` from the wrap tuple reddened NOTHING on any shard, so two
+        # of the three legs the docstring above calls "charged as their own legs"
+        # were unpinned instrument. The literal names here are what make the tuple
+        # load-bearing: a narrowed `_RP_READERS` leaves the removed reader
+        # unwrapped, so its count is 0 and this assertion reds.
+        charged = {name: sum(1 for row in rows if row["method"] == f"rp.{name}")
+                   for name in ("table_columns", "refused_props_names",
+                                "jsonb_columns")}
+        assert all(n == 2 for n in charged.values()), (
+            f"the record-projection reader probe charged {charged}, not 2 each — "
+            "the DIRECT one and the one made INSIDE a charged SDK leg. A surface "
+            "that sees only the direct call is blind on the only path a capture "
+            "reaches it, and that blindness is what this surface exists to end "
+            "(#4625): the reader probes must carry their OWN re-entry guard, not "
+            "the SDK's. A reader at 0 is one the wrap loop no longer installs.")
+
         r = client.post("/v1/sessions", json={"conversation": _CONV})
     finally:
         for name, original in saved.items():
             setattr(TortoiseSDK, name, original)
+        for name, original in saved_rp.items():
+            setattr(rp, name, original)
+        # …and the scratch leg does not outlive the test (it is not in `saved`
+        # when the wrap loop never reached it, e.g. a raise before it).
+        if _SCRATCH in vars(TortoiseSDK):
+            delattr(TortoiseSDK, _SCRATCH)
 
     assert r.status_code == 200, r.text[:300]
     assert saved, "no synchronous TortoiseSDK methods were instrumented"
@@ -447,6 +583,17 @@ def test_no_sync_sdk_leg_runs_on_the_event_loop_during_a_capture(
         f"what is left on the loop (methods wrapped: {len(saved)}; "
         f"methods observed: {sorted(totals) or 'none'})")
 
+    # ⛔ AND NO SEPARATE LIVE-BAR FOR THE SECOND SURFACE (#4625 review — a dead
+    # assertion was DELETED here). A pin `assert "rp.table_columns" in totals`
+    # used to sit at this point, and it could never fail: `totals` is summed over
+    # the same `rows` the self-check above already counted, and `charged`
+    # requires two `rp.table_columns` rows to exist in it. No mutation could red
+    # it without reddening that earlier assertion first, so it read as extra
+    # coverage while adding none (mutation contract rule 3). The live-bar for
+    # this surface IS the self-check above — both shapes, asserted by count — and
+    # the capture path cannot carry a second one today, because it does not reach
+    # these readers at all (`saved_rp` / the surface comment above say why).
+
     # A leg at or above `_ON_LOOP_BAR_MS` of TOTAL on-loop time is the "this is
     # work, not probe overhead" bar (see the docstring for why it is a magnitude
     # and not the noise floor). `_undeclared_blocking` IS the verdict, and it is
@@ -467,21 +614,28 @@ def test_no_sync_sdk_leg_runs_on_the_event_loop_during_a_capture(
 def test_the_census_bar_reports_magnitude_and_not_probe_overhead():
     """The bar is a MAGNITUDE, pinned here WITHOUT a wall clock.
 
-    `_ON_LOOP_BAR_MS` used to be 1 ms, which put the largest UNDECLARED leg on
-    this path (`_emit_event`, inside the provenance stamp) 0.1-0.5 ms inside it:
-    measured here at 0.51-0.92 ms, and at 1.20 ms under coverage, where this test
-    went FAILED on a leg the residual deliberately does not require. Loosening a
+    `_ON_LOOP_BAR_MS` used to be 1 ms. In the #10893 reading — while the
+    provenance stamp was still inline and its journal `_emit_event` therefore
+    still ran on the loop, which #13722 has since changed — the largest
+    UNDECLARED leg sat 0.1-0.5 ms inside that bar: measured here at 0.51-0.92 ms,
+    and at 1.20 ms under coverage, where this test went FAILED on a leg the
+    residual deliberately does not require. Loosening a
     bar must not become a blind spot, so both ends are pinned on synthetic
     totals: the measured probe-overhead band is NOT reported, and a leg of the
     size the census exists to catch still is.
 
     Verified non-vacuous: restoring the bar to 1.0 reds the FIRST assertion
-    (`_emit_event` at 1.2 ms comes back as unreported-but-blocking) AND the
-    census row above, whose verdict is `_undeclared_blocking` — that row is the
-    one the change exists for, since it flipped at 1 ms under coverage.
+    below (`_emit_event` at 1.2 ms comes back as unreported-but-blocking). ⛔ THE
+    SECOND HALF OF THIS PROOF IS HISTORY, NOT A LIVE ARM: restoring the bar also
+    red the CENSUS row once, because that leg was live on the loop then; #13722
+    moved the stamp chain to the capture worker, so `_emit_event` writes no census
+    row at all and no bar can flip the census over it. The live non-vacuity proof
+    for the census itself is the instrument-liveness assert (`_get_registry` must
+    appear in `totals`) plus the deleted-entry pin at the bottom of this test.
     """
     # The measured overhead band, including the coverage run that flipped the
-    # real census — noise, not work.
+    # real census in the #10893 reading (that leg has since left the loop,
+    # #13722) — noise, not work.
     assert _undeclared_blocking({"_emit_event": 1.2}) == {}
     # The bar itself is inclusive-and-reporting: anything AT it is reported.
     assert _undeclared_blocking({"a_leg_at_the_bar": _ON_LOOP_BAR_MS}) != {}
@@ -492,3 +646,10 @@ def test_the_census_bar_reports_magnitude_and_not_probe_overhead():
     # …and a DECLARED leg is never reported, whatever it costs: the table is an
     # ownership declaration, not a budget.
     assert _undeclared_blocking({"_get_registry": 16.29}) == {}
+    # ⛔ AND THE DELETED ENTRY IS REALLY GONE (#13722): the retry wrapper the four
+    # provenance stamps were exempted through is now an UNDECLARED leg, so a stamp
+    # that returns to the loop reds the census above instead of joining an
+    # unowned exemption. Restoring the `_graph_write_with_retry` row is the edit
+    # that reverts this, and it reds HERE.
+    assert set(_undeclared_blocking({"_graph_write_with_retry": 40.0})) == {
+        "_graph_write_with_retry"}

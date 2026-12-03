@@ -1695,6 +1695,60 @@ def _is_snapshot_primitive(value) -> bool:
     return False
 
 
+def _record_point_vector_keys(keys) -> frozenset[str]:
+    """Which of ``keys`` the RECORD already answers with a vector (`#14552`).
+
+    THE PER-ID ASK the `#13971` review recorded as the remaining work. The write gate
+    (`record_vector.mirror_required`) answers about a LABEL
+    (``record_vectors >= graph_vectors``), which cannot say *"the record holds THIS
+    row"* — and `projection._rebuild_all_replay`'s pass-1b restore runs for a GRAPH-ONLY
+    id the journal wrote no vector for, i.e. exactly the population a label aggregate
+    cannot speak about. Gating that restore on the aggregate alone was measured to drop
+    the sole copy of such a vector (`#13971` review P1, pinned by
+    `tests/test_rebuild_graph_only_derived_parity.py::
+    test_the_pass_1b_snapshot_restore_is_NEVER_gated_by_the_label_verdict`).
+
+    ⛔ UNKNOWN ANSWERS EMPTY, WHICH MEANS "WRITE EVERY VECTOR". A missing tenant, an
+    unarmed record, an unreachable database and a raised read all land here, and every one
+    of them is the conservative direction for a write: the graph copy is written, the
+    redundant one is kept, and nothing is lost. The opposite default would restore a
+    graph-only point elementless after a wipe.
+
+    ⛔ IT IS A MEASUREMENT, NEVER A PERMISSION. The caller still asks the write gate; this
+    function only answers *which ids the record holds*, so it cannot become an operator
+    override (the shape `#13647` and `#13796` both refuse).
+    """
+    ids = [k for k in keys if isinstance(k, str) and k]
+    if not ids:
+        return frozenset()
+    try:
+        from tortoise.record_read import point_vector_keys
+        from tortoise.record_serve import open_record
+        from tortoise.record_writer import record_tenant
+
+        tenant = record_tenant()
+        if tenant is None:
+            logger.debug(
+                "#14552: no record tenant is installed, so the record cannot be "
+                "asked which of %d restored id(s) it holds — every vector is written",
+                len(ids))
+            return frozenset()
+        org_id, graph_id = tenant
+        conn = open_record()
+        try:
+            return point_vector_keys(
+                conn, org_id=org_id, graph_id=graph_id, keys=ids)
+        finally:
+            with contextlib.suppress(Exception):
+                conn.close()
+    except Exception:  # noqa: BLE001, RUF100 — unknown keeps the graph copy
+        logger.warning(
+            "#14552: the record could not be asked which of %d restored id(s) it "
+            "holds a vector for — every restored vector is written to the graph, so no "
+            "graph-only id loses its only copy", len(ids), exc_info=True)
+        return frozenset()
+
+
 # ── #2814: authoritative-configuration durability ────────────────────────────
 # The rebuild wipe (`MATCH (n) DETACH DELETE n`, :3197) is unconditional and
 # only the journal is replayed. Some node classes are GRAPH-RESIDENT, ride NO
@@ -4691,8 +4745,18 @@ def note_live_write_target(proj) -> None:
     fails, and every counter reads healthy. A per-process answer to "where did
     THIS process's live writes go" is what turns that into a measurement.
 
-    Called from every gateway that writes the cache WITHOUT folding a record,
-    and from the fold itself, so the bound is stated rather than implied:
+    The CLOSED, NAMED population is `tortoise.cache_leg._COUNTED_LIVE_WRITE_LANES`
+    — an AST census in `tests/test_12943_cache_leg.py` checks that declaration
+    against the CALL SITES under `tortoise/`, the walk's own scope, so a lane that
+    CALLS this helper there cannot go undeclared and a stale row cannot linger —
+    and this helper is where every one of them records. Stated, not implied:
+
+    ⛔ It does NOT bind the OMISSION direction, and claiming it did was review
+    round 1's P2-2: a lane that writes the cache and never calls this helper
+    leaves no `ast.Call` to find, so the census stays green while that lane reads
+    `{}` — the #12943 defect itself (`_seed_demo_graph` wrote 26 nodes with no
+    call). That direction is closed at the write handle's own statement census
+    (§17.1), plus review; it is not a job for a caller-side check.
 
     * the fold (`FalkorProjection.apply`) — once per fold that RETURNED without a
       `_skip()` mark. That is a STATEMENT test, not a landed-row test, in BOTH
@@ -4706,9 +4770,11 @@ def note_live_write_target(proj) -> None:
       that already existed (`edges.py` states that bound at the call site).
     * the three declared live gateways that issue their own statements —
       `onboarding.state._run`, `webhook_delivery._run`, `why_snapshot._run` —
-      and the two hosted session-delete sweeps
+      the two hosted session-delete sweeps
       (`hosted_api._capture_session_impl`, `hosted_api.delete_session`), which
-      are raw multi-statement lanes that CHOOSE their graph;
+      are raw multi-statement lanes that CHOOSE their graph, and the opt-in demo
+      seeder `hosted_api._seed_demo_graph` — raw Cypher, org-chosen handle,
+      folding no record (#12943: 26 nodes landed while this read `{}`);
     * and ``replay_window_open()`` excludes every one of them, because a rebuild
       writes the same target on purpose and counting it would let a repair make
       the live picture look healthier than the traffic it repaired — and this
@@ -4723,10 +4789,11 @@ def note_live_write_target(proj) -> None:
     from a lane that does NOT choose its graph — the capture provenance stamps
     (`_CAPTURE_PROVENANCE_LANE`) are the standing example — is not recorded. That
     is accepted because such a writer can only write the graph the SDK is already
-    bound to (it stamps nodes by id), so it cannot hide this class. A lane that
-    CHOOSES a graph calls this helper directly (the two hosted session-delete
-    sweeps are that shape); closing the rest belongs at the write handle, where
-    §17.1's per-statement census already lives.
+    bound to (it stamps nodes by id), so it cannot hide this class. ⛔ That test
+    is about CHOOSING A GRAPH, not about being raw: the graph-choosing lanes under
+    `tortoise/` that call this helper are the rows in
+    `cache_leg._COUNTED_LIVE_WRITE_LANES`; a writer that chooses a graph and never
+    calls it is the OMISSION direction above. §17.1's census closes the rest.
 
     ⛔ TOTAL (#5148's rule): observability must never break a write that already
     landed, so every step — endpoint resolution included — is inside the guard.
@@ -7506,6 +7573,7 @@ from tortoise.projection.entities import (  # noqa: E402, I001
     BELIEF_PROPS,
     _belief_bool_value_ok,
     _belief_prop_value_ok,
+    _derived_mirror_required,
     _EntityHandlers,
     _is_persistable_prop_value,
     _PERSISTABLE_MAX_DEPTH,
@@ -12913,16 +12981,18 @@ class FalkorProjection(
         def _skip() -> None:
             """This call folded NOTHING — say so, then return.
 
-            #12943: the write-target registry counts writes LANDED on a graph,
-            and this fold has many exits that write nothing (a malformed
+            #12943: the write-target registry counts a fold that RETURNED and
+            that no mark covered — a STATEMENT test, never a landed-row test — and
+            this fold has many exits that write nothing (a malformed
             envelope, an unwritable or absent id on the point/operator/promote
             arms, a `PointRevised` with no writable id, a `SourceCreated` /
-            `SourceVersioned` with neither a writable url nor id, an empty
-            `merge_ids`, a re-stamp that folded no Point, a supersede that
-            matched no Object, a 0-row annotator / retract / belief /
+            `SourceVersioned` with neither a writable url nor id, a `merge_ids`
+            with no usable `str` id, a re-stamp that folded no Point, a supersede
+            that matched no Object, a 0-row annotator / retract / belief /
             edge-message fold, an `EntityLinked` or `SessionRecorded` whose
-            statement matched nothing, and the three recognized-not-folded arms
-            at the tail). Counting them
+            statement matched nothing, a `SessionDeleted` with no id, an
+            `EventRecorded` with no writable `eventId`, and the three
+            recognized-not-folded arms at the tail). Counting them
             would answer "how many folds were STARTED"; the one direction that
             matters is the opposite — a record-written / cache-not-written split
             must never read as a write that landed (#12943 review cycle 2,
@@ -12930,8 +13000,8 @@ class FalkorProjection(
 
             ⛔ THE RULE, stated once so the next arm does not have to infer it:
             mark the arm when the record is DECIDABLY a no-write — no statement
-            can be issued (malformed envelope, unwritable/absent id, empty
-            `merge_ids`) or the fold's own return says nothing matched
+            can be issued (malformed envelope, unwritable/absent id, a `merge_ids`
+            with no usable `str` id) or the fold's own return says nothing matched
             (`ObjectSuperseded`, the retract/annotator/belief/edge-message
             folds, `EntityLinked`, `SessionRecorded`, `EntityMutated`).
 
@@ -14818,8 +14888,11 @@ class FalkorProjection(
         # tortoise/projection` was zero hits, so a replay cannot re-create any
         # of it. The writers'
         # contracts make the loss visible rather than benign: `fork` is
-        # set-once and never re-asked, `status` is server-owned and
-        # gate-written. Captured as a SECTION pair (node maps + step links)
+        # changeable while setup is open (for an org that did not inherit its
+        # fork) and final once it is complete (#14907
+        # stage 6), so it CAN move and a lost change is a wrong checklist, not a
+        # cosmetic one; `status` is server-owned and gate-written. Captured as a
+        # SECTION pair (node maps + step links)
         # rather than a `_config_classes()` row because the registry carries
         # nodes with a single identity property while `:OnboardingStep` is
         # composite `(org_id, step_id)` and the edge is not a node at all — a
@@ -16175,8 +16248,14 @@ class FalkorProjection(
         # #8499 / A10 #1048: `DirectEdgeCreated` descriptors — the plain
         # operator-less direct-edge BASE creation, journaled by
         # `create_direct_edge` on every write. Deferred to the pass-2b sweep
-        # (before the repoint leg above, which is load-bearing — see the fold):
-        # it needs the endpoints to exist, which only holds after pass 1-2.
+        # because it needs the endpoints to exist, which only holds after
+        # pass 1-2. ⛔ It is NOT "before the repoint leg above": #8722 merges
+        # this leg and the repoint leg into ONE seq-ordered stream
+        # (`direct_edge_replay`), so neither has a fixed position relative to
+        # the other. What keeps a transferred edge from being re-created is the
+        # guard — `_supersede_took_this_edge`'s DIRECTION arm for `IMPL`/`NAND`,
+        # its journal-seq ORDER arm for the transferred structural rels — not leg
+        # order. Restoring a block order here would silently reintroduce #8722.
         direct_edge_created_events: list = []
         # #7951: `SessionDeleted` records, re-applied AFTER every replay pass.
         # Pass 2 re-derives edges from EVERY `PointAdded` and its `_link_source`
@@ -16851,12 +16930,17 @@ class FalkorProjection(
             elif t == "DirectEdgeCreated":
                 # #8499 / A10 #1048: the plain direct-edge BASE creation —
                 # deferred to the pass-2b sweep (see its declaration and the
-                # fold there for why it must precede the repoint leg).
+                # fold there). #8722 gives it NO fixed position relative to the
+                # repoint leg: both are replayed in one seq-ordered stream, and
+                # what stops a transferred edge being re-created is the guard
+                # (`_supersede_took_this_edge`) — its DIRECTION arm for
+                # `IMPL`/`NAND`, its journal-seq ORDER arm for the transferred
+                # structural rels — not leg order.
                 # #9553: the journal SEQ rides along, because the supersede guard
                 # inside that fold is an ORDERING property as well as a direction
                 # one (a creation AFTER its own supersede was never moved by it) —
                 # the seq is READ by `_supersede_took_this_edge`, not carried for
-                # shape.
+                # shape. #8722 also ORDERS the two direct-edge legs by it.
                 direct_edge_created_events.append((seq, ev))
             elif t == "DirectEdgeRepoint":
                 # #2423: supersede's 2a-DIRECT transfer emits a flat
@@ -16868,8 +16952,12 @@ class FalkorProjection(
                 # snapshots, and an operator-less direct edge has no PointAdded
                 # snapshot to carry it). Deferred to pass-2b (after all operator
                 # edges exist) — descriptor replay is a MERGE of the flat
-                # endpoints, order-independent by construction.
-                direct_repoint_events.append(ev)
+                # endpoints.
+                # ⛔ #8722: NOT order-independent. A same-edge
+                # ``DirectEdgeCreated`` that FOLLOWS its own transfer is the
+                # later writer, so this leg and the created-fold are replayed
+                # as ONE seq-ordered stream (``direct_edge_replay``).
+                direct_repoint_events.append((seq, ev))
             elif t == "DocumentCreated":
                 self._upsert_document(ev)
             elif t == "EntityLinked":
@@ -17424,6 +17512,27 @@ class FalkorProjection(
                 if v is not None and dst.get(k) is None:
                     dst[k] = v
         restore_failures = 0
+        # ⛔ `#14552`: WHICH RESTORED IDS THE RECORD ALREADY ANSWERS WITH A VECTOR. One
+        # bounded read, taken only where the answer can change anything — an unarmed or
+        # unverified deployment keeps every restored vector anyway (the gate answers KEEP),
+        # so asking the record there would be a query with no possible effect. `frozenset()`
+        # means "the record answers none of them" (the conservative direction: every vector
+        # is written), and that is also what a failed read and a missing tenant produce —
+        # see `_record_point_vector_keys`.
+        #
+        # ⛔ AND IT IS ASKED IN THE ROW LOOP, NOT HOISTED (`#14552` review, P2), for a reason
+        # that is about DETECTABILITY rather than cost: `_writer_consults_gate` certifies a
+        # writer by finding an `if` that NAMES the gate and whose body holds the write
+        # decision. Hoisting the verdict beside this read was tidier and left the census
+        # unable to prove the ask, i.e. it turned a measurable writer back into one that only
+        # looks gated. The predicate is cache-only, so the per-row ask costs no query — and
+        # if a cache loss flips it mid-loop, the withholding becomes PER-ROW for the rest of
+        # the pass: the failure mode is an extra graph vector written (the conservative side,
+        # and the next strip re-runs), never one withheld.
+        _record_vector_ids: frozenset[str] = frozenset()
+        if not _derived_mirror_required("point"):
+            _record_vector_ids = _record_point_vector_keys(
+                pid for pid in restore_sources if pid not in journal_deleted)
         for pid, sp in restore_sources.items():
             if pid in journal_deleted:
                 continue
@@ -17439,11 +17548,11 @@ class FalkorProjection(
             if (sp.get("content_hash") is not None
                     and pid not in journal_hash_write):
                 gap["content_hash"] = sp["content_hash"]
-            # ⛔ `#13971` (review P1, corrected): the SNAPSHOT restore is NOT a mirror of anything,
-            # so it is NEVER gated. `#13971`'s first cut popped `embedding` here on the coverage
-            # verdict, justified by "with coverage measured true the record holds that vector —
-            # that is what coverage means". It is not: `record_vector.coverage` is
-            # `record_vectors >= graph_vectors` over a LABEL (an aggregate), while this pass
+            # ⛔ `#13971` (review P1) WAS RIGHT THAT THE **LABEL AGGREGATE** CANNOT GATE THIS POP,
+            # AND `#14552` KEEPS THAT FINDING. `#13971`'s first cut popped `embedding` here on
+            # the coverage verdict, justified by "with coverage measured true the record holds
+            # that vector — that is what coverage means". It is not: `record_vector.coverage`
+            # is `record_vectors >= graph_vectors` over a LABEL (an aggregate), while this pass
             # runs for a GRAPH-ONLY id whose journal carries no record of it at all — see the
             # `#4305` comment below, and this file's own statement of the class a few thousand
             # lines up ("`embedding` is stripped because this is a SYNTHETIC event for a
@@ -17451,18 +17560,21 @@ class FalkorProjection(
             # from the live pre-wipe capture in the pass-1b tail").
             #
             # The restore below is ALREADY restricted to ids the journal does not own a vector
-            # for (`restore_embedding` requires `pid not in journal_embed_write`), so the pop
-            # could only ever delete the SOLE carrier of a vector: after the wipe, for an id with
-            # no journal vector and no record row, the node came back vectorless and nothing
-            # could heal it (`#5004` forbids re-encoding). That is the same data-loss class the
-            # journal fold is exempted from by decision — a `:Point`'s vector is RECORD TRUTH
+            # for (`restore_embedding` requires `pid not in journal_embed_write`), so a pop on the
+            # aggregate could only ever delete the SOLE carrier of a vector: after the wipe, for an
+            # id with no journal vector and no record row, the node came back vectorless and
+            # nothing could heal it (`#5004` forbids re-encoding). That is the same data-loss class
+            # the journal fold is exempted from by decision — a `:Point`'s vector is RECORD TRUTH
             # (`#5004`), and for a graph-only id the graph is the record.
             #
-            # ⚠️ The consequence is stated, not hidden: `:Point` therefore does NOT satisfy the
-            # strip's writer census (`tools/strip_graph_entity_vectors.py::_fold_consults_gate`
-            # names this writer as one of the two that do not ask), so the plan refuses `:Point` until
-            # the snapshot-restore population can be answered per-id by the record. A strip an
-            # operator cannot run is cheap; a rebuild that drops the only copy is not.
+            # ⛔ SO THE QUESTION IS ASKED PER ID, WHICH IS WHAT THE `#13971` REVIEW PRESCRIBED
+            # ("the correct fix is a PER-ID ask (does the record hold THIS row)") — and it is
+            # what `#14552` closed, so `:Point` now satisfies the strip's writer census
+            # (`tools/strip_graph_entity_vectors.py::_fold_consults_gate`) and the plan's
+            # `strip_ready` no longer refuses the label on this writer. `_record_vector_ids`
+            # below holds the record's own answer, and it is EMPTY on every lane that cannot
+            # answer (unarmed, no tenant, a failed read), where every vector is written exactly
+            # as before.
             emb = sp.get("embedding")
             # #4305 review P2: only a numeric vector is writable through
             # `vecf32()`. A corrupt/legacy store value (non-iterable, a string,
@@ -17485,24 +17597,69 @@ class FalkorProjection(
                 params["props"] = gap
             restore_guard = ""
             if restore_embedding:
-                restore_guard = clear_then_set_prefix("n", "$emb")
-                if sp.get("embedding_verbatim"):
-                    # #5004 round-7: a CALLER-owned vector must keep its RAW
-                    # form. `vecf32()` is the ONE form it must not take (it
-                    # narrows a float64 list: `0.1` -> `0.10000000149011612`),
-                    # and this path is the graph-only id's only restorer — the
-                    # synthetic event deliberately carries neither the vector
-                    # nor the marker. The marker is restored with it, or the
-                    # property exists on live and not on replay (a #330/#3312
-                    # break this change would otherwise introduce).
-                    clauses.append("n.embedding = $emb")
-                    clauses.append("n.embedding_verbatim = true")
+                # ⛔ THE PER-ID ASK, AND WHY IT IS NOT THE LABEL AGGREGATE (the full rationale
+                # — and the reason the aggregate cannot license this pop — is stated in the
+                # `#13971`/`#14552` block above; it is not restated here). The gate is asked
+                # about the ID: `_record_vector_ids` is the record's own answer to "do you
+                # SERVE a vector for this id" (`projection._record_point_vector_keys` →
+                # `record_read.point_vector_keys`), and it is EMPTY whenever that answer is
+                # unknown (no tenant, unarmed record, read failure) — the conservative
+                # direction the gate itself keeps. If the gate then says "stop" the graph copy
+                # is redundant (the record is the read leg, `#13330` retired the in-graph
+                # index); if it says "keep" the graph may still be the leg that serves the row,
+                # so the mirror stays.
+                embedding = None
+                if pid in _record_vector_ids:
+                    if _derived_mirror_required("point"):
+                        embedding = list(emb)
                 else:
-                    # `vecf32()` cast exactly like `_upsert_point_props`: the
-                    # HNSW index rejects a bare list, and a bare-list write
-                    # would leave the restored vector unsearchable.
-                    clauses.append(set_embedding_clause("n", "$emb"))
-                params["emb"] = list(emb)
+                    # ⛔ THE SOLE-COPY ARM, and it is deliberately NOT behind the label
+                    # predicate: the record answers no vector for this id, so the snapshot
+                    # value is the only one in existence. It must be written on EVERY gate
+                    # answer, which is why `tools/strip_graph_entity_vectors.py`'s census
+                    # cannot prove this arm stopped by reading the gate alone (its stated
+                    # residual 1: "two write sites, one guarded").
+                    embedding = list(emb)
+                if embedding is not None:
+                    # ⛔ THE GUARD BELONGS WITH THE WRITE, not with the branch (`#14552`):
+                    # `clear_then_set_prefix` emits a clause that REFERENCES `$emb`, so
+                    # installing it on the arm that withholds the vector made the statement
+                    # fail on a missing parameter and took the whole props write down with
+                    # it (measured: `ResponseError: Missing parameters`, and the node's
+                    # `content_hash` was not restored either). One guard, one write.
+                    restore_guard = clear_then_set_prefix("n", "$emb")
+                    if sp.get("embedding_verbatim"):
+                        # #5004 round-7: a CALLER-owned vector must keep its RAW form.
+                        # `vecf32()` is the ONE form it must not take (it narrows a
+                        # float64 list: `0.1` -> `0.10000000149011612`), and this path is
+                        # the graph-only id's restorer — the synthetic event carries
+                        # neither the vector nor the marker. The marker is restored with
+                        # it, or the property exists on live and not on replay (a
+                        # #330/#3312 break this change would otherwise introduce).
+                        clauses.append("n.embedding = $emb")
+                        clauses.append("n.embedding_verbatim = true")
+                    else:
+                        # `vecf32()` cast exactly like `_upsert_point_props`: the HNSW
+                        # index rejects a bare list, and a bare-list write would leave
+                        # the restored vector unsearchable.
+                        clauses.append(set_embedding_clause("n", "$emb"))
+                    params["emb"] = embedding
+            if not clauses:
+                # ⛔ AN EMPTY CLAUSE LIST IS NOT A WRITE (review P2 on `#14552`). The skip
+                # above (`not gap and not restore_embedding`) was written when
+                # `restore_embedding` IMPLIED "a clause is emitted". This pass can now
+                # WITHHOLD the vector — an id the record answers, with the gate at STOP —
+                # so `gap == {}` + a withheld vector reaches here with nothing to say, and
+                # the statement would be `MATCH (n:Point {id:$pid}) SET ` (a syntax error).
+                # That state is ordinary, not exotic: an OPERATOR-shaped `:Point` carries
+                # none of `_REPLAY_GAP_PROPS` and no `content_hash`, and its vector IS in
+                # `public.point.embedding` — so it lands on the withhold arm with an empty
+                # gap. Raising there counted a SELF-INFLICTED failure in `restore_failures`
+                # and printed the post-loop ERROR telling the operator to re-write points
+                # that are fine, which is exactly what that counter must not do (#4305).
+                # Skipping is the same outcome as withholding: nothing is written, and
+                # nothing was lost (the record holds this row's vector).
+                continue
             try:
                 self._restore_write(
                     "MATCH (n:Point {id:$pid}) " + restore_guard
@@ -18340,9 +18497,11 @@ class FalkorProjection(
         # edge. Placed HERE — after pass 2 recreated every `:Session`
         # container (`_upsert_point_edges(contains_session=…)` →
         # `_link_session`), and after the pre-wipe snapshot restore above —
-        # and BEFORE pass 2b's create-before-transfer sweep (which the
+        # and BEFORE pass 2b's direct-edge replay sweep (which the
         # DirectEdgeRepoint structural leg relies on: it re-points/deletes
-        # `about*` edges whose base edge must already exist). Folding at the
+        # `about*` edges whose base edge must already exist — that base comes
+        # from pass-2's snapshot resurrection or the EntityLinked fold above,
+        # never from the interleaved ``DirectEdgeCreated`` fold). Folding at the
         # end of pass 1b matched only the TARGET endpoint: a `:Session`
         # source that exists solely because a PointAdded carried
         # `contains_session` was not yet created there, so the journaled
@@ -18390,10 +18549,11 @@ class FalkorProjection(
         # journal, flat {src, tgt, edge_type, attrs}) get their replay
         # consumer — the transferred direct edge is re-created at its FINAL
         # (transitively-resolved) endpoints with its attrs. Direct-edge base
-        # creation (``DirectEdgeCreated``) is ALSO replayed now — #8499 landed
-        # the fold, in this same pass-2b block and BEFORE this leg (see
-        # ``direct_edge_created_events``), which retires the A10 #1048
-        # deferral that used to make plain direct edges lost on rebuild.
+        # creation (``DirectEdgeCreated``) is ALSO replayed — #8499 landed the
+        # fold, which retires the A10 #1048 deferral that used to make plain
+        # direct edges lost on rebuild. #8722 replays both in ONE seq-ordered
+        # stream, so neither leg has a fixed position relative to the other
+        # (see ``direct_edge_replay`` and the note at the stream itself).
         # #2488: succ/repoint/fold_seq bind to the supersede-kind SURVIVOR
         # subset (supersede_last — post-recreate, last-per-id) of the one
         # pre-filtered deferred list. A PointInvalidated survivor is NOT a
@@ -18402,8 +18562,11 @@ class FalkorProjection(
         #
         # #2489 STRUCTURAL replay: supersede's 2b transfer (structural edges —
         # extractedFrom + about*) journals the SAME flat descriptor type for
-        # the snapshot-derivable rel set. The pass-2b branch below routes on
-        # edge_type ∈ the derivable set BEFORE the Point→Point direct-leg
+        # `STRUCTURAL_REPOINT_RELS` — the derivable set ∪ #9836's ID-addressed
+        # pair, which #9836 widened from the derivable set alone precisely so
+        # those descriptors would not reach the direct-leg consumer (it hops
+        # the target through `_final` where live does not). The pass-2b branch
+        # below routes on edge_type ∈ `STRUCTURAL_REPOINT_RELS` BEFORE that
         # consumer: a structural descriptor's tgt is a bare ENTITY KEY (or,
         # delete_only, the direct successor's LOGICAL id) — running it through
         # _final(tgt) + (b:Point{id:key}) would corrupt on a superseded-
@@ -18445,7 +18608,32 @@ class FalkorProjection(
                     point_id = succ[point_id]
                 return point_id
 
-            # ── #8499 / A10 #1048: fold ``DirectEdgeCreated`` ─────────────
+            # ── #8722: ONE seq-ordered stream for BOTH direct-edge legs ───
+            # ``DirectEdgeCreated`` (a direct edge's BASE creation) and
+            # ``DirectEdgeRepoint`` (supersede's 2a/2b transfer of one) are two
+            # records about the SAME edge's life, and LIVE applies them in
+            # journal order. Replaying them as two blocks — creations wholesale,
+            # then transfers wholesale — INVERTS any creation that follows its
+            # own transfer, and the inverted replay is silent: the edge survives
+            # and only its ATTRS/weights diverge, on the disaster-recovery path
+            # EP then consumes (#8722, measured). Ordering the two legs by their
+            # journal seq removes the whole class of block-vs-journal inversions
+            # rather than the one measured instance, which is why it is done here
+            # in the stream's construction rather than patched into either leg.
+            #
+            # ``_kind`` is the tiebreak ONLY: two records never share a seq
+            # (``enumerate``), and a creation sorts first if a future producer
+            # ever journals both at one seq. The stream is CONSUMED below, after
+            # the operator legs (which re-point operator-mediated edges and their
+            # INPUT mirrors — they never create or delete a direct edge, so they
+            # are order-independent of this stream).
+            direct_edge_replay: list[tuple[int, int, dict]] = sorted(
+                [(seq, 0, _ev) for seq, _ev in direct_edge_created_events]
+                + [(seq, 1, _ev) for seq, _ev in direct_repoint_events],
+                key=lambda _item: (_item[0], _item[1]),
+            )
+
+            # ── #8499 / A10 #1048 / #8722: fold ``DirectEdgeCreated`` — the CREATED leg ──
             # The plain operator-less direct-edge BASE creation, journaled by
             # ``create_direct_edge`` on EVERY write (sdk.py — emitted
             # unconditionally, not on created-only, so the crash window between
@@ -18465,26 +18653,24 @@ class FalkorProjection(
             #     replaying the creation at ``_final()``-resolved endpoints
             #     would apply the transfer twice AND resurrect the dead-source
             #     phantom.
-            #  2. This block MUST precede the repoint leg below, which MERGEs
-            #     the edge at the SUCCESSOR (``src_f = _final(src)``). A
-            #     created-fold running after it would add the old-endpoint
-            #     edge on top; running before, the ``succ`` guard has already
-            #     skipped the record, so for the ONE-creation-then-transfer
-            #     sequence the two legs never both fire for one edge.
+            #  2. It runs at the record's OWN journal seq (#8722), inside the
+            #     interleaved stream. For the ONE-creation-then-transfer
+            #     sequence the ``succ`` guard has already skipped the record, so
+            #     the two legs never both fire for one edge — that is a property
+            #     of the GUARD, not of a leg running first. For the
+            #     TRANSFER-then-recreation sequence the creation is the LATER
+            #     writer, exactly as live has it.
             #
-            # ⚠️ KNOWN BOUND on block ordering (recorded, not overlooked): the
-            # two legs are ordered by BLOCK, not by journal seq, so a creation
-            # that FOLLOWS its own transfer is applied BEFORE the transfer and
-            # then overwritten by it. Measured (``create_direct_edge`` A→B;
-            # ``supersede`` A→A'; ``create_direct_edge`` A'→B): replay lands the
-            # PRE-transfer attrs where live has the post-transfer ones. Only
-            # ATTRS diverge — the edge itself survives — and #8499 does not
-            # introduce it (the later creation was never replayed at all before
-            # this fold), but it is a silent wrong-state on the disaster-
-            # recovery path (#8722). Closing it means interleaving the two legs
-            # by journal seq rather than by block;
-            # ``test_a10_post_transfer_recreation_attr_divergence_known_bound``
-            # pins the current behaviour so it cannot drift unnoticed.
+            # ✅ CLOSED BOUND (#8722): the legs used to be ordered by BLOCK, so a
+            # creation FOLLOWING its own transfer was applied BEFORE the transfer
+            # and then overwritten by it. Measured (``create_direct_edge`` A→B;
+            # ``supersede`` A→A'; ``create_direct_edge`` A'→B): the replay landed
+            # the PRE-transfer attrs where live held the post-transfer ones. Only
+            # ATTRS diverged and the edge itself survived, which is what made it
+            # silent — a plausible rebuilt graph with different weights. The two
+            # legs are now one seq-ordered stream (``direct_edge_replay``) and
+            # ``test_a10_post_transfer_recreation_attrs_match_live`` asserts
+            # ``after == before``.
             #
             # ⚠️ KNOWN BOUND on the ``succ`` guard (recorded, not overlooked):
             # ``succ`` is built from the #2488 SURVIVOR-filtered supersede set,
@@ -18508,15 +18694,22 @@ class FalkorProjection(
             # hardcoded :Point match would silently drop every Object↔Object
             # direct edge — the SAME defect the repoint leg's direct branch
             # carried until #8622 widened it with this identical sweep.
-            # Keys this fold REPLAYED at a superseded source (#9553). The 2b
-            # repoint delete-leg runs after this loop and cleans pass-2's
-            # resurrection at the old point; it cannot tell that resurrection from
-            # a fresh replay, so these keys are exempted from the delete.
+            # Keys this fold REPLAYED at a superseded source (#9553). Any 2b
+            # repoint delete-leg with a LATER seq cleans pass-2's resurrection at
+            # the old point; it cannot tell that resurrection from a fresh replay,
+            # so these keys are exempted from the delete. Under the seq-ordered
+            # stream a descriptor for the same edge always has the EARLIER seq (its
+            # delete-leg has already run by the time a creation is replayed here),
+            # so the exemption is normally vacuous — it is kept because it is the
+            # rule, not an optimisation, and it stays correct if a producer ever
+            # journals the two in the other order.
             # ⚠️ The journal SEQ rides on each event because the supersede guard is
             # a DIRECTION test AND an ORDER one (a creation AFTER its own supersede
             # was never moved by it) — see `_supersede_took_this_edge`.
             replayed_at_terminal: set[tuple[str, str, int]] = set()
-            for ev_seq, ev in direct_edge_created_events:
+
+            def _replay_created_edge(ev_seq: int, ev: dict) -> None:
+                """Apply one ``DirectEdgeCreated`` record (#8499 / #8722)."""
                 etype = ev.get("edge_type")
                 src, tgt = ev.get("src"), ev.get("tgt")
                 if (not isinstance(src, str) or not isinstance(tgt, str)
@@ -18524,12 +18717,12 @@ class FalkorProjection(
                     logger.warning(
                         "rebuild: malformed DirectEdgeCreated event skipped "
                         "(event_id=%s)", ev.get("event_id"))
-                    continue
+                    return
                 validate_rel_type(etype)
                 if src == tgt:
                     # Phantom self-edge: never re-create (E2E-11.6 no-self
                     # contract — the same guard the repoint leg applies).
-                    continue
+                    return
                 if _supersede_took_this_edge(etype, ev_seq, src, tgt, succ,
                                              supersede_last):
                     # A SUPERSEDED endpoint OF A RELATION SUPERSEDE ACTUALLY MOVED.
@@ -18578,7 +18771,7 @@ class FalkorProjection(
                     # ABSENT (an `Event` the journal never gave an `eventId`): no
                     # descriptor is emitted for it, so this skip drops the edge on
                     # the journal route while live still moved it.
-                    continue
+                    return
                 labels: dict[str, str] = {}
                 for _label in EPISTEMIC_LABELS:
                     rows = self.g.query(
@@ -18593,7 +18786,7 @@ class FalkorProjection(
                     # write and never mints an endpoint node (unlike the
                     # structural stub path): inventing one would fabricate a
                     # node the live graph does not have.
-                    continue
+                    return
                 # Two-step MERGE (never duplicate nodes), mirroring
                 # create_direct_edge byte-for-byte on the edge shape.
                 self.g.query(
@@ -18604,7 +18797,8 @@ class FalkorProjection(
                 )
                 if src in succ:
                     # A creation REPLAYED at a superseded source (the ORDERING arm
-                    # above) — exempt the edge from the repoint delete-leg below.
+                    # above) — exempt the edge from any repoint delete-leg with a
+                    # LATER seq (see `replayed_at_terminal`).
                     # The key is the RESOLVED NODE, not the logical endpoint: this
                     # descriptor carries the journal id (`tgt`), while a 2b repoint
                     # descriptor carries the replay key (a Subject's NAME) — same
@@ -18765,36 +18959,48 @@ class FalkorProjection(
                         params={"oid": oid, "op_id": op_id, "rid": rid},
                     )
 
-            if direct_repoint_events:
-                # #2489: per-rebuild seen-set for STRUCTURAL descriptor dedupe
-                # (below) — keyed on (src, edge_type, RESOLVED target node
-                # identity), mirroring the operator leg's (op, type, idx,
-                # final). NOT descriptor id (the emission id base
-                # f"{old}->{new}:{rel}" duplicates across multi-target same-rel;
-                # id-keyed dedupe would collapse 2 distinct same-rel targets =
-                # the exact bug class) and NOT the resolved key alone (two
-                # legit transfers to a SHARED node in one journal — X1→S, X2→S
-                # — must not collapse). Objects/Events/Documents are id-keyed
-                # entities: two distinct same-name targets must not collapse.
-                structural_seen: set[tuple] = set()
+            # #2489: per-rebuild seen-set for STRUCTURAL descriptor dedupe
+            # (below) — keyed on (src, edge_type, RESOLVED target node
+            # identity), mirroring the operator leg's (op, type, idx,
+            # final). NOT descriptor id (the emission id base
+            # f"{old}->{new}:{rel}" duplicates across multi-target same-rel;
+            # id-keyed dedupe would collapse 2 distinct same-rel targets =
+            # the exact bug class) and NOT the resolved key alone (two
+            # legit transfers to a SHARED node in one journal — X1→S, X2→S
+            # — must not collapse). Objects/Events/Documents are id-keyed
+            # entities: two distinct same-name targets must not collapse.
+            structural_seen: set[tuple] = set()
 
-                def _src_is_terminal(sid: str) -> bool:
-                    """#2489 (code-review P1): the delete-leg must ONLY clean
-                    the pass-2 resurrection at a DEAD (terminal) old point.
-                    Under id-reuse (#2488 survivor filter drops a pre-recreation
-                    supersede fold), src is a re-created LIVE incarnation whose
-                    edges are legitimately its own — deleting them clobbers a
-                    live point. Terminal src = the superseded/retracted/outdated
-                    incarnation whose transferred edges pass-2 resurrected."""
-                    rows = self.g.query(
-                        f"MATCH (x:Point {{id:$sid}}) "
-                        f"WHERE {_terminal_excluded('x.status')} RETURN 1 LIMIT 1",
-                        params={"sid": sid}).result_set
-                    # _terminal_excluded is the NOT-terminal predicate: empty
-                    # rows → the node is terminal (or absent). Absent src =
-                    # nothing to clean — treat as terminal (delete is a no-op).
-                    return not rows
-                for ev in direct_repoint_events:
+            def _src_is_terminal(sid: str) -> bool:
+                """#2489 (code-review P1): the delete-leg must ONLY clean
+                the pass-2 resurrection at a DEAD (terminal) old point.
+                Under id-reuse (#2488 survivor filter drops a pre-recreation
+                supersede fold), src is a re-created LIVE incarnation whose
+                edges are legitimately its own — deleting them clobbers a
+                live point. Terminal src = the superseded/retracted/outdated
+                incarnation whose transferred edges pass-2 resurrected."""
+                rows = self.g.query(
+                    f"MATCH (x:Point {{id:$sid}}) "
+                    f"WHERE {_terminal_excluded('x.status')} RETURN 1 LIMIT 1",
+                    params={"sid": sid}).result_set
+                # _terminal_excluded is the NOT-terminal predicate: empty
+                # rows → the node is terminal (or absent). Absent src =
+                # nothing to clean — treat as terminal (delete is a no-op).
+                return not rows
+
+            # ── #2489 + #8499 + #8722: the interleaved direct-edge replay ──
+            # ONE seq-ordered pass over BOTH record kinds (the stream is built
+            # above, before the created leg's helper). ``_kind == 1`` is the
+            # ``DirectEdgeRepoint`` descriptor leg below and ``_kind == 0`` the
+            # ``DirectEdgeCreated`` fold; the branches are mutually exclusive, so
+            # which one reads first in the source carries NO semantics — the
+            # stream's seq order is the order. That is what makes a creation
+            # which FOLLOWS its own transfer land LAST (live's ordering) instead
+            # of being overwritten by the transfer, and it is why neither leg may
+            # be lifted back out into a block of its own (#8722).
+            for _seq, _kind, _ev in direct_edge_replay:
+                if _kind == 1:
+                    ev = _ev
                     etype = ev.get("edge_type")
                     src, tgt = ev.get("src"), ev.get("tgt")
 
@@ -19160,6 +19366,8 @@ class FalkorProjection(
                             f"(b:{epi_labels[tgt_f]} {{id:$b}}) SET r += $attrs",
                             params={"a": src_f, "b": tgt_f, "attrs": attrs},
                         )
+                else:
+                    _replay_created_edge(_seq, _ev)
 
         # ── #5380: replay the EP edge-message write-backs ─────────────
         # AFTER every edge-creating pass (pass-1a hoists operator edges;
@@ -20429,6 +20637,21 @@ class FalkorProjection(
 
         A third caller that needs seconds (a health or restore sweep) still has to be given
         this argument deliberately — nothing here infers it.
+
+        ⛔ THE COUNT IS KIND-AWARE FOR THE ENTITY TYPES THAT ARE NOT THEIR OWN LABEL
+        (`#14560`). `operator` ⊂ `:Point` (and `document`/`source` both ⊂ `:Source`), so a
+        whole-label aggregate measures a DIFFERENT population from the one the record's
+        numerator counts: `record_vector._record_vector_count` has applied the kind
+        predicate since `#13630`, and this side did not, which made
+        ``record_vectors >= graph_vectors`` unreachable for `operator` by arithmetic —
+        17,899 operator rows can never be >= every vector-bearing `:Point`. The predicate
+        now comes from `record_vector.graph_kind_filter`, the ONE declaration and the
+        Cypher twin of the SQL the numerator uses, so the two halves compare like with
+        like. ⛔ IT IS NOT A PERMISSION AND NOT A WEAKENING: the population compared is
+        the one the gate was always meant to compare (the slice the request serves), the
+        declaration is a module constant (never a caller's string spliced into a
+        statement), and `point` — the label whose denominator IS the whole label — is
+        untouched, so the strip's own counterweight is unchanged.
         """
         from ..security import ENTITY_TYPE_LABELS, entity_label
 
@@ -20445,8 +20668,18 @@ class FalkorProjection(
             return None
         try:
             label = entity_label(entity_type)
+            # Local import: `record_vector` imports this package's writers' siblings, so a
+            # module-level import here would close a cycle. The lookup is the ONE
+            # declaration (`#14560`) — a second spelling of the operator identity is what
+            # `#9553` records silently filing no row for a whole arm.
+            from ..record_vector import graph_kind_filter
+
+            kind = graph_kind_filter(entity_type)
+            where = "WHERE n.embedding IS NOT NULL"
+            if kind:
+                where += f" AND {kind}"
             rows = self.g.query(
-                f"MATCH (n:{label}) WHERE n.embedding IS NOT NULL "
+                f"MATCH (n:{label}) {where} "
                 "RETURN count(n)", timeout=timeout_ms).result_set
         except Exception:  # noqa: BLE001, RUF100 — unmeasurable, never zero
             logging.getLogger(__name__).debug(
@@ -20909,10 +21142,18 @@ class FalkorProjection(
         """Index-backed entity resolution mirroring the legacy
         `MATCH (n) WHERE n.id=$id OR n.eventId=$id OR n.url=$id` semantics.
 
-        Returns [{label, key, value, properties}, ...] — one entry per matching
-        node, deduped by node identity (a Source with id==url matches two
-        branches). Each branch is a labeled lookup on an indexed property, so
-        the planner uses Node By Index Scan instead of All Node Scan (#327).
+        Returns [{label, labels, key, value, properties}, ...] — one entry per
+        matching node, deduped by node identity (a Source with id==url matches
+        two branches). Each branch is a labeled lookup on an indexed property,
+        so the planner uses Node By Index Scan instead of All Node Scan (#327).
+
+        ⛔ `label` is the BRANCH that matched, and `labels` is the node's WHOLE
+        label SET (additive, #14593 review P1). The two differ for a hybrid such
+        as `(:Object:Source)`: the branch answers `Object` while the node also
+        carries `Source`, so a disclosure rule keyed on `label` alone is only as
+        strong as the branch that happened to match. Consumers that decide what
+        may be PUBLISHED must grade `labels`; `label` keeps its branch meaning so
+        no existing caller's shape moves.
 
         ``by_id`` also covers Events via their eventId branch: Event nodes
         always carry id == eventId (both set by _upsert_event; eventId-only
@@ -20944,19 +21185,28 @@ class FalkorProjection(
         union_q = " UNION ".join(
             f"MATCH (n:{label}) WHERE n.{prop} = $id "
             f"RETURN '{label}' AS label, '{prop}' AS key, n.{prop} AS value, "
-            f"properties(n) AS props LIMIT 1"
+            f"properties(n) AS props, labels(n) AS labels LIMIT 1"
             for label, prop in branches
         )
         rows = self.g.query(union_q, params={"id": id_val}).result_set
         seen: set[str] = set()
         out: list[dict] = []
-        for label, key, value, props in rows:
+        for row in rows:
+            # `row[:4]` rather than a 5-tuple unpack: a handle that answers the
+            # pre-#14593 column set (a fake/older graph, or a fixture standing in
+            # for this producer) must keep working, and the fallback below maps
+            # that case to the SINGLE branch label — the previous behaviour —
+            # instead of "no labels known" (which a deny-by-default consumer
+            # would read as a reason to filter everything).
+            label, key, value, props = row[:4]
+            node_labels = ([lbl for lbl in row[4] if lbl]
+                           if len(row) > 4 and row[4] else [label])
             ident = props.get("id") or props.get("eventId") or props.get("url")
             if ident in seen:
                 continue
             seen.add(ident)
-            out.append({"label": label, "key": key, "value": value,
-                        "properties": dict(props)})
+            out.append({"label": label, "labels": node_labels, "key": key,
+                        "value": value, "properties": dict(props)})
         # Defense-in-depth (issue #327 security review): consumers interpolate
         # label/key into Cypher patterns. Fail loudly here if this producer ever
         # returns anything other than the constant-tuple values — a future

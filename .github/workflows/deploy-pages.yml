@@ -218,6 +218,103 @@ jobs:
             || { echo '::error::_redirects did not survive staging — the redirect contract is gone (#3620)'; exit 1; }
           test -f "$STAGE/_headers" \
             || { echo '::error::_headers did not survive staging — the security-header contract is gone (#3620)'; exit 1; }
+          # ── #14965: the per-COMMIT marker the `verify-legal` poll waits on ──
+          # The poll's host contract is GENERATION-level: every deployment since
+          # #12031 answers `/docs` 301 and `/privacy` 200 identically, so a slow
+          # upload let the suite be graded against the PREVIOUS deployment while
+          # the job printed "deploy complete". This marker is what makes that
+          # wait COMMIT-scoped: it carries this commit's sha inside the uploaded
+          # product document, so the live page states WHICH upload is being
+          # served and a previous deployment cannot carry it.
+          # ⛔ THE BYTE-EQUALITY MEASUREMENT BELOW PREDATES THIS MARKER (stated,
+          # not claimed away): it was taken on a document that ENDED at `</html>`,
+          # i.e. before any inserted content existed. In-repo evidence still covers
+          # the transform that made `privacy.html` unusable (Cloudflare email
+          # obfuscation needs a `mailto:`, and this file has none) and the rewrite
+          # returns `res.body` untransformed (`functions/_middleware.ts`); what is
+          # NOT measurable from here is a zone-level transform that strips comments
+          # or re-serialises the body. Such a transform is a PERMANENT RED on every
+          # deploy (the poll never finds its marker), never a silent pass, and the
+          # first post-merge run's `re-deploy` verification is what confirms it.
+          # The marker sits INSIDE `</body>` precisely so the cheapest such
+          # transform cannot drop it — if one still does, move the marker, never
+          # weaken the poll.
+          # ⛔ `/tortoise` is served from THIS file by the rewrite in
+          # `functions/_middleware.ts:630`, and the SERVED bytes are this file
+          # VERBATIM — measured 2026-12-03 BEFORE this marker existed (43,517
+          # bytes served, 43,517 in the tree, `diff` empty). ⛔ The served size
+          # grows by exactly this one comment once the marker lands, so re-running
+          # that comparison afterwards is SUPPOSED to differ; what must stay true
+          # is that the document is not transformed on the way out (no escaping,
+          # no trailing-content trim), which the `re-deploy` verification of the
+          # first post-merge run is what confirms.
+          # `privacy.html` is NOT a candidate for this: Cloudflare's email
+          # obfuscation rewrites its mailto links on the way out (measured, same
+          # day), so its served bytes are not the uploaded bytes.
+          # ⛔ An HTML COMMENT, not a new top-level file: the staged upload set is
+          # EXACTLY `tracked(website/) − classified-excluded` and
+          # `tests/test_pages_bindings.py` fails closed on any file ADDED to the
+          # stage (#3620). A generated file would red that guard, and widening it
+          # for this one is a far larger change than a comment.
+          # A missing GITHUB_SHA must fail HERE, not leave the poll waiting 10
+          # minutes for a marker no deployment can carry — hence `:?` inside the
+          # marker itself, the same expression the poll compares against.
+          test -s "$STAGE/product.html" \
+            || { echo "::error::$STAGE/product.html is missing — /tortoise is served from it by the middleware rewrite, and the #14965 commit marker goes into that document"; exit 1; }
+          DEPLOY_SHA_MARKER="<!-- deploy-sha: ${GITHUB_SHA:?GITHUB_SHA is set by the runner and is the commit-scoped signal #14965 needs — refusing to write an empty marker} -->"
+          # ⛔ INSERTED **INSIDE** THE DOCUMENT, immediately before its closing
+          # `</body>` — never appended after `</html>` (review round 5, measured).
+          # The served bytes are the uploaded bytes, so a marker after the closing
+          # `</html>` IS served today; but it is the first thing a re-serialising
+          # or trailing-content-trimming transform drops, and losing the marker
+          # reds EVERY deploy rather than passing silently. `</body>` is located
+          # by its LAST occurrence — correct for a document whose only `</body>` is
+          # the real one, which `website/product.html` is (measured: exactly one).
+          # It is NOT correct for a document that mentions the literal in prose
+          # AFTER the real close, so the anchor is CHECKED against the document's
+          # own end rather than trusted — see the `HTML_AT` guard below.
+          # ⛔ BYTE-OFFSET, NOT LINE-GRANULAR (review round 6, measured). This
+          # used to be an `awk` line table that emitted the marker at the START
+          # of the `</body>` line, so a SINGLE-LINE document put the marker at
+          # offset 0 — before `<!doctype html>`, i.e. outside the document, while
+          # every pin stayed green. The offset now comes from `grep -b` on the
+          # LAST `</body>`, and the file is split at that byte, so the marker's
+          # position is exact whatever the document's formatting is. A document
+          # with no `</body>` fails HERE rather than uploading something no poll
+          # can certify.
+          BODY_AT=$(grep -bo '</body>' "$STAGE/product.html" | tail -n 1 | cut -d: -f1 || true)
+          if [ -z "$BODY_AT" ]; then
+            echo "::error::the #14965 deploy-sha marker could not be inserted — $STAGE/product.html has no readable </body>, so the marker would land outside the document, where a transform drops it and the poll waits for a marker no upload carries"; exit 1
+          fi
+          # ⛔ AND THE ANCHOR MUST BE INSIDE THE DOCUMENT (review round 8, measured).
+          # The block above used to say a prose `</body>` AFTER the real close made
+          # "every deploy red, that direction is loud, not silent". Measured: it is
+          # neither. With one prose `</body>` after `</html>` the marker landed at
+          # byte 96, past the closing `</html>` at byte 78, the check below found it,
+          # the poll found it, and the deploy was GREEN — with the marker in exactly
+          # the position a re-serialising or trailing-content-trimming transform
+          # drops first. Locating the anchor by its LAST occurrence is still right
+          # for a well-formed document; what was missing is the assertion that the
+          # LAST `</body>` precedes the LAST `</html>`. Refuse rather than trust.
+          # ⛔ LIMIT, STATED (#14965 review round 10, latent): this bounds the anchor
+          # against the document's CLOSE, not against embedded script source, so a
+          # page carrying `<body>…</body><script>s="</body>"</script></html>` would
+          # get the marker inside that string. `website/product.html` has exactly
+          # one `</body>` (measured), so it is latent rather than live; the cheap
+          # text-level guard cannot tell markup from a JS literal, and pretending
+          # otherwise here is what this PR keeps having to undo.
+          HTML_AT=$(grep -bo '</html>' "$STAGE/product.html" | tail -n 1 | cut -d: -f1 || true)
+          if [ -n "$HTML_AT" ] && [ "$BODY_AT" -gt "$HTML_AT" ]; then
+            echo "::error::the #14965 deploy-sha marker would land OUTSIDE $STAGE/product.html — its last </body> is at byte $BODY_AT, after the last </html> at byte $HTML_AT, so the marker would sit past the document close where a transform drops it; fix the document or its anchor"; exit 1
+          fi
+          {
+            head -c "$BODY_AT" "$STAGE/product.html"
+            printf '%s' "$DEPLOY_SHA_MARKER"
+            tail -c "+$((BODY_AT + 1))" "$STAGE/product.html"
+          } > "$STAGE/product.html.tmp"
+          mv "$STAGE/product.html.tmp" "$STAGE/product.html"
+          grep -qF "$DEPLOY_SHA_MARKER" "$STAGE/product.html" \
+            || { echo "::error::the #14965 deploy-sha marker did not land in $STAGE/product.html — the poll below waits for it, so this upload would never be certified and every deploy would time out"; exit 1; }
           # wrangler resolves `functions/` against the PROCESS CWD, not against
           # the directory argument, so the cwd must be the upload root. Without
           # this `cd`, wrangler looks for `<repo root>/functions` (absent), omits
@@ -696,12 +793,33 @@ jobs:
           # above it in a comment (`e.g. INDEXNOW_KEY = "…"`) must not be what this
           # reads. A failure here says EXTRACTOR fault — blaming the deployed site
           # would send an operator to debug a deploy that is fine.
-          # ⛔ `|| true` is REQUIRED here, not defensive noise. GitHub Actions runs a
-          # `run:` body under `bash --noprofile --norc -eo pipefail`, so a `sed | head`
-          # whose input file is absent (a failed checkout under `if: always()`) makes
-          # the PIPELINE exit 2 and `set -e` kills the step — before the
-          # `EXTRACTOR fault` diagnosis below can print, which is the one situation
-          # that diagnosis was written for.
+          # ⛔ `|| true` is REQUIRED here, not defensive noise — but NOT for the
+          # reason this comment used to give. This workflow declares no `shell:` and
+          # no `defaults:`, so its `run:` bodies execute under GitHub's DEFAULT
+          # `bash -e {0}`: the shell line its logs record is
+          # `shell: /usr/bin/bash -e {0}`, WITHOUT `pipefail` (verified on runs
+          # 46777882046 and 40916872873). Two consequences a future author must not
+          # guess at: (a) `set -e` alone cannot see a mid-pipeline failure, and (b) a
+          # pipeline's status is its LAST command's — so `sed | head` would report
+          # `head`'s 0 here, while the same pipeline under `pipefail` (a later
+          # `shell: bash` / `defaults:` declaration) reports `sed`'s own non-zero
+          # status. ⛔ MEASURED, and an earlier version of this comment said 141:
+          # with the input file ABSENT — the failed-checkout case this `|| true`
+          # exists for — the pipeline under `bash -eo pipefail` exits **2**
+          # (`sed`'s status; `head` exits 0 and pipefail takes the rightmost
+          # non-zero). `141` appears only when the WRITER is SIGPIPEd mid-output,
+          # which a file with two matching lines does not produce — and WHICH writer
+          # that happens to is not a property worth asserting from memory: two
+          # measurements of the `grep -q` shapes in this file disagreed (`echo` vs
+          # `printf '%s'`, 0/40 in one lane, 18/40 in a review), so this comment
+          # claims only the two facts that were reproduced on the committed
+          # bodies under both shells: the absent-file pipeline exits 2 under
+          # `pipefail` and 0 under `-e`, and `|| true` is required under both. No
+          # line numbers on purpose: they drift, which is the class of error this
+          # comment is correcting.
+          # `|| true` is correct under BOTH, which is why it stays: it keeps the
+          # `EXTRACTOR fault` diagnosis below reachable in the one situation that
+          # diagnosis was written for.
           KEY=$(sed -nE 's/^export const INDEXNOW_KEY[[:space:]]*=[[:space:]]*"([A-Za-z0-9-]+)".*/\1/p' \
                   website/functions/blog/_shared/indexnow.ts 2>/dev/null | head -1 || true)
           case "$KEY" in
@@ -1436,64 +1554,437 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
-      # Step 1: Deploy-completion poll — after the deploy step, poll the
-      # host-consolidation contract (2026-08-17): premiselabs.co/privacy →
-      # 301 → tortoise.premiselabs.co/privacy → 200 (retry ~30s × 5–10 min).
-      # The gate is the company-host 301 (DNS-independent). The tortoise-host
-      # 200 is WARN-only — a stale tortoise CNAME must never red this job
-      # (the suite's own TORTISE_HOST_CHECK contract treats stale DNS as
-      # green-with-annotation). --max-time prevents a transient connect
-      # failure from aborting the step under bash -e before the retry loop.
-      - name: Poll deploy completion (company 301 → tortoise 200)
+      # Step 1: Deploy-completion poll — after the deploy step, poll the LIVE
+      # host contract (owner decision 2026-11-10, epic #11762; implemented by
+      # #12031): ONE marketing host — the product set under `/tortoise`, the
+      # pages that govern the BUSINESS at the root — and
+      # `tortoise.premiselabs.co` as a PERMANENT 301 fixture onto it (retry
+      # ~30s × 5–10 min).
+      #
+      # ⛔ THIS POLL ASSERTED THE RETIRED DIRECTION UNTIL NOW, and could never
+      # pass on a correct deploy. It demanded
+      # `premiselabs.co/privacy → 301 → tortoise.premiselabs.co/privacy → 200`,
+      # i.e. the 2026-08-17 consolidation that #11762 INVERTED — so it required a
+      # 301 from the host that now correctly answers 200, retried twenty times
+      # and reddened the job (`attempt 1/20: company:200 tortoise:301` repeated —
+      # ×19, because the 20th iteration takes the `::error::` branch instead of
+      # printing an attempt line). Measured on runs 46777882046 and 45916527768
+      # with `grep -cE 'attempt [0-9]+/20: company'` → 19, plus one `::error::`.
+      # A bare `grep -c 'attempt '` over that step's log BLOCK over-counts to 21:
+      # 19 output lines plus the two echoed script lines that contain the word
+      # (`echo "deploy complete — … (attempt $i)"` and
+      # `echo "attempt $i/$MAX_ATTEMPTS: …"`). Scope matters: the same grep over
+      # a whole `gh run view --log` returns 56 for 46777882046 and 55 for
+      # 45916527768, because other steps print the word too — so an unscoped
+      # count is a number about the RUN, not about this step.
+      # Measured identical on the runs sampled EITHER SIDE of the ace9ddaf9498
+      # merge: 46777882046 and 46680075818 both PRECEDE it and log the identical
+      # red, so the red is the assertion's age, not that merge. ⛔ SCOPE, the same
+      # way the counts above are scoped: that is a statement about the runs NAMED
+      # here and the 13 named in the shape-set rationale above — NOT about "every
+      # run since the inversion". A universal would be a number nothing measured:
+      # 41 `Deploy Landing Pages` runs exist AFTER the merge's own run
+      # (#12031 merged 2026-11-12T05:27Z; its own run 43161496707 was created
+      # 05:27:21Z, so the cutoff is `> 05:27:21Z` — 42 including it, which is
+      # why the cutoff is stated rather than left to the reader), 8 were
+      # shape-sampled, and at least one of the rest
+      # (44537817282, `cancelled`) carries no `verify-legal` job at all, so
+      # nothing about it could have been "measured identical".
+      #
+      # ⛔ THE HARD GATE MUST BE SOMETHING ONLY THE DEPLOYED MIDDLEWARE PRODUCES.
+      # A 200 on `premiselabs.co/privacy` is NOT that: post-#12031 the company
+      # host has no branch for `/privacy`, so the request falls through
+      # `context.next()` to the static asset router and ANY deployment answers
+      # 200. The PRODUCT set IS Function-produced: `/docs` 301s to the canonical
+      # `/tortoise/docs` in one hop. ⛔ The compare must stay EXACT (code AND
+      # target), because pre-inversion that same path was ALSO a 301 — to a
+      # DIFFERENT target, `https://tortoise.premiselabs.co/docs` (`TORTOISE_ONLY`
+      # in `644a1558f0^`'s middleware) — so "any 301" would pass on the retired
+      # site. `/privacy` stays asserted because the legal pages are the job's
+      # subject.
+      #
+      # ⛔ WHAT THIS POLL PROVES, precisely (#14965 closed it): the wait is now
+      # COMMIT-scoped, not generation-scoped. Two independent halves, and the
+      # step certifies a deploy only when BOTH hold:
+      #   (a) the served `/docs` + `/privacy` answer the post-#12031 GENERATION
+      #       (this is the routing contract those two paths can assert, and it is
+      #       still the only thing they prove — every deployment of this
+      #       generation answers them identically), AND
+      #   (b) the served product document carries THIS commit's `deploy-sha`
+      #       marker, written into the staged upload by the deploy step above.
+      # (b) is what a slow upload cannot fake: the previous deployment's document
+      # carries the PREVIOUS sha, so the poll keeps retrying until this commit's
+      # upload is the one being served, and reds rather than certifying the
+      # previous deployment. The precondition is that `/tortoise` serves the
+      # uploaded document VERBATIM — measured 2026-12-03 before the marker existed
+      # (43,517 bytes served, 43,517 in the tree, `diff` empty); the served size
+      # grows by that one comment once the marker lands, so a later `diff` is
+      # expected to differ. ⛔ If a future change makes the page
+      # transform on the way out (Cloudflare email obfuscation already does that
+      # to `privacy.html`), the marker and this paragraph are what must be
+      # revisited together — a marker that stops surviving is a false RED on
+      # every deploy, not a silent pass.
+      # Residual, stated and NOT claimed: the marker proves the product document
+      # is this commit's upload; it does not hash every other asset in the
+      # deployment, and (a) is still generation-level by nature. The step's own
+      # exhaustion message says which half missed.
+      #
+      # The tortoise half is asserted exactly (one hop, the exact Location) but
+      # WARN-only — a stale subdomain must never red this job (the suite's own
+      # TORTISE_HOST_CHECK contract treats stale DNS as green-with-annotation,
+      # #677). Each curl carries its own `|| true`, which is what keeps a
+      # transient connect failure from aborting the step under `bash -e`; the
+      # `--max-time` bounds the WAIT, so a blackholed connect or a stalled
+      # transfer cannot hold the retry loop. ⛔ An earlier version of this
+      # sentence credited `--max-time` with suppressing the abort — it bounds
+      # the clock, it does not change an exit status.
+      - name: Poll deploy completion (this commit's deploy + company /docs 301 + /privacy 200)
         run: |
           MAX_ATTEMPTS=20
+          # ⛔ #14965: WAIT FOR THIS COMMIT, not for the middleware generation.
+          # The deploy step writes `<!-- deploy-sha: $GITHUB_SHA -->` into the
+          # staged product document, and `/tortoise` serves that document
+          # verbatim (measured 2026-12-03: served bytes == uploaded bytes, no
+          # transform) — so the marker's presence identifies WHICH COMMIT the
+          # deployment serves. A previous deployment of a DIFFERENT commit carries
+          # the previous sha and can never satisfy this, which is exactly the hole
+          # this closes: before it, every deployment since #12031 answered the
+          # `/docs` + `/privacy` contract identically and a slow upload was
+          # certified as this commit.
+          # ⛔ THE SUBJECT IS THE COMMIT, NOT THIS RUN'S UPLOAD (review round 6): a
+          # re-deploy of a commit that is ALREADY live (a re-run of failed jobs, or
+          # a dispatch at the current `main`) finds its own sha already served and
+          # certifies at attempt 1. That is correct rather than a false pass — the
+          # staged bytes are a function of the commit (`rsync -a website/` +
+          # `functions/` + `config/wrangler-version`), so that deployment is
+          # content-identical — and no message here claims this run uploaded it.
+          # `:?` and not a bare `$GITHUB_SHA`: an empty marker would make
+          # `grep -qF "<!-- deploy-sha:  -->"` the test, i.e. a check that can
+          # pass on the wrong artefact.
+          DEPLOY_SHA_MARKER="<!-- deploy-sha: ${GITHUB_SHA:?GITHUB_SHA is set by the runner — it is the commit-scoped signal #14965 waits on} -->"
+          SHA_BODY="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/deploy-sha-probe.html"
           for i in $(seq 1 $MAX_ATTEMPTS); do
-            C301=$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' https://premiselabs.co/privacy || true)
-            T200=$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' https://tortoise.premiselabs.co/privacy || true)
-            if [ "$C301" = "301" ]; then
-              if [ "$T200" != "200" ]; then
-                echo "::warning::company 301 live, but tortoise host returned $T200 (stale DNS?) — deploy considered complete, verify manually"
+            C=$(curl -s --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' https://premiselabs.co/docs || true)
+            P=$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' https://premiselabs.co/privacy || true)
+            T=$(curl -s --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' https://tortoise.premiselabs.co/privacy || true)
+            # The product document is read into a FILE and grepped there, and NOT
+            # piped straight into `grep`: the file is the SUBJECT of the decision
+            # below, so it is something `rm -f` can invalidate between attempts.
+            # ⛔ NOT because of a SIGPIPE/`pipefail` status — this job runs
+            # `/usr/bin/bash -e` with NO `pipefail` (measured, `shell: /usr/bin/bash
+            # -e {0}` on this job's own steps), so a `grep -q` over a pipe exits at
+            # its first match and the pipeline reports 0. Review round 5 measured
+            # this comment citing a 141 that cannot occur here; the reason the file
+            # exists is the one two lines down.
+            # ⛔ REMOVE THE FILE FIRST (review round 3, measured): a response whose
+            # HEADERS arrive and whose body never does makes curl exit 18 while
+            # `%{http_code}` is `200`, and curl leaves an `-o` file it never wrote
+            # UNTOUCHED — so `[ "$D" = "200" ]` is true and the grep would read
+            # the PREVIOUS attempt's document. Removing the file makes that state
+            # indistinguishable from "no document", which fails closed.
+            rm -f "$SHA_BODY"
+            # ⛔ CURL'S OWN EXIT IS PART OF THE DECISION (review round 7, measured):
+            # `|| true` threw away the ONLY signal that separates "read to the end,
+            # marker absent" from "read 60 of 393 bytes and the transfer died".
+            # A server that announces `Content-Length: 393` and delivers 60 bytes
+            # makes curl exit 18 with `%{http_code}=200`, and `--max-time` expiry
+            # makes it 28 — both left `does NOT carry THIS commit`, a conclusion
+            # about a document only PARTLY read. Diagnostic-only (the marker sits
+            # at the document's end, so truncation can only fail to find it — never
+            # a false PASS), and exactly the class this issue is about.
+            SHA_RC=0
+            D=$(curl -s --max-time 20 -o "$SHA_BODY" -w '%{http_code}' https://premiselabs.co/tortoise) || SHA_RC=$?
+            # ⛔ ONE DECISION, ONE PLACE (review round 2, measured). The commit
+            # state is computed HERE and both the acceptance and the exhaustion
+            # message read it, so the message cannot invert its direction and
+            # cannot name a half it did not observe. `[ "$D" = "200" ]` is part
+            # of the DECISION, not of the message: a `503` whose stale `$SHA_BODY`
+            # still holds this commit's marker is neither "this commit is served"
+            # nor "the routing contract is wrong", and the two-state form printed
+            # exactly that contradiction (`/docs` 301 + `/privacy` 200 on the same
+            # line, `carries THIS commit, so the miss is the routing contract`).
+            # ⛔ `[ -s "$SHA_BODY" ]` IS PART OF THE DECISION (review round 5,
+            # measured): the `rm -f` above makes the header-only-200 state leave NO
+            # file at all, and a chain keyed on the status alone then reported
+            # `does NOT carry THIS commit` about a document that was never read —
+            # the same "names a half it did not observe" defect this issue is about,
+            # in the third branch. A document that is absent or empty could not be
+            # read, and says so.
+            if [ "$SHA_RC" -eq 0 ] && [ "$D" = "200" ] && [ -s "$SHA_BODY" ]; then
+              if grep -qF "$DEPLOY_SHA_MARKER" "$SHA_BODY"; then
+                SHA_STATE="carries THIS commit"
+              else
+                SHA_STATE="does NOT carry THIS commit"
               fi
-              echo "deploy complete — premiselabs.co/privacy 301 (attempt $i); tortoise:${T200:-unreachable}"
-              break
+            else
+              SHA_STATE="could not be read ('$D', curl $SHA_RC)"
+            fi
+            # ⛔ AND THE ROUTING HALF IS READ THE SAME WAY (review round 5,
+            # measured). `(the routing contract)` was a fixed parenthetical, so the
+            # exhaustion line below called the routing half out on a line whose own
+            # `/docs` was 301 and `/privacy` 200 — exactly round 2's inversion,
+            # re-spelled on the other half. One decision, one place, for BOTH halves:
+            # the message interpolates a state, it never states a conclusion.
+            if [ "$C" = "301 https://premiselabs.co/tortoise/docs" ] && [ "$P" = "200" ]; then
+              ROUTE_STATE="so the routing contract is live"
+            else
+              ROUTE_STATE="so the ROUTING contract is the half that missed"
+            fi
+            # ⛔ The acceptance READS `$ROUTE_STATE` rather than re-comparing `$C`
+            # and `$P`: one decision, one place, so the gate and the message above
+            # cannot disagree — and the raw compare appears EXACTLY ONCE, which is
+            # what keeps the reachability pin's anchor unambiguous
+            # (`test_the_poll_cannot_be_exited_before_it_polls`: "expected exactly
+            # one code line anchored by …", measured round 5 — a second copy red it).
+            if [ "$ROUTE_STATE" = "so the routing contract is live" ]; then
+              if [ "$SHA_STATE" = "carries THIS commit" ]; then
+                if [ "$T" != "301 https://premiselabs.co/privacy" ]; then
+                  echo "::warning::company hop live, but the tortoise host answered '$T' (expected '301 https://premiselabs.co/privacy'; stale DNS?) — deploy considered complete, verify manually"
+                fi
+                echo "deploy complete — THIS commit's deploy-sha is live on premiselabs.co/tortoise (attempt $i), company /docs '$C' + /privacy 200; tortoise:${T:-unreachable}"
+                break
+              fi
+              # Generation live, THIS commit not PROVEN: report the state and fall
+              # through to the retry tail below — one sleep per attempt, never
+              # two, and no `continue` (the loop has exactly one exit path).
+              # ⛔ NO CONCLUSION, ONLY THE STATE (review round 6, measured). This
+              # line used to read `generation live but this commit is not yet
+              # served — … $SHA_STATE`, so on a `/tortoise` 503 it printed
+              # "… is not yet served — /tortoise '503' could not be read": it called
+              # the commit half the miss on a document nobody had read, the same
+              # defect the exhaustion line above was fixed for, one line away. It
+              # was also the ONE poll line with no pin — replacing it with a fixed
+              # false claim left `pytest -k poll` at 6 passed.
+              echo "attempt $i/$MAX_ATTEMPTS: routing live, commit half — /tortoise '$D' $SHA_STATE"
             fi
             if [ "$i" -eq "$MAX_ATTEMPTS" ]; then
-              echo "::error::deploy did not complete after $MAX_ATTEMPTS attempts (~$((MAX_ATTEMPTS * 30 / 60)) min) — company:$C301"
+              # ⛔ BOTH HALVES ARE READ, NEITHER IS ASSERTED: `$ROUTE_STATE` and
+              # `$SHA_STATE` are decided above from the observed values only, and
+              # this line interpolates them beside the raw evidence, so the message
+              # cannot contradict its own line and each direction has ONE source.
+              # Its exact shape is pinned (`test_the_poll_waits_on_THIS_commits_marker_not_the_generation`):
+              # any named half other than these two variables reds.
+              echo "::error::deploy did not complete after $MAX_ATTEMPTS attempts (~$((MAX_ATTEMPTS * 30 / 60)) min) — company:/docs '$C', company:/privacy '$P' $ROUTE_STATE, /tortoise '$D' $SHA_STATE"
               exit 1
             fi
-            echo "attempt $i/$MAX_ATTEMPTS: company:$C301 tortoise:$T200, retrying in 30s..."
+            echo "attempt $i/$MAX_ATTEMPTS: company:/docs '$C' company:/privacy '$P' tortoise:'$T' deploy-sha-probe:'$D', retrying in 30s..."
             sleep 30
           done
 
-      # Step 2: DNS preflight — dig +short tortoise.premiselabs.co CNAME
-      # target == premise-labs.pages.dev + root-marker curl; green ⇒ set
-      # TORTISE_HOST_CHECK=1 (tortoise.* tests run); stale ⇒ leave unset
-      # (skip — green-with-annotation; the premiselabs.co half remains
-      # the green signal).
-      - name: DNS preflight (tortoise.premiselabs.co CNAME + root-marker)
+      # Step 2: host preflight — the tortoise host must 301 onto the canonical
+      # product URL in ONE hop AND that target must serve the product document;
+      # green ⇒ set TORTISE_HOST_CHECK=1 (the tortoise.* tests run).
+      #
+      # ⛔ THE MISSES ARE NOT THE SAME KIND OF MISS, so they do not share a
+      # branch (a review finding of this change):
+      #   - the STALE shapes — NO ANSWER, a `200` from an older deployment (a
+      #     stale CNAME onto the legacy project), and a `5xx` (an edge/gateway
+      #     failure rather than the map's answer) — are a `::warning::` and skip
+      #     of the host-map COMPARISON only, because #677 rules that a stale
+      #     subdomain must never red this job. ⛔ That shape set is THIS gate's
+      #     measured judgement, not #677's text: the one status #677 names is
+      #     `200`, and it belongs to its apex `/privacy` poll, not to this host
+      #     (whose preflight there is a `dig` CNAME check plus a root-marker
+      #     curl);
+      #   - the OTHER shapes are `::error::` + exit 1, and the split is stated as
+      #     a CATCH-ALL rather than an enumeration of two: a `301` onto the wrong
+      #     target, and EVERY OTHER STATUS — a non-301 3xx, a 4xx, and any 1xx or
+      #     any 2xx that is not `200` (`case`'s `*)` arm catches all of them).
+      #     ⛔ Stating the set as two named shapes was one shape short and read as
+      #     closed: a `204`/`206`/`1xx` reds the job and was named nowhere (a
+      #     review finding of this change). ⛔ THIS SET IS CLOSED, and the
+      #     earlier wording ("ANY OTHER ANSWER") was false — the three stale
+      #     shapes above ARE other answers, and they are warn+skip at two
+      #     different constructs: NO ANSWER at the `if` above, and `200` / `5xx`
+      #     in the `case` below (this sentence said "the `case` below" for all
+      #     three until a review cycle caught it — the `case` never sees the
+      #     no-answer arm). A complement framing claimed exactly what the code
+      #     refutes (the stub matrix exits 0 on `200`, `5xx` and `000`). ⛔ ONLY
+      #     THE WRONG-TARGET 301 IS DEDUCTION; the 3xx and the 4xx are BOTH
+      #     JUDGEMENTS with an ACCEPTED FALSE-RED RISK, and an earlier version of
+      #     this comment claimed the 3xx half was deduction because "a redirect
+      #     carries a `Location` a stale CNAME cannot produce". Measured, that
+      #     premise is false: Cloudflare-Pages canonicalisation answers a stale
+      #     target's paths with 3xx and a Location (the legacy project named
+      #     below emits `GET /index.html → 308 → …/`, `GET /docs/ → 308 →
+      #     …/docs`). What saves the 3xx arm today is narrower — the probed path
+      #     `/` answers `200` on both named targets, measured, and no sampled run
+      #     has logged a non-301 3xx at it — so it is a fail-closed default of
+      #     the SAME class as the 4xx, not a proof. ⛔ The 4xx half is an
+      #     UNMEASURED HYPOTHESIS, not a
+      #     citation: a stale CNAME onto a Pages project with no root document
+      #     COULD answer 4xx, and no such answer has ever been observed — the one
+      #     legacy target this file names (`tortoise-landing-v2`, the stale
+      #     project the `Sync DNS` step moved the subdomain OFF in #540/#638 —
+      #     not a #12031 change: that PR touches no `deploy-pages.yml` and no
+      #     DNS) answers `200` at `/`, measured, which is the WARN arm
+      #     above and NOT an instance of this one. An earlier version of this
+      #     comment offered that project as the supporting example, which the
+      #     measurement refutes. The 4xx stays refused because a deployed
+      #     403/404 at this fixture URL is a real defect, and warn+skip there is
+      #     the #8605 false-PASS shape this step exists to retire. No sampled run
+      #     has ever logged a 4xx. ⛔ THE SAMPLE IS RE-DERIVABLE, and an earlier
+      #     version of this comment wrongly said it was not (which tells a future
+      #     reader not to check): `gh api
+      #     repos/…/actions/workflows/329715048/runs` enumerates the population, and
+      #     `gh run view <id> --log --job <verify-legal job id>` grepped for
+      #     `tortoise:[0-9]{3}` reproduces it. 13 runs, all named, nothing else
+      #     sampled — the 8 post-inversion runs 46777882046, 46520620503,
+      #     45885177572, 45355982955, 44960970933, 44537877713, 44363712281,
+      #     43890646291 each log `tortoise:301` and no other shape, and the 5
+      #     pre-inversion runs 43134907645, 42831807166, 42758165321, 42684616745,
+      #     42571047975 each log `tortoise:200`. So this case is a fail-closed
+      #     default, not a measurement — move it to the warn arm only with a run
+      #     that shows a 4xx arising from propagation, and name the run.
+      #   - the CANONICAL PRODUCT URL not answering `200` (after 3 attempts, 5 s
+      #     apart — two retries, not three), or the product root-marker missing
+      #     from it, is likewise `::error::`. ⛔ It is not "the 301's target":
+      #     the step fetches `$CANONICAL_PRODUCT_URL` BEFORE it probes the hop, so
+      #     a 301 that lands elsewhere dies at the Location compare below and can
+      #     never reach these two arms (a review finding — the earlier wording
+      #     named the wrong object).
+      #
+      # ⛔ THE PRODUCT PAGE IS ASSERTED FIRST, BEFORE EITHER PROPAGATION ARM, and
+      # that ordering is the whole point (a review finding of this change). Both
+      # propagation arms `exit 0` — so when the target-200 / marker assertions sat
+      # AFTER them they never ran on a stale subdomain, `TORTISE_HOST_CHECK` was
+      # never written, and nothing else in the job ever fetches this URL: every
+      # fetch of it in the suite is under `@TORTOISE_HOST_SKIP`. A deploy that
+      # shipped a missing or marker-less product page therefore reported green
+      # whenever the subdomain was stale — the same false-PASS shape as #8605,
+      # narrowed to one arm. Hoisting it above both `exit 0`s fixes that: a
+      # propagation miss now skips only the tortoise-host 301 COMPARISON, never the
+      # deploy's own product page. #677 protects the SUBDOMAIN, and the
+      # product URL is the company apex.
+      #
+      # ⛔ #8605: the retired predicate compared `dig +short … CNAME` against
+      # `premise-labs.pages.dev`, a name a PROXIED custom domain never answers
+      # (A/AAAA only — measured `dig +short tortoise.premiselabs.co` →
+      # 104.21.54.216 / 172.67.142.216, CNAME empty), so TORTISE_HOST_CHECK was
+      # never written and the gated tortoise.* checks skipped green on every run,
+      # indistinguishably from a pass. The predicate is now the host contract the
+      # suite asserts (`tests/e2e/test_legal_pages.py::
+      # test_product_served_on_tortoise_host`), which proxying cannot hide.
+      - name: Host preflight (tortoise 301 → company product URL + root-marker)
         run: |
-          CNAME=$(dig +short tortoise.premiselabs.co CNAME || true)
-          echo "tortoise.premiselabs.co CNAME target: ${CNAME:-<none>}"
-          # Accept trailing dot (standard dig output).
-          if [ "$CNAME" = "premise-labs.pages.dev." ] || [ "$CNAME" = "premise-labs.pages.dev" ]; then
-            ROOT_MARKER=$(curl -s https://tortoise.premiselabs.co/ 2>/dev/null || true)
-            # STRUCTURAL marker, not copy: `data-page="product"` on product.html's
-            # <html> element. The hero <h1> used to be the marker, so every hero
-            # rewrite (PR #8597, PR #9652) silently disarmed this preflight — its
-            # miss branch is a ::warning::, so the tortoise.* tests SKIP (green)
-            # instead of failing. Keep this string identical to PRODUCT_ROOT_MARKER
-            # in tests/e2e/test_legal_pages.py; it is pinned against that file and
-            # against website/product.html by
-            # tests/test_website_static.py::TestProductRootMarkerContract.
-            if echo "$ROOT_MARKER" | grep -qF 'data-page="product"'; then
-              echo "TORTISE_HOST_CHECK=1" >> "$GITHUB_ENV"
-              echo "DNS preflight green — tortoise.* tests enabled"
-            else
-              echo "::warning::tortoise host serves root but root-marker absent — tortoise.* tests skipped"
-            fi
-          else
-            echo "::warning::tortoise.premiselabs.co CNAME stale (got '${CNAME:-<none>}', expected premise-labs.pages.dev) — tortoise.* tests skipped"
+          # The canonical product URL — the ONE place this step names it, so the
+          # fetch below, the redirect comparison and the error text cannot drift
+          # apart. `_deploy_preflight_marker()` in tests/test_website_static.py
+          # pins that the marker is read from THIS url (see
+          # `test_the_preflight_asserts_the_product_page_before_any_skip_arm`).
+          CANONICAL_PRODUCT_URL="https://premiselabs.co/tortoise"
+          ROOT_MARKER_FILE="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/product-root-marker.html"
+          # ⛔ UNCONDITIONAL: runs BEFORE both propagation `exit 0` arms below, so
+          # a stale subdomain cannot switch it off. This is the assertion that
+          # makes a deploy shipping without its product page red the job.
+          # Bounded retries so a single blip does not red the job: 3 attempts, 5s.
+          TARGET_CODE=""
+          for attempt in 1 2 3; do
+            TARGET_CODE=$(curl -s --max-time 20 -o "$ROOT_MARKER_FILE" -w '%{http_code}' "$CANONICAL_PRODUCT_URL" || true)
+            if [ "$TARGET_CODE" = "200" ]; then break; fi
+            echo "product URL ($CANONICAL_PRODUCT_URL) → '${TARGET_CODE:-no answer}' (attempt $attempt/3)"
+            if [ "$attempt" -lt 3 ]; then sleep 5; fi
+          done
+          if [ "$TARGET_CODE" != "200" ]; then
+            echo "::error::$CANONICAL_PRODUCT_URL answered '${TARGET_CODE:-no answer}' after 3 attempts — the canonical product URL is this deploy's own artifact, so it must answer 200 regardless of subdomain propagation (a 301 that does not is a burned, browser-persistent redirect)"
+            exit 1
           fi
+          # ⛔ GREP THE FILE, NEVER A PIPE. `echo "$body" | grep -qF` makes grep
+          # exit at the first match — line 2 of the real 43,517-byte document — so
+          # `echo` takes SIGPIPE and, under `pipefail`, the PIPELINE's status is
+          # 141: the `if` takes the else branch and this gate reds a deploy that
+          # served the marker. Measured with the real 43,517-byte document as the
+          # served body, under `bash -eo pipefail`: 4/20 and 6/20 red in one lane,
+          # 3/10 and 13/20 in the review — never zero, and the fraction moves with
+          # machine load because it is a race. Under the `bash -e` this job
+          # currently records (`shell: /usr/bin/bash -e {0}`) it was 0/10, i.e.
+          # correct today by SHELL MODE alone — exactly the "assertion that cannot
+          # pass on a correct deploy" class this change removes. Reading the file
+          # removes the pipe, so the race does not exist: 0/30 after this fix.
+          if grep -qF 'data-page="product"' "$ROOT_MARKER_FILE" 2>/dev/null; then
+            echo "product root-marker present on $CANONICAL_PRODUCT_URL"
+          else
+            echo "::error::$CANONICAL_PRODUCT_URL answered 200 without the product root-marker — this is THIS deploy's product page (missing or wrong), not DNS"
+            exit 1
+          fi
+          # ----------------------------------------------------------------
+          # The tortoise-host 301. Everything below is the WARN-ONLY propagation
+          # half (#677): the product page above has already been asserted, so
+          # a skip here disables only the host-map comparison, never the deploy.
+          HOP=$(curl -s --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' https://tortoise.premiselabs.co/ || true)
+          echo "tortoise.premiselabs.co/ → ${HOP:-<unreachable>}"
+          HOP_CODE="${HOP%% *}"
+          HOP_LOC="${HOP#* }"
+          # curl's `%{redirect_url}` is already ABSOLUTE (resolved against the
+          # effective URL), so there is no relative form to normalize here, and
+          # NOTHING is normalized: the comparison is exact. ⛔ A trailing-slash
+          # tolerance is not a tolerance — `https://premiselabs.co/tortoise/`
+          # answers its OWN 301 onto the slashless URL (measured), so accepting it
+          # approves a TWO-hop chain while this step reports one hop, and
+          # `tests/e2e/test_legal_pages.py::test_middleware_root_rewrites` pins the
+          # landing string exactly (`== "https://premiselabs.co/tortoise"`).
+          if [ -z "$HOP_CODE" ] || [ "$HOP_CODE" = "000" ]; then
+            echo "::warning::tortoise.premiselabs.co/ did not answer ('${HOP:-no response}') — stale DNS or propagation; tortoise.* tests skipped (#677: a stale subdomain never reds this job)"
+            exit 0
+          fi
+          # ⛔ THREE SHAPES ARE PROPAGATION SIGNATURES, and they are split across
+          # two constructs: the `if` above names NO ANSWER (1), and the `case`
+          # below names a `200` from an older deployment (2) and a `5xx`
+          # edge/gateway failure (3). An earlier version of this comment said
+          # "only two" and then listed a third in the same block, and credited
+          # the `case` with the no-answer arm it never sees (a review finding).
+          # A 200 from an older deployment — pre-inversion this root served
+          # product.html directly (`644a1558f0^`), and the runs
+          # sampled either side of that inversion log `tortoise:200` before it and
+          # `tortoise:301` after it. A REDIRECT
+          # status is likewise NOT propagation — but that is a fail-closed
+          # JUDGEMENT with an accepted false-red risk, NOT a deduction: a stale
+          # target CAN answer a non-301 3xx with a Location (Pages
+          # canonicalisation — measured on the legacy project this file names:
+          # `/index.html` → `308 → /`, `/docs/` → `308 → /docs`), it just has never
+          # been observed at the probed path `/`, which answers `200` on both
+          # named targets. ⛔ An earlier version of this sentence claimed the 3xx
+          # half was deduction because "a redirect carrying a Location cannot be
+          # produced by a stale CNAME"; that premise is refuted by the measurement
+          # just above, and the `*)` arm below fail-closes for the judgement
+          # reason, not that one. (A 5xx is an edge/gateway failure rather
+          # than the map's answer, so it keeps #677's warn+skip.) ⛔ The shape
+          # set (no answer, a 200 from an older deploy, or a 5xx edge failure) is
+          # THIS GATE'S judgement, not the decision's text. #677 names no status
+          # for THIS host — its tortoise preflight is a `dig` CNAME check plus a
+          # root-marker curl on the host's own root, which post-inversion is a 301
+          # with an empty body; the one status that issue does name is `200`, for
+          # the apex `/privacy` deploy-completion poll, which is a different
+          # question. (Stated precisely because the unscoped version of this
+          # sentence was itself false — a review finding.) It is measured, not
+          # assumed: sampled `Deploy Landing Pages`
+          # runs on BOTH sides of the #12031 inversion log `tortoise:301`
+          # after it (8 sampled) and `tortoise:200` before it (5 sampled),
+          # and no sampled run logs any other shape — never a 3xx-non-301,
+          # never a 4xx. The 13 run ids and the command that re-derives them are
+          # named in the shape-set rationale above; widen the case only with a
+          # measurement that shows a new stale shape, and name the run.
+          #
+          # ⚠️ These arms now skip only the host-map COMPARISON: the product page was
+          # asserted unconditionally above, so no answer here can switch that off.
+          case "$HOP_CODE" in
+            200|5??)
+              echo "::warning::tortoise.premiselabs.co/ answered $HOP_CODE instead of the 301 fixture (a retired-direction site, a stale CNAME onto the legacy project, or an edge/gateway failure) — tortoise.* tests skipped (#677)"
+              exit 0 ;;
+            301) ;;  # the fixture this step certifies — checked below
+            *)
+              echo "::error::tortoise.premiselabs.co/ answered $HOP_CODE ('$HOP_LOC') instead of the 301 fixture — this is treated as the deployed map, not a stale subdomain (#677 rules a stale subdomain must not red this job; which ANSWERS count as stale — no answer, a 200 from an older deploy, or a 5xx edge failure — is this gate's own measured judgement, not the decision's text). ⛔ Both the non-301 3xx and the 4xx halves are fail-closed DEFAULTS with an accepted false-red risk, not deductions: a stale target CAN answer 3xx with a Location (Pages canonicalisation — measured on the legacy project) and can answer 4xx, though neither has ever been logged at this path; only a wrong-target 301 is deduction. A deployed 403/404 at this fixture URL is a real defect and warn+skip there would be the #8605 false PASS"
+              exit 1 ;;
+          esac
+          if [ "$HOP_LOC" != "$CANONICAL_PRODUCT_URL" ]; then
+            echo "::error::tortoise.premiselabs.co/ answers 301 but redirects to '$HOP_LOC' — the host map must land on $CANONICAL_PRODUCT_URL in ONE hop, and this host ANSWERED, so this is the deploy's map and not stale DNS"
+            exit 1
+          fi
+          # The product page at this exact URL was fetched and marker-checked
+          # above, so there is nothing left to re-fetch: the hop named the URL
+          # whose 200 + marker was already proven in this same job.
+          echo "TORTISE_HOST_CHECK=1" >> "$GITHUB_ENV"
+          echo "host preflight green — the tortoise.* tests are enabled"
 
       # Step 3: pytest — mirroring the welcome-e2e-monitor workflow
       # conventions (checkout → setup-python 3.12 → pip install -e '.[test]' →
@@ -1536,10 +2027,15 @@ jobs:
       # "Effective date: YYYY-MM-DD" vs deploy-commit date
       # (git log -1 --format=%cs); if either is unavailable ⇒
       # warn + skip, never fail.
+      #
+      # ⛔ The served half reads the COMPANY host, because that is the host that
+      # SERVES the document since #11762 (`tortoise.premiselabs.co/privacy` is a
+      # 301 with an empty body, so the grep matched nothing and this comparison
+      # silently never ran — an inert probe, not a passing one).
       - name: Effective-date comparison (warn-only)
         if: always()
         run: |
-          SERVED_DATE=$(curl -s https://tortoise.premiselabs.co/privacy | grep -oP 'Effective date:\s*\K\d{4}-\d{2}-\d{2}' || true)
+          SERVED_DATE=$(curl -s --max-time 20 https://premiselabs.co/privacy | grep -oP 'Effective date:\s*\K\d{4}-\d{2}-\d{2}' || true)
           DEPLOY_DATE=$(git log -1 --format=%cs 2>/dev/null || true)
           echo "served effective date: ${SERVED_DATE:-<not found>}"
           echo "deploy commit date:   ${DEPLOY_DATE:-<not found>}"

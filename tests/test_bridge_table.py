@@ -837,7 +837,10 @@ def test_retired_rows_lead_to_their_replacement_destination() -> None:
     # `create_operator`, `events_poll`, `delete`, `list_graphs`), so five more rows gain
     # a `use_instead` and four container rows arrive: 68 + 5 = 73 retired, and the
     # registry total moves 108 -> 112.
-    assert len(retired) == 73, f"expected 73 retired rows, got {len(retired)}"
+    # 73 -> 82: #11609 lane P11 retired the NINE envelope doors forward once the
+    # read/query containers carried the list envelope at the handler
+    # (`_row_section_envelope`), with no container row arriving.
+    assert len(retired) == 82, f"expected 82 retired rows, got {len(retired)}"
     for r in retired:
         assert r["use_instead"] in DESTINATION, (
             f"{r['name']} names a replacement the destination map does not know: "
@@ -891,7 +894,11 @@ def test_the_live_retirement_reasons_account_for_exactly_the_retired_rows() -> N
     assert retired == set(), (
         f"expected no REMOVED rows left after #11609 batch 1, got {sorted(retired)}")
 
-    from tools.bridge_table import REMOVED_IN_BATCH_1, REMOVED_IN_PHASE_3_2
+    from tools.bridge_table import (
+        REMOVED_IN_BATCH_1,
+        REMOVED_IN_LAST_THREE,
+        REMOVED_IN_PHASE_3_2,
+    )
 
     assert set(REMOVED_IN_BATCH_1) == {
         "tortoise_analyze", "tortoise_backfill_v25",
@@ -899,6 +906,16 @@ def test_the_live_retirement_reasons_account_for_exactly_the_retired_rows() -> N
     }, (
         "the batch 1 deletion history must account for exactly the four tools "
         f"#11609 removed; got {sorted(REMOVED_IN_BATCH_1)}"
+    )
+
+    # ⛔ #11609 lane P12 ARCHIVED two of the batch's three doors — the ones whose destination is not an MCP
+    # door at all (`tenancy:` / `sdk:` are a router and an SDK method). They are
+    # `REMOVED` with no destination, so their reasons live HERE — the map that
+    # survives the registry key — exactly as batch 1's do. Pinned by NAME, not by
+    # count: a door silently restored to a destination must red here.
+    assert set(REMOVED_IN_LAST_THREE) == {"tortoise_org_create", "tortoise_query"}, (
+        "the P12 archive history must account for exactly the doors #11609 lane P12 "
+        f"removed; got {sorted(REMOVED_IN_LAST_THREE)}"
     )
 
     assert len(REMOVED_IN_PHASE_3_2) == 5, (
@@ -911,7 +928,8 @@ def test_the_live_retirement_reasons_account_for_exactly_the_retired_rows() -> N
     # it names an authority), so checking only it would let
     # `REMOVALS[name] = "because I said so"` pass every gate green.
     for name, reason in sorted(
-            {**REMOVALS, **REMOVED_IN_BATCH_1, **REMOVED_IN_PHASE_3_2}.items()):
+            {**REMOVALS, **REMOVED_IN_BATCH_1, **REMOVED_IN_LAST_THREE,
+             **REMOVED_IN_PHASE_3_2}.items()):
         assert reason.strip(), f"{name} carries an empty reason"
         assert "canonical" in reason or "settled" in reason, (
             f"{name}'s reason names no authority: {reason!r}"
@@ -3994,3 +4012,32 @@ def test_a_pipe_inside_the_absorbs_cell_cannot_truncate_it(tmp_path, monkeypatch
         f"{tier_row}"
     )
     out.unlink()
+
+
+def test_no_destination_row_fuses_two_entries_onto_one_line() -> None:
+    """One entry per line, because `E501` is ignored so `ruff` cannot see a fused row.
+
+    Measured (#11609 lane P12 review, finding 7):
+    `"tortoise_adjust_relationship": "adjust_relationship",    "tortoise_refresh_confidence":
+    "refresh_confidence",` — two `DESTINATION` entries on one 114-character line. The map
+    is read by a human answering "why can't I call X?", and a fused line hides the second
+    key from every grep-shaped read of it. `ruff`'s `E501` is deliberately NOT enforced in
+    this repo (pyproject: "redundant with `ruff format`"), so the only gate that can catch
+    this is one that looks at the block itself.
+
+    The separator counted is `": "` — key-quote → colon → space → value-quote — so a
+    second entry on a line is exactly a second occurrence. Comments are skipped on
+    purpose: a row's rationale may quote a destination.
+    """
+    src = (ROOT / "tools" / "bridge_table.py").read_text(encoding="utf-8")
+    start = src.index("DESTINATION = {")
+    end = src.index("\n}\n", start)
+    block = src[start:end]
+    assert block.count('": "') > 50, (
+        "the DESTINATION block was not found (or is much smaller than it was) — this "
+        f"test would be vacuous: {block[:80]!r}")
+    offenders = [ln for ln in block.splitlines()
+                 if not ln.lstrip().startswith("#") and ln.count('": "') > 1]
+    assert offenders == [], (
+        "these `DESTINATION` lines hold more than one entry, so the second key is "
+        f"invisible to a line-oriented read of the map: {offenders!r}")

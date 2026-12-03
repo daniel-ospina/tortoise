@@ -2031,7 +2031,29 @@ class SearchResult:
     # reader that must skip non-current Points). Additive in ``to_dict``
     # (emitted only when true), so live hits stay byte-identical.
     outdated: bool = False
-    superseded_by: dict | None = None  # {id, content_snippet, created_at} | None
+    # #14796: the POSITION axis — the durable `isClosed` marker and the
+    # `pipelineSlot` the row sits in, carried from the SAME state map the two
+    # keys above come from (`fetch_point_epistemic_state` projects them; see
+    # `sdk._tortoise_fts_query`'s construction). ⛔ Emitted whenever the producing
+    # query's DECORATION reached the row — always for an ordinary POINT hit
+    # (`isClosed` defaulting to `False`), so a live point hit gains
+    # `isClosed: false` on the wire; `None ⇒ absent` is the un-decorated /
+    # failed read, not the common one. ⛔ NOT every FTS hit: the decoration is
+    # POINT-ONLY (`(n:Point)`; a non-point type empties the state map), while
+    # the FTS leg also serves `:Object`/`:Subject` — those carry neither key, so
+    # "the ordinary hit" means the ordinary POINT hit. The round-8
+    # `byte-identical` claim was vacuous; the BEHAVIOUR stands (a stored `0`/`false` emits `False`, never vanishing).
+    # ⛔ Without these two fields the markers stopped at the state-map boundary:
+    # the ask lane's D8 gate asked `live.is_terminal_status` for an axis no hit
+    # dict carried, so it answered from the word alone on EVERY production hit —
+    # a conversion that could not fire (measured at 5fc92e3, review round 8).
+    is_closed: bool | None = None
+    pipeline_slot: str | None = None
+    # #14721 (R3): `superseded_at` (the OLD row's `validTo` — when it stopped
+    # being current) and `source` (the successor's `sessionId` — which document
+    # the correction came from) are additive, PRESENT-ONLY keys on this block;
+    # `fetch_point_epistemic_state` is the single producer that fills them.
+    superseded_by: dict | None = None  # {id, content_snippet, created_at, superseded_at?, source?} | None
     supersedes: list[dict] = field(default_factory=list)  # [{id, content_snippet, created_at}]
     # E6 (#1538) D5/D7: promoted validity-window fields — additive, emitted
     # only when present (undated points ⇒ empty string, no marker). Written
@@ -2164,6 +2186,17 @@ class SearchResult:
         # never render a terminal hit as current.
         if self.outdated:
             d["outdated"] = True
+        # #14796: the POSITION axis, same rule (emitted whenever the producing
+        # query's decoration reached the row, so an ordinary point hit carries
+        # `isClosed: false`; only an un-decorated read is unchanged).
+        # `is_closed` is normalised with `bool()` — the read every other consumer
+        # of the marker makes (`live.is_position_ended`: a truthy non-boolean
+        # legacy value is an ending) — while the slot rides as stored, because
+        # the shared predicate compares the SLOT's value, not its truthiness.
+        if self.is_closed is not None:
+            d["isClosed"] = bool(self.is_closed)
+        if self.pipeline_slot is not None:
+            d["pipelineSlot"] = self.pipeline_slot
         if self.superseded_by:
             d["superseded_by"] = self.superseded_by
         if self.supersedes:
@@ -6251,7 +6284,13 @@ def annotate_ep_batch(graph, point_ids: list[str]) -> dict[str, EpBreakdown]:
             # them `ep_state()` called a stored (0, 0) pair PRESENT while
             # `ep_has_belief_cypher` called it absent — the four-surface split
             # (0.5 / None / absent / nan) this class of bug kept reappearing as.
-            "  n.posterior_beta, n.ep_beta "
+            "  n.posterior_beta, n.ep_beta, "
+            # #14796: the POSITION axis rides the tail (15 = `isClosed`,
+            # 16 = `pipelineSlot`) so the #2490 gate below hands
+            # `is_terminal_status` every input it takes. Appended, never
+            # inserted, so the documented 0..14 index map keeps its meaning
+            # under the len guards that tolerate the pre-#14796 row shape.
+            "  coalesce(n.isClosed, false), n.pipelineSlot "
         )
         rows = graph.query(cypher, params={"ids": point_ids}).result_set
 
@@ -6276,7 +6315,10 @@ def annotate_ep_batch(graph, point_ids: list[str]) -> dict[str, EpBreakdown]:
             # as measured EP — has_ep=False + contested=False (the columns
             # are fetched so the terminal state is read, not guessed; the len
             # guard tolerates doubles mirroring the pre-#2490 7-col shape).
-            terminal = len(row) > 8 and is_terminal_status(row[7], bool(row[8]))
+            terminal = len(row) > 8 and is_terminal_status(
+                row[7], bool(row[8]),
+                is_closed=row[15] if len(row) > 15 else None,
+                stage_slot=row[16] if len(row) > 16 else None)
             if terminal:
                 has_ep = False
             # #3276: baseline_set rides the tail (index 9) so the pre-#3276
@@ -7162,7 +7204,13 @@ def get_relationships_bounded(
                 # defaults (a half pair read 0.3333 with variance 0.0889 here
                 # while every other surface answered None + absent).
                 "  other.posterior_alpha, other.ep_alpha, "
-                "  other.posterior_beta, other.ep_beta, other.confidence "
+                "  other.posterior_beta, other.ep_beta, other.confidence, "
+                # #14796: the POSITION axis (16 = `isClosed`,
+                # 17 = `pipelineSlot`), appended. The Cypher has_ep gate in
+                # THIS query (`_alive_flag`, via `_terminal_expression`) already
+                # reads both axes; the Python fold below did not, so the two
+                # halves of one row disagreed about whether a peer was ended.
+                "  coalesce(other.isClosed, false), other.pipelineSlot "
                 "LIMIT $raw_cap",
                 params={"op_ids": list(op_ids), "raw_cap": raw_cap,
                         "contested_threshold": CONTESTED_VARIANCE_THRESHOLD,
@@ -7206,7 +7254,9 @@ def get_relationships_bounded(
                 "  other.createdAt, coalesce(other.outdated, false), "
                 # #11702: raw belief columns + mirror (see op_crit).
                 "  other.posterior_alpha, other.ep_alpha, "
-                "  other.posterior_beta, other.ep_beta, other.confidence",
+                "  other.posterior_beta, other.ep_beta, other.confidence, "
+                # #14796: the position axis (see op_crit).
+                "  coalesce(other.isClosed, false), other.pipelineSlot",
                 params={"op_ids": list(expand_ops), "per_op": per_op_cap},
                 timeout=_DECORATION_TIMEOUT_MS,
             ).result_set)
@@ -7266,6 +7316,9 @@ def get_relationships_bounded(
                 # #11702: raw α/β + mirror (11..15) for the shared readers.
                 (row[11], row[12], row[13], row[14], row[15])
                 if len(row) > 15 else None,
+                # #14796: the POSITION axis, under its own len guard so a
+                # pre-#14796 row double still answers from the word axis.
+                (row[16], row[17]) if len(row) > 17 else None,
             )
 
         for row in _wave.result("support"):
@@ -7280,6 +7333,9 @@ def get_relationships_bounded(
                 bool(row[10]),
                 (row[11], row[12], row[13], row[14], row[15])
                 if len(row) > 15 else None,
+                # #14796: the POSITION axis, under its own len guard so a
+                # pre-#14796 row double still answers from the word axis.
+                (row[16], row[17]) if len(row) > 17 else None,
             )
 
         op_family: dict[tuple[str, str], int] = {}
@@ -7308,7 +7364,12 @@ def get_relationships_bounded(
                     if other_id == pid:
                         continue  # self-peer exclusion
                     (et2, _other_idx, kind, status, alpha, beta, has_ep,
-                     created, outdated, raw) = ep
+                     created, outdated, raw, pos) = ep
+                    # #14796: the position axis of THIS peer, from the same
+                    # row. `.get`-free because the tuple always carries the
+                    # slot (None on a pre-#14796 row double).
+                    is_closed, stage_slot = pos if pos is not None \
+                        else (None, None)
                     # #11702: ONE owner for presence, one for the width. The
                     # coalesced α/β above are only the ARITHMETIC inputs; the
                     # raw columns decide whether a belief and a width EXIST.
@@ -7372,7 +7433,9 @@ def get_relationships_bounded(
                     # in no status-set member, only the fetched column
                     # expresses it) stay a critical class and never read as
                     # measured/contested EP.
-                    terminal = is_terminal_status(status, outdated)
+                    terminal = is_terminal_status(
+                        status, outdated, is_closed=is_closed,
+                        stage_slot=stage_slot)
                     role = "source" if (n_idx is not None and n_idx == 0) else "target"
                     direction = "outgoing" if role == "source" else "incoming"
                     entry = {
@@ -7649,8 +7712,20 @@ def fetch_point_epistemic_state(graph, point_ids: list[str]) -> dict[str, dict]:
 
     Returns {pid: {status, superseded_by, supersedes, subject}} where:
       status         — n.status (live/superseded/deprecated/retracted/draft)
-      superseded_by  — {id, content_snippet, created_at} of the newest superseding
-                       claim (incoming CORRECTS) or None
+      superseded_by  — {id, content_snippet, created_at, superseded_at?, source?}
+                       of the newest superseding claim (incoming CORRECTS) or
+                       None. ``superseded_at`` is the OLD row's ``validTo`` —
+                       the bound ``supersede_point`` closes, i.e. the instant
+                       this row stopped being current (#14721 R3); ``source``
+                       is the successor's ``sessionId`` — the document the
+                       correction came from. BOTH ARE PRESENT-ONLY: an undated
+                       window or an unsourced successor emits no key, so the
+                       legacy ``{id, content_snippet, created_at}`` shape is
+                       byte-identical where the information is absent. On a
+                       row corrected more than once, ``superseded_at`` is the
+                       FIRST time it stopped being valid while ``created_at``
+                       is the NEWEST successor's creation — each field is
+                       what its name says, not a pair.
       supersedes     — [{id, content_snippet, created_at}] of replaced claims
                        (outgoing CORRECTS)
       subject        — {id, name, kind} from the point's OWN aboutSubject edge, or
@@ -7699,7 +7774,36 @@ def fetch_point_epistemic_state(graph, point_ids: list[str]) -> dict[str, dict]:
             # #2350 (E-prec): the per-end precision declaration, appended
             # LAST so every index above is untouched. Read into the additive
             # precision block by ``window_read_fields`` below.
-            "  n.validFromPrecision, n.validToPrecision",
+            "  n.validFromPrecision, n.validToPrecision, "
+            # #14721: the SUCCESSOR's provenance, appended at index 23 so every
+            # index above is untouched (the #2294 / #1423 / #2350 rule this query
+            # already follows). The label contract is "what superseded it,
+            # WHEN, and FROM WHICH SOURCE"; `superseded_by.id` /
+            # `content_snippet` already answered the first, and the row's own
+            # window the second — but nothing readable named the source that
+            # established the correction. Read BOTH provenance spellings, the
+            # rule `ended._SUCCESSOR_PROPS` states for the successor carrier:
+            # the camel `sessionId` is what capture writes and the snake
+            # `session_id` is the spelling `create_point(session_id=…)` writes,
+            # so a read that looked at one would report no source for a record
+            # whose other spelling names it.
+            "  coalesce(new.sessionId, new.session_id), "
+            # #14796: the POSITION axis, appended AFTER #14721's column for the
+            # same reason every addition above was — every index already in use
+            # is untouched, so this pair takes 24/25 and its reader below reads
+            # THOSE. The reader that decides CURRENCY from this map
+            # (`time_aware.is_stale_entry`, via `prefer_latest_ids`) reads both
+            # axes; without the columns it could only read the word, so a claim
+            # ended by `isClosed` / a `terminal` slot kept its page slot as
+            # current.
+            # MERGE NOTE (#14801): both sides appended their column "LAST" and
+            # both would have taken index 23 (this PR's own pair at 23/24). Both
+            # intents are kept — the column `main` already landed against keeps
+            # 23, so its consumer above needs no change, and this PR's pair,
+            # being the newer addition, takes 24/25 with its reader moved to
+            # match. This ordering is WRITTEN here, not inherited from either
+            # side.
+            "  coalesce(n.isClosed, false), n.pipelineSlot",
             params={"ids": point_ids},
             timeout=_DECORATION_TIMEOUT_MS,
         ).result_set
@@ -7709,6 +7813,10 @@ def fetch_point_epistemic_state(graph, point_ids: list[str]) -> dict[str, dict]:
             st = out.setdefault(pid, {
                 "status": row[1] or "",
                 "outdated": bool(row[18]) if len(row) > 18 else False,
+                # #14796: the position markers, at the indices the merged
+                # RETURN list gives them (24/25, after #14721's index-23 column).
+                "isClosed": bool(row[24]) if len(row) > 24 else False,
+                "pipelineSlot": row[25] if len(row) > 25 else None,
                 "superseded_by": None,
                 "supersedes": [],
                 "subject": None,
@@ -7784,6 +7892,18 @@ def fetch_point_epistemic_state(graph, point_ids: list[str]) -> dict[str, dict]:
                     "content_snippet": (new_content or "")[:120],
                     "created_at": new_created,
                 }
+                # #14721: WHEN it was superseded and FROM WHICH SOURCE, on the
+                # label itself rather than left for the caller to derive from
+                # two distant fields. `validTo` is the bound `supersede_point`
+                # CLOSES (E6 #1538 D2/D5), so it IS the supersession instant for
+                # this row; the successor's `sessionId` is the document the
+                # correction came from. PRESENT-ONLY, per the additive rule:
+                # an undated window or an unsourced successor emits no key, so
+                # a legacy decoration stays byte-identical.
+                if row[3] not in (None, ""):
+                    cand["superseded_at"] = row[3]
+                if len(row) > 23 and row[23]:
+                    cand["source"] = row[23]
                 # A retracted correcting point is NOT superseding authority.
                 if new_status == "retracted":
                     pass

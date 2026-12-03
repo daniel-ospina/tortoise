@@ -88,7 +88,7 @@ import re
 import subprocess
 import warnings
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -113,7 +113,24 @@ SWEEP_NAMES = 66
 #: The residue the sweep REFUSED to guess at, pinned as `(rows, digest)` over the sorted rows so
 #: that a NEW untyped shape — the ordinary-word receivers (`x.query`, `x.update`, `x.delete`) that
 #: cannot be typed from evidence — reds `--check` instead of being silently absorbed into a fresh
-#: count each review (#13899 F6). Re-pin deliberately with `--repin`, in a commit that says why.
+#: count each review (#13899 F6).
+#:
+#: ⛔ THE PIN IS A **HISTORICAL READING**, NOT THE GATE (#14548). `--check` no longer compares this
+#: `(rows, digest)` pair to the tree; it is a RATCHET: the observed untyped-receiver count must not
+#: EXCEED a baseline reconstructed at check time from the tree's base point with `origin/main` (the
+#: merge base, or `--baseline REV`; a named baseline that does not resolve is a REFUSAL, exit 2).
+#: Growth reds naming the row, the file and the line; a REMOVAL passes; the digest is kept only as a
+#: non-blocking SHAPE signal (rows appeared / vanished / moved), because a count alone cannot see a
+#: rename and gating on the digest would rebuild the re-pin treadmill this replaces. So `--repin` is
+#: wanted only when a re-cut is worth RECORDING, never to make the gate pass — the values below are
+#: left untouched and still read, as the record's own measurement.
+#: ⛔ EVERY `--check` EXIT READING BELOW IS A **PRE-RATCHET** READING. The records that follow were
+#: written against the equality gate, and each is true of the tree and commit it NAMES; the verb in
+#: them (`--check` exits 0, `--check` exited 1) reports what THAT gate said there. Re-running TODAY's
+#: `--check` on those trees does not reproduce those exits — it returns a ratchet verdict about that
+#: tree against its own base point — so the reproducible command for a pair recorded below is
+#: `--repin` on the named tree, which prints the pair the record states. Nothing below is
+#: re-litigated by the mechanism change, and no recorded value moves.
 #:
 #: RE-PINNED (11776, bfbf6195136edc2c) → (11782, 0f00153d4691e3de) → (11769, 3dc892001700a031)
 #: by #13899's fix rounds, and both moves are the intended direction:
@@ -127,9 +144,12 @@ SWEEP_NAMES = 66
 #:     `integrations/cli-extraction/extract_turns.py`, …), and every one of those was an
 #:     untyped-receiver row of this residue. The pinned row set holds exactly the ordinary
 #:     words that remain, `reg.query` still at 409.
-#: A re-pin here is a DECLARATION of a known shape, not a new allowance: adding an
-#: SDK-holding receiver to the residue still requires the same deliberate re-pin with its
-#: own reason.
+#: A re-pin here WAS a DECLARATION of a known shape, not a new allowance — and under the ratchet
+#: (#14548, stated at the top of this record) there is no declaration left to make. A re-pin was
+#: never an allowance; today it is not even a repair. An SDK-holding receiver ADDED to the residue
+#: is a RED naming the row and the `file:line` — type the receiver, or convert the call — and
+#: pasting a fresh pair into this file does not clear it, nor does any `--repin`: the gate compares
+#: this tree against its own base point, not against the number recorded here.
 #:
 #: RE-PINNED (11769, 3dc892001700a031) → (11758, d2311d5af77fe5d5) by the same round, and again the
 #: intended direction: eleven side effects in `tests/test_tortoise_client.py` sat on the RETIRED
@@ -137,8 +157,10 @@ SWEEP_NAMES = 66
 #: the client calls `_query` / `_create_point` / `_summarize_structure`, so eleven untyped-receiver
 #: rows that pinned nothing are gone. The ordinary-word rows are unchanged (`reg.query` 409,
 #: `graph.query` 267, `cp.query` 263, `sdk._get_registry().query` 263, `self.g.query` 202) and typed
-#: references to a public name are still 0. An SDK-holding receiver is still residue: adding one
-#: still requires this same deliberate step, with its own reason.
+#: references to a public name are still 0. An SDK-holding receiver is still residue — but the
+#: deliberate step an addition required was a re-pin only while the pin was the gate: under the
+#: ratchet an addition is a RED naming the row and the `file:line`, to type or convert, and a
+#: re-pin clears nothing (see the record's opening).
 #: RE-PINNED → (11757, 7a53ce4f33a41246) by the commit that re-keyed
 #: `tools/window_quality_m2.py`'s `cur["sdk"].tortoise_fts_query(` to the private
 #: `._tortoise_fts_query(`: that receiver is a SUBSCRIPT, so the sweep could not type it and had
@@ -280,10 +302,10 @@ SWEEP_NAMES = 66
 #: The proof is the ATTRIBUTION, not the sign of the delta: reverting ONLY that one call site (the
 #: file's only `stub._get_point` hit) back to the retired public spelling reproduces exactly 11822,
 #: so the -1 is that one removed call site and nothing else. ⛔ A shrink is NOT evidence on its own —
-#: `--check` compares the `(count, digest)` PAIR and `--repin` prints a fresh pair that is pasted in
-#: deliberately, so a re-pin absorbs whatever shape the tree holds in EITHER direction (remove two
-#: untyped receivers, add one different shape -> net -1, absorbed). Read the rows `--repin` prints,
-#: not the direction of the delta (#14003 review, round 3, P3 / #14030).
+#: `--check` RATCHETS the COUNT against the base point and reports the digest without gating on it,
+#: so a NET SHRINK passes on its own (remove two untyped receivers, add one different shape -> net
+#: -1, passes) while any NET GROWTH reds. Read the rows `--report`'s dump names, not the direction of
+#: the delta (#14003 review, round 3, P3 / #14030; ratcheted by #14548).
 #: ⚠️ NO LINE NUMBERS ARE TYPED HERE ON PURPOSE: a reproducer that says `:803` is not reproducible
 #: once the file moves, and this block carried exactly such a stale address — nothing in the tree
 #: reads it (`grep -rln 'tools/sdk_privatise.py:' tests/` is empty), so a lane following it edits the
@@ -372,8 +394,12 @@ SWEEP_NAMES = 66
 #: ISSUE NUMBER, and the REASON is measured rather than asserted, because the draft that gave one
 #: gave a false one: it said a pre-rebase commit "is reachable from no ref and disappears on the
 #: next `gc`", and that commit (`83e94826a8a`) is an ANCESTOR of a ref, `refs/pull/14108/head`, which
-#: `git gc` does not prune. What IS measured of it: on no remote BRANCH (`git branch -r --contains
-#: 83e94826a8a` → empty) and not on `main` (`git merge-base --is-ancestor` → NO). ⛔ "NOT FETCHABLE
+#: `git gc` does not prune. What IS measured of it: on no remote BRANCH (`git for-each-ref
+#: --contains 83e94826a8a refs/remotes/origin/` → empty) and not on `main` (`git merge-base
+#: --is-ancestor` → NO). ⛔ NOT `git branch -r --contains` HERE: it lists every ref under
+#: `refs/remotes/` and reads the first path segment as the remote name, so a PR-checkout ref
+#: (`refs/remotes/pull/<n>/merge`, which `actions/checkout` fetches and a reused runner keeps)
+#: prints as the BRANCH `pull/<n>/merge` — non-empty with no branch containing it. ⛔ "NOT FETCHABLE
 #: BY ITS SHA AT ALL" WAS ITSELF FALSIFIED (raised by review), and by the very command it cited —
 #: which is why it is corrected rather than carried: `git fetch origin 83e94826a8a` fails on the
 #: 11-character ABBREVIATION, NOT on the sha. git cannot `want` an abbreviation, and a FULL
@@ -382,7 +408,7 @@ SWEEP_NAMES = 66
 #: written out in full, and reads as broken in the form this block normally prints it in. The rule
 #: therefore stands on what IS measured — no REMOTE branch and no `main` reaches such a commit (a
 #: leftover LOCAL branch may still contain it; the remote BRANCH that carried it is gone, which is
-#: exactly what `git branch -r --contains` reads as empty), so it sits
+#: exactly what the scoped `for-each-ref --contains … refs/remotes/origin/` reads as empty), so it sits
 #: outside every branch history the repo PUBLISHES (it IS inside `refs/pull/14108/head`'s, which is this
 #: paragraph's own point, stated earlier in it — ⛔ NOT "four lines above", as an earlier draft of
 #: this clause said: that offset does not reproduce, and an offset is the same RELATIVE-REFERENCE
@@ -412,6 +438,20 @@ SWEEP_NAMES = 66
 #: (`typed references still pointing at a public name: 0` on this tree).
 #: 11831 − 6 = 11825, and that arithmetic is a CROSS-CHECK of the measurement, not the evidence for
 #: it: what was pasted into the pin is the pair `--repin` printed on THIS tree.
+#: What made it URGENT is that the pin is graded only on PULL REQUESTS, so `main` sat one row off the
+#: pin with nothing grading it and every open PR then graded main's row as its own: #14045 measured
+#: `observed: (11822, …)` against the 11821 pin on a tree that itself derived 11821, while `main` at
+#: `38086c1bc5` derived 11822. A stale pin on main is a red gate on every PR that touches nothing in
+#: this population (#14062). ⛔ NO CHECK-RUN COUNT IS QUOTED FOR THAT COMMIT ANY MORE: this block
+#: used to cite `d4a8dddc4e` as carrying 12 check-runs, none of them `surface-guard`, and re-running
+#: the job since has made that FALSE — the commit now reports 72 check-runs and `surface-guard` is
+#: one of them (`completed`, `failure`). Check-run counts accumulate and never reset, so a count in
+#: this block re-stales against a re-run; the durable fact is the RULE (the pin is graded on pull
+#: requests only), not the measurement of one commit on one day. ⛔ The squash-rebase onto
+#: `ad79129cb59` DROPPED this retraction and re-asserted the 12-count with no conflict reported,
+#: which is the same shape #14062 documents one paragraph up: a merge takes a rewritten side and
+#: nothing flags the prose it silently left behind.
+#:
 #:
 #: RE-CUT AT THE MERGE TREE (#14068 × `main`), and BOTH blocks above are carried because BOTH of their
 #: facts are true of THIS tree: `main`'s −6 (the `poisoned.update` shape `#14001` deleted, so five arms
@@ -471,9 +511,11 @@ SWEEP_NAMES = 66
 #: and was FALSE (raised by review): a rev published with its PARENT's figures is the same "address
 #: that resolves to a different tree" this block exists to catch, caught here in its own words. The
 #: correct pair is the tree's own COMMITTED pin, `git show d523c9be8c:tools/sdk_privatise.py | grep
-#: '^SWEEP_RESIDUE'`, which is what this block's falsifier arm grades
+#: '^SWEEP_RESIDUE'`. ⛔ NOT GRADED ANY MORE: the falsifier arm that read this pair
 #: (`tests/test_sdk_privatise_sweep.py`,
-#: `test_a_revs_published_own_pin_is_the_pin_that_rev_commits`). ⛔ NOT "the arm below": the arms
+#: `test_a_revs_published_own_pin_is_the_pin_that_rev_commits`) was CUT in the B8
+#: test-bureaucracy cut (2026-11-23), so the pair below is a record a reader checks by hand.
+#: ⛔ NOT "the arm below": the arms
 #: live in that test file, not under this block, so a relative pointer here would be the same
 #: self-falsifying offset this paragraph removes elsewhere (an earlier draft of THIS clause said
 #: "the arm below" and was wrong in the first place). Nothing here rests on the measurement; the
@@ -515,7 +557,99 @@ SWEEP_NAMES = 66
 #: verified is now on the tree" — is NOT triggered; only counts on shapes already declared moved.
 #: The SDK population itself did not move (`typed references still pointing at a public name: 0`),
 #: so no typed call site is legitimised by this re-cut.
-#: ⛔ THIS LANE IS NOT THE CAUSE OF THE +8 — but NOT for the reason an earlier draft gave. It said
+#: ⛔ THIS LANE IS NOT THE CAUSE OF THE `+8`, and the attribution is carried by the paragraph below
+#: rather than asserted here — it was the reason an earlier draft gave for it ("its whole diff is
+#: figure literals") that was FALSE, and this slot is the one that carried the false form. ⛔ NOR IS
+#: THE GATE'S RED STATE A PRESENT-TENSE FACT ABOUT `main`: the paragraph below scopes that narration
+#: to `ad79129cb5`, where the pin read 11825 while that tree derived 11833. `main`'s pin is restated
+#: against the rev it was measured at and never as `main`'s head — at `05d218fcaf` it reads
+#: `(11831, "b14af0d2db12529b")`, so a typed "`main` today" pair is the rot this block documents.
+#: The durable fact is the RULE: the pin is graded on PULL REQUESTS only, so `main` merges with
+#: nothing grading it, and carrying the re-cut is what unblocks a PR that touches nothing in this
+#: population — the same remedy the two blocks above took.
+#:
+#: ⛔ THIS RECORD CARRIES NO ASSIGNMENT, deliberately: merging two re-cuts left BOTH
+#: `SWEEP_RESIDUE` lines in this file, and Python binds the LAST one, so the earlier value was
+#: dead text that still read as the pin. ONE assignment, at the end of the records, cannot be
+#: shadowed by a second re-cut.
+#: ── #13998's own cut, on the tree that carries ALL of the records above ───────────────────
+#: This PR adds EIGHT rows of its own on top of the above — SEVEN `cp.query` plus ONE `row.update`,
+#: which is why it cannot be summarised as "seven `cp.query` rows":
+#:
+#:   * `cp.query` — `capacity_notice.read_account`'s orgs read and its drift-soft retry (2),
+#:     `supabase_control.org_storage_notice_pct` and `set_org_storage_notice_pct` (2), and
+#:     `tests/test_13998_capacity_notice.py` — the save/restore pair on the `_ColumnBlindCP` fake
+#:     (2) AND the seam test's own `cp.query("organizations", …)` call (1) = 3, which an earlier cut
+#:     of this record counted as 2. ⛔ The count is not the argument: the THIRD site is the reason
+#:     this record now enumerates it, because the row diff against `origin/main`'s tree shows
+#:     `cp.query` 263 → **270**, seven and not six;
+#:   * `row.update` — `tests/test_13998_capacity_notice.py`'s `_org_row` helper (1).
+#:
+#: None is an SDK accessor (`cp` is the PostgREST client or a fake for it; `row` is a plain DICT),
+#: and `typed references still pointing at a public name: 0` on this tree says no typed site became
+#: untyped: seven NEW read/write calls did, which a typed-reference count cannot distinguish.
+#: ⛔ MEASURED, NOT CARRIED — and every number below was printed by `--repin`, on the tree it
+#: names, in the lane that wrote this line. The pre-rebase branch tree derived
+#: (11838, "89ae27f32ee0f28a"); the two trees on either side of the conflict are that one and
+#: `main`, so neither number is this pin. After the squash-rebase onto `origin/main` `ad79129cb59`,
+#: `--repin` printed (11840, "9f1b8cff93b3a480") on the resolved tree and (11833,
+#: "addee5ad564bd9bc") on `ad79129cb59`'s own tree — a delta of **+7**, which is the SEVEN rows
+#: enumerated above and nothing else, so the attribution in this record is measured rather than
+#: inherited. ⛔ The `#14001` block's (11825, …) is NOT the baseline to subtract from: it was
+#: measured on `f392bb67d5`'s tree, and the four commits that landed between that tree and
+#: `ad79129cb59` moved it to 11833. Subtracting 11825 here would invent a +15 that no diff
+#: supports. A doc edit moves a counted row, so only the reading at the final tree is the pin.
+#: ⛔ The SECOND merge into this branch (`origin/main` `8ad6ac46f0`, the `#13874` lane's own re-cut
+#: plus the inventory and scorecard commits) was re-measured the same way and did NOT move the pin:
+#: `--check` still exits 0 at 11840 on the merged tree, so the +7 attribution survives a base that
+#: carries a record claiming 11833. Neither record's number is this pin; the tree is.
+#: ⛔ The THIRD merge (`origin/main` `8afd28cd01d`, three commits) DID move the pin, and the move is
+#: `main`'s alone: 11840 → **11838**, −2, re-pinned here at `(11838, "63ba2bae2c53c633")` from
+#: `--repin`'s own output on this tree. ⛔ Attributed by MEASUREMENT and not by count — `edits_for`
+#: was run per file over the 27 `.py` files that differ between `1ad388b5f6ea` and `origin/main`,
+#: and ONE row differs in ONE direction: `found.update` 2 → 0 in `tests/test_usage_signal.py`, from
+#: `df0525a7a90` (`#14011`'s review remainder), which rewrote that file. No other file's residue
+#: counter moved, in either direction — which is the cross-check that nothing was silently absorbed.
+#: ⛔ NO NEW SHAPE APPEARED: `found.update` is a DECLARED row on this tree (`10` occurrences — the
+#: two `#14065` added and this commit removed are why the aggregate reads 10 rather than 12), so the
+#: condition this gate exists to catch — "a reference shape that was not there when this sweep was
+#: verified is now on the tree" — is NOT triggered; only a count on an already-pinned shape moved.
+#: The SDK population did not move either (`typed references still pointing at a public name: 0`),
+#: so no typed call site is legitimised by this re-cut. `#13998`'s own +7 above survives intact:
+#: `cp.query` **270** (263 on `origin/main`'s own tree + this PR's seven) and `row.update` **60**
+#: carry the eight rows that record enumerates.
+#:
+#: ⛔ REVERTED BY THE #14038 MERGE: an earlier cut of this file RECORDED a rename of the two
+#: duck-typed onboarding seed surfaces (`_OrgSeedSurface` in `hosted_api.py`, `_SdkSeedSurface` in
+#: `onboarding/selfhost.py`) from the PUBLIC doors `create_subject`/`create_edge` to the private
+#: spellings. That record was FALSE in its premise and its measurement, and the rename it licensed
+#: BROKE the product: `onboarding/seed.py` calls `surface.create_subject_anchor(...)` and
+#: `surface.create_edge(...)` (three sites), neither surface defines `__getattr__`, so every hosted
+#: AND self-hosted seed raised `AttributeError` and the REST seed route 500'd — measured at
+#: `93ada9cece`: `tests/test_onboarding_selfhost_w12.py` alone was **11 failed** (17 passed),
+#: `tests/test_onboarding_seed.py` **2 failed**, and **13** is the total across BOTH files — the
+#: two figures are not additive pieces of one number. The doors are PUBLIC again — and the spelling
+#: is ⛔ `create_subject_anchor`, NOT `create_subject`: the latter is the RETIRED SDK method name
+#: (`#12901`), and `hosted_api.py` states the rule beside the door it may not be. So the surfaces
+#: declare `create_subject_anchor`/`create_edge` and delegate inward, and the eight
+#: test-double call sites in `tests/test_9572_discriminator_not_clobbered.py` were re-spelled to
+#: `create_subject_anchor` with the surface, not left on the retired name. ⛔ THIS IS THE SHAPE THE
+#: BLOCK BELOW FORBIDS, reached anyway: *"the alternative — giving a
+#: SURFACE private-looking doors so a name-based sweep stays quiet — is the sweep dictating the
+#: adapter's API"*. A residue count is not a reason to change a published adapter contract, and a
+#: test double renamed in lockstep with the real surface hides exactly this failure
+#: (`tests/test_onboarding_seed.py`'s door pin is what caught it). The eight rows are therefore
+#: RESTORED as residue: they are ordinary-word receivers on an untyped object, which is what this
+#: counter exists to report, not to eliminate.
+#: ⛔ THE PIN MOVED BY +8 on the revert, MEASURED on this tree with `--repin` (11845 →
+#: 11853), which is the eight restored call sites and nothing else — a CROSS-CHECK of the revert,
+#: not the evidence for the pin. The FastAPI route `create_subject` in `hosted_api.py` is NOT
+#: affected either way: that is an HTTP endpoint, not a seed-surface method.
+#: ⛔ TWO DIFFERENT `+8`s LIVE IN THIS BLOCK, and they must not be read as one figure: the REVERT's
+#: `+8` above (eight RESTORED double call sites → 11845 → 11853) and the FEATURE's own `+8` receiver
+#: rows the second-merge paragraphs below attribute. Separate changes, separate trees.
+#: ⛔ THIS LANE IS NOT THE CAUSE OF THE FEATURE'S `+8` (see the note directly above) — but NOT for
+#: the reason an earlier draft gave. It said
 #: "its whole diff is figure literals: stripping every digit run from each `-`/`+` pair leaves the
 #: pair identical", and that is FALSE of the `#14108` commit that landed it: the capture rewrite
 #: also rewrites `tests/test_13337_cache_graph_declaration.py` (the `_capture` helper and the anchors),
@@ -646,11 +780,11 @@ SWEEP_NAMES = 66
 #: The proof is the ATTRIBUTION, not the sign of the delta: reverting ONLY that one call site (the
 #: file's only `stub._get_point` hit) back to the retired public spelling reproduces exactly 11822,
 #: so the -1 is that one removed call site and nothing else. ⛔ A shrink is NOT evidence on its own —
-#: `--check` compares the `(count, digest)` PAIR and `--repin` prints a fresh pair that is pasted in
-#: deliberately, so a re-pin absorbs whatever shape the tree holds in EITHER direction (remove two
-#: untyped receivers, add one different shape -> net -1, absorbed). Read the ROWS from `--report`'s
-#: dump against `SWEEP_BASE` (`--repin` prints only the tuple), not the direction of the delta
-#: (#14003 review, round 3, P3 / #14030).
+#: `--check` RATCHETS the COUNT against the base point and reports the digest without gating on it,
+#: so a NET SHRINK passes on its own (remove two untyped receivers, add one different shape -> net
+#: -1, passes) while any NET GROWTH reds. Read the ROWS from `--report`'s dump against `SWEEP_BASE`
+#: (`--repin` prints only the tuple), not the direction of the delta (#14003 review, round 3, P3 /
+#: #14030; ratcheted by #14548).
 #: ⚠️ NO LINE NUMBERS ARE TYPED HERE ON PURPOSE: a reproducer that says `:803` is not reproducible
 #: once the file moves, and this block carried exactly such a stale address — nothing in the tree
 #: reads it (`grep -rln 'tools/sdk_privatise.py:' tests/` is empty), so a lane following it edits the
@@ -751,6 +885,21 @@ SWEEP_NAMES = 66
 #: `git grep -c 'create_point('` / `'tortoise_fts_query('` on the three files reads 2 each BEFORE and
 #: 0 each AFTER, and 11851 − 6 = 11845 is this tree's own `--repin` reading, not arithmetic on the
 #: last pin. `--check` exits 0 (`typed references still pointing at a public name: 0`).
+#: ── RE-CUT AT THE FOURTH MERGE TREE (`#13998` × `main` `2fe01fc775`) ─────────────────────────
+#: Measured with `--repin` on THIS tree, never by arithmetic on the last pin: the merge tree derives
+#: (11840, "2d0be375b93fd382"). The two PARENTS derive 11832 (this branch, `27ddec57dd`) and 11839
+#: (`main`, which carries `#14068` and `#14101`), so neither parent's pair is this pin — a merged tree
+#: is a THIRD tree, and the digest proves it: it equals neither parent's digest.
+#: ⛔ THE +1 AGAINST `main` IS ATTRIBUTED ROW BY ROW, not inferred from the count. `--report --base
+#: 28ca66878d… --top 100000` was run on a clean `origin/main` tree AND on this merge tree and the two
+#: row sets diffed: NINE rows are added (`cp.query` 263→**270**, `row.update` 59→**60**, and one NEW
+#: `self.plane.query` — this branch's capacity-notice seam and its fake) and EIGHT are REMOVED (the
+#: whole `org.create_subject` 2, `selfhost.create_subject` 2 and `surface.create_subject` 4 rows, gone
+#: with this branch's onboarding-seed retirement rename). +9 − 8 = +1, and that arithmetic is a
+#: CROSS-CHECK of the row diff, not the evidence for the pin. All blocks above stay verbatim,
+#: including the `#14068` merge-tree block and the `#13998` cut: each is true of the tree it names,
+#: and a reader re-deriving this pin needs the whole chain.
+#: `--check` on this tree: `typed references still pointing at a public name: 0`.
 #: RE-CUT for the CAPTURE rewrite (#14108 review round 3): (11839, "0a7e60fa05aa31b9") →
 #: (11838, "de5664dc98549d56"). The −1 is THIS LANE's own and it is worth naming, because nothing
 #: about it looks like a receiver edit: `_capture` in
@@ -763,7 +912,33 @@ SWEEP_NAMES = 66
 #: the ONLY row that differs, and the pin is the pair `--repin` prints, never arithmetic.
 #: The row is a plain `dict` accumulator in a test, not a typed reference to a swept name, so the
 #: SDK population is untouched (`typed references still pointing at a public name: 0`).
+#: ── RE-CUT AT THE FIFTH MERGE TREE (`#13998` × `main` `e022fc935b`) ────────────────────────
+#: ⛔ BOTH SIDES' RECORDS ARE KEPT VERBATIM ABOVE and there is ONE assignment after them: each block
+#: is true of the tree it names, and a reader re-deriving this pin needs the whole chain; the single
+#: assignment is what stops a second re-cut's value becoming dead text that still reads as the pin.
+#: Measured with `--repin` ON THIS MERGED TREE, never by arithmetic on either parent's pair: this
+#: tree derives (11839, '39ce8cef9690600a'). The two parents' own pairs are the ones the blocks above
+#: state — 11840 for the branch, 11838 for `origin/main` `e022fc935b` (its `#14108` `_capture`
+#: rewrite replaced a swept `seen.update` accumulator) — and the digest equals NEITHER, which is the
+#: evidence a merged tree is a third tree rather than a sum. `--check` on this tree: exit 0,
+#: `typed references still pointing at a public name: 0`.
 #:
+#: MERGED `origin/main` (`e022fc935b2d`, #14100/#14108) at `74fdd9e922` — both sides' histories above
+#: are kept, and the pin is RE-MEASURED on THIS tree with `--repin`, never combined arithmetically: it
+#: prints `(11839, "39ce8cef9690600a")` and `--check` exits 0 with `typed references still pointing at a
+#: public name: 0`. The two PARENTS' pairs are `(11840, "2d0be375b93fd382")` (this branch,
+#: `991bb3436f`) and `(11838, "de5664dc98549d56")` (`main` at `e022fc935b`) — BOTH stated with the
+#: commit they belong to, because `(11844, "70d6cfdcd8b769e4")` is `origin/main` `e0accb8fe6`'s OWN
+#: tree, a DIFFERENT commit, and an earlier cut of this paragraph attributed it to this merge
+#: (#14038 review, P3). The row composition is read off `--report --base 28ca66878d… --top 5000` AT
+#: THIS HEAD, not inferred — and not as a property of the rev named above: an earlier cut dropped the
+#: head scope entirely, so the figures below read as `74fdd9e922`'s own, and a reader re-deriving them
+#: at that rev gets a different reading for two of the three rows. `proj.g.query` 3642 and `g.query` 1492
+#: are this PR's own rows, unchanged by the merge, and
+#: `seen.update` is **101** — `main`'s −1, which is `tests/test_13337_cache_graph_declaration.py`
+#: accumulating by APPEND rather than `update` (#14108), a file this branch's DIFF does not touch.
+#: ⛔ NO ARITHMETIC ON THE PARENTS IS OFFERED AS EVIDENCE: the merge tree's pair is what `--repin`
+#: printed, and it is neither parent's — which is the field that proves a third tree, not a sum.
 #: ⛔ THE PIN CHAIN, CORRECTED — each figure is true of the tree it NAMES. An earlier draft of
 #: this block attributed `(11844, "70d6cfdcd8b769e4")` to THIS branch's merge of `e022fc935b2d`,
 #: and that is wrong. Measured, three different trees, three different pins:
@@ -876,15 +1051,75 @@ SWEEP_NAMES = 66
 #: (`typed references still pointing at a public name: 0`). `create_subject_anchor` is NOT a swept
 #: name, so the renamed call sites stop being residue at all — they are not "guessed at", they are
 #: simply not references to a privatised method. Re-measured with `--repin` on THIS tree.
-#: RE-CUT ONCE MORE (`#14125` × `main` `fbcd24760b`, then merged INTO this branch at
-#: `main` `05d218fcaf`), and BOTH blocks above are carried because BOTH facts are true of THIS
-#: tree: this branch's −2 (the two arm-2 `create_point` controls re-pointed at
-#: `sdk._create_point`) AND `main`'s −11 (the seed-surface door rename). ⛔ Neither block's pin is
-#: this tree's pin — each was measured on ITS OWN tree, and a merged tree is a THIRD tree — so the
-#: pair below was RE-DERIVED with `--repin` on THIS merge tree, which is the rule both blocks
-#: cite. `main` at `fbcd24760b` printed `(11831, "b14af0d2db12529b")` for ITS tree; that pair is
-#: recorded here as a measurement of a different tree, NOT carried as this tree's pin.
+#: because BOTH facts are true of THIS tree: this branch's −2 (the two arm-2 `create_point` controls
+#: re-pointed at `sdk._create_point`) AND `main`'s −11 (the seed-surface door rename). ⛔ Neither
+#: block's pin is this tree's pin — each was measured on ITS OWN tree, and a merged tree is a THIRD
+#: tree — so the pair below was RE-DERIVED with `--repin` on the MERGE tree, which is the rule both
+#: blocks cite. (11842 − 11 = 11831 would be the arithmetic guess; the merged tree's `--repin`
+#: printed exactly that count — the two row sets are DISJOINT, which the arithmetic cannot know and
+#: is a cross-check of the measurement, never its evidence. The digest is the field that proves the
+#: tree: it differs from BOTH sides' digests, as a third tree's must.)
 #: `--check` exits 0 on the merged tree with `typed references still pointing at a public name: 0`.
+#: ── RE-CUT AT THE SIXTH MERGE TREE (`#13998` × `main` `ba0eab1d86`, folded at `eec86df4c23f`)
+#: ⛔ The `main` sha named here is the one this tree FOLDED, not the `e0accb8fe6` that appears in the
+#: blocks above: `e0accb8fe6` is `origin/main`'s own tree at `4ae073f96e`, which prints (11845,
+#: '1797f10f33f3441c'), while the fold of `ba0eab1d86` — `eec86df4c23f`, and its `4688df03b365`
+#: follow-up — is the tree that prints the pair below (#14038 review, P3: an earlier cut of this
+#: header named `e0accb8fe6` and then typed a pair that tree does not carry).
+#: ⛔ BOTH SIDES' RECORDS ARE KEPT VERBATIM ABOVE — every block is true of the tree it names, and a
+#: reader re-deriving this pin needs the whole chain. There is exactly ONE assignment after them, and
+#: it is MEASURED on this merged tree with `--repin`, never computed from either parent's pair: the
+#: tree prints (11842, '8978dc5cca557200'). ⛔ This merge is the SIXTH tree's (11853,
+#: '6fd7431f4665e801') LESS the 11 rows `main`'s seed-surface door rename removes — the three rows the
+#: block above names (`surface.create_subject` 7, `org.create_subject` 2, `selfhost.create_subject` 2)
+#: — and nothing else: the −11 is the attribution `--report` gives, not the direction of a delta. `4ae073f96e` (the branch's later
+#: merge on the same row) printed (11845, '1797f10f33f3441c'), and that pair is RECORDED here rather than carried: later commits changed this file, so this sixth
+#: tree is a different tree and its pair was taken with `--repin` again instead of adjusted.
+#: Neither parent carries it — a merged tree is a THIRD tree,
+#: and the digest is what proves it. `--check` on this tree: exit 0, `typed references still pointing
+#: at a public name: 0`. ⛔ NO ROW IS ATTRIBUTED BY THE DIRECTION OF THE DELTA: a re-pin absorbs
+#: whatever shape the tree holds in EITHER direction (#14003 review, round 3, P3 / #14030), so the
+#: count is read from `--report` against `SWEEP_BASE`, not inferred from the difference.
+#: ── RE-CUT AT THE SEVENTH MERGE TREE (`#13998` × `main` `05d218fcaf`) ──────────────
+#: ⛔ BOTH SIDES' RECORDS ARE KEPT VERBATIM ABOVE — each is true of the tree it names, and a merged
+#: tree is a THIRD tree, so this pair is RE-DERIVED with `--repin` on the merge tree, never combined
+#: from either parent's: it prints **(11840, '49b8ac930529bbf6')** — neither 11842 (this branch's
+#: sixth tree) nor 11831 (`main`'s own merge tree), and its digest equals neither side's, which is
+#: the field that proves a third tree. ⛔ NO ROW-BY-ROW ATTRIBUTION IS TYPED HERE: the difference
+#: against `main` was not diffed row for row for THIS merge, so the two numbers above are stated as
+#: what they are — two other trees' pins — and not as a decomposition of this one.
+#: `--check` on this tree: exit 0, `typed references still pointing at a public name: 0`.
+#: ── RE-CUT AT THE EIGHTH MERGE TREE (`#13998` × `main` `2c0d66e2ec`) ───────────────
+#: ⛔ BOTH SIDES' RECORDS ARE KEPT VERBATIM ABOVE — each is true of the tree it names, and a merged
+#: tree is a THIRD tree, so this pair is RE-DERIVED with `--repin` on the merge tree, never combined
+#: from either parent's: it prints **(11844, '544521652dca0209')**. The two parents' own pairs are
+#: (11840, '49b8ac930529bbf6') (this branch's seventh merge tree) and (11844, "70d6cfdcd8b769e4")
+#: (`main` at `2c0d66e2ec`, the pair its OWN copy of this file pins). The COUNTS coincide — 11844
+#: on both — and that is exactly why the digest is the field that decides: this tree's digest equals
+#: neither parent's, so it is a third tree and not either side carried forward. ⛔ NO ROW-BY-ROW
+#: ATTRIBUTION IS TYPED HERE: the difference against `main` was not diffed row for row for THIS
+#: merge, so the two numbers above are stated as what they are — two other trees' pins — and not as
+#: a decomposition of this one.
+#: `--check` on this tree: exit 0, `typed references still pointing at a public name: 0`.
+#: ── RE-CUT AT THE NINTH MERGE TREE (`#13998` × `main` `69908d006b`) ──────────────
+#: ⛔ BOTH SIDES' RECORDS ARE KEPT VERBATIM ABOVE — each is true of the tree it names, and a merged
+#: tree is a THIRD tree, so this pair is RE-DERIVED with `--repin` on the merge tree, never combined
+#: from either parent's: it prints **(11852, '52e4a15116d6f32b')**. The two parents' own pairs are
+#: (11844, '544521652dca0209') (this branch's eighth merge tree) and (11835, "891187f5a4636487")
+#: (`main` at `69908d006b`, the pair its OWN copy of this file pins). Neither the count nor the
+#: digest is either parent's, which is the field that proves a third tree rather than a sum. ⛔ NO
+#: ROW-BY-ROW ATTRIBUTION IS TYPED HERE: the difference against `main` was not diffed row for row for
+#: THIS merge, so the two numbers above are stated as what they are — two other trees' pins — and
+#: not as a decomposition of this one.
+#: ⛔ THIS RE-CUT WAS MEASURED TWICE, INDEPENDENTLY, AND THE PAIR AGREED. Two lanes re-cut this same
+#: merge tree without seeing each other's pin (`--repin` returned 11852 / `52e4a15116d6f32b` both
+#: times), which is the corroboration one measurement cannot supply. What the second lane adds is a
+#: CORRECTION to a review that reported this delta: the +8 was attributed to four sites
+#: (`tools/graphevent_home.py` ×3 plus `tests/test_13094_graphevent_home.py:251`), but
+#: `docs/evidence/13094-graphevent/measure_graphevent_residency.py` carries the other four (`:122`,
+#: `:141`, `:147`, `:154`). The count was right and the attribution in that finding was incomplete —
+#: recorded, not adopted, and still not promoted into a row decomposition this pin does not claim.
+#: `--check` on this tree: exit 0, `typed references still pointing at a public name: 0`.
 #:
 #: RE-CUT → (11843, "077a6f82c7284536") by the `#14012` lane ("keep this resident" + "see what's
 #: outside"). The +12 is THIS lane's own and it is ATTRIBUTED PER FILE, not by arithmetic on the
@@ -941,6 +1176,33 @@ SWEEP_NAMES = 66
 #: re-pinned nothing, so `--check` reds on `origin/main` `69908d006b3d` itself — measured with
 #: `--repin` in a detached worktree at that commit: `(11843, "6aed5368ffa10513")`, the SAME pair
 #: this branch's tree carried at `72c104bcbb`, so the red was the BASE tree's and not the change's
+#: (its diff is `docs/infra-runbook.md` + `tests/test_fly_secret_drift.py` and adds no row).
+#: THE +8 IS ATTRIBUTED BY MEASUREMENT, NOT ARITHMETIC: `--repin` was run in one detached worktree
+#: at `2c0d66e2ec07` (the previous pin's commit) → `(11835, "891187f5a4636487")`, at
+#: `dc92b0eecc15` → the same, and at `f9f480a55ab3` → `(11843, "6aed5368ffa10513")`, so exactly
+#: ONE commit moved it; and `--report --base 28ca66878d… --top 5000` was run at the pre-move commit
+#: AND at `f9f480a55ab3`, both row sets sorted and diffed — EXACTLY TWO rows differ,
+#: `g.query` 1492 → 1499 and `proj.g.query` 3642 → 3643, with the row SHAPE set unchanged on both
+#: sides (858 rows). Both are FalkorDB `Graph` receivers, which is this sweep's documented edge (a
+#: `Graph` is never the SDK), so no shape was absorbed and no defect is hidden — the direction the
+#: pin exists to catch is a NEW shape, and there is none. `--check` exits 0 on this tree after the
+#: re-pin, with `typed references still pointing at a public name: 0`.
+#: ── RE-CUT AT THE TENTH MERGE TREE (`#13998` × `main` `72c104bcbb`) ───────────────
+#: ⛔ BOTH SIDES' RECORDS ARE KEPT VERBATIM ABOVE — every block is true of the tree it names, and a
+#: reader re-deriving this pin needs the whole chain. Neither side's figure is combined into this
+#: one: THE PAIR THIS RECORD PRINTS BELOW is `--repin`'s output on the tree this block NAMES
+#: (`#13998` × `main` `72c104bcbb`, the tenth merge tree), and nothing else.
+#: It prints **(11852, '52e4a15116d6f32b')** — the SAME pair as the ninth merge tree, and that is a
+#: measurement rather than a carry: the digest is over the whole `row -> count` multiset, so an
+#: identical digest is an identical residue SET, which says `main`'s `69908d006b..72c104bcbb` commits
+#: (the `reap-redislite-orphans` rewrite, the platform-gated node-id list, the `.env`/runbook edits)
+#: add and remove NO untyped-receiver row. `--check` exits 0 on this tree.
+#:
+#: ⛔ RE-PINNED FROM `main`'s DRIFT, not by a change on this branch: `f9f480a55ab3` (#14164, the
+#: #13094 change-feed reader census + measured residency) added untyped `Graph` receivers and
+#: re-pinned nothing, so `--check` reds on `origin/main` `69908d006b3d` itself — measured with
+#: `--repin` in a detached worktree at that commit: `(11843, "6aed5368ffa10513")`, the SAME pair
+#: this branch's tree carried at `72c104bcbb`, so the red was the BASE tree's and not the change's
 #: (that commit's diff is `docs/infra-runbook.md` + `tests/test_fly_secret_drift.py` and adds no row).
 #: ⛔ NO TREE ON THIS BRANCH PRINTS IT ANY MORE — the merges with `main` re-measured the pair, and the
 #: block at the END of this run carries the reading that is current: read that one for the live pin.
@@ -991,35 +1253,6 @@ SWEEP_NAMES = 66
 #: hidden: the four retired `inst.*` rows are that test rewrite's own deletions, not an escape,
 #: and the direction the pin exists to catch — the SET moving — is what this re-pin declares.
 #:
-#: RE-CUT on the #13094 round-2 branch (the SECOND cut: the first was taken against
-#: `origin/main` `72c104bcbb` and printed `(11846, "af4be7eb196a5773")`), and THIS is the pin:
-#: `--repin` prints `(11843, "4f84aaf8cf662bc5")` on this merged tree. ⛔ ATTRIBUTED BY A
-#: ROW-BY-ROW DIFF, not by arithmetic: `--report --base 28ca66878d… --top 5000` was run in a
-#: detached worktree at `origin/main` (`1b0db0489408`) AND on this tree, both row sets sorted and
-#: diffed, and the row SHAPE set is identical (855 rows) with EXACTLY TWO rows differing —
-#: `g.query` 1499 → 1501 (+2) and `super().query` 68 → 69 (+1). The SAME two rows differ in both
-#: cuts, so the attribution is stable while main moves under it. All three are the change-feed
-#: walk's END-PROOF, which is the point of the change: the two `g.query(…)` in
-#: `tools/graphevent_home.py` (the NULL-`seq` count and the total count that make "reached the
-#: end" distinguishable from "the read stopped early") and the one `super().query(…)` in the
-#: `tests/test_13094_graphevent_home.py` stub that stands in for a FalkorDB connection. They are
-#: the ordinary-word receiver this counter exists to REPORT, not typed SDK call sites.
-#: `11840 + 3 = 11843` is a CROSS-CHECK of that measurement, never its evidence. `--check` exits
-#: 0 on this tree: `typed references still pointing at a public name: 0`.
-#:
-#: ⛔ THE BASE FIGURE IS THE BASE **TREE's** MEASUREMENT, never the `SWEEP_RESIDUE` line committed
-#: on it — AND AT THIS CUT THE TWO DISAGREE ON MAIN. `origin/main` `1b0db0489408` COMMITS
-#: `(11843, "6aed5368ffa10513")` while its tree MEASURES `(11840, "b7eb08ff3acdcce4")`, so
-#: `--check` exits 1 there: main's own drift (the `inst.*` rows `#14162` removed and the
-#: `terms.update` / `cur['proj'].g.query` rows it added), which belongs to main and is re-pinned
-#: there (#14180/#14170 are the same repair, twice). ⛔ NOTE THE COLLISION a reader must not fall
-#: into: main's committed COUNT is 11843 — the same count this pin carries — while its DIGEST is
-#: a different tree's. Read that committed line as the base and this pin looks off by 3, or worse,
-#: looks confirmed. ⛔ AND THE SAME TRAP IS WHY #14183'S ROUND-5 REVIEW CALLED THIS PAIR FALSE
-#: while `--check` was green: the base before it committed 11835 and measured 11843 — off by 8
-#: (#14183 review round 5, finding 2, falsified by measurement). The branch's figure stays its
-#: own `--repin` output, taken on the merged tree.
-#:
 #: ⛔ MERGED `origin/main` (`2c0d66e2ec`) INTO THIS BRANCH — the resolution of the ONE conflict this
 #: merge had. Both sides had edited ONLY this pin line (verified: with the `#:` blocks stripped, the
 #: three-way diff is a single `SWEEP_RESIDUE` replacement on each side and nothing else), so the
@@ -1047,16 +1280,11 @@ SWEEP_NAMES = 66
 #: two branches off the same head, and a merge of two measured trees is a THIRD tree — the case all
 #: the blocks above say must be re-measured rather than inherited. ⛔ NEITHER 11844 (round 1's tree)
 #: NOR 11847 (round 2's tree, already merged with `main` `2c0d66e2ec`) is carried.
-#: ⛔ THE ARITHMETIC IS `11843 + 1 + 4 = 11848`, AND EACH TERM IS NAMED RATHER THAN POINTED AT — the
-#: positional form ("the block directly above/below") has already been read the wrong way round
-#: here, and a pointer is the one thing this run forbids for itself. The **+4** is `main`'s two row
-#: moves (`ha_mod._make_sdk(namespace='registry')._.query` 10 → 13 and `captured.update` 30 → 31),
-#: attributed in the block ABOVE, which ends `11843 + 4 = 11847`. The **+1** is round 1's `_NoCount`
-#: fake in `tests/test_14012_outside_view.py`, attributed in the round-1 re-cut block above at
-#: `(11844, "066890c3a3b0837a")`. ⛔ IT IS NOT the +1 in the block BELOW: that one is the rounds 3-4
-#: re-cut's own `super().query` 71 → 72 and belongs to `(11857, "28611b0c960d0070")`. Both terms were
-#: measured against their own pre-merge head, so the merged figure is the sum of two MEASURED deltas
-#: and `11843 + 1 + 4 = 11848` is a CROSS-CHECK of the `--repin` run, never its evidence. `--check` exits 0 on this tree with
+#: ⛔ THE +1 IS ATTRIBUTED IN THE BLOCK DIRECTLY ABOVE (round 1's `_NoCount` fake in
+#: `tests/test_14012_outside_view.py`) and THE +4 IN THE BLOCK DIRECTLY BELOW (`main`'s two row
+#: moves); both were measured against their own pre-merge head, so the merged figure is the sum of
+#: two MEASURED deltas, and `11843 + 1 + 4 = 11848` is a CROSS-CHECK of the `--repin` run, never its
+#: evidence. `--check` exits 0 on this tree with
 #: `typed references still pointing at a public name: 0`.
 #: ⛔ MERGED `origin/main` (`69908d006b`) INTO THIS BRANCH, one merge after the block above — and
 #: the pin is RE-MEASURED on THIS tree with `--repin`, never carried: `(11856, "e9249c5490bc38d7")`.
@@ -1112,17 +1340,16 @@ SWEEP_NAMES = 66
 #: its parent for the statements it does not answer (the end-to-end per-label timestamp row).
 #: `typed references still pointing at a public name` stays **0**.
 #:
-#: ⛔ RE-MEASURED AGAIN after merging `origin/main` `e74cf1d13da7` INTO this branch, which is the
-#: rule every block above states for a third tree: `--repin` prints `(11860, "267dce26b4191743")`
-#: on the MERGED tree and `--check` exits 0 there, so neither side's line is carried. The blocks
-#: above are all KEPT, because each is a true measurement of the tree it names — including the two
-#: that no longer match any tree this branch has, which is what a measurement log is for.
-#: `11857 + 3 = 11860` is a CROSS-CHECK, never the evidence: 11857 is what this merge's main side
-#: pinned for its own tree, and 3 is this branch's end-proof receivers (the two `g.query(…)` counts
-#: in `tools/graphevent_home.py` and the `super().query(…)` stub in the test). The evidence is
-#: `--repin`'s output on the merged tree.
-#:
 #: ⛔ MERGED `origin/main` (`e74cf1d13d`, the `#14012` lane's "keep this resident" + "see what's
+#: outside") INTO THIS BRANCH — and THIS branch's own census contribution is ZERO ROWS, so the
+#: merged tree's pair is MEASURED on the RESOLVED tree and it coincides with `main`'s own: `--repin`
+#: here prints `(11857, "ed40203dbbf32b87")`, the SAME pair `main` pins at `e74cf1d13d`. ⛔ THE
+#: COINCIDENCE IS NOT THE EVIDENCE — the evidence is that `--repin` run. What makes it expected
+#: rather than lucky is MEASURED too, not assumed: `git diff origin/main` on the resolved tree
+#: touches exactly TWO files, and every line it adds is either `#:`-prefixed prose or the single
+#: docstring figure in `tests/test_sdk_privatise_sweep.py` — not one executable line. `edits_for`
+#: walks the AST and cannot see a comment, and a docstring is a `Constant`, not an `Attribute`, so
+#: this branch can move no row in either direction, which is why the two readings agree.
 #: outside") INTO THIS BRANCH. ⛔ ITS "ZERO ROWS" PREMISE IS `main`'s OWN and NOT THIS BRANCH'S, and
 #: leaving it unscoped would make the log contradict itself against the +3 block below (whose target
 #: sentence this branch has since DELETED, so a line-distance here would not reproduce): on `main`'s tree the
@@ -1147,30 +1374,26 @@ SWEEP_NAMES = 66
 #: rows, attributed row by row in that block, not this branch's. `11840 → 11857` is a CROSS-CHECK of
 #: two independent readings, never the derivation of this pin.
 #: `--check` exits 0 on this tree with `typed references still pointing at a public name: 0`.
-#: ⛔ THAT "ZERO ROWS" READING ABOVE IS THE `#14195` LANE'S TREE, NOT THIS ONE — REBOUND BY
-#: MEASUREMENT and not deleted, because it is true of the tree it measured and this file's
-#: rule is to keep every block that names its tree. Read against THIS branch BOTH halves are
-#: FALSE, and it sits a dozen lines above the +3 this branch DOES contribute, so a lane
-#: trusting it would attribute a future delta to `main` instead of re-measuring: this branch's
-#: own contribution is its +3 end-proof receivers (`main`'s measured 11857 + 3 = the 11860
-#: this pin carries, both measured), and `git diff --numstat origin/main HEAD` on THIS resolved
-#: tree spans FIFTEEN files: `tools/graphevent_home.py` alone is 215/47 and its added lines are
-#: code, not prose (the change-feed walk and its counts). ⛔ AN EARLIER CUT OF THIS SENTENCE SAID
-#: "one added line is executable, `import re`" — it under-scoped the delta to almost nothing and
-#: was refuted by the same file's own 215/47 eighteen lines up, which is the reader trap this run
-#: exists to police.
 #:
-#: ⛔ MERGED `origin/main` (`9f83a63bfab7`) INTO THIS BRANCH — a further tree, so the pair below is
-#: `--repin`'s output ON IT and neither side's line is inherited. Measured on `origin/main`
-#: `9f83a63bfab7` itself with `--repin`: `(11857, "ed40203dbbf32b87")`. Measured here:
-#: `(11860, "267dce26b4191743")`. ⛔ THE +3 IS THIS BRANCH'S, not `main`'s drift, and it is the
-#: change-feed walk's END-PROOF: two `g.query(…)` calls in `tools/graphevent_home.py` — the
-#: NULL-`seq` count and the total count that make "reached the end" distinguishable from "the read
-#: stopped early" — and the `super().query(…)` stub in `tests/test_13094_graphevent_home.py` that
-#: stands in for a FalkorDB connection. All three are the ordinary-word receivers this counter
-#: exists to REPORT, not typed SDK call sites. `11857 + 3 = 11860` is a CROSS-CHECK of the two
-#: measurements, never their evidence. `--check` exits 0 on this tree with
+#: ⛔ MERGED `origin/main` `e74cf1d13d` (`#14161` + `#14208`) — a SEVENTH tree, so the pair is
+#: `--repin`'s output on THIS tree and NEITHER side's figure is carried: the 11857 in the block above
+#: marked the CONCURRENT lane's tree, which this one is not. It prints
+#: **(11866, '74d2e8bbd0314d5a')**, and `--check` exits 0 with
 #: `typed references still pointing at a public name: 0`.
+#: ⛔ THE +17 IS ATTRIBUTED BY THE TOOL'S OWN ROW DIFF over the ONLY files the merge changed — the
+#: thirteen `.py` paths `git diff --name-only <pre-merge head> -- '*.py'` prints; every other file is
+#: byte-identical on the two trees, so it contributes the same rows and cannot be hiding a shape.
+#: EXACTLY FIVE rows differ, and all five are `main`'s, none this branch's:
+#:   * `super().query` 0 → 7 (+7) — fakes in `tests/test_14012_outside_view.py` (5) and
+#:     `tests/test_14012_resident_pin.py` (2) delegating to their parent
+#:   * `graph.query` 2 → 7 (+5) — `tortoise/resident_pin.py` (3), `tools/graphevent_home.py` (3)
+#:     replacing 5 the pre-merge tree carried elsewhere in the same set
+#:   * `self.query` 0 → 2 (+2), `self.meta.setdefault(params['key'], {}).update` 0 → 2 (+2) and
+#:     `props.update` 0 → 1 (+1) — the three `#14012` test files' new fakes
+#: Every one is an ordinary-word receiver on an object no typing can decide, which is what this
+#: counter exists to report; the +17 against the pre-merge tree's 11849 (11866 − 17, a CROSS-CHECK
+#: of the row diff and never its evidence) is `main`'s, and no row was absorbed in the other
+#: direction — this branch's own rows are the ones the blocks above already attribute per file.
 #: ⛔ AN ERRATUM ON THE ERRATUM, MEASURED, because the correction above named the wrong tree and
 #: then drew the wrong conclusion from it. `2c0d66e2ec` COMMITS `(11835, "891187f5a4636487")` and
 #: that tree does measure it — both true, and both beside the point: the
@@ -1197,12 +1420,14 @@ SWEEP_NAMES = 66
 #: keep the pairs TRUE, never to leave them ungraded (review of PR 14183: the ungraded spelling WAS
 #: the P2, and this block is the record of both attempts).
 #: ⛔ AND THE HAZARD THAT MADE THE NARROWING LOOK NECESSARY, recorded because it is real and it
-#: bites: `_BACKTICKED_REV_RE` matches ANY backticked hex token, so the 16-character DIGEST
-#: `891187f5a4636487` is itself a candidate rev, and the binding rule is "the NEAREST backticked
-#: token before the claim". That is why this sentence names `8889f1140105` immediately before the
-#: word `commits`: written the other way round the claim binds to whatever hex sits closest — the
-#: defect that reddened `test_a_revs_published_own_pin_is_the_pin_that_rev_commits` in the first
-#: re-cut. Re-word the ORDER, never the map.
+#: bit: the clause-attribution matcher (the `_BACKTICKED_REV_RE` regex, itself CUT with the B8
+#: cut, 2026-11-23) matched ANY backticked hex token, so the 16-character DIGEST
+#: `891187f5a4636487` was itself a candidate rev, and the binding rule was "the NEAREST
+#: backticked token before the claim". That is why this sentence names `8889f1140105` immediately
+#: before the word `commits`: written the other way round the claim binds to whatever hex sits
+#: closest — the defect that once reddened that (now CUT, B8 2026-11-23) pair arm in the first
+#: re-cut. Re-word the ORDER, never the map — nothing grades the order now, so it is the writer's
+#: rule.
 #: (Two lanes restored this block concurrently, which is why the rule is stated once, above.)
 #: ⛔ AND THE GROUND RULE FOR EVERY BLOCK IN THIS RUN: all blocks above are KEPT, because each is a
 #: true measurement of the tree it NAMES — including the ones no tree on this branch prints any more,
@@ -1223,6 +1448,36 @@ SWEEP_NAMES = 66
 #: line is `#:`-prose and `edits_for` walks the AST and cannot see a comment. `--check` exits 0
 #: here with `typed references still pointing at a public name: 0`.
 #:
+#: ⛔ MERGED `origin/main` `9f83a63bfa` (the `docs` red at this PR's head: five commits, none of
+#: them `tortoise/hosted_api.py` or `tortoise/sdk.py`) — and `--repin` on the MERGED tree prints
+#: **(11866, '74d2e8bbd0314d5a')**, the SAME pair this line already carried. That is a measurement,
+#: not a carry: the digest is over the whole `row -> count` multiset, so an identical digest is an
+#: identical residue SET, and it says `main`'s `e74cf1d13d..9f83a63bfa` adds and removes NO untyped
+#: receiver row. ⛔ DO NOT READ THAT INTERVAL AS TOUCHING ONLY DOCS — it is NOT the quiet range the
+#: first draft of this note described (`#14209` review, P3): `9f83a63bfa` alone rewrote
+#: `tests/_html_links.py` (+2,789/−28) and `tests/test_website_docs_consistency.py` (+5,003/−116),
+#: which is exactly the size of test change a residue delta would come from — the NULL is the
+#: MEASURED result of `--repin` over that churn, not an inference from a small diff. `--check` exits
+#: 0 on this tree with `typed references still pointing at a public name: 0`. ⛔ So this merge
+#: re-pins NOTHING, deliberately: the pin is not "refreshed" to show that a merge happened, and no
+#: numeral above is re-cut to match a tree that did not move it.
+#:
+#: ⛔ FOLDED `origin/main` `10e51693f1` INTO THIS PR — an EIGHTH tree, so the pair is `--repin`'s
+#: output on THIS tree and neither side's figure is carried: the conflicting 11866 above marked the
+#: PRE-FOLD branch tree and `main`'s 11858 marked `main`'s OWN tree, which is not this one either.
+#: `--repin` on the resolved tree prints **(11870, '6da40999bb5162fa')**, and `--check` exits 0 with
+#: `typed references still pointing at a public name: 0`.
+#: ⛔ ATTRIBUTED BY THE TOOL'S OWN ROW DIFF, not by arithmetic: `--report --base 28ca66878d7c
+#: --top 5000` was run on this tree AND on a clean checkout of `origin/main` `10e51693f1`, and the
+#: two sorted row sets differ in EXACTLY THREE shapes, +9 rows — `cp.query` 263 → 270 (+7),
+#: `row.update` 59 → 60 (+1) and one NEW `self.plane.query` (+1, this branch's capacity-notice seam
+#: and its fake, which is why it cannot be read as a `cp.query` row). No shape was absorbed in the
+#: other direction, so nothing left by the fold went uncounted.
+#: ⛔ AND THE +12 OVER `main`'s PIN IS NOT ALL THIS TREE'S: `main`'s OWN tree at `10e51693f1`
+#: measures **11861** against the **11858** it pins (`--check` exits 1 THERE, on `main`, for that
+#: reason and not for anything this PR does), so 11858 + 9 (this branch, measured) + 3 (`main`'s own
+#: stale pin) = 11870. Neither side's numeral was carried into that fold's pin; it was
+#: `--repin`'s print on THAT tree.
 #: ⛔ RE-CUT → (11858, "a1552662bf07a10b"). The 11857 pair was NOT measured on this branch: it is
 #: `main`'s own pin (`e74cf1d13d`), inherited here at the merge and left in place while this branch
 #: kept adding rows under it, so `--check` reds on this tree by exactly ONE. `git log` proves the
@@ -1244,9 +1499,36 @@ SWEEP_NAMES = 66
 #: merged in, and `--repin` printed the same pair before and after that merge, so the merge
 #: contributes no row here either — nor do the sibling commits merged after it (all on this
 #: branch's census file, and named by log rather than counted here, because a count restated in this
-#: block goes stale at the next sibling push, the class `2465cda150` was written to stop): `--check`
-#: exits 0 at this head on the SAME pair, so 11858 is re-measured on the tree that carries them,
-#: not carried forward.
+#: block goes stale at the next sibling push, the class `2465cda150` was written to stop). At that
+#: time the pin was RE-DERIVED after every integration rather than carried forward; since #14548 no
+#: integration re-pins anything, because `--check` ratchets against the tree's own base point
+#: instead of against this pair. ⛔ EVERY PAIR HERE IS
+#: SCOPED TO THE TREE IT WAS MEASURED ON, and an earlier cut of this paragraph attributed one to
+#: another (review of #14287, round 4, P1): `(11861, "f0647020531c078c")` is what `main` COMMITS
+#: at `0467ba329d` and again at `47e28b549e76` (measured: `git show <rev>:tools/sdk_privatise.py`),
+#: and it is the pair THIS BRANCH carried before its FIRST rebase (`561a53ec04a7` and the original
+#: tip `f800a528acb9` both carry it) — so integrating `main` at those two commits re-measured the
+#: SAME pair and added no untyped receiver. The FIRST rebase is what moved the pin, and it moved it
+#: to `main`'s own pair: `--repin` on that rebased tree prints `(11864, "2a6400518a87775c")`, the
+#: SAME pair `main` commits at `588cf7aeb61f`, so those three arrived with `main`'s commits. The
+#: SECOND rebase onto `main` `cc936d47dba1` did NOT move it: `--repin` on the pre-rebase tip
+#: `a7690edb9ce8` prints `(11864, "2a6400518a87775c")` and so does the rebased tree, and
+#: `--check` exits 0 on each. ⛔ NOT EVERY REBASE MOVES IT, and asserting that it always does was
+#: the fault of an earlier cut of this sentence (review of #14287, round 8, P2): "the REBASE … DID
+#: move the pin" was TRUE of the first and FALSE of the second, and it named `f800a528acb9` as
+#: "the pre-rebase tip" when that rev is the pre-rebase tip of the FIRST rebase, NOT an ancestor of
+#: the tip it meant (measured: `git merge-base --is-ancestor f800a528acb9 a7690edb9ce8` exits 1).
+#: ⛔ "NO INTEGRATION ADDED A
+#: ROW" IS FALSE AS A GENERAL CLAIM: an integration CAN add untyped receivers, and re-cutting the
+#: pin is exactly how that gets recorded — the block BELOW is one, where merging `10e51693` moved
+#: the pair to `(11864, …)`, "FOUR MORE than this branch's parent". ⛔ AND THE EVIDENCE IS
+#: `--repin`'s OUTPUT, NOT THE CHECK'S EXIT: under the equality gate this record was written
+#: against, `--check` exiting 0 meant the observed pair equalled the pin — and it said so just as
+#: readily on a tree whose pin was re-cut after the integration added rows. Since #14548 it says
+#: less still: the COUNT did not EXCEED a base point, and the pin is not consulted at all.
+#: ⛔ NAMED BY ITS COMMITS, NOT BY "this branch's base": the base moves under every integration
+#: and a parenthetical reading `this branch's base` went stale at the very next merge (measured:
+#: written naming `0467ba329d`, false the moment `47e28b549e76` was merged).
 #: ⛔ MERGED `origin/main` `10e51693` INTO THIS BRANCH AND KEPT BOTH SIDES' BLOCKS ABOVE — each is a
 #: true measurement of the tree it NAMES, which is the ground rule of this run, so neither side is
 #: dropped to make the conflict go away. THE PIN IS THEN RE-MEASURED ON THE RESOLVED TREE, because
@@ -1312,11 +1594,12 @@ SWEEP_NAMES = 66
 #: `(11858, "a1552662bf07a10b")`. `10e51693f1` — the squash that committed that stale pair. Its own
 #: pin is `(11858, "a1552662bf07a10b")` too, and by then the row set had already moved under it, so
 #: the pair was committed to a tree it was not a reading of. ⛔ AND THE INTERVAL COMES AFTER THE
-#: CLAUSE, NEVER BETWEEN THE REV AND IT (#14282 review cycle 5, P3): `_own_pin_claims` attributes a
-#: clause to the nearest backticked hex token BEFORE it, so writing `... 705 s BEFORE
-#: `5e83c2a2f6`` here — between this rev and its own clause — attributed the clause to
-#: `5e83c2a2f6` and left `10e51693f1`'s map entry graded by NOTHING (measured: deleting that key
-#: left every arm green). By committer time it is 64 s after `94d75667dc` (stated with its own
+#: CLAUSE, NEVER BETWEEN THE REV AND IT (#14282 review cycle 5, P3): a clause belongs to the nearest
+#: backticked hex token BEFORE it, so writing `... 705 s BEFORE
+#: `5e83c2a2f6`` here — between this rev and its own clause — silently reassigns the clause to
+#: `5e83c2a2f6` and leaves `10e51693f1` reading as though its pair were never stated. (That
+#: mis-attribution used to be a RED; its arm went in the B8 cut, so the placement rule is now the
+#: writer's to observe.) By committer time it is 64 s after `94d75667dc` (stated with its own
 #: evidence above) and 705 s BEFORE `5e83c2a2f6`, so the bare "64 s later" an earlier cut wrote
 #: named the wrong antecedent.
 #: `efe5605e976a` — this branch's PRE-REBASE head, named as what it is and NOT as a relative
@@ -1334,8 +1617,9 @@ SWEEP_NAMES = 66
 #: +3 is attributed by a per-rev call-SITE measurement rather than by arithmetic. Both are
 #: LOAD-BEARING, which is why neither side may be dropped by the merge: the revs named below
 #: (`10e51693f166`, `0351fe856942`) are exactly the `OWN_PINS` entries #14258 added, and its
-#: `commits (N, "digest")` claim spelling is graded by an assertion it added to
-#: `test_a_revs_published_own_pin_is_the_pin_that_rev_commits`. Merged rather than chosen,
+#: `commits (N, "digest")` claim spelling was graded by an assertion it added to the pair arm —
+#: which the B8 test-bureaucracy cut (2026-11-23) removed, so that spelling is UNGRADED now.
+#: Merged rather than chosen,
 #: because resolving a conflict between two CORRECT records by deleting one is how a measured
 #: fact becomes folklore.
 #:
@@ -1391,9 +1675,22 @@ SWEEP_NAMES = 66
 #: ⛔ THE PAIRS COME FROM `--repin`, NOT `--report`. `--report` prints the untyped COUNT and the
 #: rows and NO digest at all (measured: `--report --base 28ca66878d… --top 5 | grep -c
 #: f0647020531c078c` → **0**), so a pair quoted as `--report`'s output sends a reader to a command
-#: that cannot reproduce it. `--repin` prints `SWEEP_RESIDUE = (n, digest)`; `--check` prints an
-#: observed digest ONLY on its failure path (`observed: (n, digest)` on stderr), never on a
-#: passing run — so a pair quoted from a green tree is `--repin`'s or nothing.
+#: that cannot reproduce it. `--repin` prints `SWEEP_RESIDUE = (n, digest)`. `--check` no longer
+#: prints the TREE's own pair: a green run prints the RECORDED pin's, and its failure path prints
+#: rows and sites with no OBSERVED digest — so a pair quoting a tree is `--repin`'s or nothing.
+#: ⛔ `main`'s FORM OF THE PREVIOUS SENTENCE IS SUPERSEDED HERE, NOT DROPPED (#14548 merge): it
+#: read "`--check` prints an observed digest ONLY on its failure path (`observed: (n, digest)` on
+#: stderr), never on a passing run" — TRUE of the EQUALITY gate and FALSE after this PR, whose
+#: failure path prints rows and sites with no observed digest at all. The clause is kept as the
+#: PRE-RATCHET record so a reader holding `main`'s copy can see which form this tree answers to.
+#: ⚠️ THIS PR (#14480) MOVED THE PIN BY ONE FROM ITS OWN LINE — stated because the pin's own note
+#: says a count that moves without a named cause is the drift it exists to catch: the durable
+#: `claim_unavailable` record writes `recorded.update(keep)` in `capture_spool`'s self-heal
+#: (`tortoise/capture_spool.py:4107`, the one new untyped `.update(` receiver in this diff), so
+#: `--repin` on the tree being merged prints **(11911, "3e92044bab08cc3d")**. Re-derived by RUNNING
+#: the tool on that tree, never by arithmetic on the delta. ⛔ THAT PAIR IS `#14480`'s MERGE TREE, NOT
+#: THIS ONE's: `#14445`'s re-cut merged with `origin/main` `2cccf90f4dd4` — `--repin` there read
+#: (11912, "73827c80583e139f"). ⛔ SUPERSEDED since: the `e66997b81e76` fold note owns this tree's pair.
 #: `--report --base 28ca66878d… --top 5000` run at BOTH trees is what yields the row SETS, sorted
 #: and diffed, and EXACTLY ONE row differs
 #: out of an UNCHANGED 856-row SHAPE set on both sides:
@@ -1418,9 +1715,104 @@ SWEEP_NAMES = 66
 #: `tests/test_14125_retired_name_calls.py`), and never the reason the squash reds.
 #: No other row differs in either direction, so nothing was absorbed: `typed references still
 #: pointing at a public name` is **0** on this tree, and the direction the pin exists to catch — a
-#: NEW row SHAPE — is not what happened here. Re-measured on the MERGED tree with `--repin`,
+#: NEW row SHAPE — is not what happened here. Re-measured on `main`'s own tree with `--repin`,
 #: never carried from the pair quoted above by arithmetic: `(11861, "f0647020531c078c")`, and
 #: `--check` exits 0 on it.
+#: ⛔ MERGED `origin/main` `0467ba329d` INTO THIS PR (the PR was `CONFLICTING`: four commits,
+#: `#14258`, `#14295`, `#14281`, `#14303`) — a NINTH tree, so the pair is `--repin`'s output on
+#: THIS merged tree: the branch's 11870 marked its own pre-merge tree and `main`'s 11861 marked
+#: `main`'s — and the merged reading IS the branch's own, so `main`'s numeral is not carried. `--repin` prints
+#: **(11870, '6da40999bb5162fa')** and `--check` exits 0 on it with `typed references still
+#: pointing at a public name: 0`.
+#: ⚠️ THE MERGED PIN EQUALS THE BRANCH'S PRE-MERGE FIGURE AND SITS 9 ROWS ABOVE `main`'S (11870
+#: against 11870 / 11861), so the merge did NOT net-remove rows. What this record does NOT
+#: do is attribute that net by arithmetic on the three numerals — the direction the pin exists to
+#: catch is a NEW row SHAPE, and `--repin`'s own row report (`--report --base <sha> --top 5000`,
+#: run on this tree against each side's tree) is the only thing that attributes it. Unmeasured
+#: attribution is left unstated rather than guessed; the pair above IS measured, on this tree.
+#: ⛔ ONE ASSIGNMENT: this file carries exactly ONE `SWEEP_RESIDUE = (` — the two sides each
+#: brought their own across this merge, so the dead one was deleted with its prose KEPT (a second
+#: assignment is what `tests/test_sdk_privatise_sweep.py`'s one-assignment arm exists to refuse,
+#: because Python binds the LAST while a first-anchored walk grades only the prose above the FIRST).
+#: ⛔ THE ATTRIBUTION THE PARAGRAPH ABOVE LEAVES UNSTATED, MEASURED RATHER THAN GUESSED — and the
+#: record of what the merge COMMITTED against what its own tree derives. `c3d33f9e1a39` committed
+#: `SWEEP_RESIDUE = (11860, '6051234d8dab29c8')`, and `--check` AT THAT COMMIT prints observed
+#: `(11870, '6da40999bb5162fa')` against that committed pair and exits **1** — so the committed
+#: pair was not the tree's reading, and the required `surface-guard` job (a `` `needs:` `` arm of
+#: `python-ci-gate`) graded RED under it. The same observed pair is printed at
+#: `840c201272a08d2a085cf8995a3585a42b81132e`, and
+#: `git diff c3d33f9e1a39..840c201272a0 -- '*.py'` adds no receiver at all (its single added match is
+#: a `proj.g.query(` INSIDE A COMMENT, in `tests/test_12184_shifted_cites.py`, which an AST census
+#: does not read) — so the merge, not the three commits after it, is where the pair went wrong.
+#: ⛔ THE +9 OVER `main` IS ATTRIBUTED BY A ROW-SET DIFF, never by arithmetic:
+#: `--report --base 28ca66878d7c617a2f28a8025ddaa40352adfcb2 --top 5000` was run on THIS tree and
+#: in a detached worktree at `origin/main` `0467ba329d` (whose own pin is
+#: `(11861, "f0647020531c078c")` and whose `--check` exits 0, so `main` is NOT the red one here),
+#: and the two sorted row sets hold 856 rows there and 857 here, differing in EXACTLY three:
+#: `cp.query` **263 → 270** (+7), `row.update` **59 → 60** (+1), and **one row that exists only
+#: here** — `self.plane.query` **1**, the capacity-notice seam and its fake, which the block above
+#: already DECLARES. No row was absorbed in the other direction, so nothing left by the fold went
+#: uncounted, and the direction this pin exists to catch — a NEW row SHAPE that no record declares —
+#: did not happen: the one new shape is the declared one. A plain `cp` handle and a `set[str]`-style
+#: `.update` are the ordinary-word receivers this sweep deliberately leaves alone; `typed
+#: references still pointing at a public name` is **0** on this tree.
+#: ⛔ RE-PINNED ON THE MERGE WITH `origin/main` `588cf7ae`, and the re-cut is the POINT: the
+#: pin is a reading of a TREE, so it is taken here rather than inherited from either parent.
+#: `--repin` on THIS resolved tree prints **(11873, 'b617f45a195476a6')** and `--check` exits 0
+#: on it with `typed references still pointing at a public name: 0`. ⚠️ The first reading of this
+#: same resolution printed 11864 and was NINE LOW, because `tests/test_7949_capstone_measure.py`
+#: still carried conflict markers when it was taken: a file that does not PARSE is silently
+#: uncounted, so a census of such a tree is a reading of a different tree — the numerals in the
+#: paragraphs above are the PREVIOUS re-cuts' readings of the trees THEY named, kept as history
+#: and never carried as this tree's.
+#: ⛔ THE BASE FIGURE IS THE BASE **TREE's** MEASUREMENT, never the `SWEEP_RESIDUE` line committed
+#: on it — AND AT THIS CUT THE TWO DISAGREE ON MAIN. `origin/main` `1b0db0489408` COMMITS
+#: `(11843, "6aed5368ffa10513")` while its tree MEASURES `(11840, "b7eb08ff3acdcce4")`, so
+#: `--check` exits 1 there: main's own drift (the `inst.*` rows `#14162` removed and the
+#: `terms.update` / `cur['proj'].g.query` rows it added), which belongs to main and is re-pinned
+#: there (#14180/#14170 are the same repair, twice). ⛔ NOTE THE COLLISION a reader must not fall
+#: into: main's committed COUNT is 11843 — the same count this pin carries — while its DIGEST is
+#: a different tree's. Read that committed line as the base and this pin looks off by 3, or worse,
+#: looks confirmed. ⛔ AND THE SAME TRAP IS WHY #14183'S ROUND-5 REVIEW CALLED THIS PAIR FALSE
+#: while `--check` was green: the base before it committed 11835 and measured 11843 — off by 8
+#: (#14183 review round 5, finding 2, falsified by measurement). The branch's figure stays its
+#: own `--repin` output, taken on the merged tree.
+#:
+#: ⛔ MERGED `origin/main` `414761ae` INTO THIS BRANCH (the PR was `CONFLICTING`: six files) —
+#: BOTH SIDES' BLOCKS ABOVE ARE KEPT, which is this run's ground rule: each is a true measurement of
+#: the tree it NAMES, so neither side is dropped to make a conflict go away. ⛔ THE PIN IS THEN
+#: RE-MEASURED ON THE RESOLVED TREE, because a merge tree is a THIRD tree and neither parent's
+#: numeral is inherited: `--repin` here prints **(11873, 'b617f45a195476a6')**, and `--check` exits 0
+#: on it with `typed references still pointing at a public name: 0`. ⚠️ THE MERGED PAIR EQUALS THIS
+#: BRANCH'S PRE-MERGE PIN AND SITS 9 ROWS ABOVE `main`'S OWN `(11864, "2a6400518a87775c")` at
+#: `414761ae`, so `main`'s two commits added no net row here — stated as a MEASUREMENT of the two
+#: trees, never as arithmetic across the parents. A later merge re-measures this pin rather than
+#: deleting a previous reading; if a block above contradicts the live pin, that block is HISTORY and
+#: the last one is the PIN.
+#: ⛔ SUPERSEDED BY THE RE-CUT BELOW — this block is `#14263`'s own reading of ITS tree, kept
+#: rather than dropped because merging two CORRECT records by deleting one is how a measured fact
+#: becomes folklore. ⛔ RE-CUT → (11870, "fccc31bf7f22f941") by the `#14263` relation-pair lane, and BOTH SIDES of
+#: the move are MEASURED on their OWN tree — `--repin` in a detached worktree at `origin/main`
+#: `70fbd1a27dd5` prints `(11861, "f0647020531c078c")`, and `--repin` on THIS tree prints
+#: `(11870, "fccc31bf7f22f941")`, so the base's contribution is read rather than inferred from a
+#: difference. `main`'s own +3 over the 11858 this block used to pin is `main`'s business and is
+#: tracked there (`#14294` measures that same `(11861, "f0647020531c078c")` on that same tree), so
+#: this block declares ONLY the 9 rows this PR owns — and it declares them because `--check` reds
+#: by 12 on this tree, i.e. the base's 3 plus these 9.
+#: THE +9 IS ATTRIBUTED BY A ROW-BY-ROW DIFF, not by arithmetic: `--report --base 28ca66878d7c
+#: --top 200` was run on THIS tree AND in a detached worktree at `origin/main` `70fbd1a27dd5`, both
+#: row sets sorted and diffed, and EXACTLY THREE rows differ — `proj.g.query` 3646 → 3647 (+1),
+#: `sdk._get_proj().g.query` 1431 → 1438 (+7) and `s._get_proj().g.query` 29 → 30 (+1), i.e. 1+7+1
+#: = 9 = 11870 − 11861. Every one is this PR's own new code: the pair-leg readers in
+#: `tortoise/sdk.py` (`_endpoint_kind_map`, `_relation_pair_notes`, `_carry_relation_declaration`)
+#: and the one test-side `s._get_proj().g.query(…)` in `tests/test_relation_guards_14263.py`.
+#: All three rows are `Graph.query` calls on a FalkorDB `Graph` — the documented edge this counter
+#: reports and deliberately leaves alone, never an SDK handle — so no new shape was absorbed and
+#: no defect is hidden: the row SHAPE set is unchanged, and `typed references still pointing at a
+#: public name` is **0** on this tree (measured, `--check`). ⛔ NEITHER SIDE'S FIGURE WAS CARRIED BY
+#: ARITHMETIC on the previous pin: both pairs above are `--repin` output on the tree they name.
+#: ⛔ THE +9 IS THE READING TAKEN BEFORE `dcf5e3621c` — that commit removed the third row, so the
+#: live delta on that branch's own tree was +8, re-measured there rather than adjusted by arithmetic.
 #: ⛔ THIS RE-CUT MERGED `origin/main` `0467ba32` (base `70fbd1a2`) AND KEPT BOTH BLOCKS ABOVE —
 #: the branch's `(11864, "2a6400518a87775c")` resolution of `10e51693` and `main`'s
 #: `(11861, "f0647020531c078c")` re-pin, each a true measurement of the tree it NAMES — so no
@@ -1437,7 +1829,591 @@ SWEEP_NAMES = 66
 #: they did not PARSE and their residue shapes were silently uncounted. A census of a tree
 #: that does not parse is a reading of a DIFFERENT tree — the same class this block keeps
 #: naming, one layer out. Re-pin only from a tree whose covering suites are green.
-SWEEP_RESIDUE = (11864, "2a6400518a87775c")
+#: ⛔ THIS PR'S OWN CONTRIBUTION IS ZERO ROWS, and that is measured rather than asserted:
+#: `edits_for` run over BOTH files whose CENSUS text this change touches yields zero typed
+#: references and ZERO residue rows (`tools/sdk_privatise.py` contributes only the two
+#: `residue_all.update`/`after_residue.update` accumulators already inside the pinned set, and
+#: `tests/test_sdk_privatise_sweep.py` contributes nothing), so the pair this file pins is the
+#: base's and not the branch's — the attribution above is `main`'s drift, re-measured on the
+#: MERGED tree, never carried from either side's figure by arithmetic. `--check` prints
+#: `typed references still pointing at a public name: 0`, so no public name was legitimised in
+#: either direction and no new SHAPE was absorbed: both rows are DECLARED here rather than
+#: rewritten away — re-pointing an ordinary-word receiver on a `Graph` would be sabotage, which is
+#: the `declared_markers.update` precedent, and a plain `set[str]` in a test helper is the
+#: `terms.update` precedent.
+#: ⛔ THIS MERGE (`origin/main` `38f2ab7fc594` into `chore/14263-pack-business-logic`) KEEPS BOTH
+#: SIDES' BLOCKS ABOVE, which is this chain's ground rule: the branch measured its own pair-leg
+#: readers and then re-cut its own tree when a dead test-side teardown was deleted, and `main`
+#: independently re-pinned for ITS tree — each is a true reading of the tree it NAMES, so neither is
+#: dropped to make the conflict go away. The pair below is a THIRD measurement: `--repin` RUN on the
+#: fully resolved merge tree, never an inheritance of either parent's line and never arithmetic
+#: across them (the parents disagree). It reads **11872**, three above the branch's own re-cut and
+#: eight above `main`'s; that difference is RECORDED, not attributed — resolving which rows came
+#: from where is `--report --base`'s work, and this block does not claim it. ⛔ Re-pin only from a
+#: tree whose covering suites are green: a tree that does not PARSE reads a different tree, which is
+#: the class this block already records one layer out. `--check` exits 0 on the pair below with
+#: `typed references still pointing at a public name: 0`.
+#: ⛔ MERGED `origin/main` `d2cd8ab06e2` INTO THIS BRANCH (the PR was `CONFLICTING`: eight files)
+#: — BOTH SIDES' BLOCKS ABOVE ARE KEPT, which is this file's standing ground rule: each block is a
+#: true measurement of the tree it NAMES, so neither is dropped to make a conflict go away. The pair
+#: below is a THIRD measurement: `--repin` RUN on the fully resolved merge tree, never an inheritance
+#: of either parent's line and never arithmetic across them (the parents disagree).
+#: PROVISIONAL until the fold is green — re-pinned below by `--repin` on the resolved tree.
+#: RE-CUT AT THE `#14232` MERGE (`432540dc44`, × `main` `0467ba329d`) — `main`'s
+#: `(11861, "f0647020531c078c")` → `(11875, "6c8727fc80045370")`, and the +14 is ENTIRELY the
+#: `#14232` change rather than inherited drift, which is measured rather than assumed the same way
+#: the merge notes above measure it: `--report --base 28ca66878d --top 5000` on `origin/main`
+#: `0467ba329d`'s own tree prints **11861** — the number that tree re-cut to, so the base
+#: contributes nothing — and **11875** on the merged tree. Seven shapes move, each read on BOTH
+#: trees and none absorbed in the other direction:
+#:   * `_proj().g.query` did not exist on the base and reads **6** here: the six
+#:     `_proj().g.query(` reads the async-ACK rows add in `tests/test_14232_ingest_ack_split.py`
+#:     (`git diff origin/main...HEAD -- tests/ | grep -c '^+.*_proj()\.g\.query'` → 6);
+#:   * `proj.g.query` 3646 → 3649 (**+3**, the NET of `tortoise/hosted_api.py` +8/−6 as the capture
+#:     path is split around the ACK, plus +1 in `tools/acceptance_14232_drain.py`);
+#:   * `graph_cls.query` 11 → 12 (**+1**), `registry.query` 38 → 39 (**+1**) and
+#:     `string 'query' on untyped receiver` 109 → 110 (**+1**), all three in this branch's own test
+#:     rows;
+#:   * two shapes the base did not carry at all: `self.get_session` **0 → 1** and
+#:     `transport.get_session` **0 → 1**, the acceptance tool's transport read reached through an
+#:     untyped receiver, left alone deliberately like every other row here.
+#: 6 + 3 + 1 + 1 + 1 + 1 + 1 = 14 = 11875 − 11861, which is the cross-check that no row was
+#: silently absorbed; the pair is `--repin`'s output on the merged tree at `432540dc44`, not
+#: arithmetic on `main`'s, and `--check` exits 0 on it with `typed references still pointing at a
+#: public name` at **0**.
+#: ⛔ THIS PR-LEVEL MERGE (`origin/main` `a7baa98d05` × `#14232`, resolved on `a740f2c6fd`) KEEPS
+#: BOTH RECORDS ABOVE, which is this chain's ground rule: `main`'s `#14263` chain re-cut ITS OWN
+#: tree to `(11872, "1f07a0b7bcf05138")` and this branch re-cut its tree to
+#: `(11875, "6c8727fc80045370")`; each is a true measurement of the tree it NAMES, so neither is
+#: deleted to make a conflict go away. The pair below is a THIRD measurement — `--repin` RUN on the
+#: fully resolved merge tree, never inherited from either parent's line (they disagree, 11872 against
+#: 11875) and never arithmetic across them. ⛔ Re-pin only from a tree whose covering suites are
+#: green: a tree that does not PARSE reads a DIFFERENT tree, which is the class the blocks above
+#: already record one layer out. `--check` exits 0 on the pair below with
+#: `typed references still pointing at a public name: 0`.
+#: It reads **11886**, i.e. `main`'s 11872 plus this branch's own 14 — the SAME +14 the `#14232`
+#: block above attributes row-by-row on ITS base (11861 → 11875), which is the cross-check that the
+#: branch's contribution survived the merge unchanged; ⛔ the sum is a CHECK, never the source: the
+#: pair below is `--repin`'s own output at the resolved tree.
+#: ⛔ MERGED `origin/main` `9aaaff10acd` (× `f5fc7ca52c`) INTO THIS BRANCH — BOTH SIDES' BLOCKS
+#: ABOVE ARE KEPT, this file's standing ground rule. The pair below is `--repin`'s own output on
+#: the RESOLVED merge tree, never inherited from either parent (they disagree: this branch's
+#: provisional `11881` against `main`'s `11886`) and never arithmetic across them.
+#: ⛔ RE-CUT AT THIS BRANCH'S MERGE WITH `origin/main` `0fbfbb5b210c` — AND THE RE-CUT REPAIRS `main`'s OWN
+#: RED. `main`'s committed pin at that sha is `(11896, "ea44c5f732d2a97d")`, and `--check` on `main`'s OWN
+#: tree there exits 1 with `untyped receivers left alone (deliberate, reported): 11911`: two untyped
+#: receivers landed on `main` between its last re-cut and this head, so `main` is RED on `surface-guard`
+#: before this branch is involved at all. This cut re-derives the pair from the MERGED tree, so it repairs
+#: that red. ⛔ Those two are RECORDED, not attributed: resolving which rows came from where is
+#: `--report --base`'s work, and this block does not claim it (the blocks above state the same convention).
+#: THIS BRANCH'S OWN CONTRIBUTION IS EXACTLY ONE OCCURRENCE INSIDE ONE EXISTING ROW, measured by
+#: `--report --base 28ca66878d --top 3000` on BOTH trees and diffed row by row: `main` `0fbfbb5b210c`
+#: reads **11898** over **861** distinct rows, and the merged tree reads **11899** over the SAME **861**
+#: rows — `store.list_batches` was REMOVED by this branch (`b59b38787f3a`, below), so the row count does not move
+#: and no row is absorbed in either direction.
+#:   * `proj.g.query` **3650 → 3651** (+1), `tortoise/hosted_api.py::_batch_store_for`:
+#:     `_batch_ingest.GraphBatchStore(proj.g.query)`. #14219's batch layer is handed the project handle's
+#:     own door instead of opening a second one — the ordinary-word receiver shape this pin exists to
+#:     DECLARE and deliberately leaves alone, and `typed references still pointing at a public name` is **0**.
+#: ⛔ A SECOND new shape was REMOVED rather than declared, and that is why this branch is +1 and not +2.
+#: `store.list_batches` (+1) was the batch layer's own store method carrying a RETIRED public SDK name
+#: (`#11609`: `tortoise/sdk_retired.py` maps `list_batches` → `list_knowledge`, and
+#: `archive/sdk-methods/12901-sdk-final/list_batches.py` holds the body). The sweep cannot type the
+#: receiver, so it reported the call as residue — CORRECTLY, because a reader who greps the retired name
+#: finds a live call and no way to tell it from the retired surface coming back. The method is now
+#: `list_recent_batches` (the REST handler keeps the route's own name, which is not a receiver call site).
+#: Re-pin only from a tree whose covering suites are green: `--check` exits 0 on the pair below with
+#: `typed references still pointing at a public name: 0`.
+#: ⛔ RE-CUT AGAIN AT `4b7be98fb38b` — ONE OCCURRENCE, NOT A NEW SHAPE, and the row count does not move.
+#: `--report --base 28ca66878d --top 3000` on the previous head (`1cd022aa06cc`) and on this one, diffed
+#: row by row, yields exactly one difference out of an UNCHANGED **861**-row set:
+#:   * `seen.update` **101 → 102** (+1) — an ordinary-word receiver on a Python SET (`.update(...)` in the
+#:     meter bookkeeping), which is the class this pin exists to DECLARE and deliberately leaves alone: the
+#:     sweep cannot type the receiver, and a `set` is not an SDK method, so "fixing" it would mean renaming
+#:     a builtin method call. `untyped receivers left alone (deliberate, reported): 11911`, and
+#:     `typed references still pointing at a public name` stays **0**, so no typed call site is legitimised
+#:     by this re-cut — that is the property `--check` gates, and the pin only records where the edge sits.
+#: Re-pinned by `--repin` on THIS tree, never by arithmetic on the last pair: `(11900, "79e3ca9943a7dfee")`.
+#: ⛔ MERGED `origin/main` `43182ac09a7d` (the `#14186` embedder seam and the `#14394`
+#: witness budget) INTO THIS BRANCH. BOTH SIDES' BLOCKS ABOVE ARE KEPT, this file's
+#: standing ground rule; the pair below is `--repin`'s own output on the RESOLVED merge
+#: tree, never inherited from either parent and never arithmetic across them.
+#: ⛔ RE-CUT AGAIN on a later fold of `origin/main`, and the +3 is `main`'s for the SAME
+#: reason: `--repin` on the resolved tree prints **11901 / `953c70c05b55923b`** where the
+#: pin said 11898, and a detached worktree at `origin/main` measures the IDENTICAL pair
+#: (11901 / `953c70c0`), so this branch contributes zero rows and the drift arrived on
+#: `main` between the two folds — the same class as the paragraph above, and under the EQUALITY
+#: gate this block then described it was the same repair (a tree that did not match its pin redded
+#: every PR that merged it). ⛔ THAT REPAIR NO LONGER EXISTS: after `#14548` the pin is a historical
+#: reading, `--check` never compares it, and a tree that does not match it reds nothing — the red is
+#: now the COUNT growing against the check-time baseline, which no pasted pair can clear.
+#: RE-CUT (11896, "ea44c5f732d2a97d") → (11898, "8cf59d52af09e536") on the `#12039` witness-budget PR,
+#: and the SOURCE IS `main`'S TREE, NOT ITS PIN — the `#14062` recurrence, measured again rather than
+#: assumed: `origin/main` `4993fa083f3f` derives **11898** on its OWN tree (`--repin`, run in a
+#: detached worktree at that commit), so `--check` exits 1 THERE against its own 11896 pin and every
+#: open PR is then graded against a number `main` does not derive. THIS PR'S OWN CONTRIBUTION IS ZERO
+#: ROWS, and that is measured too: its merged tree derives the SAME pair as `main`'s own tree, and
+#: `git diff <merge-base>..HEAD` over the only two files it touches (`MEMORY.md`,
+#: `tests/test_fleet_state.py`) adds no `.query`/`.update`/`.delete` row at all.
+#: WHY THE PIN WAS STALE ON ARRIVAL and not stale from a later drift: the commit that CARRIES 11896
+#: (`1457f7905daa`, `#14038`) derives 11898 on its own tree, and its parent (`a3b0911f2049`, `#14416`)
+#: derives 11887 — so 11896 is the tree of NOTHING in `main`'s first-parent chain. It is nine above the
+#: pre-squash main and two below the squash, i.e. the pair was measured on a branch tree that was never
+#: the merge tree, and two rows landed after that reading. The row-by-row diff `1457f7905daa^` →
+#: `1457f7905daa` (both trees measured, sorted row sets diffed) is `cp.query` 263 → 270 (+7),
+#: `row.update` 59 → 60 (+1), `super().query` 76 → 78 (+2), and ONE SHAPE THAT DID NOT EXIST BEFORE,
+#: `self.plane.query` 0 → 1 (`tests/test_13998_capacity_notice.py:212`, a test double's fake
+#: control-plane): 7+1+2+1 = 11 = 11898 − 11887, which is the cross-check that no row was silently
+#: absorbed. So the two rows the pin misses are among `#14038`'s own, they are DECLARED here rather
+#: than rewritten away (re-pointing an ordinary-word receiver inside a peer's test double would be
+#: sabotage — the `declared_markers.update` precedent), and the one new SHAPE among them is named
+#: above so the next reader does not have to re-derive it.
+#: `typed references still pointing at a public name: 0` on this tree, so no typed call site is
+#: legitimised by the re-cut; the pair below is `--repin`'s own output on THIS tree, never arithmetic
+#: on the last pin, and `--check` exits 0 on it.
+#: The last two re-cuts are attributable and worth knowing: 11896 -> 11900 was this PR's own batch
+#: surface at `4b7be98fb38b`; 11900 -> 11908 is the 402-copy tests added on the recut, whose new
+#: `ha.` / `est.` / `detail` attribute reads are untyped receivers the sweep deliberately leaves alone.
+#: ⛔ MERGED `origin/main` `989765162f` INTO THIS BRANCH — the pair below is `--repin`'s own output on
+#: the RESOLVED merge tree, never inherited from either parent (this branch pinned `(11911,
+#: "270de036aa1b72b7")`, `main` `(11901, "953c70c05b55923b")`). THE +1 IS ATTRIBUTED BY THE TOOL'S
+#: OWN ROW DIFF, not by arithmetic: `--report --base 28ca66878d --top 3000` run at the pre-merge head
+#: `e2f46b75e678` (in a detached worktree) AND on this tree, both row sets sorted and diffed, yields
+#: exactly TWO differences out of an 861-row set, BOTH `main`'s and both in ONE file:
+#:   * `reached.update` absent → **3** — a shape that did not exist before, and main's
+#:   * `projection.g.query` **26 → 24** (−2) — the same edit removing two receiver calls
+#: both in `tests/test_7879_record_chain.py`, from main's `#14446` (`f635f9e00075`): a set-mutation
+#: receiver (`reached.update(...)` over a comprehension of imported names) is exactly the ordinary-word
+#: shape this pin exists to DECLARE and deliberately leave alone — renaming it would rewrite a test's
+#: own bookkeeping. Net **+1 occurrence over +1 row** (861 → 862), and `typed references still
+#: pointing at a public name` stays **0**, so no typed call site is legitimised by this re-cut.
+#: ⛔ AND THE PEER LANE FOLDED `origin/main` IN AGAIN on its own head (its commits, plus
+#: `origin/feat/14219-batches`'s `edd9c68585b7`, are in the tree this record is written on), so the
+#: attribution above describes ONE of the two folds and the pair below is `--repin`'s own output on
+#: the RESOLVED tree — never either parent's, and never the sum of the two.
+#: ⛔ MERGED `origin/main` `43182ac0` (× `bbe54363`) INTO THIS BRANCH (`#14414`, the abuse
+#: alert-delivery PR) AND RE-CUT ON THE RESOLVED TREE — both sides' blocks above are KEPT, this
+#: file's standing ground rule. The pin arrived ALREADY STALE, and that half is MEASURED rather
+#: than inferred: `--repin` in a detached worktree at `origin/main` `43182ac0` prints
+#: `(11901, "953c70c05b55923b")` on `main`'s OWN tree, i.e. `main` carries `11898` and derives
+#: `11901` — so every open PR is graded against a number `main` does not read (the
+#: `#14062`/`#14394` recurrence the block above records once already).
+#: THE TWO CONTRIBUTIONS ARE MEASURED SEPARATELY, never differenced into the pin:
+#:   * `main`'s +3 is ONE file — `tests/test_7879_record_chain.py`, added by `#14434` after the
+#:     pin was cut: `projection.g.query` +2 (a fake control plane's own accessor) and
+#:     `env.update` +1 (a test double's environment) — ordinary-word receivers of exactly the
+#:     kind this pin exists to DECLARE rather than rewrite;
+#:   * THIS branch's +8, measured per file by running `edits_for` over `origin/main`'s blob and
+#:     the branch's for every file the two differ in: `tests/test_14407_alert_delivery.py`
+#:     `storage.delete` +4 and `super().delete` +2 (the migration tests drive `AlertStore`'s
+#:     delete-to-move legs through a `MemoryStorage` subclass, and the fourth row is the failed
+#:     write/read test a peer lane landed in `d45e2362` while this merge ran), and
+#:     `tortoise/alert_store.py` `self._storage.delete` +2 (the migration's legacy-object release
+#:     and its rollback).
+#: Neither side legitimises a typed reference: every added row is an untyped receiver, and
+#: `typed references still pointing at a public name: 0` on this tree.
+#: `11901 + 8 = 11909` is the CROSS-CHECK of those two measurements, never the source — the pair
+#: below is `--repin`'s own output on THIS resolved tree, and `--check` exits 0 on it. ⛔ The merge
+#: that brought the peer lane's two commits (`439db940`, `d45e2362`) re-measured BOTH halves rather
+#: than adding one row to the last reading: it prints the same `main` tree figure and this branch's
+#: +8, because a peer's test is a new blob on the branch side, not a new `main`.
+#: ⛔ MERGED `origin/main` `953c299c` (× `da82ece4`, `387daa31`) INTO THIS BRANCH AND RE-CUT ON THE
+#: RESOLVED TREE — both sides' blocks above are KEPT, this file's standing ground rule. Here the
+#: drift is the OPPOSITE direction from the `43182ac0` fold: `main` has ALREADY re-cut its own pin
+#: to `(11901, "953c70c05b55923b")` (the `#14350` D1 lane, `#14423`, cut it on its own merged tree),
+#: so this side has no stale pin to repair — what moved is the TREE the two sides resolve to, and
+#: the pair below is `--repin`'s own output on it, never arithmetic on either parent's pin.
+#: ⛔ THE PAIR DID NOT MOVE ON THIS FOLD, and that is measured rather than assumed: `--repin` on the
+#: resolved tree prints the SAME `(11909, "55c8de942f8d2747")` the `43182ac0` fold recorded, even
+#: though `#14423` added `tests/test_14350_drain_convergence.py` to the pool in `da82ece4` —
+#: because that same commit re-cut `main`'s pin ON ITS OWN MERGED TREE instead of leaving a step of
+#: drift, so its rows are already inside the `11901` `main` now carries and the two sides fold onto
+#: a tree whose reading is unchanged while the tree itself moved. ⛔ The +4 an earlier draft of this
+#: block predicted from the new test file is NOT there, and the prediction is recorded rather than
+#: quietly dropped: the number came from `#14423`'s own re-cut, not from a row this branch added.
+#: `11909 − 8 = 11901` is the CROSS-CHECK of that reading against `main`'s own pin, never the
+#: source. `--check` exits 0 on this tree with
+#: `typed references still pointing at a public name: 0`.
+#: ⛔ MERGED `origin/main` `f635f9e000` (× `fb3b326f`) INTO THIS BRANCH AND RE-CUT AGAIN ON THE
+#: RESOLVED TREE — both sides' blocks above are KEPT, this file's standing ground rule, and this is
+#: the fold that finally DID move the pair: `--repin` prints **(11910, "93429504f32ddc7c")**, +1 row
+#: over the `11909` the two folds above measured. The +1 is `main`'s, measured rather than
+#: inferred from the fold shape: NOTHING on this branch's side changed between the two readings
+#: (`git diff` over the branch's own files is empty across it), so the row arrived with `#14428`
+#: (the capability-census deletion) / `#14446` (`test_7879_record_chain.py`) and not from this
+#: branch. ⛔ ROW-LEVEL ATTRIBUTION OF THE +1 IS NOT CLAIMED, on the same ground the block above
+#: already gives for its own `+3`: the committed pin stores a COUNT and a DIGEST, never the row set.
+#: `--check` exits 0 on the new pair with
+#: `typed references still pointing at a public name: 0`.
+#:
+#: ⛔ AND A LATER FOLD MOVED IT AGAIN, so the paragraph above is HISTORY with its own
+#: tree's reading, not this one's: folding the peer lane's head brought main's `#:`
+#: blocks and main's own rows, and `--repin` on the resolved tree prints
+#: **(11914, "4732a51728684cca")** — +4 over the `11910` above, +5 over the `11909`
+#: before it. The arithmetic is stated only as a CROSS-CHECK against those two
+#: measurements, never as the source; each figure is `--repin`'s own output on its own
+#: tree, and the pair below is the only one this commit publishes.
+#: ⛔ RE-CUT DOWN BY TWO, AND THIS ONE REPAIRS `main` ITSELF — not a branch's residual. `#14446`'
+#: (`tests/test_7879_record_chain.py`) squash-merged at `f635f9e000`, and on `origin/main` `989765162f`
+#: the pin this paragraph precedes read **(11901, "953c70c05b55923b")** while that tree DERIVES
+#: **(11902, "3a694c6f3ff4e36f")**. So `--check` exited 1 on `main`'s OWN tree, and because
+#: `surface-guard` is not deferrable that red travelled into the REQUIRED `python-ci-gate` for every
+#: open PR — the fleet-wide landing block `#14308` describes, not one PR's inconvenience.
+#: BOTH DIRECTIONS OF THE DELTA ARE ATTRIBUTED ROW BY ROW HERE, which the `#14350` blocks above twice
+#: state they could not do: they hold a count and a digest, never the rows. Measured with this tool's
+#: own `edits_for` on both versions of the one drifted file (`git diff --stat` names no other):
+#:   on `main`:  `env.update` 1, `reached.update` 3, `projection.g.query` 0  = 4
+#:   this head:  `env.update` 1                                             = 1
+#: `#14446`'s item 4 replaced two raw `projection.g.query(...)` Cypher calls with the typed
+#: `_label_vector_count` / `_delete_entity_by_id` API (the `#13610` aggregate and the `#3299`/`#3860`
+#: label-scoped delete), a genuine SHRINK of −2; its new `_imported_modules` collector added
+#: `reached.update` ×3, a genuine +3. Net +1 is the red.
+#: ⛔ THE +3 IS FIXED HERE, NOT DECLARED — the tool's own "fix or declare the new shape" arm — and the
+#: choice is measured, not assumed: the collector now accumulates with `|=` set comprehensions, which
+#: carry no meaning `set.update(...)` did not. Declaring it would have re-pinned `main` UP for drift
+#: that is avoidable in three characters of this change's own new code, in a PR whose subject is that
+#: a guard was too narrow. A PEER's `.update` receiver is STILL declared, never rewritten away (the
+#: `declared_markers.update` and `#13998` test-double precedents above); what decides it is that
+#: `reached` is this change's OWN local `set[str]`, not someone else's code being edited to suit a
+#: counter. The −2 is NOT undone: the typed rewrite is the change's point, and the census follows it.
+#: The pair below is `--repin`'s own output on THIS tree with both edits applied, never arithmetic on
+#: the last pin; `--check` exits 0 on it with `typed references still pointing at a public name: 0`.
+#: ⛔ RE-CUT A FOURTH TIME IN THE `#14419` (B7) LANE'S FOLD, AND THIS ONE IS AGAIN `main`'S OWN RED,
+#: MEASURED RATHER THAN ASSUMED. The lane merged `origin/main` `148dece31973` (a descendant of the
+#: `88cd00a06879` fold it already carried) and re-measured every tree in its OWN worktree:
+#:   * `origin/main` `148dece31973`'s own tree derives **(11903, "df4f73cd9d41cdd1")** against the
+#:     **(11899, "543a559f66bc5e86")** committed right above — so `--check` exits 1 on `main` ITSELF, in
+#:     a PRISTINE detached worktree (`git status --porcelain` empty, `git ls-files --others` 0), i.e.
+#:     not a dirty measurement. That is the `#14062` recurrence a fifth time: `#14461` re-cut this pin
+#:     and its own tree is 4 rows above the number it committed. Open roots are `#14294` / `#14308`;
+#:     `surface-guard` is not in `DEFERRABLE_LEGS`, so the red travels into the REQUIRED
+#:     `python-ci-gate` for EVERY open PR — it is repaired here for that reason, not absorbed.
+#:   * THAT LANE'S RESOLVED merge tree derives **11902 / `f904d86c`**, i.e. one row under `main`'s, and the −1
+#:     is attributed ROW BY ROW rather than waved through: `--report --base 28ca66878d… --top 5000`
+#:     was run on BOTH trees (`origin/main`'s and this one), row sets sorted and diffed, EXACTLY ONE
+#:     row differs — `window.update` **1 → 0**. That row lived in the helper `_wall_clock_cap_claims`
+#:     (`main:tests/test_ci_selection.py:15998`), which this B7 cut DELETES; the row SHAPE set goes
+#:     861 → 860, and no shape is added or absorbed in either direction.
+#: ⛔ The one vanishing row is a DELETION this PR declares; the direction the pin exists to catch is a
+#: NEW shape nothing accounts for. `typed references still pointing at a public name: 0` on this tree,
+#: so no typed call site is legitimised by the re-cut. The pair below is `--repin`'s own output on THIS
+#: tree, never arithmetic on the last pin; `--check` exits 0 on it.
+#: ⛔ RE-CUT AT THIS LANE'S FOLD OF `origin/main` `e6b3cf2908ba` INTO THE BRANCH — the pair below
+#: is `--repin`'s own output on the RESOLVED tree, never inherited from either parent. `main`'s own
+#: block above stays (this file's standing rule: both sides' records are kept), and the +10 over
+#: `main`'s measurement is attributed ROW BY ROW rather than waved through: the tool's own
+#: `--report --base 28ca66878d --top 3000` was run in a detached worktree at `origin/main` AND on
+#: this tree, the row sets sorted (860 rows on BOTH sides) and diffed, and EXACTLY FOUR rows differ:
+#:   * `graph.query` 281 → 287 (+6)
+#:   * `graph.delete` 5 → 7 (+2)
+#:   * `proj.g.query` 3651 → 3652 (+1)
+#:   * `seen.update` 101 → 102 (+1)
+#: The first three are this PR's batch surface and its tests driving a real graph handle, the
+#: ordinary-word receiver shape this pin exists to DECLARE; `seen.update` is a Python set's own
+#: method, the same class. No shape is added or absorbed in either direction, and `typed references
+#: still pointing at a public name: 0` on this tree, so no typed call site is legitimised by the
+#: re-cut. The pair below is `--repin`'s own output on THIS tree, never arithmetic on the last pin.
+#: ⛔ BOTH SIDES' BLOCKS FROM THE `origin/main` FOLD ARE KEPT above and below this line, this file's
+#: standing ground rule (one assignment, both records): `origin/main`'s block recorded `(11910,
+#: "adc8229295339239")` on ITS tree, which is not this one, and neither figure is the pin below —
+#: the pair published here is `--repin`'s own output on the RESOLVED merge tree, never inherited
+#: from either parent and never arithmetic across them. ⛔ THAT MERGE'S TREE IS THAT LANE'S, NOT
+#: THIS ONE'S — main's own reading was **(11910, "adc8229295339239")** with `--check` exiting 0 on
+#: it, and that record is preserved rather than overwritten.
+#: ⛔ THIS FOLD — `origin/main` `ae9bf0f959` (the three commits above `abf5fefeb951`) — RE-CUT ON THE
+#: RESOLVED TREE, and the pair below is that reading. The branch and `main` had DIVERGED on this
+#: very constant (the branch published `11912`, `main` `11910`), so the conflict this file carried
+#: was the pin itself, not the census: a side-picking resolution would have published a number no
+#: tree derives, which is the `#14062` recurrence this block records five times.
+#: THE +10 OVER `main` IS ATTRIBUTED BY A ROW-SET DIFF, never by arithmetic: `--report --base
+#: 28ca66878d --top 5000` was run on THIS resolved tree AND in a pristine detached worktree at
+#: `origin/main` `ae9bf0f959`, and the two sorted row sets hold **860 rows on BOTH sides**, of which
+#: EXACTLY FOUR differ, all of them this branch's:
+#:   * `graph.query` 281 -> 287 (+6)
+#:   * `graph.delete` 5 -> 7 (+2)
+#:   * `proj.g.query` 3651 -> 3652 (+1)
+#:   * `seen.update` 101 -> 102 (+1)
+#: 6+2+1+1 = 10 = 11920 - 11910, which is the cross-check that no row was silently absorbed and no
+#: new row SHAPE arrived unaccounted for. The first three are this PR's batch surface and its tests
+#: driving a real graph handle, the ordinary-word receiver shape this pin exists to DECLARE rather
+#: than rewrite; `seen.update` is a Python set's own method, the same class. `typed references still
+#: pointing at a public name: 0` on this tree, so no typed call site is legitimised by the re-cut.
+#: ⛔ RE-CUT AT THIS LANE'S FOLD OF `origin/main` `59a08fdb8b40` INTO THE BRANCH — the pair below is
+#: `--repin`'s own output on the RESOLVED tree, never inherited from either parent and never
+#: arithmetic across them. Both parents' records stay (this file's standing rule). The +1 over the
+#: branch's own pre-fold pin (`11920`, `4fd188645b9ecef0`) is attributed ROW BY ROW: `--report --base
+#: 28ca66878d --top 5000` was run on this tree and in a detached worktree at the branch's pre-fold
+#: head `4cc0eff8619b`, the two row sets sorted (860 rows on BOTH sides) and diffed, and EXACTLY ONE
+#: row differs:
+#:   * `seen.update` 102 → 103 (+1)
+#: No row SHAPE is added or absorbed in either direction, and `seen.update` is a Python set's own
+#: method — the ordinary-word receiver class this pin DECLARES rather than rewrites. `typed
+#: references still pointing at a public name: 0` on this tree, so no typed call site is legitimised
+#: by the re-cut.
+#: references still pointing at a public name: 0` on this tree, so no typed call site is legitimised
+#: by the re-cut.
+#: ⛔ BOTH SIDES' BLOCKS FROM THE `origin/main` FOLD ARE KEPT above and below this line, this file's
+#: standing ground rule (one assignment, both records). The fold recorded ABOVE is this branch's;
+#: the NEXT fold — `origin/main` `59a08fdb8b40` — read **(11910, "adc8229295339239")** on ITS tree,
+#: which is not this one, and that record is preserved rather than overwritten.
+#: ⛔ THAT MERGE'S TREE IS THAT LANE'S, NOT THIS ONE'S — the pair below is `--repin`'s output HERE.
+#: ⛔ THIS PIN WAS RE-DERIVED ON THE **MERGE TREE**,
+#: not carried from either side of the `origin/main` integration: `--repin` HERE prints
+#: **(11911, "3e92044bab08cc3d")**, which is `main`'s own 11910 plus exactly ONE row — the durable
+#: `claim_unavailable` self-heal's `recorded.update(keep)` (`tortoise/capture_spool.py`, the only new
+#: untyped `.update(` receiver in this diff vs `origin/main`). `--check` exits 0 on it.
+#: ⛔ THIS FOLD — `origin/main` `2cccf90f4dd4` (the two commits above `59a08fdb8b40`) — is RE-CUT ON
+#: THE RESOLVED TREE, never inherited from either parent and never arithmetic across them:
+#: `--repin` on THIS tree prints **(11922, "97af31f6c4fda3c5")**, which is this branch's own pre-fold
+#: 11921 plus exactly the ONE row `main`'s block above names, and NO other row moves — the count a
+#: reader can check, not a delta taken on trust. `--check` exits 0 on it.
+#: ⛔ KEPT FROM `origin/main` (`6a02515d14ad`) — that side's record, preserved rather than
+#: overwritten (this file's standing rule: one assignment, both records). It was derived on ITS
+#: tree, not this one, and it is not the publication below.
+#: so no typed call site is legitimised by the re-cut. ⛔ THAT TREE IS THAT LANE'S, NOT THIS ONE'S.
+#: #4625's own fold then RE-PINNED DOWN 11910 -> **11908** — the pin's HARMLESS direction, because a
+#: residue count that FALLS cannot hide a new untyped reference. The two rows that left are the last
+#: `_JSONB_CACHE.update({...})` calls in `tortoise/record_projection.py`, deleted with the 5 s `jsonb`
+#: TTL this PR retires: the TTL was the only reason that dict was refreshed in place rather than
+#: cleared through `_release_schema_cache()` — measured `--repin` on the branch's tree printed
+#: `(11908, 'f03fb8e5f6e44a9c')`, no shape added or absorbed.
+#: ⛔ THE MERGE WITH `origin/main` MOVED IT BACK UP BY ONE, to **11909 / `1f020f859e887f94`** — the
+#: OTHER direction, so it is attributed ROW BY ROW rather than accepted as a flake: `main`'s rewrite
+#: of `tests/test_collision_preflight.py` adds exactly one untyped `.update` receiver,
+#: `seen.update(kwargs)` in its new `spy()` fixture, and that merge deleted no `.update` line anywhere
+#: (`#4625`'s own -2 is still in this tree: `_JSONB_CACHE.update` is 2 rows on `origin/main` and 0
+#: here). A rising pin is the direction the guard exists to CATCH, and here the row is main's, so the
+#: pin followed `main` — measured `--repin` on that merged tree, never arithmetic on the old number.
+#: ⛔ AND THE NEXT FOLD OF `origin/main` RE-DERIVED IT AGAIN RATHER THAN INHERITING EITHER SIDE, because
+#: the fold's own tree is a THIRD tree: this merge brings main's durable `claim_unavailable` self-heal,
+#: whose `recorded.update(keep)` in `tortoise/capture_spool.py` is one new untyped `.update(`
+#: receiver, and `--repin` on THIS resolved tree prints **(11910, "3216395d35345904")**. The -3
+#: between that and main's committed 11911 is attributed ROW BY ROW, not waved through:
+#:   * `main` `2cccf90f4dd4` pinned 11911 while ITS OWN tree derives **11912** — the missing +1 is
+#:     `seen.update(kwargs)` in `tests/test_collision_preflight.py`'s `spy()` fixture, which arrived
+#:     with `#14491`'s rewrite and which that re-pin did not count. So `--check` exited 1 on that `main`
+#:     ITSELF (the `#14062` recurrence the blocks above record a sixth time); this branch
+#:     inherits main's row set, not main's number.
+#:   * `#4625`'s own -2 is the pair of `_JSONB_CACHE.update({...})` rows the retired 5 s `jsonb` TTL
+#:     took with it — 2 rows on `origin/main`, 0 here, and the report row sets are otherwise IDENTICAL
+#:     (`--report --top 5000` on both trees, 862 shape-carrying lines either side, one differing line).
+#: 11912 - 2 = 11910, and the pair below is `--repin`'s own output on THIS tree, never arithmetic; a
+#: pin that FALLS cannot hide a new untyped reference, which is the direction this arm exists to catch.
+#: ⛔ THIS FOLD — `origin/main` `6a02515d14ad` (#14459/#4625 + #14522) — is RE-CUT ON THE RESOLVED
+#: TREE, never inherited from either parent: `--repin` HERE prints **(11920, "932d96bdb7151f75")**.
+#: The whole movement against this branch's own published 11922 is -2, attributed ROW BY ROW rather
+#: than waved through: the two `_JSONB_CACHE.update({...})` receivers in
+#: `tortoise/record_projection.py` that `origin/main`'s #4625 fold deleted with the retired 5 s
+#: `jsonb` TTL. MEASURED on both sides of THIS merge — pre-fold HEAD 7ce74ac: 2 rows, `origin/main`
+#: 6a02515: 0, merge-base 2cccf90: 2, resolved tree: 0 — so the fold removes exactly those two and
+#: adds none. A FALLING pin cannot hide a new untyped reference, which is the direction this arm
+#: exists to catch; every other parent record above stays verbatim.
+#: ⛔ THIS FOLD — `origin/main` `e66997b81e76` (#14544's DoD-probe cut, #14445's
+#: `tools/sdk_privatise.py`-only suite selection, #14540's pool/extent re-cut and #14537's
+#: capture-in-flight pin) — is RE-CUT ON THE RESOLVED TREE, never inherited from either parent:
+#: `--repin` HERE prints **(11913, "4953069e1b2ae57c")**. The movement against this branch's own
+#: published 11920 is -7, and against `main`'s committed 11903 it is +10. ⛔ NEITHER SIDE'S NUMBER
+#: IS THIS ONE, which is why the pair is re-derived rather than side-picked: the fold's tree is a
+#: THIRD tree. The -7 from the branch is attributed by the fold's own subject rather than waved
+#: through — `#14544` CUT `tests/test_dod_5090_probe.py` from 14,426 to 440 lines, deleting the
+#: untyped receivers that test carried, and this branch's `batch_ingest.py` contributes none of the
+#: census-VISIBLE shapes (#14422: its fifteen statements go through an injected callable, so
+#: `self._query(` matches no door predicate). A FALLING pin cannot hide a new untyped reference,
+#: which is the direction this arm exists to catch; every parent record above stays verbatim.
+#: ⛔ `main`'S OWN RECORDS FROM THE FOLD OF `origin/main` `e66997b81e76`, CARRIED IN SUBSTANCE
+#: rather than verbatim: the distinct paragraphs this branch's resolution did not already carry
+#: (146 lines, in `main`'s own order). ⛔ A MINORITY OF THEM ARE RESTATED RATHER THAN CARRIED, and
+#: only where the carried line was FALSE OF THIS TREE (#14583 review, P3 — 29 of the restored
+#: lines, e.g. `#14491`→`#14506` and the "three-row" gap that is two). Each such correction is
+#: named where it is applied, in the rebase block below, so these lines are the parent's
+#: PROVENANCE and this block does not claim that no figure moved. The pair below is still
+#: `--repin`'s own output on THIS resolved tree.
+#: ⚠️ THIS PR (#14480) MOVED THE PIN BY ONE FROM ITS OWN LINE — stated because the pin's own note
+#: says a count that moves without a named cause is the drift it exists to catch: the durable
+#: `claim_unavailable` record writes `recorded.update(keep)` in `capture_spool`'s self-heal
+#: (`tortoise/capture_spool.py:4107`, the one new untyped `.update(` receiver in this diff), so
+#: `--repin` on the tree being merged prints **(11911, "3e92044bab08cc3d")**. Re-derived by RUNNING
+#: the tool on that tree, never by arithmetic on the delta. ⛔ THAT PAIR IS `#14480`'s MERGE TREE, NOT
+#: THIS ONE's: `#14445`'s re-cut merged with `origin/main` `2cccf90f4dd4` — `--repin` there read
+#: (11912, "73827c80583e139f"). ⛔ SUPERSEDED since: the `e66997b81e76` fold note owns this tree's pair.
+#: ⛔ RE-PINNED FROM `main`'S DRIFT BY THE `#14342 D1` LANE (#14350, PR #14423), and THIS BRANCH'S
+#: OWN CONTRIBUTION IS ZERO ROWS — measured on three trees, not inferred from a difference.
+#: That lane merges `origin/main` `0fbfbb5b210c` into `fix/14342-d1-drain`, re-cuts the pin on the
+#: resolved tree with `--repin`, and reads **(11898, "8cf59d52af09e536")**. The drift is NOT this
+#: branch's: the SAME observation — observed `(11898, "8cf59d52af09e536")` against a pinned
+#: `(11896, "ea44c5f732d2a97d")` — is printed by `--check` on
+#:   * `origin/main` `0fbfbb5b210c`'s OWN tree (detached worktree), i.e. `main` is red here itself;
+#:   * `1457f7905d`'s OWN tree, the `#14038` squash-merge that CUT the `11896` — so the pair it
+#:     committed is already one step behind the tree it commits, and no later `main` commit moved it;
+#: and this branch adds none of it: its three new files (`tortoise/drain_claim.py`,
+#: `tools/measure_drain_convergence.py`, `tests/test_14350_drain_convergence.py`) carry no
+#: `.query` / `.update` / `.delete` reference AT ALL (`grep -nE '\.(query|update|delete)\b'` → no
+#: match on all three), and the branch's other edits are inside files that already carry their rows.
+#: ⛔ RE-PINNED A SECOND TIME BY THE SAME LANE (#14423), AND AGAIN FROM `main`'S DRIFT — the
+#: observation is **(11901, "953c70c05b55923b")**, +3 rows and a new digest, measured after this
+#: branch merged `origin/main` `b2d1e9086a` (the `tests/test_7879…` / `#14371 offline-embed` pair).
+#: The same three-tree rule as the `11898` block above, re-measured rather than assumed: a detached
+#: worktree at `origin/main`'s OWN `43182ac09a` reports the IDENTICAL
+#: `observed: (11901, '953c70c05b55923b')` against the old `11898` pin — so the drift is `main`'s,
+#: this branch contributes no row, and the branch's own three new files still carry no
+#: `.query`/`.update`/`.delete` reference at all. ⛔ ROW-LEVEL ATTRIBUTION OF THE +3 IS NOT CLAIMED
+#: here for the reason the block above already gives: the committed pin stores a COUNT and a DIGEST,
+#: never the row set, so which of `main`'s new files added them cannot be recovered from the
+#: artifact — only re-measured against a tree that predates it, which is what the `43182ac09a`
+#: measurement IS. `--check` is green on the new pair with
+#: ⛔ THE +2 IS THEREFORE NOT ATTRIBUTED ROW BY ROW HERE, AND THAT IS STATED RATHER THAN HIDDEN: the
+#: committed pin stores a COUNT and a DIGEST, never the row set, so the rows `#14038` moved cannot be
+#: recovered from the artifact — only re-measured against a tree that predates it. What IS measured
+#: is that the reading is identical on `main`'s own tip and on `#14038`'s own tree, which is what
+#: makes this a repair of `main`'s red rather than a declaration of this branch's rows. The open
+#: roots are `#14308` and `#14294` ("`main` is red on `test (c)`, `test-slow (a)` and
+#: `surface-guard` — three stale-guard roots every PR reproduces"); this block is the same class, a
+#: pin one step behind the tree, and the evidence above is posted there rather than filed as a peer.
+#: ⛔ `surface-guard` is NOT in `DEFERRABLE_LEGS`, so its red travels into the REQUIRED
+#: `python-ci-gate` for EVERY open PR — leaving it is a fleet-wide landing block, not this PR's
+#: inconvenience. `--check` exits 0 on the pair below with
+#: ⛔ RE-CUT AGAIN on a later fold of `origin/main`, and the +3 is `main`'s for the SAME
+#: reason: `--repin` on the resolved tree prints **11901 / `953c70c05b55923b`** where the
+#: pin said 11898, and a detached worktree at `origin/main` measures the IDENTICAL pair
+#: (11901 / `953c70c0`), so this branch contributes zero rows and the drift arrived on
+#: `main` between the two folds — the same class as the paragraph above, and the same
+#: repair (a tree that does not match its pin reds every PR that merges it).
+#: so no typed call site is legitimised by the re-cut.
+#: ⛔ KEPT VERBATIM, AND IT IS **NOT** THIS LANE'S: it is the `#14480` lane's own re-derivation on
+#: ITS merge of `origin/main`, and the only tree that reproduces it is `05c46e24a2782` (measured —
+#: `--repin` there prints the pair below and `--check` exits 0). It reached this branch through the
+#: `a2f165b0ba47` fold, whose own tree derives 11912 and NOT this pair. ⛔ THIS PIN WAS RE-DERIVED ON
+#: THE **MERGE TREE**, not carried from either side of the `origin/main` integration: `--repin` HERE
+#: prints **(11911, "3e92044bab08cc3d")**, which is `main`'s own 11910 plus exactly ONE row — the durable
+#: ⛔ #14445 RE-CUT IT ON `main`'s BEHALF — a deliberate re-pin, `--repin`'s own output and never
+#: arithmetic on the last one. `main` pinned (11910, "adc8229295339239") while its OWN tree derives
+#: (11911, "4ed42694957a174d") at `59a08fdb8b40`, so the required `surface-guard` leg was red ON
+#: `main` and every open PR inherited that red — the #14062 class this pin has recurred in before.
+#: The new reading is ONE ROW, `seen.update` **101 -> 102**, a COUNT and not a shape: the row sets
+#: were diffed with `--report --base 28ca66878d… --top 5000` on both trees and 860 shapes are on
+#: each. The row arrived with `#14506` on `main`: a `seen: dict[str, object] = {}` accumulator's
+#: `.update(kwargs)` inside a `subprocess.Popen` spy — the ordinary-word receiver class this pin
+#: REPORTS rather than refuses. `typed references still pointing at a public name: 0` on this tree,
+#: so no typed call site is legitimised by this re-cut. ⛔ THAT TREE IS `main`'s, NOT THIS ONE'S.
+#: ⛔ RE-CUT ONCE MORE ON `main`'s BEHALF, AND
+#: BOTH TREES WERE MEASURED RATHER THAN THE DELTA ASSUMED. At `2cccf90f4dd4`, `main` pinned (11911,
+#: "3e92044bab08cc3d") while that tree derives (11912, "73827c80583e139f"): `--check` exits 1 in a
+#: PRISTINE detached worktree there (`git status --porcelain` empty, `git ls-files --others` 0), so the
+#: required `surface-guard` leg was red ON `main` and every open PR inherited that red — the #14062
+#: class, again, and repaired here for that reason rather than absorbed.
+#: ⛔ THIS PR ADDS NO ROW, AND THAT IS THE MEASUREMENT, NOT A CLAIM: `--repin` on THIS merge tree
+#: prints the SAME pair, (11912, "73827c80583e139f") — identical COUNT and identical DIGEST, so no
+#: row is attributable to this diff and the pin moves only because a red on `main` blocks every PR.
+#: ⛔ `main`'s own 11911 → 11912 movement is NOT attributed row-by-row here: the earlier re-cut note
+#: on `main`'s behalf (`seen.update` 101 → 102, arrived with `#14506`) is THAT commit's record of
+#: `main`'s 11910 → 11911 movement, not a claim about this diff, and it was not re-measured here.
+#: `typed references still pointing at a public name: 0` and `--check` exits 0 on the pair below.
+#:   ⛔ THE ASSIGNMENT THAT CLOSED THAT PARAGRAPH ON ITS OWN HEAD READ
+#:   `SWEEP_RESIDUE = (11912, "73827c80583e139f")`, and it survives here as PROSE rather than as a
+#:   second assignment: a merge brings both sides' assignments in, and this file carries exactly
+#:   ONE — the LAST binds while a first-anchored walk grades only the prose above the FIRST.
+#: ⛔ `#4625`'s OWN FOLD THEN RE-PINNED IT DOWN 11910 -> **11908** — the pin's HARMLESS direction,
+#: because a residue count that FALLS cannot hide a new untyped reference. The two rows that left are
+#: the last `_JSONB_CACHE.update({...})` calls in `tortoise/record_projection.py`, deleted with the
+#: 5 s `jsonb` TTL that PR retires: the TTL was the only reason that dict was refreshed in place
+#: rather than cleared through `_release_schema_cache()` — measured `--repin` on that branch's tree
+#: printed `(11908, 'f03fb8e5f6e44a9c')`, no shape added or absorbed.
+#: ⛔ THAT PR'S MERGE WITH ITS OWN `origin/main` MOVED IT BACK UP BY ONE, to
+#: **11909 / `1f020f859e887f94`** — the OTHER direction, so it is attributed ROW BY ROW rather than
+#: accepted as a flake: `main`'s rewrite of `tests/test_collision_preflight.py` adds exactly one
+#: untyped `.update` receiver, `seen.update(kwargs)` in its new `spy()` fixture, and that merge
+#: deleted no `.update` line anywhere (`#4625`'s own -2 is still in that tree: `_JSONB_CACHE.update`
+#: is 2 rows on `2cccf90f4dd4` and 0 here). A rising pin is the direction the guard exists to CATCH,
+#: and there the row is main's, so the pin followed `main` — measured `--repin` on that merged tree,
+#: never arithmetic on the old number.
+#: ⛔ AND THE NEXT FOLD OF `origin/main` RE-DERIVED IT AGAIN RATHER THAN INHERITING EITHER SIDE,
+#: because the fold's own tree is a THIRD tree: that merge brought main's durable
+#: `claim_unavailable` self-heal, whose `recorded.update(keep)` in `tortoise/capture_spool.py` is one
+#: new untyped `.update(` receiver, and `--repin` on THAT resolved tree printed
+#: **(11910, "3216395d35345904")**. The TWO rows between that and the **11912** `main`'s own
+#: tree derives are attributed ROW BY ROW, not waved through:
+#:   * that `main` `2cccf90f4dd4` pinned 11911 while ITS OWN tree derives **11912** — the missing +1
+#:     is `seen.update(kwargs)` in `tests/test_collision_preflight.py`'s `spy()` fixture, which
+#:     arrived with `#14506`'s rewrite and which that re-pin did not count. So `--check` exited 1 on
+#:     that `main` AT THAT COMMIT (the `#14062` recurrence the blocks above record a sixth time);
+#:     `#14459` then re-derived the pin at 11910 on its own tree, so `main` reads exit 0 today
+#:     (measured); this
+#:     branch inherits main's row set, not main's number.
+#:     took with it — 2 rows on that `origin/main`, 0 there, and the report row sets are otherwise
+#:     IDENTICAL (`--report --top 5000` on both trees, 862 shape-carrying lines either side, one
+#:     differing line). 11912 - 2 = 11910, and that pair was `--repin`'s own output on that tree, never
+#:     arithmetic; a pin that FALLS cannot hide a new untyped reference, the direction this arm catches.
+#:   ⛔ THAT PARAGRAPH'S ASSIGNMENT READ `SWEEP_RESIDUE = (11910, "3216395d35345904")` ON THAT HEAD,
+#:   kept as prose here for the same one-assignment reason, and ⛔ ITS PAIR IS `#4625`'S MERGE TREE,
+#:   NOT THIS ONE'S.
+#:
+#: ⛔ REBASED ONTO `origin/main` `533e256f2c89` — the PR was `CONFLICTING`, and the two conflicted
+#: files are exactly the ones this pin lives in (`tools/sdk_privatise.py` and its grading suite).
+#: BOTH SIDES' BLOCKS ABOVE ARE KEPT, which is this block's ground rule: each is a true measurement
+#: of the tree it NAMES, so neither side is dropped to make a conflict go away — and the one line
+#: that CANNOT be kept twice is the assignment itself, because a second one binds silently while the
+#: walk still grades the first.
+#: WHY THE CONFLICT EXISTED, per file rather than as a shrug: `#14445` on `main` expanded the re-cut
+#: chain above into the fuller record this file now carries (the `#14480` entry, the two `#14445`
+#: re-cuts on `main`'s behalf), while this branch's commits corrected three statements in the OLDER
+#: narrative that `#14445` had carried forward verbatim. The resolution keeps `main`'s fuller chain
+#: and applies those three corrections ON TOP of it, each re-verified against Git rather than
+#: carried on trust: `seen.update(kwargs)` in `tests/test_collision_preflight.py`'s `spy()` fixture
+#: arrived with `#14506` (`7d9e7b99c473`), not `#14491` (`07a483ab38c7` touches that file zero
+#: times); the gap to this tree's pair is TWO rows and not three (`11912 - 11910`); and
+#: `_JSONB_CACHE.update` is 2 rows at `2cccf90f4dd4`, not on `origin/main`, which `#14459` retired
+#: to 11910. The suite's conflict was a pure double-append at EOF — `main` added
+#: `test_a_tool_only_diff_selects_this_suite`, this branch added the ratchet arms, one anchor — so
+#: BOTH are kept and neither arm is lost.
+#: ⛔ THE PIN ITSELF DOES NOT MOVE, AND THAT IS A MEASUREMENT RATHER THAN AN ASSUMPTION: `--repin` on
+#: this rebased tree printed **(11910, "3216395d35345904")** — the pair `main` commits and the pair
+#: this branch read before the rebase — and the ratchet line read `untyped receivers: 11910 now vs
+#: 11910 on the baseline (…, the merge base with origin/main) — equal to the baseline` with `typed
+#: references still pointing at a public name: 0`. ⛔ `--check` IS NOT THE EVIDENCE FOR IT, and
+#: reading its exit as such is the defect this sentence used to carry: a GREEN `--check` interpolates
+#: this CONSTANT (`main()` prints `recorded pin (historical, no longer required)` from
+#: `SWEEP_RESIDUE` itself, never from the tree), so its exit 0 says the COUNT did not exceed the base
+#: point and nothing at all about the pair — `--repin` is the verb that attributes a pair to a tree.
+#: A rebase does not change the tree's contents relative to its base, so nothing is inherited from
+#: either parent here; the reading is of THIS tree.
+#: ⛔ THE 2-ROW GAP BETWEEN THIS PAIR AND THE BRANCH'S ORIGINAL PRE-FOLD 11912 IS ATTRIBUTED ROW BY
+#: ROW, not waved through: the branch's earlier tree carried the two `_JSONB_CACHE.update({...})`
+#: rows `#4625` retires (measured `git grep -c '_JSONB_CACHE.update' -- 'tortoise/*.py'` → **2** on
+#: `2cccf90f4dd4`, **0** on `origin/main`; ⛔ THE PATHSPEC IS PART OF THE CITATION — unscoped, the same
+#: command also matches the prose and test text that NAME the call, and returns 2 and 5, never 0),
+#: which is exactly the pair the block above already accounts for. Adopting main's
+#: deletion is what makes this tree read main's count; nothing fell unaccounted in either direction.
+#: ⛔ MERGED `origin/main` `6a02515d14ad` INTO THIS BRANCH — the PR was `CONFLICTING`, and the two
+#: conflicted files are exactly the ones this pin lives in (`tools/sdk_privatise.py` and its grading
+#: suite): each side had appended its own re-cut record above the SAME `SWEEP_RESIDUE` assignment.
+#: BOTH SIDES' BLOCKS ABOVE ARE KEPT VERBATIM, which is this block's ground rule: each is a true
+#: measurement of the tree it NAMES, so neither side is dropped to make a conflict go away — and the
+#: one line that CANNOT be kept twice is the assignment itself, because a second one binds silently
+#: while the walk still grades the first.
+#: ⛔ THE PIN IS THEN RE-MEASURED ON THE RESOLVED TREE: a merge tree is a THIRD tree, so neither
+#: parent's numeral is inherited, and `--repin` HERE is the only thing that reads it. It prints
+#: **(11910, "3216395d35345904")** with `typed references still pointing at a public name: 0`, and
+#: `--check` exits 0 on it. ⚠️ THAT IS BYTE-IDENTICAL TO THE PAIR `main` COMMITS, and the agreement
+#: is a MEASUREMENT of two trees rather than a carry: this fold adds NO row, so the matching numeral
+#: must not be read as confirmation of anything this branch contributes.
+#: ⛔ THE 2-ROW GAP BETWEEN THIS PAIR AND THE BRANCH'S OWN PRE-MERGE 11912 IS ATTRIBUTED ROW BY ROW,
+#: not waved through: the branch's pre-merge tree still carried the two `_JSONB_CACHE.update({...})`
+#: rows `#4625` retires (measured `git grep -c '_JSONB_CACHE.update'` → **2** on that tree, **0** on
+#: `origin/main`), which is exactly the pair the block above already accounts for. Adopting main's
+#: deletion is what makes this tree read main's count; nothing fell unaccounted in either direction.
+#: ⛔ RE-PINNED DOWN 11910 -> 11903 ON THE `#14544` CUT, AND THE 7 IS ATTRIBUTED ROW BY ROW. That
+#: PR deletes 270 cases from `tests/test_dod_5090_probe.py`, and `--repin` on THIS tree prints
+#: **(11903, "1fb861e2c8163aec")**. Measured with this module's own `edits_for`, not reasoned from
+#: the diff: the pre-cut file carried **8** residue rows (`graph.query` x3, `declared.update`,
+#: `se._BREAKERS.update`, `db.list_graphs`, `degraded.update`, `graph.delete`) and the surviving
+#: 677-line file keeps **1** (`se._BREAKERS.update`), so 8 - 1 = 7 is exactly the movement — and no
+#: other file in that PR touches a `.query`/`.update`/`.delete` receiver.
+#: ⚠️ A FALLING PIN CANNOT HIDE A NEW UNTYPED REFERENCE, the direction this arm catches, so the fall
+#: is the pin's HARMLESS direction and the row set is otherwise identical. It is re-pinned rather
+#: than left red because that PR moves the very tree this pin grades, and `surface-guard` is a
+#: code-measuring check on the PR's EVALUATED tree that the land rail refuses to merge red,
+#: required or not (`scripts/admin-merge.sh`, "the PR's evaluated-tree surface BLOCKS").
+SWEEP_RESIDUE = (11913, "4953069e1b2ae57c")
 #: A name that says "this is the SDK" in its own spelling. Deliberately a WORD match, so
 #: `sdk`, `sdk2`, `org_sdk`, `_get_org_sdk` and `sdk_factory` all qualify while `sudoku` —
 #: and, importantly, `queue`-shaped accidental substrings — do not.
@@ -1551,14 +2527,49 @@ def rename_map(rev: str | None = None) -> list[Entry]:
     return out
 
 
+#: ⛔ GIT DOES NOT HAND BACK PATHS VERBATIM BY DEFAULT, AND A PATH THAT IS NOT VERBATIM IS NOT THE
+#: PATH — every reader in this file then disagrees, SILENTLY, about which files exist (#14548
+#: review, P3 latent). TWO default behaviours do it, and only `-z` answers BOTH: `core.quotePath`
+#: (on by default) octal-escapes any byte above 0x7F, so `añ.py` arrives as `"a\303\261.py"`; and a
+#: name holding a quote, tab or newline is C-quoted REGARDLESS of that flag. MEASURED on a tree
+#: carrying `tortoise/añ.py` (the review named the third state; the FIRST is the one this file was
+#: actually in):
+#:   * BOTH reads quoted, `py_files()` as shipped: it is handed `"tortoise/a\303\261.py"`,
+#:     `ROOT / name` is not a file on disk, so the WHOLE FILE LEAVES THE CENSUS. Every receiver in
+#:     it leaves `now` — and a ratchet passes any shrink — so **growth written into that file is
+#:     absorbed, silently.** `ls-tree` is quoted too, so it is missing from `tree_paths` as well:
+#:     consistently invisible on BOTH sides is what makes it a clean PASS rather than a red.
+#:   * BOTH reads quoted, with the census fixed: the path is still absent from `tree_paths` and its
+#:     `diff` row still fails `dest.endswith(".py")` (the row ends in `"`), so its rows are neither
+#:     seeded nor replaced and read as `baseline 0` — a false attribution and a false RED.
+#:   * `ls-tree` unquoted but `diff` quoted (a MIXED state): the path is seeded at its MEASURED
+#:     count AND its `diff` row is skipped, so it keeps the working tree's own count as its baseline
+#:     and **growth inside it is absorbed** — the mechanism the review named, and it needs the two
+#:     reads to disagree.
+#: ONE mechanism on EVERY path-naming read is what keeps the three populations the SAME population,
+#: so no mixed state is reachable — and it has to be `-z`, not `-c core.quotePath=false`, because
+#: the flag leaves the SEPARATOR problem: `py_files()` split its rows on WHITESPACE, so `a b.py` —
+#: which git emits UNQUOTED, flag or no flag — became the two tokens `a` and `b.py`, neither of them
+#: a file, and the whole file left the census (MEASURED on exactly that fixture). SOURCES, so the
+#: next lane can check rather than re-derive: git-config(1) says `core.quotePath` defaults to `true`
+#: and "quotes unusual characters in path names"; git-diff-options(1) and git-ls-files(1) name `-z`
+#: as the machine-parsing form (paths VERBATIM and NUL-terminated). `core.quotePath=false` is the
+#: narrower fix — it changes no parsing shape — and it is exactly why it cannot close this half.
+#: `-z` is one path per NUL-terminated field, a separator that cannot occur inside a name, so a
+#: space, a tab and a newline all survive. Same rule and same reason as `tools/lane_wip.py`'s note.
+#: Measured in this clone: `git ls-files | grep -cP '[^\x00-\x7F]'` → **0** and no tracked path
+#: holds a space, tab or newline, so every hole here is LATENT; they are closed anyway because one
+#: of the states is a silent PASS.
+
+
 def py_files() -> list[Path]:
-    tracked = subprocess.run(
-        ["git", "ls-files", "*.py"], cwd=ROOT, capture_output=True, text=True
-    ).stdout.split()
-    untracked = subprocess.run(
-        ["git", "ls-files", "--others", "--exclude-standard", "*.py"],
-        cwd=ROOT, capture_output=True, text=True,
-    ).stdout.split()
+    # ⛔ `check=True`: a FAILED `git ls-files` (dubious-ownership refusal, a `GIT_INDEX_FILE`
+    # temp index, a corrupt index) used to return `""` and this walk would then measure NO files.
+    # With a total-count ratchet that reads as `0 now vs 0` — a PASS — so a lost measurement must
+    # be an ERROR, never an empty population. (The equality pin this change replaced could not be
+    # fooled that way; a ratchet has to refuse it explicitly.)
+    tracked = _git_paths("ls-files", "-z", "*.py")
+    untracked = _git_paths("ls-files", "-z", "--others", "--exclude-standard", "*.py")
     out = []
     for f in tracked + untracked:
         if f.startswith(("archive/", ".venv/", ".worktrees/")):
@@ -1573,6 +2584,373 @@ def residue_digest(rows: Counter) -> str:
     """A stable digest of the residue SET (row -> count), for the `SWEEP_RESIDUE` pin."""
     text = "\n".join(f"{row}\t{rows[row]}" for row in sorted(rows))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+# ── THE RESIDUE RATCHET: growth REDS, removal PASSES, nothing is re-pinned ──────
+#
+# `SWEEP_RESIDUE` was an EQUALITY pin: `--check` required the observed `(rows, digest)` to match
+# the pair written into this file. The count is a WHOLE-TREE reading, so it moved whenever anyone
+# touched an audited call, and the only repair was a new PR that pasted a fresh pair — the
+# re-pin treadmill (#4625's block above counts its own re-cuts). The pin is kept ABOVE as a
+# historical reading, and `--check` no longer requires it: the assertion is a RATCHET against a
+# baseline MEASURED at check time, so
+#   * a NET increase in untyped receivers still REDS (the signal the pin existed to carry);
+#     one added and one removed is a net-zero PASS, and the SHAPE note names the swap — that is
+#     why the digest is REPORTED rather than graded,
+#   * removing one PASSES (a ratchet that reds on improvement is useless),
+#   * nobody re-pins, because there is no number to keep in step with the tree.
+
+#: The paths `py_files()` never measures. Repeated here so the baseline reconstruction skips
+#: exactly what the measured walk skips: a path in one population and not the other is a
+#: difference the ratchet would report as growth.
+_SKIP_PREFIXES = ("archive/", ".venv/", ".worktrees/")
+
+
+def _git(*args: str) -> str:
+    """Run `git` in ROOT and return its stdout. Raises `CalledProcessError` on failure.
+
+    ⛔ For a read that NAMES PATHS, use `_git_paths()` instead: this one returns the raw stream, and
+    a path read out of it is quoted or whitespace-split unless the caller asked for `-z` — see the
+    block above `py_files()`. The readers here that stay on text are `rev-parse`/`merge-base`/
+    `show`, none of which hands a path BACK.
+    """
+    return subprocess.run(
+        ["git", *args], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout
+
+
+def _git_paths(*args: str) -> list[str]:
+    """The NUL-separated fields of a `git` read — paths VERBATIM, never quoted, never split.
+
+    The caller passes `-z`, because its position is subcommand-specific (`ls-files -z <pathspec>`,
+    `diff … -z <rev>`) and a helper that appended it would hand `ls-files` a pathspec named `-z`.
+    """
+    out = subprocess.run(
+        ["git", *args], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout
+    fields = out.split("\0")
+    if fields and fields[-1] == "":
+        fields.pop()  # the stream is NUL-TERMINATED, so the last field is empty by construction
+    return fields
+
+
+def baseline_rev(explicit: str | None = None) -> tuple[str | None, str]:
+    """The rev the ratchet measures its baseline on, plus a sentence naming which one it is.
+
+    The MERGE BASE with `origin/main` is the tree this working change is a diff against, so it is
+    the tree the question "did this change ADD an untyped receiver?" is asked against. When no
+    merge base resolves — no common ancestor, or no `origin/main` ref at all (a `fetch-depth: 1`
+    clone is that case; a DETACHED head resolves one fine, measured) — `origin/main` itself is the
+    fallback; a clone with no such ref at all returns `None`, and the caller degrades to the
+    recorded pin.
+    ⛔ THAT FALLBACK IS NOT SIMPLY "LOOSER" (#14548 review, P3): the pin is FROZEN, so it is looser
+    BELOW itself — growth up to the pin's count passes, and nobody writes the pin any more — and
+    STRICTER ABOVE it, where a tree that added nothing still reds because its total is already over
+    the pin (a stale clone is exactly that case, and it is the treadmill's signature). Both facts
+    are the caller's to print, beside the way out: `--baseline REV`, or fetch `origin/main`.
+
+    ⛔ A RED HERE CAN BELONG TO A STALE BASELINE RATHER THAN TO THE CHANGE — STATED BECAUSE IT LOOKS
+    EXACTLY LIKE THE BRANCH'S OWN GROWTH. The baseline is the merge base with the LOCAL
+    `origin/main`, so when that ref is OLDER than the `main` tip a fold merged, the merge base is
+    the older commit, `main`'s own rows sit inside `git diff <merge-base>`, and the ratchet charges
+    them to the fold. MEASURED on the `#14548` fold: `--check --baseline b665cbd6198` (the branch
+    point, stale against the `10f0107689` the fold merged) exits **1** with `the untyped-receiver
+    count ROSE by 10: 11903 on the baseline … -> 11913 now`, naming
+    `tests/test_14219_batch_ingest.py` (6 `graph.query`, 2 `graph.delete`),
+    `tests/test_14219_batches_api.py` (1 `seen.update`) and `tortoise/hosted_api.py`'s
+    `proj.g.query` — `main`'s rows, not the branch's. ⛔ FOLDING IN A MAIN TIP ADVANCES THE MERGE
+    BASE RATHER THAN FREEZING IT, so the SAME tree passes on the default run: measured `11913 now vs
+    11913 on the baseline (e627ca89375c, the merge base with origin/main)`, exit 0. The red
+    therefore belongs to the BASELINE'S AGE, and the remedy is `git fetch origin main` (or
+    `--baseline <the main tip you merged>`) — NEVER a re-pin: under the ratchet the pin is a
+    historical reading, so a pasted pair changes nothing here.
+    """
+    if explicit is not None:
+        # ⛔ `is not None`, not truthiness: `--baseline "$BASE_REV"` with the variable UNSET yields
+        # an EMPTY string, which must be the documented refusal rather than "the flag was absent".
+        # Otherwise the run silently answers about the merge base, at exit 0, which is the exact
+        # substitution the refusal exists to prevent.
+        try:
+            _git("rev-parse", "--verify", f"{explicit}^{{commit}}")
+        except subprocess.CalledProcessError:
+            return None, f"`--baseline {explicit}` does not name a commit in this clone"
+        return explicit, "named by --baseline"
+    try:
+        rev = _git("merge-base", "HEAD", "origin/main").strip()
+        if rev:
+            return rev, "the merge base with origin/main"
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        pass
+    try:
+        rev = _git("rev-parse", "--verify", "origin/main").strip()
+        if rev:
+            return rev, "origin/main (no merge base resolved)"
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        pass
+    return None, "no origin/main in this clone"
+
+
+def _is_own_base(rev: str) -> bool:
+    """True when `rev` IS this commit — the post-merge case, where a ratchet cannot red.
+
+    ⛔ STATED RATHER THAN LEFT INERT (#14548 review, P3/F4). `baseline_rev()` prefers the merge
+    base with `origin/main`, and on a `push: main` run `HEAD == origin/main`, so the merge base
+    IS `HEAD`, `git diff --name-status -M HEAD` is empty, `baseline_rows` seeds the whole
+    measured tree and `then == now` — `--check` passes on `main` whatever the tree holds, and
+    `shape_notes` is silent as well (identical digest). The pin this change demotes is what
+    caught the merges that moved the census, so the loss is named at the point where it happens
+    and the recorded pin is still printed as a NON-BLOCKING delta beside it.
+    """
+    try:
+        # ⛔ RESOLVE BOTH SIDES. `rev-parse HEAD` yields a full sha, so comparing it against the
+        # caller's SPELLING (`--baseline origin/main`, `HEAD`, an abbreviated sha) answers False
+        # for the very invocations the flag invites — and the disclosure this function gates would
+        # then be skipped exactly when it matters, on a self-comparison that still prints "equal
+        # to the baseline, nothing was added".
+        return _git("rev-parse", "--verify", f"{rev}^{{commit}}").strip() == (
+            _git("rev-parse", "HEAD").strip()
+        )
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return False
+
+
+def _diff_name_status(rev: str) -> list[tuple[str, list[str]]]:
+    """`git diff --name-status -M <rev>` as `(status, [path, …])` records, paths VERBATIM.
+
+    ⛔ THE LINE-AND-TAB PARSE BROKE ON A NAME THE SEPARATORS COULD OCCUR IN. A non-ASCII path
+    arrives C-quoted (`dest.endswith(".py")` is then False, so the row was `continue`d and the
+    file kept its MEASURED rows as its baseline: growth inside it absorbed), and a name holding a
+    TAB splits into fields that are not paths at all. `-z` is git's documented machine format:
+    the status and each path are separate NUL-terminated fields, so a rename still yields its two
+    paths in order and the separator cannot occur inside a name.
+    """
+    fields = _git_paths("diff", "--name-status", "-M", "-z", rev)
+    records: list[tuple[str, list[str]]] = []
+    i = 0
+    while i < len(fields):
+        kind = fields[i]
+        i += 1
+        width = 2 if kind.startswith(("R", "C")) else 1
+        paths = fields[i:i + width]
+        i += width
+        if not kind or len(paths) != width:
+            # A TRUNCATED record is not a moveless diff, so it must not be completed by guess:
+            # stop rather than invent a path from the next record's status field.
+            break
+        records.append((kind, paths))
+    return records
+
+
+def baseline_rows(
+    rev: str,
+    rmap: dict[str, str],
+    measured: dict[str, Counter],
+    measured_sites: dict[str, dict[str, list[int]]] | None = None,
+) -> tuple[Counter, dict[str, Counter], dict[str, dict[str, list[int]]]]:
+    """The residue rows on `rev`, walking ONLY the paths that moved since `rev`.
+
+    A file whose blob is identical has an identical residue set by construction — same bytes,
+    same AST — so re-walking the whole package to obtain the baseline would double `--check`'s
+    wall clock to learn nothing. `git diff --name-status -M` names what moved, including renames
+    (whose BASELINE rows come from the OLD path: a file that only moved its own untyped calls
+    must not read as growth), and only those blobs are measured, from the object store.
+
+    Returns `(whole-tree baseline rows, per-path baseline rows, per-path sites)`. ⛔ The maps are
+    PER PATH for every path the baseline tree has, not only the ones that moved: the failure
+    names a file by comparing its count now against its count on the baseline, so a missing entry
+    would read as "baseline 0" and blame an untouched file for receivers it always had.
+    """
+    try:
+        tree_paths = {
+            p for p in _git_paths("ls-tree", "-r", "--name-only", "-z", rev)
+            if p.endswith(".py") and not p.startswith(_SKIP_PREFIXES)
+        }
+    except subprocess.CalledProcessError:
+        tree_paths = set()
+    out: Counter = Counter()
+    # ⛔ ONLY paths that exist in the baseline tree start the count. `git diff` does not list
+    # UNTRACKED files, so seeding from the measured totals alone let a brand-new uncommitted
+    # `.py` file carry its untyped receivers into BOTH sides and hide them (measured: the probe
+    # file at this lane's own growth proof read as "equal to the baseline"). A file the baseline
+    # does not have cannot have baseline rows.
+    measured_sites = measured_sites or {}
+    per_file: dict[str, Counter] = {
+        path: rows for path, rows in measured.items() if path in tree_paths
+    }
+    per_file_sites: dict[str, dict[str, list[int]]] = {
+        path: measured_sites.get(path, {}) for path in per_file
+    }
+    # An UNMOVED file's baseline rows ARE its measured rows (same bytes, same AST), so every path
+    # is seeded here and the diff loop below REPLACES the ones that moved.
+    for rows in per_file.values():
+        out += rows
+    for kind, paths in _diff_name_status(rev):
+        dest = paths[-1]
+        if not dest.endswith(".py") or dest.startswith(_SKIP_PREFIXES):
+            continue
+        if dest in tree_paths:  # counted above; the baseline blob below REPLACES it
+            for row, count in measured.get(dest, Counter()).items():
+                out[row] -= count
+                if out[row] <= 0:
+                    del out[row]
+        # `A` (added) and `C` (copied) have no baseline blob of their OWN: a copy that clones an
+        # untyped call site IS growth, so it must contribute nothing to the baseline. Kept as a
+        # guard rather than as live logic, and said out loud: an `A` row's `paths[0] == dest`, so
+        # the `git show <rev>:<dest>` below already fails for it, and `-M` without `-C` never
+        # emits a `C` row at all. A future `-C` must not silently seed a copy from its source.
+        if kind.startswith(("A", "C")):
+            continue
+        src_path = paths[0]
+        # ⛔ The SOURCE needs the same skip guard as the destination, and for the mirror reason:
+        # `py_files()` never counts an `archive/` file, so a rename OUT of it must not donate that
+        # blob's receivers to the baseline either — that would grant a restoring PR exactly that
+        # much headroom. (Measured: this repo carries 111 `.py` files under `archive/`.)
+        if src_path.startswith(_SKIP_PREFIXES):
+            continue
+        try:
+            src = _git("show", f"{rev}:{src_path}")
+        except subprocess.CalledProcessError:
+            continue
+        measured_at_src = edits_for(ROOT / src_path, rmap, src=src)
+        if measured_at_src.residue:
+            per_file[dest] = measured_at_src.residue
+            per_file_sites[dest] = measured_at_src.sites
+            out += measured_at_src.residue
+        else:  # the baseline blob carries no residue: it must stop being counted for `dest`
+            per_file.pop(dest, None)
+            per_file_sites.pop(dest, None)
+    return out, per_file, per_file_sites
+
+
+def _new_sites(
+    row: str,
+    files: dict[str, Counter],
+    baseline_files: dict[str, Counter],
+    sites: dict[str, dict[str, list[int]]],
+    baseline_sites: dict[str, dict[str, list[int]]] | None = None,
+    limit: int = 12,
+    files_limit: int = 8,
+) -> list[str]:
+    """`file:line` for the files whose count of `row` ROSE against the baseline.
+
+    ⛔ WHICH lines, not just how many. Two things a bare `sites[:n]` got wrong: `ast.walk` is
+    BREADTH-first, so source order is not list order and truncating prints pre-existing lines and
+    drops the new one; and the baseline's own lines are subtracted as a MULTISET, because a plain
+    set difference is only sound while no line moved — inserting a receiver above existing ones
+    shifts every later one, which would name survivors as new and hide the addition. When the
+    difference does not account for the growth, every site is shown with that said, rather than a
+    confident wrong line.
+    """
+    cands = []
+    for path in sorted(files):
+        now = files[path].get(row, 0)
+        before = baseline_files.get(path, Counter()).get(row, 0)
+        if now > before:
+            cands.append((now - before, path, now, before))
+    cands.sort(reverse=True)
+    out = []
+    for _delta, path, now, before in cands[:files_limit]:
+        have = sites.get(path, {}).get(row, [])
+        had = (baseline_sites or {}).get(path, {}).get(row, [])
+        note = ""
+        if not had:
+            # No baseline lines to subtract (a new file, or a baseline measured without sites):
+            # show them all rather than claim a line is not locatable.
+            fresh = sorted(have)
+        else:
+            fresh = sorted(Counter(have) - Counter(had))
+            if len(fresh) != now - before:
+                fresh = sorted(have)
+                note = "  (baseline lines shifted, so the new site is among these, not singled out)"
+        if fresh:
+            where = ", ".join(f"line {n}" for n in fresh[:limit])
+            if len(fresh) > limit:
+                where += f", … +{len(fresh) - limit} more of {len(fresh)}"
+        else:
+            where = "site not located"
+        out.append(f"{path}  (baseline {before} -> now {now}): {where}{note}")
+    if len(cands) > files_limit:
+        out.append(f"… +{len(cands) - files_limit} more file(s) rising in this row")
+    return out
+
+
+def ratchet_verdict(
+    measured: Counter,
+    baseline: Counter,
+    files: dict[str, Counter],
+    baseline_files: dict[str, Counter],
+    sites: dict[str, dict[str, list[int]]],
+    label: str,
+    baseline_sites: dict[str, dict[str, list[int]]] | None = None,
+    rows_limit: int = 8,
+) -> tuple[bool, list[str]]:
+    """The residue comparison as a RATCHET: `measured <= baseline`, never equality.
+
+    A ratchet that cannot point at the offending line is not actionable, so a rise names the
+    rows that grew, by how much, and the `file:line` in the files whose count rose. A fall is a
+    PASS — the whole point of a ratchet — and equal is the ordinary case.
+    """
+    now, then = sum(measured.values()), sum(baseline.values())
+    if now <= then:
+        if now < then:
+            direction = f"{then - now} FEWER than the baseline, which the ratchet allows"
+        else:
+            direction = "equal to the baseline, so nothing was added"
+        return True, [
+            f"untyped receivers: {now} now vs {then} on the baseline ({label}) — {direction}"
+        ]
+    lines = [
+        f"the untyped-receiver count ROSE by {now - then}: {then} on the baseline ({label}) -> "
+        f"{now} now. Do not add untyped `.update(`/`.query(`/`.delete(` receivers — type the "
+        "receiver, or convert the call. This is a RATCHET: it passes when the count falls and "
+        "reds when it rises, so there is no pin to re-cut."
+    ]
+    rising = sorted(
+        (row for row in measured if measured[row] > baseline.get(row, 0)),
+        key=lambda r: (measured[r] - baseline.get(r, 0), baseline.get(r, 0), r), reverse=True,
+    )
+    for row in rising[:rows_limit]:
+        lines.append(
+            f"  +{measured[row] - baseline.get(row, 0)}  {row}  "
+            f"(baseline {baseline.get(row, 0)} -> now {measured[row]})"
+        )
+        for where in _new_sites(row, files, baseline_files, sites, baseline_sites):
+            lines.append(f"        {where}")
+    if len(rising) > rows_limit:
+        lines.append(f"  … and {len(rising) - rows_limit} more rising row(s)")
+    return False, lines
+
+
+def shape_notes(measured: Counter, baseline: Counter) -> list[str]:
+    """Rows that APPEARED or VANISHED between the baseline and the tree — never a gate.
+
+    The digest half of `SWEEP_RESIDUE` was what caught a NEW untyped shape whose total a removed
+    one masked. That is a real signal and it is kept, but it cannot be a gate: renaming an
+    innocent receiver (`db.update` -> `store.update`) moves the digest without adding a call, and
+    gating on it would rebuild the very treadmill this ratchet removes. So it is REPORTED.
+    """
+    if residue_digest(measured) == residue_digest(baseline):
+        return []
+    appeared = sorted(set(measured) - set(baseline))
+    vanished = sorted(set(baseline) - set(measured))
+    out = [
+        "residue SHAPE changed against the baseline (not a failure — the digest is a signal, "
+        "the count is the gate)"
+    ]
+    for row in appeared[:8]:
+        out.append(f"  appeared: {row}  (now {measured[row]})")
+    for row in vanished[:8]:
+        out.append(f"  vanished: {row}  (was {baseline[row]})")
+    if not appeared and not vanished:
+        moved = sorted(
+            (row for row in measured if measured[row] != baseline[row]),
+            key=lambda r: abs(measured[r] - baseline[r]), reverse=True,
+        )
+        for row in moved[:8]:
+            out.append(f"  count moved: {row}  {baseline[row]} -> {measured[row]}")
+    if len(appeared) > 8 or len(vanished) > 8:
+        out.append(f"  … {len(appeared)} appeared / {len(vanished)} vanished in total")
+    return out
 
 
 def _call_name(node: ast.expr) -> str:
@@ -1823,14 +3201,24 @@ def _in_sdk_class(line: int, ranges: list[tuple[int, int, str]]) -> bool:
     return any(lo <= line <= hi and nm == "TortoiseSDK" for lo, hi, nm in ranges)
 
 
-def _def_name_span(path: Path, node: ast.AST, name: str) -> tuple[int, int] | None:
+def _def_name_span(
+    path: Path, node: ast.AST, name: str, lines: list[str] | None = None
+) -> tuple[int, int] | None:
     """The (start, end) columns of the NAME in `def <name>(`, read from the source line.
 
     ⛔ NOT `col_offset + 4`: for an `AsyncFunctionDef`, `col_offset` points at `async`, so
     offset arithmetic writes `asyn_deletedelete`, a syntax error the sweep then cannot see
     because the file no longer parses.
+
+    ⛔ `lines` is the caller's OWN source when it measured a BLOB (`edits_for(..., src=...)`). A
+    node's `lineno` belongs to the source it was parsed from, so re-reading `path` here would
+    either raise (the baseline file was deleted or renamed away) or index the WORKING TREE's line
+    — locating nothing, charging a phantom `def <name> (span not located)` row to the BASELINE,
+    and handing the ratchet one row of headroom per shifted stand-in `def`.
     """
-    line = path.read_text(encoding="utf-8").splitlines()[node.lineno - 1]
+    if lines is None:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    line = lines[node.lineno - 1]
     m = re.search(rf"\bdef\s+({re.escape(name)})\b", line[node.col_offset:])
     if not m:
         return None
@@ -1844,6 +3232,11 @@ class FileEdits:
     defs: list[tuple[int, int, int, str]]
     strings: list[tuple[int, int, int, str]]
     residue: Counter
+    #: row -> the line numbers this file contributes to it. `residue` is a whole-tree COUNT, and
+    #: a count cannot point at the receiver that was added; `--check`'s ratchet failure needs the
+    #: `file:line`, so the sites are carried beside the counts. Empty for the rows that have no
+    #: node to point at (`<<syntax-error>>`).
+    sites: dict[str, list[int]] = field(default_factory=dict)
 
 
 #: A string literal naming one of the methods: `"query"`, `"sdk.query"`,
@@ -1854,8 +3247,16 @@ _STRING_CLASS_REF = re.compile(r"(?:^|\.)TortoiseSDK\.([A-Za-z_][A-Za-z0-9_]*)$"
 _STRING_PLAIN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)$")
 
 
-def edits_for(path: Path, rmap: dict[str, str]) -> FileEdits:
-    src = path.read_text(encoding="utf-8")
+def edits_for(path: Path, rmap: dict[str, str], src: str | None = None) -> FileEdits:
+    """The edits and the residue for ONE file.
+
+    `src` overrides the file's CONTENT while keeping `path` as its identity — that is how the
+    ratchet measures a baseline row set from the merge base's blob without checking the tree out
+    (a file that no longer exists in the working tree still needs its old identity for the SDK
+    self-measurement, and `Path.resolve()` is non-strict, so the path need not exist).
+    """
+    if src is None:
+        src = path.read_text(encoding="utf-8")
     # SOUND, not a heuristic: an attribute, `def` or string reference to a name cannot exist
     # without that name's literal text in the file, so a file containing none of them has no
     # edit and no residue. It is what keeps `--check` a gate people will actually run.
@@ -1878,21 +3279,27 @@ def edits_for(path: Path, rmap: dict[str, str]) -> FileEdits:
     defs: list[tuple[int, int, int, str]] = []
     strings: list[tuple[int, int, int, str]] = []
     residue: Counter = Counter()
+    sites: dict[str, list[int]] = {}
+
+    def _residue(row: str, lineno: int = 0) -> None:
+        residue[row] += 1
+        if lineno:
+            sites.setdefault(row, []).append(lineno)
 
     for node in ast.walk(tree):
         # ── attribute accesses ────────────────────────────────────────────────
         if isinstance(node, ast.Attribute) and node.attr in rmap:
             in_class = in_sdk and _in_sdk_class(node.lineno, ranges)
             if not receiver_is_sdk(node.value, typing, standins, in_class, node.lineno):
-                residue[f"{ast.unparse(node.value)[:40]}.{node.attr}"] += 1
+                _residue(f"{ast.unparse(node.value)[:40]}.{node.attr}", node.lineno)
                 continue
             if node.value.end_lineno != node.end_lineno:
-                residue[f"{node.attr} (multiline receiver)"] += 1
+                _residue(f"{node.attr} (multiline receiver)", node.lineno)
                 continue
             start = node.value.end_col_offset  # EXCLUSIVE: this is the '.'
             end = node.end_col_offset
             if lines[node.lineno - 1][start:end] != "." + node.attr:
-                residue[f"{node.attr} (unexpected span)"] += 1
+                _residue(f"{node.attr} (unexpected span)", node.lineno)
                 continue
             attrs.append((node.lineno, start, end, "." + rmap[node.attr]))
             continue
@@ -1935,7 +3342,7 @@ def edits_for(path: Path, rmap: dict[str, str]) -> FileEdits:
                         )
                         continue
                     if m and m.group(1) in rmap:
-                        residue[f"string {literal.value!r} on untyped receiver"] += 1
+                        _residue(f"string {literal.value!r} on untyped receiver", literal.lineno)
 
         # ── stand-in `def`s ───────────────────────────────────────────────────
         if isinstance(node, ast.ClassDef) and node.name in standins:
@@ -1951,23 +3358,23 @@ def edits_for(path: Path, rmap: dict[str, str]) -> FileEdits:
                     isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
                     and m.name in rmap
                 ):
-                    span = _def_name_span(path, m, m.name)
+                    span = _def_name_span(path, m, m.name, lines)
                     if span is None:
-                        residue[f"def {m.name} (span not located)"] += 1
+                        _residue(f"def {m.name} (span not located)", m.lineno)
                         continue
                     defs.append((m.lineno, span[0], span[1], rmap[m.name]))
 
     if in_sdk:
-        for m in class_body().body:
+        for m in class_body(src).body:
             if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name in rmap:
-                span = _def_name_span(SDK_SRC, m, m.name)
+                span = _def_name_span(SDK_SRC, m, m.name, lines)
                 if span is None:
                     raise SystemExit(
                         f"cannot locate the name span for `def {m.name}` at "
                         f"tortoise/sdk.py:{m.lineno}"
                     )
                 defs.append((m.lineno, span[0], span[1], rmap[m.name]))
-    return FileEdits(attrs, defs, strings, residue)
+    return FileEdits(attrs, defs, strings, residue, sites)
 
 
 def apply_edits(path: Path, edits: list[tuple[int, int, int, str]]) -> int:
@@ -1994,9 +3401,11 @@ def main() -> int:
                     help="classification, collisions, stand-ins and every untyped residue shape")
     ap.add_argument("--apply", action="store_true", help="rewrite the tree")
     ap.add_argument("--check", action="store_true",
-                    help="exit 1 while any TYPED reference to a now-private name survives, or "
-                         "the residue set moved off its pin, or the map derived from the "
-                         "pinned base is empty/wrong-sized (a vacuous verifier is a failure)")
+                    help="exit 1 while any TYPED reference to a now-private name survives, or the "
+                         "untyped-receiver count EXCEEDS the baseline measured on the merge "
+                         "base (a ratchet: an increase reds and names the new sites, a "
+                         "decrease passes), or the map derived from the pinned base is "
+                         "empty/wrong-sized (a vacuous verifier is a failure)")
     ap.add_argument(
         "--base", default=None,
         help=f"rev to derive the rename map from (default for --check: the PINNED sweep base "
@@ -2004,8 +3413,14 @@ def main() -> int:
              "⛔ `--check` MUST NOT default to `merge-base origin/main`: after this branch "
              "merges the live class no longer holds the names, the map is empty, and the "
              "check would answer 0 references over an unswept tree — a vacuous PASS.")
+    ap.add_argument(
+        "--baseline", default=None,
+        help="rev the residue RATCHET measures its baseline on (default: the merge base with "
+             "origin/main, else origin/main, else the recorded pin). Growth over that baseline "
+             "is the failure; nothing is re-pinned to fix it.")
     ap.add_argument("--repin", action="store_true",
-                    help="print the SWEEP_RESIDUE pin for the current tree (deliberate re-pin)")
+                    help="print the residue pair for the current tree (a reading; `--check` no "
+                         "longer requires it — the ratchet measures its own baseline)")
     ap.add_argument("--top", type=int, default=25, help="residue rows to print")
     args = ap.parse_args()
     if not (args.plan or args.apply or args.check or args.report or args.repin):
@@ -2073,30 +3488,110 @@ def main() -> int:
     if args.check or args.repin:
         after = 0
         after_residue: Counter = Counter()
+        per_file: dict[str, Counter] = {}
+        per_file_sites: dict[str, dict[str, list[int]]] = {}
+        walked = 0
         for p in py_files():
+            walked += 1
             e2 = edits_for(p, rmap)
             after += len(e2.attrs) + len(e2.defs) + len(e2.strings)
             after_residue.update(e2.residue)
+            if e2.residue:
+                rel = p.relative_to(ROOT).as_posix()
+                per_file[rel] = e2.residue
+                per_file_sites[rel] = e2.sites
         digest = residue_digest(after_residue)
-        if args.repin:
-            print(f"SWEEP_RESIDUE = ({sum(after_residue.values())}, {digest!r})")
-            return 0
-        print(f"typed references still pointing at a public name: {after}")
-        print(f"untyped receivers left alone (deliberate, reported): {sum(after_residue.values())}")
-        pinned = SWEEP_RESIDUE
-        if (sum(after_residue.values()), digest) != pinned:
+        now = sum(after_residue.values())
+        # ⛔ A FILE THAT DOES NOT PARSE IS NOT A FILE WITH FEWER UNTYPED RECEIVERS. `edits_for`
+        # folds an unparseable file down to ONE `<<syntax-error>>` row, so a file that carried
+        # many residue rows and then broke would LOWER the count and mask any growth elsewhere —
+        # a fail-open introduced by comparing totals rather than requiring equality. Refuse.
+        broken = sorted(p for p, rows in per_file.items() if rows.get("<<syntax-error>>"))
+        if broken:
             print(
-                "the residue SET moved off its pin: a reference shape that was not there when "
-                "this sweep was verified is now on the tree, and the ordinary-word receivers "
-                "(`x.query`, `x.update`, `x.delete`) are exactly the shape a typed-reference "
-                "count cannot see. Read the rows below, fix or declare the new shape, then "
-                f"re-pin with --repin.\n  observed: ({sum(after_residue.values())}, "
-                f"{digest!r})\n  pinned:   {pinned}",
+                "CANNOT ANSWER: the sweep cannot parse " + ", ".join(broken) + " — an unparseable "
+                "file is not a file with fewer untyped receivers, so the count cannot be "
+                "compared with a baseline until it parses again.",
                 file=sys.stderr,
             )
-            for r, c in after_residue.most_common(10):
-                print(f"  {c:5d}  {r}", file=sys.stderr)
             return 1
+        base_rev, why = baseline_rev(args.baseline)
+        if base_rev is None and args.baseline is not None:
+            # A baseline the caller NAMED (even as an EMPTY string) and we cannot resolve is a
+            # refusal, not a fallback: the run would answer a different question than it was asked.
+            print(f"CANNOT ANSWER: {why}. Nothing was graded.", file=sys.stderr)
+            return 2
+        if walked == 0:
+            # ⛔ A ZERO-FILE WALK IS NOT A CLEAN TREE. A `git ls-files` that failed (or a working
+            # tree that is not the one this gate is about) leaves the count at 0, and a ratchet
+            # PASSES any shrink by construction — so the measurement itself has to be refused.
+            print(
+                "CANNOT ANSWER: the walk measured no Python files at all, so a 0-row count is "
+                "not a clean tree — `git ls-files` failed, or this is not the tree the gate is "
+                "about. Nothing was graded.",
+                file=sys.stderr,
+            )
+            return 1
+        # ⛔ `--repin` IS AN AUTHORING VERB, NOT A LICENCE TO PUBLISH A READING OF A TREE THE RUN
+        # CANNOT ANSWER ABOUT (#14548 review, P3). This return sat ABOVE the three refusals just
+        # above and printed a `SWEEP_RESIDUE = (n, digest)` pair for populations the run had
+        # already decided it could not grade: a tree holding an unparseable file (whose real rows
+        # collapse into one `<<syntax-error>>` row, so the pair reads a DIFFERENT tree's count), and
+        # a walk that measured nothing at all (`(0, …)` — the pair a stale clone pastes as a
+        # re-pin). Publishing a pair is what a paste copies, so the refusals gate it exactly as
+        # they gate `--check`; the two human lines stay BELOW it so `--repin` still prints one row.
+        if args.repin:
+            print(f"SWEEP_RESIDUE = ({now}, {digest!r})")
+            return 0
+        print(f"typed references still pointing at a public name: {after}")
+        print(f"untyped receivers left alone (deliberate, reported): {now}")
+        if base_rev is None:
+            # DEGRADED: with no `origin/main` there is no tree to measure, so the recorded pin is
+            # the only ceiling available. ⛔ IT IS NOT SIMPLY "LOOSER" (#14548 review, P3): the pin is
+            # FROZEN, so it reds at `now > SWEEP_RESIDUE[0]` — looser BELOW itself (growth up to the
+            # pin passes, and the pin is now written by nobody) and STRICTER ABOVE it (a tree
+            # already over the pin reds having added nothing; a stale clone is that case). Both are
+            # stated rather than implied: run with `--baseline <rev>` (or fetch `origin/main`) for
+            # the real merge-base ratchet.
+            pinned_rows = SWEEP_RESIDUE[0]
+            ok = now <= pinned_rows
+            lines = [
+                f"the untyped-receiver count ROSE by {now - pinned_rows}: {pinned_rows} on the "
+                f"recorded pin -> {now} now ({why}; the PIN is the only ceiling here, and it is "
+                "frozen — fetch `origin/main` or pass `--baseline REV` to grade against a tree)."
+            ] if not ok else [
+                f"untyped receivers: {now} now vs {pinned_rows} on the recorded pin — not an "
+                f"increase ({why}; the PIN is the ceiling, not a merge base)"
+            ]
+        else:
+            base_rows, base_files, base_sites = baseline_rows(
+                base_rev, rmap, per_file, per_file_sites)
+            print(f"ratchet baseline: {base_rev[:12]} ({why})")
+            ok, lines = ratchet_verdict(
+                after_residue, base_rows, per_file, base_files, per_file_sites,
+                f"{base_rev[:12]}, {why}", baseline_sites=base_sites,
+            )
+            for note in shape_notes(after_residue, base_rows):
+                print(note)
+            if _is_own_base(base_rev):
+                print(
+                    f"⛔ the baseline IS this commit (HEAD == {base_rev[:12]}), so there is no "
+                    "other tree to ratchet against and this check cannot go red: on a "
+                    "`push: main` run it grades nothing, and a census move that lands there "
+                    "unseen is NOT detectable here. Comparison only, never a gate: "
+                    f"{sum(after_residue.values())} now vs {SWEEP_RESIDUE[0]} on the recorded "
+                    f"pin (Δ {sum(after_residue.values()) - SWEEP_RESIDUE[0]:+d})."
+                )
+        print(
+            f"recorded pin (historical, no longer required): {SWEEP_RESIDUE[0]}, "
+            f"{SWEEP_RESIDUE[1]!r}"
+        )
+        if not ok:
+            for line in lines:
+                print(line, file=sys.stderr)
+            return 1
+        for line in lines:
+            print(line)
         return 1 if after else 0
 
     return 0

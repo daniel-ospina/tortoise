@@ -186,6 +186,15 @@ _NOT_CONNECTED_MARKERS = (
     "no connection observed yet",
     "not connected",
     "no connection observed",
+    # #14907 (owner direction) DELETED both observation phrases: the product no
+    # longer reports an internal fact in internal words. Each surface now states
+    # the outstanding ACTION in its own copy — the Overview card says
+    # "Finish setup", the wizard's last page "Finish connecting in <harness>".
+    # Those are honest NEGATIVES, so they are classified as one; the legacy
+    # markers stay because a deploy that has not rolled forward yet still serves
+    # them (and the reader is what the LIVE walk runs against whatever is up).
+    "finish setup",
+    "finish connecting",
 )
 _UNAVAILABLE_MARKERS = (
     "unavailable",
@@ -2855,15 +2864,64 @@ def _walk(pw, args, obs, td, out_dir, shots, email, password) -> Observation:
             page.wait_for_timeout(4000)
         # Wait for the product shell to settle before clicking: a "walk"
         # that checks for buttons before React mounts records nothing.
+        # ⛔ #14907/#14918 review cycle 6: the harness step no longer
+        # PRE-SELECTS a harness, and its forward control is the ADVANCE, whose
+        # label names the destination — "Done — continue to data sources" for a
+        # keyed leaf, `HARNESS_CONTINUE_LABEL` ("I've connected it — Continue →")
+        # for a key-less OAuth leaf. Mirrors
+        # `tests/e2e/test_dashboard_onboarding.py::_advance_connect_to_data_sources`
+        # (the sibling helper #14918 updated).
+        #
+        # ⛔ #14918 review cycle 13 — CORRECTING CYCLE 11, WHICH CORRECTED AN
+        # ALREADY-TRUE COMMENT INTO A FALSE ONE. The clause that used to sit here
+        # ("Neither was in this list, so the walk stalled") was FALSE: the tuple
+        # already carried the keyed literal verbatim, and it matched the key-less
+        # one through `"Continue →"` — Playwright's `:has-text()` is a
+        # case-insensitive SUBSTRING match (docs: "Matching is case-insensitive,
+        # trims whitespace and searches for a substring"), so
+        # `button:has-text("Continue →")` matches a button reading
+        # "I've connected it — Continue →". No key-less leaf was ever
+        # unclickable, and no walk stalled on that account.
+        #
+        # The explicit literal below is therefore REDUNDANT, kept only so the
+        # exact `HARNESS_CONTINUE_LABEL` text is visible in the tuple that has to
+        # survive a copy change. Do not read its presence as a fix for a stall:
+        # the pin in `tests/test_ship_test_onboarding.py` asserts it exists, and
+        # asserts nothing about why.
         labels = ("Continue setup", "Continue →", "For my internal setup",
-                  "I've set it up — Continue →", "Skip for now")
+                  "I've set it up — Continue →",
+                  "Done — continue to data sources",
+                  "I've connected it — Continue →", "Skip for now")
         for _ in range(20):
             if (any(page.locator(f'button:has-text("{lbl}")').count() for lbl in labels)
-                    or page.locator("button.setup-header").count()):
+                    or page.locator("button.setup-header").count()
+                    or page.locator("button.harness-family").count()):
                 break
             page.wait_for_timeout(1000)
         for _ in range(10):
             clicked = False
+            # ⛔ #14907: the advance stays `disabled` until a harness is picked,
+            # and a multi-surface family needs TWO clicks (the family reveals its
+            # surfaces; the SURFACE click is the selection). A label loop cannot
+            # express that, so the pick is made on the picker's own affordances
+            # first. Idempotent: a family click never re-seats an existing pick.
+            if not page.locator(".harness-surface.active").count():
+                fam = page.locator("button.harness-family")
+                if fam.count() and fam.first.is_visible():
+                    try:
+                        fam.first.click(timeout=4000)
+                        clicked = True
+                        page.wait_for_timeout(700)
+                    except Exception:
+                        pass
+                surf = page.locator("button.harness-surface")
+                if surf.count() and surf.first.is_visible():
+                    try:
+                        surf.first.click(timeout=4000)
+                        clicked = True
+                        page.wait_for_timeout(700)
+                    except Exception:
+                        pass
             for label in labels:
                 btn = page.locator(f'button:has-text("{label}")')
                 if btn.count() and btn.first.is_visible():

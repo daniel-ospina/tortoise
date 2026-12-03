@@ -168,6 +168,18 @@
       object-fit: cover; display: block;
       background: #060b14;
     }
+    /* Fullscreen: LETTERBOX, do not crop (#15036). `cover` is right for the
+       224px-wide 9/16 inline frame and wrong once the element fills a landscape
+       screen — the 720x1280 clip then scales to 1440x2560 in a 1440x900 box and
+       only 35.2% of its height stays on screen. Scoped to fullscreen so the
+       inline appearance is untouched.
+       ⛔ ONE RULE PER SPELLING, NEVER A COMMA LIST (#15049 F1): a selector list
+       is all-or-nothing, so `#video:fullscreen, #video:-webkit-full-screen` is
+       dropped WHOLE by an engine that knows only one spelling — Firefox parses
+       `:fullscreen` and never the prefixed form, which would leave the crop
+       live exactly where Chromium measurements cannot see it. */
+    #video:fullscreen { object-fit: contain; background: #000; }
+    #video:-webkit-full-screen { object-fit: contain; background: #000; }
 
     /* The overlay is a real <button>: keyboard-focusable, and the video file
        itself is not fetched until it is activated. */

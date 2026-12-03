@@ -1,0 +1,5217 @@
+{
+ "issue": 14911,
+ "profile": "core",
+ "profile_label": "core vocabulary only \u2014 no business pack installed",
+ "tier": "T-noop",
+ "isolates": "the same fact restated in a second session: NOOP, and above all NODE-COUNT INVARIANCE",
+ "graph": "t14911_core_t_noop",
+ "docs": [
+  "noop-01",
+  "noop-02"
+ ],
+ "started_at": 1796131592.328515,
+ "empty_before": {
+  "taxonomy": {
+   "Point": 0,
+   "Event": 0,
+   "Subject": 0,
+   "Object": 0,
+   "Source": 0
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 0,
+   "operators": 0,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [],
+  "tags": [],
+  "sources": [],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "total_entities": 0
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 0,
+   "edge_count": 0,
+   "checks": [],
+   "summary": {
+    "total_issues": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "clean": true
+   },
+   "exit_code": 0
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": null,
+   "last_pass_output": 0,
+   "last_belief_write_count": null,
+   "no_op_reason": null,
+   "coverage_pct": 0.0,
+   "failure_rate": 0.0,
+   "operator_counts": 0,
+   "per_mode_counts": {},
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 0,
+    "ep_reachable_claims": 0,
+    "belief_present": 0,
+    "no_belief": 0,
+    "belief_coverage_pct": 0.0,
+    "stamped": 0,
+    "operator_less_claims": 0,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": null,
+    "last_pass_reason": "no_pass_observed_by_this_sdk"
+   }
+  }
+ },
+ "pack_pinning": {
+  "requested": [],
+  "resolved": {
+   "namespaces": [],
+   "revision": 1,
+   "configured": true
+  },
+  "installs": []
+ },
+ "taxonomy_before_tier": {
+  "Point": 0,
+  "Event": 0,
+  "Subject": 0,
+  "Object": 0,
+  "Source": 0
+ },
+ "receipts": [
+  {
+   "doc_id": "noop-01",
+   "title": "Renewal terms",
+   "turns": 2,
+   "chars": 136,
+   "taxonomy_before": {
+    "Point": 0,
+    "Event": 0,
+    "Subject": 0,
+    "Object": 0,
+    "Source": 0
+   },
+   "started_at": 1796131592.5737476,
+   "ok": true,
+   "result": {
+    "protocol_version": "memory_write_v1",
+    "status": "ok",
+    "provenance": {
+     "source_session": "noop-01",
+     "source_harness": "unknown",
+     "ingested_at": "2026-12-01T13:26:32.573866+00:00"
+    },
+    "points": [
+     {
+      "id": "pt_a3b7459c7e16283477fe3aab366d0963df3800129e9fded8bde0deceb2fcfc",
+      "kind": "statement",
+      "text": "Acme's renewal is worth 40,000 pounds a year.",
+      "props": {
+       "quote": "Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+       "search_keys": [
+        "Acme renewal value",
+        "40,000 pounds a year",
+        "renewal price",
+        "annual contract value"
+       ],
+       "source_turn_id": 1,
+       "span_start": 0,
+       "span_end": 106
+      },
+      "dedup": "new",
+      "point_id": "pt_a3b7459c7e16283477fe3aab366d0963df3800129e9fded8bde0deceb2fcfc",
+      "status": "live",
+      "ep_updated": false
+     },
+     {
+      "id": "pt_03fcca3e59c617116a402326307d5fa921665282d70d4d6292cf5bd75c1c73",
+      "kind": "statement",
+      "text": "Acme's renewal term runs for twelve months from the first of April.",
+      "props": {
+       "quote": "Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+       "search_keys": [
+        "Acme renewal term",
+        "twelve months",
+        "first of April",
+        "renewal start date"
+       ],
+       "source_turn_id": 1,
+       "span_start": 0,
+       "span_end": 106
+      },
+      "dedup": "new",
+      "point_id": "pt_03fcca3e59c617116a402326307d5fa921665282d70d4d6292cf5bd75c1c73",
+      "status": "live",
+      "ep_updated": false
+     },
+     {
+      "id": "pt_4f7b281b5f2f8e0e012a670e79b05f02743b83f69484e3d8fb9d00205651dc",
+      "kind": "statement",
+      "text": "There was no prior record of Acme's renewal terms before this session established them.",
+      "props": {
+       "quote": "We had no prior record of Acme's renewal terms; the session established them.",
+       "search_keys": [
+        "no prior record",
+        "Acme renewal terms",
+        "newly established"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_4f7b281b5f2f8e0e012a670e79b05f02743b83f69484e3d8fb9d00205651dc",
+      "status": "live",
+      "ep_updated": false
+     }
+    ],
+    "error": null,
+    "session_id": "noop-01",
+    "turns": 2,
+    "extracted": 3,
+    "extraction_mode": "llm:deepseek-direct",
+    "ok": true,
+    "errors": [],
+    "warnings": [
+     "point 'There was no prior record of Acme's rene' has no resolvable source turn (no quote match)",
+     "value-normalizer: 1 point(s) carried an amount that was not typed \u2014 no_currency_anchor \u00d71 (prose only \u2014 each value is a drop, never a guess)"
+    ],
+    "diagnostics": [],
+    "stats": {
+     "entities": 2,
+     "events": 0,
+     "points": 3,
+     "operators": 0,
+     "operator_endpoints_minted": 0,
+     "held": 0,
+     "held_entities": 0,
+     "held_entity_refs_stripped": 0,
+     "held_entity_operators_dropped": 0,
+     "held_reasons": {},
+     "held_drained": 0,
+     "held_drain_attempted": 0,
+     "tier_a_points": 0,
+     "noops": 0,
+     "merges": 0,
+     "deletions": 0,
+     "search_queries": 8,
+     "search_degraded": false,
+     "chain_notes": 0,
+     "supersessions": 0,
+     "relations": 1,
+     "relations_dropped": 0,
+     "mentions_recorded": 0,
+     "mentions_attached": 0,
+     "mentions_unresolved": 0,
+     "admission_admitted": 2,
+     "admission_demoted": 0,
+     "admission_applied": true,
+     "nand_contradictions": 0,
+     "connections_part_of": 0,
+     "connections_declared": 0,
+     "connections_impl": 0,
+     "connections_mitigation": 0,
+     "batch_norm_clusters": 2,
+     "batch_norm_in_batch_merges": 0,
+     "batch_norm_store_reuses": 0,
+     "batch_norm_scope_split": 0,
+     "batch_norm_scope_ambiguous": 0,
+     "elapsed_s": 6.1,
+     "chunks": 1,
+     "failed_chunks": 0,
+     "edus": 2,
+     "s4_merge": {},
+     "renarrate": {
+      "fired": false
+     },
+     "s4_delta": true,
+     "s4_delta_empty": 1,
+     "llm": {
+      "calls": 3,
+      "retries": 0,
+      "truncated": 0,
+      "deadline_aborts": 0,
+      "prompt_tokens": 21056,
+      "completion_tokens": 852,
+      "prompt_cache_hit_tokens": 16384,
+      "prompt_cache_miss_tokens": 4672,
+      "cost_usd": 0.000939,
+      "calls_without_cost": 0,
+      "calls_priced_from_table": 3,
+      "calls_metered": 3,
+      "cost_source": "table",
+      "cost_complete": true,
+      "calls_without_usage": 0,
+      "by_stage": {
+       "s1": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 1639,
+          "completion_tokens": 78,
+          "prompt_cache_hit_tokens": 1408,
+          "prompt_cache_miss_tokens": 231,
+          "cost_usd": 5.8e-05,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s2": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 9695,
+          "completion_tokens": 734,
+          "prompt_cache_hit_tokens": 9344,
+          "prompt_cache_miss_tokens": 351,
+          "cost_usd": 0.000281,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s4": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 9722,
+          "completion_tokens": 40,
+          "prompt_cache_hit_tokens": 5632,
+          "prompt_cache_miss_tokens": 4090,
+          "cost_usd": 0.0006,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       }
+      },
+      "route_cost_overflows": 0,
+      "calls_without_tokens": 0,
+      "rate_table": "tortoise.token_rates.PRICING_MAP",
+      "rate_table_version": "2026-10-25"
+     },
+     "recovery": {
+      "s2_out_tokens": 734,
+      "s4_out_tokens": 40
+     },
+     "step_witness": {
+      "reader": {
+       "edus": 2,
+       "chunks": 1
+      },
+      "story": {
+       "by_stage_s1": true,
+       "story_arc_chars": 349
+      },
+      "map": {
+       "items": {
+        "entities": 2,
+        "events": 0,
+        "points": 3,
+        "operators": 0
+       }
+      },
+      "vet": {
+       "enabled": true,
+       "s2": {
+        "candidates": 5,
+        "by_outcome": {
+         "KEEP": 5
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       },
+       "union": {
+        "candidates": 5,
+        "by_outcome": {
+         "KEEP": 5
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       }
+      },
+      "classify_later": {
+       "enabled": false,
+       "s2": {},
+       "union": {}
+      },
+      "search": {
+       "mode": "real",
+       "degraded": false,
+       "reason": null,
+       "queries_run": 8,
+       "hits": {
+        "entities": 0,
+        "points": 0,
+        "events": 0
+       }
+      },
+      "merge": {
+       "merged_items": null,
+       "s2_items": null,
+       "s4_items": null
+      },
+      "commit": {
+       "payload_produced": true,
+       "entities": 2,
+       "events": 0,
+       "points": 3,
+       "operators": 0,
+       "committed": 3
+      }
+     }
+    },
+    "capture_redactions": 0,
+    "extraction_provider": "deepseek-direct",
+    "relation_write": {
+     "edges": [
+      {
+       "src_id": "1a231c931bc-63810db819cd",
+       "dst_id": "1a231c931b1-c311c5d039ad",
+       "predicate": "related",
+       "write_path": "structural",
+       "stated_predicate": "related",
+       "declared_by": null,
+       "mechanism": null,
+       "label": null,
+       "direction": null,
+       "orientation": null,
+       "folded": []
+      }
+     ],
+     "drops": [],
+     "collapsed": [],
+     "written": 1,
+     "dropped": 0,
+     "folded": 0,
+     "write_paths": {
+      "structural": 1
+     },
+     "reoriented": 0
+    },
+    "sources_attached": 0,
+    "admission": {
+     "stats": {
+      "entities": 2,
+      "admitted": 2,
+      "demoted": 0,
+      "not_typed": 0,
+      "not_declared": 0,
+      "abstained": null
+     },
+     "evidence": [],
+     "warnings": [],
+     "applied": true
+    },
+    "connection_dispatch": {
+     "stats": {
+      "entities": 2,
+      "no_candidate": 2,
+      "held": 0,
+      "restatement": 0,
+      "truncated": 0,
+      "cost_usd": 0.0,
+      "bands": {
+       "part_of": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "declared": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "mitigation": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "impl": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "nand": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 1,
+        "escalated": 0
+       }
+      },
+      "nand": {
+       "pairs": 1,
+       "scope": 0,
+       "jev": 0,
+       "escalated": 0,
+       "held": 1,
+       "contradiction": 0,
+       "baseline_flags": 0,
+       "baseline_misses": 0,
+       "cost_usd": 0.0
+      },
+      "families": {
+       "part_of": 0,
+       "declared": 0,
+       "impl": 0,
+       "mitigation": 0
+      }
+     },
+     "decisions": [],
+     "nand": [
+      {
+       "subject": [
+        "acme",
+        "acme renewal"
+       ],
+       "a": "Acme's renewal is worth 40,000 pounds a year.",
+       "b": "Acme's renewal term runs for twelve months from the first of April.",
+       "answers_differ": true,
+       "answer_overlap": [],
+       "cosine": 0.2673,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": false,
+       "verdict": "held",
+       "label": null,
+       "band": "held",
+       "rung": "held",
+       "evidence": "the scope test is inconclusive and the triage returned no label \u2014 reported as unresolved, never as a clean negative",
+       "choice": {}
+      }
+     ],
+     "warnings": []
+    },
+    "surfaced": [
+     {
+      "point_id": "pt_a3b7459c7e16283477fe3aab366d0963df3800129e9fded8bde0deceb2fcfc",
+      "label": "Acme's renewal is worth 40,000 pounds"
+     },
+     {
+      "point_id": "pt_03fcca3e59c617116a402326307d5fa921665282d70d4d6292cf5bd75c1c73",
+      "label": "Acme's renewal term runs for twelve"
+     },
+     {
+      "point_id": "pt_4f7b281b5f2f8e0e012a670e79b05f02743b83f69484e3d8fb9d00205651dc",
+      "label": "There was no prior record of"
+     }
+    ],
+    "graph_ops": {
+     "total": 209,
+     "read": 175,
+     "write": 34,
+     "by_phase": {
+      "session_store": {
+       "read": 19,
+       "write": 10,
+       "total": 29
+      },
+      "extraction": {
+       "read": 112,
+       "write": 0,
+       "total": 112
+      },
+      "commit": {
+       "read": 0,
+       "write": 17,
+       "total": 17
+      },
+      "belief": {
+       "read": 44,
+       "write": 7,
+       "total": 51
+      }
+     }
+    }
+   },
+   "wall_s": 6.48,
+   "taxonomy_after": {
+    "Point": 5,
+    "Event": 1,
+    "Subject": 1,
+    "Object": 1,
+    "Source": 1
+   }
+  },
+  {
+   "doc_id": "noop-02",
+   "title": "Renewal terms \u2014 same note, re-uploaded",
+   "turns": 2,
+   "chars": 136,
+   "taxonomy_before": {
+    "Point": 5,
+    "Event": 1,
+    "Subject": 1,
+    "Object": 1,
+    "Source": 1
+   },
+   "started_at": 1796131599.0662453,
+   "ok": true,
+   "result": {
+    "protocol_version": "memory_write_v1",
+    "status": "ok",
+    "provenance": {
+     "source_session": "noop-02",
+     "source_harness": "unknown",
+     "ingested_at": "2026-12-01T13:26:39.066343+00:00"
+    },
+    "points": [
+     {
+      "id": "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0",
+      "kind": "statement",
+      "text": "Acme's renewal is worth 40,000 pounds a year",
+      "props": {
+       "quote": "Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+       "search_keys": [
+        "Acme renewal value",
+        "40,000 pounds a year",
+        "renewal worth",
+        "annual renewal value"
+       ],
+       "source_turn_id": 1,
+       "span_start": 0,
+       "span_end": 106
+      },
+      "dedup": "new",
+      "point_id": "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f",
+      "kind": "statement",
+      "text": "Acme's renewal term runs for twelve months from the first of April",
+      "props": {
+       "quote": "Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+       "search_keys": [
+        "Acme renewal term",
+        "twelve months",
+        "first of April",
+        "renewal start date"
+       ],
+       "source_turn_id": 1,
+       "span_start": 0,
+       "span_end": 106
+      },
+      "dedup": "new",
+      "point_id": "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f",
+      "status": "live",
+      "ep_updated": true
+     },
+     {
+      "id": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0",
+      "kind": "statement",
+      "text": "The Acme renewal question was believed to be an open commercial detail before the session fixed it",
+      "props": {
+       "quote": "We believed the renewal question for Acme was an open commercial detail.",
+       "search_keys": [
+        "open commercial detail",
+        "Acme renewal question",
+        "unresolved renewal"
+       ]
+      },
+      "dedup": "new",
+      "point_id": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0",
+      "status": "live",
+      "ep_updated": true
+     }
+    ],
+    "error": null,
+    "session_id": "noop-02",
+    "turns": 2,
+    "extracted": 3,
+    "extraction_mode": "llm:deepseek-direct",
+    "ok": true,
+    "errors": [],
+    "warnings": [
+     "resolution 'Acme' \u2192 '1a231c931bc-63810db819cd' VETOED (kind_conflict): HELD for review, never asserted new (#12296)",
+     "entity 'Acme' \u2014 identity UNRESOLVED (vetoed): HELD, not created (\u00a74.4 I1, #11653)",
+     "S3 HOLD (#11653): 4 claim/event carrier(s) had a held entity removed from about_entities/slots and 0 operator(s) naming one were dropped \u2014 the hold removes ONE node, never the session",
+     "point 'The Acme renewal question was believed t' has no resolvable source turn (no quote match)",
+     "relations[0] endpoint 'Acme' does not resolve to an entity this emission produced \u2014 dropped, NOT minted (#10999: an endpoint is never invented)",
+     "connections_incomplete (#10999): 1 narrative relation(s) dropped, 0 carried \u2014 the items still commit (S5 Job 1 fails open)",
+     "S3 HOLD (#10997): 1 candidate(s) held \u2014 identity UNRESOLVED (vetoed=1); run lookup was resolved \u2014 not minted (I1) and not dropped (I2); NOT carried forward \u2014 no hold store was supplied; 1 ENTITY hold(s) are NOT carried forward \u2014 an entity's drainable home belongs with #10998's create gate (this store's drain mints points) [entity candidates: #11653 \u2014 held, never asserted new]",
+     "1 mention(s) typed into a kind the active packs do not declare were RESTORED as nodes because an item in this capture references them (Layer-1: `about_entities \u2286 entities`; dropping them would 422 the session or silently rewrite the S5 fusion decision): acme",
+     "value-normalizer: 1 point(s) carried an amount that was not typed \u2014 no_currency_anchor \u00d71 (prose only \u2014 each value is a drop, never a guess)"
+    ],
+    "diagnostics": [],
+    "stats": {
+     "entities": 1,
+     "events": 1,
+     "points": 3,
+     "operators": 2,
+     "operator_endpoints_minted": 0,
+     "held": 1,
+     "held_entities": 1,
+     "held_entity_refs_stripped": 4,
+     "held_entity_operators_dropped": 0,
+     "held_reasons": {
+      "vetoed": 1
+     },
+     "held_drained": 0,
+     "held_drain_attempted": 0,
+     "tier_a_points": 0,
+     "noops": 0,
+     "merges": 0,
+     "deletions": 0,
+     "search_queries": 9,
+     "search_degraded": false,
+     "chain_notes": 0,
+     "supersessions": 2,
+     "relations": 0,
+     "relations_dropped": 1,
+     "mentions_recorded": 0,
+     "mentions_attached": 0,
+     "mentions_unresolved": 0,
+     "admission_admitted": 2,
+     "admission_demoted": 0,
+     "admission_applied": true,
+     "nand_contradictions": 0,
+     "connections_part_of": 0,
+     "connections_declared": 0,
+     "connections_impl": 0,
+     "connections_mitigation": 0,
+     "batch_norm_clusters": 2,
+     "batch_norm_in_batch_merges": 0,
+     "batch_norm_store_reuses": 1,
+     "batch_norm_scope_split": 0,
+     "batch_norm_scope_ambiguous": 0,
+     "resolution_held": 1,
+     "elapsed_s": 7.9,
+     "chunks": 1,
+     "failed_chunks": 0,
+     "edus": 2,
+     "s4_merge": {
+      "s2_items": 8,
+      "s4_items": 0,
+      "merged_items": 8,
+      "corrected_by_s4": 0,
+      "verbatim_reemissions": 0,
+      "kept_from_s2": 8,
+      "added_by_s4": 0
+     },
+     "renarrate": {
+      "fired": false
+     },
+     "s4_delta": true,
+     "llm": {
+      "calls": 4,
+      "retries": 0,
+      "truncated": 0,
+      "deadline_aborts": 0,
+      "prompt_tokens": 22311,
+      "completion_tokens": 1258,
+      "prompt_cache_hit_tokens": 16768,
+      "prompt_cache_miss_tokens": 5543,
+      "cost_usd": 0.001175,
+      "calls_without_cost": 0,
+      "calls_priced_from_table": 4,
+      "calls_metered": 4,
+      "cost_source": "table",
+      "cost_complete": true,
+      "calls_without_usage": 0,
+      "by_stage": {
+       "s1": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 1639,
+          "completion_tokens": 73,
+          "prompt_cache_hit_tokens": 1408,
+          "prompt_cache_miss_tokens": 231,
+          "cost_usd": 5.7e-05,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s2": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 9698,
+          "completion_tokens": 995,
+          "prompt_cache_hit_tokens": 9472,
+          "prompt_cache_miss_tokens": 226,
+          "cost_usd": 0.000337,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "s4": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 10284,
+          "completion_tokens": 153,
+          "prompt_cache_hit_tokens": 5760,
+          "prompt_cache_miss_tokens": 4524,
+          "cost_usd": 0.000692,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       },
+       "resolve": {
+        "deepseek-direct": {
+         "deepseek-v4-flash": {
+          "calls": 1,
+          "prompt_tokens": 690,
+          "completion_tokens": 37,
+          "prompt_cache_hit_tokens": 128,
+          "prompt_cache_miss_tokens": 562,
+          "cost_usd": 8.9e-05,
+          "calls_without_cost": 0,
+          "calls_priced_from_table": 1,
+          "calls_without_usage": 0,
+          "calls_without_tokens": 0,
+          "usage_present": true
+         }
+        }
+       }
+      },
+      "route_cost_overflows": 0,
+      "calls_without_tokens": 0,
+      "rate_table": "tortoise.token_rates.PRICING_MAP",
+      "rate_table_version": "2026-10-25"
+     },
+     "recovery": {
+      "s2_out_tokens": 995,
+      "s4_out_tokens": 153
+     },
+     "step_witness": {
+      "reader": {
+       "edus": 2,
+       "chunks": 1
+      },
+      "story": {
+       "by_stage_s1": true,
+       "story_arc_chars": 321
+      },
+      "map": {
+       "items": {
+        "entities": 2,
+        "events": 1,
+        "points": 3,
+        "operators": 2
+       }
+      },
+      "vet": {
+       "enabled": true,
+       "s2": {
+        "candidates": 6,
+        "by_outcome": {
+         "KEEP": 6
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       },
+       "union": {
+        "candidates": 6,
+        "by_outcome": {
+         "KEEP": 6
+        },
+        "discarded": 0,
+        "arbiter": "none",
+        "mechanical": {
+         "enabled": true,
+         "fired": 0,
+         "overridden": 0,
+         "by_rule": {
+          "value.identifier_only.uuid": 0,
+          "value.identifier_only.hash": 0,
+          "value.identifier_only.reference": 0,
+          "value.identifier_only.path": 0
+         }
+        }
+       }
+      },
+      "classify_later": {
+       "enabled": false,
+       "s2": {},
+       "union": {}
+      },
+      "search": {
+       "mode": "real",
+       "degraded": false,
+       "reason": null,
+       "queries_run": 9,
+       "hits": {
+        "entities": 1,
+        "points": 4,
+        "events": 0
+       }
+      },
+      "merge": {
+       "merged_items": 8,
+       "s2_items": 8,
+       "s4_items": 0
+      },
+      "commit": {
+       "payload_produced": true,
+       "entities": 1,
+       "events": 1,
+       "points": 3,
+       "operators": 2,
+       "committed": 3
+      }
+     }
+    },
+    "capture_redactions": 0,
+    "extraction_provider": "deepseek-direct",
+    "sources_attached": 0,
+    "admission": {
+     "stats": {
+      "entities": 2,
+      "admitted": 2,
+      "demoted": 0,
+      "not_typed": 0,
+      "not_declared": 0,
+      "abstained": null,
+      "restored_referenced": 1
+     },
+     "evidence": [],
+     "warnings": [
+      "1 mention(s) typed into a kind the active packs do not declare were RESTORED as nodes because an item in this capture references them (Layer-1: `about_entities \u2286 entities`; dropping them would 422 the session or silently rewrite the S5 fusion decision): acme"
+     ],
+     "applied": true
+    },
+    "connection_dispatch": {
+     "stats": {
+      "entities": 2,
+      "no_candidate": 2,
+      "held": 0,
+      "restatement": 0,
+      "truncated": 0,
+      "cost_usd": 0.0,
+      "bands": {
+       "part_of": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "declared": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "mitigation": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "impl": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 0,
+        "escalated": 0
+       },
+       "nand": {
+        "band": 0,
+        "band_reuse": 0,
+        "choice": 0,
+        "held": 6,
+        "escalated": 0
+       }
+      },
+      "nand": {
+       "pairs": 6,
+       "scope": 0,
+       "jev": 0,
+       "escalated": 0,
+       "held": 6,
+       "contradiction": 0,
+       "baseline_flags": 0,
+       "baseline_misses": 0,
+       "cost_usd": 0.0
+      },
+      "families": {
+       "part_of": 0,
+       "declared": 0,
+       "impl": 0,
+       "mitigation": 0
+      }
+     },
+     "decisions": [],
+     "nand": [
+      {
+       "subject": [
+        "acme",
+        "acme renewal"
+       ],
+       "a": "Acme's renewal terms were fixed: 40,000 pounds a year on a twelve-month term running from the first of April",
+       "b": "Acme's renewal is worth 40,000 pounds a year",
+       "answers_differ": true,
+       "answer_overlap": [
+        "000",
+        "40",
+        "acme's",
+        "pounds",
+        "year"
+       ],
+       "cosine": 0.629,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": false,
+       "verdict": "held",
+       "label": null,
+       "band": "held",
+       "rung": "held",
+       "evidence": "the scope test is inconclusive and the triage returned no label \u2014 reported as unresolved, never as a clean negative",
+       "choice": {}
+      },
+      {
+       "subject": [
+        "acme",
+        "acme renewal"
+       ],
+       "a": "Acme's renewal terms were fixed: 40,000 pounds a year on a twelve-month term running from the first of April",
+       "b": "Acme's renewal term runs for twelve months from the first of April",
+       "answers_differ": true,
+       "answer_overlap": [
+        "acme's",
+        "april",
+        "first",
+        "term"
+       ],
+       "cosine": 0.4903,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": false,
+       "verdict": "held",
+       "label": null,
+       "band": "held",
+       "rung": "held",
+       "evidence": "the scope test is inconclusive and the triage returned no label \u2014 reported as unresolved, never as a clean negative",
+       "choice": {}
+      },
+      {
+       "subject": [
+        "acme",
+        "acme renewal"
+       ],
+       "a": "Acme's renewal terms were fixed: 40,000 pounds a year on a twelve-month term running from the first of April",
+       "b": "The Acme renewal question was believed to be an open commercial detail before the session fixed it",
+       "answers_differ": true,
+       "answer_overlap": [
+        "fixed"
+       ],
+       "cosine": 0.1754,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": false,
+       "verdict": "held",
+       "label": null,
+       "band": "held",
+       "rung": "held",
+       "evidence": "the scope test is inconclusive and the triage returned no label \u2014 reported as unresolved, never as a clean negative",
+       "choice": {}
+      },
+      {
+       "subject": [
+        "acme",
+        "acme renewal"
+       ],
+       "a": "Acme's renewal is worth 40,000 pounds a year",
+       "b": "Acme's renewal term runs for twelve months from the first of April",
+       "answers_differ": true,
+       "answer_overlap": [
+        "acme's"
+       ],
+       "cosine": 0.2673,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": false,
+       "verdict": "held",
+       "label": null,
+       "band": "held",
+       "rung": "held",
+       "evidence": "the scope test is inconclusive and the triage returned no label \u2014 reported as unresolved, never as a clean negative",
+       "choice": {}
+      },
+      {
+       "subject": [
+        "acme",
+        "acme renewal"
+       ],
+       "a": "Acme's renewal is worth 40,000 pounds a year",
+       "b": "The Acme renewal question was believed to be an open commercial detail before the session fixed it",
+       "answers_differ": true,
+       "answer_overlap": [],
+       "cosine": 0.1195,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": false,
+       "verdict": "held",
+       "label": null,
+       "band": "held",
+       "rung": "held",
+       "evidence": "the scope test is inconclusive and the triage returned no label \u2014 reported as unresolved, never as a clean negative",
+       "choice": {}
+      },
+      {
+       "subject": [
+        "acme",
+        "acme renewal"
+       ],
+       "a": "Acme's renewal term runs for twelve months from the first of April",
+       "b": "The Acme renewal question was believed to be an open commercial detail before the session fixed it",
+       "answers_differ": true,
+       "answer_overlap": [],
+       "cosine": 0.1118,
+       "baseline_tau": 0.8,
+       "baseline_would_flag": false,
+       "verdict": "held",
+       "label": null,
+       "band": "held",
+       "rung": "held",
+       "evidence": "the scope test is inconclusive and the triage returned no label \u2014 reported as unresolved, never as a clean negative",
+       "choice": {}
+      }
+     ],
+     "warnings": []
+    },
+    "surfaced": [
+     {
+      "point_id": "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0",
+      "label": "Acme's renewal is worth 40,000 pounds"
+     },
+     {
+      "point_id": "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f",
+      "label": "Acme's renewal term runs for twelve"
+     },
+     {
+      "point_id": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0",
+      "label": "The Acme renewal question was believed"
+     }
+    ],
+    "graph_ops": {
+     "total": 475,
+     "read": 425,
+     "write": 50,
+     "by_phase": {
+      "session_store": {
+       "read": 20,
+       "write": 8,
+       "total": 28
+      },
+      "extraction": {
+       "read": 267,
+       "write": 0,
+       "total": 267
+      },
+      "commit": {
+       "read": 0,
+       "write": 31,
+       "total": 31
+      },
+      "belief": {
+       "read": 138,
+       "write": 11,
+       "total": 149
+      }
+     }
+    }
+   },
+   "wall_s": 8.58,
+   "taxonomy_after": {
+    "Point": 12,
+    "Event": 3,
+    "Subject": 1,
+    "Object": 1,
+    "Source": 2
+   }
+  }
+ ],
+ "taxonomy_series": [
+  {
+   "Point": 5,
+   "Event": 1,
+   "Subject": 1,
+   "Object": 1,
+   "Source": 1
+  },
+  {
+   "Point": 12,
+   "Event": 3,
+   "Subject": 1,
+   "Object": 1,
+   "Source": 2
+  }
+ ],
+ "probes": {
+  "Renewal terms": [
+   {
+    "id": "noop-02_t0",
+    "content": "[user] What are Acme's renewal terms?",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "noop-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 2.0,
+    "snippet": "[user] What are Acme's renewal terms?",
+    "scores": {
+     "fts": 2.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 2.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "pt_4f7b281b5f2f8e0e012a670e79b05f02743b83f69484e3d8fb9d00205651dc",
+    "content": "There was no prior record of Acme's renewal terms before this session established them.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "noop-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 2.0,
+    "snippet": "There was no prior record of Acme's renewal terms before this session established them.",
+    "scores": {
+     "fts": 2.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 2.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "We had no prior record of Acme's renewal terms; the session established them."
+   },
+   {
+    "id": "noop-01_t0",
+    "content": "[user] What are Acme's renewal terms?",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "noop-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 2.0,
+    "snippet": "[user] What are Acme's renewal terms?",
+    "scores": {
+     "fts": 2.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 2.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0",
+    "content": "Acme's renewal is worth 40,000 pounds a year",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231c95249-f60e2be844b5",
+      "related_id": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.194093,
+       "variance": 0.039968,
+       "contested": false,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:47.079955+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "CORRECTS",
+      "operator_id": "",
+      "related_id": "pt_a3b7459c7e16283477fe3aab366d0963df3800129e9fded8bde0deceb2fcfc",
+      "related_kind": "point",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_a3b7459c7e16283477fe3aab366d0963df3800129e9fded8bde0deceb2fcfc",
+       "kind": "point",
+       "status": "superseded",
+       "confidence": null,
+       "variance": null,
+       "contested": false,
+       "created_at": "2026-12-01T13:26:38.790700+00:00"
+      },
+      "family_size": 0,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "noop-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Acme's renewal is worth 40,000 pounds a year",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 1,
+      "total": 1
+     },
+     "contention": 1.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "supersedes": [
+     {
+      "id": "pt_a3b7459c7e16283477fe3aab366d0963df3800129e9fded8bde0deceb2fcfc",
+      "content_snippet": "Acme's renewal is worth 40,000 pounds a year.",
+      "created_at": "2026-12-01T13:26:38.790700+00:00"
+     }
+    ],
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+    "source_turn_id": 1,
+    "span_start": 0,
+    "span_end": 106
+   },
+   {
+    "id": "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f",
+    "content": "Acme's renewal term runs for twelve months from the first of April",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231c95270-638a747466c2",
+      "related_id": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.194093,
+       "variance": 0.039968,
+       "contested": false,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:47.079955+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "CORRECTS",
+      "operator_id": "",
+      "related_id": "pt_03fcca3e59c617116a402326307d5fa921665282d70d4d6292cf5bd75c1c73",
+      "related_kind": "point",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_03fcca3e59c617116a402326307d5fa921665282d70d4d6292cf5bd75c1c73",
+       "kind": "point",
+       "status": "superseded",
+       "confidence": null,
+       "variance": null,
+       "contested": false,
+       "created_at": "2026-12-01T13:26:38.832101+00:00"
+      },
+      "family_size": 0,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "noop-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Acme's renewal term runs for twelve months from the first of April",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 1,
+      "total": 1
+     },
+     "contention": 1.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "supersedes": [
+     {
+      "id": "pt_03fcca3e59c617116a402326307d5fa921665282d70d4d6292cf5bd75c1c73",
+      "content_snippet": "Acme's renewal term runs for twelve months from the first of April.",
+      "created_at": "2026-12-01T13:26:38.832101+00:00"
+     }
+    ],
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+    "source_turn_id": 1,
+    "span_start": 0,
+    "span_end": 106
+   },
+   {
+    "id": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0",
+    "content": "The Acme renewal question was believed to be an open commercial detail before the session fixed it",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231c95249-f60e2be844b5",
+      "related_id": "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:47.011585+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231c95270-638a747466c2",
+      "related_id": "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:47.047777+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "noop-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The Acme renewal question was believed to be an open commercial detail before the session fixed it",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.1941,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 2,
+      "total": 2
+     },
+     "contention": 1.0,
+     "variance": 0.039968,
+     "contested": false,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "We believed the renewal question for Acme was an open commercial detail."
+   },
+   {
+    "id": "noop-02_t1",
+    "content": "[assistant] Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "noop-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "noop-01_t1",
+    "content": "[assistant] Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "noop-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   }
+  ],
+  "Renewal terms \u2014 same note, re-uploaded": [
+   {
+    "id": "noop-02_t0",
+    "content": "[user] What are Acme's renewal terms?",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "noop-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 2.0,
+    "snippet": "[user] What are Acme's renewal terms?",
+    "scores": {
+     "fts": 2.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 2.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "pt_4f7b281b5f2f8e0e012a670e79b05f02743b83f69484e3d8fb9d00205651dc",
+    "content": "There was no prior record of Acme's renewal terms before this session established them.",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "noop-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 2.0,
+    "snippet": "There was no prior record of Acme's renewal terms before this session established them.",
+    "scores": {
+     "fts": 2.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 2.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "We had no prior record of Acme's renewal terms; the session established them."
+   },
+   {
+    "id": "noop-01_t0",
+    "content": "[user] What are Acme's renewal terms?",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "noop-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 2.0,
+    "snippet": "[user] What are Acme's renewal terms?",
+    "scores": {
+     "fts": 2.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 2.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0",
+    "content": "Acme's renewal is worth 40,000 pounds a year",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231c95249-f60e2be844b5",
+      "related_id": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.194093,
+       "variance": 0.039968,
+       "contested": false,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:47.079955+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "CORRECTS",
+      "operator_id": "",
+      "related_id": "pt_a3b7459c7e16283477fe3aab366d0963df3800129e9fded8bde0deceb2fcfc",
+      "related_kind": "point",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_a3b7459c7e16283477fe3aab366d0963df3800129e9fded8bde0deceb2fcfc",
+       "kind": "point",
+       "status": "superseded",
+       "confidence": null,
+       "variance": null,
+       "contested": false,
+       "created_at": "2026-12-01T13:26:38.790700+00:00"
+      },
+      "family_size": 0,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "noop-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Acme's renewal is worth 40,000 pounds a year",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 1,
+      "total": 1
+     },
+     "contention": 1.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "supersedes": [
+     {
+      "id": "pt_a3b7459c7e16283477fe3aab366d0963df3800129e9fded8bde0deceb2fcfc",
+      "content_snippet": "Acme's renewal is worth 40,000 pounds a year.",
+      "created_at": "2026-12-01T13:26:38.790700+00:00"
+     }
+    ],
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+    "source_turn_id": 1,
+    "span_start": 0,
+    "span_end": 106
+   },
+   {
+    "id": "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f",
+    "content": "Acme's renewal term runs for twelve months from the first of April",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231c95270-638a747466c2",
+      "related_id": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0",
+      "related_kind": "statement",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.194093,
+       "variance": 0.039968,
+       "contested": false,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:47.079955+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "CORRECTS",
+      "operator_id": "",
+      "related_id": "pt_03fcca3e59c617116a402326307d5fa921665282d70d4d6292cf5bd75c1c73",
+      "related_kind": "point",
+      "direction": "outgoing",
+      "role": "source",
+      "peer": {
+       "id": "pt_03fcca3e59c617116a402326307d5fa921665282d70d4d6292cf5bd75c1c73",
+       "kind": "point",
+       "status": "superseded",
+       "confidence": null,
+       "variance": null,
+       "contested": false,
+       "created_at": "2026-12-01T13:26:38.832101+00:00"
+      },
+      "family_size": 0,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "noop-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "Acme's renewal term runs for twelve months from the first of April",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.5,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 1,
+      "total": 1
+     },
+     "contention": 1.0,
+     "variance": 0.083333,
+     "contested": true,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "supersedes": [
+     {
+      "id": "pt_03fcca3e59c617116a402326307d5fa921665282d70d4d6292cf5bd75c1c73",
+      "content_snippet": "Acme's renewal term runs for twelve months from the first of April.",
+      "created_at": "2026-12-01T13:26:38.832101+00:00"
+     }
+    ],
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+    "source_turn_id": 1,
+    "span_start": 0,
+    "span_end": 106
+   },
+   {
+    "id": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0",
+    "content": "The Acme renewal question was believed to be an open commercial detail before the session fixed it",
+    "point_kind": "statement",
+    "match_source": "fts",
+    "relationships": [
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231c95249-f60e2be844b5",
+      "related_id": "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:47.011585+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     },
+     {
+      "predicate": "",
+      "mechanism": "NAND",
+      "operator_id": "1a231c95270-638a747466c2",
+      "related_id": "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f",
+      "related_kind": "statement",
+      "direction": "incoming",
+      "role": "target",
+      "peer": {
+       "id": "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f",
+       "kind": "statement",
+       "status": "live",
+       "confidence": 0.5,
+       "variance": 0.083333,
+       "contested": true,
+       "ep_state": "measured",
+       "created_at": "2026-12-01T13:26:47.047777+00:00"
+      },
+      "family_size": 2,
+      "op_created_at": null
+     }
+    ],
+    "topics": [],
+    "summary": "",
+    "sessionId": "noop-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "The Acme renewal question was believed to be an open commercial detail before the session fixed it",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": 0.1941,
+     "ep_state": "measured",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 2,
+      "total": 2
+     },
+     "contention": 1.0,
+     "variance": 0.039968,
+     "contested": false,
+     "has_ep": true,
+     "measured": true,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "live",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509.",
+    "quote": "We believed the renewal question for Acme was an open commercial detail."
+   },
+   {
+    "id": "noop-02_t1",
+    "content": "[assistant] Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "noop-02",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   },
+   {
+    "id": "noop-01_t1",
+    "content": "[assistant] Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+    "point_kind": "event",
+    "match_source": "fts",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "noop-01",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 0.0,
+    "snippet": "[assistant] Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+    "scores": {
+     "fts": 0.0,
+     "vector": null,
+     "structural": null,
+     "rrf": 0.0
+    },
+    "ep": {
+     "confidence_mean": null,
+     "ep_state": "absent",
+     "evidence": {
+      "impl_count": 0,
+      "nand_count": 0,
+      "total": 0
+     },
+     "contention": 0.0,
+     "variance": 0.0,
+     "contested": false,
+     "has_ep": false,
+     "measured": false,
+     "baseline": false,
+     "informed_order": "not_consulted"
+    },
+    "status": "draft",
+    "isClosed": false,
+    "subject_unavailable": "aboutSubject has no reachable producer for Points or Events on this graph, so 'subject' is structurally empty rather than unknown: the capture entity spine writes SUBJECT-kind entities as :Object (#4934), and the document extractor's Subject writer \u2014 on by default since #4938 \u2014 writes document-Source-sourced edges only, which cannot resolve a Point's subject. Tracked producers: #1370, #1509."
+   }
+  ]
+ },
+ "gaps": [],
+ "overview": {
+  "taxonomy": {
+   "Point": 12,
+   "Event": 3,
+   "Subject": 1,
+   "Object": 1,
+   "Source": 2
+  },
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 10,
+   "operators": 2,
+   "gate_total": 0
+  },
+  "structure_check": [],
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 6,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 4,
+    "pack": ""
+   }
+  ],
+  "tags": [],
+  "sources": [
+   {
+    "url": "session:noop-02",
+    "sourceKind": "agentSession",
+    "points": 3
+   },
+   {
+    "url": "session:noop-01",
+    "sourceKind": "agentSession",
+    "points": 3
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 12,
+    "Event": 3,
+    "Subject": 1,
+    "Object": 1,
+    "Source": 2
+   },
+   "total_entities": 19
+  },
+  "stale": {
+   "stale": [],
+   "count": 0,
+   "cutoff": "30 days",
+   "limit": 50
+  },
+  "audit": {
+   "node_count": 12,
+   "edge_count": 4,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 5,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:noop-01",
+       "detail": "Source 'session:noop-01' (backing evidence 'Acme's renewal is worth 40,000 pounds a year') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:noop-01', tier='T0'..'T4') or tortoise_register_source('session:noop-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:noop-01",
+       "detail": "Source 'session:noop-01' (backing evidence 'Acme's renewal term runs for twelve months from the first of April') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:noop-01', tier='T0'..'T4') or tortoise_register_source('session:noop-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:noop-02",
+       "detail": "Source 'session:noop-02' (backing evidence 'Acme's renewal is worth 40,000 pounds a year') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:noop-02', tier='T0'..'T4') or tortoise_register_source('session:noop-02', kind, tier=...)"
+      },
+      {
+       "node_id": "session:noop-02",
+       "detail": "Source 'session:noop-02' (backing evidence 'Acme's renewal term runs for twelve months from the first of April') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:noop-02', tier='T0'..'T4') or tortoise_register_source('session:noop-02', kind, tier=...)"
+      },
+      {
+       "node_id": "session:noop-02",
+       "detail": "Source 'session:noop-02' (backing evidence 'The Acme renewal question was believed to be an open commercial detail before the session fixed it') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:noop-02', tier='T0'..'T4') or tortoise_register_source('session:noop-02', kind, tier=...)"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 5,
+    "high": 0,
+    "medium": 5,
+    "low": 0,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "dream_health": {
+   "alarm_verdict": false,
+   "alarm_reason": "ok",
+   "stale_backlog": 0,
+   "last_pass_at": "2026-12-01T13:26:47.645009+00:00",
+   "last_pass_output": 3,
+   "last_belief_write_count": 3,
+   "no_op_reason": null,
+   "coverage_pct": 1.0,
+   "failure_rate": 0.0,
+   "operator_counts": 2,
+   "per_mode_counts": {
+    "local": 2
+   },
+   "region_attempts": {},
+   "warm_skipped_updates": 0,
+   "propagation": {
+    "graph_live_claims": 6,
+    "ep_reachable_claims": 3,
+    "belief_present": 3,
+    "no_belief": 0,
+    "belief_coverage_pct": 1.0,
+    "stamped": 6,
+    "operator_less_claims": 3,
+    "unclassified_claims": 0,
+    "unavailable": null,
+    "last_pass": {
+     "mode": "local",
+     "max_hops": 2,
+     "affected": 3,
+     "window_reachable": 3,
+     "graph_ep_reachable": 3
+    },
+    "last_pass_reason": null
+   }
+  }
+ },
+ "overview_sections": {
+  "topics": {
+   "error": "ValueError: graph_overview(section='topics') requires entity_id= \u2014 name the entity whose topics to read"
+  },
+  "sources": [
+   {
+    "url": "session:noop-02",
+    "sourceKind": "agentSession",
+    "points": 3
+   },
+   {
+    "url": "session:noop-01",
+    "sourceKind": "agentSession",
+    "points": 3
+   }
+  ],
+  "namespaces": [
+   {
+    "namespace": "agent-ops",
+    "name": "Agent Operations",
+    "kind_count": 4
+   },
+   {
+    "namespace": "dev",
+    "name": "Development",
+    "kind_count": 32
+   },
+   {
+    "namespace": "portfolio",
+    "name": "Investment Portfolio Manager",
+    "kind_count": 6
+   },
+   {
+    "namespace": "marketing",
+    "name": "Marketing",
+    "kind_count": 11
+   },
+   {
+    "namespace": "product-strategy",
+    "name": "Product Strategy",
+    "kind_count": 21
+   },
+   {
+    "namespace": "pm",
+    "name": "Project Management",
+    "kind_count": 18
+   },
+   {
+    "namespace": "venture",
+    "name": "Venture",
+    "kind_count": 17
+   }
+  ],
+  "audit": {
+   "node_count": 12,
+   "edge_count": 4,
+   "checks": [
+    {
+     "id": "missing_sourceKind_source",
+     "severity": "medium",
+     "count": 5,
+     "legacy": false,
+     "capped": false,
+     "samples": [
+      {
+       "node_id": "session:noop-01",
+       "detail": "Source 'session:noop-01' (backing evidence 'Acme's renewal is worth 40,000 pounds a year') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:noop-01', tier='T0'..'T4') or tortoise_register_source('session:noop-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:noop-01",
+       "detail": "Source 'session:noop-01' (backing evidence 'Acme's renewal term runs for twelve months from the first of April') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:noop-01', tier='T0'..'T4') or tortoise_register_source('session:noop-01', kind, tier=...)"
+      },
+      {
+       "node_id": "session:noop-02",
+       "detail": "Source 'session:noop-02' (backing evidence 'Acme's renewal is worth 40,000 pounds a year') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:noop-02', tier='T0'..'T4') or tortoise_register_source('session:noop-02', kind, tier=...)"
+      },
+      {
+       "node_id": "session:noop-02",
+       "detail": "Source 'session:noop-02' (backing evidence 'Acme's renewal term runs for twelve months from the first of April') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:noop-02', tier='T0'..'T4') or tortoise_register_source('session:noop-02', kind, tier=...)"
+      },
+      {
+       "node_id": "session:noop-02",
+       "detail": "Source 'session:noop-02' (backing evidence 'The Acme renewal question was believed to be an open commercial detail before the session fixed it') resolves to a NEUTRAL tier (no explicit credibilityTier / tier-form or registry-tiered sourceKind)",
+       "fix": "tier the source: tortoise_manage_source_trust('session:noop-02', tier='T0'..'T4') or tortoise_register_source('session:noop-02', kind, tier=...)"
+      }
+     ]
+    }
+   ],
+   "summary": {
+    "total_issues": 5,
+    "high": 0,
+    "medium": 5,
+    "low": 0,
+    "clean": false
+   },
+   "exit_code": 1
+  },
+  "taxonomy": {
+   "Point": 12,
+   "Event": 3,
+   "Subject": 1,
+   "Object": 1,
+   "Source": 2
+  },
+  "pointkinds": [
+   {
+    "kind": "statement",
+    "count": 6,
+    "pack": ""
+   },
+   {
+    "kind": "event",
+    "count": 4,
+    "pack": ""
+   }
+  ],
+  "structure": {
+   "gate0_jtbds": 0,
+   "gate1_use_cases": 0,
+   "gate2_user_journeys": 0,
+   "gate3_workflows": 0,
+   "gate4_requirements": 0,
+   "total": 10,
+   "operators": 2,
+   "gate_total": 0
+  },
+  "status": {
+   "connected": true,
+   "counts": {
+    "Point": 12,
+    "Event": 3,
+    "Subject": 1,
+    "Object": 1,
+    "Source": 2
+   },
+   "total_entities": 19
+  }
+ },
+ "vocabulary_source": {
+  "core_kinds": 21,
+  "packs_available": {
+   "objectKinds": 41,
+   "eventKinds": 19,
+   "pointKinds": 10,
+   "documentKinds": 12,
+   "actionKinds": 0
+  },
+  "total": 62
+ },
+ "kind_vocabulary": [
+  "object:core:Problem",
+  "object:core:Project",
+  "object:core:WorkItem",
+  "object:core:agent",
+  "object:core:agreement",
+  "object:core:goal",
+  "object:core:other",
+  "object:core:plan",
+  "object:core:skill",
+  "object:core:standard",
+  "object:core:strategy",
+  "object:core:tag",
+  "object:core:target",
+  "object:core:tool",
+  "object:core:user",
+  "object:core:workflow",
+  "subject:core:legalPerson",
+  "subject:core:naturalPerson",
+  "subject:core:organization",
+  "subject:core:role",
+  "subject:core:team",
+  "object:agent-ops:rule",
+  "object:dev:epic",
+  "object:dev:issue",
+  "object:dev:code",
+  "object:dev:api",
+  "object:dev:database",
+  "object:dev:software",
+  "object:dev:infrastructure",
+  "object:dev:indicator",
+  "object:dev:theme",
+  "object:dev:pullRequest",
+  "object:dev:bug",
+  "object:dev:incident",
+  "object:portfolio:mandate",
+  "object:portfolio:allocationTarget",
+  "object:marketing:campaign",
+  "object:marketing:content",
+  "object:marketing:channel",
+  "object:marketing:audience",
+  "object:marketing:keyword",
+  "object:marketing:competitorContent",
+  "object:product-strategy:product",
+  "object:product-strategy:feature",
+  "object:product-strategy:customer",
+  "object:product-strategy:competitor",
+  "object:product-strategy:customerSegment",
+  "object:product-strategy:market",
+  "object:product-strategy:requirement",
+  "object:product-strategy:architecture",
+  "object:product-strategy:customerProblem",
+  "object:pm:issue",
+  "object:pm:sprint",
+  "object:pm:kanbanBoard",
+  "object:pm:card",
+  "object:venture:investment",
+  "object:venture:program",
+  "object:venture:asset",
+  "object:venture:fundingAgreement",
+  "object:venture:tranche",
+  "object:venture:condition",
+  "object:venture:actionItem"
+ ],
+ "scans": {
+  "object:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Problem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:Project": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:WorkItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 1,
+   "rows": [
+    {
+     "id": "1a231c931bc-63810db819cd",
+     "content": "Acme renewal",
+     "point_kind": "core:agreement",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "Acme renewal",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     },
+     "status": "live"
+    }
+   ]
+  },
+  "subject:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:agreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:goal": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:other": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:plan": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:skill": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:standard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:strategy": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tag": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:target": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:tool": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:user": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:workflow": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:legalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:naturalPerson": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 1,
+   "rows": [
+    {
+     "id": "1a231c931b1-c311c5d039ad",
+     "content": "Acme",
+     "point_kind": "core:organization",
+     "match_source": "structural",
+     "relationships": [],
+     "topics": [],
+     "summary": "",
+     "sessionId": "",
+     "eventId": "",
+     "sourcePath": "",
+     "similarity": 1.0,
+     "snippet": "Acme",
+     "scores": {
+      "fts": null,
+      "vector": null,
+      "structural": 1.0,
+      "rrf": 1.0
+     }
+    }
+   ]
+  },
+  "event:core:organization": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:role": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:core:team": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:agent-ops:rule": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:epic": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:code": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:api": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:database": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:software": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:infrastructure": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:indicator": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:theme": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:pullRequest": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:bug": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:dev:incident": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:mandate": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:portfolio:allocationTarget": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:campaign": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:content": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:channel": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:audience": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:keyword": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:marketing:competitorContent": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:product": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:feature": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customer": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:competitor": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerSegment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:market": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:requirement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:architecture": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:product-strategy:customerProblem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:issue": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:sprint": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:kanbanBoard": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:pm:card": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:investment": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:program": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:asset": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:fundingAgreement": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:tranche": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:condition": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "object:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "subject:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  },
+  "event:venture:actionItem": {
+   "ok": true,
+   "error": null,
+   "count": 0,
+   "rows": []
+  }
+ },
+ "entities": [
+  {
+   "id": "1a231c931bc-63810db819cd",
+   "kind": "core:agreement",
+   "layer": "object",
+   "name": "Acme renewal",
+   "row": {
+    "id": "1a231c931bc-63810db819cd",
+    "content": "Acme renewal",
+    "point_kind": "core:agreement",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "Acme renewal",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    },
+    "status": "live"
+   }
+  },
+  {
+   "id": "1a231c931b1-c311c5d039ad",
+   "kind": "core:organization",
+   "layer": "subject",
+   "name": "Acme",
+   "row": {
+    "id": "1a231c931b1-c311c5d039ad",
+    "content": "Acme",
+    "point_kind": "core:organization",
+    "match_source": "structural",
+    "relationships": [],
+    "topics": [],
+    "summary": "",
+    "sessionId": "",
+    "eventId": "",
+    "sourcePath": "",
+    "similarity": 1.0,
+    "snippet": "Acme",
+    "scores": {
+     "fts": null,
+     "vector": null,
+     "structural": 1.0,
+     "rrf": 1.0
+    }
+   }
+  }
+ ],
+ "neighbours": {
+  "1a231c931bc-63810db819cd": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "acme renewal",
+     "createdAt": "2026-12-01T13:26:38.780203+00:00",
+     "id": "1a231c931bc-63810db819cd",
+     "is_episodic": false,
+     "name": "Acme renewal",
+     "objectKind": "core:agreement",
+     "title": ""
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "acme renewal",
+      "createdAt": "2026-12-01T13:26:38.780203+00:00",
+      "id": "1a231c931bc-63810db819cd",
+      "is_episodic": false,
+      "name": "Acme renewal",
+      "objectKind": "core:agreement",
+      "title": "",
+      "type": "Object"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "pt_4f7b281b5f2f8e0e012a670e79b05f02743b83f69484e3d8fb9d00205651dc",
+        "content": "There was no prior record of Acme's renewal terms before this session established them.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:26:38.865800+00:00",
+        "updatedAt": "2026-12-01T13:26:38.999052+00:00",
+        "ingested_at": "2026-12-01T13:26:32.573866+00:00",
+        "lastDreamedAt": "2026-12-01T13:26:38.999052+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:noop-01",
+          "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd"
+         ]
+        ],
+        "session_id": "noop-01",
+        "extractedFrom": "session:noop-01",
+        "quote": "We had no prior record of Acme's renewal terms; the session established them.",
+        "search_keys": "no prior record Acme renewal terms newly established",
+        "is_episodic": false,
+        "content_hash": "4f7b281b5f2f8e0e012a670e79b05f02743b83f69484e3d8fb9d00205651dc46",
+        "eventId": "ev_9e09f7135e7a569471dddbff9a546b7b93884bdc67c27707e0e2b12ce6563a",
+        "source_session": "noop-01",
+        "source_harness": "unknown",
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_4f7b281b5f2f8e0e012a670e79b05f02743b83f69484e3d8fb9d00205651dc",
+        "_to": "1a231c931bc-63810db819cd"
+       },
+       {
+        "id": "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0",
+        "content": "Acme's renewal is worth 40,000 pounds a year",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:26:47.011585+00:00",
+        "updatedAt": "2026-12-01T13:26:47.591357+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:26:47.591357+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:noop-02",
+          "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd"
+         ]
+        ],
+        "session_id": "noop-02",
+        "extractedFrom": "session:noop-02",
+        "quote": "Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+        "search_keys": "Acme renewal value 40,000 pounds a year renewal worth annual renewal value",
+        "source_turn_id": 1,
+        "span_start": 0,
+        "span_end": 106,
+        "is_episodic": false,
+        "content_hash": "ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0a2",
+        "eventId": "ev_cf0e5a9f36100ad8f9a310d6a2e0bc1d82fb33d2d60ae76488adfd64aec884",
+        "source_session": "noop-02",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:39.066343+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0",
+        "_to": "1a231c931bc-63810db819cd"
+       },
+       {
+        "id": "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f",
+        "content": "Acme's renewal term runs for twelve months from the first of April",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:26:47.047777+00:00",
+        "updatedAt": "2026-12-01T13:26:47.591357+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:26:47.591357+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:noop-02",
+          "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd"
+         ]
+        ],
+        "session_id": "noop-02",
+        "extractedFrom": "session:noop-02",
+        "quote": "Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+        "search_keys": "Acme renewal term twelve months first of April renewal start date",
+        "source_turn_id": 1,
+        "span_start": 0,
+        "span_end": 106,
+        "is_episodic": false,
+        "content_hash": "61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f93",
+        "eventId": "ev_cf0e5a9f36100ad8f9a310d6a2e0bc1d82fb33d2d60ae76488adfd64aec884",
+        "source_session": "noop-02",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:39.066343+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f",
+        "_to": "1a231c931bc-63810db819cd"
+       },
+       {
+        "id": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0",
+        "content": "The Acme renewal question was believed to be an open commercial detail before the session fixed it",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:26:47.079955+00:00",
+        "updatedAt": "2026-12-01T13:26:47.591357+00:00",
+        "ep_beta": 2.34815420146267,
+        "lastDreamedAt": "2026-12-01T13:26:47.591357+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:noop-02",
+          "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd"
+         ]
+        ],
+        "session_id": "noop-02",
+        "extractedFrom": "session:noop-02",
+        "quote": "We believed the renewal question for Acme was an open commercial detail.",
+        "search_keys": "open commercial detail Acme renewal question unresolved renewal",
+        "is_episodic": false,
+        "content_hash": "34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0f9",
+        "eventId": "ev_cf0e5a9f36100ad8f9a310d6a2e0bc1d82fb33d2d60ae76488adfd64aec884",
+        "source_session": "noop-02",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:39.066343+00:00",
+        "confidence": 0.194092761994314,
+        "posterior_alpha": 0.565523813482896,
+        "posterior_beta": 2.34815420146267,
+        "ep_alpha": 0.565523813482896,
+        "type": "Point",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0",
+        "_to": "1a231c931bc-63810db819cd"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [
+       {
+        "id": "1a231c931b1-c311c5d039ad",
+        "name": "Acme",
+        "subjectKind": "core:organization",
+        "createdAt": "2026-12-01T13:26:38.769894+00:00",
+        "canonical_name": "acme",
+        "is_episodic": false,
+        "type": "Subject",
+        "_relationship": "related",
+        "_idx": null,
+        "_from": "1a231c931bc-63810db819cd",
+        "_to": "1a231c931b1-c311c5d039ad"
+       }
+      ],
+      "objects": []
+     }
+    }
+   }
+  },
+  "1a231c931b1-c311c5d039ad": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "canonical_name": "acme",
+     "createdAt": "2026-12-01T13:26:38.769894+00:00",
+     "id": "1a231c931b1-c311c5d039ad",
+     "is_episodic": false,
+     "name": "Acme",
+     "subjectKind": "core:organization"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "canonical_name": "acme",
+      "createdAt": "2026-12-01T13:26:38.769894+00:00",
+      "id": "1a231c931b1-c311c5d039ad",
+      "is_episodic": false,
+      "name": "Acme",
+      "subjectKind": "core:organization",
+      "type": "Subject"
+     },
+     "connected": {
+      "points": [],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c931bc-63810db819cd",
+        "name": "Acme renewal",
+        "objectKind": "core:agreement",
+        "createdAt": "2026-12-01T13:26:38.780203+00:00",
+        "title": "",
+        "canonical_name": "acme renewal",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "related",
+        "_idx": null,
+        "_from": "1a231c931bc-63810db819cd",
+        "_to": "1a231c931b1-c311c5d039ad"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_a3b7459c7e16283477fe3aab366d0963df3800129e9fded8bde0deceb2fcfc": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "Acme's renewal is worth 40,000 pounds a year.",
+     "content_hash": "a3b7459c7e16283477fe3aab366d0963df3800129e9fded8bde0deceb2fcfcd7",
+     "createdAt": "2026-12-01T13:26:38.790700+00:00",
+     "eventId": "ev_9e09f7135e7a569471dddbff9a546b7b93884bdc67c27707e0e2b12ce6563a",
+     "expiredAt": "2026-12-01T13:26:47.188143+00:00",
+     "extractedFrom": "session:noop-01",
+     "id": "pt_a3b7459c7e16283477fe3aab366d0963df3800129e9fded8bde0deceb2fcfc",
+     "ingested_at": "2026-12-01T13:26:32.573866+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:26:38.999052+00:00",
+     "outdated": true,
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+     "search_keys": "Acme renewal value 40,000 pounds a year renewal price annual contract value",
+     "session_id": "noop-01",
+     "sourceVersionTransit": [
+      [
+       "session:noop-01",
+       "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "noop-01",
+     "source_turn_id": 1,
+     "span_end": 106,
+     "span_start": 0,
+     "status": "superseded",
+     "updatedAt": "2026-12-01T13:26:47.188143+00:00",
+     "validTo": "2026-12-01T13:26:47.011585+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "Acme's renewal is worth 40,000 pounds a year.",
+      "content_hash": "a3b7459c7e16283477fe3aab366d0963df3800129e9fded8bde0deceb2fcfcd7",
+      "createdAt": "2026-12-01T13:26:38.790700+00:00",
+      "eventId": "ev_9e09f7135e7a569471dddbff9a546b7b93884bdc67c27707e0e2b12ce6563a",
+      "expiredAt": "2026-12-01T13:26:47.188143+00:00",
+      "extractedFrom": "session:noop-01",
+      "id": "pt_a3b7459c7e16283477fe3aab366d0963df3800129e9fded8bde0deceb2fcfc",
+      "ingested_at": "2026-12-01T13:26:32.573866+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:26:38.999052+00:00",
+      "outdated": true,
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+      "search_keys": "Acme renewal value 40,000 pounds a year renewal price annual contract value",
+      "session_id": "noop-01",
+      "sourceVersionTransit": [
+       [
+        "session:noop-01",
+        "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "noop-01",
+      "source_turn_id": 1,
+      "span_end": 106,
+      "span_start": 0,
+      "status": "superseded",
+      "updatedAt": "2026-12-01T13:26:47.188143+00:00",
+      "validTo": "2026-12-01T13:26:47.011585+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "noop-01",
+        "created_at": "2026-12-01T13:26:32.573866+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "noop-01",
+        "_to": "pt_a3b7459c7e16283477fe3aab366d0963df3800129e9fded8bde0deceb2fcfc"
+       },
+       {
+        "id": "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0",
+        "content": "Acme's renewal is worth 40,000 pounds a year",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:26:47.011585+00:00",
+        "updatedAt": "2026-12-01T13:26:47.591357+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:26:47.591357+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:noop-02",
+          "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd"
+         ]
+        ],
+        "session_id": "noop-02",
+        "extractedFrom": "session:noop-02",
+        "quote": "Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+        "search_keys": "Acme renewal value 40,000 pounds a year renewal worth annual renewal value",
+        "source_turn_id": 1,
+        "span_start": 0,
+        "span_end": 106,
+        "is_episodic": false,
+        "content_hash": "ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0a2",
+        "eventId": "ev_cf0e5a9f36100ad8f9a310d6a2e0bc1d82fb33d2d60ae76488adfd64aec884",
+        "source_session": "noop-02",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:39.066343+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "CORRECTS",
+        "_idx": null,
+        "_from": "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0",
+        "_to": "pt_a3b7459c7e16283477fe3aab366d0963df3800129e9fded8bde0deceb2fcfc"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_03fcca3e59c617116a402326307d5fa921665282d70d4d6292cf5bd75c1c73": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "Acme's renewal term runs for twelve months from the first of April.",
+     "content_hash": "03fcca3e59c617116a402326307d5fa921665282d70d4d6292cf5bd75c1c7397",
+     "createdAt": "2026-12-01T13:26:38.832101+00:00",
+     "eventId": "ev_9e09f7135e7a569471dddbff9a546b7b93884bdc67c27707e0e2b12ce6563a",
+     "expiredAt": "2026-12-01T13:26:47.250717+00:00",
+     "extractedFrom": "session:noop-01",
+     "id": "pt_03fcca3e59c617116a402326307d5fa921665282d70d4d6292cf5bd75c1c73",
+     "ingested_at": "2026-12-01T13:26:32.573866+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:26:38.999052+00:00",
+     "outdated": true,
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+     "search_keys": "Acme renewal term twelve months first of April renewal start date",
+     "session_id": "noop-01",
+     "sourceVersionTransit": [
+      [
+       "session:noop-01",
+       "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "noop-01",
+     "source_turn_id": 1,
+     "span_end": 106,
+     "span_start": 0,
+     "status": "superseded",
+     "updatedAt": "2026-12-01T13:26:47.250717+00:00",
+     "validTo": "2026-12-01T13:26:47.047777+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "Acme's renewal term runs for twelve months from the first of April.",
+      "content_hash": "03fcca3e59c617116a402326307d5fa921665282d70d4d6292cf5bd75c1c7397",
+      "createdAt": "2026-12-01T13:26:38.832101+00:00",
+      "eventId": "ev_9e09f7135e7a569471dddbff9a546b7b93884bdc67c27707e0e2b12ce6563a",
+      "expiredAt": "2026-12-01T13:26:47.250717+00:00",
+      "extractedFrom": "session:noop-01",
+      "id": "pt_03fcca3e59c617116a402326307d5fa921665282d70d4d6292cf5bd75c1c73",
+      "ingested_at": "2026-12-01T13:26:32.573866+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:26:38.999052+00:00",
+      "outdated": true,
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+      "search_keys": "Acme renewal term twelve months first of April renewal start date",
+      "session_id": "noop-01",
+      "sourceVersionTransit": [
+       [
+        "session:noop-01",
+        "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "noop-01",
+      "source_turn_id": 1,
+      "span_end": 106,
+      "span_start": 0,
+      "status": "superseded",
+      "updatedAt": "2026-12-01T13:26:47.250717+00:00",
+      "validTo": "2026-12-01T13:26:47.047777+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "id": "noop-01",
+        "created_at": "2026-12-01T13:26:32.573866+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "noop-01",
+        "_to": "pt_03fcca3e59c617116a402326307d5fa921665282d70d4d6292cf5bd75c1c73"
+       },
+       {
+        "id": "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f",
+        "content": "Acme's renewal term runs for twelve months from the first of April",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "live",
+        "createdAt": "2026-12-01T13:26:47.047777+00:00",
+        "updatedAt": "2026-12-01T13:26:47.591357+00:00",
+        "ep_beta": 1.0,
+        "lastDreamedAt": "2026-12-01T13:26:47.591357+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:noop-02",
+          "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd"
+         ]
+        ],
+        "session_id": "noop-02",
+        "extractedFrom": "session:noop-02",
+        "quote": "Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+        "search_keys": "Acme renewal term twelve months first of April renewal start date",
+        "source_turn_id": 1,
+        "span_start": 0,
+        "span_end": 106,
+        "is_episodic": false,
+        "content_hash": "61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f93",
+        "eventId": "ev_cf0e5a9f36100ad8f9a310d6a2e0bc1d82fb33d2d60ae76488adfd64aec884",
+        "source_session": "noop-02",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:39.066343+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "ep_alpha": 1.0,
+        "type": "Point",
+        "_relationship": "CORRECTS",
+        "_idx": null,
+        "_from": "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f",
+        "_to": "pt_03fcca3e59c617116a402326307d5fa921665282d70d4d6292cf5bd75c1c73"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": []
+     }
+    }
+   }
+  },
+  "pt_4f7b281b5f2f8e0e012a670e79b05f02743b83f69484e3d8fb9d00205651dc": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "content": "There was no prior record of Acme's renewal terms before this session established them.",
+     "content_hash": "4f7b281b5f2f8e0e012a670e79b05f02743b83f69484e3d8fb9d00205651dc46",
+     "createdAt": "2026-12-01T13:26:38.865800+00:00",
+     "eventId": "ev_9e09f7135e7a569471dddbff9a546b7b93884bdc67c27707e0e2b12ce6563a",
+     "extractedFrom": "session:noop-01",
+     "id": "pt_4f7b281b5f2f8e0e012a670e79b05f02743b83f69484e3d8fb9d00205651dc",
+     "ingested_at": "2026-12-01T13:26:32.573866+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:26:38.999052+00:00",
+     "pointKind": "statement",
+     "quote": "We had no prior record of Acme's renewal terms; the session established them.",
+     "search_keys": "no prior record Acme renewal terms newly established",
+     "session_id": "noop-01",
+     "sourceVersionTransit": [
+      [
+       "session:noop-01",
+       "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "noop-01",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:26:38.999052+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "content": "There was no prior record of Acme's renewal terms before this session established them.",
+      "content_hash": "4f7b281b5f2f8e0e012a670e79b05f02743b83f69484e3d8fb9d00205651dc46",
+      "createdAt": "2026-12-01T13:26:38.865800+00:00",
+      "eventId": "ev_9e09f7135e7a569471dddbff9a546b7b93884bdc67c27707e0e2b12ce6563a",
+      "extractedFrom": "session:noop-01",
+      "id": "pt_4f7b281b5f2f8e0e012a670e79b05f02743b83f69484e3d8fb9d00205651dc",
+      "ingested_at": "2026-12-01T13:26:32.573866+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:26:38.999052+00:00",
+      "pointKind": "statement",
+      "quote": "We had no prior record of Acme's renewal terms; the session established them.",
+      "search_keys": "no prior record Acme renewal terms newly established",
+      "session_id": "noop-01",
+      "sourceVersionTransit": [
+       [
+        "session:noop-01",
+        "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "noop-01",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:26:38.999052+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:noop-01",
+        "sourceKind": "agentSession",
+        "title": "session:noop-01",
+        "canonicalUrl": "session:noop-01",
+        "urlAliases": [
+         "session:noop-01"
+        ],
+        "contentHash": "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd",
+        "ingestedAt": "2026-12-01T13:26:32.573866+00:00",
+        "is_episodic": true,
+        "sessionId": "noop-01",
+        "capturedAt": "2026-12-01T13:26:32.573866+00:00",
+        "updatedAt": "2026-12-01T13:26:32.573866+00:00",
+        "summary": "session capture topics: acme, renewal, april, months, pounds, runs",
+        "topics": [
+         "acme",
+         "renewal",
+         "april",
+         "months",
+         "pounds",
+         "runs"
+        ],
+        "_searchText": "acme, renewal, april, months, pounds, runs",
+        "eventId": "ev_9e09f7135e7a569471dddbff9a546b7b93884bdc67c27707e0e2b12ce6563a",
+        "id": "session:noop-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_4f7b281b5f2f8e0e012a670e79b05f02743b83f69484e3d8fb9d00205651dc",
+        "_to": "session:noop-01"
+       },
+       {
+        "id": "noop-01",
+        "created_at": "2026-12-01T13:26:32.573866+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "noop-01",
+        "_to": "pt_4f7b281b5f2f8e0e012a670e79b05f02743b83f69484e3d8fb9d00205651dc"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c931bc-63810db819cd",
+        "name": "Acme renewal",
+        "objectKind": "core:agreement",
+        "createdAt": "2026-12-01T13:26:38.780203+00:00",
+        "title": "",
+        "canonical_name": "acme renewal",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_4f7b281b5f2f8e0e012a670e79b05f02743b83f69484e3d8fb9d00205651dc",
+        "_to": "1a231c931bc-63810db819cd"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "Acme's renewal is worth 40,000 pounds a year",
+     "content_hash": "ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0a2",
+     "createdAt": "2026-12-01T13:26:47.011585+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_cf0e5a9f36100ad8f9a310d6a2e0bc1d82fb33d2d60ae76488adfd64aec884",
+     "extractedFrom": "session:noop-02",
+     "id": "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0",
+     "ingested_at": "2026-12-01T13:26:39.066343+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:26:47.591357+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+     "search_keys": "Acme renewal value 40,000 pounds a year renewal worth annual renewal value",
+     "session_id": "noop-02",
+     "sourceVersionTransit": [
+      [
+       "session:noop-02",
+       "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "noop-02",
+     "source_turn_id": 1,
+     "span_end": 106,
+     "span_start": 0,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:26:47.591357+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "Acme's renewal is worth 40,000 pounds a year",
+      "content_hash": "ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0a2",
+      "createdAt": "2026-12-01T13:26:47.011585+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_cf0e5a9f36100ad8f9a310d6a2e0bc1d82fb33d2d60ae76488adfd64aec884",
+      "extractedFrom": "session:noop-02",
+      "id": "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0",
+      "ingested_at": "2026-12-01T13:26:39.066343+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:26:47.591357+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+      "search_keys": "Acme renewal value 40,000 pounds a year renewal worth annual renewal value",
+      "session_id": "noop-02",
+      "sourceVersionTransit": [
+       [
+        "session:noop-02",
+        "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "noop-02",
+      "source_turn_id": 1,
+      "span_end": 106,
+      "span_start": 0,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:26:47.591357+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:noop-01",
+        "sourceKind": "agentSession",
+        "title": "session:noop-01",
+        "canonicalUrl": "session:noop-01",
+        "urlAliases": [
+         "session:noop-01"
+        ],
+        "contentHash": "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd",
+        "ingestedAt": "2026-12-01T13:26:32.573866+00:00",
+        "is_episodic": true,
+        "sessionId": "noop-01",
+        "capturedAt": "2026-12-01T13:26:32.573866+00:00",
+        "updatedAt": "2026-12-01T13:26:32.573866+00:00",
+        "summary": "session capture topics: acme, renewal, april, months, pounds, runs",
+        "topics": [
+         "acme",
+         "renewal",
+         "april",
+         "months",
+         "pounds",
+         "runs"
+        ],
+        "_searchText": "acme, renewal, april, months, pounds, runs",
+        "eventId": "ev_9e09f7135e7a569471dddbff9a546b7b93884bdc67c27707e0e2b12ce6563a",
+        "id": "session:noop-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0",
+        "_to": "session:noop-01"
+       },
+       {
+        "id": "pt_a3b7459c7e16283477fe3aab366d0963df3800129e9fded8bde0deceb2fcfc",
+        "content": "Acme's renewal is worth 40,000 pounds a year.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "superseded",
+        "createdAt": "2026-12-01T13:26:38.790700+00:00",
+        "updatedAt": "2026-12-01T13:26:47.188143+00:00",
+        "ingested_at": "2026-12-01T13:26:32.573866+00:00",
+        "lastDreamedAt": "2026-12-01T13:26:38.999052+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:noop-01",
+          "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd"
+         ]
+        ],
+        "session_id": "noop-01",
+        "extractedFrom": "session:noop-01",
+        "quote": "Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+        "search_keys": "Acme renewal value 40,000 pounds a year renewal price annual contract value",
+        "source_turn_id": 1,
+        "span_start": 0,
+        "span_end": 106,
+        "is_episodic": false,
+        "content_hash": "a3b7459c7e16283477fe3aab366d0963df3800129e9fded8bde0deceb2fcfcd7",
+        "eventId": "ev_9e09f7135e7a569471dddbff9a546b7b93884bdc67c27707e0e2b12ce6563a",
+        "source_session": "noop-01",
+        "source_harness": "unknown",
+        "outdated": true,
+        "validTo": "2026-12-01T13:26:47.011585+00:00",
+        "expiredAt": "2026-12-01T13:26:47.188143+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "type": "Point",
+        "_relationship": "CORRECTS",
+        "_idx": null,
+        "_from": "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0",
+        "_to": "pt_a3b7459c7e16283477fe3aab366d0963df3800129e9fded8bde0deceb2fcfc"
+       },
+       {
+        "url": "session:noop-02",
+        "sourceKind": "agentSession",
+        "title": "session:noop-02",
+        "canonicalUrl": "session:noop-02",
+        "urlAliases": [
+         "session:noop-02"
+        ],
+        "contentHash": "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd",
+        "ingestedAt": "2026-12-01T13:26:39.066343+00:00",
+        "is_episodic": true,
+        "sessionId": "noop-02",
+        "capturedAt": "2026-12-01T13:26:39.066343+00:00",
+        "updatedAt": "2026-12-01T13:26:39.066343+00:00",
+        "summary": "session capture topics: acme, renewal, april, months, pounds, runs",
+        "topics": [
+         "acme",
+         "renewal",
+         "april",
+         "months",
+         "pounds",
+         "runs"
+        ],
+        "_searchText": "acme, renewal, april, months, pounds, runs",
+        "eventId": "ev_cf0e5a9f36100ad8f9a310d6a2e0bc1d82fb33d2d60ae76488adfd64aec884",
+        "id": "session:noop-02",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0",
+        "_to": "session:noop-02"
+       },
+       {
+        "id": "1a231c95249-f60e2be844b5",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_cf0e5a9f36100ad8f9a310d6a2e0bc1d82fb33d2d60ae76488adfd64aec884",
+        "source_session": "noop-02",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:39.066343+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0",
+        "_to": "1a231c95249-f60e2be844b5"
+       },
+       {
+        "id": "noop-02",
+        "created_at": "2026-12-01T13:26:39.066343+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "noop-02",
+        "_to": "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c931bc-63810db819cd",
+        "name": "Acme renewal",
+        "objectKind": "core:agreement",
+        "createdAt": "2026-12-01T13:26:38.780203+00:00",
+        "title": "",
+        "canonical_name": "acme renewal",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0",
+        "_to": "1a231c931bc-63810db819cd"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.5,
+     "content": "Acme's renewal term runs for twelve months from the first of April",
+     "content_hash": "61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f93",
+     "createdAt": "2026-12-01T13:26:47.047777+00:00",
+     "ep_alpha": 1.0,
+     "ep_beta": 1.0,
+     "eventId": "ev_cf0e5a9f36100ad8f9a310d6a2e0bc1d82fb33d2d60ae76488adfd64aec884",
+     "extractedFrom": "session:noop-02",
+     "id": "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f",
+     "ingested_at": "2026-12-01T13:26:39.066343+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:26:47.591357+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 1.0,
+     "posterior_beta": 1.0,
+     "quote": "Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+     "search_keys": "Acme renewal term twelve months first of April renewal start date",
+     "session_id": "noop-02",
+     "sourceVersionTransit": [
+      [
+       "session:noop-02",
+       "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "noop-02",
+     "source_turn_id": 1,
+     "span_end": 106,
+     "span_start": 0,
+     "status": "live",
+     "updatedAt": "2026-12-01T13:26:47.591357+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.5,
+      "content": "Acme's renewal term runs for twelve months from the first of April",
+      "content_hash": "61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f93",
+      "createdAt": "2026-12-01T13:26:47.047777+00:00",
+      "ep_alpha": 1.0,
+      "ep_beta": 1.0,
+      "eventId": "ev_cf0e5a9f36100ad8f9a310d6a2e0bc1d82fb33d2d60ae76488adfd64aec884",
+      "extractedFrom": "session:noop-02",
+      "id": "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f",
+      "ingested_at": "2026-12-01T13:26:39.066343+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:26:47.591357+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 1.0,
+      "posterior_beta": 1.0,
+      "quote": "Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+      "search_keys": "Acme renewal term twelve months first of April renewal start date",
+      "session_id": "noop-02",
+      "sourceVersionTransit": [
+       [
+        "session:noop-02",
+        "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "noop-02",
+      "source_turn_id": 1,
+      "span_end": 106,
+      "span_start": 0,
+      "status": "live",
+      "updatedAt": "2026-12-01T13:26:47.591357+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:noop-01",
+        "sourceKind": "agentSession",
+        "title": "session:noop-01",
+        "canonicalUrl": "session:noop-01",
+        "urlAliases": [
+         "session:noop-01"
+        ],
+        "contentHash": "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd",
+        "ingestedAt": "2026-12-01T13:26:32.573866+00:00",
+        "is_episodic": true,
+        "sessionId": "noop-01",
+        "capturedAt": "2026-12-01T13:26:32.573866+00:00",
+        "updatedAt": "2026-12-01T13:26:32.573866+00:00",
+        "summary": "session capture topics: acme, renewal, april, months, pounds, runs",
+        "topics": [
+         "acme",
+         "renewal",
+         "april",
+         "months",
+         "pounds",
+         "runs"
+        ],
+        "_searchText": "acme, renewal, april, months, pounds, runs",
+        "eventId": "ev_9e09f7135e7a569471dddbff9a546b7b93884bdc67c27707e0e2b12ce6563a",
+        "id": "session:noop-01",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f",
+        "_to": "session:noop-01"
+       },
+       {
+        "id": "pt_03fcca3e59c617116a402326307d5fa921665282d70d4d6292cf5bd75c1c73",
+        "content": "Acme's renewal term runs for twelve months from the first of April.",
+        "pointKind": "statement",
+        "is_operator": false,
+        "status": "superseded",
+        "createdAt": "2026-12-01T13:26:38.832101+00:00",
+        "updatedAt": "2026-12-01T13:26:47.250717+00:00",
+        "ingested_at": "2026-12-01T13:26:32.573866+00:00",
+        "lastDreamedAt": "2026-12-01T13:26:38.999052+00:00",
+        "sourceVersionTransit": [
+         [
+          "session:noop-01",
+          "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd"
+         ]
+        ],
+        "session_id": "noop-01",
+        "extractedFrom": "session:noop-01",
+        "quote": "Acme's renewal is worth 40,000 pounds a year, and the term runs for twelve months from the first of April.",
+        "search_keys": "Acme renewal term twelve months first of April renewal start date",
+        "source_turn_id": 1,
+        "span_start": 0,
+        "span_end": 106,
+        "is_episodic": false,
+        "content_hash": "03fcca3e59c617116a402326307d5fa921665282d70d4d6292cf5bd75c1c7397",
+        "eventId": "ev_9e09f7135e7a569471dddbff9a546b7b93884bdc67c27707e0e2b12ce6563a",
+        "source_session": "noop-01",
+        "source_harness": "unknown",
+        "outdated": true,
+        "validTo": "2026-12-01T13:26:47.047777+00:00",
+        "expiredAt": "2026-12-01T13:26:47.250717+00:00",
+        "confidence": 0.5,
+        "posterior_alpha": 1.0,
+        "posterior_beta": 1.0,
+        "type": "Point",
+        "_relationship": "CORRECTS",
+        "_idx": null,
+        "_from": "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f",
+        "_to": "pt_03fcca3e59c617116a402326307d5fa921665282d70d4d6292cf5bd75c1c73"
+       },
+       {
+        "url": "session:noop-02",
+        "sourceKind": "agentSession",
+        "title": "session:noop-02",
+        "canonicalUrl": "session:noop-02",
+        "urlAliases": [
+         "session:noop-02"
+        ],
+        "contentHash": "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd",
+        "ingestedAt": "2026-12-01T13:26:39.066343+00:00",
+        "is_episodic": true,
+        "sessionId": "noop-02",
+        "capturedAt": "2026-12-01T13:26:39.066343+00:00",
+        "updatedAt": "2026-12-01T13:26:39.066343+00:00",
+        "summary": "session capture topics: acme, renewal, april, months, pounds, runs",
+        "topics": [
+         "acme",
+         "renewal",
+         "april",
+         "months",
+         "pounds",
+         "runs"
+        ],
+        "_searchText": "acme, renewal, april, months, pounds, runs",
+        "eventId": "ev_cf0e5a9f36100ad8f9a310d6a2e0bc1d82fb33d2d60ae76488adfd64aec884",
+        "id": "session:noop-02",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f",
+        "_to": "session:noop-02"
+       },
+       {
+        "id": "1a231c95270-638a747466c2",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_cf0e5a9f36100ad8f9a310d6a2e0bc1d82fb33d2d60ae76488adfd64aec884",
+        "source_session": "noop-02",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:39.066343+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 0,
+        "_from": "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f",
+        "_to": "1a231c95270-638a747466c2"
+       },
+       {
+        "id": "noop-02",
+        "created_at": "2026-12-01T13:26:39.066343+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "noop-02",
+        "_to": "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c931bc-63810db819cd",
+        "name": "Acme renewal",
+        "objectKind": "core:agreement",
+        "createdAt": "2026-12-01T13:26:38.780203+00:00",
+        "title": "",
+        "canonical_name": "acme renewal",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f",
+        "_to": "1a231c931bc-63810db819cd"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0": {
+   "get_entity": {
+    "ok": true,
+    "reply": {
+     "confidence": 0.194092761994314,
+     "content": "The Acme renewal question was believed to be an open commercial detail before the session fixed it",
+     "content_hash": "34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0f9",
+     "createdAt": "2026-12-01T13:26:47.079955+00:00",
+     "ep_alpha": 0.565523813482896,
+     "ep_beta": 2.34815420146267,
+     "eventId": "ev_cf0e5a9f36100ad8f9a310d6a2e0bc1d82fb33d2d60ae76488adfd64aec884",
+     "extractedFrom": "session:noop-02",
+     "id": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0",
+     "ingested_at": "2026-12-01T13:26:39.066343+00:00",
+     "is_episodic": false,
+     "is_operator": false,
+     "lastDreamedAt": "2026-12-01T13:26:47.591357+00:00",
+     "pointKind": "statement",
+     "posterior_alpha": 0.565523813482896,
+     "posterior_beta": 2.34815420146267,
+     "quote": "We believed the renewal question for Acme was an open commercial detail.",
+     "search_keys": "open commercial detail Acme renewal question unresolved renewal",
+     "session_id": "noop-02",
+     "sourceVersionTransit": [
+      [
+       "session:noop-02",
+       "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd"
+      ]
+     ],
+     "source_harness": "unknown",
+     "source_session": "noop-02",
+     "status": "live",
+     "updatedAt": "2026-12-01T13:26:47.591357+00:00"
+    }
+   },
+   "walk": {
+    "ok": true,
+    "reply": {
+     "entity": {
+      "confidence": 0.194092761994314,
+      "content": "The Acme renewal question was believed to be an open commercial detail before the session fixed it",
+      "content_hash": "34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0f9",
+      "createdAt": "2026-12-01T13:26:47.079955+00:00",
+      "ep_alpha": 0.565523813482896,
+      "ep_beta": 2.34815420146267,
+      "eventId": "ev_cf0e5a9f36100ad8f9a310d6a2e0bc1d82fb33d2d60ae76488adfd64aec884",
+      "extractedFrom": "session:noop-02",
+      "id": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0",
+      "ingested_at": "2026-12-01T13:26:39.066343+00:00",
+      "is_episodic": false,
+      "is_operator": false,
+      "lastDreamedAt": "2026-12-01T13:26:47.591357+00:00",
+      "pointKind": "statement",
+      "posterior_alpha": 0.565523813482896,
+      "posterior_beta": 2.34815420146267,
+      "quote": "We believed the renewal question for Acme was an open commercial detail.",
+      "search_keys": "open commercial detail Acme renewal question unresolved renewal",
+      "session_id": "noop-02",
+      "sourceVersionTransit": [
+       [
+        "session:noop-02",
+        "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd"
+       ]
+      ],
+      "source_harness": "unknown",
+      "source_session": "noop-02",
+      "status": "live",
+      "updatedAt": "2026-12-01T13:26:47.591357+00:00",
+      "type": "Point"
+     },
+     "connected": {
+      "points": [
+       {
+        "url": "session:noop-02",
+        "sourceKind": "agentSession",
+        "title": "session:noop-02",
+        "canonicalUrl": "session:noop-02",
+        "urlAliases": [
+         "session:noop-02"
+        ],
+        "contentHash": "889a541da7308f25315ce1dfe9af1b0962e15367f7dae50299d700ccf46709bd",
+        "ingestedAt": "2026-12-01T13:26:39.066343+00:00",
+        "is_episodic": true,
+        "sessionId": "noop-02",
+        "capturedAt": "2026-12-01T13:26:39.066343+00:00",
+        "updatedAt": "2026-12-01T13:26:39.066343+00:00",
+        "summary": "session capture topics: acme, renewal, april, months, pounds, runs",
+        "topics": [
+         "acme",
+         "renewal",
+         "april",
+         "months",
+         "pounds",
+         "runs"
+        ],
+        "_searchText": "acme, renewal, april, months, pounds, runs",
+        "eventId": "ev_cf0e5a9f36100ad8f9a310d6a2e0bc1d82fb33d2d60ae76488adfd64aec884",
+        "id": "session:noop-02",
+        "type": "Source",
+        "_relationship": "extractedFrom",
+        "_idx": null,
+        "_from": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0",
+        "_to": "session:noop-02"
+       },
+       {
+        "id": "1a231c95249-f60e2be844b5",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_cf0e5a9f36100ad8f9a310d6a2e0bc1d82fb33d2d60ae76488adfd64aec884",
+        "source_session": "noop-02",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:39.066343+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0",
+        "_to": "1a231c95249-f60e2be844b5"
+       },
+       {
+        "id": "1a231c95270-638a747466c2",
+        "is_operator": true,
+        "op_type": "NAND",
+        "direction": "unidirectional",
+        "direction_basis": "explicit",
+        "status": "live",
+        "eventId": "ev_cf0e5a9f36100ad8f9a310d6a2e0bc1d82fb33d2d60ae76488adfd64aec884",
+        "source_session": "noop-02",
+        "source_harness": "unknown",
+        "ingested_at": "2026-12-01T13:26:39.066343+00:00",
+        "type": "Point",
+        "_relationship": "INPUT",
+        "_idx": 1,
+        "_from": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0",
+        "_to": "1a231c95270-638a747466c2"
+       },
+       {
+        "id": "noop-02",
+        "created_at": "2026-12-01T13:26:39.066343+00:00",
+        "turn_count": 2,
+        "is_episodic": true,
+        "turn_max_index": 1,
+        "capture_redactions": 0,
+        "capture_ok": true,
+        "capture_extractor": "v2",
+        "type": "Session",
+        "_relationship": "CONTAINS",
+        "_idx": null,
+        "_from": "noop-02",
+        "_to": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0"
+       }
+      ],
+      "documents": [],
+      "events": [],
+      "subjects": [],
+      "objects": [
+       {
+        "id": "1a231c931bc-63810db819cd",
+        "name": "Acme renewal",
+        "objectKind": "core:agreement",
+        "createdAt": "2026-12-01T13:26:38.780203+00:00",
+        "title": "",
+        "canonical_name": "acme renewal",
+        "is_episodic": false,
+        "type": "Object",
+        "_relationship": "aboutObject",
+        "_idx": null,
+        "_from": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0",
+        "_to": "1a231c931bc-63810db819cd"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ "expanded": {
+  "1a231c931bc-63810db819cd": [],
+  "1a231c931b1-c311c5d039ad": [],
+  "pt_a3b7459c7e16283477fe3aab366d0963df3800129e9fded8bde0deceb2fcfc": [],
+  "pt_03fcca3e59c617116a402326307d5fa921665282d70d4d6292cf5bd75c1c73": [],
+  "pt_4f7b281b5f2f8e0e012a670e79b05f02743b83f69484e3d8fb9d00205651dc": [],
+  "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0",
+    "related_kind": "statement",
+    "related_content": "The Acme renewal question was believed to be an open commercial detail before the session fixed it",
+    "direction": "outgoing",
+    "operator_id": "1a231c95249-f60e2be844b5",
+    "related_status": "live"
+   }
+  ],
+  "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0",
+    "related_kind": "statement",
+    "related_content": "The Acme renewal question was believed to be an open commercial detail before the session fixed it",
+    "direction": "outgoing",
+    "operator_id": "1a231c95270-638a747466c2",
+    "related_status": "live"
+   }
+  ],
+  "pt_34836d5d5b60f0af4753f8597744b4838b88da06332353925188db694473b0": [
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_ffa3652a2ebf2dea1f001e281008218db5992f4722bc10dce9cd8ac8b2d2e0",
+    "related_kind": "statement",
+    "related_content": "Acme's renewal is worth 40,000 pounds a year",
+    "direction": "incoming",
+    "operator_id": "1a231c95249-f60e2be844b5",
+    "related_status": "live"
+   },
+   {
+    "predicate": "",
+    "mechanism": "NAND",
+    "related_id": "pt_61d49d96d28d82da9e28ddf68f190e59dfc8fd4ae1ba613ebc5840c760fd3f",
+    "related_kind": "statement",
+    "related_content": "Acme's renewal term runs for twelve months from the first of April",
+    "direction": "incoming",
+    "operator_id": "1a231c95270-638a747466c2",
+    "related_status": "live"
+   }
+  ]
+ },
+ "sources": [
+  {
+   "url": "session:noop-02",
+   "sourceKind": "agentSession",
+   "points": 3
+  },
+  {
+   "url": "session:noop-01",
+   "sourceKind": "agentSession",
+   "points": 3
+  }
+ ],
+ "taxonomy_final": {
+  "Point": 12,
+  "Event": 3,
+  "Subject": 1,
+  "Object": 1,
+  "Source": 2
+ },
+ "ok": true,
+ "wall_s": 16.67,
+ "usage": {
+  "prompt_tokens": 43367,
+  "completion_tokens": 2110,
+  "calls": 7,
+  "calls_without_cost": 0,
+  "cost_usd": 0.002114
+ }
+}

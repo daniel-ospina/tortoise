@@ -116,13 +116,23 @@ RETIRED_LITERAL: dict[str, str] = {
     "tortoise_overview": 'tortoise_graph_overview(section=...)',
     "tortoise_summarize_structure": 'tortoise_graph_overview(section="structure")',
     "tortoise_validate_domain": 'tortoise_graph_overview(section="validate_domain", domain=...)',
-    "tortoise_paginated_query": "tortoise_query(offset=..., limit=...)",
+    # ⛔ #11609 lane P12 ARCHIVED `tortoise_query` (owner ruling 2026-11-12: outside the
+    # approved 27 is removed, not forwarded). The pointer had to move with it — a hint
+    # naming an archived name resolves in ZERO hops — and it moved onto the container arm
+    # that runs the SAME `_paginated_query` accessor, with the discriminator that selects
+    # it, so the walk the #11057 F3 note below asks for survives the archive.
+    "tortoise_paginated_query":
+        'tortoise_search_knowledge(mode="full_text", offset=..., limit=...)',
     # #11057 review F3: the RETIREMENT POINTER is part of the served contract, and the
-    # bare `tortoise_query(tag=...)` is the read this PR bounded at 100 rows with a plain
-    # list and no `hasMore`/`total` — pointing a retired caller at it lands them on a
-    # truncated answer they cannot distinguish from a complete one. The literal oracle
-    # carries the WALK for that reason, not the shortest spelling.
-    "tortoise_query_points_by_tag": "tortoise_query(tag=..., offset=..., limit=...)",
+    # bare tag read is the one this PR bounded at 100 rows with a plain list and no
+    # `hasMore`/`total` — pointing a retired caller at it lands them on a truncated answer
+    # they cannot distinguish from a complete one. The literal oracle carries the WALK for
+    # that reason, not the shortest spelling. ⛔ #11609 lane P12: `mode="tag"` is not a
+    # convenience — it is the arm that returns the page (`{results,total,hasMore}`) AND
+    # reaches `_query_points_by_tag`, the accessor the tag door ran, so both halves of the
+    # walk survive the archive.
+    "tortoise_query_points_by_tag":
+        'tortoise_search_knowledge(mode="tag", tag=..., offset=..., limit=...)',
     "tortoise_stale": 'tortoise_graph_overview(section="stale", days=..., limit=...)',
     "tortoise_status": 'tortoise_graph_overview(section="status")',
     "tortoise_taxonomy": 'tortoise_graph_overview(section="taxonomy")',
@@ -268,6 +278,36 @@ RETIRED_LITERAL: dict[str, str] = {
         'direction=..., semantics=...)'
     ),
     "tortoise_list_graphs": 'tortoise_graph_overview(section="graphs")',
+    # #11609 lane P11 — the nine envelope doors retired forward once the containers
+    # carried the list envelope at the handler (`_row_section_envelope`). The pointers
+    # name the container's discriminator, and the container's OWN renamed arguments
+    # (`agent_name` -> `agent` / `last_n` -> `limit`, `kind_filter` -> `kind`,
+    # `point_id` -> `node_id`), so a migrating caller keeps the whole call.
+    "tortoise_search": (
+        'tortoise_search_knowledge(query=..., kind=..., limit=..., entity_type=..., '
+        'order_by=..., min_confidence=..., threshold=..., relationship_filter=..., '
+        'traversal_path=...)'
+    ),
+    "tortoise_search_sessions": (
+        'tortoise_search_knowledge(mode="sessions", query=..., agent=..., topics=..., '
+        'after=..., before=..., limit=..., offset=...)'
+    ),
+    "tortoise_suggest_entry_points": (
+        'tortoise_search_knowledge(mode="entry_points", query=..., limit=..., kind=...)'
+    ),
+    "tortoise_list_batches": 'tortoise_list_knowledge(kind="batch", limit=...)',
+    "tortoise_list_namespaces": 'tortoise_list_knowledge(kind="namespace")',
+    "tortoise_diary_read": (
+        # ⛔ `limit=10` is the DOOR's `last_n` default, named as a VALUE because the
+        # container's own default is 20 — a pointer that only renamed the argument
+        # would silently double a migrating caller's read (#14645 review P2).
+        'tortoise_list_knowledge(kind="diary", agent=..., limit=10, wing=...)'
+    ),
+    "tortoise_expand_relationships": (
+        'tortoise_explore_connections(node_id, include_content=True, hops=...)'
+    ),
+    "tortoise_check_structure": 'tortoise_graph_overview(section="structure_check")',
+    "tortoise_calibrate_summary": 'tortoise_check_confidence(calibrate=True)',
 }
 
 # The names whose 0.1 destination differs from the destination of their redirect.
@@ -698,8 +738,12 @@ def test_b1_states_plainly_that_there_are_no_disagreements() -> None:
     # `events_poll`, `delete`, `list_graphs`): four container rows ARRIVE and five doors
     # join this map, which is the first wave since lane C to do both. 68 + 5 = 73, matching
     # `counts.retired` in `config/surface-manifest.yml` at this head.
-    assert len(RETIRED_LITERAL) == 73, (
-        f"the redirect map is {len(RETIRED_LITERAL)} names, not the landed 73"
+    # 73 -> 82 at #11609 lane P11: the NINE envelope doors retire forward once the
+    # read/query containers carry the list envelope at the handler
+    # (`_row_section_envelope`). No container row arrives, so this map gains nine names
+    # and `counts.retired` in `config/surface-manifest.yml` gains the same nine.
+    assert len(RETIRED_LITERAL) == 82, (
+        f"the redirect map is {len(RETIRED_LITERAL)} names, not the landed 82"
     )
 
 

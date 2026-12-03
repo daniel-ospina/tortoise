@@ -7,6 +7,9 @@
 // lost state label fails here without a browser.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
 import {
   COMING_SOON_VISIBLE_LIMIT,
   DATA_SOURCES_ORDER,
@@ -18,10 +21,10 @@ import {
   shippedTiles,
   tileActionLabel,
   tileAriaLabel,
+  visibleComingSoon,
   tileByKey,
   tileMark,
   tileStatus,
-  visibleComingSoon,
 } from './integrationsGrid.js'
 
 test('#3513: the inventory declares the three shipped tiles in the pinned ship order', () => {
@@ -132,19 +135,125 @@ test('#3513: the aria-label names the integration AND its state', () => {
   assert.equal(tileAriaLabel(tileByKey('agent_sessions'), { sessionsOn: true }), 'Agent session recording — on')
 })
 
-test('#3513: a missing logo asset falls back to a monogram — never a broken image', () => {
-  const mark = tileMark(tileByKey('slack'))
-  assert.equal(mark.kind, 'monogram')
-  assert.equal(mark.text, 'S')
-  // every shipped tile has a monogram, so no tile can render an <img> today
+// #14907: the real brand marks landed (the monogram-only rationale is
+// OVERRIDDEN — the owner directed real marks). Every tile that HAS a mark
+// renders it; the one tile with no third-party brand (`agent_sessions` is
+// Tortoise's own recorder) keeps its letter, and a tile with no `logo` can still
+// never produce a broken <img>.
+test('#14907: tiles render their vendored brand mark, and a logo-less tile falls back to its letter', () => {
+  const slack = tileMark(tileByKey('slack'))
+  assert.deepEqual(slack, { kind: 'logo', src: '/marks/slack.svg' })
   for (const tile of INTEGRATION_TILES) {
     const m = tileMark(tile)
-    assert.equal(m.kind, 'monogram', `${tile.key} has no logo asset; it must render a monogram`)
-    assert.ok(m.text.length >= 1)
+    if (tile.logo) {
+      assert.equal(m.kind, 'logo', `${tile.key} declares a logo and must render it`)
+      assert.equal(m.src, tile.logo)
+    } else {
+      assert.equal(m.kind, 'monogram', `${tile.key} has no logo asset; it must render a monogram`)
+      assert.ok(m.text.length >= 1)
+    }
   }
+  // The marks are LOCAL files (vendored under public/marks/), never a hotlinked
+  // CDN URL: a tile must not break on someone else's outage, nor send the user's
+  // browser to a third party for opening Settings.
+  for (const tile of INTEGRATION_TILES) {
+    if (tile.logo) assert.match(tile.logo, /^\/marks\/[a-z]+\.svg$/, `${tile.key}: vendored mark expected`)
+  }
+  // Only the recorder is logo-less — a new logo-less tile is a deliberate choice,
+  // so it must be added here rather than appearing silently.
+  assert.deepEqual(INTEGRATION_TILES.filter((t) => !t.logo).map((t) => t.key), ['agent_sessions'])
+})
+
+test('#14907: the three added integrations are present as coming-soon tiles', () => {
+  for (const key of ['asana', 'google_drive', 'notion']) {
+    const tile = tileByKey(key)
+    assert.ok(tile, `${key} must be a declared tile`)
+    assert.equal(tile.state, INTEGRATION_STATE.COMING_SOON)
+    assert.equal(tileActionLabel(tile, {}), 'Register interest')
+    assert.ok(tile.logo, `${key} must carry a vendored brand mark`)
+  }
+})
+
+test('#14907: the wizard mount excludes the recording tile; Settings keeps it', () => {
+  const all = orderedTiles(DATA_SOURCES_ORDER).map((t) => t.key)
+  assert.ok(all.includes('agent_sessions'), 'the declaration still carries the recording tile')
+  const wizard = orderedTiles(DATA_SOURCES_ORDER, { exclude: ['agent_sessions'] }).map((t) => t.key)
+  assert.ok(!wizard.includes('agent_sessions'), 'the wizard mount must not show it')
+  // it is an EXCLUSION, not a removal: every other tile survives on both mounts
+  assert.deepEqual(wizard, all.filter((k) => k !== 'agent_sessions'))
+})
+
+test('#14918 review: `exclude` reaches the coming-soon arm too, not just the shipped one', () => {
+  // The mechanism is advertised as ONE general exclusion (a per-call argument
+  // rather than a second tile list), so a key it cannot exclude is a silent
+  // no-op — measured at `05688c9b38`: excluding `slack` and `notion` (both
+  // coming-soon) removed neither, while `agent_sessions` (shipped) went.
+  const all = orderedTiles(DATA_SOURCES_ORDER).map((t) => t.key)
+  const comingSoonKey = INTEGRATION_TILES.find((t) => t.state === INTEGRATION_STATE.COMING_SOON).key
+  assert.ok(all.includes(comingSoonKey), 'the fixture assumption: that tile is on the grid')
+  const excluded = orderedTiles(DATA_SOURCES_ORDER,
+    { exclude: ['agent_sessions', comingSoonKey] }).map((t) => t.key)
+  assert.ok(!excluded.includes(comingSoonKey),
+    '`exclude` must remove a coming-soon tile as readily as a shipped one')
+  assert.ok(!excluded.includes('agent_sessions'), 'and the shipped case still works')
+  assert.deepEqual(excluded, all.filter((k) => k !== 'agent_sessions' && k !== comingSoonKey),
+    'exclusion removes exactly the named keys and nothing else')
+})
+
+// ⛔ #14918 review cycle 4. The pin above is a HELPER-level pin, and this file's
+// own cycle-2 note records that class of pin as insufficient: `orderedTiles`
+// returns a coming-soon arm that the wizard mount DISCARDS (`.filter(SHIPPED)`),
+// building the rendered coming-soon group from `visibleComingSoon` instead. So
+// threading `exclude` through `orderedTiles` alone excluded nothing a user can
+// see — measured: with `exclude: ['agent_sessions','notion']` the rendered grid
+// still carried `notion`. Both the helper's visible group AND the call site are
+// pinned here, because either one alone was green while the product was wrong.
+test('#14918 review: `exclude` reaches the group the mount actually renders', () => {
+  const all = visibleComingSoon({ expanded: true }).shown.map((t) => t.key)
+  const comingSoonKey = all[0]
+  assert.ok(comingSoonKey, 'the fixture assumption: at least one coming-soon tile exists')
+  const shown = visibleComingSoon({ expanded: true, exclude: [comingSoonKey] }).shown.map((t) => t.key)
+  assert.ok(!shown.includes(comingSoonKey),
+    'visibleComingSoon must honour `exclude` — it is what the grid renders')
+  assert.deepEqual(shown, all.filter((k) => k !== comingSoonKey))
+
+  const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'main.jsx'), 'utf8')
+
+  // …and the CALL SITE must actually pass it, with the same list the shipped
+  // arm gets (a helper that honours `exclude` is dead if nothing supplies one).
+  // ⛔ AND the list must be DECLARED FIRST: this file parses `main.jsx` as text,
+  // so a `const` read above its own declaration is invisible to every unit test
+  // here — that exact temporal dead zone shipped once (measured: 14 browser e2e
+  // failures, 0 unit failures) and had to be caught by a browser. Order is
+  // asserted here because the class of defect is "parses fine, throws at run".
+  assert.ok(src.indexOf("const gridExclude =") < src.indexOf('orderedTiles(order, { exclude: gridExclude })'),
+    'the exclusion list must be declared before the shipped arm reads it (TDZ at run time)')
+  assert.ok(src.indexOf("const gridExclude =") < src.indexOf('visibleComingSoon({ expanded: comingSoonExpanded, exclude: gridExclude })'),
+    'and before the coming-soon arm reads it')
+  assert.match(src, /visibleComingSoon\(\{ expanded: comingSoonExpanded, exclude: gridExclude \}\)/,
+    'the wizard/Settings grid must hand the coming-soon group the same exclusion')
+  assert.match(src, /orderedTiles\(order, \{ exclude: gridExclude \}\)/,
+    'and the shipped arm must read the SAME list — two lists would drift')
 })
 
 test('#3513: tileMark prefers a real logo once a brand kit is added', () => {
   const mark = tileMark({ key: 'slack', name: 'Slack', mark: 'S', logo: '/logos/slack.svg' })
   assert.deepEqual(mark, { kind: 'logo', src: '/logos/slack.svg' })
+})
+
+test('#14918 c11: no tile carries a dead `description` — the field has no reader', () => {
+  // ⛔ #14907 removed the tile subtitle. The field then survived on a comment in
+  // main.jsx claiming "the coming-soon dialog and the demand record read it" —
+  // and NEITHER did: the dialog renders `comingSoonTile.name` +
+  // `COMING_SOON_DIALOG_BODY`, and `demandPayload` sends
+  // `{integration_key, action, surface}`. Dead data a comment calls live is how
+  // a field gets "restored"; this pin is why it cannot be, and it is
+  // falsifiable — re-adding `description:` to any tile reddens it.
+  for (const t of INTEGRATION_TILES) {
+    assert.equal(Object.hasOwn(t, 'description'), false,
+      `tile "${t.key}" carries a description that nothing renders — see #14918 review cycle 11`)
+  }
+  const gridSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'integrationsGrid.js'), 'utf8')
+  assert.doesNotMatch(gridSrc, /^\s+description:\s/m,
+    'no tile may re-add a description field: its only reader would be a comment')
 })

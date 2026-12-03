@@ -193,13 +193,191 @@ jobs:
           split_title="CONSENT_TOKEN_SECRET: the consent bridge is only HALF configured (#10488)"
           unknown_title="CONSENT_TOKEN_SECRET: the consent bridge's key could not be verified (#10488)"
           # A GREEN reading resolves ALL THREE — whichever half of the ledger was standing.
+          #
+          # ⛔ BOOKKEEPING NEVER REDS A GREEN READING (#13192). This arm is reached
+          # ONLY when `rc=0`, i.e. the two halves AGREED — a healthy reading. The
+          # shared substrate's own contract (`auto-file-issue.sh`, `af_resolve`)
+          # says the CALLER decides severity: "a red run may fail loudly, a green run
+          # must not be reddened by bookkeeping". `af_resolve` returns 1 when its
+          # dedupe search answers `__ERR__`, and these three calls used to be BARE
+          # under the runner's `bash -e`, so a transient `gh api search/issues`
+          # failure turned a GREEN drift check into a RED one. MEASURED 2026-12-02
+          # (run 46805587529, 03:51Z, `RC: 0` / `VERDICT: AGREE`):
+          #
+          #   ##[error]issue search failed — refusing to file a possible duplicate…
+          #   ##[error]ledger search failed — NOT claiming 'CONSENT_TOKEN_SECRET: the
+          #            consent bridge's key could not be verified (#10488)' is
+          #            resolved; the issue stays OPEN until a run can see the ledger
+          #   ##[error]Process completed with exit code 1.
+          #
+          # …and it is not a one-off: 29 of the 100 ticks from 2026-11-30T02:43Z to
+          # 2026-12-02T05:23Z failed with this shape — the middle line names whichever
+          # title the failed search was resolving, so it is not always this one (the
+          # `different keys` / `only HALF configured` spellings appear too) (the WINDOW is stated
+          # absolutely, not as "the last N ticks" — a rolling window re-false-ifies
+          # itself as it rolls, and the failure dates are the durable fact). Counted
+          # from `gh run list`, and the triple re-read line-by-line on runs
+          # 46805587529, 46719517881, 46724969035, 46626030061, 46427103005. The
+          # reaper driver carried the same shape (#13192; its arm was fixed in
+          # #14953). A failed search CLOSES NOTHING — fail-closed, the issue stays
+          # OPEN and the next green run retries — so the red carried no information
+          # the warning below does not, and only put a phantom row on main's check
+          # surface.
+          # ⛔ The RED arm below stays loud on purpose: on a red reading the failing
+          # run IS the alert.
           if [ "${RC:-}" = "0" ]; then
-            bash .github/scripts/auto-file-issue.sh resolve --title "$drift_title" \
-              --why "the two live deployments published the same key fingerprint (AGREE)"
-            bash .github/scripts/auto-file-issue.sh resolve --title "$split_title" \
-              --why "both halves are configured again and publish the same key fingerprint (AGREE)"
-            bash .github/scripts/auto-file-issue.sh resolve --title "$unknown_title" \
-              --why "the comparison now runs and both halves agree (AGREE)"
+            # ⛔ Each call's stderr is CAPTURED, because the substrate's diagnostics
+            # arrive as `::error::` WORKFLOW COMMANDS (`af_err`), and on THIS path a
+            # non-zero exit is bookkeeping, not a red reading — left on stderr they
+            # would annotate a GREEN run "Error: … this failing run IS the alert",
+            # which moves the phantom red from the check surface onto the
+            # ANNOTATIONS surface instead of removing it.
+            # ⛔ INDENTING THEM IS NOT ENOUGH: the runner TRIMS LEADING WHITESPACE
+            # BEFORE it matches a command (`ActionCommand.TryParseV2` does
+            # `message = message.TrimStart()`), so `    ::error::…` still annotates.
+            # TWO defences, named for what each one does — plus one COSMETIC strip that
+            # is NOT a defence. The runner accepts TWO command syntaxes at this call site,
+            # so a defence that covers only the modern one is not a defence:
+            #  1. the literal `[ledger]` MARKER keeps the ANNOTATION inert — the emitted
+            #     line is `    [ledger] …`, so after the runner trims it, it begins with
+            #     `[ledger]` and never with `::`;
+            #  2. ⛔ the `##[` NEUTRALISATION is what makes 1 TRUE for the LEGACY syntax
+            #     too. `ActionCommandManager.TryProcessCommand` is
+            #         if (!ActionCommand.TryParseV2(input, …) &&
+            #             !ActionCommand.TryParse(input, …)) return false;
+            #     and `TryParse` locates its prefix ANYWHERE in the line —
+            #     `int prefixIndex = message.IndexOf(Prefix);` with `Prefix = "##["` —
+            #     then accepts it if the command name is registered (`error`,
+            #     `warning`, `notice` are). So a captured stderr line carrying
+            #     `##[error]` MID-LINE annotates the green run even though the marker
+            #     defeats the `::` form. Verified against the runner source
+            #     (`src/Runner.Common/ActionCommand.cs`); reachable today only by a
+            #     substrate that emits the legacy form, which `af_err`/`af_warn` do not
+            #     — but the promise below is absolute, so the stream must deserve it.
+            # `[ledger]` also marks the line as the substrate's own diagnostic, so the
+            # log keeps the reason and loses the annotation.
+            # ⛔ THE `${line#::error::}` STRIP IS COSMETIC, NOT A THIRD DEFENCE (#14969
+            # review round 26, P2 — MEASURED). It makes the log read `[ledger] reason`
+            # rather than `[ledger] ::error::reason`; it defends nothing on the annotation
+            # surface, because the un-stripped form `    [ledger] ::error::…` is inert to
+            # BOTH parsers for the reason 1 gives (`TryParseV2` needs `::` after its
+            # `TrimStart`; `TryParse` needs `##[`). The comment above used to enumerate it
+            # as one of "THREE defences" — a claim no assertion could falsify, since
+            # deleting the strip left every pin GREEN. Its one observable effect (no
+            # emitted line carries `[ledger] ::`) is pinned now, in
+            # `test_a_failed_ledger_search_does_not_red_a_green_sweep`.
+            # `::warning::` is passed through unchanged: on this path a warning IS a
+            # warning. (`af_note` writes to STDOUT and is untouched: notices still flow.)
+            resolve_ledger() { # <stable-title> <why-it-resolved>
+              local rc=0 errf line
+              # ⛔ `mktemp` here is a BARE command under the runner's `-e`, so a failure
+              # (unwritable/full `$TMPDIR`) would redden the very green reading this
+              # function exists to protect — the #13192 class arriving through its own
+              # fix. It SKIPS the resolve with a warning instead, which is safe for the
+              # same reason a failed search is: a skipped resolve closes nothing
+              # (fail-closed), so no issue is claimed resolved.
+              if ! errf="$(mktemp)"; then
+                echo "::warning::could not create a temp file for the ledger's stderr — the ledger resolve for '$1' was SKIPPED; it closes nothing, so nothing here claims the issue is resolved (#13192)" >&2 || true
+                return 0
+              fi
+              bash .github/scripts/auto-file-issue.sh resolve \
+                --title "$1" --why "$2" 2>"$errf" || rc=$?
+              if [ -s "$errf" ]; then
+                # ⛔ `|| [ -n "$line" ]` IS LOAD-BEARING (#14969 review round 11, P2).
+                # A bare `while read` DROPS a final line that carries no trailing newline,
+                # and an unterminated last line is exactly the shape a truncated or
+                # `printf`-written stderr takes. MEASURED against a synthetic stderr of
+                # `first reason\nlast reason with NO trailing newline`: as shipped, only
+                # `    [ledger] first reason` reaches the log and the second line is in
+                # NEITHER stream; with the guard, both are emitted. Today's `af_err` uses
+                # `echo`, so this is latent rather than live — but this whole diff exists
+                # so that the reason SURVIVES as evidence on a green run, and a reader
+                # must not lose the only diagnostic to a missing newline.
+                while IFS= read -r line || [ -n "$line" ]; do
+                  # ⛔ STRIP A BARE CR FIRST (#14969 review round 13, P2). `read` splits
+                  # ONLY on `\n`, so a stderr line of `\r::error::…` arrives intact,
+                  # misses BOTH literal arms below, and falls to `*)` — which would emit
+                  # `    [ledger] \r::error::…`. Both line readers that matter treat `\r`
+                  # as a terminator (`ActionCommand.TryParseV2` reads the stream line by
+                  # line, so does Python's `splitlines`, which the pin uses), so that
+                  # stream then carries a FRESH line beginning `::`: the annotation the
+                  # `[ledger]` marker exists to prevent. Today's substrate emits 0 CR
+                  # bytes, so this is latent robustness, not the live #13192 shape — but
+                  # the comment's promise is absolute ("never with `::`"), so the stream
+                  # must deserve it. `${line//$'\r'/}` is a no-op on every CR-free line.
+                  line=${line//$'\r'/}
+                  # ⛔ …AND NEUTRALISE THE LEGACY `##[` PREFIX (#14969 review round 22, P2).
+                  # The `[ledger]` marker defeats `::`, but the runner's SECOND parser
+                  # (`ActionCommand.TryParse`) finds `##[` at ANY offset in the line, so
+                  # a mid-line `##[error]` annotates a GREEN run marker or not. Replaced
+                  # with `# #[`, which is inert to both parsers and still readable.
+                  # A no-op on every line that carries no `##[`.
+                  line=${line//'##['/'# #['}
+                  case "$line" in
+                    '::warning::'*) echo "$line" >&2 ;;
+                    '::error::'*)   echo "    [ledger] ${line#::error::}" >&2 ;;
+                    *)              echo "    [ledger] ${line}" >&2 ;;
+                  esac
+                #: ⛔ `|| true` CLOSES THE SAME CLASS THE `mktemp` GUARD ABOVE CLOSES (#14969
+                #: review round 28, P2). This whole compound is a BODY statement of the `if`,
+                #: so the runner's `-e` applies to it: if the loop returns non-zero the script
+                #: ABORTS before the per-title `rc` warning below and before the `exit 0` that
+                #: keeps a GREEN reading green. The only way it can return non-zero is a
+                #: `>&2` write inside the body failing (a log stream already broken) —
+                #: MEASURED on the extracted function with fd 2 closed: exit 1, the trailing
+                #: warning never reached. Latent, not live (the runner hands the step a live
+                #: pipe), but the function's promise is absolute, so the stream must deserve it.
+                #: It only changes LOGGING — `rc` is captured above, and the warning below is
+                #: driven by `rc`, never by this loop — so masking it loses no diagnostic.
+                done < "$errf" || true
+              fi
+              rm -f "$errf" || true
+              # A non-zero here is a LEDGER OPERATION failing, never the reading
+              # disagreeing — so it is a warning on a green run (#13192). The
+              # failures partition by the STATE THEY LEAVE, and there are MORE of
+              # them than the search fault this arm was first written for. The
+              # substrate's own exits (`auto-file-issue.sh`), by the state left:
+              #   · BEFORE the close — the issue is still OPEN and nothing was
+              #     claimed resolved: no readable ledger (no token, no `gh`/`jq`, a
+              #     search that answered `__ERR__`, a non-numeric issue id), or a
+              #     close write the API REFUSED (`af_close_issue`: the PATCH was
+              #     rejected, "it stays OPEN"). ⛔ RETRY IS NOT ONE PROMISE HERE: a
+              #     transient search fault is cleared by the next green tick, but no
+              #     token / no `gh`/`jq` fails identically on EVERY tick
+              #     (`auto-file-issue.sh` exits before the search), so those need the
+              #     credential or tool restored — and so does a PATCH refused on
+              #     PERMISSIONS, which is this workflow's own named hazard (the token
+              #     must carry `issues: write`): `af_close_issue:331` sends the PATCH's
+              #     stderr to /dev/null, so a 403 is indistinguishable from a 5xx and
+              #     the log will look transient forever. §4.4 says all three; a bare
+              #     "it retries" tells an operator to wait for what cannot happen.
+              #   · AT the close — the response did not confirm it (`state !=
+              #     closed`, the substrate's "may still be OPEN"): the state is
+              #     UNVERIFIED, not OPEN. ⛔ The PATCH may have LANDED, and then the
+              #     issue IS closed and NO later tick writes the record — a later
+              #     `af_open_issue` matches nothing open, so the resolve reports
+              #     "nothing to resolve" and returns. The retry above applies only
+              #     when the close did not land. Do not fold this into the OPEN
+              #     bucket: that is how a lost resolution note reads as "still
+              #     waiting".
+              #   · AFTER the close — it IS closed and the RECORD is defective: the
+              #     resolution comment could not be POSTED (no note at all), or it
+              #     posted and `af_actor_ok` could not verify its AUTHOR (the note
+              #     EXISTS; only who wrote it is unproven — the #2706 write-author
+              #     check). The STATE is correct in both, so the line must not claim
+              #     the issue is still open, and must not assert a missing note in
+              #     the author case, where the note is present.
+              # ⛔ Naming all three is the point: an earlier wording named only the
+              # search failure, and the next one folded the refused/unconfirmed
+              # close into "still OPEN" — both mis-describe at least one real exit.
+              if [ "$rc" -ne 0 ]; then
+                echo "::warning::the '$1' ledger could not be resolved (exit ${rc}) — the drift reading itself is GREEN (rc=0/AGREE); a failure BEFORE the close leaves the issue OPEN with nothing claimed resolved (a transient search fault is retried by the next green tick; a missing token or gh/jq is NOT, and neither is a PATCH refused on PERMISSIONS — the substrate discards that HTTP status, so fix the credential rather than waiting — every tick fails those the same way until they are fixed), a close whose RESPONSE did not confirm it leaves the state UNVERIFIED (if the PATCH landed it is CLOSED and no later tick writes the record), and a failure AFTER a close leaves it CLOSED with the RECORD defective — either the resolution note was never POSTED (write it by hand) or it exists and only its AUTHOR is unverified (write nothing) (#13192)" >&2 || true
+              fi
+              return 0
+            }
+            resolve_ledger "$drift_title" "the two live deployments published the same key fingerprint (AGREE)"
+            resolve_ledger "$split_title" "both halves are configured again and publish the same key fingerprint (AGREE)"
+            resolve_ledger "$unknown_title" "the comparison now runs and both halves agree (AGREE)"
             exit 0
           fi
           body="$(mktemp)"
