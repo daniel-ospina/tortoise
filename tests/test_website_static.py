@@ -19724,10 +19724,24 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         if opened.group("quote"):
             unquoted = unquoted[:-1].rstrip()
         unquoted = re.sub(r"[ \t]*\\\n[ \t]*", " ", unquoted)
-        assert re.search(r"\|\|\s*(?:true|:)\s*\)$", unquoted), (
-            "the `Host preflight` status read no longer ends in a no-op success "
-            "guard (`|| true` or `|| :`), which the retry loop depends on — "
-            f"without one a failed attempt ends the step under `bash -e`: {old!r}")
+        # ⛔ THE PROPERTY, NOT ONE SPELLING OF IT. What the retry loop needs is a
+        # substitution that CANNOT FAIL under `-e`; a trailing `|| true` / `|| :`
+        # gives that, and so does the same arm carrying a redirect, a `;`, or a
+        # brace group. `|| true 2>/dev/null)`, `|| true;)` and `|| { true; })` were
+        # each refused with a message asserting the guard was GONE (measured,
+        # review round 7) — a defect claim about a correct body. The pattern
+        # is therefore anchored on the ARM, not on the adjacency it happens to have
+        # in the committed line; `|| true; false)` still does not match, because
+        # only redirections, a `;` and whitespace may sit between the arm and `)`.
+        assert re.search(
+            r"\|\|\s*(?:true|:)\s*"
+            r"(?:[0-9]?>>?[^;)]*|&>>?[^;)]*|[0-9]?>&[0-9])?\s*;?\s*\)$"
+            r"|\|\|\s*\{\s*(?:true|:)\s*;\s*\}\s*\)$",
+                unquoted), (
+            "the `Host preflight` status read carries no no-op success guard "
+            "(`|| true` or `|| :`, bare or with a redirect or a `;`) at the end of "
+            "its substitution, which the retry loop depends on — without one a "
+            f"failed attempt ends the step under `bash -e`: {unquoted!r}")
         return old, opened.group("indent"), opened.group("name")
 
     @staticmethod
@@ -19924,6 +19938,43 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 "product-page read — the reference is matched as a PREFIX, so the "
                 "URL property this precondition exists to grade is graded by "
                 f"nothing: {refused!r}")
+
+        # ⛔ THE NO-OP GUARD, IN EVERY SPELLING THAT STILL CANNOT FAIL UNDER `-e`.
+        # `|| true 2>/dev/null)`, `|| true;)`, `|| { true; })` and `|| true &>/dev/null)`
+        # are all the same property the retry loop needs, and all four were REFUSED
+        # with a message asserting the guard was gone (measured, review round 7) —
+        # a defect claim about a correct body. Pinned so the arm cannot narrow back.
+        for label, guard in (
+            ("redirect", " || true 2>/dev/null)"),
+            ("stdout redirect", " || true &>/dev/null)"),
+            ("semicolon", " || true;)"),
+            ("brace group", " || { true; })"),
+            ("colon no-op", " || :)"),
+        ):
+            guarded = old.replace(" || true)", guard)
+            assert guarded != old
+            assert self._status_read_span(body.replace(old, guarded)) == (
+                guarded, indent, name), (
+                f"a no-op success guard spelled as {label} ({guard!r}) was refused "
+                "— it makes the substitution unable to fail under `-e`, which is "
+                "the whole property this precondition exists to check, and the "
+                "refusal message then claims the guard is absent")
+        # … and the arm must NOT widen into accepting a body that really can fail.
+        for label, unguarded in (
+            ("no guard at all", ")"),
+            ("a guard that can still fail", " || true; false)"),
+        ):
+            broken = old.replace(" || true)", unguarded)
+            assert broken != old
+            try:
+                self._status_read_span(body.replace(old, broken))
+            except AssertionError:
+                pass
+            else:
+                raise AssertionError(
+                    f"a status read with {label} ({broken!r}) was ACCEPTED — the "
+                    "guard check has widened past the property it grades, so a "
+                    "body that fails under `bash -e` would be driven as correct")
 
         compound_line = (
             f"{old}; SECOND=$(curl -s -o /dev/null -w '%{{http_code}}' "
