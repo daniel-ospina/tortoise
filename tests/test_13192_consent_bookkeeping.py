@@ -1441,6 +1441,25 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
     """
     lines = step_text.splitlines()
     guard_start, guard_end = _green_arm_line_span(lines)
+    #: ⛔ THE GUARD'S OWN NEGATIVE BRANCH (#15023 review cycle 5, P1 — MEASURED). `else` is
+    #: the NEGATION of `if [ "${RC:-}" = "0" ]`, so a resolve after the first arm-depth-0
+    #: `else`/`elif` runs on a RED reading. Found once, by `if`/`fi` DEPTH from the guard's
+    #: line, so a nested `if`'s own `else` is not mistaken for the guard's.
+    def _guard_else_start() -> int | None:
+        _depth = 0
+        for _i in range(guard_start, guard_end + 1):
+            _s = lines[_i].strip()
+            if re.match(r"^if\b", _s):
+                _depth += 1
+                continue
+            if re.match(r"^fi\b", _s):
+                _depth -= 1
+                continue
+            if _depth == 1 and re.match(r"^(?:else|elif)\b", _s):
+                return _i
+        return None
+
+    _else_start = _guard_else_start()
     # ⛔ EXCLUDE EVERY FUNCTION DEFINITION'S SPAN, NOT ONE NAME'S (#15022 review cycle 10,
     # P2 — MEASURED). Excluding only `resolve_ledger`'s span made this rule name-specific:
     # an inert `bookkeep() { resolve_ledger "$1" "$2"; }` hoisted above the guard — never
@@ -1568,6 +1587,20 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
     # fail-open direction, which is why this is not simply `guard_start <= i`. The `fi` line
     # stays excluded — a resolve after `fi` on that line is genuinely outside the block.
     def _inside(i: int, text: str) -> bool:
+        # ⛔ AN `else`/`elif` BRANCH OF THE GUARD RUNS WHEN `RC != 0` (#15023 review cycle 5,
+        # P1 — MEASURED). The arm's extent is the whole `if … fi` span, so a resolve in the
+        # guard's OWN negative branch was classified INSIDE and the pin certified GREEN on
+        # the exact #2140 hazard it exists to refuse:
+        #
+        #     if [ "${RC:-}" = "0" ]; then … else resolve_ledger … fi
+        #
+        # MEASURED on a copy with that branch added: `_ledger_resolve_scan` → `outside=[]`,
+        # the real pin PASSED, the suite was `69 passed`, and with `RC=1 VERDICT=MISMATCH`
+        # the step really dispatched the resolve (`gh` stub log held the canary title).
+        # `else` is the NEGATION of the gate, so everything from the first arm-depth-0
+        # `else`/`elif` to the arm's `fi` is OUTSIDE — the fail-closed direction.
+        if _else_start is not None and _else_start <= i < guard_end:
+            return False
         if guard_start < i < guard_end:
             return True
         if i != guard_start:
@@ -5351,5 +5384,41 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             body.replace(self.ARM_MARKER, f"\n          {mutant}" + self.ARM_MARKER),
             encoding="utf-8")
         monkeypatch.setitem(globals(), "WORKFLOW", mutated)
+        with pytest.raises(AssertionError, match="RED reading"):
+            TestARedReadingStillFailsLoudly().test_no_ledger_resolve_is_reachable_from_a_red_reading()
+
+    def test_a_resolve_in_the_guards_OWN_else_branch_is_refused(self, tmp_path, monkeypatch):
+        """⛔ `else` IS THE NEGATION OF THE GATE, SO IT RUNS ON A RED READING (#15023 review
+        cycle 5, P1 — MEASURED).
+
+        The arm's extent is the whole `if … fi` span, so a resolve written in the guard's own
+        negative branch was classified INSIDE and the pin certified GREEN on the exact #2140
+        hazard it exists to refuse:
+
+            if [ "${RC:-}" = "0" ]; then … else resolve_ledger … fi
+
+        MEASURED before the fix, on a copy with that branch added: `_ledger_resolve_scan` →
+        `outside == []`, the real pin PASSED, the suite was `69 passed`, and with
+        `RC=1 VERDICT=MISMATCH` the step really dispatched the resolve (the `gh` stub log
+        held the canary title). This row is the end-to-end leg of that measurement.
+
+        The branch is inserted BEFORE the arm's closing `fi`, located by the arm span — not
+        by a literal, so the row survives a re-indent of the step.
+        """
+        body = WORKFLOW.read_text(encoding="utf-8")
+        lines = body.splitlines(keepends=True)
+        _start, _end = _green_arm_line_span(lines)
+        lines[_end:_end] = [
+            "          else\n",
+            '            resolve_ledger "$drift_title" "ELSE-BRANCH" || true\n',
+        ]
+        mutated = tmp_path / "consent-key-drift.yml"
+        mutated.write_text("".join(lines), encoding="utf-8")
+        monkeypatch.setitem(globals(), "WORKFLOW", mutated)
+        # NON-VACUITY: the branch really is inside the `if … fi` span, so a scan that only
+        # asks "is this line between the guard and its `fi`" MUST accept it. If it does not,
+        # this row is grading the wrong thing.
+        _s, _e = _green_arm_line_span(mutated.read_text(encoding="utf-8").splitlines())
+        assert _s < _e, "the mutated step no longer yields an arm span"
         with pytest.raises(AssertionError, match="RED reading"):
             TestARedReadingStillFailsLoudly().test_no_ledger_resolve_is_reachable_from_a_red_reading()
