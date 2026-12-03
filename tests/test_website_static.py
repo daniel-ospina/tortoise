@@ -16333,11 +16333,14 @@ _FULLSCREEN_ISH_RE = re.compile(r":-?[\w-]*full-?screen", re.IGNORECASE)
 #: ⛔ THIS FROZENSET IS THE ONE OWNER OF THAT PREDICATE (#15049 review 30, P2):
 #: `_bang_is_fatal` asks the same question from the other side, and two
 #: hand-maintained copies had already drifted — the frozenset listed
-#: `:matches()`, which NO shipping engine implements (§4.2 permits it only as
-#: an optional legacy alias; measured: Chrome builds no rule for it), so the
-#: natural next edit — adding `matches` to this regex — would have credited a
-#: rule no engine parses. The regex is DERIVED from the frozenset so the two
-#: cannot disagree again.
+#: `:matches()`. §16.1 names `:is()` and `:where()` as the ONLY forgiving lists,
+#: and §4.2 permits `:matches()` merely as an OPTIONAL legacy alias `:is()`
+#: (measured: Chrome builds no rule for it), so a frozenset meant to describe
+#: `§16.1` had no business listing it. The regex is DERIVED from the frozenset so
+#: the two cannot drift apart again. (Removing `matches` is behaviour-NEUTRAL
+#: today — a `:matches(` residue is already refused by
+#: `_has_only_fullscreen_state`, measured — so this fixes the OWNERSHIP, not a
+#: live credential.)
 _FORGIVING_ARGUMENT_FNS = frozenset({"is", "where"})
 _FORGIVING_SELECTOR_FN_RE = re.compile(
     ":(?:" + "|".join(sorted(_FORGIVING_ARGUMENT_FNS)) + r")\(",
@@ -17476,13 +17479,54 @@ def _has_raw_bang(blanked: str) -> bool:
     return False
 
 
-#: Functions whose argument is a `<forgiving-selector-list>` (Selectors 4 §4.2
+def _is_unescaped_at(text: str, index: int) -> bool:
+    """Is the character at `index` UNESCAPED (an ODD backslash run escapes it)?"""
+    backslashes = 0
+    cursor = index - 1
+    while cursor >= 0 and text[cursor] == "\\":
+        backslashes += 1
+        cursor -= 1
+    return backslashes % 2 == 0
+
+
+def _matching_parens(blanked: str) -> dict[int, int]:
+    r"""`open_index -> close_index`, or `-1` when the `(` never closes.
+
+    ESCAPED parens are not parens (css-syntax-3 §4.3.9: an escape is a valid
+    ident start), so `[data-x=\(]` — a VALID attribute selector whose value is
+    the ident `(` — must not count as an unbalanced scope (#15049 review 31, P3,
+    MEASURED: counting it over-blocked a correct page).
+    """
+    match: dict[int, int] = {}
+    stack: list[int] = []
+    for index, char in enumerate(blanked):
+        if char not in "()" or not _is_unescaped_at(blanked, index):
+            continue
+        if char == "(":
+            stack.append(index)
+        elif stack:
+            match[stack.pop()] = index
+    for open_index in stack:
+        match[open_index] = -1
+    return match
+
+
+def _function_name_before(blanked: str, open_index: int) -> str:
+    """The lower-cased identifier ending at `open_index`, or `""`."""
+    cursor = open_index - 1
+    name = ""
+    while cursor >= 0 and (blanked[cursor].isalnum() or blanked[cursor] in "-_"):
+        name = blanked[cursor] + name
+        cursor -= 1
+    return name.lower()
+
+
 def _bang_is_fatal(blanked: str) -> bool:
     r"""Does a RAW `!` in `blanked` invalidate the ENTIRE style rule?
 
     The POSITION does not matter (css-syntax-3 §8.1 invalidates the whole rule
     when the `<selector-list>` fails, so the tail anchor under-covered), but the
-    SCOPE does: inside a FORGIVING function (Selector 4 §16.1) only the bad
+    SCOPE does: inside a FORGIVING function (Selectors 4 §16.1) only the bad
     MEMBER is dropped, and the rule is still BUILT.
 
     ⛔ THIS DISTINCTION IS A MEASURED FALSE PASS AND OVER-BLOCK (#15049 review
@@ -17503,11 +17547,14 @@ def _bang_is_fatal(blanked: str) -> bool:
       `<!doctype html>#video:fullscreen!important { … }` and
       `<!-- #video:fullscreen!important { … }` — both DROPPED by Chrome,
       `cssRules` empty — were credited;
-    * a raw `!` whose enclosing PARENS DO NOT BALANCE is fatal, not forgiven
+    * a raw `!` whose OWN enclosing scope never closes is fatal, not forgiven
       (#15049 review 30, P3, MEASURED): `#video:is(:fullscreen!important { … }`
       has no closing `)`, so the `{` is consumed inside an unclosed simple block
-      and Chrome builds NO rule at all — a scope that never closes cannot be the
-      forgiving scope it looks like.
+      and Chrome builds NO rule at all. ⛔ AND THAT TEST IS PER SCOPE, NOT PER
+      PRELUDE (#15049 review 31, P3, MEASURED): a whole-prelude balance check
+      made a `!` fatal merely because ANOTHER member carried an unmatched
+      paren — and `[data-x=\(]` is a VALID selector, so it over-blocked a
+      correct page. Escaped parens are not scopes at all.
 
     What counts as RAW is `_has_raw_bang`'s question, not this one: an ESCAPED
     `\!` is a valid ident code point (§4.3.7), the rule is KEPT, and skipping it
@@ -17515,18 +17562,12 @@ def _bang_is_fatal(blanked: str) -> bool:
     """
     if not _has_raw_bang(blanked):
         return False
-    balanced = blanked.count("(") == blanked.count(")")
-    enclosing: list[str] = []
+    matches = _matching_parens(blanked)
+    enclosing: list[int] = []
     for index, char in enumerate(blanked):
-        if char == "(":
-            cursor = index - 1
-            name = ""
-            while cursor >= 0 and (blanked[cursor].isalnum()
-                                   or blanked[cursor] in "-_"):
-                name = blanked[cursor] + name
-                cursor -= 1
-            enclosing.append(name.lower())
-        elif char == ")":
+        if char == "(" and _is_unescaped_at(blanked, index):
+            enclosing.append(index)
+        elif char == ")" and _is_unescaped_at(blanked, index):
             if enclosing:
                 enclosing.pop()
         elif char == "!":
@@ -17534,7 +17575,11 @@ def _bang_is_fatal(blanked: str) -> bool:
                 continue
             if not _is_raw_bang_at(blanked, index):
                 continue
-            if balanced and _FORGIVING_ARGUMENT_FNS.intersection(enclosing):
+            if any(matches.get(open_index, -1) == -1 for open_index in enclosing):
+                return True
+            names = {_function_name_before(blanked, open_index)
+                     for open_index in enclosing}
+            if _FORGIVING_ARGUMENT_FNS.intersection(names):
                 continue
             return True
     return False
@@ -18943,11 +18988,13 @@ class TestHeroVideoFullscreenLetterboxes:
       and a `(?![-\\w])` boundary alone CREDITED both (measured: `cssRules` empty
       in Chrome, `contain` in this reader).
     * a prelude that still carries MARKUP (`<` outside a string) is not a
-      selector, so the arm does not judge it (#15049 review 29, P3). The
-      no-`<style>` fallback walks the whole document, and
+      selector, so the `<` ITSELF is not judged (#15049 reviews 29 P3, 31 P3).
+      The no-`<style>` fallback walks the whole document, and
       `<!doctype html>#video:fullscreen { object-fit: contain }` — a page-shaped
       buffer whose FIRST prelude contains `<!doctype>` — was credited, then
-      silently dropped by this arm.
+      silently dropped by this arm. ⛔ THE EXEMPTION IS PER-`!`, NOT PER-PRELUDE:
+      a REAL raw `!` beside that markup (`<!doctype html>#video:fullscreen!important`)
+      IS judged, because Chrome drops that rule.
     * ⚠️ A FORGIVING LIST THAT LOSES **EVERY** MEMBER IS NOT COVERAGE, and this
       reader still credits it (#15049 review 30, P2, MEASURED — PRE-EXISTING,
       identical at base). Selectors 4 §4.2: "If the argument, after parsing, is
@@ -19262,6 +19309,34 @@ class TestHeroVideoFullscreenLetterboxes:
             "a prelude that still carries markup is not a selector, so the `!` "
             "arm must not drop the rule — got "
             f"{_fullscreen_object_fit_declarations(_markup_prelude)}.")
+        # ⛔ AND PAREN-BALANCE IS JUDGED PER SCOPE, NOT PER PRELUDE (#15049 review
+        # 31, P3, MEASURED). A whole-prelude balance check made a raw `!` fatal
+        # merely because ANOTHER member carried an unmatched paren — and
+        # `[data-x=\(]` is a VALID selector (an escape is a valid ident start,
+        # css-syntax-3 §4.3.9), so that over-blocked a correct page. Escaped
+        # parens are not scopes at all, and the `:is()` member here still closes,
+        # so the rule builds and must stay credited.
+        _escaped_paren = ("#video:is(:fullscreen!important, :fullscreen), "
+                          "[data-x=\\(] { object-fit: contain }")
+        assert _fullscreen_object_fit_declarations(_escaped_paren)[
+            ":fullscreen"] == ("contain", None), (
+            "an ESCAPED paren is not a scope, and this `:is()` member closes, so "
+            "the rule builds and letterboxes — a whole-prelude balance check "
+            "REDs it — got "
+            f"{_fullscreen_object_fit_declarations(_escaped_paren)}.")
+        # ⛔ AND THE FORGIVING SET HAS ONE OWNER (#15049 review 31, P3): the
+        # frozenset and the regex the crediting arms use are derived from each
+        # other, so they cannot drift; and `:matches()` is NOT one of §16.1's
+        # lists (no engine implements it — Chrome builds no rule), so it must not
+        # be credited as forgiving.
+        assert frozenset({"is", "where"}) == _FORGIVING_ARGUMENT_FNS, (
+            "§16.1 names `:is()` and `:where()` as the ONLY forgiving lists — "
+            f"got {sorted(_FORGIVING_ARGUMENT_FNS)}.")
+        assert _fullscreen_object_fit_declarations(
+            "#video:matches(:fullscreen!important, :fullscreen) "
+            "{ object-fit: contain }") == {}, (
+            "`:matches()` is an OPTIONAL legacy alias (§4.2) that no engine "
+            "implements, so the rule is coverage for nothing.")
         # ⛔ AND THE ESCAPE SIDE — THE OPPOSITE DIRECTION, AND THE BUG A
         # BLANKET `"!" in prelude` SHIPPED (#15049 review 28, finding 1). An
         # ESCAPED `!` is a VALID ident code point (css-syntax-3 §4.3.7), so the
