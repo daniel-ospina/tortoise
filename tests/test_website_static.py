@@ -16566,6 +16566,13 @@ _SCRIPT_CONTENT_SPAN_RE = re.compile(
 _INERT_CONTENT_SPAN_RE = re.compile(
     r"<(noscript|template)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
 
+#: A character an engine will not accept UNESCAPED in a selector: any whitespace
+#: outside CSS Syntax 3 §3.3's set (U+00A0, U+000B, U+2003, U+2028, U+3000 …)
+#: plus the C0 controls. Such a selector is INVALID as a whole — Chrome's
+#: `CSS.supports('selector(#v:fullscreen\u00a0)')` is false — so a rule carrying
+#: one is dropped by the engine and must not be credited as coverage.
+_NON_CSS_SPACE_RE = re.compile(r"[^\S \t\n\r\f]|[\x00-\x08\x0b\x0e-\x1f]")
+
 
 def _hero_video_rules(text: str) -> list[tuple[str, str, str | None]]:
     """Every style rule as `(prelude, body, blocked_by)`.
@@ -16608,7 +16615,37 @@ def _hero_video_rules(text: str) -> list[tuple[str, str, str | None]]:
         _SCRIPT_CONTENT_SPAN_RE.finditer(blanked)]
     out: list[tuple[str, str, str | None]] = []
     for m in re.finditer(r"([^{}]+)\{", blanked):
-        prelude = m.group(1).strip()
+        # ⛔ CSS WHITESPACE ONLY, NOT PYTHON'S `strip()` (#15049 review 24,
+        # finding 3, MEASURED). A selector is tokenised by the engine, and a
+        # U+00A0 is a DELIM token there, not whitespace: Chrome's own
+        # `CSS.supports('selector(#v:fullscreen\u00a0)')` returns FALSE, so the
+        # rule is dropped and the inline `cover` crop is live. `.strip()`
+        # removed the character on this side, so the guard read `contain` for
+        # both spellings while the browser resolved `cover`/`rgb(6, 11, 20)` —
+        # measured end to end on the real page with the two hero preludes
+        # spelled `#video:fullscreen\u00a0{ … }`: row PASS, browser cropping.
+        #
+        # ⛔ TRIMMING IS NOT ENOUGH: the character INVALIDATES THE WHOLE
+        # SELECTOR, so a prelude that still carries a non-CSS space is REJECTED
+        # rather than credited. An engine drops the entire rule, so there is no
+        # coverage to read — the same all-or-nothing shape as the comma list.
+        prelude = m.group(1).strip(" \t\n\r\f")
+        if _NON_CSS_SPACE_RE.search(prelude):
+            continue
+        # ⛔ A PRELUDE CARRYING A DECLARATION IS NOT A SELECTOR, and reading one
+        # as a selector invents specificity (#15049 review 24, finding 4,
+        # MEASURED). With CSS NESTING, `[^{}]+` between two braces can span
+        # `&:fullscreen` PLUS the enclosing block's declarations — the measured
+        # debug state was literally
+        # `('object-fit: cover; background: #060b14;\n  &:fullscreen', …)` —
+        # and the flat walk then ranked the real rule against a prelude that is
+        # not a selector at all. Nesting is a DECLARED RESIDUAL (see the class
+        # docstring), so such a rule is SKIPPED rather than credited: skipping
+        # cannot invent coverage, and it stops the phantom member from shadowing
+        # a real rule in the ranking (measured: it produced `(1, 1, 3)` for a
+        # spelling whose real rule ranked `(0, 1, 0)`).
+        if ";" in prelude:
+            continue
         if not prelude or prelude.startswith("@"):
             continue
         # ⛔ THE ANCHOR IS THE RULE'S `{`, NOT `m.start()` (#15049 review 18,
@@ -18103,10 +18140,18 @@ def _conditional_hero_style_holder(page: str) -> tuple[str, str] | None:
         if value is not None:
             return (attrs, value)
         declared_type = _attribute_value(attrs, "type")
-        if declared_type is not None:
-            kind = declared_type.strip(" \t\n\r\f").lower()
-            if kind != "text/css":
-                return (attrs, f"type={declared_type}")
+        # ⛔ COMPARED VERBATIM — NO `.strip()` (#15049 review 24, finding 1,
+        # MEASURED). HTML does not trim an attribute value, and Chrome compares
+        # the value whole: `type=" text/css "`, `type=" text/css"` and
+        # `type="text/css\t"` all yield `document.styleSheets.length == 0`,
+        # i.e. a DEAD sheet — while stripping them here certified the page green
+        # (measured end to end on `investors.html`: guard holder `None`, Chrome
+        # `sheets: 0`, `bg: rgba(0,0,0,0)`, row PASS). The mirror was wrong too:
+        # `type=""` and a bare `type` attribute DO load a sheet in Chrome, and
+        # the old `is not None` branch refused them — a false BLOCK. Empty is
+        # therefore treated as absent, exactly as the measurement says.
+        if declared_type and declared_type.lower() != "text/css":
+            return (attrs, f"type={declared_type}")
     return None
 
 
@@ -18218,6 +18263,19 @@ class TestHeroVideoFullscreenLetterboxes:
     and was one-sided. So these rows hold every STYLESHEET and `style=`-attribute
     route to the ruling; closing the script route needs the page's script
     evaluated against the hero element, which is not a static-CSS question.
+
+    ⛔ SECOND DECLARED LIMIT — CSS NESTING IS NOT FLATTENED (#15049 review 24,
+    finding 4, measured). `_hero_video_rules` is a FLAT `[^{}]+{` walk, so a
+    nested spelling — the inline block rewritten with `&:fullscreen { … }`
+    inside it — is not composed into a `#video:fullscreen` rule. A rule whose
+    prelude carries a declaration (the nesting artefact) is SKIPPED rather than
+    credited, which is why a phantom member can no longer shadow a real rule in
+    the ranking; what remains is that a nested override is not READ, so a page
+    that spells its override only that way REDs with this message rather than
+    being certified. That is the safe direction — a refusal, never a false PASS,
+    the same trade as the `media` conditionality test above — and the remedy for
+    the author is to keep the override at base scope, which is how all three
+    pages ship it.
     """
 
     def test_a_shared_prelude_is_not_one_rule_per_spelling(self):
@@ -18392,6 +18450,31 @@ class TestHeroVideoFullscreenLetterboxes:
             "against the inline `cover` — and is the ordinary hardening a "
             "maintainer reaches for. Grading the raw declaration text false-"
             "RED it, and a gate that reds a correct page gets deleted.")
+        # ⛔ LAST-DECLARATION-WINS FOR TWO *PLAIN* DECLARATIONS (#15049 review
+        # 24, finding 2, MEASURED). Both pins above put `!important` first, so
+        # first-wins coincides and neither can see the order comparison regress:
+        # with `_effective_decl_ranked` changed to first-wins this class stayed
+        # 11/11 green while the reader said `cover` about a sheet Chrome
+        # resolves to `contain` (`{"fit": "contain", "bg": "rgb(0,0,0)"}`) — the
+        # crop, credited as the letterbox. Pinned both ways, through the reader.
+        later_wins = (
+            ".video .frame video { object-fit: cover; background: #060b14 }\n"
+            "#video:fullscreen { object-fit: cover; object-fit: contain; "
+            "background: #000 }")
+        assert _fullscreen_object_fit_declarations(
+            later_wins)[":fullscreen"] == ("contain", None), (
+            "within one block the LAST plain declaration wins (CSS Cascade 5 "
+            "§6.1, source order), which is what a browser applies — reading the "
+            "first made `object-fit: cover; object-fit: contain` a false "
+            "`cover`.")
+        earlier_wins = later_wins.replace(
+            "object-fit: cover; object-fit: contain",
+            "object-fit: contain; object-fit: cover")
+        assert earlier_wins != later_wins
+        assert _fullscreen_object_fit_declarations(
+            earlier_wins)[":fullscreen"] == ("cover", None), (
+            "the reversed order must read `cover` — a reader that always "
+            "answers `contain` would pass the row above and certify the crop.")
 
         # ⛔ A FORGIVING LIST IS NOT "MAXIMALLY SPECIFIC" (#15049 review cycle 3,
         # finding 4, measured). `:is()` is (1,1,0) — the SAME specificity as the
@@ -18850,6 +18933,35 @@ class TestHeroVideoFullscreenLetterboxes:
             "#060b14", None), (
             "the bar colour was read out of a JS string; that declaration is "
             "dead, so the inline `#060b14` paints.")
+        # ⛔ A U+00A0 IN A PRELUDE MAKES THE SELECTOR INVALID (#15049 review 24,
+        # finding 3, MEASURED): `CSS.supports('selector(#v:fullscreen\u00a0)')`
+        # is FALSE in Chrome, so the rule is dropped and `cover` paints — while
+        # Python's `.strip()` removed the character on this side and the guard
+        # read `contain`.
+        for non_css_space in ("\u00a0", "\u000b", "\u2003"):
+            invalid = (f"{competitor}\n"
+                       f"#video:fullscreen{non_css_space}{{ object-fit: contain }}")
+            _fit = _fullscreen_object_fit_declarations(invalid)[":fullscreen"]
+            assert _fit[0] != "contain", (
+                f"a prelude carrying "
+                f"{non_css_space.encode('unicode_escape').decode()} is an "
+                "INVALID selector in Chrome (`CSS.supports` → false), so the "
+                "rule is dropped and the inline `cover` paints. Python's "
+                "`.strip()` trimmed the character away and certified the "
+                f"letterbox — read {_fit!r}.")
+        # ⛔ AND A NESTED (declaration-carrying) PRELUDE IS SKIPPED, not
+        # credited, and must not shadow a real rule (#15049 review 24, finding
+        # 4, measured): `[^{}]+` across a nested block yields a prelude with a
+        # declaration in it, and ranking that phantom member produced
+        # `(1, 1, 3)` for a spelling whose real rule ranked `(0, 1, 0)`.
+        nested = ("<style>.video .frame video { object-fit: cover;\n"
+                  "  &:fullscreen { object-fit: contain }</style>")
+        nested_rules = _hero_video_rules(nested)
+        assert not any(";" in prelude for prelude, _body, _b in nested_rules), (
+            "a prelude carrying a DECLARATION was returned as a style rule: "
+            f"{nested_rules!r}. CSS nesting is a declared residual, so such a "
+            "rule is skipped — crediting one invents specificity and can shadow "
+            "the real rule.")
         # …and the PAGE-level question, on real page text: parking the shipped
         # rules leaves no base-scope fullscreen rule, which is what lets the
         # rows above report the crop.
@@ -19083,15 +19195,14 @@ class TestHeroVideoFullscreenLetterboxes:
         # stylesheet, so `contain` cannot apply and the row must not be green.
         # `text/css; charset=utf-8` is the realistic shape — it looks correct.
         for dead_type in ("text/plain", "text/css; charset=utf-8", "TEXT/CSS;",
-                          "text/css;charset=utf-8", " text/css "):
+                          "text/css;charset=utf-8",
+                          # ⛔ NOT TRIMMED (#15049 review 24, finding 1): Chrome
+                          # loads NO sheet for a value that is `text/css` only
+                          # after trimming, because the attribute is compared
+                          # whole. Each of these measured `sheets: 0`.
+                          " text/css", " text/css ", "text/css\t"):
             holder = (f'<head><style type="{dead_type}">{fix}</style></head>')
             _named = _conditional_hero_style_holder(holder)
-            if dead_type.strip().lower() == "text/css":
-                assert _named is None, (
-                    f"`type={dead_type!r}` IS a CSS stylesheet type, so "
-                    f"refusing it would false-block a correct page — got "
-                    f"{_named!r}.")
-                continue
             assert _named is not None, (
                 f"a holder with `type={dead_type!r}` carries NO stylesheet in "
                 "any browser (measured: `document.styleSheets.length == 0`), "
@@ -19100,11 +19211,17 @@ class TestHeroVideoFullscreenLetterboxes:
                 "the refusal must name the `type` attribute as the reason — a "
                 f"message blaming `media` sends the author to the wrong tag: "
                 f"{_named!r}.")
-        for live_type in ("text/css", "TEXT/CSS", " text/css "):
+        for live_type in ("text/css", "TEXT/CSS", ""):
             assert _conditional_hero_style_holder(
                 f'<head><style type="{live_type}">{fix}</style></head>') is None, (
                 f"`type={live_type!r}` is an applicable CSS sheet — refusing "
                 "it is the false BLOCK this row exists to prevent.")
+        # …and a BARE `type` (present, no value) loads a sheet too: measured
+        # `sheets: 1`, with `object-fit` read from that same element.
+        assert _conditional_hero_style_holder(
+            f"<head><style type>{fix}</style></head>") is None, (
+            "a bare `type` attribute still loads the sheet in Chrome "
+            "(`sheets: 1`), so refusing it is a false BLOCK.")
 
     def test_the_page_row_accepts_an_unrelated_media_sheet(self, tmp_path,
                                                          monkeypatch):
