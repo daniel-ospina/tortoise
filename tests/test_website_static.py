@@ -19255,15 +19255,26 @@ class TestHeroVideoFullscreenLetterboxes:
         # the arm reads PRELUDES, so the priority marker on the value must stay
         # credited in BOTH spellings — spaced and not. Pinned here, because a
         # comment claiming a pin is not a pin (`:18900` records the same lesson).
+        # ⛔ AND PINNED AGAINST A COMPETITOR, because the marker is otherwise
+        # INVISIBLE: `object-fit: contain!important` ALONE reads `contain`
+        # whether or not the reader sees the importance at all, so a reader that
+        # required whitespace before the `!` (css-syntax-3 §5.5.6 makes it
+        # optional) stayed green on all three spellings while a later plain
+        # `cover` beat the fix in a browser — measured: alone all three read
+        # `contain`; with the competitor below, `('contain', None)` today and
+        # `('cover', None)` under a space-requiring mutant.
         for _decl_important in ("contain !important", "contain!important",
                                 "contain ! important"):
             _decl_sheet = (
-                f"#video:fullscreen {{ object-fit: {_decl_important} }}")
+                f"#video:fullscreen {{ object-fit: {_decl_important}; "
+                "object-fit: cover }")
             assert _fullscreen_object_fit_declarations(_decl_sheet)[
                 ":fullscreen"] == ("contain", None), (
                 f"`object-fit: {_decl_important}` is a DECLARATION's priority "
                 "marker, not a prelude, so the arm must never see it and the "
-                f"value must stay credited — got "
+                "value must stay credited — and IMPORTANT, so it must out-rank "
+                "the later plain `cover` (a reader that missed the marker "
+                "would report `cover`, the inline crop) — got "
                 f"{_fullscreen_object_fit_declarations(_decl_sheet)}.")
         # ⛔ THE PRELUDE IS SCOPED TO THE SHEET, so markup and script text BEFORE
         # a `<style>` cannot invalidate a real rule (#15049 review 25, finding 2,
