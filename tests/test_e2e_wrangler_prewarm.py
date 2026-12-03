@@ -88,7 +88,8 @@ file called "wrangler prewarm", so they are named here. They are not the same KI
     `uninstall-no-record-file`). That fallback is the SECOND net under the same state the job's
     own earlier step heals BEFORE the install — `pip-wedge.sh` clears pip's `~*` stash residue and
     any RECORD-less `dist-info`/`egg-info` for this distribution — so what separates them is WHEN
-    each runs, not what each repairs. The fallback must fire for that state
+    each runs and what it does to the residue, not the state it addresses: the healer DELETES the
+    residue, the fallback installs OVER it. The fallback must fire for that state
     (`test_the_wedged_prefix_still_takes_the_ignore_installed_fallback`), and must NOT fire on a
     transient index failure or a genuine install failure
     (`test_a_transient_index_failure_is_retried_and_never_called_a_corrupt_distribution`,
@@ -208,7 +209,7 @@ def _workflow_paths() -> list:
 
     A composite action is invoked from a workflow with `uses:`, so a spec inside
     one reaches the lane exactly like a step's own: scanning only
-    `.github/workflows/` leaves the four actions under `.github/actions/`
+    `.github/workflows/` leaves the actions under `.github/actions/`
     unguarded.
     """
     paths = sorted(WORKFLOWS.glob("*.yml")) + sorted(WORKFLOWS.glob("*.yaml"))
