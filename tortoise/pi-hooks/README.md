@@ -697,7 +697,10 @@ the backstop inert. (This resolver replaced a bare `spawn("tortoise")`, which le
 libuv resolve through `PATHEXT`; keeping that working is why the platform, not the
 host, decides what a console script is and how it must be started.)
 
-The resolution it chose is recorded in `~/.tortoise/capture-status.log`. Only
+The resolution it chose is recorded in `<spool-parent>/capture-status.log` —
+`~/.tortoise/capture-status.log` under the default spool, and NOT that path under
+`TORTOISE_CAPTURE_SPOOL_DIR` (the log sits beside the spool it describes, which is
+the same rule the health lines below follow). Only
 when **none** of those resolve is the backstop **inert** — the SIGKILL/crash
 recovery in this document does not happen then, and the signal is one warning per
 process (``store-sync sweep: no `tortoise` CLI resolved …`` — see
