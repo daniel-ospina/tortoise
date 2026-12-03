@@ -793,7 +793,14 @@ _CEILING_CARRIES_A_VALUE = re.compile(
     # arm matched the indefinite article ANYWHERE in the statement, so `as the cap on
     # headcount for a new team` read "a" as a stated value and refused a real ceiling —
     # an abstention on exactly the recall class this guard exists to admit.
-    r"|\b(?:a|an)\s+(?:hundred|thousand|million|dozen|score|half|quarter|third)\b"
+    # ⛔ `gross`/`brace`/`century` ARE QUANTITY NOUNS HERE TOO (#15045 review, P1). They were
+    # named only in the COPULAR arm below (`The contract's total is a gross.`), so they counted
+    # after `is`/`at`/`to` and not after an ordinary verb — and the SHORT-CUT below then granted
+    # the exemption on the word while refusing the digit: `… the vendor states a gross of seats`
+    # fired `12 > 8` where `… states 144 seats` was silent, on the same value. One fact, two
+    # spellings, two answers is the defect class this file names everywhere; the nouns belong in
+    # the ordinary arm, not only behind a copula.
+    r"|\b(?:a|an)\s+(?:hundred|thousand|million|dozen|score|half|quarter|third|gross|brace|century)\b"
     r"|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|dozen|score"
     r"|hundred|thousand|million|half|quarter|third)\b"
     # ⛔ A VALUE INTRODUCED BY `at`/`to` IS A VALUE, WHATEVER NOUN IT USES (#15045 review, P1).
@@ -1207,13 +1214,30 @@ def _ceiling_marker_governs(after: str) -> bool:
     #
     #     "… as the ceiling, amounts vary. The vendor states 20."   -> fires `12 > 8`
     #
-    # ⚠️ REGISTERED RESIDUAL, measured at ALL THREE heads — `de39a8bba55`, `733bfb3550aa` and this
-    # one all fire that row. A sentence boundary between the marker's clause and its stated value
-    # has never been bridged, so this is pre-existing and fail-OPEN, not a regression from this
-    # PR; the bypass only makes the `,`/`;`/`:` spellings agree with the `.` spelling base already
-    # answered that way. Closing it needs the same attachment test applied ACROSS the boundary,
-    # which is the POS-tagging work `_CEILING_TAIL_MAX_TOKENS` already records as the residual.
+    # ⛔ AN EARLIER VERSION OF THIS COMMENT CLAIMED "measured at ALL THREE heads … so this is
+    # pre-existing", AND THAT WAS FALSE for the spellings the shortcut actually reaches: the
+    # `.` spelling is what base fires, while the `,`/`;`/`:`/`)` spellings were SILENT at
+    # `733bfb3550aa`. The continuation check above is the fix; the residual that genuinely
+    # remains is the DOT spelling, where the marker's own statement ends and the next sentence
+    # states the value (`… as the ceiling. The vendor states 20.`) — that row fires at base
+    # `de39a8bba55` and at every head, and closing it needs the attachment test applied ACROSS a
+    # sentence boundary, which is the POS-tagging work `_CEILING_TAIL_MAX_TOKENS` records.
     if _terminator is not None and not wide[:_terminator.start()].strip():
+        # ⛔ AND THE NEXT SENTENCE IS STILL READ, OR THE SHORTCUT FABRICATES (#15045 review, P1).
+        # The shortcut's justification is "no numeral survives the value test, so the following
+        # clause cannot state a competing ceiling" — but `wide` is a STATEMENT bound, so it never
+        # held the next sentence, and a value stated there walked through:
+        #
+        #     "… as the ceiling, amounts vary. The vendor states 20."   -> minted `12 > 8`
+        #
+        # ⛔ MEASURED: that row is SILENT at the previous head `733bfb3550aa` and at base
+        # `de39a8bba55` (both refuse the marker), so the comma/semicolon/colon/bracket spellings
+        # were a NEW fabricated conflict, not the pre-existing sentence-boundary gap the first
+        # version of this comment claimed. The continuation is now read and refused on the same
+        # terms as `later`.
+        if continuation and _CEILING_CARRIES_A_VALUE.search(
+                _CEILING_NONVALUE_NUMERAL.sub(" ", continuation)):
+            return False
         return True
     if not tail.replace(")", "").replace(",", "").replace(";", "").replace(":", "").strip():
         # The marker ends the statement, or is closed by punctuation that carries no words:

@@ -6274,6 +6274,39 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
             assert verdict.bound == 8, (
                 f"the STATED ceiling of 8 must decide, not the declared 20: {ceiling!r}")
 
+    #: ⛔ A VALUE IN THE **NEXT SENTENCE** (#15045 review, P1). The terminator shortcut grants the
+    #: exemption on the strength of "no numeral survives the value test", but `wide` is a
+    #: STATEMENT bound and never held the next sentence, so a value stated there walked straight
+    #: through and minted `12 > 8` on text whose ceiling is 20. Every row here was SILENT at the
+    #: previous head `733bfb3550aa`, so this was a NEW fabricated conflict rather than the
+    #: pre-existing sentence-boundary gap — the distinction a comment in the module got wrong
+    #: once, which is why the rows live in a test now instead of in prose.
+    #: ⛔ AND A WORD-FORM VALUE IN THE SAME CLAUSE (#15045 review, P1) is the same hole from the
+    #: other side: `a gross` / `a brace` / `a century` were quantity nouns only behind a copula,
+    #: so `… the vendor states a gross of seats` fired while `… the vendor states 144 seats` was
+    #: silent — one value, two spellings, two answers.
+    CONTINUATION_VALUE = (
+        "The Acme licence has 8 seats reserved as the ceiling, amounts vary. The vendor states 20.",
+        "The Acme licence has 8 seats reserved as the ceiling; amounts vary. The vendor states 20.",
+        "The Acme licence has 8 seats reserved as the ceiling: amounts vary. The vendor states 20.",
+        "The Acme licence has 8 seats reserved as the ceiling) amounts vary. The vendor states 20.",
+        "The Acme licence has 8 seats reserved as the ceiling, and the vendor states a gross of seats.",
+        "The Acme licence has 8 seats reserved as the ceiling, and the vendor states a brace of seats.",
+        "The Acme licence has 8 seats reserved as the ceiling, and the vendor states a century of seats.",
+        "The Acme licence has 8 seats reserved as the ceiling, and the vendor states 144 seats.",
+    )
+
+    def test_a_value_in_the_next_sentence_or_a_word_form_still_refuses(self) -> None:
+        """The fabrication side of the terminator shortcut (#15045 review, P1).
+
+        Two classes, one rule: a value that the exemption cannot see must still refuse the
+        marker, because promoting the smaller figure writes a conflict on satisfiable text.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for ceiling in self.CONTINUATION_VALUE:
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                f"a stated ceiling of 20 was replaced by 8 — a fabricated `12 > 8`: {ceiling!r}")
+
     def test_a_value_stated_without_an_anaphor_still_refuses(self) -> None:
         """The class the first cut of the arm missed (#15045 review, P2).
 
