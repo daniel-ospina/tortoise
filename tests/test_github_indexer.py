@@ -982,7 +982,7 @@ def test_a_latched_row_never_mints_a_reopen_on_every_poll(sdk):
     (`entities.py:6501`, `excluded = _terminal_object_statuses()` at `:6167` =
     `commit_ops.OBJECT_TERMINAL_STATUSES`), and while the word is SET no fold path
     clears it (`_STAGE_CLEAR_PROPS` is the pending trio only) — ⚠️ not "for ever": a
-    coherent un-supersede does clear `superseded` (`sdk.py:57161-57170`), and this
+    coherent un-supersede does clear `superseded` (`sdk.py:57242-57251`), and this
     read resumes then because it derives from the stored row. So while the word is
     set the row cannot be moved in either direction, and a reader answering
     `"closed"` for it therefore
@@ -1101,7 +1101,7 @@ def test_a_FROZEN_row_mints_no_transition_in_either_direction(sdk):
     where the fix started looping: the read answered `"closed"` from a LIFECYCLE
     term the fold refuses in BOTH directions while it is set — not one "no writer
     can clear" (a coherent un-supersede DOES clear `superseded`,
-    `sdk.py:57161-57170`) — so each poll minted another `-reopened`
+    `sdk.py:57242-57251`) — so each poll minted another `-reopened`
     (`_next_transition_id` suffixes without bound: `-reopened`, `-reopened-2`, …)
     plus one journal record, for an event the projection then refused
     (`entities.py:6501`).
@@ -1452,7 +1452,7 @@ def test_a_non_scalar_stored_status_does_not_crash_the_reader(sdk):
     Both lifecycle helpers were `frozenset` membership tests, and membership
     HASHES the value — so a stored ARRAY status raised `TypeError: unhashable
     type`. That value is reachable through a PRE-FIX SDK, a raw Cypher producer or a
-    JSONL replay of either (`sdk.py:57009-57011`); it is NOT reachable through
+    JSONL replay of either (`sdk.py:57090-57092`); it is NOT reachable through
     `update_knowledge` any more — the lifecycle doors refuse a non-string status at
     intake (`lifecycle_vocabulary.py:279-286`, reached from `_read_caller_status`),
     so `update_knowledge(id, status=['live'])` raises rather than storing. The row
@@ -3531,12 +3531,31 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # EARLIER head's measurement (`git diff --numstat origin/main...HEAD -- tortoise/sdk.py`
     # reads `41  2` here, because most of that delta is `main`'s now); they are kept as
     # history and are NOT a claim about this tree.
-    ("sdk.py", 57009, 57011): (
+    # ⛔ RE-DERIVED ONCE MORE for `#15091` at `main` `5aa00f2ae1c02`, by the same method and NOT by
+    # the delta, because the delta is what a lazy re-pin would trust and it is WRONG on one of
+    # the four rows: the three rows BELOW `update_knowledge` moved **+81** (`57009`→`57090`,
+    # `57161`→`57242`, `57676`→`57757`) while `23295`-`23470` did NOT move at all — so ONE
+    # offset applied to the block re-pins the row that did NOT move (`update_knowledge`, the
+    # THIRD row below) 81 lines down into the MIDDLE of its own body (`def update_knowledge(`
+    # is absent at `23376`, which holds a `problem = (…)` line) with its end on a comment at
+    # `23551`: a loud red, but a pin measuring nothing. `main`'s move is `f5987d5` (#15079),
+    # whose `sdk.py` hunks all sit above `:57090` and below `23295` — nothing above
+    # `update_knowledge` changed. Each address was re-found here by its own pinned FIRST-line
+    # text (and, for the arm, its own LAST-line text `continue`) at THIS tree: `A row that
+    # ALREADY holds a non-scalar` → `57090` with `be REFUSED, not raised at.` at `57092`, the
+    # un-supersede admission arm `if (_np_dead == [_SUPERSEDED_STATUS]` → `57242` with its
+    # `continue` at `57251`, and the per-label `MATCH (n:{label} {{{match_prop}:$id}}) SET n +=
+    # $props` → `57757` (single occurrence). The arm's start text still occurs TWICE at this
+    # tree — `57242` (the admission arm this row pins) and `57281` (the hint-message expression,
+    # which is NOT an arm) — so it is located by its `continue` terminator, never by the start
+    # text alone. Spans still 3/10/176/1. Every citation in `github_indexer.py` and this module
+    # moved WITH it.
+    ("sdk.py", 57090, 57092): (
         "A row that ALREADY holds a non-scalar", "be REFUSED, not raised at."),
-    ("sdk.py", 57161, 57170): ("if (_np_dead == [_SUPERSEDED_STATUS]", "continue"),
+    ("sdk.py", 57242, 57251): ("if (_np_dead == [_SUPERSEDED_STATUS]", "continue"),
     ("sdk.py", 23295, 23470): (
         "def update_knowledge(", "return self._update_entity_any(id, **props)"),
-    ("sdk.py", 57676, 57676): (
+    ("sdk.py", 57757, 57757): (
         "MATCH (n:{label} {{{match_prop}:$id}}) SET n += $props", None),
 }
 
