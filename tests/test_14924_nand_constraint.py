@@ -4641,6 +4641,20 @@ class TestACapacityNounDecidesFromEitherSide:
                 "conflict is real and must fire — an abstention here is the recall loss the "
                 "round-35 P2 records")
 
+    def test_an_ARCHITECTURAL_floor_is_not_a_lower_bound(self) -> None:
+        """`floor` is a BUILDING STOREY in this domain — the recall mirror of the floor table.
+
+        Measured at the head that matched the bare noun: three storey spellings abstained and
+        a real `25 > 20` was silently lost, while the same words fired on its parent. Only the
+        POSSESSIVE/QUALIFIED forms name a bound ("the quota's floor"), so only those are read.
+        """
+        for sentence in ("The vendor licence for the fourth floor allows 20 seats.",
+                         "The licence on the second floor permits 20 seats.",
+                         "The licence for the ground floor allows 20 seats."):
+            assert check_pair(sentence, self.DEMAND, constraints=[self.CAP]) is not None, (
+                f"{sentence!r} states a ceiling of 20 seats — `floor` here is a storey, not a "
+                "lower bound, and demoting it loses a real conflict")
+
     def test_a_MODIFIER_between_determiner_and_noun_still_fires(self) -> None:
         """The recall side of the same bridge: an adjective is not a clause boundary.
 
@@ -4704,7 +4718,28 @@ class TestACapacityNounDecidesFromEitherSide:
                          # modifier window revived: `while the` is exactly two tokens.
                          "Twelve seats and the quota applies.",
                          "Twelve seats although the ceiling allows.",
-                         "Twelve seats as the quota allows."):
+                         "Twelve seats as the quota allows.",
+                         # ⛔ THE TEN THE DENYLIST MISSED, and a NEWLINE that needs no word
+                         # at all (#14978 round-38 review, P1-1/P1-2). Each minted `15 > 12`
+                         # on a `15 <= 20` state while the guard claimed the class was closed;
+                         # a line break is a clause boundary and carries no token to deny.
+                         "Twelve seats\nthe quota allows more.",
+                         "Twelve seats\n\nThe quota allows more.",
+                         "Twelve seats whilst the ceiling allows.",
+                         "Twelve seats given the ceiling allows.",
+                         "Twelve seats so the ceiling allows.",
+                         "Twelve seats yet the ceiling allows.",
+                         "Twelve seats once the ceiling allows.",
+                         "Twelve seats whereby the ceiling allows.",
+                         "Twelve seats whereupon the ceiling allows.",
+                         "Twelve seats provided the ceiling allows.",
+                         "Twelve seats supposing the ceiling allows.",
+                         # ⛔ …and a sentence that DENIES the role (#14978 round-38, P1-3):
+                         # `is not` was read as `is` plus a two-word modifier window, so the
+                         # strongest possible statement of "this is NOT the ceiling" minted.
+                         "Twelve seats is not the quota.",
+                         "Twelve seats is not the ceiling.",
+                         "Twelve seats is not the cap."):
             assert check_pair(sentence, "Fifteen people need access to the tool.",
                               constraints=[self.CAP]) is None, (
                 f"{sentence!r} is satisfiable against a declared 20-seat licence — the noun "

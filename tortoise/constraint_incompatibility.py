@@ -432,8 +432,15 @@ _LOWER_BOUND_POSTFIX = re.compile(
 #: and so did its fronted twin *"The quota's floor is 12 seats."*, i.e. the fabrication was
 #: reachable from both positions. `lower bound` and `at minimum` are the same statement
 #: spelled out. Without this, a number the sentence says is a FLOOR is read as the ceiling.
+#: ⛔ `floor` ALONE IS NOT EVIDENCE IN THIS DOMAIN (#14978 round-38 review, P2-4). The
+#: word is a BUILDING STOREY — *"the licence for the fourth floor allows 20 seats"* — and
+#: matching it demoted a real `25 > 20` to silence (measured: three architectural
+#: spellings, all abstaining at the head that added it, all firing on its parent). Only the
+#: POSSESSIVE/QUALIFIED forms are unambiguous: *"the quota's floor"* names a bound, *"the
+#: fourth floor"* names a room. So the table takes the qualifier, never the bare noun.
 _LOWER_BOUND_NOUN = re.compile(
-    r"\b(?:floor|lower\s+bound|minimum\s+value)\b|\bat\s+(?:the\s+)?minimum\b",
+    r"(?:'s|s')\s+floor\b|\b(?:lower\s+bound|minimum\s+value|floor\s+(?:of|is|value))\b"
+    r"|\bat\s+(?:the\s+)?minimum\b",
     re.IGNORECASE)
 #: Kept for the callers that only ask "is this a floor somewhere" (the sumBound leg never
 #: consults it — a lower bound there is monotone, which is why this is capacity-leg only).
@@ -484,29 +491,24 @@ _CAPACITY_NOUN = re.compile(r"\b(?:" + "|".join(_CAPACITY_NOUN_PHRASES) + r")\b"
 #: same statement as its fronted twin. No comma, no subordinator, no unbounded filler.
 #: Derived from the same tuple as `_CAPACITY_NOUN`, so one vocabulary decides both sides.
 _CAPACITY_NOUN_AFTER = re.compile(
-    r"^\s*(?:(?:is|are|was|were)\s+)?"
+    # ⛔ THE COPULA IS THE GATE, NOT AN OPTION (#14978 round-38 review, P1-1/P1-3 — THIS
+    # ARM'S THIRD CORRECTION, and the second one was mine). Everything after the number must
+    # be reached THROUGH the copula: `20 seats IS the ceiling`. Making the determiner
+    # unconditional re-opened three fabrications at once, measured with `bound=20`:
+    #   *"Twelve seats\nthe quota allows more."*   -> MINT  (the newline is eaten by `^\s*`,
+    #        no copula needed, `quota` reached — a line break is a clause boundary)
+    #   *"Twelve seats is not the quota."*          -> MINT  (`is not` read as `is` plus a
+    #        two-word modifier window; a sentence that DENIES the role minted on it)
+    #   *"Twelve seats whilst the ceiling allows."* -> MINT  (see the guard note below)
+    # So the copula is required, the negation is refused BETWEEN copula and noun, and the
+    # modifiers nest INSIDE it where they cannot absorb a line break or a denial.
+    r"^[ \t]*(?:is|are|was|were)\s+"
+    r"(?!(?:not|never|no)\b)"
     r"(?:(?:the|a|an|our|its|their|your)\s+)?"
-    # ⛔ UP TO TWO MODIFIERS, because a MODIFIER cannot cross a clause (#14978 round-37
-    # review, P2). The first cut of the narrowed bridge required the noun IMMEDIATELY after
-    # the determiner, and that traded the fabrication below for five measured SILENT losses
-    # of a real `25 > 20`: *"20 seats is the hard quota on the Acme licence."*, *"…is the
-    # annual ceiling…"*, *"…is the agreed headcount."*, *"…is the current seat count."*,
-    # *"…is a firm quota for the team."* — the head noun is in the table in every one, and
-    # only the adjective blocked it. An adjective is not a clause boundary, so admitting it
-    # reopens nothing: the fabrication the copula bridge exists to stop needs a comma or a
-    # subordinator, and neither fits in two `\w+` tokens.
-    # ⛔ A SUBORDINATOR IS NOT A MODIFIER. Widening the filler to two words revived
-    # *"Twelve seats WHILE THE ceiling applies."* — measured: `while the` is exactly two
-    # tokens, so the noun was reached again across a clause. A modifiER and a subordinatOR
-    # are told apart by CLASS: subordinating/coordinating conjunctions and prepositions are a
-    # CLOSED set in English, while adjectives are not, so the filler refuses the closed one.
-    # ⛔ RESIDUAL, declared: an unlisted subordinator would still be read as a modifier and
-    # could lend the role across a clause. The set below is the closed class this capture
-    # uses; it is a DENYLIST and therefore fail-open in principle, which is why the clause
-    # CROSSING shapes the review measured are also pinned in the suite.
-    r"(?:(?!(?:while|and|but|or|however|although|though|because|if|when|whenever|unless"
-    r"|whereas|since|until|after|before|per|against|depending|which|who|whose|where|that"
-    r"|as|with|by|from)\b)\w+\s+){0,2}"
+    r"(?:(?!(?:while|whilst|and|but|or|however|although|though|because|if|when|whenever"
+    r"|unless|whereas|since|until|after|before|per|against|depending|which|who|whose|where"
+    r"|that|as|with|by|from|given|so|yet|once|till|until|whereby|whereupon|provided"
+    r"|supposing|such)\b)\w+[ \t]+){0,2}"
     r"(?:" + "|".join(_CAPACITY_NOUN_PHRASES) + r")\b",
     re.IGNORECASE)
 #: ⛔ A FIGURE GOVERNED BY ITS SUBJECT AND NO VERB IS STILL THE CEILING (#14978 review round
