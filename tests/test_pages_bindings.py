@@ -2086,12 +2086,14 @@ def test_the_deploy_refuses_an_empty_wrangler_declaration(tmp_path) -> None:
         ("functions/_middleware.ts", "host routing and the /admin"),
         ("_redirects", "the redirect contract is gone"),
         ("_headers", "the security-header contract is gone"),
-        # #14965 review round 5 (measured): the commit marker is APPENDED to this
-        # document, so without its `test -s` guard a missing product page does not
-        # fail the deploy — the marker CREATES the file it then greps, the stage
-        # ships a 60-byte "document", `/tortoise` serves it carrying THIS commit's
-        # sha, and the new poll certifies it. Measured: guard deleted -> rc=0,
-        # `pages deploy` invoked. This needle is that guard's own diagnostic.
+        # #14965 review round 7 (measured): the marker is INSERTED at the byte
+        # offset of this document's last `</body>`, so the pre-round-5 shape (an
+        # append that CREATED the file it then grepped) is gone — the insertion's
+        # `[ -z "$BODY_AT" ]` arm is now the backstop that refuses to upload a
+        # document with no `</body>`. What this entry still pins is the
+        # DIAGNOSTIC: without the `test -s` guard the deploy fails with "no
+        # </body>" instead of "product.html is missing", which sends an operator
+        # to the wrong cause. The needle is the guard's own message.
         ("product.html", "product.html is missing"),
     ],
 )

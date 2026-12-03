@@ -283,7 +283,7 @@ jobs:
           # can certify.
           BODY_AT=$(grep -bo '</body>' "$STAGE/product.html" | tail -n 1 | cut -d: -f1 || true)
           if [ -z "$BODY_AT" ]; then
-            echo "::error::the #14965 deploy-sha marker could not be inserted — $STAGE/product.html has no </body>, so the marker would land outside the document, where a transform drops it and the poll waits for a marker no upload carries"; exit 1
+            echo "::error::the #14965 deploy-sha marker could not be inserted — $STAGE/product.html has no readable </body>, so the marker would land outside the document, where a transform drops it and the poll waits for a marker no upload carries"; exit 1
           fi
           {
             head -c "$BODY_AT" "$STAGE/product.html"

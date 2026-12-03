@@ -4855,10 +4855,23 @@ class TestProductRootMarkerContract:
             f"it protects ({_remove_line!r} vs {_probe_line!r}) — a depth change "
             "is how the removal escapes the loop while staying textually first")
 
-        assert "https://premiselabs.co/tortoise" in poll_flat, (
-            "the poll's commit-scoped probe no longer reads "
-            "https://premiselabs.co/tortoise — the URL is the document the "
-            "deploy step writes the marker into, so it cannot drift from it")
+        # ⛔ ROUND 7 (measured): this used to assert the URL against the WHOLE
+        # flattened body — which CANNOT fail, because the routing compare on
+        # another line embeds `https://premiselabs.co/tortoise/docs`. Measured:
+        # deleting the `D=$(curl …)` probe outright left the substring present and
+        # this pin GREEN. Bound it to the probe LINE, where the URL is the thing
+        # actually read.
+        d_probe = next(
+            (ln for ln in poll_code.splitlines()
+             if ln.strip().startswith("D=$(curl")), None)
+        assert d_probe is not None, (
+            "the poll no longer fetches the staged product document at all — the "
+            "commit-scoped half of the wait has no subject")
+        assert "https://premiselabs.co/tortoise" in d_probe, (
+            "the poll's commit-scoped probe does not read "
+            "https://premiselabs.co/tortoise "
+            f"({d_probe!r}) — that URL is the document the deploy step writes "
+            "the marker into, so it cannot drift from it")
 
         exhaustion_line = next(
             (ln for ln in poll_code.splitlines()
@@ -4993,6 +5006,22 @@ class TestProductRootMarkerContract:
             "`</body>` — an anchor that silently inserts nothing uploads a "
             "document no poll can certify, and the deploy then reds 10 minutes "
             "later instead of here")
+        # ⛔ `tail -n 1` IS THE LAST-OCCURRENCE CLAIM (round 7, measured): the
+        # step's comment says `</body>` is located by its LAST occurrence, and
+        # with `tail -n 1` swapped for `head -n 1` every other pin stays green,
+        # because both fixtures carry exactly one `</body>`. Without this the
+        # comment names a property a one-token edit removes silently.
+        body_at_line = next(
+            (ln for ln in deploy_code.splitlines()
+             if ln.strip().startswith("BODY_AT=$(grep -bo")), None)
+        assert body_at_line is not None, (
+            "the deploy step no longer computes the `</body>` byte offset in a "
+            "form this pin can read")
+        assert "tail -n 1" in body_at_line, (
+            "the step no longer takes the LAST `</body>` "
+            f"({body_at_line.strip()!r}) — it claims to, so a first-occurrence "
+            "read would put the marker before an inner `</body>` and the pin "
+            "must say so")
         assert '>> "$STAGE/product.html"' not in deploy_code, (
             "the deploy step APPENDS the marker to the end of the document again — "
             "that lands it after `</html>`, outside the document, where a "
