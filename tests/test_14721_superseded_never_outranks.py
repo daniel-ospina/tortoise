@@ -733,8 +733,11 @@ def test_a_fan_in_page_can_never_hand_two_rows_the_same_order_key():
     the successor mid-page the tail branch is NEVER REACHED (measured: 0 of 101
     `_tag_between` calls) — a mid-page-only fixture would leave this pin
     vacuous for the very defect its name is about, and the plan's Task 2
-    requires BOTH positions. The `hub_at = n - 1` arm asserts the tail branch
-    was entered, so the fixture cannot silently stop covering it.
+    requires BOTH positions. The tail-branch-entered assertion is accumulated
+    across the arms and checked AFTER the loop — nested in the `hub_at = n - 1`
+    arm it would be deleted together with that arm, so the fixture could
+    silently stop covering the tail and the suite would stay green (#15109
+    review F2).
 
     The keys are read through a passthrough around `_tag_between`, which is
     handed the LIVE tag list; the object survives the call, so its contents are
@@ -742,6 +745,12 @@ def test_a_fan_in_page_can_never_hand_two_rows_the_same_order_key():
     next test, and the relabel's OWN effect by the unit pin after it.)
     """
     n = 200
+    # Accumulated ACROSS both arms and asserted after the loop: an `assert
+    # at_tail` nested inside `if hub_at == n - 1:` is removed TOGETHER with the
+    # arm it guards, so `for hub_at in (n // 2,)` — the edit that reverts the P2
+    # fix — left the suite GREEN (#15109 review F2). Accumulating here reds on
+    # that edit whichever order the arms are listed in.
+    tail_entered: list[int] = []
     for hub_at in (n // 2, n - 1):
         rows = [r for r in _page(n, shape="fan_in") if r["id"] != "pt_hub"]
         rows.insert(hub_at, _row("pt_hub", 1.0))
@@ -755,6 +764,7 @@ def test_a_fan_in_page_can_never_hand_two_rows_the_same_order_key():
             out = ranking._superseded_below_successor([dict(r) for r in rows])
         finally:
             ranking._tag_between = real
+        tail_entered.extend(at_tail)
         assert entered, "the placement never called _tag_between — nothing was pinned"
         assert len(out) == n and {r["id"] for r in out} == {r["id"] for r in rows}
         assert [r["content"] for r in out] == [
@@ -766,12 +776,13 @@ def test_a_fan_in_page_can_never_hand_two_rows_the_same_order_key():
             "final key set is unique only if the gap-exhaustion signal reaches "
             "`_relabel_tags` (measured: an ARRAY-order relabel is what reds THIS "
             "check), so a duplicate here means that signal was ignored rather "
-            "than acted on. The TAIL branch is graded at its own call, above. "
+            "than acted on, and only if a tail insertion takes `tag[s] + SPACE` "
+            "instead of reading `tag[-1]`. "
             f"Duplicates: {sorted(k for k in set(keys) if keys.count(k) > 1)}")
-        if hub_at == n - 1:
-            assert at_tail, (
-                "the tail branch was never entered even with the successor LAST — "
-                "this arm is vacuous, so it pins nothing")
+    assert tail_entered, (
+        "the tail branch was never entered on any arm — with the successor LAST "
+        "it must be, so a fixture or arm that stopped covering it would "
+        "otherwise leave this pin vacuous for the very defect it names")
 
 
 

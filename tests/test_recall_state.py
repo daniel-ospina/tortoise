@@ -178,6 +178,75 @@ def test_state_ranker_inputs_not_mutated():
     assert results[0] == original
 
 
+# ── Unit: the `limit` door (#15109 review P2 — no DB) ─────────────────────
+
+def _recall_state_container(monkeypatch, rows):
+    """A `_recall_state` container with its STORAGE seams stubbed out.
+
+    `TortoiseSDK.__new__` is the container with no constructor run — the posture
+    `tests/test_11609_confidence_arms.py` already takes — because the read under
+    test is the DOOR and the served-page cut, never persistence. The ranker is
+    the real `StateRanker` with no projection: its documented embedded-signal
+    contract ranks the seeded row dicts without a graph.
+    """
+    monkeypatch.setattr(TortoiseSDK, "_get_proj", lambda self: None, raising=True)
+    monkeypatch.setattr(
+        TortoiseSDK, "_tortoise_fts_query",
+        lambda self, *a, **kw: (
+            [dict(r) for r in rows] if kw.get("entity_type") == "point" else []),
+        raising=True)
+    # Written out one by one rather than in a loop: a closure built inside a loop
+    # closes over the LOOP VARIABLE (`ruff` B023), so every stub would return the
+    # last shape and `_state_arguments`' 2-tuple would arrive as `{}`.
+    monkeypatch.setattr(TortoiseSDK, "_state_counter_evidence",
+                        lambda self, *a, **kw: {}, raising=True)
+    monkeypatch.setattr(TortoiseSDK, "_state_arguments",
+                        lambda self, *a, **kw: ({}, {}), raising=True)
+    monkeypatch.setattr(TortoiseSDK, "_state_mitigations",
+                        lambda self, *a, **kw: {}, raising=True)
+    monkeypatch.setattr(TortoiseSDK, "_state_related_objects",
+                        lambda self, *a, **kw: {}, raising=True)
+    monkeypatch.setattr(TortoiseSDK, "_state_related_points",
+                        lambda self, *a, **kw: {}, raising=True)
+    return TortoiseSDK.__new__(TortoiseSDK)
+
+
+def test_a_float_limit_serves_its_page_at_the_recall_state_door(monkeypatch):
+    """#15109 review P2: `limit=2.0` must SERVE, not fail the whole read.
+
+    The MCP/JSON door delivers the number two as a Python `float` — JSON makes no
+    integer/float distinction and a `"integer"`-typed property admits `2.0`
+    (JSON Schema 2020-12 §4.2.1) — and the `limit < 1 or limit > 10000` gate is a
+    COMPARISON, not a coercion, so the float survived into three sites that need
+    a real int. The last of them, `[...][:limit]`, raises `TypeError: slice
+    indices must be integers or None or have an __index__ method`, which aborts
+    the read rather than degrading one row: `check_confidence(recall=True,
+    limit=2.0)` — a public method — failed exactly there.
+
+    So this asserts the SERVED PAGE, not `page_limit`: the #15076 placement fix
+    was correct and still left THIS line failing, one line later.
+    """
+    rows = [{"id": f"p{i}", "content": f"claim {i}", "scores": {"rrf": 0.05},
+             "state_confidence": 0.9 - i * 0.1, "state_has_ep": True,
+             "state_degree": 0} for i in range(5)]
+    sdk = _recall_state_container(monkeypatch, rows)
+    out = sdk._recall_state("anything", limit=2.0)
+    assert [r["id"] for r in out] == ["p0", "p1"]
+
+
+def test_a_non_integral_limit_is_refused_not_truncated(monkeypatch):
+    """`limit=2.5` asks for a page of two-and-a-half rows; no rounding of it is
+    that page, so the door REFUSES instead of silently serving 2 (truncating)
+    or 3 (ceiling). Pinned here because the normalisation is the one place that
+    could turn a refusal into a silently wrong page size."""
+    rows = [{"id": f"p{i}", "content": f"claim {i}", "scores": {"rrf": 0.05},
+             "state_confidence": 0.9, "state_has_ep": True, "state_degree": 0}
+            for i in range(5)]
+    sdk = _recall_state_container(monkeypatch, rows)
+    with pytest.raises(ValueError, match="whole number"):
+        sdk._recall_state("anything", limit=2.5)
+
+
 # ── Unit: #2598 draft honesty (no DB) ──────────────────────────────────────
 
 def test_draft_at_equal_relevance_sorts_after_low_confidence_live():

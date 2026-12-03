@@ -17,7 +17,9 @@ module-private helpers (`_tag_between`, `_relabel_tags`) and one module constant
 **Behaviour:** unchanged order. **Cost:** `O(1)` per placement (`O(n²/64)` only on fan-in, where a
 relabel re-spaces the list).
 **Tests:** `tests/test_14721_superseded_never_outranks.py` (already registered on `ep`, already
-hermetic) grew 15 → 26 cases; no new file, so no registration home is needed.
+hermetic) grew 15 → 26 cases; no new file, so no registration home is needed. The float-`limit` door
+pins (item 4 of §5) live in `tests/test_recall_state.py`, also already registered and already
+embedded-lane, so again no new file.
 **Evidence script:** `docs/evidence/15076-placement-cost/measure.py` — re-runs every claim below.
 
 ---
@@ -36,7 +38,7 @@ order.insert([_row_id(r) for r in order].index(succ_of[k]) + 1, row)   # :938
 
 `n` rows with `n-1` violations ⇒ `n + (n−1)(2n−1)` `_row_id` calls (19 801 at `n = 100`, measured)
 and three positional scans per placement. The width is reachable: `_recall_state` reads a pool of
-`max(limit * 3, 30)` (`sdk.py:51205`) with `limit <= 10000` (`:51175`), i.e. **30 000 rows**, where a
+`max(limit * 3, 30)` (`sdk.py:51229`) with `limit <= 10000` (`:51199`), i.e. **30 000 rows**, where a
 single chain spent **160.96 s** against #3834's 10 s wait bound. The previous pin stopped at
 `n = 300`, where the quadratic term cannot be seen — which is why the cost shipped twice.
 
@@ -44,7 +46,9 @@ single chain spent **160.96 s** against #3834's 10 s wait bound. The previous pi
 
 A doubly linked list over the same row indices (`nxt`/`prv`/`head`), an integer order tag per node
 (`tag`, spaced `_TAG_SPACE = 1<<64`), and the page edge tracked as a **ROW** (`edge` = the node at
-position `page_limit - 1`), never as a constant position. Both order guards become tag comparisons:
+position `ceil(page_limit) - 1` — which for an integer `page_limit` is `page_limit - 1`, and for a real
+is the last SERVED position: `2.5` → 2, never `1.5`), never as a constant position. Both order guards
+become tag comparisons:
 
 | shipped | now |
 |---|---|
@@ -130,7 +134,18 @@ first design got wrong.
    "whole page served" arm now compares the CEILING against `n` (leaving `edge` at `n - 1` lets the
    pop-step walk it to `-1` and alias `tag[-1]`). Pinned against the shipped body for
    `0.5 / 2.0 / 2.5 / 3.0 / 5.5`; the truncation mutant reds it.
-4. **P2 — that fix then narrowed `±inf`, a real the shipped guard ANSWERED** (round 3). `math.ceil(inf)`
+4. **P2 (#15109's own review) — the float `limit` still failed the WHOLE read one line later.** Fixing
+   the placement was necessary and not sufficient: `limit` reaches `_recall_state` unvalidated and
+   uncoerced (`check_confidence(recall=True, limit=2.0)` is a PUBLIC door that passes it verbatim),
+   and after the placement the same float was a **slice bound** at
+   `[...][:limit]` → `TypeError: slice indices must be integers or None or have an __index__ method`.
+   Fixed at the DOOR instead of at each site: `_whole_limit(limit, door=…)` normalises once in
+   `_recall_state` and `_recall_gaps` (which has the identical `[:limit]` cut), so `pool`,
+   `page_limit=limit` and the slice all receive a real `int` by construction. A **non-integral** value
+   is refused rather than truncated (`limit=2.5` asks for two-and-a-half rows and no rounding of it is
+   that page). Pinned by `tests/test_recall_state.py::test_a_float_limit_serves_its_page_at_the_recall_state_door`
+   — measured to red with the door normalisation removed.
+5. **P2 — that fix then narrowed `±inf`, a real the shipped guard ANSWERED** (round 3). `math.ceil(inf)`
    raises `OverflowError` where `main` served all of `inf` (`inf >= n` → no page cut) and none of
    `-inf` (`-inf <= 0` → nothing served), so the hunk that exists to accept any real regressed two of
    them. `isinf` is now answered explicitly before the ceiling, and

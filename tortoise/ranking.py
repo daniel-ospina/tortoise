@@ -959,7 +959,10 @@ def _superseded_below_successor(ann: list[dict], *,
     # The placement structure (#15076): a doubly linked list over the SAME
     # indices as ``ann`` (so no row is ever copied or re-derived), a strictly
     # increasing integer tag per node as its order key, and ``edge`` = the node
-    # at position ``page_limit - 1``. Nothing below compares positions; the two
+    # at position ``ceil(page_limit) - 1`` — which for an integer ``page_limit``
+    # is ``page_limit - 1``, and for a real is the last SERVED position (``2.5``
+    # -> 2, see the ceiling note below), never ``page_limit - 1`` itself.
+    # Nothing below compares positions; the two
     # order guards compare tags, which is what makes a placement O(1).
     nxt = [*range(1, n), -1]
     prv = [-1, *range(n - 1)]

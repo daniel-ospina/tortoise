@@ -14255,6 +14255,34 @@ RECALL_STATE_PRESET: dict[str, float] = {
 _GRAPH_BACKENDS: tuple[str, ...] = ("falkordb",)
 
 
+# ── The recall doors' `limit` gate — ONE normalisation ────────────────────────
+# ⛔ THE `limit: int` ANNOTATION IS NOT ENFORCED, AND A FLOAT IN IT FAILS THE
+# WHOLE READ. The MCP door takes a JSON number, and JSON makes no integer/float
+# distinction (JSON Schema 2020-12 §4.2.1: an `integer`-typed property admits
+# `2.0`), so `"limit": 2.0` arrives as a Python `float`. The range check each
+# door already runs is a COMPARISON, not a coercion, so the float survives into
+# sites that need a real index — `[:limit]` raises `TypeError: slice indices
+# must be integers or None or have an __index__ method`, which propagates out of
+# the call instead of degrading one row (#15109 review P2). The #15076 placement
+# crash was the SAME input failing one line earlier, which is why fixing that
+# alone left `check_confidence(recall=True, limit=2.0)` still raising.
+#
+# Normalise ONCE, at the door, so every downstream site (`pool`, `page_limit=`,
+# `[:limit]`) agrees by construction. A NON-INTEGRAL value is REFUSED rather than
+# truncated: `limit=2.5` asks for a page of two-and-a-half rows, and no rounding
+# of it is the page the caller asked for. No non-finite value reaches the
+# `is_integer` test: `±inf` fails the range check that precedes every call, and
+# `nan` is not an integer, so this fails CLOSED — it never turns a page the
+# shipped code served into a raise.
+def _whole_limit(limit: int, *, door: str) -> int:
+    if isinstance(limit, float):
+        if not limit.is_integer():
+            raise ValueError(
+                f"{door}: limit must be a whole number, got {limit!r}")
+        return int(limit)
+    return limit
+
+
 class TortoiseSDK:
     """Layer 1 facade for Tortoise epistemic graph interaction.
 
@@ -51282,6 +51310,10 @@ class TortoiseSDK:
 
         if limit < 1 or limit > 10000:
             raise ValueError(f"limit must be 1-10000, got {limit}")
+        # A JSON `2.0` IS the number two (see `_whole_limit`), and three sites
+        # below need a real int: `pool`, `page_limit=limit`, and the served-page
+        # `[:limit]` slice. Normalised here, once, for all three.
+        limit = _whole_limit(limit, door="recall_state")
         if not (0.0 <= min_confidence <= 1.0):
             raise ValueError(f"min_confidence must be 0.0-1.0, got {min_confidence}")
         if relevance_exp <= 0 or confidence_exp <= 0:
@@ -51783,6 +51815,9 @@ class TortoiseSDK:
                 "(population scan) to define the candidate pool")
         if limit < 1 or limit > 10000:
             raise ValueError(f"limit must be 1-10000, got {limit}")
+        # Same door gate as `_recall_state`: the `[:limit]` cut below is the same
+        # float-as-slice-bound crash, so it shares `_whole_limit`.
+        limit = _whole_limit(limit, door="recall_gaps")
         if min_load < 0:
             raise ValueError(f"min_load must be >= 0, got {min_load}")
         if max_support < 0:
