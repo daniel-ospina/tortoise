@@ -2397,6 +2397,47 @@ def _is_ledger_resolve(norm: str, env: dict[str, str] | None = None) -> bool:
         a verb supplied by the workflow's ambient `env:` rather than bound in the step
         a substitution needing execution (a function call this scan cannot evaluate)
 
+    ⛔ A TRAILING SUBSTITUTION IN THE EMITTER'S ARGUMENT LIST DISABLES THE FOLD, AND THAT IS
+    A FALSE PASS — AN ORDINARY ONE, DECLARED HERE AT ITS REAL WIDTH (#15023 review round 19,
+    P1/A — MEASURED). `_emitted_word` bails when its WHOLE argument list still carries `$(`,
+    because the substitution may BE the operand (the `x_probe=$(echo $(bash … resolve))` case,
+    where folding yields the PATH and deletes the call). But a substitution in a TRAILING
+    position cannot change what the emitter prints, and this scan cannot tell the two apart
+    without deciding whether the fold would reduce it:
+
+        $(echo resolve $(true))            -> pin GREEN · stub: `ARG1=[resolve]`
+        $(echo resolve "$(date +%s)")       -> pin GREEN · stub: `ARG1=[resolve] <ts>`
+
+    The second is the ORDINARY spelling — a timestamp argument — so this is a live hole, not
+    a constructed one. ⛔ TWO REFINEMENTS WERE TRIED AND BOTH TRADED IT FOR A WORSE ONE
+    (MEASURED, and this paragraph is the only record of them):
+
+      * testing the RETURNED word instead of the whole argument list turned
+        `x_probe=$(echo $(bash … resolve))` GREEN — the fold had already reduced the inner
+        span to the path, so nothing carried `$(` and the call left the text entirely;
+      * testing the OPERAND POSITION on the PRE-FOLD text turned `$(echo "$(echo resolve)")`
+        GREEN — that operand IS reducible, and bailing before the fold discarded the one
+        shape the fold exists to decide.
+
+    A correct fix has to ask "would the fold reduce THIS word to a literal?", i.e. run the
+    fold speculatively per word and keep the answer — a second entry into the emitter, not a
+    predicate on its text. Declared rather than fabricated.
+
+    ⛔ THREE fd EDGE CASES ARE ALSO STILL GREEN, EACH A DELIBERATELY CONSTRUCTED SPELLING
+    (#15023 review round 19, P3/A — MEASURED GREEN while the stub received `ARG1=[resolve]`):
+
+        $(echo resolve >&1-)            the `>&N-` MOVE form: the target run swallows the `-`,
+                                        so `1-` is compared and is not `1`
+        $(echo resolve {fd}>>/dev/null) the `{fd}` guard advances over ONE `>`, so the
+                                        operator's second `>` is re-read as a bare `>>`
+        $(echo resolve 2>&1>&2; echo x) after a non-fd-1 `N>&M` the scan lands on the NEXT
+                                        `>&`, whose preceding digit-run reads as fd 1
+
+    And one undeclared OVER-BLOCK (#15023 review round 19, P3/B — MEASURED RED):
+    `$((echo resolve))` is read as a command substitution although `$(( … ))` is ARITHMETIC —
+    bash errors on it and dispatches nothing. Fail-closed, so category B, but it is a
+    spelling the scan treats as an argv verb that this list did not name.
+
     Folding any of them would mean guessing, and a fabricated reading in a gate is worse
     than a declared gap. What IS closed is `NAME=<literal>`, chains of those,
     `${NAME:-literal}` / `${NAME:=literal}`, and `$(echo <literal…>)` /
