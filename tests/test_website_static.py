@@ -19804,7 +19804,14 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
 
     # `ClassVar` so the pins cannot be read as per-instance state (RUF012).
     #: The commit the driven bodies are run for (#14965's `deploy-sha` marker).
-    FIXTURE_SHA: ClassVar[str] = "0123456789abcdef0123456789abcdef01234567"
+    #: ⛔ GENERATED PER RUN, NOT A LITERAL (round 8, measured): the harness forbids
+    #: a graded body from being able to tell it is being graded, and a FIXED sha is
+    #: the one such tell the allowlist below used to hand over — a committed step
+    #: could branch on `$GITHUB_SHA` being the known fixture and take the fast path
+    #: only in the grader. `os.urandom` makes the value unknowable at authoring
+    #: time, so no committed step can condition on it; every assertion compares
+    #: against this name, so nothing depends on it being stable.
+    FIXTURE_SHA: ClassVar[str] = os.urandom(20).hex()
     PREFLIGHT_CONTRACT: ClassVar[dict[str, tuple[str, ...]]] = {
         "https://premiselabs.co/tortoise": ("200", "-"),
         "https://tortoise.premiselabs.co/": ("301", "https://premiselabs.co/tortoise"),
@@ -20028,8 +20035,9 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "a variable a committed step can condition on, and a step that "
             "disarms only on a real runner is GREEN in every grader here. "
             "(`GITHUB_SHA` is one of the seven by necessity: both graded steps of "
-            "#14965 read it, and the value is FIXED by the harness, never "
-            "inherited — so it is a constant a step cannot condition on.)")
+            "#14965 read it, and the value is GENERATED PER RUN (`os.urandom`), "
+            "never inherited and never committed — so a step cannot condition "
+            "on it, which a FIXED literal would have let it do.)")
         # …and no value may carry a marker either. `_step_environ` is PURE (it
         # only formats the paths it is handed, touching no filesystem), so the
         # neutral root above is enough to assert the shape; the `env` drive above

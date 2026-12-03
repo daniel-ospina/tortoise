@@ -350,9 +350,15 @@ PROBE = "Post-deploy — sign-in is actually reachable"
 DEPLOY = "Deploy to Cloudflare Pages (premise-labs project)"
 
 #: The commit the deploy step is driven for (#14965: it writes this into the
-#: staged product document as the poll's commit-scoped signal). A literal, so a
-#: test that changes it cannot "pass by sha coincidence" with the real repo.
-DEPLOY_SHA = "0123456789abcdef0123456789abcdef01234567"
+#: staged product document as the poll's commit-scoped signal).
+#: ⛔ GENERATED PER RUN, NOT A LITERAL (round 8, measured): a fixed value is a
+#: constant the graded step could condition on — `if [ "$GITHUB_SHA" =
+#: "0123…56" ]; then` beside the retry tail would make the GRADER's loop
+#: instantaneous while every pin still saw `sleep 30`, which is exactly the class
+#: the harness's own "the graded body cannot see the harness" scan exists for.
+#: Unknowable at authoring time, so no committed step can branch on it, while
+#: nothing needs it to be stable: every assertion compares against this name.
+DEPLOY_SHA = os.urandom(20).hex()
 #: #3620 — the pre-upload gate that every tracked top-level entry under
 #: `website/` is classified before anything is staged/uploaded.
 UPLOAD_PREFLIGHT = "Preflight — every website/ top-level entry is classified (#3620)"
