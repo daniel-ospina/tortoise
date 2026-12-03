@@ -14257,11 +14257,17 @@ _GRAPH_BACKENDS: tuple[str, ...] = ("falkordb",)
 
 # ── The recall doors' `limit` gate — ONE normalisation ────────────────────────
 # ⛔ THE `limit: int` ANNOTATION IS NOT ENFORCED, AND A FLOAT IN IT FAILS THE
-# WHOLE READ. The MCP door takes a JSON number, and JSON makes no integer/float
-# distinction (JSON Schema 2020-12 §4.2.1: an `integer`-typed property admits
-# `2.0`), so `"limit": 2.0` arrives as a Python `float`. The range check each
-# door already runs is a COMPARISON, not a coercion, so the float survives into
-# sites that need a real index — `[:limit]` raises `TypeError: slice indices
+# WHOLE READ. ⚠️ The float does NOT come from the MCP door: `tortoise_recall`
+# declares `limit: int | None` and FastMCP validates arguments with pydantic, so
+# `2.0` is COERCED to `2` and `2.5`/`inf`/`nan` are rejected with a
+# `ValidationError` before the handler runs (measured, pydantic 2.x). An earlier
+# revision of this comment claimed the opposite — "JSON makes no integer/float
+# distinction, so `"limit": 2.0` arrives as a Python `float`" — and #15109's own
+# review FALSIFIED it. The float that actually raises comes from a DIRECT PYTHON
+# call, where no pydantic layer exists: `check_confidence(recall=True,
+# limit=2.0)` is a public door that passes it through verbatim. The range check
+# each door already runs is a COMPARISON, not a coercion, so the float survives
+# into sites that need a real index — `[:limit]` raises `TypeError: slice indices
 # must be integers or None or have an __index__ method`, which propagates out of
 # the call instead of degrading one row (#15109 review P2). The #15076 placement
 # crash was the SAME input failing one line earlier, which is why fixing that

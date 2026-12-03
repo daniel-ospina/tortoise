@@ -38,7 +38,7 @@ order.insert([_row_id(r) for r in order].index(succ_of[k]) + 1, row)   # :938
 
 `n` rows with `n-1` violations ⇒ `n + (n−1)(2n−1)` `_row_id` calls (19 801 at `n = 100`, measured)
 and three positional scans per placement. The width is reachable: `_recall_state` reads a pool of
-`max(limit * 3, 30)` (`sdk.py:51229`) with `limit <= 10000` (`:51199`), i.e. **30 000 rows**, where a
+`max(limit * 3, 30)` (`sdk.py:51205`) with `limit <= 10000` (`:51175`), i.e. **30 000 rows**, where a
 single chain spent **160.96 s** against #3834's 10 s wait bound. The previous pin stopped at
 `n = 300`, where the quadratic term cannot be seen — which is why the cost shipped twice.
 

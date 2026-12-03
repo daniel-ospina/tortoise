@@ -214,10 +214,15 @@ def _recall_state_container(monkeypatch, rows):
 def test_a_float_limit_serves_its_page_at_the_recall_state_door(monkeypatch):
     """#15109 review P2: `limit=2.0` must SERVE, not fail the whole read.
 
-    The MCP/JSON door delivers the number two as a Python `float` — JSON makes no
-    integer/float distinction and a `"integer"`-typed property admits `2.0`
-    (JSON Schema 2020-12 §4.2.1) — and the `limit < 1 or limit > 10000` gate is a
-    COMPARISON, not a coercion, so the float survived into three sites that need
+    The MCP/JSON door does NOT deliver a float: `tortoise_recall` declares
+    `limit: int | None` and FastMCP validates arguments with pydantic, so `2.0` is
+    COERCED to `2` and `2.5`/`inf`/`nan` are rejected before the handler runs
+    (measured, pydantic 2.x). An earlier revision of this docstring claimed the
+    opposite — JSON Schema 2020-12 §4.2.1 admits `2.0` for an `integer`-typed
+    property, so "the door sends a float" — and #15109's review FALSIFIED it. What
+    matters is unchanged: the `limit < 1 or limit > 10000` gate is a COMPARISON,
+    not a coercion, so on a DIRECT PYTHON call (`check_confidence(recall=True,
+    limit=2.0)`, a public method) the float survived into three sites that need
     a real int. The last of them, `[...][:limit]`, raises `TypeError: slice
     indices must be integers or None or have an __index__ method`, which aborts
     the read rather than degrading one row: `check_confidence(recall=True,
