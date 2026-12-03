@@ -750,15 +750,23 @@ class FlushSummary:
 
         ⛔ BUT ONLY FOR A PRE-POST RAISE — and saying "a MIXED pass IS a crash"
         without that qualifier was an OVER-CLAIM this docstring used to make. An
-        exception raised FROM the POST (after ``attempted += 1``) leaves
-        ``attempted = raises + deferrals``, so the comparison becomes
-        ``raises >= raises + deferrals``, which is false the moment a deferral
-        coexists. Measured on a real ``run_sweep``: 2 raises -> ``ok: false,
-        reason: 'entry_failed'``; 1 raise + 1 deferral -> ``attempted=2,
-        deferred=2, discarded=1, spool.error=None``, persisted ``{ok: true,
-        reason: null}`` with the crashed entry still unfiled; 1 raise + 2 deferrals
-        the same. So a mixed pass is detected ONLY when the raise precedes the
-        counter bump.
+        exception raised FROM the POST (after ``attempted += 1``) leaves the counter
+        counting the raise itself, so with ``filed == 0`` the relation is
+        ``attempted - capacity_refusals = raises + NON-capacity deferrals`` and the
+        comparison reduces to ``raises >= raises + non_capacity_deferrals``. It is
+        therefore false exactly when a **non-capacity** deferral coexists — a
+        capacity refusal bumps ``attempted``, ``deferred`` AND ``capacity_refusals``,
+        so it cancels out and such a mixed pass IS still a crash verdict (measured:
+        `attempted=5, deferred=5, capacity_refusals=4, failures=1` ->
+        ``filing_crashed=True``, persisted ``{ok: false, reason: 'entry_failed'}``).
+        ⛔ Not ``attempted = raises + deferrals``: the raising arm bumps ``deferred``
+        too, so that form double-counts the raise. Measured on a real ``run_sweep``:
+        2 raises -> ``ok: false, reason: 'entry_failed'``; 1 raise + 1 transport
+        deferral -> ``attempted=2, deferred=2, discarded=1, spool.error=None``,
+        persisted ``{ok: true, reason: null}`` with the crashed entry still unfiled;
+        1 raise + 2 transport deferrals the same. So a mixed pass is detected ONLY
+        when the raise precedes the counter bump OR every coexisting deferral is a
+        capacity refusal.
 
         That residual false PASS is NOT this flag's to close, because the defect is
         the DENOMINATOR including entries whose failure never raised — i.e. exactly
