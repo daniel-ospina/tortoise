@@ -5300,7 +5300,7 @@ class TestTheCeilingExemptionCannotBeTheFabricationItReplaced:
     why the assertion is on the fabricated seven and not on the intended two.
 
     ⛔ THE GUARD MOVED AND THIS PARAGRAPH DID NOT (#15045 review, P3): it named a mutant —
-    "drop the `(?=\s*(?:[,.;:)]|$))` lookahead" — that `_ceiling_marker_governs` REPLACED, so
+    "drop the `(?=\\s*(?:[,.;:)]|$))` lookahead" — that `_ceiling_marker_governs` REPLACED, so
     the named mutant no longer existed and these rows passed for a different reason. The rows
     stay, because they are the class; the mutant they name now is **drop the
     `_CEILING_POSTMODIFIER` gate**, and it reddens ONE of the seven — ⛔ not the seven, which this
@@ -5400,7 +5400,7 @@ class TestALookbehindMayRefuseAnInteriorButNotAPunctuationNeighbour:
         `takes .5%` matched `5` and typed **5 %**: `0.5 + 99.4 = 99.9` became `5 + 99.4 =
         104.4` and a satisfiable pair wrote a NAND.
 
-        ⛔ MUTANT: drop `(?P<leaddot>\.(?=\d))?` from `_SHARE` and the first assertion
+        ⛔ MUTANT: drop `(?P<leaddot>\\.(?=\\d))?` from `_SHARE` and the first assertion
         reddens while every other row in this file still passes — a wrong number with a
         passing test suite is exactly the shape this class exists to catch.
         """
@@ -5440,7 +5440,7 @@ class TestALookbehindMayRefuseAnInteriorButNotAPunctuationNeighbour:
                           "Sales takes 99.9% of the budget.") is None
 
     def test_both_percent_patterns_carry_the_leading_dot(self) -> None:
-        """`_SHARE` types the number; `_PERCENT_TOKEN` DECIDES ADMISSION (`_mentions_share`).
+        r"""`_SHARE` types the number; `_PERCENT_TOKEN` DECIDES ADMISSION (`_mentions_share`).
 
         ⚠️ Reverting `_PERCENT_TOKEN`'s leading dot alone reddens no behavioural test, and this
         pin is honest about why: `\d{1,19}` still matches the `5` of `.5%`, so admission is
