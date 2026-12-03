@@ -10100,22 +10100,38 @@ test("#15002 (defect 2): $PYTHON_BIN is honoured, and only when it is executable
     "an unusable $PYTHON_BIN falls through to PATH, never gets spawned");
 });
 
-test("#15002 (defect 1): re-producing the SHOWN line must not drop the held-back one", async () => {
-  // `A` (shown) → `B` (held) → `A` again. Without the "already on the footer"
-  // guard, the second `A` re-shows and CLEARS the pending `B` — the cycle-2
-  // defect reached by a different sequence, and silently.
-  // MUTATION THAT REDS THIS: delete `if (text === _lastShownText) return true;`.
+test("#15002 (defect 1): re-producing the SHOWN line SUPERSEDES the held-back one", async () => {
+  // `A` (shown) → `B` (held) → `A` again. `A` is now the CURRENT state — the durable
+  // record reads `A, B, A` — so the held `B` is stale and its timer must not fire on
+  // top of it. Leaving it armed is how the footer settles on a superseded line: it
+  // then reads `B` while `_lastProducedText` is `A`, so the NEXT `A` is swallowed as a
+  // repeat and the wrong line sticks until a third distinct text arrives.
+  // (This row previously asserted the opposite — `["A", "B"]`, "B is still the current
+  // state" — which was inverted: the third production made `A` current. It pinned the
+  // very behaviour the `showStatus()` clear exists to prevent.)
+  // MUTATION THAT REDS THIS: drop the `_pendingText = null` / `clearTimeout` block in
+  // the `text === _lastShownText` arm of `reportStatus()`.
   _resetStatusRouting();
   _setStatusMinInterval(20);
   const statuses: string[] = [];
   bindStatusUi({ setStatus: (_k, text) => { if (text !== undefined) statuses.push(text); } });
-  setStatusLogPath(join(mkdtempSync(join(tmpdir(), "captnoise-log-")), STATUS_LOG_NAME));
+  const logPath = join(mkdtempSync(join(tmpdir(), "captnoise-log-")), STATUS_LOG_NAME);
+  setStatusLogPath(logPath);
   log("A");
   log("B");            // held back → pending
-  log("A");            // the SAME text the footer already shows
+  log("A");            // the SAME text the footer already shows — and the LATEST
   await new Promise((r) => setTimeout(r, 90));
-  assert.deepEqual(statuses, ["A", "B"],
-    `B is still the current state and must not be lost: ${JSON.stringify(statuses)}`);
+  assert.deepEqual(statuses, ["A"],
+    `the held B is superseded by the newer A, so it must never reach the footer: ${JSON.stringify(statuses)}`);
+  // ...and the footer/log agreement holds afterwards: a further `A` is still a repeat
+  // (nothing re-shows), while the durable record keeps all three productions.
+  log("A");
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(statuses, ["A"],
+    `A is still current, so nothing further is shown: ${JSON.stringify(statuses)}`);
+  const logged = readFileSync(logPath, "utf8").trim().split("\n").map((l) => l.split(" ").slice(1).join(" "));
+  assert.deepEqual(logged, ["[info] A", "[info] B", "[info] A"],
+    `the record keeps every change, including the superseded one: ${JSON.stringify(logged)}`);
   _resetStatusRouting();
 });
 

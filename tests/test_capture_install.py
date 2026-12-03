@@ -7415,7 +7415,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
 #: local edit after this merged. A byte change at a shipped generation therefore moves
 #: the generation, which is what this file's own doctrine says one line below.
 _PINNED_PI_SEAM_INSTALL_CONTRACT = (
-    35, "cc698302953b1c290ba53964c1f2d0b74d2e99e5e6d325f75791c0aaca461d84")
+    35, "d3587f136738a96cdc890c05119344a844dde4f5637dd16bc40992411031d1ab")
 
 #: One digest per generation from generation 3 forward, so "bytes changed,
 #: generation left alone" cannot be certified by editing the pair above by itself:
@@ -7732,7 +7732,11 @@ _GENERATION_DIGESTS = {
     # Re-cut to the review's last point: an EMPTY token is unrepresentable too (it joins
     # to nothing, so `--cursor-dir` would swallow the following flag) and is refused —
     # a shorter line than intended is still a different parse.
-    35: "cc698302953b1c290ba53964c1f2d0b74d2e99e5e6d325f75791c0aaca461d84",
+    # Re-cut after the merge (#15026 follow-up): the `text === _lastShownText` dedupe
+    # arm of `reportStatus()` returned WITHOUT disarming the held-back line, so a
+    # re-produced footer line left an older pending text whose timer then fired on top
+    # of the newer one — the footer settling on a superseded line. Cleared there now.
+    35: "d3587f136738a96cdc890c05119344a844dde4f5637dd16bc40992411031d1ab",
     3: "1f653d9b93775149c93838e6c9fbf70b44702341ac94e12f67ddb6480a8f0580",
     4: "cc8e496c03449d28f229cb1474e68c789f81d4d473c3f3a25156e1981ddaf498",
     5: "5b8e434f69f03127ff49787a5584e0c595343dad4a75533ebd3b845d4149aa8e",

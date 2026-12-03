@@ -7466,7 +7466,20 @@ function reportStatus(
   _lastProducedText = text;
   // The durable record takes EVERY change: a file cannot pollute a pane.
   if (!alreadyLogged) appendStatusLog(`[${kind}] ${text}`);
-  if (text === _lastShownText) return true; // already on the footer
+  if (text === _lastShownText) {
+    // ⛔ THE FOOTER ALREADY HOLDS THE LATEST STATE, so anything held back is
+    // SUPERSEDED: without clearing it here, `A` (shown) → `B` (held) → `A` leaves
+    // `B` pending with its timer armed, and the timer fires LATER on top of the
+    // newer `A` — the footer settling on a superseded line while the durable
+    // record says `A, B, A`. The dedupe arm returns before `showStatus()`, so the
+    // unconditional clear there never runs for this path (review finding on #15026).
+    _pendingText = null;
+    if (_pendingTimer) {
+      clearTimeout(_pendingTimer);
+      _pendingTimer = null;
+    }
+    return true; // already on the footer
+  }
   const now = Date.now();
   // A failure is never held back: it is the one line worth interrupting for —
   // and it must not ARM the timer either, or the health line that follows it
