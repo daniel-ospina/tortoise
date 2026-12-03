@@ -16680,34 +16680,25 @@ def _region_spans(text: str) -> list[tuple[str, int, int, int, int]]:
 #: set: the first draft of THIS fix grew its own copy, shadowed the module-level
 #: name, and broke the #14683 margin reader that unpacks the original's
 #: 2-tuples — measured, 37 rows red. One owner per predicate.
-
-
-#: Markup containers whose contents NEVER apply in a JS-enabled browser.
-#: A rule parked in one is inert, not coverage (#15049 review 15, finding 3).
-#: A `<script>` BODY — text, not markup (#15049 review 21 finding 5, review 23
-#: finding 2). One constant for every reader that must not read a `<style>` tag
-#: or a style RULE out of JavaScript source: `_css_blanked` strips HTML/CSS
-#: comments only, so a JS string holding `<style media="print">…` looked like a
-#: real sheet, and one holding `#video:fullscreen{object-fit:contain}` looked
-#: like real coverage while the only live sheet said `cover`.
-#: ⛔ AN UNTERMINATED `<script>` IS STILL A SCRIPT BODY (measured in this lane;
-#: the same lesson `_served` took in #13696 round 10). The first version
-#: required `</script>` to close the span, so a page whose script tag is never
-#: closed — a truncated deploy, a templating error — had its TAIL read as
-#: MARKUP. HTML's script data state closes at EOF, so everything after the
-#: opener is text a browser never parses as markup. Measured: the live sheet
-#: saying `cover` plus the string
-#: `<script>var s="<style>#video:fullscreen{object-fit: contain}</style>"` (no
-#: closing tag) read `contain` — the crop certified as the letterbox — and a
-#: `media="print"` inside that string was reported as a HOLDER, a false BLOCK
-#: on a page whose real sheet is plain. Both are pinned in
-#: `test_a_rule_parked_in_an_inert_container_is_not_coverage` and
-#: `test_the_style_element_holding_the_fix_must_be_able_to_apply`.
-_SCRIPT_CONTENT_SPAN_RE = re.compile(
-    r"<script\b[^>]*>.*?(?:</script\s*>|\Z)", re.IGNORECASE | re.DOTALL)
-
-_INERT_CONTENT_SPAN_RE = re.compile(
-    r"<(noscript|template)\b[^>]*>.*?(?:</\1\s*>|\Z)", re.IGNORECASE | re.DOTALL)
+#:
+#: ⛔ THE BUCKETS COME FROM `_region_spans` — ONE PREDICATE, NOT TWO REGEXES
+#: (#15049 review 30, finding 2; review 31, finding 1: this block used to point at
+#: `_SCRIPT_CONTENT_SPAN_RE` / `_INERT_CONTENT_SPAN_RE`, which the region pass
+#: REPLACED. They were deleted rather than left standing, because a comment that
+#: names a constant nothing consults teaches a maintainer to edit a regex that
+#: cannot move a single assertion). What those constants enforced is still
+#: enforced, by the single pass:
+#:   * an inert container's contents never apply (#15049 review 15);
+#:   * a `<script>` body is text, in both readers (#15049 review 21 / 23);
+#:   * an UNTERMINATED region runs to EOF — HTML's script-data and RCDATA states
+#:     close at end-of-input, so everything after the opener is text no browser
+#:     parses as markup (`_served` took the same lesson in #13696 round 10);
+#:   * and a tag-shaped TOKEN inside a text region is not a tag, so neither a
+#:     `<script>`-shaped CSS string nor a `<style>`-shaped JS string can
+#:     impersonate markup (#15049 review 28 / 29).
+#: Pinned by `test_a_rule_parked_in_an_inert_container_is_not_coverage`,
+#: `test_the_style_element_holding_the_fix_must_be_able_to_apply` and
+#: `test_a_tag_shaped_token_in_css_or_rcdata_text_is_not_a_tag`.
 
 #: A character an engine will not accept UNESCAPED in a selector: any whitespace
 #: outside CSS Syntax 3 §3.3's set (U+00A0, U+000B, U+2003, U+2028, U+3000 …)
@@ -18678,22 +18669,28 @@ def _style_elements_holding_hero_fullscreen(page: str) -> list[str]:
     braces = [end - 1 for _start, end in
               _base_scope_hero_fullscreen_rule_spans(page)]
     holders: list[str] = []
-    style_starts = sorted(start for tag, start, _end, _cs, _ce in regions
-                          if tag == "style")
-    for start in style_starts:
+    for tag, start, _end, content_start, content_end in regions:
+        if tag != "style":
+            continue
         # ⛔ FROM THE REGION PASS, NOT FROM A PAGE-WIDE SCAN (#15049 review 29,
         # finding 1): a `<style>` spelled inside a `<script>` body is text, and a
         # page-wide scan let it consume the NEXT real `</style>` and hide the
-        # sheet after it. `match(…, start)` re-reads the opening tag so the
-        # `media`/`type` message still quotes the real attributes.
-        match = _STYLE_ELEMENT_RE.match(blanked, start)
-        if match is None:  # pragma: no cover - the opener is known to be here
+        # sheet after it.
+        #
+        # ⛔ AND THE ATTRIBUTES COME FROM THE SAME BOUNDS, NOT FROM
+        # `_STYLE_ELEMENT_RE.match` (#15049 review 31, finding 2, MEASURED).
+        # That regex needs a `</style>`, so an UNCLOSED sheet — which the region
+        # pass correctly runs to EOF — matched `None`, the holder was silently
+        # dropped, and the `# pragma: no cover - the opener is known to be here`
+        # claim on the skip was false. The real attributes of the opener are the
+        # text between the tag name and its `>`; slicing them cannot be None.
+        opener = blanked[start:content_start]
+        name = opener[1:].split(None, 1)[0].rstrip(">")
+        attrs = opener[1 + len(name):-1]
+        if any(before <= start < after for before, after in inert + script):
             continue
-        if any(before <= match.start() < after for before, after in inert + script):
-            continue
-        block_start, block_end = match.start(2), match.end(2)
-        if any(block_start <= brace < block_end for brace in braces):
-            holders.append(match.group(1))
+        if any(content_start <= brace < content_end for brace in braces):
+            holders.append(attrs)
     return holders
 
 
@@ -19516,14 +19513,14 @@ class TestHeroVideoFullscreenLetterboxes:
             "a `:fullscreen` rule spelled inside an UNTERMINATED `<script>` "
             "body was read as coverage. Script data runs to EOF, so no browser "
             "parses that text as markup — the live sheet is the inline `cover` "
-            "and the crop ships. `_SCRIPT_CONTENT_SPAN_RE` must span to the end "
-            "of the document when the tag is never closed.")
+            "and the crop ships. A `<script>` region must run to the end "
+            "of the document when the tag is never closed (`_region_spans`).")
         assert _winning_fullscreen_bar_colour(unterminated, ":fullscreen") == (
             "#060b14", None), (
             "the bar colour was read out of an unterminated `<script>` body; "
             "that declaration is dead, so the inline `#060b14` paints.")
         # ⛔ AND THE SAME EOF LESSON FOR THE INERT CONTAINERS (#15049 review 26,
-        # finding 2, MEASURED). `_INERT_CONTENT_SPAN_RE` required the closing
+        # finding 2, MEASURED). The inert bucket required the closing
         # tag, so an UNCLOSED `<noscript>`/`<template>` left its tail to be read
         # as markup — while both are raw containers whose content runs to EOF
         # when never closed, so a browser never applies that rule. Measured:
@@ -19540,9 +19537,9 @@ class TestHeroVideoFullscreenLetterboxes:
                     f"<{container}> was read as coverage. Its content runs to "
                     "EOF, so no browser applies that rule — the live sheet is "
                     "the inline `cover` and the crop ships. "
-                    "`_INERT_CONTENT_SPAN_RE` must span to the end of the "
-                    "document when the tag is never closed, exactly as "
-                    "`_SCRIPT_CONTENT_SPAN_RE` does.")
+                    "An inert region must run to the end of the document when its tag "
+                    "is never closed, exactly as a `<script>` region does "
+                    "(`_region_spans`, one pass).")
             assert _winning_fullscreen_bar_colour(
                 unclosed_container, ":fullscreen") == ("#060b14", None), (
                     f"the bar colour was read out of an unterminated "
@@ -20436,7 +20433,7 @@ class TestHeroVideoFullscreenLetterboxes:
         r"""A `<script>`-shaped TOKEN in CSS text is not an element.
 
         ⛔ THE TAG SCANS ARE TOKEN-BLIND (#15049 review 28, finding 1,
-        MEASURED). `_SCRIPT_CONTENT_SPAN_RE` runs over the raw page, so a
+        MEASURED). The tag scan read the raw page, so a
         `<script>` spelled inside a CSS STRING — text to the browser, an element
         to a regex — opened a script span that, with the `\Z` arm, ran to
         end-of-document:
@@ -20512,6 +20509,21 @@ class TestHeroVideoFullscreenLetterboxes:
             f"{_style_elements_holding_hero_fullscreen(style_in_js)!r} — a real "
             "sheet was lost (or a JS string was counted as one) when a "
             "`<style>` token sits inside a script body.")
+        # ⛔ AN UNCLOSED `<style>` STILL HAS A HOLDER (#15049 review 31, finding 2,
+        # MEASURED). The holder reader re-read each opener with
+        # `_STYLE_ELEMENT_RE.match`, which needs a `</style>` — so an unclosed
+        # sheet, which the region pass correctly runs to EOF, matched `None` and
+        # the holder was DROPPED silently behind a false
+        # "the opener is known to be here" comment. The attributes now come from
+        # the region's own bounds, which cannot be None.
+        unclosed_sheet = (
+            "<style>#video:fullscreen { object-fit: contain } "
+            "#video:-webkit-full-screen { object-fit: contain }")
+        assert _style_elements_holding_hero_fullscreen(unclosed_sheet) == [""], (
+            "an UNCLOSED `<style>` produced "
+            f"{_style_elements_holding_hero_fullscreen(unclosed_sheet)!r} — the "
+            "holder was silently dropped, so the row would report coverage it "
+            "could not confirm a live sheet for.")
 
     def test_a_quoted_attribute_does_not_move_the_sheet_window(self):
         r"""A `>` inside a quoted attribute must not start the sheet's content.
