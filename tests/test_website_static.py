@@ -19804,7 +19804,13 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # `curl` and the retry loop, neither of which is involved (`local` exits 1
         # even with a SUCCEEDING curl — measured). The shape is recognised below
         # and refused with its own message.
-        r'(?:(?:export|readonly)[ \t]+|declare(?:[ \t]+-[A-Za-z]+)*[ \t]+)?'
+        # `typeset` is bash's documented SYNONYM for `declare` (this file
+        # already treats them as one elsewhere), so a body spelling it is
+        # CORRECT and must be admitted: `bash -e` leaves the step at 0 there,
+        # because the builtin returns ITS status, not the substitution's
+        # (measured, review round 17).
+        r'(?:(?:export|readonly)[ \t]+|(?:declare|typeset)'
+        r'(?:[ \t]+-[A-Za-z]+)*[ \t]+)?'
         r'(?P<name>[A-Za-z_][A-Za-z0-9_]*)='
         # ⛔ AND THE COMMAND MAY OPEN WITH A COMMENT OR A NEWLINE. `X=$(  # note`
         # followed by a newline then `echo "$REF")` is legal bash that captures the
@@ -19958,7 +19964,8 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             # regardless of `curl` — it is a defect in the WORKFLOW, and the message
             # must name it instead of claiming the reference is missing.
             declared_local = re.search(
-                r"(?m)^[ \t]*local[ \t]+[A-Za-z_][A-Za-z0-9_]*=[ \t]*"
+                r"(?m)^[ \t]*local(?:[ \t]+-[A-Za-z]+)*[ \t]+"
+                r"[A-Za-z_][A-Za-z0-9_]*=[ \t]*"
                 r'\"?\$\(', body)
             if declared_local is not None:
                 raise AssertionError(
@@ -20087,50 +20094,41 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 r"([A-Za-z_][A-Za-z0-9_]*)", preamble):
             declared.setdefault(name, "stub-value")
 
-        def _declared_value(rhs: str) -> str:
-            # A simple literal reproduces faithfully — INCLUDING EMPTINESS, which is
-            # exactly what a `:?` / `-n` / `-z` guard is sensitive to. A COMPUTED value
-            # (`$(mktemp …)`, `${X:-y}/name`) keeps a non-empty placeholder, because the
-            # step's computed values are paths, codes and dates: an empty stand-in would
-            # make a `-z` guard succeed and manufacture the same fail-OPEN mirrored.
-            if re.fullmatch(r"""'[^'$\\]*'""", rhs) or re.fullmatch(
-                    r'"[^"$\\]*"', rhs):
-                return rhs[1:-1]
-            # ⛔ EXCEPT A `$(curl …)` ASSIGNMENT, WHICH IS EMPTY HERE (measured).
-            # `curl` is stubbed to FAIL, and a failed substitution produces nothing,
-            # so `HOP=$(curl …)` really leaves `HOP` empty and `|| [ -n "$HOP" ]`
-            # really DOES end the step (rc=1 under the step's own bindings). A
-            # non-empty placeholder graded that guard unable-to-fail — the same
-            # fail-OPEN in the computed half of the rule above.
-            # ⛔ AND THE QUOTING IS NOT PART OF THE VALUE (measured). `HOP="$(curl …)"`
-            # is the SAME assignment as the unquoted spelling — the very variant the
-            # anchor test accepts as a correct re-spelling of this line — and it was
-            # bound non-empty because the test only saw a rhs that STARTS with `$(`.
-            # ⛔ ONLY DOUBLE QUOTES ARE TRANSPARENT, AND ONLY A WHOLE VALUE IS A
-            # SUBSTITUTION (measured, review round 16). Single quotes SUPPRESS
-            # expansion, so `HOP='$(curl …)'` is that LITERAL text — NON-empty —
-            # and stripping them graded it empty (fail-OPEN one way, false RED the
-            # other). And a PREFIX match cannot see what follows the `)`: a
-            # trailing space inside the quotes, a suffix (`…)-x`) or a second
-            # command (`$(curl …; echo done)`) each leave a NON-EMPTY value, and
-            # each was graded empty.
-            unquoted = rhs
-            if len(unquoted) > 1 and unquoted[0] == unquoted[-1] == '"':
-                unquoted = unquoted[1:-1]
-            if (re.fullmatch(r"\$\([^()]*\)", unquoted)
-                    and re.match(r"\$\(\s*curl\b", unquoted)):
-                # \u2026AND IT MUST BE ONE COMMAND. `$(curl \u2026; echo done)` is a
-                # substitution too, but it PRINTS `done`, so the value is NOT
-                # empty. Strip quoted arguments first (a `&` inside a url is not
-                # a separator), then look for a statement or background operator.
-                skeleton = re.sub(r'"[^"]*"|\'[^\']*\'', "Q", unquoted)
-                if not re.search(r"[;&`]", skeleton.replace("&&", "")):
-                    return ""
-            return "stub-value"
+        def _declared_values(replayed: dict[str, str]) -> dict[str, str]:
+            """The value each declaration ACTUALLY PRODUCES with `curl` failing.
 
+            ⛔ EXECUTED, NOT INFERRED (measured, review rounds 13-17). The property
+            is the declaration's, and every attempt to infer it from the TEXT was
+            wrong in one direction or the other: a non-empty placeholder graded
+            `TARGET_CODE=""` (empty in the step) unable-to-fail; then a `$(curl …)`
+            special case graded `X='$(curl …)'` (a literal, NON-empty) empty; then
+            character scans for `;`/`&` graded `$(curl … || echo unreachable)` and
+            `$(curl … | echo hi)` (both PRINT) empty while grading `$(curl … &)`
+            (prints nothing) non-empty. Each was a fail-OPEN one way and a false RED
+            the other. Shell has no finite list of operators, so the line is RUN: the
+            declarations are replayed under the same failing `curl` and each value is
+            read back. Quotes, `||`, `|`, `&`, suffixes, second commands and `:?`
+            idioms then reproduce themselves with no lexicon at all.
+            """
+            script = "curl() { return 7; }\n" + "".join(
+                f"{name}={rhs}\n" for name, rhs in replayed.items())
+            script += "".join(
+                f'printf "%s\\0" "${{{name}-}}"\n' for name in replayed)
+            try:
+                proc = subprocess.run(
+                    ["bash", "-c", script], capture_output=True, text=True,
+                    timeout=30,
+                    # the declarations may redirect too; keep it out of the checkout
+                    cwd=tempfile.mkdtemp(prefix="preflight-decl-"))
+            except (OSError, subprocess.SubprocessError):
+                return {}
+            return dict(zip(replayed, proc.stdout.split("\0"), strict=False))
+
+        known = {name: rhs for name, rhs in declared.items() if name in names}
+        actual = _declared_values(known)
         prelude = "".join(
-            f"{name}={shlex.quote(_declared_value(declared[name]))}\n"
-            for name in names if name in declared)
+            f"{name}={shlex.quote(actual[name])}\n"
+            for name in names if name in actual and name in declared)
         script = prelude + "curl() { return 7; }\n" + span + "\n"
         try:
             proc = subprocess.run(
@@ -20509,6 +20507,14 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                          f"{indent}export {name}={args}"),
             "declared": (body.replace(old, f"{indent}declare -g {name}={args}"),
                          f"{indent}declare -g {name}={args}"),
+            # `typeset` is bash's documented SYNONYM for `declare`, so a body
+            # spelling it is CORRECT: `bash -e` leaves the step at 0 there, because
+            # the builtin returns ITS status, not the substitution's (measured,
+            # review round 17). Refusing it reds a required check with a message
+            # claiming the reference is not a whole argument — and this file already
+            # treats the two words as one elsewhere.
+            "typeset": (body.replace(old, f"{indent}typeset {name}={args}"),
+                        f"{indent}typeset {name}={args}"),
         }
         for label, (variant_body, expected) in cases.items():
             assert expected != old, f"the {label} variant changed nothing — fix the test"
@@ -20692,6 +20698,21 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # the reference plainly IS a whole argument, and it never mentioned the
         # real cause (measured, review round 15).
         local_line = f"{indent}local {name}={args}"
+        # ⛔ AND EVERY FLAGGED SPELLING OF IT. `local -a X=$(…)` is the same defect
+        # (measured: `bash -ec 'local -a X=1'` → "can only be used in a function",
+        # rc=1), and a matcher pinned to `local NAME=` sent it to the GENERIC
+        # refusal, which claims the reference is not a whole argument (measured,
+        # review round 17). Both spellings are pinned.
+        for shaped in (local_line, f"{indent}local -a {name}={args}"):
+            refused = ""
+            try:
+                self._status_read_span(body.replace(old, shaped))
+            except AssertionError as error:
+                refused = str(error)
+            assert "function" in refused and "ABORTS" in refused, (
+                f"`{shaped.strip()[:40]}` was refused with a message that does not "
+                "name the real cause (a `run:` body is not a function, so `local` "
+                f"aborts the step under `-e`): {refused!r}")
         refused = ""
         try:
             self._status_read_span(body.replace(old, local_line))
@@ -20997,6 +21018,18 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
              '"' + substitution + '-x"', False),
             ("a second command inside the substitution",
              substitution.replace("|| true)", "|| true; echo done)"), False),
+            # \u26d4 THE OPERATOR DECIDES TOO, and a character scan cannot see it
+            # (measured, review round 17): `||` and `|` PRINT, `&&` does not run
+            # after a failing `curl`, and `&` captures nothing.
+            ("`||` falls through to an echo (prints)",
+             '"' + substitution.replace("|| true)", "|| echo unreachable)") + '"',
+             False),
+            ("a pipe into echo (prints)",
+             '"' + substitution.replace("|| true)", "| echo hi)") + '"', False),
+            ("`&&` after a failing curl (runs nothing)",
+             '"' + substitution.replace("|| true)", "&& echo d)") + '"', True),
+            ("`&` backgrounds the curl (captures nothing)",
+             substitution.replace("|| true)", "&"), True),
         )
         for label, written, empty in shapes:
             # (NOT `name`: that is the status read's own variable, used by the
