@@ -27272,8 +27272,15 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     on #15069 rather than presented as an alarm.
 
     ⛔ AND IT IS WHY THE TWO JOBS DO NOT GET THE SAME NUMBER, which is the one thing a band alone
-    cannot see. `deploy` survives a cap-kill: `verify-legal`/`verify-blog` are `needs: deploy` +
-    `if: always()`, so both gates still run. **NOTHING `needs: deploy-dashboard`, and it carries its
+    cannot see. **The difference is narrower than "`deploy` survives, this job does not"** — that
+    phrasing read as if `deploy`'s own gates were safe, and they are not (#15069 review round 5,
+    corrected at all three sites this time): `deploy` also carries four post-deploy steps INSIDE it
+    (sign-in reachable, purge the internal paths, the internal-paths leak probe, the IndexNow key
+    file) and a job-level cancel runs no further step in that job either, so those four are deleted
+    exactly as the dashboard's four are. What `deploy` ADITIONALLY has is `verify-legal` /
+    `verify-blog` downstream (`needs: deploy` + `if: always()`, so they run once it concludes) — and
+    neither of them covers those four: they run the legal/blog e2e suites and never probe
+    `/.wranglerignore` or the purge. **NOTHING `needs: deploy-dashboard`, and it carries its
     four post-deploy gates as STEPS INSIDE ITSELF**, so a cap that fires on it runs no further step:
     the gates are deleted, the job concludes `cancelled`, and nothing downstream replaces them
     (measured class on #11063 — job `143684239820`, `timeout-minutes: 20`, gating step `cancelled`,
@@ -27458,7 +27465,13 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         Per loop: `(attempts - 1) * max_sleep`, the convention this workflow states at its own retry
         tails ("No sleep after the FINAL attempt"). The loop's attempt bound is read from its own
         header (`$(seq 1 N)`) or, for `$(seq 1 $MAX_ATTEMPTS)`, from the `MAX_ATTEMPTS=N` declared
-        above it in the same step. A sleep OUTSIDE any loop is a one-shot retry and counts once.
+        above it in the same step. A sleep BEFORE the first loop header has no loop to multiply it, so
+        it is a one-shot retry and counts ONCE — measured: `sleep 300` ahead of a 3-attempt loop with
+        `sleep 10` → 320s. ⛔ The rule does NOT hold for a sleep written AFTER a loop header: it falls
+        inside that loop's window and is multiplied with it — measured: a 3-attempt loop with
+        `sleep 10` followed by `sleep 300` → **600s**. That direction is over-reporting, which inflates
+        the census and tightens the headroom rather than widening it, so it is a limit to state rather
+        than a defect to fix.
 
         Splitting per loop rather than taking the step's maximum matters: one `deploy` step runs two
         polls (`10 × 10s` then `5 × 10s`), which a per-step max reports as 90s instead of 130s — and

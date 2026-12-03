@@ -1117,12 +1117,17 @@ jobs:
     # purge's own warning — those paths "stay served from the edge for up to s-maxage (7 days)" if it
     # does not run — is a residual, not something a downstream gate reports.
     #
-    # `deploy-dashboard`'s four in-job gates are the bundle poll (`:1314`), served-onboarding
-    # byte-identity, asset-routing 404 (`:1450`) and the IndexNow proxy (`:1572`; the last even
-    # carries `if: always()`). A cap that fires DELETES all four and concludes `cancelled`, which
-    # this repo's polarity rules read as non-red. Measured on #11063 (job `143684239820`,
-    # `timeout-minutes: 20`: started 18:46:01Z, cancelled 19:07:22Z, its gating step `cancelled` and
-    # its successor `skipped`): a gate that did not run reads exactly like a gate that passed.
+    # `deploy-dashboard`'s four in-job gates are named here rather than line-numbered, because every
+    # comment insertion above them moves the numbers (measured in review: `:1314` was written at one
+    # head and read as unrelated comment text 24 lines later). They are: `Post-deploy poll
+    # (app.premiselabs.co serves the new bundle hash)`, the served-onboarding byte-identity check, the
+    # asset-routing 404 gate (`Post-deploy — missing assets 404, real routes still serve the app`), and
+    # the IndexNow proxy gate (`Post-deploy — the app-origin IndexNow proxy answers its session gate`;
+    # the last even carries `if: always()`). A cap that fires DELETES all four and concludes
+    # `cancelled`, which this repo's polarity rules read as non-red. Measured on #11063 (job
+    # `143684239820`, `timeout-minutes: 20`: started 18:46:01Z, cancelled 19:07:22Z, its gating step
+    # `cancelled` and its successor `skipped`): a gate that did not run reads exactly like a gate that
+    # passed.
     #
     # ⛔ AND THE BOUND MUST COVER THIS JOB'S OWN RETRY BUDGETS, which 25 did not. The waits these
     # steps declare for themselves — each legitimately inside its own documented budget — already sum
