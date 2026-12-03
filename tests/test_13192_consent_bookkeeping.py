@@ -271,6 +271,101 @@ def _bash_fn_char_start(text: str, name: str) -> int:
     first, _last = _bash_fn_line_span(lines, name)
     return sum(len(ln) for ln in lines[:first])
 
+def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
+    """Join the step's `\\` continuations, keeping each logical line's FIRST index.
+
+    ⛔ WHY THE JOIN IS NEEDED AT ALL (#14969 review, P3 — the evidence is a
+    MEASUREMENT, not an example in this file): the step's substrate calls wrap
+    their FLAGS onto a continuation (`:283` is `… auto-file-issue.sh resolve \\`
+    with `--title/--why` below; `:478` is a single unwrapped line), so the verb is
+    on the FIRST line at this head. A reviewer MEASURED that moving the verb onto
+    the continuation — `bash …/auto-file-issue.sh \\` + `resolve …`, the shape a
+    future edit takes when it wraps a longer call — left all 39 pins green before
+    this join existed. The index kept is the PHYSICAL line the continuation STARTS
+    on, so a failure message still names a real line.
+    """
+    out: list[tuple[int, str]] = []
+    buf, start = "", None
+    for i, ln in enumerate(lines):
+        if ln.strip().startswith("#"):
+            # ⛔ A BASH COMMENT ENDS AT ITS OWN LINE even with a trailing `\\`,
+            # so it must not swallow the next physical line — that is the P2
+            # false PASS this branch exists to close. Flush any pending join
+            # first, then emit the comment as its own (skipped) line.
+            if start is not None:
+                out.append((start, buf))
+                buf, start = "", None
+            out.append((i, ln))
+            continue
+        if start is None:
+            start = i
+        # ⛔ BASH CONTINUES ONLY WHEN `\` IS THE LAST CHARACTER ON THE LINE. A `\`
+        # followed by spaces does NOT continue (the backslash escapes the SPACE), so
+        # `resolve\` + spaces ⏎ `… echo` stays two commands and must stay two lines
+        # here too — `rstrip()` first would glue them and could hide or invent a
+        # token. See the pair rule below for the continuation itself.
+        if ln.endswith("\\"):
+            # ⛔ BASH DELETES THE BACKSLASH-NEWLINE PAIR — IT DOES NOT REPLACE IT WITH A
+            # SPACE (#15022-side review, P2 — MEASURED, a FALSE PASS). Concatenating a
+            # space made `resolve_\` ⏎ `ledger "$t"` read as `resolve_ ledger`, so an
+            # INTRA-TOKEN split of the verb was invisible while bash really ran it
+            # (measured: sentinel printed and 2 `gh api search/issues` calls vs 1 in
+            # the control, with the pin GREEN). Same for a split script path
+            # (`auto-file-issue.\` ⏎ `sh resolve`). The harness's own wrapping keeps
+            # its separating space because that space sits BEFORE the backslash, and
+            # `" ".join(text.split())` normalises it; only the pair is dropped.
+            buf += ln[:-1]
+            continue
+        out.append((start, buf + ln))
+        buf, start = "", None
+    if start is not None:
+        out.append((start, buf))
+    return out
+
+_GREEN_ARM_GUARD = 'if [ "${RC:-}" = "0" ]; then'
+
+def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
+    r"""The [guard, closing `fi`] LINE indices of the step's `RC == 0` green arm.
+
+    ⛔ INDENTATION-DERIVED, NOT A CONSTANT (#14969 review cycle 2, P3). The closing `fi`
+    is the first one at the GUARD's own indent, so the block survives the arm being
+    re-indented as a whole.
+
+    ⛔ A `fi` LINE ENDS THE GUARD EVEN WITH A TRAILING `;` OR COMMENT, AND THERE MUST BE
+    EXACTLY ONE (#15022-side review, P1 — MEASURED, a FALSE PASS). Matching the text
+    exactly skipped `fi # green arm`, and the search then latched onto the NEXT `fi` at
+    the guard's indent — stretching the "green arm" over the RED arm, so a live ledger
+    resolve there was certified as INSIDE the guard (measured: the red-arm pin GREEN and
+    the whole file 48 passed, while a `gh` stub recorded 2 `search/issues` calls against 1
+    in the control). A first-match search cannot tell the intended `fi` from a later one,
+    so a SECOND candidate makes the block unreadable rather than a tie to break, and a
+    line that starts with `fi` but does not parse is an assertion, not a skip.
+    """
+    starts = [i for i, ln in enumerate(lines) if ln.strip() == _GREEN_ARM_GUARD]
+    assert len(starts) == 1, (
+        f"expected exactly ONE `{_GREEN_ARM_GUARD}` guard in the step, found {len(starts)} at "
+        f"{starts!r} — with the green arm's gate unrecognisable this pin cannot say "
+        "what it protects")
+    start = starts[0]
+    indent = len(lines[start]) - len(lines[start].lstrip())
+    fis: list[int] = []
+    for j in range(start + 1, len(lines)):
+        stripped = lines[j].strip()
+        if not re.match(r"fi\b", stripped):
+            continue
+        if len(lines[j]) - len(lines[j].lstrip()) != indent:
+            continue
+        assert re.fullmatch(r"fi\s*;?\s*(?:#.*)?", stripped), (
+            f"a `fi` at the green arm's indentation (line {j + 1}) does not parse as a "
+            f"block terminator ({stripped!r}) — the block this pin measures is "
+            "unreadable, so no verdict here is evidence")
+        fis.append(j)
+    assert len(fis) == 1, (
+        f"expected exactly ONE `fi` closing the `{_GREEN_ARM_GUARD}` at line {start + 1}, found "
+        f"{len(fis)} at {fis!r} — with more than one the green arm's extent is "
+        "ambiguous, and a pin that guesses certifies a red-arm resolve as inside it")
+    return start, fis[0]
+
 
 def _mentions_a_ledger_resolve(text: str) -> bool:
     """True when `text` carries an ENTRY POINT that resolves the consent ledger.
@@ -2665,66 +2760,9 @@ class TestARedReadingStillFailsLoudly:
         lines = _script().splitlines()
 
         def _logical_lines() -> list[tuple[int, str]]:
-            """Join the step's `\\` continuations, keeping each logical line's FIRST index.
+            return _step_logical_lines(lines)
 
-            ⛔ WHY THE JOIN IS NEEDED AT ALL (#14969 review, P3 — the evidence is a
-            MEASUREMENT, not an example in this file): the step's substrate calls wrap
-            their FLAGS onto a continuation (`:283` is `… auto-file-issue.sh resolve \\`
-            with `--title/--why` below; `:478` is a single unwrapped line), so the verb is
-            on the FIRST line at this head. A reviewer MEASURED that moving the verb onto
-            the continuation — `bash …/auto-file-issue.sh \\` + `resolve …`, the shape a
-            future edit takes when it wraps a longer call — left all 39 pins green before
-            this join existed. The index kept is the PHYSICAL line the continuation STARTS
-            on, so a failure message still names a real line.
-            """
-            out: list[tuple[int, str]] = []
-            buf, start = "", None
-            for i, ln in enumerate(lines):
-                if ln.strip().startswith("#"):
-                    # ⛔ A BASH COMMENT ENDS AT ITS OWN LINE even with a trailing `\\`,
-                    # so it must not swallow the next physical line — that is the P2
-                    # false PASS this branch exists to close. Flush any pending join
-                    # first, then emit the comment as its own (skipped) line.
-                    if start is not None:
-                        out.append((start, buf))
-                        buf, start = "", None
-                    out.append((i, ln))
-                    continue
-                if start is None:
-                    start = i
-                if ln.rstrip().endswith("\\"):
-                    # ⛔ BASH DELETES THE BACKSLASH-NEWLINE PAIR — IT DOES NOT REPLACE IT WITH A
-                    # SPACE (#15022-side review, P2 — MEASURED, a FALSE PASS). Concatenating a
-                    # space made `resolve_\` ⏎ `ledger "$t"` read as `resolve_ ledger`, so an
-                    # INTRA-TOKEN split of the verb was invisible while bash really ran it
-                    # (measured: sentinel printed and 2 `gh api search/issues` calls vs 1 in
-                    # the control, with the pin GREEN). Same for a split script path
-                    # (`auto-file-issue.\` ⏎ `sh resolve`). The harness's own wrapping keeps
-                    # its separating space because that space sits BEFORE the backslash, and
-                    # `" ".join(text.split())` normalises it; only the pair is dropped.
-                    buf += ln.rstrip()[:-1]
-                    continue
-                out.append((start, buf + ln))
-                buf, start = "", None
-            if start is not None:
-                out.append((start, buf))
-            return out
-
-        guard = 'if [ "${RC:-}" = "0" ]; then'
-        starts = [i for i, ln in enumerate(lines) if ln.strip() == guard]
-        assert len(starts) == 1, (
-            f"expected exactly ONE `{guard}` guard in the step, found {len(starts)} at "
-            f"{starts!r} — with the green arm's gate unrecognisable this pin cannot say "
-            "what it protects")
-        start = starts[0]
-        indent = len(lines[start]) - len(lines[start].lstrip())
-        end = next((j for j in range(start + 1, len(lines))
-                    if lines[j].strip() == "fi"
-                    and len(lines[j]) - len(lines[j].lstrip()) == indent), None)
-        assert end is not None, (
-            f"the green arm's `{guard}` at line {start + 1} has no closing `fi` at the same "
-            "indentation — the block this pin measures is unreadable, so no verdict here "
-            "is evidence")
+        start, end = _green_arm_line_span(lines)
 
         def _resolve_lines() -> list[tuple[int, str]]:
             """The logical lines carrying a ledger-resolve entry point, with their index.
@@ -2970,3 +3008,66 @@ class TestAFunctionDefinitionIsReadInEverySpellingBashAccepts:
             _bash_fn_line_span(["resolve_ledger() {", "  echo hi"], "resolve_ledger")
         with pytest.raises(AssertionError, match="no `nope`"):
             _bash_fn_line_span(["resolve_ledger() {", "}"], "nope")
+
+
+class TestTheStepScanIsReadLikeBash:
+    r"""The pin's TWO SCANS pinned directly — the `\`-join and the green-arm extent.
+
+    ⛔ WHY THESE ARE UNIT TESTS AND NOT ONLY MUTANT MEASUREMENTS. Both defects below
+    were INVISIBLE to every pin in this file against the shipped artifact: the step
+    contains no intra-token split and exactly one indent-0 `fi`, so the whole file
+    stayed green while each scan could be defeated by a semantics-free respelling of
+    the step. A gate defect no pin can see has to be pinned where it is made.
+
+    MEASURED against the pre-fix scans:
+      · `ln.rstrip()[:-1] + " "` — `resolve_\` ⏎ `ledger "$t"` read as `resolve_ ledger`
+        while bash ran the resolve (sentinel + 2 `search/issues` calls vs 1); GREEN.
+      · `lines[j].strip() == "fi"` — `fi # green arm` was skipped and the search latched
+        onto the NEXT `fi` at the guard's indent, stretching the green arm over the RED
+        arm; the red-arm pin reported GREEN and the file reported 48 passed.
+    """
+
+    def test_a_backslash_newline_pair_is_deleted_not_replaced_by_a_space(self):
+        joined = _step_logical_lines(["ra_\\", "ledger x"])
+        assert len(joined) == 1
+        assert joined[0] == (0, "ra_ledger x"), (
+            "bash deletes the backslash-newline PAIR; inserting a space turns "
+            "`ra_ledger` into `ra_ ledger` and hides an intra-token split of the verb")
+
+    def test_the_wrapping_space_before_the_backslash_is_kept(self):
+        joined = _step_logical_lines(["bash x.sh resolve \\", "  --title t"])
+        assert len(joined) == 1
+        assert " ".join(joined[0][1].split()) == "bash x.sh resolve --title t", (
+            "the harness wraps as `… resolve \\` — the space sits BEFORE the backslash "
+            "and must survive, or the ordinary wrapped call stops being detected")
+
+    def test_a_backslash_followed_by_spaces_does_not_continue(self):
+        joined = _step_logical_lines(["bash x.sh resolve\\   ", "echo hi"])
+        assert len(joined) == 2, (
+            "bash continues ONLY on a `\\` that is the last character on the line; with "
+            "trailing spaces the backslash escapes a SPACE, so the command ends here")
+
+    def test_a_comment_does_not_swallow_the_next_physical_line(self):
+        joined = _step_logical_lines(["# note \\", "resolve_ledger x"])
+        assert len(joined) == 2, (
+            "a bash comment ends at its own line even with a trailing `\\`, so the line "
+            "below it is a real command and must not be discarded with the comment")
+
+    def test_the_guard_closes_on_a_fi_carrying_a_comment_or_semicolon(self):
+        for terminator in ("fi", "fi;", "fi # green arm", "fi ; # done"):
+            start, end = _green_arm_line_span(
+                ['if [ "${RC:-}" = "0" ]; then', "  echo ok", terminator, "echo red"])
+            assert (start, end) == (0, 2), (
+                f"`{terminator}` ends the green arm; skipping it latches onto a later "
+                "`fi` and certifies a red-arm resolve as inside the guard")
+
+    def test_two_candidate_fi_lines_make_the_block_UNREADABLE_not_a_tie(self):
+        with pytest.raises(AssertionError, match="exactly ONE `fi`"):
+            _green_arm_line_span(['if [ "${RC:-}" = "0" ]; then', "fi", "fi"])
+        with pytest.raises(AssertionError, match="exactly ONE `fi`"):
+            _green_arm_line_span(
+                ['if [ "${RC:-}" = "0" ]; then', "fi # a", "fi"])
+
+    def test_a_fi_that_does_not_parse_is_an_assertion_not_a_skip(self):
+        with pytest.raises(AssertionError, match="does not parse"):
+            _green_arm_line_span(['if [ "${RC:-}" = "0" ]; then', "fi && echo oops"])
