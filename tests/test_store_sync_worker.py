@@ -1330,6 +1330,99 @@ def test_a_pass_that_FILED_clears_a_red_even_while_others_wait(tmp_path):
     assert status["reason"] is None, status
 
 
+def test_a_NO_SPOOL_pass_cannot_erase_a_recorded_failure(tmp_path):
+    """The AUTOMATED cadence carries no spool half, so it proves nothing about it.
+
+    The Pi extension's detached backstop spawns `store-sync --no-spool` on every
+    session start against the SAME `--cursor-dir` the health line reads, so its
+    receipt is `{"spool": None, "ok": True}`. The hold's original `isinstance(spool,
+    dict) and "attempted" in spool` test excluded exactly that shape — and the pass
+    therefore overwrote a manual sweep's `store-sync FAILED (entry_failed)` within
+    one session, with the crashing entries still on the spool. That is the false
+    PASS this change exists to close, on the cadence that runs most often.
+
+    MUTATION THAT REDS THIS: require `isinstance(spool_half, dict)` before the hold
+    may fire → the `--no-spool` receipt clears the red.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 3, "error": "entry_failed"}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["ok"] is False
+
+    no_spool = {"ok": True, "spool": None,
+                "log": {"ok": True, "errors": [], "shipped": 0}}
+    write_sweep_status(no_spool, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, "the every-session --no-spool pass erased the verdict"
+    assert status["reason"] == "entry_failed", status
+
+
+def test_a_DECLINED_spool_half_cannot_erase_a_recorded_failure(tmp_path):
+    """A consent `declined` receipt is also a spool half that did not RUN.
+
+    It carries `{"status": "declined"}` — a dict with no `attempted` key — and does
+    not flip `ok`, so the hold's `"attempted" in spool` test skipped it too and it
+    overwrote the record.
+
+    MUTATION THAT REDS THIS: require `"attempted" in spool_half` before the hold may
+    fire → the declined receipt clears the red.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 2, "error": "entry_failed"}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["ok"] is False
+
+    declined = {"ok": True,
+                "spool": {"status": "declined", "detail": "capture is off"},
+                "log": {"ok": True, "errors": [], "shipped": 0}}
+    write_sweep_status(declined, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, "a declined spool half erased the verdict"
+    assert status["reason"] == "entry_failed", status
+
+
+def test_a_STALE_held_verdict_releases_itself(tmp_path):
+    """The widened hold needs a release, or it is the permanent pin it avoids.
+
+    With the `--no-spool`/`declined` shapes treated as no-evidence, a Pi box would
+    never run a whole-spool pass to clear the red — only the MANUAL invocation does.
+    So the hold is bounded: an entry's backoff never exceeds
+    `capture_spool.RETRY_MAX_SECONDS` (6 h), so after that no entry can still be
+    waiting out a window the crashed pass armed, and the next pass MUST attempt
+    something (which replaces the verdict with real evidence).
+
+    MUTATION THAT REDS THIS: drop `_hold_is_fresh` (or its age bound) → the stale
+    record is carried for ever.
+    """
+    import json as _json
+    import time as _time
+
+    from tortoise.store_sync import _HOLD_MAX_AGE_SECONDS, write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    cursor.mkdir(parents=True, exist_ok=True)
+    (cursor / "sweep-status.json").write_text(_json.dumps(
+        {"version": 1, "ok": False, "reason": "entry_failed",
+         "at": _time.time() - _HOLD_MAX_AGE_SECONDS - 60}), encoding="utf-8")
+
+    # A quiet pass with an entry still in backoff — the shape the hold exists for.
+    quiet = {"ok": True,
+             "log": {"ok": True, "errors": [], "shipped": 0},
+             "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 1}}
+    write_sweep_status(quiet, cursor)
+    status = _json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is True, "a verdict older than the backoff ceiling was carried for ever"
+    assert status["reason"] is None, status
+
+
 def test_the_spool_hold_token_IS_the_ledger_token():
     """The hold's reason set is spelled literally, so pin it to the real token.
 

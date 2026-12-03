@@ -762,6 +762,32 @@ def _prior_failure(target: Path) -> dict | None:
     return None
 
 
+#: How long a held verdict may outlive the sweep that armed it. An entry's backoff
+#: never exceeds `capture_spool.RETRY_MAX_SECONDS` (6 h), so once that has passed no
+#: entry can still be waiting out a window the crashed pass armed and the next
+#: whole-spool pass MUST attempt something — which replaces the verdict with real
+#: evidence. Without a bound, widening the hold to the `--no-spool`/`declined`
+#: shapes would be the permanent pin the `terminal`/`skipped` exclusions exist to
+#: avoid: on a Pi box only the MANUAL invocation runs a whole-spool pass, so nothing
+#: routine would ever observe "nothing left to file" and clear it.
+_HOLD_MAX_AGE_SECONDS = 6 * 60 * 60
+
+
+def _hold_is_fresh(held: dict) -> bool:
+    """Whether a held verdict is still young enough to be worth carrying.
+
+    Answers ``False`` for a record whose ``at`` is missing or unparseable: this
+    writer always stamps it, so an absent one is corrupt, and the bounded failure
+    mode is the safe one (the next crash re-arms within one sweep). The verdict is
+    cheap to re-arm and expensive to pin.
+    """
+    try:
+        at = float(held.get("at"))
+    except (TypeError, ValueError):
+        return False
+    return (time.time() - at) <= _HOLD_MAX_AGE_SECONDS
+
+
 def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
     """Persist the last sweep's outcome where a caller that DISCARDED our output can read it.
 
@@ -953,18 +979,33 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
         # pass is no evidence about it; a log-half reason needs none, because a
         # healthy `ok` receipt IS evidence about the log half.
         held = None
-        if (bool(receipt.get("ok"))
-                and isinstance(spool_half, dict)
-                and "attempted" in spool_half
-                and not spool_half.get("attempted")):
-            no_evidence = any(bool(spool_half.get(key)) for key in (
-                "held_by_claim", "lost_claim", "targeted"))
-            probes = int(spool_half.get("probe_refusals") or 0)
-            waiting = (int(spool_half.get("held_by_backoff") or 0)
-                       + max(int(spool_half.get("held_back") or 0) - probes, 0))
+        if bool(receipt.get("ok")):
+            # ⛔ A PASS THAT DID NOT RUN THE SPOOL HALF IS NO EVIDENCE EITHER, and
+            # leaving those shapes out was the largest hole in the first version of
+            # this rule: `store-sync --no-spool` (the Pi extension's detached
+            # backstop, spawned on EVERY session start against the SAME
+            # `--cursor-dir` the health line reads) carries `spool: None`, and a
+            # consent `declined` pass carries a dict with no `attempted` key. Both
+            # arrive with `ok: true`, both used to fail the `isinstance`/`in` test
+            # above and overwrite the record. Measured: a whole-spool sweep armed
+            # `store-sync FAILED (entry_failed)`, the next `--no-spool` receipt
+            # wrote `{ok: true, reason: null}` with the crashing entries still on the
+            # spool — the false PASS this change exists to close, on the cadence that
+            # runs most often.
+            spool_ran = isinstance(spool_half, dict) and "attempted" in spool_half
+            no_evidence = not spool_ran
+            waiting = 0
+            if spool_ran and not spool_half.get("attempted"):
+                no_evidence = any(bool(spool_half.get(key)) for key in (
+                    "held_by_claim", "lost_claim", "targeted"))
+                probes = int(spool_half.get("probe_refusals") or 0)
+                waiting = (int(spool_half.get("held_by_backoff") or 0)
+                           + max(int(spool_half.get("held_back") or 0) - probes, 0))
             if no_evidence or waiting > 0:
                 prior = _prior_failure(target)
-                if prior is not None and str(prior.get("reason")) in _SPOOL_HOLD_REASONS:
+                if (prior is not None
+                        and str(prior.get("reason")) in _SPOOL_HOLD_REASONS
+                        and _hold_is_fresh(prior)):
                     held = prior
         if held is not None:
             payload["ok"] = False

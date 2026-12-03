@@ -237,6 +237,7 @@ own dependencies (`ModuleNotFoundError: No module named 'prometheus_client'`):
 |---|---|---|---|
 | every attempt raised, nothing filed (`FlushSummary.filing_crashed`) | `false` | `entry_failed` | `capture: DRAINING (n queued), store-sync FAILED (entry_failed)` |
 | a pass that ATTEMPTED NOTHING over a recorded failure | holds the prior verdict (`at`/counts still refresh) | prior | the failure is not erased by silence |
+| a pass that did NOT RUN the spool half (`--no-spool`, consent `declined`) | holds the prior verdict | prior | not running the substrate is not evidence about it |
 | a benign per-file refusal beside an actionable one | `false` | the ACTIONABLE one (a raw read/parse error included) | `no_header_id` cannot mask a crash, and one header-less file cannot demote a real error |
 
 The rule is `filed == 0`, at least one `entry_failed` ledger record, and that count
@@ -300,9 +301,19 @@ invoked WITHOUT `--no-spool`, and only the shapes below reach it:
 
 | caller | spool half | this verdict |
 |---|---|---|
-| the Pi extension's detached backstop (`tortoise-capture.ts` spawns `store-sync --no-spool`) | **off** | cannot fire — `receipt["spool"]` is `None` |
+| the Pi extension's detached backstop (`tortoise-capture.ts` spawns `store-sync --no-spool`) | **off** | cannot fire here, and — because it writes the SAME `--cursor-dir` — it must not ERASE the manual record either: a non-run spool half is treated as no evidence and the recorded failure is carried |
+| a consent `declined` / `no_credential` pass | off | same: a receipt with no `attempted` key is no evidence |
 | a human/other `tortoise store-sync` (whole spool) | on | fires, persisted to `sweep-status.json` |
 | `tortoise store-sync --file <one session>` | on, TARGETED | computes a verdict for that session only; on a quiet pass it proves nothing about the rest of the spool, so the writer treats it as no evidence and does not clear a recorded failure |
+
+⛔ **The hold needs a release, or the row above is a permanent pin.** On a Pi box
+only the MANUAL invocation runs a whole-spool pass, so once a `--no-spool` sweep
+stops clearing the record, nothing routine would ever observe "nothing left to
+file". The hold is therefore BOUNDED: an entry's backoff never exceeds
+`capture_spool.RETRY_MAX_SECONDS` (6 h), so a held `entry_failed` older than that no
+longer describes anything that can be waiting out a window the crashed pass armed,
+and the next pass replaces it — with a fresh crash verdict if the crash is still
+real, or with `ok` if it is not.
 
 The drain that runs on every Pi `SessionStart` is `tortoise session drain` →
 `flush_spool` → `capture_spool._record_capture_status`, whose `attempted > 0`
