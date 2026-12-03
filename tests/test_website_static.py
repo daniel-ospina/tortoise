@@ -19831,6 +19831,16 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "a `)` inside a QUOTED curl argument ended the substitution early: the "
             "span is being closed at the first `)` instead of at the one that "
             "balances `$(`, so the drive would replace half a command")
+        # ⛔ A `)` INSIDE QUOTES WITH NO MATCHING `(` — depth alone cannot save this
+        # one, so it is what pins the scan's QUOTE STATE (measured: disabling the
+        # quote state left the class 9/9 green until this case existed).
+        lone_paren = old.replace("-w '%{http_code}'", "-w '%{http_code})'")
+        assert lone_paren != old
+        assert self._status_read_span(body.replace(old, lone_paren)) == (
+            lone_paren, indent, name), (
+            "a `)` inside a QUOTED curl argument was taken for the substitution's "
+            "closing paren: the scan is not tracking quote state, so a correct body "
+            "spans a fragment")
         nested = old.replace('"$CANONICAL_PRODUCT_URL"',
                              '"$(printf %s "$CANONICAL_PRODUCT_URL")"')
         assert nested != old
