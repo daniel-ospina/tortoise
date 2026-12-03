@@ -4509,7 +4509,47 @@ CONTROL_PLANE_OAUTH_BACKLOG = 64
 #: ``tests/test_read_routes_loop_responsiveness.py``.
 CONTROL_PLANE_GRAPH_WORKER_NAME = "tortoise-graph"
 CONTROL_PLANE_GRAPH_WORKERS = 8
-CONTROL_PLANE_GRAPH_BACKLOG = 128
+
+#: #10893: the graph lane's bounded backlog is sized to the CALLER'S budget,
+#: not to a "generous" round number.
+#:
+#: What a backlog bounds is QUEUE WAIT, and this lane is the one place where
+#: the queue's clock is NOT the lane's own wait bound. ``graph_offload_timeout_s``
+#: is ~30 s (``probe_setup_timeout()`` + a margin) because it must cover a COLD
+#: projection open (#3773/#4055); a caller, however, waits under
+#: ``mcp_auth._TRANSPORT_WAIT_BOUND_S`` (10 s). A submission that has not STARTED
+#: when that budget expires can deliver nothing — the seam already names the
+#: state ("a submission queued and never run for its whole budget", see
+#: ``record_health_setup_clamp``) — and the transport answers it with a 504 whose
+#: body says "the work may still complete", which for work that never ran is a
+#: false statement. So on THIS lane the backlog is the only guard that can fire
+#: before the caller's own budget does; the READ lane does not have that problem
+#: because its own bound (``CONTROL_PLANE_READ_TIMEOUT_S`` = 8 s) is already
+#: below the transport budget and fires first.
+#:
+#: Measured (#10893, 2026-12-03, deployed build e298af6a1c, 68,183-point graph):
+#: the lane drains ~3-5 submissions/s at its production ceiling, so the previous
+#: 128 admitted a queue wait of ~26-43 s — four times the caller's budget. The
+#: documented intent ("fail fast ... instead of buffering without bound", see
+#: ``CONTROL_PLANE_BACKLOG``) therefore could not fire before the caller had
+#: already lost: a 40-way ``limit=100`` burst showed p95 10.18 s with 2-8
+#: transport 504s, and the tail of it was pure queue.
+#:
+#: 16 = 2 x workers, and the arithmetic is the point: at the measured drain floor
+#: of 3 submissions/s, 16 deep is <= 5.3 s of queue, leaving the rest of the
+#: 10 s budget to the callable itself (a hot read answers in <= 0.8 s at rest,
+#: and the cold-open allowance is NOT charged to the queue — it is untouched by
+#: this constant). It is deliberately not smaller: one submission per worker (8)
+#: must never be refused, and the second rank absorbs an ordinary dashboard
+#: burst.
+#:
+#: The cost is stated rather than hidden: past this depth the lane answers the
+#: graph 503 (``graph_unavailable``, retryable) instead of queueing the caller
+#: into a transport 504 that mis-describes its own work. Refusing at admission
+#: is the same choice the READ lane already makes at its 8 s bound, for the same
+#: reason. Pinned by
+#: ``tests/test_10893_graph_lane_backlog_inside_wait_budget.py``.
+CONTROL_PLANE_GRAPH_BACKLOG = 16
 
 #: #10602: a SIXTH pool — the READ path's own blocking round trip.
 #:
