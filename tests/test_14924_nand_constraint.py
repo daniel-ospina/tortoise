@@ -6199,12 +6199,28 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
     MARKET = (
         # no numeral at all in the following clause — the marker closes its phrase.
         "The Acme licence has 8 seats reserved as the ceiling; the schedule confirms this.",
+        "The Acme licence has 8 seats reserved as the ceiling, which the vendor disputes.",
         # a numeral that is a CROSS-REFERENCE, not a ceiling value.
         "The Acme licence has 8 seats reserved as the ceiling: see schedule 2.",
+        "The Acme licence has 8 seats reserved as the ceiling, see annex 4.",
+        "The Acme licence has 8 seats reserved as the ceiling, per clause 12.",
         # a numeral that is a DATE.
         "The Acme licence has 8 seats reserved as the ceiling, signed 1 March.",
-        # a numeral that belongs to another SUBJECT (`the fee`).
+        "The Acme licence has 8 seats reserved as the ceiling, delivery on 3 April.",
+    )
+
+    #: ⛔ THE OTHER SIDE OF THE SAME RULE, and it is a RESIDUAL rather than a fix (#15045
+    #: review, P1). A following clause whose numeral belongs to ANOTHER SUBJECT (`the fee is
+    #: 5000 dollars`) states no ceiling value, but the numeral cannot be told from a stated one
+    #: without knowing that clause's subject — and the anaphor test that tried was MEASURED
+    #: FABRICATING on every continuation that states a number without a pronoun (`the vendor
+    #: states 20`, `the contract says twenty`, `the supplier allows 20 people`). So the arm
+    #: refuses, which LOSES a real `12 > 8` that base `de39a8bba55` records: silence, the
+    #: fail-closed direction the module states it prefers over a wrong number. Left measured
+    #: rather than absorbed into a heuristic that has already failed once.
+    RESIDUAL_SILENT = (
         "The Acme licence has 8 seats reserved as the ceiling; the fee is 5000 dollars.",
+        "The Acme licence has 8 seats reserved as the ceiling, the fee is 5000.",
     )
 
     def test_a_value_for_another_subject_does_not_refuse_a_stated_ceiling(self) -> None:
@@ -6216,6 +6232,19 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
                 f"ceiling, so a real 12 > 8 is recorded NOWHERE: {ceiling!r}")
             assert verdict.bound == 8, (
                 f"the STATED ceiling of 8 must decide, not the declared 20: {ceiling!r}")
+
+    def test_a_numeral_for_another_subject_still_refuses_and_is_the_recorded_residual(self) -> None:
+        """The fail-closed side: a numeral the arm cannot attribute is REFUSED, not granted.
+
+        This test is what makes the mutant honest. Delete `_CEILING_NONVALUE_NUMERAL` from the
+        value test and every row here (plus the `SUBORDINATED` spellings) mints `12 > 8` on a
+        sentence stating 20 — so the arm is measured in BOTH directions, and the recall cost is
+        pinned where the next lane reads it instead of being asserted away in prose.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for ceiling in self.RESIDUAL_SILENT:
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                f"a numeral for another subject was read as the ceiling: {ceiling!r}")
 
     def test_a_following_clause_that_states_the_markers_own_value_still_refuses(self) -> None:
         """The fabrication side of the same arm — the mutant named above.

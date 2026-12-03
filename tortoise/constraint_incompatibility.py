@@ -1001,17 +1001,33 @@ _CEILING_PREDICATE = re.compile(
 #: `, …` may introduce is a postmodifier (`… as the ceiling, as amended`), and that arm is
 #: reached only when no terminator closes the phrase first.
 _CEILING_CLAUSE_TERMINATOR = re.compile(r"[,;:!?]")
-#: A clause that REFERS BACK to the marker (`_ceiling_marker_governs`). It is the value-noun /
-#: pronoun vocabulary `_CEILING_VALUE_ANAPHOR` carries, PLUS the relative pronouns it does not:
-#: `which`/`who`/`whom`/`whose` take the marker as their antecedent by construction, so
-#: `as the ceiling, which was set at 20` states the marker's own value (20) and must keep
-#: refusing the smaller figure. ⛔ DELIBERATELY NOT `_CEILING_PREDICATE`: that set also carries
-#: every copula and lexical verb, so reusing it here would read ANY following predicate as a
-#: back-reference — `; the fee is 5000 dollars` would refuse the stated ceiling again, which is
-#: the recall loss this arm exists to close. A reference is a reflexive NOUN or PRONOUN, never
-#: a bare verb.
-_CEILING_MARKER_REFERENCE = re.compile(
-    _CEILING_VALUE_ANAPHOR.pattern + r"|\b(?:which|who|whom|whose)\b", re.IGNORECASE)
+#: ⛔ A NUMERAL THAT CANNOT BE A CAPACITY (#15045 review, P1). The value test asks "does the
+#: clause after the marker state a value", and a CROSS-REFERENCE or a DATE answers a different
+#: question — `see schedule 2`, `per clause 12`, `signed 1 March` name a document location or a
+#: date, and neither can be a number of seats. Counting them refused a stated ceiling and lost
+#: a real `12 > 8` (base `de39a8bba55` fires on all three).
+#: ⛔ DELIBERATELY NOT AN ANAPHOR TEST. The first cut of this arm refused a value only when the
+#: clause referred BACK to the marker (`which`, `the actual cap`, `it`), and it FABRICATED on
+#: every continuation that states a number without one — measured, all SILENT at old head and
+#: minting `12 > 8` on text whose ceiling is 20:
+#:
+#:     "… as the ceiling, the vendor states 20."        "… as the ceiling, the contract says twenty."
+#:     "… as the ceiling, the board approved 20 more."  "… as the ceiling, the supplier allows 20 people."
+#:
+#: A stated value does not need a pronoun to be a stated value, so the rule is the OTHER way
+#: round: a numeral refuses unless it is one of the two shapes that cannot be a capacity.
+_CEILING_NONVALUE_NUMERAL = re.compile(
+    # a document CROSS-REFERENCE: `schedule 2`, `section 4.1`, `clause 12`, `annex A`.
+    # ⛔ NOT `figure` — that word is also a CEILING noun (`the ceiling figure is 20`).
+    r"\b(?:schedules?|sections?|clauses?|articles?|annex(?:es)?|appendi(?:x|ces)|exhibits?"
+    r"|pages?|items?|tables?|paras?|paragraphs?|recitals?|steps?|notes?|forms?"
+    r"|invoices?|orders?|tickets?|references?|ref)\s+"
+    r"(?:[A-Z]{1,3}\b\.?|\d+(?:\.\d+)*)"
+    # a DATE, either spelling: `1 March`, `12 Jan.`, `1/3/2025`, `2025-03-01`.
+    r"|\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b\.?"
+    r"|\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b"
+    r"|\b\d{4}-\d{2}-\d{2}\b",
+    re.IGNORECASE)
 #: What must sit immediately after the marker for the phrase to be READ as closed: the
 #: terminator itself, allowing only the whitespace and bracket the text carries around it.
 _CEILING_MARKER_PHRASE_CLOSED = re.compile(r"^[,;:!?]")
@@ -1147,7 +1163,7 @@ def _ceiling_marker_governs(after: str) -> bool:
     later = "" if _terminator is None else wide[_terminator.start():]
     if _CEILING_CARRIES_A_VALUE.search(own):
         return False
-    if later and _CEILING_MARKER_REFERENCE.search(later) and _CEILING_CARRIES_A_VALUE.search(later):
+    if later and _CEILING_CARRIES_A_VALUE.search(_CEILING_NONVALUE_NUMERAL.sub(" ", later)):
         return False
     # ⛔ A CLAUSE TERMINATOR AFTER THE MARKER ENDS THE MARKER'S NOUN PHRASE (#15045 review, P1).
     # The tests below ask "is the ONE word after the marker a postmodifier", which is the right
