@@ -16746,7 +16746,17 @@ def _hero_video_rules(
     # rows GREEN with the live sheet carrying no fullscreen rule.
     inert = [
         _match.span() for _match in
-        _INERT_CONTENT_SPAN_RE.finditer(blanked)]
+        _INERT_CONTENT_SPAN_RE.finditer(
+            _SCRIPT_CONTENT_SPAN_RE.sub(
+                lambda m: " " * len(m.group(0)), blanked))]
+    # ⛔ THE INERT SCAN MUST NOT READ A `<script>` BODY (#15049 review 27,
+    # finding 3, MEASURED). With the `|\Z` EOF arm above, a bare `<template>` /
+    # `<noscript>` MENTION inside JavaScript (`document.createElement("<template>")`)
+    # opened an inert span that ran to end-of-document and swallowed the real
+    # sheet — the page is correct (HTML's script-data state makes the mention
+    # text) and the row REDded. The script spans are masked out before the inert
+    # scan, so the two masks cannot disagree about the same text; the inert spans
+    # are then unioned with the script spans as before.
     # ⛔ AND THE SAME INERTNESS ONE LAYER DOWN: A RULE SPELLED INSIDE A `<script>`
     # BODY IS NOT COVERAGE (#15049 review 23, finding 2, MEASURED). The holder
     # reader already skipped script bodies, but the DECLARATIONS reader did not,
@@ -17300,6 +17310,34 @@ def _css_strings_blanked(css: str) -> str:
     return _CSS_STRING_RE.sub(lambda m: " " * len(m.group(0)), css)
 
 
+def _declarations(body: str) -> list[str]:
+    """The DECLARATIONS of one block, split on `;` only OUTSIDE a string.
+
+    ⛔ A `;` INSIDE A QUOTED VALUE DOES NOT END A DECLARATION (#15049 review 27,
+    finding 2, MEASURED). `blanked.split(";")` cut
+
+        #video:fullscreen { object-fit: cover; content: "; object-fit: contain; x" }
+
+    into three fragments, the last of which PARSES as a real `object-fit:
+    contain` — a declaration the page never makes. Measured: the reader reported
+    `contain` for both spellings over a sheet whose only live `object-fit` is
+    `cover` (the 64.8%-height crop), and the real page row went GREEN.
+
+    The BOUNDARIES come from the string-blanked text and the CONTENT from the
+    real text, which is possible because the blanking preserves length: a
+    `content: "a;b"` value keeps its `;` and stays one declaration.
+    """
+    structural = _css_strings_blanked(body)
+    out: list[str] = []
+    start = 0
+    for index, char in enumerate(structural):
+        if char == ";":
+            out.append(body[start:index])
+            start = index + 1
+    out.append(body[start:])
+    return out
+
+
 def _effective_decl_ranked(body: str, prop: str) -> tuple[bool, str] | None:
     """`(important, value)` for the winning `prop` INSIDE one declaration block.
 
@@ -17351,7 +17389,7 @@ def _effective_decl_ranked(body: str, prop: str) -> tuple[bool, str] | None:
         if _effective_decl_ranked(nested, prop) is not None:
             return None
     best: tuple[bool, int, str] | None = None
-    for order, declaration in enumerate(blanked.split(";")):
+    for order, declaration in enumerate(_declarations(blanked)):
         name, sep, value = declaration.partition(":")
         if not sep:
             continue
@@ -17388,7 +17426,7 @@ def _last_decl_index(body: str, prop: str) -> int | None:
     other the way a browser orders them.
     """
     found: int | None = None
-    for i, decl in enumerate(_css_blanked(body).split(";")):
+    for i, decl in enumerate(_declarations(_css_blanked(body))):
         name, sep, _value = decl.partition(":")
         # Same name-token rule as `_effective_decl_ranked`: a non-CSS space in
         # the property name makes the declaration dead, so it must not occupy a
@@ -17487,14 +17525,28 @@ def _variables_resolved(text: str, value: str, depth: int = 2) -> str:
 
     def replace(match: re.Match[str]) -> str:
         name, fallback = match.group(1), match.group(2)
+        # ⛔ CSS WHITESPACE ONLY — `\s` IS PYTHON'S, AND IT IS NOT CSS'S
+        # (#15049 review 27, finding 1, MEASURED). U+00A0 / U+2003 / U+000B are
+        # NAME code points (CSS Syntax 3 §4.3.4), so `--fit\u00a0: contain` declares
+        # a DIFFERENT custom property than `--fit`, and a value carrying one is
+        # not the keyword. `\s*` on both sides of the colon and `strip()` on the
+        # captured value removed the character on this side while every engine
+        # dropped `object-fit: var(--fit)` — the reader answered `contain` and
+        # the real page row went GREEN over the crop. Both are rejected now.
         declarations = [
-            (m.start(), m.group(1).strip())
+            (m.start(), m.group(1))
             for m in re.finditer(
-                rf"{re.escape(name)}\s*:\s*([^;}}]+)", blanked)
+                rf"{re.escape(name)}[ \t\n\r\f]*:[ \t\n\r\f]*([^;}}]+)",
+                blanked)
         ]
-        if len(declarations) == 1 and not any(
-                start <= declarations[0][0] < end for start, end in conditional):
-            return declarations[0][1]
+        resolvable = (
+            len(declarations) == 1
+            and not any(start <= declarations[0][0] < end
+                        for start, end in conditional)
+            and not _NON_CSS_SPACE_RE.search(declarations[0][1])
+        )
+        if resolvable:
+            return declarations[0][1].strip(" \t\n\r\f")
         return (fallback or match.group(0)).strip()
 
     for _ in range(depth):
@@ -18493,7 +18545,6 @@ def _style_elements_holding_hero_fullscreen(page: str) -> list[str]:
     opening tag sits inside an inert container.
     """
     blanked = _css_blanked(page)
-    inert = [_m.span() for _m in _INERT_CONTENT_SPAN_RE.finditer(blanked)]
     # ⛔ A `<script>` BODY IS NOT MARKUP (#15049 review 21, finding 5, measured).
     # `_css_blanked` strips HTML/CSS comments and nothing else, so a `<style>`
     # written into a JS string — `<script>var s='<style media="print">…` — was
@@ -18503,6 +18554,15 @@ def _style_elements_holding_hero_fullscreen(page: str) -> list[str]:
     # pass; this is the one caller that matches MARKUP tags, which is what makes
     # a string inside a script look like markup.
     script = [_m.span() for _m in _SCRIPT_CONTENT_SPAN_RE.finditer(blanked)]
+    # ⛔ THE INERT SCAN MUST NOT READ A `<script>` BODY HERE EITHER (#15049
+    # review 27, finding 3 — the reviewer's non-blocking note on the sibling
+    # reader, closed for symmetry). With the `|\Z` EOF arm, a `<template>` /
+    # `<noscript>` MENTION in JavaScript opens an inert span to end-of-document;
+    # in THIS reader that would hide a real holder and RED a correct page — the
+    # over-block direction, never a false credit, but the same defect either way.
+    inert = [_m.span() for _m in _INERT_CONTENT_SPAN_RE.finditer(
+        _SCRIPT_CONTENT_SPAN_RE.sub(
+            lambda m: " " * len(m.group(0)), blanked))]
     braces = [end - 1 for _start, end in
               _base_scope_hero_fullscreen_rule_spans(page)]
     holders: list[str] = []
@@ -19362,6 +19422,30 @@ class TestHeroVideoFullscreenLetterboxes:
                     f"the bar colour was read out of an unterminated "
                     f"<{container}>; that declaration is dead, so the inline "
                     "`#060b14` paints.")
+        # ⛔ …BUT THE EOF ARM MUST NOT REACH INTO A `<script>` BODY (#15049
+        # review 27, finding 3, MEASURED). With `|\Z`, a bare `<template>` /
+        # `<noscript>` MENTION in JavaScript opened an inert span to
+        # end-of-document and swallowed the real sheet — REDing a CORRECT page,
+        # which the pre-fix regex did not. HTML's script-data state makes such a
+        # mention text, so the inert scan runs with the script spans masked out.
+        for mentioned in ("template", "noscript"):
+            mention_page = (f"{competitor}\n"
+                            f"<script>if (document.createElement(\"<{mentioned}>\")) "
+                            "{ x = 1 }</script>\n"
+                            f"<style>{live}</style>")
+            assert _fullscreen_object_fit_declarations(mention_page)[
+                ":fullscreen"] == ("contain", None), (
+                    f"a `<{mentioned}>` MENTION inside a `<script>` body "
+                    "opened an inert span to EOF and swallowed the real sheet, "
+                    "so a CORRECT page REDded. Script text is not markup: the "
+                    "inert scan must not read a `<script>` body (the pre-fix "
+                    "regex happened to be green here, so this arm was a new "
+                    "over-block).")
+            assert _style_elements_holding_hero_fullscreen(mention_page), (
+                f"the HOLDER reader lost the `<style>` holding the fix over the "
+                f"same `<{mentioned}>`-mention-in-JS page: its inert scan must "
+                "mask `<script>` bodies too, or a correct page REDs with \"no "
+                "`<style>` element holds it\".")
         # ⛔ A U+00A0 IN A PRELUDE MAKES THE SELECTOR INVALID (#15049 review 24,
         # finding 3, MEASURED): `CSS.supports('selector(#v:fullscreen\u00a0)')`
         # is FALSE in Chrome, so the rule is dropped and `cover` paints — while
@@ -19876,6 +19960,72 @@ class TestHeroVideoFullscreenLetterboxes:
                 monkeypatch.setattr(module, "HERO_VIDEO_PAGES",
                                     [HERO_VIDEO_PAGES[0]])
 
+        # ⛔ AND THROUGH `var()` (#15049 review 27, finding 1, MEASURED). The
+        # literal arms above are not enough: `_variables_resolved` re-read the
+        # substituted value with `\s*` and `str.strip()`, both PYTHON spaces, so
+        # a non-CSS space that `_effective_decl_ranked` had just rejected came
+        # back in as `contain` and was credited. Measured: a sheet with
+        # `object-fit: var(--fit)` plus `:root { --fit: contain\u00a0 }` (or
+        # `--fit\u00a0: contain`) read `contain` while every engine drops the
+        # declaration, and the real page row went GREEN over the crop.
+        for definition in ("--fit: contain\u00a0", "--fit\u00a0: contain"):
+            var_sheet = (
+                "#video:fullscreen { object-fit: var(--fit); "
+                "background: #000 }\n"
+                "#video:-webkit-full-screen { object-fit: var(--fit); "
+                "background: #000 }\n"
+                f":root {{ {definition} }}")
+            entry = _fullscreen_object_fit_declarations(var_sheet)[":fullscreen"]
+            assert entry is not None and entry[0] != "contain", (
+                f"`{definition}` declares a custom property the engine does not "
+                f"apply, so `object-fit: var(--fit)` is dropped and the crop is "
+                f"live — the reader resolved it through PYTHON's whitespace "
+                f"anyway and credited the letterbox: read {entry!r}. "
+                "`_variables_resolved` must use CSS whitespace and reject a "
+                "non-CSS space in the resolved value, exactly as the literal "
+                "arms above do.")
+        # …and the accept side: a clean `var()` still resolves. Without this a
+        # refusal of every `var()` would satisfy the arm above.
+        var_control = (
+            "#video:fullscreen { object-fit: var(--fit); background: #000 }\n"
+            "#video:-webkit-full-screen { object-fit: var(--fit); "
+            "background: #000 }\n"
+            ":root { --fit: contain }")
+        assert _fullscreen_object_fit_declarations(var_control)[":fullscreen"] == (
+            "contain", None), (
+                "a clean `var(--fit)` no longer resolves — `var()` is a "
+                "spelling this guard deliberately supports (a page may move its "
+                "`contain` into a custom property), so refusing it is a false "
+                "BLOCK.")
+
+        # …and END TO END, on a real page: the same defect with the page's own
+        # rules rewritten to `var()` and the custom property carrying U+00A0.
+        var_mutated = original.replace("object-fit: contain",
+                                      "object-fit: var(--letterbox-fit)")
+        assert var_mutated != original, (
+            "the `var()` mutation did not apply — this phase would be vacuous.")
+        var_mutated = var_mutated.replace(
+            "</style>",
+            ":root { --letterbox-fit: contain\u00a0 }\n  </style>", 1)
+        assert "--letterbox-fit: contain\u00a0" in var_mutated
+        var_page = tmp_path / "nbsp-through-var.html"
+        var_page.write_text(var_mutated, encoding="utf-8")
+        monkeypatch.setattr(module, "HERO_VIDEO_PAGES", [var_page])
+        try:
+            self.test_every_hero_video_page_letterboxes_for_both_pseudo_classes()
+        except AssertionError as exc:
+            message = str(exc)
+            assert "object-fit" in message or "object-fit" in message or (
+                "var" in message), (
+                    "the row red for the wrong reason over a page whose fix is "
+                    f"`var()`-indirected at a non-CSS-space value: {exc}")
+        else:
+            raise AssertionError(
+                "the row PASSED over a page whose `object-fit: var(--letterbox-fit)` "
+                "resolves to `contain\u00a0` — the engine drops it, the inline "
+                "`cover` applies and the clip is cropped. The reader resolved "
+                "it through PYTHON's whitespace.")
+
     def test_a_nested_override_inside_the_credited_rule_is_not_coverage(
             self, tmp_path, monkeypatch):
         """A nested redeclaration WINS in an engine, so it cannot be invisible.
@@ -20056,6 +20206,47 @@ class TestHeroVideoFullscreenLetterboxes:
                 "`content: \"}\"; object-fit: cover` — the quoted brace does "
                 "not close the block, the trailing declaration wins and the "
                 "crop is live.")
+
+    def test_a_semicolon_inside_a_css_string_does_not_end_a_declaration(
+            self):
+        r"""A `;` in a QUOTED VALUE is a string code point, not a boundary.
+
+        ⛔ THE DECLARATION WALK WAS NOT STRING-CORRECT (#15049 review 27,
+        finding 2, MEASURED). The nested-block scan was made string-safe while the
+        walk beside it stayed `blanked.split(";")`, so a `;` inside a string
+        fabricated a declaration the page never makes:
+
+            #video:fullscreen { object-fit: cover;
+                                content: "; object-fit: contain; x" }
+
+        split into a trailing fragment that PARSES as `object-fit: contain`, and
+        the reader reported `contain` for both spellings over a sheet whose only
+        live `object-fit` is `cover` — the 64.8%-height crop, certified. `_declarations`
+        now takes the boundaries from `_css_strings_blanked` and the content
+        from the real text (the blanking preserves length), so a value keeps its
+        `;`.
+
+        Both directions: the phantom declaration must NOT be credited, and a real
+        declaration AFTER a quoted `;` must still be read.
+        """
+        phantom = ('#video:fullscreen { object-fit: cover; '
+                   'content: "; object-fit: contain; x" }\n'
+                   '#video:-webkit-full-screen { object-fit: cover; '
+                   'content: "; object-fit: contain; x" }')
+        assert _fullscreen_object_fit_declarations(phantom)[":fullscreen"] == (
+            "cover", None), (
+                "a `;` inside `content: \"…\"` split the block, and the fragment "
+                "after it was credited as a real `object-fit: contain` the page "
+                "never declares. The only live declaration is `cover` — the "
+                "crop — so the letterbox was certified over a cropping page.")
+        after = ('#video:fullscreen { content: "a;b"; object-fit: contain }\n'
+                 '#video:-webkit-full-screen { content: "a;b"; '
+                 'object-fit: contain }')
+        assert _fullscreen_object_fit_declarations(after)[":fullscreen"] == (
+            "contain", None), (
+                "the accept side broke: a REAL `object-fit: contain` after a "
+                "quoted `;` must still be read, or the string-aware split drops "
+                "declarations that follow any quoted semicolon.")
 
     def test_the_row_names_the_condition_not_the_missing_holder(
             self, tmp_path, monkeypatch):
