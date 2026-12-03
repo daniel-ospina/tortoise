@@ -282,6 +282,37 @@ response_fields:
     <anchor>` its "in". #14852.'
   unchanged_when_off: 'NO — two additive keys on each neighbour object of the BFS arm (the values are #14852''s
     contract); every other field of the response is byte-identical. Not flag-gated.'
+- response: tortoise_explore_connections
+  field: connected.operators / connected.sessions / connected.other (entityProfile arm)
+  emitted_when: 'ALWAYS as keys (empty lists when nothing lands there) — #15097 added these three buckets
+    and narrowed `connected.points` to actual CLAIMS. The buckets are the ontology mapping of `docs/ONTOLOGY.md`
+    §2, declared once in `navigation.WALK_BUCKETS`: `operators` = a `:Point` carrying `op_type`/`is_operator`
+    (a relationship''s mechanism, NOT a peer belief), `sessions` = a `:Session` (the episodic container),
+    `other` = a label the walk does not know. ⛔ `points` NO LONGER HOLDS a `:Source`, a `:Session` or an
+    operator — before #15097 every unrecognised label fell through to it, which is how a provenance-only Point
+    read as "no connections" to a caller reading the typed buckets. `documents` now holds EVERY `:Source`
+    (D10/§4.4: a document IS a Source), not only those carrying a `documentKind`.'
+  unchanged_when_off: 'NO — three new bucket keys (each always present) and two buckets re-populated; a
+    caller that read `connected.points` as "everything" now sees only claims, and finds the rest under the
+    bucket that declares what it is. Not flag-gated.'
+- response: tortoise_explore_connections
+  field: result[].bucket / result[].relationship / result[].related_type / result[].depth / result[].from /
+    result[].to (include_content=True arm)
+  emitted_when: 'ALWAYS on every entry of the expand arm (#15097). `bucket` is the SAME bucket the entityProfile
+    arm files that neighbour under (`navigation.bucket_for`) — one classifier, two views, so the arms cannot
+    disagree about what a node IS. `relationship` is the traversed edge type for a structural entry and the
+    operator''s mechanism for an epistemic one. `related_type` is the neighbour''s node label. `depth` is 1 for
+    a direct edge, 2 through the mediating operator, and the structural BFS depth otherwise. `from`/`to` are
+    the traversed edge''s two endpoint ids in the edge''s own order, present on STRUCTURAL entries only (the
+    epistemic leg carries `direction` from the operator''s idx instead) and `direction` is null there when the
+    edge does not touch the walk root, for the #14852 reason. Entries now also exist for PROVENANCE
+    (`extractedFrom`), CONTAINMENT (`CONTAINS`, `hasPart`) and ENTITY LINKS (`aboutObject`/`aboutSubject`,
+    `references`, `ownedBy`, `mitigated_by`, …), which the arm previously did not read at all.'
+  unchanged_when_off: 'NO — additive keys on each expand entry, and entries for edge families that were never
+    reported before; `predicate`/`mechanism`/`related_id`/`related_kind`/`direction`/`operator_id` on an
+    epistemic entry are byte-identical (`related_kind` and `related_content` instead come from the same
+    publishable-filtered neighbour read the profile arm uses, so a `:Source` payload is not disclosed). Not
+    flag-gated.'
 - response: tortoise_get_entity
   field: <row>.direction (type="governance" arm)
   emitted_when: 'ALWAYS on every row of the type="governance" reply — "in" when the edge runs (entity)->(subject),

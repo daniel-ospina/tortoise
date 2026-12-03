@@ -366,8 +366,9 @@ def compile_value_brief(packs_dir: Path | str | None = None,
                 **_value_fields_entry(spec),
             }
     # T12 (#1272): the core objectKind set is aligned to ONTOLOGY §5 Object
-    # Kind Vocabulary (16 kinds — Problem added by the #2238 problem-family
-    # salvage landing, 2026-09-05) — the prior brief
+    # Kind Vocabulary (17 kinds — Problem added by the #2238 problem-family
+    # salvage landing, 2026-09-05; `indicator` added by #7860 step 1,
+    # 2026-12-03) — the prior brief
     # (concept/standard/document/tool/workflow/WorkItem/other)
     # missed project/tag/user/skill/agent/agreement + strategy/plan/goal/
     # target and added concept (not in §5). `concept` is mapped to core:other.
@@ -479,6 +480,13 @@ def compile_value_brief(packs_dir: Path | str | None = None,
         "core:plan": "A plan state (commitment-state family)",
         "core:goal": "A goal state (commitment-state family)",
         "core:target": "A target state (commitment-state family)",
+        # #7860 step 1. A kind that reaches the master list with NO description
+        # is a prompt instruction with no instruction, so the core kind cannot
+        # be added without this row — the same reason every other §5 object kind
+        # has one. The definition/reading split is what the text carries: this
+        # kind names WHAT is measured, never a number and never a verdict.
+        "core:indicator": "An indicator definition — what is measured (unit, "
+                          "source, cadence, owner); carries no pass/fail",
     }
     # #10519 CI flake, root cause: ``pack_refs`` rows were built by extending a
     # list per contributing pack in ``packs_dir.glob("*/manifest.yaml")`` order
