@@ -1,0 +1,386 @@
+"""#13989 — the projection EVICTS instead of refusing: usage recency + class booster.
+
+THE DEFECT THIS PINS. The cap decision was already correct (`#13829`: a
+truth-carried write is served and the fold declines). What was missing is the
+other half of the owner's ruling (`#13989`, 2026-11-23: *"the excess is moved off
+the projection"*): **nothing moved it.** A projection over its budget stayed over
+for ever, so every later write was declined at the fold and the graph never
+learned a new node — "curate, don't refuse" with the curate missing.
+
+WHAT IS PINNED, in the order the policy is built:
+
+* the SCORE is **usage recency, not creation recency** (owner criterion 1): a key
+  never read scores 0 and leaves first, however recently it was written;
+* the class booster (`Object`/`Subject`/`Source`) is **not absolute** (`#13990`
+  C4): a meaningfully more-recent `Point` still outranks a hub;
+* a key the working set **still needs** is never evicted — hot (`hot_floor`),
+  pinned (`#14012`), or unservable by the record (the `#10976` ordering
+  constraint, which is why the probe is mandatory);
+* the GATE seam admits the write only because the projection was **re-read**
+  under the stop — a hook that claims room without freeing it changes nothing.
+
+⚠️ What is NOT here, deliberately: no census or licence widening (the executor's
+per-node record gate is reused unchanged), no allowance NUMBER, no arming of the
+production default (`#13103` owns that), and no delete path of its own.
+"""
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from tortoise.allowance_gate import (
+    MeterReading,
+    enforce_allowances,
+    reset_signal_state_for_tests,
+)
+from tortoise.cache_evictor import Candidate
+from tortoise.projection_eviction import (
+    CLASS_BOOSTER,
+    UNCLASSIFIED_BOOSTER,
+    ScoredKey,
+    booster_for,
+    heat,
+    make_room,
+    rank,
+    select,
+)
+from tortoise.quota import QuotaExceededError
+from tortoise.read_ledger import LedgerFold, StockRow
+
+ORG = "team-13989"
+NOW = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+
+
+def _ago(days: float) -> str:
+    return (NOW - timedelta(days=days)).isoformat()
+
+
+def _fold(rows: dict[tuple[str, str], tuple[float | None, float]]) -> LedgerFold:
+    """A fold from ``{(label, key): (days_since_last_read | None, first_written_days)}``."""
+    folded = LedgerFold()
+    for (label, key), (read_ago, written_ago) in rows.items():
+        folded.rows[(None, label, key)] = StockRow(
+            label=label,
+            key=key,
+            first_written_at=_ago(written_ago),
+            read_count=0 if read_ago is None else 3,
+            last_read_at=None if read_ago is None else _ago(read_ago),
+        )
+    return folded
+
+
+# ── 1. the score is USAGE recency, not creation recency ─────────────────────
+
+
+def test_a_key_never_read_is_colder_than_any_key_ever_read():
+    """Owner criterion 1 — the whole point of the tracker.
+
+    The never-read key is the NEWEST thing in the fold and the read key is old, so
+    a creation-recency policy would order them the other way round.
+    """
+    folded = LedgerFold()
+    folded.rows[(None, "Point", "never")] = StockRow(
+        label="Point", key="never", first_written_at=_ago(0.0))
+    folded.rows[(None, "Point", "read")] = StockRow(
+        label="Point", key="read", first_written_at=_ago(60.0),
+        read_count=2, last_read_at=_ago(30.0))
+
+    ordered = rank(folded, now=NOW)
+    assert [c.key for c in ordered] == ["never", "read"]
+    assert ordered[0].heat == 0.0, "never read must be exactly cold, not merely old"
+    assert ordered[1].score > 0.0
+
+
+def test_heat_halves_over_one_half_life():
+    assert heat(_ago(0), NOW) == pytest.approx(1.0)
+    assert heat(_ago(7), NOW) == pytest.approx(0.5)
+    assert heat(_ago(14), NOW) == pytest.approx(0.25)
+    assert heat(None, NOW) == 0.0
+    # A future stamp is clock skew, not infinite heat.
+    assert heat((NOW + timedelta(days=1)).isoformat(), NOW) == 1.0
+
+
+# ── 2. the class booster is a booster, NOT an absolute rank ────────────────
+
+
+def test_a_hub_outlives_a_point_at_equal_usage_recency():
+    """`#13990` C4, first half: Object/Subject/Source survive a tie."""
+    for hub in ("Object", "Subject", "Source"):
+        folded = LedgerFold()
+        folded.rows[(None, "Point", "p")] = StockRow(
+            label="Point", key="p", read_count=1, last_read_at=_ago(3.0))
+        folded.rows[(None, hub, "h")] = StockRow(
+            label=hub, key="h", read_count=1, last_read_at=_ago(3.0))
+        ordered = rank(folded, now=NOW)
+        assert ordered[0].key == "p", f"the Point must leave before the {hub}"
+        assert ordered[0].booster == CLASS_BOOSTER["point"]
+        assert ordered[1].booster == CLASS_BOOSTER[hub.lower()]
+
+
+def test_a_meaningfully_more_recent_point_STILL_beats_a_hub():
+    """`#13990` C4, second half — a booster that always wins FAILS.
+
+    The booster is a multiplier on heat, so it is worth a bounded amount of time
+    (``half_life * log2(booster)``). A Point searched well inside that window must
+    outrank a hub that has gone cold.
+    """
+    folded = LedgerFold()
+    folded.rows[(None, "Object", "hub")] = StockRow(
+        label="Object", key="hub", read_count=1, last_read_at=_ago(40.0))
+    folded.rows[(None, "Point", "fresh")] = StockRow(
+        label="Point", key="fresh", read_count=1, last_read_at=_ago(1.0))
+    ordered = rank(folded, now=NOW)
+    assert [c.key for c in ordered] == ["hub", "fresh"], (
+        "a 40-day-cold hub must not outrank a Point searched yesterday")
+
+
+def test_an_unknown_label_is_boosted_defensively_and_flagged():
+    boost, classified = booster_for("SomePackLabel")
+    assert boost == UNCLASSIFIED_BOOSTER
+    assert classified is False
+    # And a known label is not flagged.
+    assert booster_for(":point") == (1.0, True)
+    assert booster_for("object") == (3.0, True)
+
+
+# ── 3. a node the working set still needs is never a candidate ─────────────
+
+
+def _ranked(*rows: tuple[str, str, float]) -> list[ScoredKey]:
+    return [ScoredKey(label=label, key=key, score=score, heat=score,
+                      booster=1.0, classified=True)
+            for label, key, score in rows]
+
+
+def test_select_skips_a_key_the_working_set_still_needs():
+    """The hot floor is the "still needed" gate — not a slice of the ranking."""
+    ranked = _ranked(("Point", "cold", 0.0), ("Point", "hot", 0.9),
+                     ("Point", "warm", 0.05))
+    chosen = select(ranked, batch=10, hot_floor=0.5)
+    assert [c.key for c in chosen] == ["cold", "warm"], (
+        "'hot' is still being searched and must stay resident despite the order")
+
+
+def test_select_honours_a_caller_protected_predicate_and_never_repeats():
+    ranked = _ranked(("Point", "a", 0.0), ("Point", "b", 0.0))
+    chosen = select(ranked, batch=10, protected=lambda c: c.key == "a")
+    assert [c.key for c in chosen] == ["b"]
+    # Already-attempted keys are not offered twice, so a loop cannot starve.
+    again = select(ranked, batch=10, attempted=[("Point", "b")])
+    assert [c.key for c in again] == ["a"]
+
+
+# ── 4. make_room: evicts the coldest, re-measures, converges ────────────────
+
+
+class FakeGraph:
+    """A graph that records deletes, with ids keyed by record key."""
+
+    name = "org_test_g_live"
+
+    def __init__(self, keys: list[str], *, mb_per_node: float = 1.0) -> None:
+        self.resident = {i + 1: key for i, key in enumerate(keys)}
+        self.mb_per_node = mb_per_node
+        self.deleted: list[str] = []
+
+    # The two statements `_resolver` and `_delete_nodes` issue, nothing else.
+    def query(self, statement: str, params: dict) -> object:
+        class _R:
+            result_set: list[list[object]] = []
+
+        if "DETACH DELETE" in statement:
+            removed = 0
+            for row in params["rows"]:
+                key = self.resident.get(int(row["id"]))
+                if key is not None and key == row["key"]:
+                    self.resident.pop(int(row["id"]))
+                    self.deleted.append(key)
+                    removed += 1
+            _R.result_set = [[removed]]
+            return _R()
+        if "RETURN id(n)" in statement:
+            for node_id, key in self.resident.items():
+                if key == params.get("key"):
+                    _R.result_set = [[node_id]]
+                    return _R()
+            _R.result_set = []
+            return _R()
+        _R.result_set = []
+        return _R()
+
+    def reading(self):
+        from tortoise.graph_storage import GraphStorageReading
+
+        total = len(self.resident) * self.mb_per_node
+        return GraphStorageReading(
+            graph_name=self.name, total_mb=total, indices_mb=0.0,
+            samples=100, repeats=1, readings_mb=(total,),
+            min_mb=total, max_mb=total, spread_mb=0.0,
+            measured_at=datetime.now(UTC).isoformat(), ok=True, error=None)
+
+
+def _probe_servable(servable: set[str]):
+    def probe(candidate: Candidate) -> bool:
+        return candidate.key in servable
+
+    return probe
+
+
+def test_make_room_evicts_the_coldest_and_stops_at_the_target():
+    """The acceptance property: a projection at its budget EVICTS, then fits."""
+    graph = FakeGraph(["never", "old", "warm", "hot"])
+    folded = LedgerFold()
+    folded.rows[(None, "Point", "never")] = StockRow(label="Point", key="never")
+    folded.rows[(None, "Point", "old")] = StockRow(
+        label="Point", key="old", read_count=1, last_read_at=_ago(30.0))
+    folded.rows[(None, "Point", "warm")] = StockRow(
+        label="Point", key="warm", read_count=1, last_read_at=_ago(3.0))
+    folded.rows[(None, "Point", "hot")] = StockRow(
+        label="Point", key="hot", read_count=1, last_read_at=_ago(0.1))
+
+    report = make_room(
+        graph, target_mb=2.0, measure=graph.reading,
+        record_probe=_probe_servable({"never", "old", "warm", "hot"}),
+        folded=folded, now=NOW, batch=1, max_passes=4,
+        hot_floor=0.5, dry_run=False,
+    )
+
+    assert report.ok, report.as_dict()
+    assert graph.deleted == ["never", "old"], (
+        "coldest-first, and it stops as soon as the projection fits")
+    assert report.after_mb <= 2.0
+    # The key the working set still needs was never touched.
+    assert "hot" in graph.resident.values()
+
+
+def test_make_room_never_evicts_a_key_the_record_cannot_serve():
+    """The `#10976` ordering constraint, per node — the mandatory probe."""
+    graph = FakeGraph(["cold", "colder"])
+    folded = LedgerFold()
+    for key in ("cold", "colder"):
+        folded.rows[(None, "Point", key)] = StockRow(label="Point", key=key)
+
+    report = make_room(
+        graph, target_mb=0.0, measure=graph.reading,
+        # The record can serve NEITHER: a pass that cannot answer must not sweep.
+        record_probe=_probe_servable(set()),
+        folded=folded, now=NOW, batch=10, max_passes=2, dry_run=False,
+    )
+    assert graph.deleted == []
+    assert report.removed == 0
+    assert report.ok is False
+    assert "no evictable candidates" in (report.reason or "")
+
+
+def test_make_room_refuses_without_a_record_probe():
+    graph = FakeGraph(["a"])
+    report = make_room(graph, target_mb=0.0, measure=graph.reading,
+                       record_probe=None, dry_run=False)  # type: ignore[arg-type]
+    assert report.ok is False
+    assert "record probe" in (report.reason or "")
+    assert graph.deleted == []
+
+
+def test_make_room_refuses_when_it_cannot_measure():
+    """An unreadable bound is a refusal, never "assume we are under"."""
+    graph = FakeGraph(["a"])
+
+    def broken():
+        raise RuntimeError("graph down")
+
+    with pytest.raises(RuntimeError):
+        make_room(graph, target_mb=0.0, measure=broken,
+                  record_probe=_probe_servable({"a"}), dry_run=False)
+    assert graph.deleted == []
+
+
+def test_make_room_defaults_to_a_dry_run():
+    graph = FakeGraph(["a", "b"])
+    folded = LedgerFold()
+    folded.rows[(None, "Point", "a")] = StockRow(label="Point", key="a")
+    folded.rows[(None, "Point", "b")] = StockRow(label="Point", key="b")
+    report = make_room(graph, target_mb=0.0, measure=graph.reading,
+                       record_probe=_probe_servable({"a", "b"}),
+                       folded=folded, now=NOW, batch=10)
+    assert graph.deleted == []
+    assert "dry run" in (report.reason or "")
+
+
+# ── 5. the GATE seam: admit only because the projection was re-read ────────
+
+
+def _limits(**overrides) -> dict:
+    return {"org_id": ORG, "tier": "solo", "max_points": None,
+            "max_api_keys": None, "max_sessions": None, "max_users": None,
+            "max_graphs": None, **overrides}
+
+
+def _meter(used: float):
+    def _read(_org: str) -> MeterReading:
+        return MeterReading(
+            used=used, measured_at=datetime.now(UTC).isoformat(),
+            estimated=True, note="SAMPLING ESTIMATE (test)",
+        )
+
+    return _read
+
+
+@pytest.fixture(autouse=True)
+def _clean_signals():
+    reset_signal_state_for_tests()
+    yield
+    reset_signal_state_for_tests()
+
+
+def test_a_write_is_admitted_when_make_room_actually_freed_the_space():
+    """At budget: the pass runs, the meter is RE-READ, the write is served."""
+    calls: list[tuple] = []
+    meter = {"used": 244.0}
+
+    def hook(dim, org_id, allowance, refuse_at):
+        calls.append((dim.dimension, org_id, allowance, refuse_at))
+        meter["used"] = 40.0  # the eviction really happened
+        return True
+
+    def read(org: str) -> MeterReading:
+        return MeterReading(used=meter["used"],
+                            measured_at=datetime.now(UTC).isoformat(),
+                            estimated=True)
+
+    enforce_allowances(_limits(max_graph_storage_mb=77), resource="points",
+                       meters={"graph_storage": read}, make_room=hook)
+    assert calls and calls[0][0] == "graph_storage"
+
+
+def test_a_hook_that_CLAIMS_room_without_freeing_it_cannot_serve_the_write():
+    """⛔ The re-read is what admits the write — never the hook's return value."""
+    def hook(dim, org_id, allowance, refuse_at):
+        return True  # a lie: nothing was freed
+
+    with pytest.raises(QuotaExceededError):
+        enforce_allowances(
+            _limits(max_graph_storage_mb=77), resource="points",
+            meters={"graph_storage": _meter(244.0)}, make_room=hook)
+
+
+def test_a_raising_hook_is_contained_and_the_refusal_still_fires():
+    def hook(dim, org_id, allowance, refuse_at):
+        raise RuntimeError("eviction exploded")
+
+    with pytest.raises(QuotaExceededError):
+        enforce_allowances(
+            _limits(max_graph_storage_mb=77), resource="points",
+            meters={"graph_storage": _meter(244.0)}, make_room=hook)
+
+
+def test_the_hook_is_not_consulted_when_the_projection_is_within_budget():
+    calls: list[str] = []
+
+    def hook(dim, org_id, allowance, refuse_at):
+        calls.append(dim.dimension)
+        return True
+
+    enforce_allowances(_limits(max_graph_storage_mb=77), resource="points",
+                       meters={"graph_storage": _meter(10.0)}, make_room=hook)
+    assert calls == [], "a write under the cap must not pay for an eviction pass"
