@@ -772,6 +772,28 @@ def _emitted_word(body: str) -> str | None:
     words = _split_args(m.group("args"))
     if not words:
         return None
+    # ⛔ AN EMITTER WHOSE ARGUMENT IS STILL A SUBSTITUTION IS NOT DECIDABLE (#15023 review
+    # cycle 3, P1 — MEASURED at `e5c03aa6`). The multi-command guard and the additive fold
+    # close the body that RUNS two commands; this is ONE command carrying a live call in its
+    # ARGUMENT, which neither touches:
+    #
+    #     x_probe=$(echo   $(bash .github/scripts/auto-file-issue.sh resolve --title t))
+    #     x_probe=$(printf %s $(bash .github/scripts/auto-file-issue.sh resolve --title t))
+    #
+    # Each folded to `x_probe=$(echo` / `x_probe=$(printf` — the path, the verb and the
+    # closing paren DELETED — and the REAL pin PASSED end-to-end (GREEN) while bash really
+    # resolved the ledger. The first word here is a FRAGMENT of an inner substitution, which
+    # is not a word bash would ever emit, so folding on it is a guess.
+    #
+    # The body's own substitutions are folded first (the loop above), so a body that CAN
+    # resolve to a literal — `$(echo "$(echo resolve)")` — has no `$(` left here and still
+    # folds. Only an inner span this reader could not decide survives, and returning None
+    # leaves the WHOLE span unfolded so the needle reads its raw text and counts the call.
+    #
+    # ⛔ CHECKED BEFORE THE echo/printf SPLIT, for BOTH emitters: an earlier cut placed it
+    # inside the `echo` arm only, so `printf %s $(…)` stayed GREEN (MEASURED).
+    if "$(" in m.group("args"):
+        return None
     if m.group("cmd") == "echo":
         # ⛔ `echo` CONSUMES ITS LEADING OPTIONS (#15023 review cycle 2, P3 — MEASURED):
         # `$(echo -n resolve)` emits `resolve`, but taking the first word folded `-n` and
@@ -5069,7 +5091,12 @@ class TestARedReadingStillFailsLoudly:
         for library_route in (
             'echo "$(af_resolve "$drift_title" "red")"',
             'x="$(af_close_issue 5)"',
-            'echo "$(bash .github/scripts/auto-file-issue.sh resolve --title "$t")"',
+            # ⛔ NOT THIS ONE: `echo "$(bash …auto-file-issue.sh resolve …)"` carries a LITERAL
+            # path and verb, so the PRE-FIX `_SUBSTRATE_CALL_RE` needle already catches it. It
+            # passed the old helper-name-only non-vacuity guard while grading NOTHING —
+            # measured: replacing `_LIBRARY_ROUTE_RE` with a never-matching pattern left it
+            # RED and the guard silent. It is `_SUBSTRATE_CALL_RE`'s coverage (row (m)), and
+            # it is graded from the end-to-end direction in the class below.
             "bash -ec 'af_resolve \"$drift_title\" \"red\"'",
             "env bash -c 'af_resolve \"$drift_title\" \"red\"'",
             "X=1 bash -c 'af_resolve \"$drift_title\" \"red\"'",
@@ -5083,13 +5110,21 @@ class TestARedReadingStillFailsLoudly:
                 "ungraded — it runs on the RED arm and closes the standing ledger issue on "
                 f"the reading that says the drift is real: {library_route!r}")
             # ⛔ NON-VACUITY, asserted rather than claimed: the helper-name-only reading
-            # cannot see a single one of these rows, which is why each of them read GREEN
-            # before `_LIBRARY_ROUTE_RE` existed.
+            # ⛔ NON-VACUITY, asserted rather than claimed: the PRE-FIX reading cannot see a
+            # single one of these rows, which is why each of them read GREEN before
+            # `_LIBRARY_ROUTE_RE` existed.
+            # ⛔ THE PRE-FIX READING IS THE FULL ONE, NOT JUST THE HELPER NAME (#15023
+            # review cycle 3, P3 — MEASURED). An earlier cut asserted only
+            # `_RESOLVE_HELPER_RE`, so a row the SUBSTRATE needle already catches passed the
+            # guard while grading nothing.
             _flat = _QUOTES_AND_ESCAPES_RE.sub(
-                "", _DOLLAR_QUOTE_RE.sub(r"\1", library_route))
-            assert not _RESOLVE_HELPER_RE.search(_flat), (
-                "the helper-name-only reading already SEES this library route, so the row "
-                f"grades nothing: {library_route!r}")
+                "", _DOLLAR_QUOTE_RE.sub(r"\1", _fold_substitutions(library_route)))
+            _prefix_sees = _RESOLVE_HELPER_RE.search(_flat) is not None or any(
+                m.group(1).lstrip("$").rstrip(";|&)") == "resolve"
+                for m in _SUBSTRATE_CALL_RE.finditer(_flat))
+            assert not _prefix_sees, (
+                "the PRE-FIX reading already SEES this library route, so the row grades "
+                f"nothing: {library_route!r}")
         # …and the label/merchant boundaries still hold, so the route needle did not turn
         # every prose mention into a call: `af_close_issue:331` is how this step's own
         # comment block LABELS the route, and `af_main file` is the dispatcher's SAFE arm.
@@ -5207,6 +5242,14 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         'x_probe=$(echo hi; af_close_issue 5)',
         # the same, in the backtick spelling the fold normalises
         'x_probe=`echo hi; bash .github/scripts/auto-file-issue.sh resolve --title t`',
+        # ⛔ ONE COMMAND, WITH THE CALL IN THE EMITTER'S ARGUMENT (#15023 review cycle 3,
+        # P1 — MEASURED at `e5c03aa6`). The multi-command guard and the additive fold do not
+        # touch this shape: the fold took the emitter's first word — the fragment `$(bash` /
+        # `$(printf` — and DELETED the path and the verb, so the REAL pin passed end-to-end
+        # while bash resolved the ledger. Both emitters, because an earlier cut guarded only
+        # `echo` and left `printf` GREEN.
+        'x_probe=$(echo $(bash .github/scripts/auto-file-issue.sh resolve --title t))',
+        'x_probe=$(printf %s $(bash .github/scripts/auto-file-issue.sh resolve --title t))',
     ])
     def test_the_pin_refuses_it(self, mutant, tmp_path, monkeypatch):
         body = WORKFLOW.read_text(encoding="utf-8")
