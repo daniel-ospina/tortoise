@@ -139,7 +139,7 @@ declared, and never silently corrected.
 
 ## 6. Tests
 
-`tests/test_14853_search_door.py` — **11 passed**, embedded FalkorDB, no docker needed.
+`tests/test_14853_search_door.py` — **14 passed**, embedded FalkorDB, no docker needed.
 
 | test | pins |
 |---|---|
@@ -151,11 +151,24 @@ declared, and never silently corrected.
 | `test_the_gaps_door_orders_its_query_scope_page` | `recall_gaps(query=…)`; its own PREMISE asserts the gaps score wanted the replaced claim first (1.0 vs 0.0), so the served order is the constraint's doing |
 | `test_the_confidence_ordered_page_orders_to_currency_not_belief` | `order_by="confidence"`: a replaced claim carrying 0.9 sits below an absent-belief successor — the deliberate inversion of the #11702 belief tier, now pinned rather than discovered |
 | `test_a_replaced_claim_whose_successor_is_not_served_keeps_its_rank` | the page-edge rule: a one-row page is not re-filled from outside |
+| `test_the_snapshot_fallback_tier_orders_its_page_too` | the SNAPSHOT degraded tier — forced (`degradation_chain` → `{}` + `TORTOISE_BM25_LEXICAL=0`), with the tier ASSERTED from the leg trace (`reason == "tfidf_snapshot"`) before any ordering claim |
+| `test_the_snapshot_fallback_tier_would_fail_without_the_constraint` | **negative control for that tier** — the same forced read with the constraint monkeypatched to identity leads with the replaced claim |
+| `test_the_legacy_fallback_tier_orders_its_page_too` | the LEGACY degraded tier (`get_or_build` → None), tier asserted from the trace (`reason == "tfidf_legacy"`) |
 
-**Mutation check** (the whole `sdk.py` change stashed, tests re-run): **5 red** — both invariant
-params, the graph branch, the gaps arm and the confidence arm. The other 6 are green by design (they
-pin the label, the two premises, the untouched current read and the page-edge control, none of which
-the fix changes).
+⛔ The two tier tests exist because the whole-change mutation check did NOT cover those call sites:
+with BOTH degraded-tier `_order_served_page` calls removed the suite stayed GREEN (measured in review
+round 5). Each site now has its own discriminating test — mutating the snapshot call alone reddens
+`test_the_snapshot_fallback_tier_orders_its_page_too` (1 failed, 13 passed), mutating the legacy call
+alone reddens `test_the_legacy_fallback_tier_orders_its_page_too` (1 failed, 13 passed), and both
+together redden exactly those two.
+
+**Mutation check** (the whole `sdk.py` change reverted to `origin/main`, tests re-run): **7 red** —
+both invariant params, the graph branch, the gaps arm, the confidence arm, and BOTH degraded tiers (a
+whole-file revert takes those two call sites with it). The other 7 are green by design: the label
+(both params), the two premise controls, the untouched current read, the page-edge control, and the
+degraded tier's own negative control (it asserts the UNCONSTRAINED read, so it is supposed to hold
+either way).
+Per-site rows above show each call site is discriminated on its own.
 
 The `certificate` fixture does NOT use doc-05's full refutation, and the module docstring says so:
 that sentence repeats *"validated cold-chain certificate"* twice and, in a graph holding ONLY the
@@ -170,7 +183,7 @@ reaches the gaps page at all (read at `limit=50` and `200`, `min_load=0`, `inclu
 evidence is the unit test and its own premise assertion, and that is stated rather than dressed up.
 
 Neighbouring suites, all green: `test_14721_superseded_never_outranks` + `test_recall_state` +
-`test_ranking` + `test_search_engine` + this file (110 passed, 14 skipped); `test_mcp_server`
+`test_ranking` + `test_search_engine` + this file (113 passed, 14 skipped); `test_mcp_server`
 (71 passed, 30 skipped on the pre-final tree); `tools/surface_manifest.py check` OK; `ruff check`
 clean.
 

@@ -332,3 +332,114 @@ def test_a_replaced_claim_whose_successor_is_not_served_keeps_its_rank():
     # act (its successor is not on the page) and nothing is swapped in from
     # outside the page the caller asked for.
     assert _ids(page) == [s], _page(page)
+
+
+# ── the two DEGRADED tiers ────────────────────────────────────────────────────
+# ⛔ These exist because the whole-fix mutation check does NOT cover them: with
+# both `_order_served_page` calls in the fallback tiers removed the suite stayed
+# GREEN (measured, round 5), so the two call sites were wired with nothing
+# asserting they run. A degraded read serves the complete view like any other,
+# and `_decorate_fallback_hits` writes `superseded_by` onto ITS rows — so the
+# same defect is reachable there, and a reordering that only the healthy tier
+# performs is a fix that silently stops at the first degradation.
+#
+# Forced deterministically: `degradation_chain` is imported INSIDE
+# `_tortoise_fts_query`, so patching the MODULE attribute makes the primary arm
+# answer with nothing — which is exactly the state both tiers exist for. The
+# tier is then ASSERTED from the leg trace before any ordering claim is made, so
+# a future change that stops reaching the tier reds HERE instead of passing
+# vacuously (the same discipline as the premise controls above).
+
+
+def _degraded_read(sdk: TortoiseSDK) -> tuple[list[dict], list[dict]]:
+    """Read the complete view through the fallback, returning rows + leg trace."""
+    trace: list[dict] = []
+    rows = sdk._tortoise_fts_query(
+        PAIRS["certificate"]["query"], limit=8, include_terminal=True,
+        leg_trace=trace)
+    return rows, trace
+
+
+def _fallback_reason(trace: list[dict]) -> str | None:
+    for entry in trace:
+        if entry.get("leg") == "fallback" and entry.get("ran"):
+            return entry.get("reason")
+    return None
+
+
+def test_the_snapshot_fallback_tier_orders_its_page_too(monkeypatch):
+    """A degraded SNAPSHOT read must not put the replaced claim on top."""
+    import tortoise.search_engine as search_engine
+
+    # The BM25 arm runs BESIDE the degradation chain and would serve the slot
+    # itself, so it is switched off the documented way (the env opt-out) —
+    # otherwise the read never degrades and the tier never runs.
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
+    monkeypatch.setattr(search_engine, "degradation_chain",
+                        lambda *a, **k: {})
+    sdk = _sdk()
+    s, n = _build(sdk, "certificate")
+
+    rows, trace = _degraded_read(sdk)
+    reason = _fallback_reason(trace)
+    assert reason == "tfidf_snapshot", (
+        "PREMISE: this read did not reach the snapshot tier, so it measures "
+        f"nothing: {reason} / {trace}")
+    served = _ids(rows)
+    assert s in served and n in served, _page(rows)
+    assert served.index(n) < served.index(s), (
+        "the snapshot fallback put the replaced claim first: " + _page(rows))
+
+
+def test_the_snapshot_fallback_tier_would_fail_without_the_constraint(
+        monkeypatch):
+    """NEGATIVE CONTROL for the tier above — the stale row LEADS unconstrained."""
+    import tortoise.ranking as ranking
+    import tortoise.search_engine as search_engine
+
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
+    monkeypatch.setattr(search_engine, "degradation_chain",
+                        lambda *a, **k: {})
+    sdk = _sdk()
+    s, n = _build(sdk, "certificate")
+
+    rows, trace = _degraded_read(sdk)
+    assert _fallback_reason(trace) == "tfidf_snapshot", trace
+    served = _ids(rows)
+    assert s in served and n in served, _page(rows)
+
+    monkeypatch.setattr(ranking, "_superseded_below_successor",
+                        lambda rows, **_kw: rows)
+    bare_rows, bare_trace = _degraded_read(sdk)
+    assert _fallback_reason(bare_trace) == "tfidf_snapshot", bare_trace
+    bare = _ids(bare_rows)
+    assert s in bare and n in bare, _page(bare_rows)
+    assert bare.index(s) < bare.index(n), (
+        "PREMISE BROKEN: the TF-IDF tier's own score already puts the "
+        "successor first, so the tier test above measures nothing: "
+        + _page(bare_rows))
+
+
+def test_the_legacy_fallback_tier_orders_its_page_too(monkeypatch):
+    """The OTHER degraded tier — the legacy corpus scan, not the snapshot."""
+    import tortoise.fallback_snapshot as fallback_snapshot
+    import tortoise.search_engine as search_engine
+
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
+    monkeypatch.setattr(search_engine, "degradation_chain",
+                        lambda *a, **k: {})
+    # `get_or_build` returning None is the tier's own "snapshot unavailable"
+    # signal (too big / build failed), which drops to the legacy path.
+    monkeypatch.setattr(fallback_snapshot, "get_or_build",
+                        lambda *a, **k: None)
+    sdk = _sdk()
+    s, n = _build(sdk, "certificate")
+
+    rows, trace = _degraded_read(sdk)
+    reason = _fallback_reason(trace)
+    assert reason == "tfidf_legacy", (
+        "PREMISE: this read did not reach the legacy tier: " + str(trace))
+    served = _ids(rows)
+    assert s in served and n in served, _page(rows)
+    assert served.index(n) < served.index(s), (
+        "the legacy fallback put the replaced claim first: " + _page(rows))
