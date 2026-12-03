@@ -31,7 +31,8 @@ count already in `#14295`'s `measurements.jsonl`.
 # first three move 8–34 lines; `TORTOISE_REFERENTIALITY=1` moves
 # `output_contract` 951 -> 1,019 and the S1 story 2,656 -> 2,588;
 # `TORTOISE_PACKS_DIR` aimed at a valid alternative pack tree moves `master_list`
-# 3,187 -> 2,601 and `memory_granularity` 923 -> 845).
+# and `memory_granularity` (measured at the time: 3,187 -> 2,601 and 923 -> 845; the
+# in-tree `master_list` has since moved to 3,218 with the `indicator` kind, #15118).
 # `tests/test_extractor_cost_measure.py` pins all FIVE — the fourth came from
 # measuring the set rather than reading it, and the
 # capstone door (`docs/evidence/7949-capstone/probes/capstone_measure.py`,
@@ -41,7 +42,7 @@ count already in `#14295`'s `measurements.jsonl`.
 # `#14343` layout toggle (`TORTOISE_S4_EMBED_JSON`) is NOT in that set: measured,
 # it moves no recorded number here — the embed-list region is priced from the
 # receipts, not re-rendered. `TORTOISE_LABEL_ORDER` changes bytes but not token
-# counts (3,187 either way), so it needs no pin.
+# counts (3,218 either way), so it needs no pin.
 uv run python tools/extractor_cost_measure.py decompose \
     --evidence docs/evidence/14277-extractor-cost/measurements.jsonl \
     --receipts tests/eval/write_path/receipts/7947-arms-2026-10-18 \
@@ -80,9 +81,9 @@ Median document 5,211 tokens · 3.98 calls/document (s1 1.68, s2 1.16, s4 1.14).
 | region | tokens/doc | share of the composition (42,509) | what it is |
 |---|---|---|---|
 | **S2's embed list, re-sent to S4** | **14,149** | **33.3 %** | S4's prompt re-serializes S2's *entire* output (`json.dumps(embed_list, indent=1)`) |
-| kind vocabulary (`master_list`) | 7,330 | 17.2 % | the pack kind catalogue + glosses, identical bytes on every S2 **and** S4 call |
+| kind vocabulary (`master_list`) | 7,401 | 17.4 % | the pack kind catalogue + glosses, identical bytes on every S2 **and** S4 call |
 | stage instructions (template prose) | 6,430 | 15.1 % | the three templates' own prose (edge semantics, value filter, carve-outs) |
-| **S1's story, re-sent to S2 and S4** | **5,066** | **11.9 %** | S1's narrative is S2's user message *and* S4's `{story}` slot — **both** pay the `#10311` untrusted-data envelope, 93 tokens a call. ⚠️ The 9 documents whose prompts carry a SOURCE TRANSCRIPT block have that block **subtracted per document before the medians**, so this row is narrative — not verbatim source text |
+| **S1's story, re-sent to S2 and S4** | **4,994** | **11.7 %** | S1's narrative is S2's user message *and* S4's `{story}` slot — **both** pay the `#10311` untrusted-data envelope, 93 tokens a call. ⚠️ The 9 documents whose prompts carry a SOURCE TRANSCRIPT block have that block **subtracted per document before the medians**, so this row is narrative — not verbatim source text |
 | mapping rules (`anti_routine`) | 4,467 | 10.5 % | `ANTI_ROUTINE_EXCLUSION` + `VALUE_FIDELITY_RULE` + `OPERATOR_SEMANTICS_RULE` + `SHORT_SESSION_FACT_RULE`, spliced into both mapping stages |
 | output schema (`output_contract`) | 2,187 | 5.1 % | the JSON contract every stage must satisfy |
 | memory granularity (S1 only) | 1,551 | 3.6 % | the per-namespace durability rules S1 keeps/drops by |
@@ -103,13 +104,13 @@ document text once **per call**, and 34 of 50 documents take a **second** S1 cal
    static explains it; S4 reads the list S2 just wrote, re-serialized at **1.23×** S2's own
    emission (the `indent=1` dump plus the post-S2 normaliser's added fields — this bundle
    does not separate those two, because separating them needs a real emission, §0).
-2. **The static instruction set is 23,165 tokens/doc** — 54.5 % of the composition (51 % of
+2. **The static instruction set is 23,236 tokens/doc** — 54.7 % of the composition (51 % of
    the 45,503 constant) — and it is the same bytes on every call: the kind vocabulary
-   (7,330) alone is 17.2 % of the composition. (23,165 is the seven static rows summed; the
+   (7,401) alone is 17.4 % of the composition. (23,236 is the seven static rows summed; the
    `graph search results (S4)` row is **not** in it — that row is the empty `sdk=None`
-   lookup, a *floor*, and adding it would give 23,294.)
+   lookup, a *floor*, and adding it would give 23,365.)
 3. **S1's story is charged three times per document**: once as S1's output, once as S2's
-   user message, once as S4's `{story}` slot. 5,066 tokens of the input constant are a
+   user message, once as S4's `{story}` slot. 4,994 tokens of the input constant are a
    *re-read* of an emission that does not scale with the document (§2).
 
 ---
@@ -221,9 +222,8 @@ So S1's per-document input is `1.68 × (1,630 static + T)` and the mechanism tha
 |---|---|---|
 | **`indent=1` → compact separators on S4's `embed_list_json`** — ⚠️ **SHIPPED, default OFF** | **−4,598 tokens/doc (−7.1 %)**: 32.5 % of the 14,149-token region | **Information-neutral**: the list's content is byte-identical, only its layout differs. ⚠️ The *formatting* effect on the model is unmeasured here (§0), which is exactly why the default is today's bytes |
 | **Bound / shape S2's emission** (the 14,149-token re-read is `items × ~101 tokens`) | dominant by construction: −30 % of the record removes ~3,500 output + ~4,200 S4 input per document | **NO** — half of each record is E2/E3 provenance (`quote`, `search_keys`, `slots`); this is the `#7949` trade, and it is a measurement, not arithmetic |
-| compact kind render (`TORTOISE_EXTRACTOR_PROMPT=compact`) | **−1,960 tokens/doc** (master render 3,187 → 2,335 per call × 2.30 mapping calls) | **NO** — compact mode **story-filters** the pack kinds: a document that misses every trigger word falls back to all packs, one that hits a single trigger drops the other packs. That is a vocabulary-visibility change, i.e. exactly the class of change `#7949` arbitrates. It is also already-shipped, opt-in, and off. |
-| S1 truncation double-send | **−4,652 tokens/doc** (68 % × (T + 1,630)) | **NO** — a longer narrative is *more* content, but the story then grows inside both later prompts (5,066 tokens/doc today), so the net is a measurement, not arithmetic |
-
+| compact kind render (`TORTOISE_EXTRACTOR_PROMPT=compact`) | **−1,960 tokens/doc** (master render 3,218 → 2,366 per call × 2.30 mapping calls) | **NO** — compact mode **story-filters** the pack kinds: a document that misses every trigger word falls back to all packs, one that hits a single trigger drops the other packs. That is a vocabulary-visibility change, i.e. exactly the class of change `#7949` arbitrates. It is also already-shipped, opt-in, and off. |
+| S1 truncation double-send | **−4,652 tokens/doc** (68 % × (T + 1,630)) | **NO** — a longer narrative is *more* content, but the story then grows inside both later prompts (4,994 tokens/doc today), so the net is a measurement, not arithmetic |
 **One lever was shipped, disarmed.** `TORTOISE_S4_EMBED_JSON=compact` switches S4's
 embed-list serialization from `indent=1` to compact separators — the one change whose *content*
 is provably identical. It is measured exactly below, and it ships **off**, because a prompt
