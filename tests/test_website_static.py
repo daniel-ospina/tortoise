@@ -28967,8 +28967,11 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         `continue-on-error: true`). "Both gates" is the overstatement this line carried until the
         post-merge review checked it against the same file; the bound still restores both JOBS.
 
-    With the bound the job concludes at a known deadline and `always()` runs the two gates against
-    live production — a verdict instead of silence. That is the whole claim this class grades; it is
+    With the bound the job concludes at a known deadline and `always()` runs the two jobs that
+    `always()` releases — one GATE (`verify-legal`) and one warn-only SIGNAL (`verify-blog`) — against
+    live production. "A verdict instead of silence" is true of the gate only: a `continue-on-error:
+    true` job produces a red job, not a verdict, which is the distinction the paragraph above draws
+    and this sentence used to blur (#15106 review, P3). That is the whole claim this class grades; it is
     a bound on SILENCE, not a claim that the stall itself is fixed (it is GitHub-side, root #11063),
     and it does not make the park visible as a FAILURE: a job killed at its cap concludes
     `cancelled`, which this repo's polarity rules treat as non-red.*
@@ -29016,6 +29019,12 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     #: parking queues the next website push's deploy. `deploy-dashboard` carries no `needs:` pointing
     #: at it, which is why it needs its own bound rather than inheriting `deploy`'s.
     TIMED_JOBS = ("deploy", "deploy-dashboard")
+
+    #: The jobs whose cap must also cover the POST-STEP term — see the composition assertion in
+    #: `test_the_bound_covers_the_measured_work_on_top_of_the_waiting`. A tuple rather than an inline
+    #: comparison, so a third bounded job is a deliberate omission from a NAMED place instead of an
+    #: inheritance by default (#15106 review).
+    POST_STEP_TERM_JOBS = ("deploy",)
 
     #: The only jobs in this workflow allowed to stay unbounded, and the reason is a decision rather
     #: than an oversight: `verify-legal` (a GATE) and `verify-blog` (`continue-on-error: true`, i.e.
@@ -29211,15 +29220,20 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
 
     @classmethod
     def _grade_step_bounds(cls, jobs: dict) -> None:
-        """Grade EVERY step-level bound in the timed jobs; no step is invisible.
+        """Grade EVERY step-level bound in EVERY job; no step is invisible.
 
-        Split out of the test so the closure and the two directions can be exercised with synthetic
-        workflows (`test_the_step_bound_grades_are_closed…`), which is how the false PASS below is
-        pinned: a structural pin that can only read the real file cannot prove it would catch an
-        edit the real file does not contain yet.
+        ⛔ EVERY JOB, not just `TIMED_JOBS` (#15106 review, P2): the first revision looped the two
+        bounded jobs, so a `timeout-minutes` on a step of `verify-legal`/`verify-blog` was INVISIBLE —
+        and a bound that kills a healthy GATE job concludes `cancelled`, i.e. non-red, so the withheld
+        verdict would be silent. That is this PR's defect 1 one scope out, and this class's job-level
+        sibling (`test_the_jobs_declared_unbounded…`) already closes the same hole for the JOB.
+        Measured: `timeout-minutes: 1` on `verify-legal`'s checkout step left all pins GREEN.
+
+        Split out of the test so the closure and both directions can be exercised with synthetic
+        workflows (`test_the_step_bound_grades_are_closed…`): a structural pin that can only read the
+        real file cannot prove it would catch an edit the real file does not contain yet.
         """
-        for job_name in cls.TIMED_JOBS:
-            job = jobs.get(job_name)
+        for job_name, job in jobs.items():
             assert isinstance(job, dict), f"`jobs.{job_name}` is not a mapping"
             steps = job.get("steps")
             assert isinstance(steps, list), f"`jobs.{job_name}.steps` is not a list"
@@ -29238,16 +29252,18 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
                 # ⛔ EVERY bounded step has a FLOOR, including one whose post phase is trivial: a
                 # bound below the work it wraps deletes the job's remaining steps and concludes
                 # `cancelled` (non-red) — the failure this whole class exists to prevent, reached one
-                # level down. 5 minutes is the measured checkout (3m12s = 192s, this class's own
-                # figure) under the repo's 1.5x house margin: 288s -> 5. Measured before it existed
-                # (#15069 review round 2): `timeout-minutes: 1` on `actions/checkout` passed all 10
-                # pins while killing every healthy deploy.
+                # level down. The floor is 5, derived from the MEASURED 3m12s / 192s checkout
+                # (192s x the 1.5x house margin = 288s -> 5). It is a floor for the CLASS, not a
+                # measurement of the particular step, and the message says exactly that: an earlier
+                # wording claimed "the measured work it wraps" for every step, including `echo hi`
+                # (#15106 review). Measured before it existed: `timeout-minutes: 1` on
+                # `actions/checkout` passed all 10 pins while killing every healthy deploy.
                 assert bound >= 5, (
-                    f"{label} is bounded at {bound} minutes, below the MEASURED work it wraps: "
-                    "`deploy`'s checkout alone takes 3m12s / 192s (the stalled run this class is "
-                    "derived from), and 192s x the 1.5x house margin is 288s -> 5. A bound tighter "
-                    "than its own step kills the step on a healthy run, and every step after it, "
-                    "with the job concluding `cancelled` — non-red, so nothing downstream sees it")
+                    f"{label} is bounded at {bound} minutes, below this class's FLOOR of 5 minutes — "
+                    "derived from the measured 3m12s / 192s checkout on the stalled run this class is "
+                    "built on (192s x the 1.5x house margin = 288s -> 5). A bound tighter than the "
+                    "work it wraps kills that step on a healthy run, and every step after it, with the "
+                    "job concluding `cancelled` — non-red, so nothing downstream sees it")
                 if not uses:
                     # A `run:` step has NO post phase, so a bound on it is a tightening and there is
                     # no action to classify. Graded for shape above; nothing further to say. (Before
@@ -29414,18 +29430,28 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         out: list[str] = []
         for line in text.splitlines():
             quote = ""
+            ansi = False
             cut = len(line)
             index = 0
             while index < len(line):
                 char = line[index]
                 if quote:
-                    if quote == '"' and char == "\\":
+                    # ⛔ `'…'` has NO escapes in POSIX sh, but bash's ANSI-C `$'…'` DOES — and this
+                    # repo's workflows use that form (`supabase-deploy.yml`, `consent-key-drift.yml`,
+                    # `ai-review-gate.yml`). Treating `'` as escape-free inside `$'…'` closed the
+                    # string at `\'`, made the following ` # ` look like a comment, and deleted the
+                    # rest of the line INCLUDING its `sleep`: measured 600s -> 0s on
+                    # `printf $'it\'s # x'; sleep 30` (#15106 review, P3). Under-reporting is the one
+                    # direction this must not err in.
+                    if char == "\\" and (quote == '"' or ansi):
                         index += 2
                         continue
                     if char == quote:
                         quote = ""
+                        ansi = False
                 elif char in ("'", '"'):
                     quote = char
+                    ansi = char == "'" and index > 0 and line[index - 1] == "$"
                 elif char == "#" and (index == 0 or line[index - 1] in " \t"):
                     cut = index
                     break
@@ -29504,6 +29530,20 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
         shape; closing it needs the sleep and its guard to be matched as STATMENTS rather than per
         line, which is the same rewrite the `&&`-guarded step bodies were rejected for at this
         class's scale. Declared, not chased.
+
+        ⛔⛔ AND A SECOND-SLEEPS-IN-ONE-LOOP LIMIT, which is MEASURED AND REACHABLE, and which this
+        docstring STATES rather than fixes (#15106 review). Each bucket takes `max`, so TWO sleeps
+        in one iteration are charged ONCE. The live case is `deploy-dashboard`'s served-onboarding
+        poll: `[ "$i" -lt "$MAX_ATTEMPTS" ] && sleep 30` inside the `if ! curl …` failure arm, and
+        the SAME line again unconditionally at the loop tail — so on a persistently failing poll the
+        shell really waits 2 x 30s per attempt (19 x 60 = 1140s for that step) while this scan
+        charges 570s. Summing the bucket instead reports `deploy-dashboard` 1940s, not 1370s — and
+        1940s is ABOVE that job's 1800s cap, i.e. the cap would fire inside the step's own retry
+        budget, which is the gate-deleting shape this class exists to prevent. ⚠️ That is a real
+        finding about the SHIPPED cap, left to the owner because closing it means raising the cap
+        past this class's recorded 30-minute ceiling or trimming the retry budget — a decision
+        (residual 2 on #15069), not a pin's business. Summing here WITHOUT that decision would only
+        turn this class red against a merged cap.
         """
         code = cls._strip_trailing_comments(code)
         # A continuation is a trailing backslash + newline. The `\r?` is BELT-AND-BRACES, and the
@@ -29572,8 +29612,13 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
             budgets[str(step.get("name") or f"steps[{index}]")] = cls._step_wait_seconds(code)
         return budgets
 
-    def test_the_wait_scan_treats_formatting_as_formatting_and_never_under_reports(self) -> None:
+    def test_the_wait_scan_treats_formatting_as_formatting_and_grades_le(self) -> None:
         """The scan's two measured false REDs and the `-le` direction, as unit rows.
+
+        ⛔ NOT named "never under-reports" (#15106 review): the helper's docstring enumerates the
+        shapes where it still does — a guard after a joined continuation, and two sleeps in one loop
+        iteration. A test name claiming an absolute the function does not deliver is the same defect
+        class this PR fixes, one level up.
 
         Reduced to a loop small enough to check by hand: 20 x `sleep 30` GUARDED costs 19 x 30 =
         570s, BARE 20 x 30 = 600s. Shell-identical and comment-only edits must not move the figure,
@@ -29738,11 +29783,13 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
             # `deploy` 695 + 768 = 1463s of 1500 (37s of margin) — which reds `deploy: 24` (measured)
             # and nothing weaker.
             #
-            # `deploy` ONLY: on `deploy-dashboard` the waiting term dominates (1370s against 92s of
-            # real work), so the post-step term can never be the binding one there — 92 + 768 = 860s
-            # against 1800s is strictly weaker than the constraint above, and an assertion that cannot
-            # red is the inert-pin defect this repo removes rather than ships.
-            if job_name == "deploy":
+            # `deploy` ONLY — stated as a TUPLE with a reason rather than as an inline
+            # `if job_name == "deploy"`: on `deploy-dashboard` the waiting term dominates (1370s
+            # against 92s of real work), so 92 + 768 = 860s against 1800s is strictly weaker than the
+            # constraint above and this term can never be the binding one there. ⚠️ A third job added
+            # to `TIMED_JOBS` would inherit no post-step term (#15106 review) — so the guard is the
+            # named tuple below, one place to edit, instead of a literal a reader could miss.
+            if job_name in self.POST_STEP_TERM_JOBS:
                 worst_case = real_work + self.MEASURED_MAX_POST_SAVE_SECONDS
                 assert timeout * 60 >= worst_case, (
                     f"`jobs.{job_name}.timeout-minutes` is {timeout} ({timeout * 60}s), and the "
