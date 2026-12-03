@@ -106,14 +106,29 @@ def _bash_fn_line_span(lines: list[str], name: str) -> tuple[int, int]:
     spaces of the YAML-parsed script. A semantics-free re-indent of the green arm then
     raised `ValueError: substring not found` — a false BLOCK whose traceback blamed the
     test rather than the cosmetic edit. The closing brace is the first `}` at the SAME
-    indent as the definition line, which survives any uniform re-indent.
+    indent as the definition line, which survives any uniform re-indent. It is matched by
+    PREFIX (`lstrip().startswith("}")`), so a trailing comment on it
+    (`} # end resolve_ledger`) does not trip the span; a shape the helper cannot read raises
+    an ASSERTION naming the helper, never a bare `StopIteration` (#15022 review, P3).
     """
-    start = next(i for i, ln in enumerate(lines)
-                 if ln.strip().startswith(f"{name}() {{"))
+    start = next((i for i, ln in enumerate(lines)
+                  if ln.strip().startswith(f"{name}() {{")), None)
+    assert start is not None, (
+        f"the step defines no `{name}() {{` shell function — the span this helper derives "
+        "is unreadable, so no verdict resting on it is evidence")
     indent = len(lines[start]) - len(lines[start].lstrip())
-    end = next(j for j in range(start + 1, len(lines))
-               if lines[j].strip() == "}"
-               and len(lines[j]) - len(lines[j].lstrip()) == indent)
+    # ⛔ `lstrip().startswith("}")`, NOT `.strip() == "}"` (#15022 review, P3 — MEASURED).
+    # A trailing comment on the closing brace (`} # end resolve_ledger`) is legal bash and
+    # semantics-free, but an exact-equality test treated it as unreadable and escaped as a
+    # raw `StopIteration` — the same "traceback blames the test, not the edit" symptom this
+    # helper exists to remove, one spelling narrower. The SAME-INDENT requirement is what
+    # keeps a block-close like `} > "$body"` (a deeper indent) out of the span.
+    end = next((j for j in range(start + 1, len(lines))
+                if lines[j].lstrip().startswith("}")
+                and len(lines[j]) - len(lines[j].lstrip()) == indent), None)
+    assert end is not None, (
+        f"`{name}()` at line {start + 1} has no closing `}}` at the same indentation — the "
+        "span this helper derives is unreadable, so no verdict resting on it is evidence")
     return start, end
 
 
