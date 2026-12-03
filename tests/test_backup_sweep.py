@@ -653,7 +653,7 @@ def test_sweep_suppression_above_half_does_not_rebaseline(monkeypatch, shared_pr
     assert read_ops_state(store)["census_peak"] == 112, read_ops_state(store)
 
 
-def test_sweep_unreadable_ops_state_is_loud_not_silent(shared_proj, caplog):
+def test_sweep_unparsable_ops_state_is_loud_not_silent(shared_proj, caplog):
     """#8040: a corrupt roll-up must not silently disarm the collapse guard.
 
     `read_ops_state` collapses an unparsable object to `{}`, so the guard would
@@ -728,6 +728,38 @@ def test_sweep_storage_fault_does_not_lower_the_watermark(shared_proj):
         )
     # Nothing was written, so the 112 peak survives and the next healthy run
     # compares against history instead of against today's population.
+    assert read_ops_state(store)["census_peak"] == 112, read_ops_state(store)
+
+
+def test_sweep_non_numeric_last_team_count_does_not_raise(shared_proj):
+    """#8040 R4-P3: a roll-up that PARSES can still carry a bad count.
+
+    `_object_is_unparsable` is False for a valid JSON object, so
+    `{"last_team_count": "112abc"}` reached `int(...)` and raised out of the
+    sweep — past the endpoint's `RuntimeError`-only catch, i.e. a 500 on every
+    hourly run until someone hand-fixed the object. Zero backups, not a degraded
+    guard. It now fails toward silence, like `_census_peak` beside it, and the
+    real watermark still governs.
+    """
+    proj = shared_proj
+    if proj is None:
+        return
+    wipe(proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    store = MemoryStorage()
+    store.upload(OPS_STATE_KEY, json.dumps({
+        "last_team_count": "112abc", "census_peak": 112,
+        "census_peak_source": backup_sweep._CENSUS_POPULATIONS["eligible"],
+    }).encode())
+    res = run_backup_sweep(  # must not raise — that is the whole test
+        db=proj.db, registry=reg, storage=store,
+        config=_config(org_sweep_enabled=True), org_ids=["team_a"],
+    )
+    assert res["status"] != "error", res
+    # The garbage count is not promoted into the peak, and 112 -> 1 is still a
+    # collapse whatever `last_team_count` says.
+    enum = [i for i in res["incidents"] if i["kind"] == "ENUM_DELTA"]
+    assert enum and enum[0]["detail"]["previous"] == 112, res["incidents"]
     assert read_ops_state(store)["census_peak"] == 112, read_ops_state(store)
 
 

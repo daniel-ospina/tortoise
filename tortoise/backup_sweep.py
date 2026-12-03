@@ -264,8 +264,11 @@ def _census_peak(ops_state: Any) -> int:
     never a fabricated peak that would page on a fresh ops state. ⛔ That
     fallback is NOT self-healing on its own: the run then WRITES the peak it
     computed, so a corrupt roll-up would re-seed the watermark from today's
-    population and disarm the guard permanently. The caller probes for that with
-    `_ops_state_unparsable` and reports it rather than letting it pass.
+    population and disarm the guard permanently. The caller takes that from
+    `_read_ops_state_probed`'s second return value and reports it (warning + a
+    flag on the run result) rather than letting it pass. A storage FAULT is not
+    this case at all — it propagates (`503 Sweep failed`) and nothing is written,
+    so the peak survives.
     """
     if not isinstance(ops_state, dict):
         return 0
@@ -2767,7 +2770,18 @@ def run_backup_sweep(
 
     incidents: list[dict[str, Any]] = []
     ops_state, ops_state_corrupt = _read_ops_state_probed(storage)
-    prev_team_count = int(ops_state.get("last_team_count") or 0)
+    try:
+        # Review R4-P3: a roll-up that PARSES but carries a non-numeric count is
+        # not corruption (`_object_is_unparsable` is False for a valid object),
+        # so it lands here — and `int("112abc")` would raise out of the sweep,
+        # past the endpoint's `RuntimeError`-only catch, into a 500 on EVERY
+        # hourly run: zero backups instead of a degraded guard. Same shape (and
+        # the same fail-toward-silence direction) as `_census_peak`, which
+        # already coerces for exactly this reason — and without it the
+        # "safe against a corrupt roll-up" comment just below would be untrue.
+        prev_team_count = max(0, int(ops_state.get("last_team_count") or 0))
+    except (TypeError, ValueError, OverflowError):
+        prev_team_count = 0
     # #8040: the collapse guard reads the HIGH-WATERMARK, not the previous run's
     # count (see `_enumeration_collapse` — the count is rewritten by every run,
     # so an edge test against it would clear itself one run after it fired).
