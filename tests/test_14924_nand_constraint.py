@@ -6232,3 +6232,89 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
             assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
                 f"a clause resolving inside the extent budget was read as a postmodifier: "
                 f"{ceiling!r}")
+
+    #: A deliberately UNFAMILIAR spread of capitalised title/company abbreviations — most absent
+    #: from `_ABBREVIATIONS` on purpose. #15045 re-review, P0: `_statement_prefix` cut the
+    #: statement at any unlisted title, the value test never saw the stated ceiling, and
+    #: `8 + 12 = 20 <= 20` wrote `12 > 8`. Measured at `4d3af98a83a`: 192 of 272 rows fabricated,
+    #: every one SILENT on base `de39a8bba55` — a regression this PR introduced.
+    #: ⛔ THE LIST DELIBERATELY CONTAINS TITLES NO LEXICON WOULD CARRY (`Qq.`, `Xyz.`, `Bp.`,
+    #: `Jj.`). The class is closed STRUCTURALLY — a token beginning with a capital is not
+    #: sentence-final — so a patch that "fixes" the sweep by ADDING ENTRIES to `_ABBREVIATIONS`
+    #: still fails here. That was tried: `Assoc.`/`Attys.`/`Trustees.` added, next sweep produced
+    #: `Solic.`/`Trust.`/`Accts.`, 192 still leaked.
+    TITLE_ABBREVIATIONS = (
+        "Col.", "Co.", "Hon.", "Gen.", "Capt.", "Sgt.", "Ald.", "Assoc.", "Assocs.", "Insp.",
+        "Supt.", "Cmdr.", "Pres.", "Mx.", "Ns.", "Pte.", "Esq.", "Gov.", "Rep.", "Attys.",
+        "Trustees.", "Mfrs.", "Distribs.", "Natl.", "Intl.", "Fed.", "Mun.", "Solic.", "Trust.",
+        "Accts.", "Qq.", "Xyz.", "Bp.", "Jj.",
+    )
+    #: Value spellings that state a DIFFERENT ceiling, including the non-digit ones — those are
+    #: the spellings that survived when only the digit rule was in place.
+    VALUE_SPELLINGS = ("at 20", "at twenty", "at a hundred", "at XX", "at xx", "at 20ish",
+                       "at two dozen", "at a gross")
+
+    def test_an_unlisted_title_never_fabricates(self) -> None:
+        """⛔ A MISJUDGED SENTENCE CUT MUST NOT BE ABLE TO HIDE A STATED VALUE (P0).
+
+        Every row states a ceiling of 20 or another number, so `8 + 12 = 20 <= 20` is satisfiable
+        and ANY verdict is a fabricated constraint.
+
+        ⛔ MUTANT: restore `len(bare) == 1` in `_statement_prefix` (only an INITIAL is exempt) and
+        the unfamiliar titles mint again — the shape that shipped at `4d3af98a83a`.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        fabricated = [f"{abbr} / {value}"
+                      for abbr in self.TITLE_ABBREVIATIONS
+                      for value in self.VALUE_SPELLINGS
+                      if check_pair(
+                          f"The Acme licence has 8 seats reserved as the ceiling agreed by "
+                          f"{abbr} Smith {value} seats.",
+                          demand, constraints=[self.CAP20]) is not None]
+        assert fabricated == [], (
+            f"a stated value was hidden by a misjudged sentence cut and the allocation became a "
+            f"ceiling: {fabricated[:8]}")
+
+    def test_widening_the_statement_bound_did_not_re_open_the_anaphor_pin(self) -> None:
+        """⛔ THE BOUND IS LOOSER, AND THE ANAPHOR PIN MUST STILL HOLD (P0 companion).
+
+        A token beginning with a capital is no longer sentence-final, so the statement bound reads
+        FURTHER. That is safe in the fabrication direction (more text can only add values and
+        predicates, i.e. add refusals), and this pin proves it did not simply swallow the
+        anaphor rule: a follow-up sentence that merely MENTIONS a number must still not refuse,
+        while one that BACK-REFERENCES the marker and carries a value still must.
+        """
+        demand30 = "Thirty-five people need access to the Acme licence."
+        # A follow-up that only mentions a number: the 35 > 30 conflict must still be recorded.
+        assert check_pair(
+            "The Acme licence has 30 seats reserved as the ceiling on headcount. "
+            "We have five teams.",
+            demand30, constraints=[self.CAP]) is not None
+        # A follow-up that back-references the ceiling AND states a value: 8 + 12 = 20 is fine.
+        assert check_pair(
+            "The Acme licence has 8 seats reserved as the ceiling on headcount. "
+            "The contract sets it at 20.",
+            "Twelve people need access to the Acme licence.",
+            constraints=[self.CAP20]) is None
+
+    def test_a_bare_clause_segment_terminator_still_states_the_ceiling(self) -> None:
+        """⛔ `;` AND `:` ARE PUNCTUATION THAT CARRIES NO WORDS (#15045 re-review, P2).
+
+        `… as the ceiling;` / `… as the ceiling:` are complete statements, and base
+        `de39a8bba55` read both. Omitting them from the empty-tail strip set REFUSED a real
+        `35 > 30` — the recall direction, which this module calls worse than silence because the
+        conflict is then recorded NOWHERE. When something DOES follow, the value and predicate
+        tests still run, so `; the contract sets it at 20` stays refused.
+
+        ⛔ MUTANT: drop `;` and `:` from the strip set.
+        """
+        demand = "Thirty-five people need access to the Acme licence."
+        for terminator in (";", ":"):
+            ceiling = f"The Acme licence has 30 seats reserved as the ceiling{terminator}"
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
+                f"a bare clause terminator silenced a real 35 > 30: {ceiling!r}")
+        for tail in ("; the contract sets it at 20.", ": the contract sets it at 20."):
+            ceiling = f"The Acme licence has 8 seats reserved as the ceiling{tail}"
+            assert check_pair(ceiling, "Twelve people need access to the Acme licence.",
+                              constraints=[self.CAP20]) is None, (
+                f"a terminator stating a different ceiling was read as 8: {ceiling!r}")

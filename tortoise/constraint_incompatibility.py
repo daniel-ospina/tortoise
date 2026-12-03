@@ -769,9 +769,32 @@ def _statement_prefix(text: str) -> str:
             # `Sched.`, `Inc.` are abbreviations whatever follows them.
             if bare.lower() in _ABBREVIATIONS:
                 continue
-            # An unlisted SHORT CAPITALISED token (`Art.`, `Sched.`) needs its right-hand context,
-            # which is the test below; a single capital is an initial (`J. Smith`).
-            if bare[:1].isupper() and len(bare) == 1:
+            # ⛔ ANY CAPITALISED TOKEN BEFORE THE STOP IS NOT A SENTENCE END (#15045 re-review,
+            # P0). This asked `len(bare) == 1` — a single INITIAL — so `_statement_prefix` cut the
+            # statement at EVERY unlisted title abbreviation and the value test never saw the
+            # stated ceiling. Measured on a 34-title × 8-value sweep at `4d3af98a83a`:
+            # **192 of 272 rows fabricated** `12 > 8` on a sentence stating 20, and every one is
+            # SILENT on base `de39a8bba55`:
+            #
+            #     "…has 8 seats reserved as the ceiling agreed by Col. Smith at 20."
+            #     "… agreed by Hon. Member at a hundred seats."   (and 190 more)
+            #
+            # ⛔ THE ENUMERATION WAS TRIED AND CANNOT BE COMPLETED: `Assoc.`/`Attys.`/`Trustees.`
+            # added, then the next sweep produced `Solic.`/`Trust.`/`Accts.`, and 192 still leaked.
+            # A lexicon that must be COMPLETE to be correct is the wrong instrument. Nearly every
+            # English sentence ends on a word that is not capitalised, so "a capitalised token is
+            # not sentence-final" costs almost no recall and needs no vocabulary.
+            # ⛔ THIS IS DELIBERATELY STRICTER THAN `_is_boundary`: it calls `Col. Smith` a boundary
+            # even when the next word is capitalised, which is harmless for the CLAUSE SPLITTER but
+            # destructive here — a short statement read BLINDS the value test, the one guard
+            # between an allocation and a fabricated ceiling. Making this bound looser (reading
+            # MORE text) can only add values and predicates, i.e. add REFUSALS: it is monotone in
+            # the safe direction, so it cannot re-open the anaphor pin that a blind character
+            # window would.
+            # ⚠️ RESIDUAL, fail-closed: a sentence that genuinely ends on a capitalised word
+            # (`… agreed by ACME. The team is growing.`) is not split there, so a number or a
+            # predicate in the next sentence refuses that ceiling. Silence, not a wrong answer.
+            if bare[:1].isupper():
                 continue
         following = text[match.end():].lstrip()
         # A stop ends the statement only before a word that LOOKS like a sentence start — a
@@ -931,9 +954,17 @@ def _ceiling_marker_governs(after: str) -> bool:
     # The marker is being given its OWN value here, so it is not describing the figure.
     if _CEILING_CARRIES_A_VALUE.search(tail):
         return False
-    if not tail.replace(")", "").replace(",", "").strip():
-        # The marker ends the sentence, or is closed by a parenthetical/commas that carry no
-        # words: `… as the ceiling.` / `… as the cap)` / `… as the cap,`.
+    if not tail.replace(")", "").replace(",", "").replace(";", "").replace(":", "").strip():
+        # The marker ends the statement, or is closed by punctuation that carries no words:
+        # `… as the ceiling.` / `… as the cap)` / `… as the cap,` / `… as the ceiling;`.
+        # ⛔ `;` AND `:` BELONG IN THIS SET (#15045 re-review, P2): they are the clause-segment
+        # punctuation a stated ceiling is routinely followed by, and omitting them REFUSED a real
+        # `35 > 30` that base `de39a8bba55` read (`… as the ceiling;` / `… as the ceiling:`) — a
+        # recall loss, the direction this module calls worse than silence, because the conflict
+        # is then recorded NOWHERE. The docstring's reason for refusing a semicolon — "a semicolon
+        # introduces a further statement about the marker" — does not hold when nothing follows
+        # it. When something DOES follow (`; the contract sets it at 20`) the value and predicate
+        # tests still run, so that row stays refused.
         return True
     postmodifier = _CEILING_POSTMODIFIER.match(tail)
     if postmodifier is None:
