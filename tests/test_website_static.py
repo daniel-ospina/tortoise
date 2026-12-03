@@ -27362,10 +27362,9 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
             assert isinstance(timeout, int) and not isinstance(timeout, bool), (
                 f"`jobs.{job_name}.timeout-minutes` is {timeout!r} — it must be a plain INT. The "
                 "post step of an action CAN carry a bound (a step `timeout-minutes` covers that "
-                "action's main AND post phase — that is why both `setup-node` steps carry 15), but "
-                "that covers only that ONE action: the checkout, `setup-python` and the "
-                "`npx wrangler` upload have no step bound of their own, so the JOB cap is the "
-                "backstop for a park in any of them — and, "
+                "action's main AND post phase), but this workflow deliberately sets NONE — the "
+                "`deploy` comment above records the two measurements why — so the JOB cap is the "
+                "only bound in force, here and on the actions inside the job — and, "
                 "because this workflow's `deploy-pages` concurrency group is "
                 "`cancel-in-progress: false`, it holds the group and withholds `verify-legal` and "
                 "`verify-blog` (`needs: deploy` + `if: always()` releases a CONCLUDED dependency, "
@@ -27471,6 +27470,14 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     #: dashboard's slowest SUCCESS was 932s, and a pin on that would demand a 38-minute cap, i.e. it
     #: would grade the outlier instead of the work.
     MEASURED_REAL_WORK_SECONDS: ClassVar[dict[str, int]] = {"deploy": 695, "deploy-dashboard": 92}
+
+    #: ⛔ THE CONSTANT ABOVE IS GRADED AGAINST A LITERAL, not merely key-checked. Measured in
+    #: review: `deploy: 15` (the value this joint pin exists to reject) plus
+    #: `MEASURED_REAL_WORK_SECONDS["deploy"] = 340` left all 8 tests GREEN, because the only other
+    #: check on the constant is a KEY-SET comparison. That is the same one-line-revert vector this
+    #: class removed from the floor and the ceiling by inlining them; a number the pin SUBTRACTS needs
+    #: the same treatment, and an assertion is how a dict gets it in one place.
+    MEASURED_REAL_WORK_PINNED: ClassVar[dict[str, int]] = {"deploy": 695, "deploy-dashboard": 92}
 
     def test_no_step_level_bound_is_set_on_the_cache_saving_action(self) -> None:
         """The narrow instrument is available and DELIBERATELY unused — pinned as a DECISION.
@@ -27697,6 +27704,12 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
         assert isinstance(jobs, dict), (
             ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
         timed = self._timeouts()
+        assert self.MEASURED_REAL_WORK_SECONDS == self.MEASURED_REAL_WORK_PINNED, (
+            f"MEASURED_REAL_WORK_SECONDS is {self.MEASURED_REAL_WORK_SECONDS} but this pin grades "
+            f"{self.MEASURED_REAL_WORK_PINNED}. These are the figures the joint assertion SUBTRACTS "
+            "from each cap, so lowering one silently re-admits a cap this class rejects (measured "
+            "in review: `deploy: 15` with `deploy` lowered to 340 left all 8 tests green). Change "
+            "BOTH sites together, with a measurement, or not at all")
         assert set(self.MEASURED_REAL_WORK_SECONDS) == set(timed), (
             f"MEASURED_REAL_WORK_SECONDS covers {sorted(self.MEASURED_REAL_WORK_SECONDS)} but the "
             f"timed jobs are {sorted(timed)} — a job with no measured real-work figure would skip "

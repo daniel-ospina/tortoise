@@ -67,8 +67,10 @@ jobs:
     #  2. AT 20 MINUTES IT CANNOT FIRE FIRST. On the measured park the post step does not START until
     #     714s into the job (job 14:24:58Z → post step 14:36:52Z), so a 20-minute step bound would have
     #     had to fire at 714 + 1200 = 1914s — AFTER this job's 1500s (25m) cap. It beats the cap only
-    #     on runs whose post step begins within the first ~10 minutes, i.e. the runs least likely to
-    #     park. And the polarity differs: a killed STEP concludes the job `failure` (RED), while the
+    #     on runs whose post step begins within the first 5 minutes (1500 − 1200 = 300s), i.e. the
+    #     runs least likely to park. (The ~10-minute figure belongs to `deploy-dashboard`, whose 30m
+    #     cap leaves 1800 − 1200 = 600s — stated there, not here.) And the polarity differs: a killed
+    #     STEP concludes the job `failure` (RED), while the
     #     job cap concludes `cancelled` (non-red) — the semantic this repo reads as "bounded, not
     #     broken" (#11063's own root issue is the opposite: a silence, never a red).
     #
@@ -1139,9 +1141,11 @@ jobs:
     # shares the workflow's `deploy-pages` group at `:33`, so a park here queues the next website
     # push's deploy just as effectively even though no `needs:` points at it) — but the post step is
     # NOT unbounded by nature: `timeout-minutes` on the `uses:` step bounds that action's MAIN and
-    # POST phase (runner `StepsRunner`/`ActionRunner`; the npm-cache save now carries its own 15 in
-    # both jobs), so the narrow instrument is taken FIRST and the JOB cap is only the backstop for
-    # the parts no step bound covers. The
+    # POST phase (runner `StepsRunner`/`ActionRunner`) — but that instrument is DELIBERATELY NOT USED
+    # here, and the `deploy` comment above says why: at a value safe for a healthy 12m48s cache save
+    # it cannot fire before THIS cap, and a killed step is RED where a capped job concludes
+    # `cancelled`. So the JOB cap is the bound, and the narrow instrument is recorded as the first
+    # thing to revisit if these caps change. The
     # CONSEQUENCE of the cap firing does NOT transfer, and that is the half that decides whether this
     # is a bound or a gate-deleter:
     #
