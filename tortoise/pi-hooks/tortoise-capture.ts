@@ -73,8 +73,9 @@
 // recovery backstop INERT. `resolveTortoiseCli` resolves through the same SHAPE
 // of chain the repo's own shell hooks use (`tortoise/claude-hooks/session-turn.sh`),
 // adapted for a seam installed at `<home>/.pi/agent/extensions/`: a usable
-// `$TORTOISE_CLI` → `tortoise` on PATH → the checkout recorded in
-// `<home>/.tortoise/hook-src-dir` / `$TORTOISE_SRC_DIR` (its `.venv/bin/tortoise`
+// `$TORTOISE_CLI` → `tortoise` on PATH → the checkout a SHELL-hook install recorded
+// in `<home>/.tortoise/hook-src-dir` (a `pi` install writes none, #4680), then
+// `$TORTOISE_SRC_DIR` (its `.venv/bin/tortoise`
 // first, then `$PYTHON_BIN` / `python3` / `python` with `-m tortoise` and that
 // checkout as cwd). It resolves a candidate that EXISTS and is EXECUTABLE — it
 // does not run a probe (see the boxed contract on the function), so a candidate
