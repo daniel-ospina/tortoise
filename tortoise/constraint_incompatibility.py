@@ -424,6 +424,17 @@ _LOWER_BOUND_PREFIX = re.compile(
 _LOWER_BOUND_POSTFIX = re.compile(
     r"^[\s,;:]*_?(?:or\s+(?:more|greater|above|higher)|and\s+up\b|upwards?\b|or\s+so\b)",
     re.IGNORECASE)
+#: ⛔ THE NOUN `floor` IS THE SAME LOWER BOUND AS THE PHRASE `at least` (#14978 round-37
+#: review, P1). A POSSESSIVE QUALIFIER states a FLOOR and not the pool's size —
+#: *"Twelve seats is the quota's floor."* asserts quota `>= 12`, so a demand of 15 is
+#: satisfiable against it. Measured on the head that lacked this table, that sentence wrote
+#: `15 person of demand against a capacity of 12 seat` on a `15 <= 20` declared licence…
+#: and so did its fronted twin *"The quota's floor is 12 seats."*, i.e. the fabrication was
+#: reachable from both positions. `lower bound` and `at minimum` are the same statement
+#: spelled out. Without this, a number the sentence says is a FLOOR is read as the ceiling.
+_LOWER_BOUND_NOUN = re.compile(
+    r"\b(?:floor|lower\s+bound|minimum\s+value)\b|\bat\s+(?:the\s+)?minimum\b",
+    re.IGNORECASE)
 #: Kept for the callers that only ask "is this a floor somewhere" (the sumBound leg never
 #: consults it — a lower bound there is monotone, which is why this is capacity-leg only).
 _LOWER_BOUND_MARK = re.compile(
@@ -561,7 +572,10 @@ def _capacity_is_floor_bounded(text: str, quantity: Quantity, *,
     if start < 0:
         return False
     return bool(_LOWER_BOUND_PREFIX.search(haystack[:start][-96:])
+                or _LOWER_BOUND_NOUN.search(haystack[:start][-96:])
                 or _LOWER_BOUND_POSTFIX.match(
+                    haystack[start + len(quantity.verbatim):][:48])
+                or _LOWER_BOUND_NOUN.search(
                     haystack[start + len(quantity.verbatim):][:48]))
 
 
@@ -590,8 +604,12 @@ def _quantity_is_capacity(text: str, quantity: Quantity, *, index: int | None = 
     before = haystack[:start]
     after = haystack[start + len(quantity.verbatim):]
     # A FLOOR bounds the ceiling from BELOW, so it can never be exceeded by a demand.
+    # ⛔ The NOUN `floor` is the same lower bound as the phrase `at least` (#14978
+    # round-37 review, P1) — see `_LOWER_BOUND_NOUN`.
     if not ignore_floor and (_LOWER_BOUND_PREFIX.search(before[-96:])
-                             or _LOWER_BOUND_POSTFIX.match(after[:48])):
+                             or _LOWER_BOUND_POSTFIX.match(after[:48])
+                             or _LOWER_BOUND_NOUN.search(before[-96:])
+                             or _LOWER_BOUND_NOUN.search(after[:48])):
         return False
     if _DEMAND_BEFORE.search(before[-96:]) or _DEMAND_AFTER.match(after[:64]):
         return False
