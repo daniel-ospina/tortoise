@@ -744,6 +744,26 @@ class FlushSummary:
         carry, not this flag's. And a pass can be both a crash and a LOSS (an unlinked
         ``transcript_empty`` entry beside a raising one): this flag says nothing
         about losses — ``lost`` is the axis to read for that.
+
+        ⛔ BUT ONLY FOR A PRE-POST RAISE — and saying "a MIXED pass IS a crash"
+        without that qualifier was an OVER-CLAIM this docstring used to make. An
+        exception raised FROM the POST (after ``attempted += 1``) leaves
+        ``attempted = raises + deferrals``, so the comparison becomes
+        ``raises >= raises + deferrals``, which is false the moment a deferral
+        coexists. Measured on a real ``run_sweep``: 2 raises -> ``ok: false,
+        reason: 'entry_failed'``; 1 raise + 1 deferral -> ``attempted=2,
+        deferred=2, discarded=1, spool.error=None``, persisted ``{ok: true,
+        reason: null}`` with the crashed entry still unfiled; 1 raise + 2 deferrals
+        the same. So a mixed pass is detected ONLY when the raise precedes the
+        counter bump.
+
+        That residual false PASS is NOT this flag's to close, because the defect is
+        the DENOMINATOR including entries whose failure never raised — i.e. exactly
+        the arithmetic #15053 owns ("a sweep that filed nothing because its attempts
+        failed must report"). Fixing it here would mean subtracting deferrals too,
+        which makes this flag claim a verdict about the transport that it cannot
+        name. It is recorded there with this measurement rather than papered over
+        here.
         """
         if self.filed > 0:
             return False

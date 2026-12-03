@@ -2049,10 +2049,51 @@ def test_a_SPOOL_half_RAISE_survives_the_next_pass(tmp_path):
 
     quiet = {"ok": True, "log": {"ok": True, "errors": [], "shipped": 0},
              "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 1}}
-    write_sweep_status(quiet, cursor)
+    # ⛔ THREE passes, not one. The marker is read off the PRIOR RECORD, and a held
+    # write derives its own `spool_raised` from a receipt that is quiet by
+    # construction — so before the held branch carried it, the raise survived
+    # exactly two passes (`[False, False, True, True]` measured over four) while a
+    # single-following-pass assertion stayed green over it.
+    for n in range(1, 4):
+        write_sweep_status(quiet, cursor)
+        status = json.loads((cursor / "sweep-status.json").read_text())
+        assert status["ok"] is False, (
+            f"the spool-half raise survived {n} interval(s) only: {status}")
+        assert "OSError" in str(status["reason"]), status
+        assert status["spool_raised"] is True, status
+
+
+def test_a_no_credential_pass_does_NOT_clear_a_recorded_crash(tmp_path):
+    """Pins the REACH row: a credential-less pass carries the crash, it does not replace it.
+
+    The docs claimed the opposite ("the hold is only consulted while `ok` is true, so the
+    persisted reason becomes the credential failure") — true before the hold was lifted out
+    of the `ok` gate, and stale since. The CODE's behaviour is the one to keep: a
+    `no_credential` receipt carries no `attempted` key, so it is no evidence about the
+    spool, and the crash outranks a cause that re-reports itself on every pass anyway.
+    Measured before the doc correction: armed `entry_failed`, then a `no_credential`
+    receipt -> `{ok: false, reason: 'entry_failed'}`.
+
+    MUTATION THAT REDS THIS: letting a pass whose receipt carries its own reason skip the
+    hold (e.g. `and not reason`) -> the persisted reason becomes `no_credential`.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False, "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 2,
+                                  "error": "entry_failed"}}, cursor)
+
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"status": "no_credential",
+                                  "detail": "no API key — the spool half was not drained"},
+                        "session_events": {"status": "no_credential"}}, cursor)
+
     status = json.loads((cursor / "sweep-status.json").read_text())
-    assert status["ok"] is False, "the spool-half raise survived one interval only"
-    assert "OSError" in str(status["reason"]), status
+    assert status["ok"] is False, status
+    assert status["reason"] == "entry_failed", (
+        f"a credential-less pass replaced the recorded crash cause: {status}")
 
 
 def test_a_FUTURE_held_at_does_not_pin_the_red(tmp_path):
