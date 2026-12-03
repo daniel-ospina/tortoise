@@ -16823,14 +16823,19 @@ def _hero_video_rules(
                 if nesting_artefacts is not None:
                     nesting_artefacts.append(prelude)
                 continue
-            # ⛔ A TRAILING DELIM IS NOT A SELECTOR (#15049 review 25, finding 4,
-            # MEASURED): `#video:fullscreen!` was credited while Chrome parses no
-            # rule at all — a false PASS of the same all-or-nothing family. The
-            # check is deliberately narrow, because modelling the token grammar is
-            # not what this reader is for; an ESCAPED identifier
-            # (`:full\73 creen`) is a DECLARED RESIDUAL — a page that spells one
-            # should write it literally.
-            if prelude.endswith("!"):
+            # ⛔ A TRAILING `!` — INCLUDING THE NO-SPACE `!important` SPELLING —
+            # IS NOT A SELECTOR (#15049 reviews 25 and 26, MEASURED). A bare
+            # `#video:fullscreen!` was credited while Chrome parses no rule at all,
+            # and closing only THAT shape left the one a maintainer actually types
+            # open: `#video:fullscreen!important { object-fit: contain }` was still
+            # credited, while Chrome's `cssRules` for it is EMPTY, so both
+            # fullscreen rules are dead and the inline `cover` crop ships with the
+            # row green (measured on `investors.html` with the two hero preludes
+            # spelled that way: row PASS, CSSOM `[]`). No valid selector ends with
+            # `!`, so the wider test cannot false-block. An ESCAPED identifier
+            # (`:full\73 creen`) remains a DECLARED RESIDUAL — not decoded, so it
+            # is refused rather than credited; write the pseudo-class literally.
+            if re.search(r"!\s*(?:important)?\s*$", prelude):
                 continue
             if not prelude or prelude.startswith("@"):
                 continue
@@ -18582,6 +18587,10 @@ class TestHeroVideoFullscreenLetterboxes:
     above; a nested block that declares something else is still credited, so
     the arm cannot false-RED a page that nests an unrelated rule (measured, both
     directions).
+    ⛔ A TRAILING `!` IS REFUSED IN EVERY SPELLING the reader can see (bare,
+    and `!important` with or without the space) — measured, Chrome builds no
+    rule for any of them — so that family is CLOSED rather than a residual.
+
     ⛔ THIRD DECLARED LIMIT — an ESCAPED selector is not decoded (#15049
     review 25, finding 4). `#video:full\73 creen` is `#video:fullscreen` to an
     engine, but this reader does not unescape identifiers, so it is not credited
@@ -18780,18 +18789,22 @@ class TestHeroVideoFullscreenLetterboxes:
         # `cover` cropped.
         for empty_member in ("#video:fullscreen, ", "#video:fullscreen,,",
                              ", #video:fullscreen"):
-            assert _fullscreen_object_fit_declarations(
-                f"{empty_member}{{ object-fit: contain }}") == {}, (
+            _empty_sheet = f"{empty_member}{{ object-fit: contain }}"
+            assert _fullscreen_object_fit_declarations(_empty_sheet) == {}, (
                 f"`{empty_member}` has an EMPTY member, which is invalid, so no "
                 "engine parses the rule and it is coverage for nothing — got "
-                f"{_fullscreen_object_fit_declarations(empty_member)}.")
+                f"{_fullscreen_object_fit_declarations(_empty_sheet)}.")
         # ⛔ AND A TRAILING DELIM IS NOT A SELECTOR (#15049 review 25, finding
         # 4, measured): `#video:fullscreen!` was credited while Chrome parses no
         # rule at all.
-        assert _fullscreen_object_fit_declarations(
-            "#video:fullscreen! { object-fit: contain }") == {}, (
-            "`#video:fullscreen!` is not a selector an engine parses, so the "
-            "rule is coverage for nothing.")
+        for _delim in ("#video:fullscreen! { object-fit: contain }",
+                       "#video:fullscreen!important { object-fit: contain }",
+                       "#video:fullscreen !important { object-fit: contain }"):
+            assert _fullscreen_object_fit_declarations(_delim) == {}, (
+                f"`{_delim.split(' ')[0]}` is not a selector an engine parses "
+                "(Chrome's `cssRules` for the no-space `!important` shape is "
+                "EMPTY), so the rule is coverage for nothing — got "
+                f"{_fullscreen_object_fit_declarations(_delim)}.")
         # ⛔ THE PRELUDE IS SCOPED TO THE SHEET, so markup and script text BEFORE
         # a `<style>` cannot invalidate a real rule (#15049 review 25, finding 2,
         # MEASURED — a regression this diff introduced). The un-scoped walk
