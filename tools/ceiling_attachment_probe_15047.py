@@ -29,6 +29,17 @@ USAGE
 Exit 0 when the head matches ground truth on every row, 1 on any mismatch, 2 when the base
 module cannot be loaded (a probe that cannot measure its comparison must not report CLEAN —
 the #10591 class).
+
+NOT WIRED INTO PYTEST OR CI, DELIBERATELY. The head this ships with is RED (9 fabricated NANDs), so
+wiring it would red every unrelated PR on this tree; it becomes a CI gate in the same commit that
+makes the last row green, not before. Until then it is a MEASUREMENT, read by a reviewer or the
+next lane, never by `pytest`.
+
+⚠️ EVERY ROW MUST CARRY A QUANTITY AND MUST BE GUARD-SENSITIVE. A row with no figure in it measures
+`silent` however the guard behaves, so it pins nothing — the round-43 `ceiling figure` row shipped
+that way once (catch credit: a fresh-context reviewer) and was replaced with a sentence that has an
+8 in it. When you add a row, check it flips under `_ceiling_marker_governs -> True`; a row that does
+not flip is testing some other arm.
 """
 from __future__ import annotations
 
@@ -95,8 +106,8 @@ ROWS: list[tuple[str, str, str, int, str]] = [
     ("noun adjunct + complement 'ceiling summary of the contract'",
      "The Acme licence has 8 seats reserved as the ceiling summary of the contract.",
      DEMAND12, 20, "silent"),
-    ("noun adjunct 'ceiling figure'",
-     "The vendor quotes the pool as the ceiling figure.",
+    ("noun adjunct 'ceiling figure' (with a figure to mis-type)",
+     "The Acme licence has 8 seats reserved as the ceiling figure.",
      DEMAND12, 20, "silent"),
     # --- the marker IS the ceiling and a following clause restates the SAME value ---
     (", which was set at 30 (ceiling IS 30)",
