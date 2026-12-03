@@ -611,7 +611,19 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
 #: the verb taken. `[0-9]*(?:…)` still requires the SAME shell word as before, so "the verb
 #: is the FIRST argument after the path" is unchanged (`file --title "resolve the drift"`
 #: stays out, row m3).
-_REDIRECTION = (r"""(?:[0-9]*(?:&>>|&>|<<<|<<|<>|>>|>&|<&|>|<)\s*"""
+#: ⛔ TWO OPERATOR SPELLINGS WERE MISSING AND BOTH READ GREEN (#15023 review round 17,
+#: P1 — MEASURED on the live head, recording stub: `ARG1=[resolve]` on each):
+#:
+#:     bash …/auto-file-issue.sh >|/tmp/f  resolve --title t     (noclobber — plain bash)
+#:     bash …/auto-file-issue.sh {v}>/tmp/f resolve --title t     (fd alloc by NAME, bash 4.1+)
+#:
+#: `>|` is the ORDINARY way to say "truncate even under `set -C`". The operator list
+#: lacked it, so the alternation matched the bare `>` of `>|`, left the `|` in place, and the
+#: verb class then refused it — the whole match FAILED and the verb was invisible. `{v}>` is
+#: the same failure one token earlier: `[0-9]*` cannot match `{v}`, so the redirection was not
+#: skipped at all and the capture took `{v}` as the verb.
+#: Neither is declared anywhere, so both were implied-covered holes rather than residuals.
+_REDIRECTION = (r"""(?:(?:[0-9]*|\{[A-Za-z_][A-Za-z0-9_]*\})(?:&>>|&>|<<<|<<|<>|>>|>\||>&|<&|>|<)\s*"""
                 r"""(?:&\s*[0-9-]+|\$\([^)]*\)|[^\s;|&<>()]+)\s*)""")
 #: ⛔ A REDIRECTION'S TARGET CAN BE A COMMAND SUBSTITUTION, and then it is still a target
 #: (#15023 review round 13, P2/A — MEASURED). The first cut's target class `[^\s;|&<>()]+`
@@ -662,8 +674,73 @@ _REDIRECTION = (r"""(?:[0-9]*(?:&>>|&>|<<<|<<|<>|>>|>&|<&|>|<)\s*"""
 #: after the path and only then takes the verb. `\b` keeps `auto-file-issue.shfoo` out, and
 #: the token class is unchanged, so "the verb is the FIRST argument after the path" still
 #: holds (row m3).
+#: ⛔ AN UNFOLDED SUBSTITUTION IN THE VERB SLOT IS SKIPPED, NOT TAKEN AS THE VERB (#15023
+#: review round 17, P1 — MEASURED, and the hole was in the CAPTURE, not in the fold).
+#: `_fold_substitutions` leaves a body it cannot decide unfolded, which is correct — but the
+#: token class excludes `(`, so the capture stopped at the substitution's own paren and took
+#: the FRAGMENT `$` as "the FIRST argument after the path". `$` is not `resolve`, so the pin
+#: read GREEN while bash dispatched a literal verb sitting one word further along. MEASURED
+#: at `bbb81346c3a9` with a recording stub at `.github/scripts/auto-file-issue.sh` printing
+#: `ARG1=[resolve]` on EVERY row below, pin GREEN on every one:
+#:
+#:     bash …/auto-file-issue.sh $(echo -n)         resolve --title t   (emits NOTHING)
+#:     bash …/auto-file-issue.sh $(echo)            resolve --title t
+#:     bash …/auto-file-issue.sh $(printf)          resolve --title t
+#:     bash …/auto-file-issue.sh $(printf '%s' '')  resolve --title t
+#:     bash …/auto-file-issue.sh $(true)            resolve --title t
+#:     bash …/auto-file-issue.sh $(:)               resolve --title t
+#:
+#: Skipping the span is what the SHELL does for the UNQUOTED spelling: an empty unquoted
+#: substitution word-splits away, so argv starts at the next literal token — which is the
+#: token this arm then takes as the verb candidate. It is also why the fix does NOT fail
+#: closed on a cut token (the first cut of this fix did, and it false-BLOCKed
+#: `"$(echo resolve >&2)"` and `$(printf -v v …)` — both emit nothing, both correctly GREEN).
+#: ⛔ ARITHMETIC EXPANSION IS NOT A COMMAND SUBSTITUTION (#15023 review round 17, cycle 2 —
+#: MEASURED, and the first cut of THIS arm introduced a false BLOCK): `$((` is always
+#: arithmetic in bash, always emits a non-empty numeric word, and always left `$1` numeric
+#: — stub `ARGV: [1] [resolve] …` / `[3] [resolve] …` on `$((1))` / `$((1+2))`, where the
+#: verb is NOT `resolve` and GREEN is the correct verdict. `(?!\()` is what keeps the arm off
+#: it, and the rows below grade both directions.
+#:
+#: ⛔ DECLARED, NOT IMPLIED COVERED — every shape below was MEASURED GREEN on the pin while
+#: bash really handed the substrate `resolve` as `$1`, and none of them is closed by this
+#: arm. They are deliberate-obfuscation shapes, not drift edits, which is why they are
+#: stated rather than chased with a second lexer:
+#:
+#:     bash …/auto-file-issue.sh $(echo $(echo $(echo -n)))  resolve --title t  (nesting >= 3)
+#:     bash …/auto-file-issue.sh $(true '\)')                 resolve --title t  (`)` quoted)
+#:     bash …/auto-file-issue.sh $(printf '%s' ')x' >/dev/null) resolve --title t  (`)` quoted)
+#:     bash …/auto-file-issue.sh re$(echo -n)solve            --title t  (composition in ONE word)
+#:     bash …/auto-file-issue.sh {resolve,}                   --title t  (brace expansion)
+#:
+#: `(?:[^()]|\([^()]*\))*` reads ONE nested level, and that is its whole width — depths 3+
+#: read GREEN because the arm stops matching and the capture falls back to the fragment. The
+#: `)`-in-quoted-text members are the same limit one layer down: `_flatten` has removed the
+#: quotes by the time this regex runs, so the span's real close cannot be told from a quoted
+#: one. `_substitution_spans` reads all of these correctly on the PRE-flatten text, so the
+#: real fix is to move the skip there; until it is, they are declared, and the rows in
+#: (m2h-declared) keep the declaration honest in both directions.
+#:
+#: ⛔ AND THE OVER-BLOCKS, ALSO MEASURED AND DECLARED (this file accepts the over-block
+#: direction only when it is STATED). Both hand bash a `$1` that is not `resolve`, so GREEN
+#: would be correct and the pin reads RED:
+#:
+#:   `bash …/auto-file-issue.sh "$(echo -n)" resolve --title t`   →  stub `ARGV: [] [resolve] …`
+#:   `bash …/auto-file-issue.sh "$(true)"   resolve --title t`   →  same (one EMPTY quoted word)
+#:   `bash …/auto-file-issue.sh '$(echo -n)' resolve --title t`   →  stub `ARGV: [$(echo -n)] …`
+#:   `bash …/auto-file-issue.sh '$(true)'    resolve --title t`   →  stub `ARGV: [$(true)] …`
+#:
+#: The first two are one EMPTY WORD (a quoted expansion is not word-split away); the last two
+#: are not a substitution at all — SINGLE quotes make the text inert, so bash passes the
+#: literal `$(echo -n)` — a DIFFERENT mechanism that the “empty quoted word” rationale above
+#: does not describe. The arm cannot tell any of them from the unquoted spelling (again:
+#: `_flatten` runs first), so it skips and takes the next literal token. Each is graded by a
+#: row so a future quote-aware fix flips the rows and the prose together, not one of them.
+#: A body that emits something non-empty is the same over-block (`$(cat f) resolve` — stub
+#: `[resolve]`, pin RED, MEASURED); it is deliberate obfuscation and is graded too.
 _SUBSTRATE_CALL_RE = re.compile(
-    r"""auto-file-issue\.sh\b(?:""" + _REDIRECTION + r"""|\s)*(?P<verb>[^\s;|&<>()]+)""")
+    r"""auto-file-issue\.sh\b(?:""" + _REDIRECTION
+    + r"""|\$\((?!\()(?:[^()]|\([^()]*\))*\)|\s)*(?P<verb>[^\s;|&<>()]+)""")
 #: `$'…'` / `$"…"` introduce a QUOTED WORD whose `$` is not part of the word's value:
 #: `re$'solve'` is `resolve` to bash (measured: `bash -c 'v=re$'"'"'solve'"'"'; echo "$v"'`
 #: prints `resolve`). Dropping the `$` and keeping the quote lets the single strip below do
@@ -6196,6 +6273,97 @@ class TestARedReadingStillFailsLoudly:
                 "a resolving helper was CALLED through a respelled name and went ungraded "
                 "— bash resolves the backslash/quotes out before the command lookup, so "
                 f"the red arm really resolves the ledger: {m2f!r}. Got: {m2f_out!r}")
+
+        # ---- (m2h) an UNFOLDED SUBSTITUTION in the verb slot is skipped, and the two
+        #           operator spellings that were missing (#15023 review round 17, P1).
+        # ⛔ MEASURED at `bbb81346c3a9` with a recording stub at
+        # `.github/scripts/auto-file-issue.sh`: the pin read GREEN on every row below while
+        # bash handed the substrate `resolve` as `$1`. The capture stopped at the
+        # substitution's own `(` and took the fragment `$` as "the FIRST argument after the
+        # path" — and `$` is the one token that can never equal `resolve`, so the class failed
+        # OPEN rather than closed. An unquoted empty substitution contributes no word, which
+        # is why the fix skips the span instead of failing closed on it — and why the QUOTED
+        # spelling (which does contribute one empty word) is the DECLARED over-block below.
+        for m2h in (
+            f'{_B} $(echo -n) resolve --title t',
+            f'{_B} $(echo) resolve --title t',
+            f'{_B} $(printf) resolve --title t',
+            f"{_B} $(printf '%s' '') resolve --title t",
+            f'{_B} $(true) resolve --title t',
+            f'{_B} $(:) resolve --title t',
+            f'{_B} >|/tmp/f resolve --title t',
+            f'{_B} {{v}}>/tmp/f resolve --title t',
+            # one level of NESTING, which `[^)]*` could not read (it backtracked to the
+            # pre-fix fragment-`$` capture and read GREEN — MEASURED, review round 17)
+            f'{_B} $(echo $(echo -n)) resolve --title t',
+            f'{_B} $(echo "$(true)") resolve --title t',
+            f'{_B} $(printf %s "$(echo -n)") resolve --title t',
+        ):
+            _, m2h_out = _ledger_resolve_scan(script + "\n" + m2h + "\n")
+            assert m2h_out, (
+                "a verb after an unfolded substitution (or after the noclobber/`{v}` "
+                "redirection spellings) went ungraded — bash word-splits the empty "
+                f"substitution away and really resolves: {m2h!r}. Got: {m2h_out!r}")
+        # …and skipping it does NOT make a SAFE arm an entry point: the next word is still
+        # the verb, and an undecidable body's OUTPUT is still not read (the declared residual).
+        for m2h_safe in (
+            f'{_B} $(echo -n) file --title x',
+            f'{_B} $(echo -n) file --title "resolve the drift"',
+            f'{_B} >|/tmp/f file --title x',
+            f'{_B} {{v}}>/tmp/f file --title x',
+            f"{_B} '$(printf -v v %s resolve)' --title x",
+            f'{_B} $(cat /tmp/verb) --title x',
+            # ⛔ ARITHMETIC EXPANSION ALWAYS EMITS A NUMBER, so the verb is NOT `resolve`
+            # (stub: `[1]` / `[3]`) and GREEN is the correct verdict — the first cut of the
+            # skip arm read RED here, a false BLOCK on ordinary shell (#15023 review round 17,
+            # cycle 2 — MEASURED). The `(?!\()` guard is what keeps the arm off `$((`.
+            f'{_B} $((1)) resolve --title t',
+            f'{_B} $((1+2)) resolve --title t',
+        ):
+            _, m2h_safe_out = _ledger_resolve_scan(script + "\n" + m2h_safe + "\n")
+            assert m2h_safe_out == [], (
+                "skipping an unfolded substitution turned a call whose verb is NOT "
+                f"`resolve` into an entry point — a false BLOCK: {m2h_safe!r}. "
+                f"Got: {m2h_safe_out!r}")
+
+        # ---- (m2h-declared) the THREE shapes the skip cannot see, and the ONE over-block
+        #           it creates — graded as DECLARED, not silently left either way.
+        # Each row below was MEASURED against a recording stub. The three GREENs are the OPEN
+        # SHAPES declared in the comment above `_SUBSTRATE_CALL_RE`: a `)` inside quoted text
+        # (the quote is gone by the time the regex runs) and composition inside one word. The
+        # RED is the over-block: a QUOTED empty substitution hands bash an empty `$1`, so the
+        # pin over-blocks the safe direction — the file accepts that direction only when
+        # stated, which is what this row does.
+        for m2h_declared_green in (
+            f"{_B} $(true 'x)') --title t",
+            f"{_B} $(printf '%s' ')x' >/dev/null) --title t",
+            f'{_B} $(true \\)) --title t',
+            f'{_B} $(echo $(echo $(echo -n))) resolve --title t',
+            f'{_B} re$(echo -n)solve --title t',
+            f'{_B} {{resolve,}} --title t',
+        ):
+            _, m2h_declared_out = _ledger_resolve_scan(
+                script + "\n" + m2h_declared_green + "\n")
+            assert m2h_declared_out == [], (
+                "a DECLARED gap started being caught (or stopped being GREEN for an "
+                "unrelated reason) — the declaration above names this shape: "
+                f"{m2h_declared_green!r}. Got: {m2h_declared_out!r}")
+        # …and the OTHER direction: every one of these hands bash a `$1` that is NOT
+        # `resolve` (stub output is quoted beside each), so GREEN would be correct and the
+        # pin reads RED. Graded so a quote-aware fix flips the rows and the prose together.
+        for m2h_overblock, m2h_stub in (
+            (f'{_B} "$(echo -n)" resolve --title t', "ARGV: [] [resolve]"),
+            (f'{_B} "$(true)" resolve --title t', "ARGV: [] [resolve]"),
+            (f"{_B} '$(echo -n)' resolve --title t", "ARGV: [$(echo -n)] [resolve]"),
+            (f"{_B} '$(true)' resolve --title t", "ARGV: [$(true)] [resolve]"),
+            (f'{_B} $(cat f) resolve --title t', "ARGV: [<file body>] [resolve]"),
+        ):
+            _, m2h_ob_out = _ledger_resolve_scan(script + "\n" + m2h_overblock + "\n")
+            assert m2h_ob_out, (
+                "a DECLARED over-block is gone — bash's `$1` is not `resolve` here (stub: "
+                f"{m2h_stub}), so GREEN is the correct verdict and this row documents that "
+                "the pin takes RED instead; if the skip learns the quote, rewrite the "
+                f"declaration above with it. {m2h_overblock!r} → {m2h_ob_out!r}")
 
         # ---- (m3) the RED arm's own `file` call is NOT an entry point ----------------
         # The needle's verb must be the FIRST argument. A `.*?resolve` shape matched
