@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-fix-14940-1796310291-p477919-541fd741",
+  "_sha": "3e47cbaab7d47d8815c3f25caa12a32489ea6efa",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-14940.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix-14940-rebase"
+    },
+    {
+      "kind": "sha",
+      "value": "7697b4d38431c7d16cd782d1e11dcfadaa3451b9"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-14940"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 12437,
+  "ended_at": 1796322728,
+  "exit_code": 0,
+  "heartbeat_at": 1796322728,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-fix-14940-1796310291-p477919-541fd741",
+  "lease_until": 1796359328,
+  "pid": 477919,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796310291,
+  "state": "DONE",
+  "tag": "fix-14940",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-14940"
+}
