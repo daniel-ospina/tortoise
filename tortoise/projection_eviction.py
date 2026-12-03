@@ -400,7 +400,7 @@ class MakeRoomReport:
 
 def shed_target_mb(graph_mb: float | None, org_used_mb: float,
                    org_target_mb: float) -> float | None:
-    """How much THIS graph must shed so the ORG's figure reaches *org_target_mb*.
+    """The graph's own target so the ORG's figure reaches *org_target_mb*.
 
     ⛔ THIS FUNCTION IS THE UNIT BRIDGE, and it exists because the two halves of
     the eviction seam are denominated differently (found in review, `#13989`):
@@ -419,15 +419,25 @@ def shed_target_mb(graph_mb: float | None, org_used_mb: float,
     one) it sweeps everything it is allowed to and still refuses, because the
     bytes it can reach are smaller than the org's excess.
 
-    Returns the graph's own target in MB, or ``None`` when **this graph cannot
-    bring the org under the target on its own** — the caller must then NOT sweep
-    it. Deleting a graph's coldest nodes to reach a figure the graph cannot reach
-    is eviction with no admission at the end of it: the cost of the policy with
-    none of its benefit, on a write door, one node at a time.
+    Returns the graph's own target in MB — ⛔ NOT the amount to shed, which is
+    ``graph_mb - target`` — or ``None`` when **this graph cannot bring the org
+    under the target on its own**: the caller must then NOT sweep it. Deleting a
+    graph's coldest nodes to reach a figure the graph cannot reach is eviction
+    with no admission at the end of it: the cost of the policy with none of its
+    benefit, on a write door, one node at a time.
 
-    ``org_used_mb``/``org_target_mb`` are the figures the gate COMPARED (it passes
-    its own reading and allowance to the hook) — so the units agree by
-    construction rather than by an implicit conversion.
+    ⛔ **WHERE THE FIGURES COME FROM, because the hook is NOT handed ``used``.**
+    `allowance_gate.MakeRoom` receives ``(dimension, org_id, allowance,
+    refuse_at)`` — the gate's *configured* figures — and deliberately not its
+    reading: the hook is a mutation, and the gate re-reads the meter itself so a
+    hook's word can never authorise a write. A caller therefore has to RE-READ the
+    org figure to call this correctly, with the gate's own reader
+    (``allowance_gate._graph_storage_mb(org_id)``) or the door's meter;
+    ``org_target_mb`` is the target it wants the org under — the CAP for headroom,
+    or ``refuse_at`` for the bare minimum that stops the refusal. Handing in
+    ``(allowance, refuse_at)`` in the reading's place makes the excess NEGATIVE,
+    which returns the graph's whole size, which passes an empty pass off as a
+    success.
     """
     if org_target_mb is None or org_used_mb is None:
         raise ProjectionPolicyError(

@@ -5,7 +5,7 @@
   "live_graph_after_mb": 23.0,
   "live_graph_grown_mb": 29.0,
   "live_graph_mb": 25.0,
-  "measured_at": "2026-12-03T22:58:37.157060+00:00",
+  "measured_at": "2026-12-03T23:20:39.609849+00:00",
   "nodes": 8240,
   "org": "team-13989",
   "stages": {
@@ -102,19 +102,22 @@
       "cap_mb": 20.0,
       "hard_stop_mb": 30.0,
       "live_graph_mb": 23.0,
-      "note": "the live graph alone cannot bring the org under the cap \u2014 a pass over it deletes everything the executor allows and still refuses",
+      "note": "the live graph alone cannot bring the org under the CAP or the STOP \u2014 a pass over it deletes everything the executor allows and still refuses",
       "org_excess_mb": 48.0,
+      "org_excess_over_stop_mb": 38.0,
       "org_sum_mb": 68.0,
+      "per_graph_target_at_stop_mb": null,
       "per_graph_target_mb": null,
       "reachable": false,
+      "reachable_at_stop": false,
       "retired_graph_mb": 45.0
     },
     "D_shadow": {
       "default_deployment": {
         "ranked_keys": 0,
         "report": {
-          "after_mb": 23.0,
-          "before_mb": 23.0,
+          "after_mb": 29.0,
+          "before_mb": 29.0,
           "considered": 0,
           "errors": [],
           "freed_mb": 0.0,
@@ -123,7 +126,12 @@
           "reason": "no evictable candidates left: every remaining key is in the working set, already attempted, or pinned",
           "removed": 0,
           "skipped_unclassified": 0,
-          "target_mb": 22.0
+          "target_mb": 23.0
+        },
+        "signals": {
+          "read_ledger_enabled": false,
+          "read_ledger_rows": 0,
+          "usage_signal_enabled": false
         }
       },
       "instrumented": {
@@ -135,11 +143,11 @@
         "never_read": 7997,
         "ranked_keys": 8240,
         "report": {
-          "after_mb": 23.0,
-          "before_mb": 23.0,
+          "after_mb": 29.0,
+          "before_mb": 29.0,
           "considered": 8240,
           "errors": [
-            "pass 1 [id]: DRY_RUN \u2014 0 node(s) would be deleted; 0 held (record cannot serve), 0 pinned, 0 pin unanswerable, 200 unresolvable"
+            "pass 1 [id]: DRY_RUN \u2014 200 node(s) would be deleted; 0 held (record cannot serve), 0 pinned, 0 pin unanswerable, 0 unresolvable"
           ],
           "freed_mb": 0.0,
           "ok": false,
@@ -147,7 +155,7 @@
           "reason": "dry run: candidates selected, nothing deleted",
           "removed": 0,
           "skipped_unclassified": 0,
-          "target_mb": 22.0
+          "target_mb": 23.0
         }
       }
     },

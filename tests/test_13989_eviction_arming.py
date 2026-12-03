@@ -190,16 +190,98 @@ def test_the_guarded_graph_handle_evicts_on_a_real_projection():
 # ── 3. a default deployment has no usage signal at all ─────────────────────
 
 
-def test_a_default_deployment_ranks_NOTHING_so_arming_frees_nothing(monkeypatch):
+def test_a_default_deployment_ranks_NOTHING_so_arming_frees_nothing(
+        monkeypatch, tmp_path):
     """⛔ BOTH signals are off by default (`read_ledger` and `usage_signal`).
 
-    The policy ranks from `read_ledger.fold`, whose writer only runs when
+    The policy ranks from `read_ledger.fold`, whose WRITER only runs when
     `TORTOISE_READ_LEDGER` is set; `usage_signal` — the artifact a recorded
     decision names as the sanctioned input — is off behind its own flag. So on a
     deployment with the defaults there is no candidate pool at all, and arming
-    the seam would free nothing while still honouring none of the recorded
-    decision's intent.
+    the seam would free nothing.
+
+    ⛔ THE PREDICATES ARE READ, not assumed, and the fold comes from the REAL
+    reader. An earlier cut of this test asserted `rank(LedgerFold()) == []`,
+    which is a tautology: `rank` reads no flag, so it passes with both flags ON
+    and pins nothing (`#13989` review, P1). The empty result is only evidence
+    when the flag it depends on is measured to be off at the same moment.
     """
+    from tortoise import read_ledger, usage_signal
+
     monkeypatch.delenv("TORTOISE_READ_LEDGER", raising=False)
     monkeypatch.delenv("TORTOISE_USAGE_SIGNAL", raising=False)
-    assert rank(LedgerFold()) == []
+    # A path that certainly holds no ledger, so the reader's own default cannot
+    # accidentally find one on this box and make the arm look instrumented.
+    monkeypatch.setenv("TORTOISE_READ_LEDGER_PATH", str(tmp_path / "absent.jsonl"))
+
+    assert read_ledger.enabled() is False, "the ledger writer must be OFF by default"
+    assert usage_signal.enabled() is False, "the sanctioned signal must be OFF by default"
+    folded = read_ledger.fold()
+    assert len(folded.rows) == 0, "a default deployment carries no usage rows"
+    assert rank(folded) == [], "and therefore no evictable candidate at all"
+
+
+# ── 4. the tool's own arithmetic, so no CI-blind code carries the verdict ───
+
+
+def _tool():
+    """The measurement tool, imported rather than re-implemented.
+
+    `tools/` is not a package; the repo's own tests import operator verbs this
+    way (`importlib` from the repo root), which is what makes the stage
+    arithmetic in the evidence artifact executable by CI instead of reviewable
+    only by eye (`#13989` review, P2 — 700 lines no test touched).
+    """
+    import importlib.util
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location(
+        "projection_eviction_shadow", root / "tools" / "projection_eviction_shadow.py")
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_units_stage_reports_BOTH_reachabilities():
+    """A pass is admitted by the WEAKER target, so one number cannot serve.
+
+    The gate refuses at `used >= refuse_at` (1.5× the cap), so "can this graph
+    clear the STOP?" and "can it leave HEADROOM under the CAP?" are different
+    questions. Reporting only the cap overstates the refusal; reporting only the
+    stop overstates the eviction budget.
+    """
+    tool = _tool()
+    # 100 MB graph, org 160 MB, cap 100 MB → stop 150 MB.
+    # excess over cap 60 < 100 → reachable; excess over stop 10 → also reachable.
+    both = tool.stage_c_units(100.0, cap_mb=100.0, retired_mb=60.0)
+    assert both["hard_stop_mb"] == pytest.approx(150.0)
+    assert both["per_graph_target_mb"] == pytest.approx(40.0)
+    assert both["per_graph_target_at_stop_mb"] == pytest.approx(90.0)
+    assert both["reachable"] is True and both["reachable_at_stop"] is True
+
+    # The one-directional case the reporting exists for: a graph that can clear
+    # the STOP but NOT the CAP. org = 160, stop = 150, cap = 100 → excess over the
+    # stop is 10 (the 40 MB graph covers it) while excess over the cap is 60 (it
+    # does not). A single cap-based number would call this unreachable and hide
+    # that a pass would have admitted the write.
+    stop_only = tool.stage_c_units(40.0, cap_mb=100.0, retired_mb=120.0)
+    assert stop_only["org_excess_mb"] == pytest.approx(60.0)
+    assert stop_only["org_excess_over_stop_mb"] == pytest.approx(10.0)
+    assert stop_only["reachable"] is False
+    assert stop_only["reachable_at_stop"] is True
+    assert stop_only["per_graph_target_at_stop_mb"] == pytest.approx(30.0)
+
+    # And the production shape: neither is reachable.
+    neither = tool.stage_c_units(23.0, cap_mb=20.0, retired_mb=45.0)
+    assert neither["reachable"] is False and neither["reachable_at_stop"] is False
+    assert neither["per_graph_target_mb"] is None
+
+
+def test_the_tool_refuses_a_protected_graph_name():
+    """The measurement tool must not be pointable at production by accident."""
+    tool = _tool()
+    assert tool.main(["--graph", "tortoise", "--org", "o", "--cap-mb", "10"]) == 2
+    for name in ("live-v5", "production", "default"):
+        assert tool.main(["--graph", name, "--org", "o", "--cap-mb", "10"]) == 2
