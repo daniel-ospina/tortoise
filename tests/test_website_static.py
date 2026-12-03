@@ -3354,13 +3354,19 @@ def _poll_echo_lines(body: str) -> list[str]:
     A spelling nobody uses TODAY is exactly the blind spot a CLOSED-SET pin exists
     to remove, so the key is now the print verb in ANY command position.
 
-    WHAT THIS STILL CANNOT SEE, stated rather than implied: it enumerates the
-    SHELL TEXT, so a print reached through a variable (`M=echo; $M …`) or a
-    sourced helper is out of scope. That is deliberate — the two properties this
-    pin exists for do NOT depend on the enumeration: `"not yet served"` and
-    `deploy-sha:'$D'` are scanned against the whole `poll_code`, so they are
-    caught however the text is printed, and the acceptance itself reads decided
-    state (`$SHA_STATE`/`$ROUTE_STATE`), never a message.
+    WHAT THIS STILL CANNOT SEE, stated rather than implied, because the size of the
+    residual is the whole question. The set is bounded by a VOCABULARY, not by shell
+    semantics: any print not spelled `echo`/`printf` is out of scope — `cat <<< '…'`,
+    `logger …`, `tee <<< …` and a print reached through a variable (`M=echo; $M …`)
+    all escape it, and each was measured GREEN on this pin (the same sentence
+    written as `echo '…'` or `true; echo '…'` REDs, which is what makes the limit
+    a vocabulary boundary rather than a loose claim). Two things therefore remain
+    unconditional and do NOT rest on this enumeration: `"not yet served"` and
+    `deploy-sha:'$D'` are scanned against the whole `poll_code`, so they are caught
+    however the text is printed; and the acceptance itself reads decided state
+    (`$SHA_STATE`/`$ROUTE_STATE`), never a message. The set equality is what makes
+    a NEW operator-facing line a deliberate act — it cannot see a new line printed
+    by a verb outside the vocabulary, and this paragraph is where that is recorded.
     """
     return [
         line.strip() for line in body.splitlines()
@@ -5225,6 +5231,19 @@ class TestProductRootMarkerContract:
             '# echo "commented out"',
             'printf "different construct\\n"',
             "[ \"$i\" -ge 0 ] && echo 'forced by a guard'",
+            # Every COMMAND POSITION the key must recognise. Measured round 10:
+            # narrowing the separator class to `(?:^|&&)` — or dropping the
+            # trailing `\b` — left every row green, so without these probes the
+            # key could be simplified until it no longer caught the spelling the
+            # round itself was fixing.
+            "A=1; echo 'after a semicolon'",
+            "foo | echo 'after a pipe'",
+            "foo || echo 'after an or'",
+            "( echo 'in a subshell'",
+            # …and these must NOT be enumerated: they are not prints, and the word
+            # boundary is what keeps a suffixed variable out of the set.
+            'echo_err "suffixed, not the verb"',
+            'existing_echo=assignment',
         ])
         assert _poll_echo_lines(body) == [
             'echo "one space"',
@@ -5232,6 +5251,10 @@ class TestProductRootMarkerContract:
             'echo   "tab then three"',  # `strip()` drops the tab, not the spacing
             'printf "different construct\\n"',
             "[ \"$i\" -ge 0 ] && echo 'forced by a guard'",
+            "A=1; echo 'after a semicolon'",
+            "foo | echo 'after a pipe'",
+            "foo || echo 'after an or'",
+            "( echo 'in a subshell'",
         ], (
             "the poll's `echo`-set key is whitespace-sensitive again — "
             "`echo  \"…\"` (two spaces) is invisible to a prefix test on "
