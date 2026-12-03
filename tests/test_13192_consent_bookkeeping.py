@@ -97,50 +97,85 @@ def _script() -> str:
     raise AssertionError(f"no run step starting with {STEP_PREFIX!r}")
 
 
-def _bash_fn_line_span(lines: list[str], name: str) -> tuple[int, int]:
-    """The [first, last] LINE indices of a `name() { … }` shell function in the step.
+def _bash_fn_char_span(text: str, name: str) -> tuple[int, int]:
+    """The [start, end) CHARACTER span of a `name() { … }` function in the step text.
 
-    ⛔ INDENTATION-DERIVED, LIKE THE ARM PINS (#14969 review, P2). Three arms that drive
-    the EXTRACTED `resolve_ledger` located the end with a hard-coded
-    `text.index("\\n  }\\n", start)`, which assumed the closing brace sits at exactly two
-    spaces of the YAML-parsed script. A semantics-free re-indent of the green arm then
-    raised `ValueError: substring not found` — a false BLOCK whose traceback blamed the
-    test rather than the cosmetic edit. The closing brace is the first `}` at the SAME
-    indent as the definition line, which survives any uniform re-indent. It is matched by
-    PREFIX (`lstrip().startswith("}")`), so a trailing comment on it
-    (`} # end resolve_ledger`) does not trip the span; a shape the helper cannot read raises
-    an ASSERTION naming the helper, never a bare `StopIteration` (#15022 review, P3).
+    ⛔ BRACE-DEPTH DERIVED, NEVER INDENTATION-DERIVED (#15022 review cycle 4, P2 —
+    MEASURED). Three arms drive the EXTRACTED `resolve_ledger`, and the first cut located
+    its end as "the first `}` at the definition line's own indent". That rule is correct on
+    today's text and wrong in BOTH directions on shapes that are ordinary bash:
+
+    * TOO SHORT — an inner `{ … } >file` brace group at the definition's indent closes the
+      span early. Measured: a 5-line span of a 107-line function, so the three extraction
+      arms died with `bash: -c: line 9: syntax error: unexpected end of file` — the same
+      "traceback blames the test, not the edit" symptom this helper exists to remove.
+    * TOO LONG — hoisting the definition above the guard while de-indenting only the
+      SIGNATURE (what a paste-with-autoindent edit produces; the body keeps its indent)
+      ran the span out to `} > "$body"` at indent 0. Measured: 207 lines, swallowing the
+      green arm and all three real calls — after which the pin reddened with "NO
+      ledger-resolve entry point sits inside the green arm", a diagnosis measurably FALSE
+      about that artifact.
+
+    A brace walk is immune to both, and it is what this file ALREADY trusted at
+    `test_a_BROKEN_LOG_STREAM_still_leaves_a_green_reading_green`; this helper is now its
+    ONLY implementation, so the two cannot diverge (#15022 review cycle 4, P3). It is exact
+    on this function: every brace in `resolve_ledger`'s body is a balanced `${…}` expansion
+    (`${line//$'\r'/}`, `${line//'##['/'# #['}`, `${line#::error::}`, `${rc}`).
+
+    Residual, stated rather than hidden: a `}` inside a quoted string or a `#` comment
+    would fool the walk. Today's body has none, and a future one is caught loudly — a
+    mis-derived span makes the extraction arms fail `bash -n` rather than pass silently.
     """
-    start = next((i for i, ln in enumerate(lines)
-                  if ln.strip().startswith(f"{name}() {{")), None)
-    assert start is not None, (
+    start = text.find(f"{name}() {{")
+    assert start != -1, (
         f"the step defines no `{name}() {{` shell function — the span this helper derives "
         "is unreadable, so no verdict resting on it is evidence")
-    indent = len(lines[start]) - len(lines[start].lstrip())
-    # ⛔ `lstrip().startswith("}")`, NOT `.strip() == "}"` (#15022 review, P3 — MEASURED).
-    # A trailing comment on the closing brace (`} # end resolve_ledger`) is legal bash and
-    # semantics-free, but an exact-equality test treated it as unreadable and escaped as a
-    # raw `StopIteration` — the same "traceback blames the test, not the edit" symptom this
-    # helper exists to remove, one spelling narrower. The SAME-INDENT requirement is what
-    # keeps a block-close like `} > "$body"` out of the span: it sits at the script's TOP
-    # LEVEL (indent 0), a DIFFERENT indent from the definition's, and exact equality on the
-    # indent is what refuses it (#15022 review cycle 3 — this parenthetical said "deeper",
-    # which is measurably inverted: the YAML line is shallower than the signature's).
-    end = next((j for j in range(start + 1, len(lines))
-                if lines[j].lstrip().startswith("}")
-                and len(lines[j]) - len(lines[j].lstrip()) == indent), None)
-    assert end is not None, (
-        f"`{name}()` at line {start + 1} has no closing `}}` at the same indentation — the "
-        "span this helper derives is unreadable, so no verdict resting on it is evidence")
-    return start, end
+    depth, i = 0, text.index("{", start)
+    while i < len(text):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return start, i + 1
+        i += 1
+    raise AssertionError(
+        f"`{name}()` at character {start} never closes its brace — the span this helper "
+        "derives is unreadable, so no verdict resting on it is evidence")
+
+
+def _bash_fn_line_span(lines: list[str], name: str) -> tuple[int, int]:
+    """The [first, last] LINE indices of a `name() { … }` shell function in the step."""
+    text = "\n".join(lines)
+    start, end = _bash_fn_char_span(text, name)
+    return (text.count("\n", 0, start), text.count("\n", 0, end - 1))
+
+
+def _bash_fn_close_tail(lines: list[str], name: str) -> str:
+    """What follows the closing `}` on its OWN line — blank or a comment means inert.
+
+    ⛔ THE CLOSE LINE IS ONLY *MOSTLY* INSIDE THE DEFINITION (#15022 review cycle 4, P2 —
+    MEASURED). The definition ends AT the `}`, not at the end of its line, so the tail is
+    only inert when nothing execuable is written there. Both extremes are wrong and both
+    were measured against a hoisted definition:
+
+    * drop the WHOLE line -> `} ; resolve_ledger "$drift_title" "RED-ARM"` is swallowed.
+      This pin reported GREEN where origin/main reported RED — a strict loss of
+      discriminating power in the very check whose docstring claims "in ANY spelling".
+    * drop NOTHING -> the false BLOCK returns on a trailing comment
+      (`} # end resolve_ledger`), which is the shape this helper was added to accept.
+
+    So the caller drops the close line only when this tail is blank or opens a comment.
+    """
+    text = "\n".join(lines)
+    _start, end = _bash_fn_char_span(text, name)
+    nl = text.find("\n", end - 1)
+    return text[end:] if nl == -1 else text[end:nl]
 
 
 def _bash_fn_script_span(text: str, name: str) -> tuple[int, int]:
     """The [start, end) CHARACTER span of a `name() { … }` function in the step text."""
-    lines = text.splitlines(keepends=True)
-    first, last = _bash_fn_line_span(lines, name)
-    return (sum(len(ln) for ln in lines[:first]),
-            sum(len(ln) for ln in lines[:last + 1]))
+    return _bash_fn_char_span(text, name)
 
 
 def _resolve_ledger_fn_text(step_text: str) -> str:
@@ -227,16 +262,27 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
     shapes the checked-in step does NOT have, so without crafted inputs a revert of either
     one is invisible to the whole suite (#15022 review round 29, P2 — MEASURED: restoring
     the signature-only filter, or the hard-coded two-space arm span, left `39 passed`).
+
+    ⛔ THE CLOSE LINE IS ONLY *MOSTLY* INSIDE THE DEFINITION (#15022 review cycle 4, P2 —
+    MEASURED). The definition ends AT its `}`, not at the end of that line, so excluding
+    the whole line also excluded a LIVE resolve written after the brace:
+    `} ; resolve_ledger "$drift_title" "RED-ARM"` was invisible and this pin reported
+    GREEN on an artifact origin/main reported RED — a strict loss of discriminating power,
+    in the pin whose docstring claims "in ANY spelling". Excluding NOTHING instead brings
+    back the false BLOCK on a trailing comment (`} # end resolve_ledger`), so the close
+    line is excluded only when its tail is blank or opens a comment.
     """
     lines = step_text.splitlines()
     guard_start, guard_end = _green_arm_line_span(lines)
     def_first, def_last = _bash_fn_line_span(lines, "resolve_ledger")
+    close_tail = _bash_fn_close_tail(lines, "resolve_ledger").strip()
+    close_line_inert = close_tail == "" or close_tail.startswith("#")
     calls: list[tuple[int, str]] = []
     for i, text in _step_logical_lines(lines):
         norm = " ".join(text.split())
         if "auto-file-issue.sh resolve" not in norm and "resolve_ledger" not in norm:
             continue
-        if def_first <= i <= def_last:
+        if def_first <= i < def_last or (i == def_last and close_line_inert):
             continue
         calls.append((i, norm))
     inside = [i for i, _ in calls if guard_start < i < guard_end]
@@ -2192,17 +2238,13 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         second discriminating shape; the neighbour is the broader pin.
         """
         script = _script()
-        start = script.index("resolve_ledger() {")
-        depth, i = 0, script.index("{", start)
-        while True:
-            if script[i] == "{":
-                depth += 1
-            elif script[i] == "}":
-                depth -= 1
-                if depth == 0:
-                    break
-            i += 1
-        fn = script[start:i + 1]
+        # ⛔ ONE EXTRACTOR (#15022 review cycle 4, P3). This arm carried its own inline
+        # brace walk while `_bash_fn_line_span` carried an indentation rule for the SAME
+        # function, and on a de-indented-signature hoist they disagreed by 100 lines. It
+        # also spelled the signature literally, so a future rename escaped as a bare
+        # `ValueError` — the class #14969 exists to close.
+        start, end = _bash_fn_script_span(script, "resolve_ledger")
+        fn = script[start:end]
         stub, _calls = _stub(tmp_path, 1)             # the ledger cannot be read
         done = subprocess.run(
             ["bash", "-e", "-c",
