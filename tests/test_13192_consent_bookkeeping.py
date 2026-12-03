@@ -662,13 +662,20 @@ def _parameter_expansion_end(line: str, i: int) -> int | None:
             #     esac)` is rc 0;
             #   * `(` opens NOTHING there — `case x in (x|y) …` is rc 0 and the trailing `)`
             #     is the pattern's terminator;
-            #   * a literal unquoted `esac` PATTERN is a SYNTAX ERROR (`case x in esac) …`
-            #     is rc 2), so an ungrouped `esac` word always closes a `case`; the only
-            #     literal spelling is a GROUPED one (`case x in (esac) …`, rc 0).
+            #   * `esac` TERMINATES the case only where a pattern LIST would START. As a LATER
+            #     alternative it is a literal pattern: `bash -n -c 'case x in a|esac) echo ;;
+            #     esac'` is rc 0 and prints `E`, while `case x in esac|x) …` is rc 2 and
+            #     `case x in (esac) …` is rc 0 (#15098 review round 2, P2 — MEASURED: the
+            #     earlier "an ungrouped `esac` always closes" rule was FALSE on `a|esac)`);
+            #   * a `case` word in PATTERN position is a pattern too (`case x in a|case) …`,
+            #     rc 0), so inside a pattern list neither `|` nor `;;` starts a COMMAND — it
+            #     starts another PATTERN (#15098 review round 2, P2 — MEASURED: treating them
+            #     as command position opened a `case` bash never opens, and
+            #     `${x:-$(case q in a|case) echo } ;; esac)}` computed 35 against bash's 45).
             k = j + 2
             _depth = 1
             _cases: list[str] = []      # phase of each OPEN `case`: await_in | pattern | body
-            _grouped = False            # inside a `(pattern)` group of the innermost `case`
+            _first = False              # at the FIRST alternative of the current pattern list
             _cmd = True                 # at command position: a `case` keyword may open here
             while k < n and _depth:
                 c = line[k]
@@ -704,20 +711,37 @@ def _parameter_expansion_end(line: str, i: int) -> int | None:
                     while _w < n and (line[_w].isalnum() or line[_w] == "_"):
                         _w += 1
                     _word = line[k:_w]
+                    _opened = False
                     if _word == "case" and _cmd:
                         _cases.append("await_in")
+                        _opened = True
                     elif _word == "in" and _cases and _cases[-1] == "await_in":
                         _cases[-1] = "pattern"
-                    elif (_word == "esac" and _cases
-                          and not (_grouped and _cases[-1] == "pattern")):
+                        _first = True
+                        _opened = True
+                    elif _word == "esac" and _cases and (
+                            _cases[-1] != "pattern" or _first):
+                        # only where a pattern LIST would start does `esac` close the case;
+                        # `a|esac)` is a literal alternative and `(esac)` a literal group
                         _cases.pop()
-                        _grouped = False
+                    if not _opened and _cases and _cases[-1] == "pattern":
+                        _first = False          # any other word in a pattern list IS one
                     k = _w
-                    _cmd = False
+                    # ⛔ A RESERVED WORD THAT OPENS A COMMAND LIST PUTS THE NEXT WORD IN
+                    # COMMAND POSITION (#15098 review round 2, P3 — MEASURED):
+                    # `$(if :; then case q in x) echo } ;; esac; fi)` is `bash -n` rc 0 and
+                    # prints `[]`, but `then` was not read as introducing a command, so the
+                    # `case` after it opened nothing and its pattern's `)` was taken as the
+                    # substitution's — extent 41 against bash's 55 (under-blanked, so the
+                    # tail read as code: the fail-CLOSED direction, but a wrong diagnosis
+                    # about a `bash -n`-clean line). The list is the one `_at_command_position`
+                    # used before the phase walk replaced it.
+                    _cmd = _word in ("if", "then", "else", "elif", "do", "while",
+                                     "until", "time", "coproc", "!")
                     continue
                 if c == "(":
                     if _cases and _cases[-1] == "pattern":
-                        _grouped = True         # a `(pattern)` group opens NOTHING
+                        _first = False          # a `(pattern)` group opens NOTHING
                     else:
                         _depth += 1             # a real subshell / `$(` opens one
                         _cmd = True
@@ -726,7 +750,7 @@ def _parameter_expansion_end(line: str, i: int) -> int | None:
                 if c == ")":
                     if _cases and _cases[-1] == "pattern":
                         _cases[-1] = "body"     # this `)` TERMINATES the pattern list
-                        _grouped = False
+                        _first = False
                         _cmd = True
                     else:
                         _depth -= 1
@@ -734,10 +758,11 @@ def _parameter_expansion_end(line: str, i: int) -> int | None:
                     k += 1
                     continue
                 if c in ";&":
-                    # `;;` `;&` `;;&` end a case BODY and start the next pattern list. A
+                    # `;;` `;&` `;;&` end a case BODY and start the next pattern list — a
+                    # PATTERN LIST, so the next token is a pattern and not a command. A
                     # SINGLE `;` is an ordinary separator and must NOT leave the body
                     # (`case q in x) a=$(b; c) ;; esac` would otherwise read the nested
-                    # `)` as a pattern terminator). Both start a command.
+                    # `)` as a pattern terminator).
                     if line.startswith(";;&", k):
                         _term, _sep = True, 3
                     elif line.startswith(";;", k) or line.startswith(";&", k):
@@ -746,15 +771,27 @@ def _parameter_expansion_end(line: str, i: int) -> int | None:
                         _term, _sep = False, 1
                     if _term and _cases and _cases[-1] == "body":
                         _cases[-1] = "pattern"
-                        _grouped = False
+                        _first = True
+                        _cmd = False            # the next token is a PATTERN
+                    else:
+                        _cmd = True             # an ordinary separator: a command may follow
                     k += _sep
-                    _cmd = True
                     continue
                 if c == "|":
+                    # in a pattern list a `|` separates PATTERNS (`case x in a|b) …`), so
+                    # it starts another pattern, never a command (#15098 review round 2)
+                    if _cases and _cases[-1] == "pattern":
+                        _first = False
+                        _cmd = False
+                    else:
+                        _cmd = True             # `|` and `||` start a command
                     k += 1
-                    _cmd = True                 # `|` and `||` start a command
                     continue
                 if c.isspace():
+                    k += 1
+                    continue
+                if c in "{}!":
+                    _cmd = True                 # a brace group or `!` starts a command
                     k += 1
                     continue
                 k += 1
@@ -9617,30 +9654,61 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
                 f"a `bash -n`-clean line must be READABLE, not refused: {_line!r}")
 
     def test_a_pattern_group_inside_a_case_keeps_the_extent(self):
-        r"""⛔ THE IDIOMATIC `(pattern)` SPELLING DOES NOT OPEN A PAREN GROUP IN `$(…)`
-        (#15067 review round 40, P1/B — MEASURED). `(` in a case PATTERN opens nothing, and
-        the trailing `)` is the pattern's terminator — both `bash -n` rc 0:
+        r"""⛔ THE IDIOMATIC `(pattern)` SPELLING DOES NOT OPEN A PAREN GROUP IN `$(…)`, AND A
+        `case`/`esac` WORD IN PATTERN POSITION IS A PATTERN (#15067 review round 40, P1/B;
+        corrected in #15098 review round 2 against `bash -n` — MEASURED). `(` in a case
+        PATTERN opens nothing and the trailing `)` is the pattern's terminator:
 
             bash -n  '$(case q in (x|y) echo ;; esac)'            -> rc 0
-            bash -n  '$(case q in (esac) echo HIT ;; esac)'       -> rc 0
-            bash -n  'case x in esac) echo hi ;; esac'            -> rc 2 (a LITERAL unquoted
-                                                                    `esac` pattern cannot exist)
+            bash -n  '$(case q in (esac) echo } ;; esac)'          -> rc 0
             bash -n  '$(case x in case) : ;; esac)'               -> rc 0 (a `case` WORD in
-                                                                    pattern position is a pattern)
+                                                                    pattern position is a PATTERN)
+            bash -n  'case x in esac) echo hi ;; esac'            -> rc 2
+            bash -n  'case x in a|esac) echo ;; esac'             -> rc 0
 
-        Round 39 incremented `_depth` on the pattern's `(` while suppressing its `)`, so the
-        counts could never re-balance and the extent was refused. The third line above is why
-        an ungrouped `esac` word is always a CLOSER, and the only literal spelling is the
-        GROUPED one — which is what `_grouped` tells apart. The fourth is a `case` word that
-        is a PATTERN: it opens no construct, because a reserved word is only reserved where a
-        command can begin.
+        ⛔ THE LAST TWO ARE WHY THE RULE IS NOT "an ungrouped `esac` always closes" (#15098
+        review round 2, P2 — that rule was MEASURABLY FALSE on the `a|esac)` spelling). bash
+        terminates the case only where a pattern LIST would START: `esac` as the FIRST
+        alternative is refused (rc 2, because it closes the case and the `)` is then
+        unexpected), while as a LATER alternative (`a|esac)`) or inside a group (`(esac)`)
+        it is a literal pattern. The walk therefore counts the first alternative of each
+        pattern list (`_first`), which also covers the `;;`/`;&` spelling that starts a new
+        list, and reads an `esac` anywhere else as a pattern.
+
+        The `}` in each case BODY is load-bearing: without it, an early close lands on bash's
+        own closer and the shape recovers by accident, so deleting the mechanism would leave
+        this row green (measured on the previous spelling of this row).
         """
         for _line in ("  : ${x:-$(case q in (x|y) echo ;; esac)}",
-                      "  : ${x:-$(case q in (esac) echo HIT ;; esac)}",
-                      "  : ${x:-$(case x in case) : ;; esac)}"):
+                      "  : ${x:-$(case q in (esac) echo } ;; esac)}",
+                      "  : ${x:-$(case x in case) : ;; esac)}",
+                      "  : ${x:-$(case q in a|case) echo } ;; esac)}",
+                      "  : ${x:-$(case q in a|esac) echo } ;; esac)}",
+                      "  : ${x:-$(case q in x) echo ;& case) echo } ;; esac)}"):
             assert _parameter_expansion_end(_line, 4) == len(_line), (
-                "a `(pattern)` group's parens were counted as the substitution's, so bash's "
-                f"extent was refused: {_line!r}")
+                "a pattern's `(`/`)`, or a `case`/`esac` word in pattern position, was read "
+                f"as the substitution's own, so bash's extent was cut short: {_line!r}")
+            assert _bash_code_text(_line) is not None, (
+                f"a `bash -n`-clean line must be READABLE, not refused: {_line!r}")
+
+    def test_a_reserved_word_that_opens_a_list_starts_a_command(self):
+        r"""⛔ `case` AFTER `then`/`do` IS IN COMMAND POSITION (#15098 review round 2, P3 —
+        MEASURED). The phase walk read command position from separators only, so the `case`
+        after `then` opened nothing, its pattern's `)` was taken as the substitution's, and a
+        `bash -n`-clean line was cut short:
+
+            bash -n  '$(if :; then case q in x) echo } ;; esac; fi)'   -> rc 0, `[]`
+            extent   41 at the previous head, 55 (bash's) now
+
+        The reserved words that OPEN a command list put the next word in command position,
+        which is the same list `_at_command_position` used before the phase walk replaced it.
+        """
+        for _line in ("  : ${x:-$(if :; then case q in x) echo } ;; esac; fi)}",
+                      "  : ${x:-$(do case q in x) echo } ;; esac)}",
+                      "  : ${x:-$( { case q in x) echo } ;; esac; } )}"):
+            assert _parameter_expansion_end(_line, 4) == len(_line), (
+                "a reserved word (`then`/`do`/`{`) did not put the next word in command "
+                f"position, so the `case` after it opened nothing: {_line!r}")
             assert _bash_code_text(_line) is not None, (
                 f"a `bash -n`-clean line must be READABLE, not refused: {_line!r}")
 
