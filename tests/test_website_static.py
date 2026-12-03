@@ -17256,16 +17256,27 @@ _FORGIVING_SELECTOR_ARG_RE = re.compile(
 
 
 def _names_hero_selector(call: str) -> bool:
-    """Does this `:is(...)`/`:where(...)` call's ARGUMENT name the hero video?
+    r"""Does this `:is(...)`/`:where(...)` call's ARGUMENT name the hero video?
 
     `:is(#video)` is a POSITIVE condition the hero satisfies, so it is not a
     condition at all — and `:is()` takes its argument's specificity, so such a
     rule ties `#video:fullscreen` and wins on order (Cascade 5 §6.1). Only an
     argument naming the hero is honoured; `:is(.paused)` names a class the hero
     does not carry and stays refused (#15049 review 17, finding 2).
+
+    ⛔ THE ID BOUNDARY IS `_HERO_VIDEO_ID_RE`'S, NOT A SECOND COPY (#15049
+    review 34, P3, MEASURED). This helper used to respell it as
+    `#video(?![\w-])`, which omitted the backslash — so `#video\21` (the ident
+    `video!`, css-syntax-3 §2.1: `\` + hex digits `21` → U+0021) was accepted
+    HERE while `_targets_hero_video` refused it. An `:is(#video\21)` call is a
+    condition the hero can never satisfy, so blanking it credited `contain`
+    over the inline `cover` for a rule Chrome builds but that matches nothing.
+    The earlier fix tightened the constant and left this copy behind, which is
+    the same two-owners drift the frozenset above exists to forbid; consuming
+    the constant is what makes the boundary have ONE owner.
     """
     inner = call[call.index("(") + 1:]
-    return bool(re.search(r"#video(?![\w-])", inner))
+    return _HERO_VIDEO_ID_RE.search(inner) is not None
 
 
 def _attribute_satisfied_by_tag(attribute_selector: str, tag: str) -> bool:
@@ -19538,6 +19549,30 @@ class TestHeroVideoFullscreenLetterboxes:
             "an escaped `#video\\21` is the id `video!`, not the hero, so the "
             "rule is not coverage — got "
             f"{_fullscreen_object_fit_declarations(_escaped_id)}.")
+        # ⛔ AND THE SAME ESCAPED ID INSIDE `:is()` — THE CREDITING PATH (#15049
+        # review 34, P3, MEASURED). `_names_hero_selector` decides whether an
+        # `:is()` argument is a condition the hero SATISFIES; it respelled
+        # `_HERO_VIDEO_ID_RE` without the backslash, so `:is(#video\21)` was
+        # blanked as satisfied, the residual read `#video`, and a rule that
+        # matches NOTHING (one element cannot have the id both `video` and
+        # `video!`) certified `contain` over the live crop. Chromium builds the
+        # rule (n=1) and it applies to no element, so the base `cover` wins.
+        # ⛔ THE MUTANT IS THE RESPELLED COPY ITSELF: restore
+        # `re.search(r"#video(?![\w-])", inner)` in `_names_hero_selector` and
+        # this row REDs while the `#video\21` row above stays GREEN — that split
+        # is what proves this row pins the SECOND code path, not the constant.
+        _escaped_id_in_is = (
+            "<style>.video .frame video { object-fit: cover }\n"
+            "#video:is(#video\\21):fullscreen "
+            "{ object-fit: contain }</style><video id=\"video\"></video>")
+        assert _fullscreen_object_fit_declarations(_escaped_id_in_is) == {
+            ":fullscreen": ("cover", None),
+            ":-webkit-full-screen": ("cover", None)}, (
+            "an `:is(#video\\21)` argument names the id `video!`, which the "
+            "hero never matches — so it is a CONDITION, not a satisfied one, "
+            "and the dead `contain` rule must not be credited; both spellings "
+            "must report the inline `cover` — got "
+            f"{_fullscreen_object_fit_declarations(_escaped_id_in_is)}.")
         # ⛔ AND AN UNCLOSED SCOPE IS NOT A FORGIVING SCOPE (#15049 review 30,
         # P3, MEASURED): with no closing `)`, the `{` is consumed inside an
         # unclosed simple block, so Chrome builds NO rule at all — the `!` must
@@ -21798,6 +21833,15 @@ class TestHeroVideoFullscreenLetterboxes:
         assert _has_only_fullscreen_state(":is(#video):fullscreen",
                                          hero_tag=_tag), (
             "`:is(#video)` is a positive condition the hero satisfies.")
+        #   * And the ESCAPED id in the same position is a real CONDITION
+        #     (#15049 review 34, P3): `#video\21` is the ident `video!`, so no
+        #     element is both `#video` and `#video!`. Respelling the id boundary
+        #     here without the backslash treated it as satisfied and credited a
+        #     rule that matches nothing.
+        assert not _has_only_fullscreen_state(":is(#video\\21):fullscreen",
+                                             hero_tag=_tag), (
+            "`:is(#video\\21)` names the id `video!`, which the hero never "
+            "matches — it is a condition, not a satisfied one.")
         assert not _has_only_fullscreen_state("#video[data-x]:fullscreen",
                                              hero_tag=_tag), (
             "an attribute the hero does NOT carry is a real condition — that "
