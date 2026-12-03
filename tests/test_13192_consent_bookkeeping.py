@@ -319,10 +319,77 @@ def _bash_fn_char_start(text: str, name: str) -> int:
     first, _last = _bash_fn_line_span(lines, name)
     return sum(len(ln) for ln in lines[:first])
 
-#: Characters after which a `#` BEGINS a word, and therefore a comment. GNU Bash Reference
-#: Manual §3.1.3: "a word beginning with `#` introduces a comment. A word begins at the
-#: beginning of a line, after unquoted whitespace, or after an operator."
-_COMMENT_AFTER = (" ", "\t", ";", "|", "&", "(", "{")
+#: The characters that END an unquoted word, so a `#` right after one BEGINS a comment.
+#: GNU Bash Reference Manual §2, verbatim: "metacharacter: a character that, when unquoted,
+#: separates words. A metacharacter is a space, tab, newline, or one of the following
+#: characters: `|`, `&`, `;`, `(`, `)`, `<`, or `>`" — and §3.1.3, "a word begins at the
+#: beginning of a line, after UNQUOTED whitespace, or after an operator".
+#:
+#: ⛔ THE SET IS THE SPEC'S, NOT AN APPROXIMATION (#15023 review, P1 and P2 — MEASURED).
+#: An earlier cut carried `{`, which is NOT a metacharacter: `_t=1{` ⏎ `#; … resolve …`
+#: glues to `_t=1{#; …` and bash RUNS the resolve (verified) while the pin called it a
+#: comment and dropped it — a FALSE PASS. The same cut OMITTED `)`, `<` and `>`: a genuine
+#: comment after a continued `)` was JOINED and red the pin — a false BLOCK (verified:
+#: `(echo hi)` ⏎ `#; echo D` prints only `hi`, so `D` never runs).
+_METACHAR_AFTER = (" ", "\t", "|", "&", ";", "(", ")", "<", ">")
+
+
+def _final_char_is_unquoted(pending: str) -> bool:
+    r"""True when `pending`'s LAST character sits outside quotes and is not escaped.
+
+    ⛔ "UNQUOTED" IS PART OF BASH'S RULE, AND A PLAIN `endswith` CANNOT SEE IT (#15023
+    review, P1 — MEASURED). Two spellings where bash RUNS the red-arm resolve while a
+    character-class test called it a comment (both verified in a real shell):
+
+        echo "x \
+        #"; bash …/auto-file-issue.sh resolve …   # ` ` is INSIDE an open dquote
+        _t=1\ \
+        #; bash …/auto-file-issue.sh resolve …     # ` ` is ESCAPED by the backslash
+
+    Tracks the two states the rule needs — an open `'`/`"` and a live `\` escape — and
+    answering "not unquoted" for anything it cannot settle keeps the decision on the
+    JOIN side, which can only over-RED (category B) rather than hide a resolve (A).
+    """
+    quote: str | None = None
+    escaped = False
+    final_unquoted = True
+    for idx, ch in enumerate(pending):
+        final = idx == len(pending) - 1
+        if escaped:
+            escaped = False
+            if final:
+                final_unquoted = False      # the final char was escaped by `\`
+            continue
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            if final:
+                final_unquoted = False      # inside, or closing, a single quote
+            continue
+        if quote == '"':
+            if ch == "\\":
+                escaped = True
+                if final:
+                    final_unquoted = False
+                continue
+            if ch == '"':
+                quote = None
+            if final:
+                final_unquoted = False
+            continue
+        if ch == "\\":
+            escaped = True
+            if final:
+                final_unquoted = False
+            continue
+        if ch in "'\"":
+            quote = ch
+            if final:
+                final_unquoted = False
+            continue
+        if final:
+            final_unquoted = True
+    return final_unquoted
 
 
 def _hash_begins_a_word(pending: str, line: str) -> bool:
@@ -344,7 +411,11 @@ def _hash_begins_a_word(pending: str, line: str) -> bool:
     """
     if not line.strip().startswith("#"):
         return False
-    return pending == "" or pending.endswith(_COMMENT_AFTER)
+    if pending == "":
+        return True                          # the `#` opens its own line
+    if not pending.endswith(_METACHAR_AFTER):
+        return False                         # mid-word: no comment, the line is CODE
+    return _final_char_is_unquoted(pending)   # "after UNQUOTED whitespace/or an operator"
 
 
 def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
@@ -3294,3 +3365,34 @@ class TestTheStepScanIsReadLikeBash:
         assert len(joined) == 2, (
             "a `#` after unquoted whitespace begins a word, so it IS a comment and must "
             "stay its own line — over-joining here would over-red a genuine comment")
+
+    @pytest.mark.parametrize("pending, label", [
+        ('echo "x ', "a space INSIDE an open double quote"),
+        ("_t=1{", "`{` — not a metacharacter (§2)"),
+        ("_t=1\\ ", "a space ESCAPED by a backslash"),
+    ])
+    def test_a_hash_after_a_NON_boundary_is_not_a_comment(self, pending, label):
+        r"""`#` begins a word only after UNQUOTED whitespace or an operator.
+
+        GNU Bash Reference Manual §2 lists the metacharacters — space, tab, newline,
+        `|`, `&`, `;`, `(`, `)`, `<`, `>` — so `{` is not one; and §3.1.3 says *unquoted*
+        whitespace, so neither a quoted nor a backslash-escaped space ends a word. In all
+        three cases bash RUNS the rest of the line (verified in a real shell), so treating
+        it as a comment drops a live red-arm resolve — a FALSE PASS.
+        """
+        joined = _step_logical_lines([pending + "\\", "#; resolve_ledger t"])
+        assert len(joined) == 1, (
+            f"{label}: bash reads the `#` mid-word, so the line is CODE and must be "
+            "joined — discarding it hides a resolve the shell really runs")
+        assert joined[0][1].endswith("#; resolve_ledger t")
+
+    @pytest.mark.parametrize("pending, label", [
+        ("echo hi ", "unquoted whitespace"),
+        ("(echo hi)", "`)` — a metacharacter"),
+    ])
+    def test_a_hash_after_a_REAL_boundary_is_a_comment(self, pending, label):
+        r"""The control: these DO begin a word, so the line is a comment (no over-RED)."""
+        joined = _step_logical_lines([pending + "\\", "#; resolve_ledger t"])
+        assert len(joined) == 2, (
+            f"{label}: a `#` after this begins a word, so it IS a comment and must stay "
+            "its own line — joining it would over-RED a genuine comment")
