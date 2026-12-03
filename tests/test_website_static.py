@@ -19582,10 +19582,16 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # on any of them" — a claim about the workflow that is UNTRUE (measured at
         # PR #15044's review: `export TARGET_CODE=$(curl … "$CANONICAL_PRODUCT_URL"
         # || true)` drives the step GREEN under `_run_step` and was refused by this
-        # opener). `local` is deliberately NOT admitted: a `run:` body is not a
-        # function, so `local` there aborts the step — it is refused later, by the
-        # EXECUTED guard check, with a message that is true.
-        r'(?:(?:export|readonly)[ \t]+|declare(?:[ \t]+-[A-Za-z]+)*[ \t]+)?'
+        # opener).
+        # ⛔ `local` IS ADMITTED TOO, deliberately (measured, review round 15). A
+        # `run:` body is not a function, so `local X=…` ABORTS the step under `-e`
+        # — a real defect in the body. Excluding it here did NOT produce a true
+        # message: the opener missed the line and the refusal claimed no
+        # assignment "NAMES the canonical URL", about a body in which it plainly
+        # is a whole argument, while the actual cause went unmentioned. Admitting
+        # it lets the EXECUTED guard check refuse the line and say why: the
+        # assignment cannot leave the step at 0.
+        r'(?:(?:export|readonly|local)[ \t]+|declare(?:[ \t]+-[A-Za-z]+)*[ \t]+)?'
         r'(?P<name>[A-Za-z_][A-Za-z0-9_]*)='
         # ⛔ AND THE COMMAND MAY OPEN WITH A COMMENT OR A NEWLINE. `X=$(  # note`
         # followed by a newline then `echo "$REF")` is legal bash that captures the
@@ -19852,7 +19858,16 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             # really DOES end the step (rc=1 under the step's own bindings). A
             # non-empty placeholder graded that guard unable-to-fail — the same
             # fail-OPEN in the computed half of the rule above.
-            if re.match(r"\$\(\s*curl\b", rhs):
+            # ⛔ AND THE QUOTING IS NOT PART OF THE VALUE (measured). `HOP="$(curl …)"`
+            # is the SAME assignment as the unquoted spelling — the very variant the
+            # anchor test accepts as a correct re-spelling of this line — and it was
+            # bound non-empty because the test only saw a rhs that STARTS with `$(`.
+            # Strip one matched pair of surrounding quotes first.
+            unquoted = rhs
+            if (len(unquoted) > 1 and unquoted[0] == unquoted[-1]
+                    and unquoted[0] in "\"'"):
+                unquoted = unquoted[1:-1]
+            if re.match(r"\$\(\s*curl\b", unquoted):
                 return ""
             return "stub-value"
 
@@ -19901,23 +19916,31 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
 
     #: curl options that CONSUME THE NEXT WORD as a value, so a reference there is
     #: a header / referer / output path — NOT the URL the request fetches.
-    #: ⚠️ A LEXICON, therefore never complete: an unknown option is treated as a
-    #: boolean flag, so a value-taking option this list does not name would let its
-    #: value pass as the URL. It is deliberately generous instead — the driven
-    #: bodies use only `-s -S -f --max-time -o -w --location`, and a false
-    #: classification here REFUSES (the safe direction) rather than selects.
+    #: ⚠️ A LEXICON, therefore never complete — and the residual is NOT symmetric.
+    #: A name listed here that in fact takes no value SKIPS a real URL argument, so
+    #: the line is REFUSED (the safe direction). A real value-taking option MISSING
+    #: from here is walked as a boolean, its value becomes a URL position, and the
+    #: line can be SELECTED over a body that fetches a different page — the UNSAFE
+    #: direction (measured: `-D`/`-C`/`-Q`/`--data-ascii`/`--unix-socket` each let
+    #: `-D "$REF" "$PRODUCT_PAGE_URL"` be SELECTED). The list is therefore kept
+    #: broad; it cannot be closed, because curl keeps growing options.
     _VALUE_LONG = frozenset({
         "--output", "--write-out", "--referer", "--header", "--user-agent",
         "--data", "--data-raw", "--data-binary", "--data-urlencode", "--json",
-        "--form", "--request", "--max-time", "--connect-timeout", "--retry",
+        "--data-ascii", "--form", "--form-string", "--request", "--max-time",
+        "--connect-timeout", "--retry",
         "--retry-delay", "--retry-max-time", "--cookie", "--cookie-jar",
         "--user", "--proxy", "--proxy-user", "--upload-file", "--cert",
-        "--cacert", "--capath", "--key", "--config", "--resolve",
-        "--connect-to", "--range", "--max-filesize", "--limit-rate",
+        "--cacert", "--capath", "--key", "--pubkey", "--config", "--resolve",
+        "--connect-to", "--range", "--continue-at", "--max-filesize",
+        "--limit-rate",
         "--speed-time", "--speed-limit", "--time-cond", "--url-query",
         "--oauth2-bearer", "--interface", "--local-port", "--dns-servers",
         "--trace", "--trace-ascii", "--stderr", "--output-dir", "--max-redirs",
         "--netrc-file", "--noproxy", "--proto", "--proto-redir",
+        "--unix-socket", "--doh-url", "--hsts", "--etag-save", "--mail-from",
+        "--keepalive-time", "--dump-header", "--quote", "--ftp-port",
+        "--telnet-option",
         "--proxy-header", "--socks4", "--socks4a", "--socks5",
         "--socks5-hostname", "--tls-max", "--ciphers", "--crlfile",
         "--pinnedpubkey", "--aws-sigv4", "--expect100-timeout",
@@ -19926,7 +19949,12 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     #: The SHORT forms of the same, walked one character at a time because curl
     #: clusters them and lets the value glue on (`-soFILE`, `-oFILE`, `-swFMT`) —
     #: the same rule the stub above applies to `o` and `w`.
-    _VALUE_SHORT = "oweHdXmAbcuxTFEKUrzYy"
+    #: (`-D`, `-C`, `-Q`, `-P`, `-t` are value-taking too and were MISSING, which
+    #: is the unsafe direction: measured, `-D "$REF" "$OTHER"` was SELECTED.)
+    #: The boolean short flags (`-s -S -f -L -k -i -I -v -g -N -n -p -q -R -j
+    #: -O -G -l -M -4 -6`) are deliberately absent — an unknown short char is
+    #: already treated as a boolean.
+    _VALUE_SHORT = "oweEHdXmAbcuxTFEKUrzYytDCQP"
 
     @classmethod
     def _inert(cls, char: str) -> str:
@@ -20367,6 +20395,23 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "the same request — is refused with a message claiming no assignment "
             "NAMES the canonical URL")
 
+        # ⛔ `local` IN A `run:` BODY IS A REAL DEFECT — a `run:` body is not a
+        # function, so it aborts the step under `-e` — and it must be refused FOR
+        # THAT REASON. Excluding `local` from the opener instead refused it with
+        # "no assignment NAMES the canonical URL", which is UNTRUE of a body where
+        # the reference plainly IS a whole argument, and it never mentioned the
+        # real cause (measured, review round 15).
+        local_line = f"{indent}local {name}={args}"
+        refused = ""
+        try:
+            self._status_read_span(body.replace(old, local_line))
+        except AssertionError as error:
+            refused = str(error)
+        assert "NAMES the canonical URL" not in refused, (
+            "a `local` declaration reads a whole canonical-URL argument and was "
+            "refused with the untrue 'NAMES the canonical URL' message — admit the "
+            f"declaration word and let the EXECUTED guard check say why: {refused!r}")
+
         # ⛔ THE URL PROPERTY ITSELF, PINNED — it had NO witness (measured, review
         # round 6): widening the reference to a bare substring left the class green
         # while a read fetching `…/other`, `…?x=1` or a DIFFERENT variable was
@@ -20453,6 +20498,17 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                  '"$PRODUCT_PAGE_URL" -e "$CANONICAL_PRODUCT_URL"'),
                 ("inside a `-H` header while another URL is fetched",
                  '"$PRODUCT_PAGE_URL" -H "Referer: $CANONICAL_PRODUCT_URL"'),
+                # ⛔ VALUE-TAKING OPTIONS ARE A LEXICON, SO THE MISSING ONES ARE
+                # THE UNSAFE DIRECTION — an unlisted option is walked as a boolean
+                # and then its VALUE looks like the positional URL (measured: `-D`,
+                # `--dump-header`, `-C`, `-Q`, `--data-ascii` and `--unix-socket`
+                # each let a read of `$PRODUCT_PAGE_URL` be SELECTED).
+                ("as `-D`'s value while another URL is fetched",
+                 '"$PRODUCT_PAGE_URL" -D "$CANONICAL_PRODUCT_URL"'),
+                ("as `--dump-header`'s value while another URL is fetched",
+                 '"$PRODUCT_PAGE_URL" --dump-header "$CANONICAL_PRODUCT_URL"'),
+                ("as `--unix-socket`'s value while another URL is fetched",
+                 '"$PRODUCT_PAGE_URL" --unix-socket "$CANONICAL_PRODUCT_URL"'),
                 ("inside a nested substitution",
                  '$(dirname "$CANONICAL_PRODUCT_URL")/other'),
                 ("single-quoted, so a shell never expands it",
@@ -20582,22 +20638,55 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 "workflow never has. Replay the step's literal and "
                 "command-substitution assignments")
 
+        # ⛔ AND THE QUOTING OF THAT ASSIGNMENT IS NOT PART OF ITS VALUE (measured,
+        # review round 15). `HOP="$(curl …)"` is the SAME assignment as the
+        # unquoted spelling — the very re-spelling the anchor test accepts as
+        # correct — but only the unquoted form was recognised, so the quoted one
+        # was bound non-empty and BOTH directions went wrong: `|| [ -n "$HOP" ]`
+        # graded unable-to-fail while the step exits 1, and `|| [ -z "$HOP" ]`
+        # refused while the step exits 0.
+        hop_line = next(line for line in body.splitlines()
+                        if line.strip().startswith("HOP=$("))
+        quoted_hop = hop_line.replace("HOP=$(", 'HOP="$(') + '"'
+        assert quoted_hop != hop_line
+        quoted_hop_body = body.replace(hop_line, quoted_hop)
+        assert quoted_hop_body != body
+        for label, guard, expected in (
+                ("a non-empty test", '|| [ -n "$HOP" ])', False),
+                ("an empty test", '|| [ -z "$HOP" ])', True)):
+            assert self._cannot_fail_under_e(
+                old.replace("|| true)", guard), quoted_hop_body) is expected, (
+                f"{label} over a QUOTED `$(curl …)` assignment: the quoting of the "
+                "assignment is not part of its value, so the quoted spelling is the "
+                "same empty result as the unquoted one — strip the quotes before "
+                "deciding the placeholder")
+
         # ⛔ …AND THE SPAN IS NOT EXECUTED IN THE CHECKOUT. It is a line lifted
         # from a workflow, so a literal redirect in it (`> out.html`) creates that
         # path wherever the process runs — measured: the witness below left an
         # untracked `preflight-guard-litter.html` at the WORKTREE ROOT, which a
         # lane's clean-tree check then reds on.
+        # ⛔ AND THE WITNESS CLEANS UP AFTER ITSELF (measured, review round 15):
+        # without the throwaway cwd it LEAVES that file behind, so the NEXT run —
+        # unmutated — reds on "already exists" and the tree stays dirty until
+        # someone deletes it by hand. A witness may fail; it may not poison the
+        # suite.
         litter = "preflight-guard-litter.html"
         litter_path = os.path.join(os.getcwd(), litter)
         assert not os.path.exists(litter_path), (
             f"{litter_path} already exists before the case runs — remove it, the "
             "witness below cannot distinguish this test's litter from a leftover")
-        self._cannot_fail_under_e(
-            old.replace("|| true)", f'> "{litter}" || true)'), body)
-        assert not os.path.exists(litter_path), (
-            "a driven status read that REDIRECTS ran in the checkout: the file it "
-            "writes lands in the worktree, so a lane's clean-tree check reds on "
-            "litter the test itself created. Run it with a throwaway cwd")
+        try:
+            self._cannot_fail_under_e(
+                old.replace("|| true)", f'> "{litter}" || true)'), body)
+            assert not os.path.exists(litter_path), (
+                "a driven status read that REDIRECTS ran in the checkout: the file "
+                "it writes lands in the worktree, so a lane's clean-tree check "
+                "reds on litter the test itself created. Run it with a throwaway "
+                "cwd")
+        finally:
+            if os.path.exists(litter_path):
+                os.unlink(litter_path)
 
         # ⛔ A `#` COMMENT INSIDE THE SUBSTITUTION IS PART OF A CORRECT LINE, and the
         # scan must skip it: a `)` inside a comment otherwise CLOSES the substitution.
