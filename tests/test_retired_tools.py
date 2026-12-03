@@ -271,11 +271,19 @@ class TestWarning:
         assert r2.structured_content == {"who": "two"}
 
     def test_transform_prefers_a_live_tool_over_a_shim(self):
-        """If a name is live again, the live tool wins — the shim is a fallback."""
+        """If a name is live again, the live tool wins — the shim is a fallback.
+
+        ⛔ The live example was `tortoise_query` until #11609 lane P12 ARCHIVED it: the
+        test then read `.meta` off a `None` (`get_tool` no longer resolves an archived
+        name), which is the honest failure — an archived name is served by NEITHER path,
+        so it cannot demonstrate "live wins". `tortoise_graph_overview` is a live
+        container every wave of this epic keeps.
+        """
         s1 = RETIRED_BY_NAME["tortoise_list_tags"]
+        LIVE = "tortoise_graph_overview"
 
         async def _check():
-            live = await ms.mcp.get_tool("tortoise_query")
+            live = await ms.mcp.get_tool(LIVE)
             marker = ((live.meta or {}).get("tortoise") or {}).get("retired")
             assert marker is None, "a live tool was served as retired"
 
@@ -285,11 +293,11 @@ class TestWarning:
                 return None
 
             assert await transform.get_tool(s1.name, _none) == "sentinel-shim"
-            assert await transform.get_tool("tortoise_query", _none) is None
+            assert await transform.get_tool(LIVE, _none) is None
 
-            kept = [type("T", (), {"name": n}) for n in ("tortoise_query", s1.name)]
+            kept = [type("T", (), {"name": n}) for n in (LIVE, s1.name)]
             filtered = {t.name for t in await transform.list_tools(kept)}
-            assert filtered == {"tortoise_query"}
+            assert filtered == {LIVE}
 
         asyncio.run(_check())
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """#14911 — classify EVERY NAND operator the after runs wrote. Nothing sampled.
 
-Three-way classification, fixed before the labels were applied:
+Four-way classification, fixed before the labels were applied:
 
   (a) `stated_alternative` — the text poses the two statements as alternatives or as
       a negation of one another: one side asserts a proposition, the other denies it
@@ -19,6 +19,29 @@ Three-way classification, fixed before the labels were applied:
         `qualification` — one side weakens or caveats the other's certainty, which is a
                           MITIGATES-or-standing relation, NOT a refutation of its truth
         `unrelated`     — no logical relation: independent facts that share vocabulary
+
+  (d) `constraint_derived` (#14924) — valid because the DECLARED CONSTRAINT set makes
+      both unsatisfiable, which is neither a stated alternative nor a pair of options.
+      *"fund A takes 60 % of the budget"* / *"fund B takes 70 %"* is a correct NAND that
+      (c) filed as spurious, so `nand_precision >= 0.90` could not be quoted as a target
+      over a population in which the right answer scored zero.
+
+      ⚠️ **DECLARED RESIDUAL — the layered eval's `nand_precision` cannot credit (d)
+      yet, and this change does not claim it does.** That scorer builds its population
+      from the graph read-back, and a NAND operator deliberately carries no constraint
+      marker there (the label is the dedupe key, so a constraint label would split one
+      operator in two). So (d) is scorable from THIS audit, which reads the writer's
+      decision record, and not from the live graph. Crediting the bar needs either a
+      constraint marker the read-back can see, or a join of this audit's classification
+      into the scored population. ⛔ A widened `in ("a","b","d")` in the scorer would be
+      INERT without that, and was measured as such: no corpus ground-truth block can
+      express a (d) cell, because (d) is decided per OPERATOR, not per role PAIR.
+
+      ⛔ **A (d) row MUST record which constraint**, and the id is read from the
+      operator's STRUCTURED `constraint` record — never by scanning the evidence prose,
+      which would score prose quality rather than whether a rule was applied. A row
+      carrying a constraint record with no id is `unclassified`, not (d): an unnamed
+      constraint is an assertion, not evidence.
 
 HOW A ROW IS CLASSIFIED, and why that is mechanical rather than editorial. Each tier
 is a small cast of statement ROLES (the palette tier has RED_BELIEF, RED_REFUTE,
@@ -177,6 +200,13 @@ ROLES: dict[str, list[tuple[str, list[tuple[str, ...]]]]] = {
 A = "a"
 B = "b"
 C = "c"
+#: #14924 — the class the taxonomy was MISSING, and the reason `nand_precision >= 0.90`
+#: could not be quoted as a target: a correct constraint-derived NAND (one budget that
+#: cannot be spent twice) is neither a stated alternative nor a pair of options, so the
+#: right answer scored as `c: spurious`. Class (d) is valid only when the operator
+#: RECORDS WHICH constraint made it true; a row that claims (d) without an id is
+#: `unclassified`, never (d) — an unidentified constraint is an assertion, not evidence.
+D = "d"
 
 MATRIX: dict[str, dict[tuple[str, str], tuple[str, str, str]]] = {
     "T-nand": {
@@ -497,8 +527,10 @@ MATRIX: dict[str, dict[tuple[str, str], tuple[str, str, str]]] = {
 }
 
 CLASS_NAMES = {A: "a: stated alternative", B: "b: options of one decision",
-               C: "c: spurious"}
-CLASS_LABELS = {A: "stated_alternative", B: "options_of_one_decision", C: "spurious"}
+               C: "c: spurious",
+               D: "d: constraint-derived incompatibility"}
+CLASS_LABELS = {A: "stated_alternative", B: "options_of_one_decision", C: "spurious",
+                D: "constraint_derived"}
 
 
 def role_of(tier: str, text: str) -> str | None:
@@ -510,7 +542,40 @@ def role_of(tier: str, text: str) -> str | None:
     return None
 
 
+def constraint_class(row: dict) -> dict | None:
+    """The (d) verdict, or ``None`` when the row carries no constraint record.
+
+    ⛔ Read from the STRUCTURED field the writer puts on the decision record, never
+    from the evidence prose: a class that is inferred by scanning text for the word
+    "constraint" scores prose quality, not whether a rule was applied.
+
+    A record with no id is NOT class (d) — the class is defined as *"must record WHICH
+    constraint"*, so an unnamed one is `unclassified`, which is what makes the bar
+    unable to reward a claim it cannot check.
+    """
+    record = row.get("constraint")
+    if not isinstance(record, dict):
+        return None
+    cid = str(record.get("constraint") or "").strip()
+    if not cid:
+        return {"class": "unclassified", "subtype": "constraint-unnamed", "why": (
+            "the operator carries a constraint record with no id — class (d) is "
+            "defined as recording WHICH constraint, so an unnamed one cannot be "
+            "scored as valid"), "roles": []}
+    expression = str(record.get("expression") or "").strip()
+    return {"class": D, "subtype": str(record.get("kind") or "constraint"),
+            "why": (f"the declared constraint {cid!r} makes both impossible together"
+                    + (f": {expression}" if expression else "")),
+            "roles": [], "constraint": cid}
+
+
 def classify(row: dict) -> dict:
+    # ⛔ BEFORE the role matrix: a constraint-derived NAND is valid on its own terms,
+    # and several of its pairs would otherwise land in the matrix's `c` cells because
+    # their wording looks like two options of one decision.
+    by_constraint = constraint_class(row)
+    if by_constraint is not None:
+        return by_constraint
     tier = row["tier"]
     ra, rb = role_of(tier, row["a"]), role_of(tier, row["b"])
     if ra is None or rb is None:
@@ -525,6 +590,32 @@ def classify(row: dict) -> dict:
                 "roles": [ra, rb]}
     klass, subtype, why = cell
     return {"class": klass, "subtype": subtype, "why": why, "roles": [ra, rb]}
+
+
+
+def tally_of(rows: list[dict], pred) -> dict:
+    """The aggregate for a row predicate — (d) included, and reconciling.
+
+    ⛔ `(d)` IS CORRECT. Adding the class without adding it here was this change's own
+    failure reproduced one level up: the row was counted in `total` and in NO class
+    column, so the aggregate stopped reconciling (`total != a+b+c+d+unclassified`) and a
+    CORRECT constraint-derived NAND still scored zero — the defect class (d) exists to
+    fix, surviving inside the report. Module level so a test can drive it.
+    """
+    counts = Counter()
+    for row in rows:
+        if not pred(row):
+            continue
+        counts[row["class"]] += 1
+    total = sum(counts.values())
+    correct = counts[A] + counts[B] + counts[D]
+    return {
+        "total": total,
+        "a": counts[A], "b": counts[B], "c": counts[C], "d": counts[D],
+        "unclassified": counts["unclassified"],
+        "correct": correct,
+        "precision": round(correct / total, 4) if total else None,
+    }
 
 
 def main(argv: list[str]) -> int:
@@ -557,19 +648,25 @@ def main(argv: list[str]) -> int:
         return 1
 
     def tally(pred) -> dict:
-        counts = Counter()
-        for row in rows:
-            if not pred(row):
-                continue
-            counts[row["class"]] += 1
-        total = sum(counts.values())
-        return {
-            "total": total,
-            "a": counts[A], "b": counts[B], "c": counts[C],
-            "unclassified": counts["unclassified"],
-            "correct": counts[A] + counts[B],
-            "precision": round((counts[A] + counts[B]) / total, 4) if total else None,
-        }
+        return tally_of(rows, pred)
+
+    # ⛔ A published precision that does not reconcile with its own class columns is how
+    # a class can be added and silently not credited.
+    _blocks = [("overall", tally(lambda r: True))]
+    _blocks += [(f"run {run}", block) for run, block in
+                ((r, tally(lambda x, r=r: x["run"] == r))
+                 for r in sorted({x["run"] for x in rows}))]
+    _blocks += [(f"population {source}", block) for source, block in
+                ((s, tally(lambda x, s=s: x["source"] == s))
+                 for s in sorted({x["source"] for x in rows}))]
+    for label, block in _blocks:
+        parts = (block["a"] + block["b"] + block["c"] + block["d"]
+                 + block["unclassified"])
+        if parts != block["total"]:
+            raise SystemExit(
+                f"{label}: class counts {parts} do not reconcile with total "
+                f"{block['total']} — a class is being counted somewhere it is not "
+                "reported")
 
     by_run = {run: tally(lambda r, run=run: r["run"] == run) for run in
               sorted({r["run"] for r in rows})}
@@ -583,10 +680,14 @@ def main(argv: list[str]) -> int:
                                  r["run"] == run and r["tier"] == tier
                                  and r["profile"] == profile)})
     by_subtype = Counter(r["subtype"] for r in rows if r["class"] == C)
+    # which constraints are actually doing the work — the (d) population, by id, so a
+    # reader can see whether one rule accounts for all of it.
+    by_constraint = Counter(r.get("constraint") or "unnamed"
+                            for r in rows if r["class"] == D)
 
     report = {
         "issue": 14911,
-        "about": ("three-way classification of EVERY NAND operator the two after runs wrote "
+        "about": ("four-way classification of EVERY NAND operator the two after runs wrote "
                   "— nothing sampled. Derived from nand-operators.json; the class comes from a "
                   "declared role matrix (see classify_nand.py), not from prose."),
         "classes": CLASS_NAMES,
@@ -602,7 +703,11 @@ def main(argv: list[str]) -> int:
 
     overall = report["overall"]
     lines = [
-        "# Every NAND operator the two after runs wrote — three-way classification",
+        "# Every NAND operator the two after runs wrote — four-way classification",
+        "",
+        "Constraint-derived (d) rows by declared constraint: "
+        + (", ".join(f"`{k}` {v}" for k, v in by_constraint.most_common())
+           or "none"),
         "",
         "Generated by `classify_nand.py` from `nand-operators.json` (which is generated by",
         "`enumerate_nand.py` from the committed artifacts of",
@@ -612,6 +717,7 @@ def main(argv: list[str]) -> int:
         f"(a) stated alternative **{overall['a']}**, "
         f"(b) options of one decision **{overall['b']}**, "
         f"(c) spurious **{overall['c']}**, "
+        f"(d) constraint-derived **{overall.get('d', 0)}**, "
         f"unclassified **{overall['unclassified']}**. "
         f"NAND precision over this population: **{overall['precision']}**.",
         "",
@@ -620,20 +726,22 @@ def main(argv: list[str]) -> int:
         "| (a) stated alternative | the text poses them as alternatives or as a negation — a NAND is correct |",
         "| (b) options of one decision | mutually exclusive values of one decision (ONTOLOGY §8 `mutuallyExclusive`); C(k,2) correct NANDs |",
         "| (c) spurious | neither — subtype names what it actually is |",
+        "| (d) constraint-derived | the DECLARED constraint set makes both "
+        "unsatisfiable; the row names which constraint (#14924) |",
         "",
         "## Per run",
         "",
-        "| run | rows | (a) | (b) | (c) | precision |",
-        "|---|---|---|---|---|---|",
+        "| run | rows | (a) | (b) | (c) | (d) | precision |",
+        "|---|---|---|---|---|---|---|",
     ]
     for run, row in report["by_run"].items():
         lines.append(f"| {run} | {row['total']} | {row['a']} | {row['b']} | "
-                     f"{row['c']} | {row['precision']} |")
+                     f"{row['c']} | {row.get('d', 0)} | {row['precision']} |")
     lines += ["", "## By population (which write path minted it)", "",
-              "| population | rows | (a) | (b) | (c) | precision |", "|---|---|---|---|---|---|"]
+              "| population | rows | (a) | (b) | (c) | (d) | precision |", "|---|---|---|---|---|---|---|"]
     for source, row in report["by_source"].items():
         lines.append(f"| {source} | {row['total']} | {row['a']} | {row['b']} | "
-                     f"{row['c']} | {row['precision']} |")
+                     f"{row['c']} | {row.get('d', 0)} | {row['precision']} |")
     lines += ["", "`dispatch` = the stage-3 NAND arm — the population "
                   "`stats.nand_contradictions` counts (the 44 / 50 the re-run reports). "
                   "`graph_only` = NAND operator points the read-back holds that no dispatch "
@@ -642,11 +750,11 @@ def main(argv: list[str]) -> int:
     for subtype, count in by_subtype.most_common():
         lines.append(f"| {subtype} | {count} |")
     lines += ["", "## Per tier and profile", "",
-              "| run | tier | profile | rows | (a) | (b) | (c) | precision |",
-              "|---|---|---|---|---|---|---|---|"]
+              "| run | tier | profile | rows | (a) | (b) | (c) | (d) | precision |",
+              "|---|---|---|---|---|---|---|---|---|"]
     for row in per_tier:
         lines.append(f"| {row['run']} | {row['tier']} | {row['profile']} | {row['total']} | "
-                     f"{row['a']} | {row['b']} | {row['c']} | {row['precision']} |")
+                     f"{row['a']} | {row['b']} | {row['c']} | {row.get('d', 0)} | {row['precision']} |")
     lines += ["", "## The rows", ""]
     current = None
     for row in rows:
@@ -700,10 +808,11 @@ def main(argv: list[str]) -> int:
         TABLE.write_text(table_text)
 
     print(f"rows={overall['total']} a={overall['a']} b={overall['b']} c={overall['c']} "
-          f"unclassified={overall['unclassified']} precision={overall['precision']}")
+          f"d={overall.get('d', 0)} unclassified={overall['unclassified']} "
+          f"precision={overall['precision']}")
     for source, row in report["by_source"].items():
         print(f"  {source}: rows={row['total']} a={row['a']} b={row['b']} c={row['c']} "
-              f"precision={row['precision']}")
+              f"d={row.get('d', 0)} precision={row['precision']}")
     return 0
 
 

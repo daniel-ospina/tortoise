@@ -51984,7 +51984,17 @@ async def backups_status(request: Request):
         "lock": lock_block,
         "per_team": watcher_status.get("per_team", {}),
         "no_teams": watcher_status.get("no_teams", False),
-        "unknown": watcher_status.get("unknown", False),
+        # #14981 review P3 (round 11): the default was `False`, which conflated
+        # "classified, and nothing is unknown" with "has not classified at all".
+        # `_last_status` starts as `{}` (backup_watcher.py — the loop waits 60 s
+        # before its first poll), and an EMPTY status published
+        # `unknown: false` beside `per_team: {}`, so the DR driver's scope gate
+        # (four refusal clauses, all passing) reported
+        # `CONFIRMED — 0 org(s) outside the sweep's eligible set` — a VERIFIED
+        # claim about a classification this run never read. An absent
+        # classification is `unknown`; only a status that CARRIES the
+        # classification surface (a poll that ran) may default to `False`.
+        "unknown": watcher_status.get("unknown", not watcher_status),
         "last_sweep": last_sweep,
         "last_drill": last_drill,
         "watcher": {
@@ -51992,6 +52002,16 @@ async def backups_status(request: Request):
             "last_poll_at": hb.get("last_poll_at"),
             "age_minutes": watcher_age_min,
             "r2_ok": hb.get("r2_ok"),
+            # #14984 (raised by PR #14985's review): whether the LAST poll's
+            # eligibility read was DEGRADED, i.e. whether `per_team` above came
+            # from this poll's census or from the producer's last-known-good
+            # set (`backup_watcher._eligible_set` catches every exception and
+            # returns `_known_eligible`). Read from `_last_status` — the SAME
+            # object `per_team` comes from — because a liveness check alone
+            # cannot see it: a degraded poll still completes and keeps
+            # `last_poll_at` fresh. Published so the DR driver's scope gate can
+            # require it instead of trusting a cached classification (#14981).
+            "eligible_degraded": watcher_status.get("eligible_degraded"),
         },
         "driver": {"last_heartbeat_at": driver_hb.get("ran_at"), "age_minutes": driver_age_min},
         # #3944: the analytics heartbeat the external DR driver reads to detect
@@ -55823,7 +55843,7 @@ app.mount("/mcp", mcp_http_app)
 # ── the `list_sessions` MATCH-level WHERE, in ONE place ────────────────────
 #
 # ⛔ DEFINED AT THE END OF THE MODULE ON PURPOSE. `hosted_api.py` is cited by
-# ABSOLUTE line number from 211 tracked files (493 distinct
+# ABSOLUTE line number from 212 tracked files (494 distinct
 # ``hosted_api.py:<line>`` targets), so a definition inserted next to its only
 # caller would shift every cite below it. Python resolves the name at CALL time,
 # so `list_sessions` can call a function defined after it — the same reason

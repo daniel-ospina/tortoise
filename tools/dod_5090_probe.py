@@ -131,9 +131,9 @@ hand `entity_type` to the vector leg — **derived from
 `tool_registry.TOOL_REGISTRY` AND the handlers' own bodies (an AST scan of
 `tortoise/mcp_server.py`), not listed here**, so the consequence tracks the
 surface instead of a copy of it. ⛔ Both sources are load-bearing and neither is
-redundant: the registry binding alone names one tool where the surface has two
-(`tortoise_query` binds `paginated_query` yet forwards a `text=` argument into the
-same method).
+redundant: the registry binding alone names one tool where the surface has two —
+`tortoise_update_point` and `tortoise_update_entity` both bind `update_knowledge`,
+and the handler scan is what separates them.
 
 ⛔ `surface_consequence["requested_not_performed"]` is `True` because this
 instrument **reports**; the removal is an MCP/SDK surface change and needs the
@@ -8891,9 +8891,9 @@ def vector_leg_surface() -> list[dict]:
     this function without an edit, and one retired here cannot linger as a
     claim about a surface that no longer exists.
 
-    The binding is `sdk_method`, not the tool NAME: `tortoise_search` and
-    `tortoise_query` are two MCP tools, and neither a name match nor a
-    `sdk_method`-only filter names both (see the ⛔ paragraph below).
+    The binding is `sdk_method`, not the tool NAME: `tortoise_get_point` and
+    `tortoise_get_operator` are two MCP tools sharing one method, and neither a
+    name match nor an `sdk_method`-only filter names both (see ⛔ below).
 
     `takes_entity_type` is read from the SDK method's SIGNATURE — a fact, not a
     prose sniff on a description. ⛔ It is a fact about the METHOD, not about a
@@ -8905,8 +8905,9 @@ def vector_leg_surface() -> list[dict]:
     stopped-forwarding handler, which it does not and cannot).
 
     ⛔ A `sdk_method` filter ALONE IS INCOMPLETE, and incompleteness here is a
-    false claim rather than an omission: `tortoise_query`'s registry binding is
-    `paginated_query` (its structural arm), yet its MCP handler forwards a
+    false claim rather than an omission: the ARCHIVED `tortoise_query`'s registry binding
+    WAS `paginated_query` (its structural arm; the row is gone — the handler is frozen at
+    `archive/mcp-tools/b12-last-three/tortoise_query.py`), yet it forwarded a
     `text=` argument to `tortoise_fts_query(entity_type=…)`. A census built on
     the binding would therefore name ONE tool where the surface has two. So the
     handler body is AST-scanned for a `tortoise_fts_query` call that passes

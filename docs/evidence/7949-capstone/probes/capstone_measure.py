@@ -67,8 +67,8 @@ claim nothing supports. **The seam has since LANDED (#9116), so this module no
 longer reports them as unobservable-by-construction.** Pre-seam, ``capture_session``'s
 receipt could not carry them and the failure was ONE LAYER UP from where it was
 first attributed: ``extract_session_v2`` built the surfaces
-(``result["classify_later"]`` at ``tortoise/extractor_v2.py:16561-16567`` and
-``result["vet"]`` at ``:16571-16575``) while the meta fold dropped them with
+(``result["classify_later"]`` at ``tortoise/extractor_v2.py:16631-16637`` and
+``result["vet"]`` at ``:16641-16645``) while the meta fold dropped them with
 ``"stats": out.get("stats") or {}``. The fold now calls
 ``_capture_stats_with_step_witness`` (``tortoise/sdk.py:22368``), which copies each
 stage's own counts onto ``stats["step_witness"]`` and drops no candidate text — so
@@ -1843,10 +1843,10 @@ _IDLE_CITES: dict[str, str] = {
         "The extractor emits exactly this shape when the flag is ON and the list "
         "the VET pass would have worked on is empty: `vet_enabled` is computed "
         "BEFORE the `if not edus:` early return that emits {'enabled': "
-        "vet_enabled, 's2': {}, 'union': {}} (tortoise/extractor_v2.py:15293, the "
-        "flag; :15297, the early return; :15328, its vet surface), and each VET "
-        "pass is gated on the LIST — `if vet_enabled and embed_list:` (:19102), "
-        "`if vet_enabled and complete_list:` (:15877) — so "
+        "vet_enabled, 's2': {}, 'union': {}} (tortoise/extractor_v2.py:15352, the "
+        "flag; :15356, the early return; :15387, its vet surface), and each VET "
+        "pass is gated on the LIST — `if vet_enabled and embed_list:` (:19172), "
+        "`if vet_enabled and complete_list:` (:15936) — so "
         "a block that says enabled=true proves the FLAG, never that the pass "
         "ran. A FAILED vet pass leaves the same empty stats (`_run_vet_pass` "
         "returns {} on its fail-open path, :15012 and :15015)."
@@ -1854,16 +1854,16 @@ _IDLE_CITES: dict[str, str] = {
     "classify_later": (
         "The extractor emits exactly this shape when the flag is ON and the "
         "CLASSIFY pass had nothing to work on: `classify_later` is computed at "
-        "tortoise/extractor_v2.py:15262 (and set False when its classifier cannot "
-        "be constructed, :15287), the `if not edus:` early return emits "
+        "tortoise/extractor_v2.py:15321 (and set False when its classifier cannot "
+        "be constructed, :15346), the `if not edus:` early return emits "
         "{'enabled': classify_later, 's2': {}, 'union': {}, "
-        "'restamp_overrides': 0, 'slot_rekeys': 0} (:15324-15327), and each "
+        "'restamp_overrides': 0, 'slot_rekeys': 0} (:15383-15386), and each "
         "classify pass is gated on the LIST and then on a NON-EMPTY item set — "
-        "`if classify_later and embed_list:` (:15746) around `if items:` "
-        "(:15749), `if classify_later and complete_list:` (:15892) around "
-        "`if items:` (:15902) — so a block that says enabled=true proves the "
+        "`if classify_later and embed_list:` (:15805) around `if items:` "
+        "(:15808), `if classify_later and complete_list:` (:15951) around "
+        "`if items:` (:15961) — so a block that says enabled=true proves the "
         "FLAG, never that the pass ran. A FAILED classify pass leaves the same "
-        "empty stats (its fail-open `except` at :15762 / :15913)."
+        "empty stats (its fail-open `except` at :15821 / :15972)."
     ),
 }
 
@@ -1875,18 +1875,18 @@ def _pass_ran(block: dict) -> bool | None:
     where the two were confused. ``extract_session_v2`` emits ``result["vet"]``
     and ``result["classify_later"]`` UNCONDITIONALLY — on the flag-OFF arm and on
     the early-return path the block is ``{"enabled": False, "s2": {}, "union":
-    {}}`` (:15324-15327, :15328, :16561-16567, :16571-16575) — so an acceptance test of "a non-empty dict"
+    {}}`` (:15383-15386, :15387, :16631-16637, :16641-16645) — so an acceptance test of "a non-empty dict"
     reports S2.2/S2.3 WITNESSED on a run measured with the flags OFF, printing
     ``enabled=false, s2={}`` beside the word WITNESSED.
 
     ⛔ AND THE FLAG ALONE IS NOT ACTIVITY, which is the sharper half and the one
     this rule got wrong first. ``enabled`` is the FLAG value, computed BEFORE the
-    pass is reached: ``vet_enabled`` is set at ``extractor_v2.py:15293`` and
-    ``edus = _edus_from_conversation(...)`` follows at ``:15296``, whose
-    ``if not edus:`` early return (``:15297``) emits literally ``"vet": {"enabled":
-    vet_enabled, "s2": {}, "union": {}}`` (``:15328``) — with the flag ON. The
+    pass is reached: ``vet_enabled`` is set at ``extractor_v2.py:15352`` and
+    ``edus = _edus_from_conversation(...)`` follows at ``:15355``, whose
+    ``if not edus:`` early return (``:15356``) emits literally ``"vet": {"enabled":
+    vet_enabled, "s2": {}, "union": {}}`` (``:15387``) — with the flag ON. The
     passes themselves are gated on the LIST, not the flag: ``if vet_enabled and
-    embed_list:`` (``:19102``) and ``if vet_enabled and complete_list:`` (``:15877``).
+    embed_list:`` (``:19172``) and ``if vet_enabled and complete_list:`` (``:15936``).
     So a session whose conversation produced no list emits
     ``enabled: True`` with empty counters and no pass ever ran; so does a pass
     that FAILED, because ``_run_vet_pass`` returns ``{}`` stats on its fail-open
@@ -1894,7 +1894,7 @@ def _pass_ran(block: dict) -> bool | None:
     proves the flag was read, never that the pass did anything.
 
     ⛔ The VET lines above are the VET pass's, not the rule's: the CLASSIFY pass
-    is different code (``classify_later`` at `:15262`, its own early-return
+    is different code (``classify_later`` at `:15321`, its own early-return
     block, its ``if classify_later and …`` gates around ``if items:``, its own
     fail-open ``except``), so the rule is stated pass-agnostically here and the
     CITES a reader gets are raised per surface from ``_IDLE_CITES`` — never one

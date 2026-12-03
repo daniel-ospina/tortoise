@@ -3819,13 +3819,46 @@ class TestProductRootMarkerContract:
         assert canon.group(1) == "https://premiselabs.co/tortoise", (
             f"CANONICAL_PRODUCT_URL is {canon.group(1)!r}, not the company "
             "product URL the tortoise host 301s onto (#11762)")
-        fetch = next(
-            (ln for ln in body_flat.splitlines() if '-o "$ROOT_MARKER_FILE"' in ln),
-            None)
-        assert fetch is not None, (
-            'the `Host preflight` step no longer writes $ROOT_MARKER_FILE, so '
-            'there is no body for the marker check to grep')
-        assert '"$CANONICAL_PRODUCT_URL"' in fetch, (
+        # ⛔ THE FLAG'S SPELLING IS NOT THE CONTRACT (measured, PR #15018 review):
+        # requiring the literal `-o "$ROOT_MARKER_FILE"` redded the FUSED short
+        # form `-o"$ROOT_MARKER_FILE"` — the identical argv to curl — with a
+        # message claiming the step "no longer writes $ROOT_MARKER_FILE", which is
+        # false. Grade the fetch's TARGET, tolerating the space (and the quotes)
+        # between the flag and the value, in either fused or separated spelling.
+        # ⛔ THE FLAG'S SPELLING IS NOT THE CONTRACT, THE TARGET IS. Requiring the
+        # literal `-o "$VAR"` redded, in turn: the fused form `-o"$VAR"`, the long
+        # form `--output="$VAR"`, and the CLUSTERED `-so"$VAR"` (all the identical
+        # argv to curl — measured) — each with a message claiming the step "no
+        # longer writes $ROOT_MARKER_FILE", which was false every time. So the pin
+        # grades the TARGET: a CURL line whose `-o`-family flag (short, clustered,
+        # or long) is followed by the marker file, glued or spaced.
+        # ⛔ EXACTLY ONE WRITER, and it is the canonical fetch (measured, PR #15018
+        # review round 5). Every OTHER pin in this class counts its writers
+        # (`TARGET_CODE`, `HOP_CODE`, `HOP_LOC`, `C`, `P`, `T`, `$GITHUB_ENV`); this
+        # one took the FIRST match and asserted nothing about the count, so a
+        # SECOND `-o`-family write of the marker file was invisible:
+        #     curl ... -o "$ROOT_MARKER_FILE" -w '%{http_code}' \
+        #          https://mirror.example/product.html || true
+        # inserted BEFORE the grep left all 16 pins green, and the grep then reads
+        # the DECOY's body — so a deploy whose product page answers 200 WITHOUT the
+        # marker greens whenever the decoy host serves one. That is the #8605 false
+        # PASS this whole step exists to retire, and it predates this PR (the same
+        # mutation is green against the merged ladder).
+        writer_pat = re.compile(
+            r'(?:--output|-[A-Za-z]*o)\s*=?\s*"?\$\{?ROOT_MARKER_FILE\}?"?')
+        writers = [
+            ln for ln in body_flat.splitlines() if "curl" in ln and writer_pat.search(ln)
+        ]
+        assert len(writers) == 1, (
+            f"the `Host preflight` step writes $ROOT_MARKER_FILE on {len(writers)} "
+            f"`curl` lines ({[w.strip() for w in writers]}); it needs exactly ONE — "
+            "the product-URL fetch the marker check is about. A second writer is a "
+            "DECOY: the grep then reads whatever that one fetched, so a deploy whose "
+            "product page answers 200 without the marker still greens (#8605), and "
+            "measured, inserting one before the grep left every pin in this class "
+            "green.")
+        fetch = writers[0]
+        assert re.search(r'"?\$\{?CANONICAL_PRODUCT_URL\}?"?', fetch), (
             "the marker body is fetched from somewhere other than "
             f"$CANONICAL_PRODUCT_URL: {fetch.strip()!r}. A half-revert to the "
             "tortoise host's own root greps a 301's EMPTY body and warns past "
@@ -18995,30 +19028,93 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     """
 
     CURL_STUB = """#!/usr/bin/env bash
-    # Answer from $STUB_FILE (`<url> <code> <location|->`) and log every probe.
+    # Answer from $STUB_FILE (`<url> <code> <location|-> <marker|plain>`), log every probe.
     # An unstubbed URL is a HARNESS error: a step that starts fetching somewhere
     # else must not be graded green by a stub that guessed.
+    #
+    # ⛔ THE FLAGS ARE PARSED THE WAY CURL PARSES THEM, not positionally. A first
+    # cut matched only `-w`/`-o` and took the LAST argument as the URL, which
+    # FALSELY REDDED two `curl` spellings that are the same request:
+    # `--output/--write-out` (the long forms) and options written AFTER the URL.
+    # Both are ordinary rewrites a reviewer called the kind of false RED that
+    # gets a pin deleted, so the shape these bodies use is not the shape graded:
+    # short or long, `=`-joined or space-separated, in any order, with the URL
+    # recognised by its scheme and required to be present.
     args=("$@")
-    fmt=""; out=""; i=0
+    fmt=""; out=""; url=""; i=0
     while [ "$i" -lt "${#args[@]}" ]; do
-      case "${args[$i]}" in
-        -w) i=$((i + 1)); fmt="${args[$i]}" ;;
-        -o) i=$((i + 1)); out="${args[$i]}" ;;
+      a="${args[$i]}"
+      case "$a" in
+        --write-out) i=$((i + 1)); fmt="${args[$i]}" ;;
+        --write-out=*) fmt="${a#*=}" ;;
+        --output) i=$((i + 1)); out="${args[$i]}" ;;
+        --output=*) out="${a#*=}" ;;
+        # Any other LONG flag is not modelled (and must NOT be walked as a
+        # cluster: `--location` would hand its own `o` the rest of the word).
+        --*) ;;
+        # ⛔ SHORT FLAGS, ONE CHARACTER AT A TIME. curl lets them be CLUSTERED and
+        # lets a value-taking flag glue its value on (`-so FILE`, `-soFILE`,
+        # `-sSLo FILE`, `-sw FMT`; measured with curl 8.5.0: all three write the
+        # file / print the code). Matching only the bare `-o`/`-w` redded
+        # `-so"$ROOT_MARKER_FILE"` — a correct line, 3 failed — and matching
+        # `-o?*` alone still missed the cluster. So walk the cluster: `o` and `w`
+        # take the remainder of the word as their value, or the next argument
+        # when the word ends there.
+        -?*)
+          rest="${a#-}"
+          while [ -n "$rest" ]; do
+            ch="${rest%"${rest#?}"}"
+            rest="${rest#?}"
+            case "$ch" in
+              o)
+                if [ -n "$rest" ]; then out="$rest"; rest=""
+                else i=$((i + 1)); out="${args[$i]}"; fi ;;
+              w)
+                if [ -n "$rest" ]; then fmt="$rest"; rest=""
+                else i=$((i + 1)); fmt="${args[$i]}"; fi ;;
+            esac
+          done ;;
+        # ⛔ FUSED SHORT FORMS. `-o"$FILE"` and `-w'%{http_code}'` are the SAME
+        # argv as the space-separated spellings (curl accepts the value glued to
+        # the flag), and this stub used to fall through them — so the marker file
+        # was never written and a HEALTHY deploy redded (measured: 3 failed). That
+        # is the false-RED class this class exists to remove, so it is parsed.
+        -o?*) out="${a#-o}" ;;
+        -w?*) fmt="${a#-w}" ;;
+        http://*|https://*) url="$a" ;;
       esac
       i=$((i + 1))
     done
-    url="${args[$((${#args[@]} - 1))]}"
+    if [ -z "$url" ]; then
+      echo "harness-error: no URL argument" >&2
+      exit 98
+    fi
     printf '%s\\n' "$url" >> "$PROBE_LOG"
-    code=""; loc=""
-    while read -r u c l; do
-      if [ "$u" = "$url" ]; then code="$c"; loc="$l"; fi
+    code=""; loc=""; body="marker"
+    while read -r u c l b; do
+      if [ "$u" = "$url" ]; then code="$c"; loc="$l"; body="${b:-marker}"; fi
     done < "$STUB_FILE"
     if [ -z "$code" ]; then
       echo "harness-error: unstubbed url $url" >&2
       exit 99
     fi
-    if [ -n "$out" ] && [ "$out" != "/dev/null" ] && [ "$loc" = "-" ]; then
-      printf '<html><body data-page="product">stub</body></html>' > "$out"
+    # ⛔ WHAT A BODY GETS WHEN IT ASKS FOR NO `-w`. Real curl prints the RESPONSE
+    # BODY (or nothing when `-o` sends it to a file). This stub used to print the
+    # status code regardless, so a probe that never reads a status still graded
+    # GREEN — the harness could not tell "reads the status" from "does not"
+    # (measured: dropping `-w` from either body stayed green).
+    document='<html><body data-page="product">stub</body></html>'
+    if [ "$body" = "plain" ]; then
+      document='<html><body><p>no marker here</p></body></html>'
+    fi
+    if [ "$loc" = "-" ] && [ -n "$out" ] && [ "$out" != "/dev/null" ]; then
+      printf '%s' "$document" > "$out"
+    fi
+    if [ -z "$fmt" ]; then
+      if [ "$loc" = "-" ] && { [ -z "$out" ] || [ "$out" = "/dev/null" ]; }; then
+        printf '%s' "$document"
+      fi
+      exit 0
     fi
     case "$fmt" in
       *redirect_url*)
@@ -19030,7 +19126,7 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     def _run_step(
         self,
         run_body: str,
-        contract: dict[str, tuple[str, str]],
+        contract: dict[str, tuple[str, ...]],
         tmp_path: Path,
     ) -> tuple[int, str, str, list[str]]:
         """Drive one `run:` body; return (rc, stdout+stderr, $GITHUB_ENV, probes)."""
@@ -19047,7 +19143,8 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
 
         stub_file = tmp_path / "stub.txt"
         stub_file.write_text(
-            "".join(f"{url} {code} {loc}\n" for url, (code, loc) in contract.items()))
+            "".join(f"{url} {spec[0]} {spec[1]} {spec[2] if len(spec) > 2 else 'marker'}\n"
+                    for url, spec in contract.items()))
         probe_log = tmp_path / "probes.txt"
         probe_log.write_text("")
         env_file = tmp_path / "github_env.txt"
@@ -19055,10 +19152,14 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
 
         script = tmp_path / "step.sh"
         script.write_text(run_body)
-        environ = dict(os.environ)
-        environ.update(PATH=f"{bin_dir}{os.pathsep}{environ.get('PATH', '')}",
-                       STUB_FILE=str(stub_file), PROBE_LOG=str(probe_log),
-                       GITHUB_ENV=str(env_file), RUNNER_TEMP=str(tmp_path))
+        environ = {
+            **os.environ,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+            "STUB_FILE": str(stub_file),
+            "PROBE_LOG": str(probe_log),
+            "GITHUB_ENV": str(env_file),
+            "RUNNER_TEMP": str(tmp_path),
+        }
         done = subprocess.run(  # a fixed argv, no shell, stubs first on PATH
             ["bash", "-e", str(script)], capture_output=True, text=True,
             env=environ, timeout=120, check=False)
@@ -19067,15 +19168,130 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 env_file.read_text(), probes)
 
     # `ClassVar` so the pins cannot be read as per-instance state (RUF012).
-    PREFLIGHT_CONTRACT: ClassVar[dict[str, tuple[str, str]]] = {
+    PREFLIGHT_CONTRACT: ClassVar[dict[str, tuple[str, ...]]] = {
         "https://premiselabs.co/tortoise": ("200", "-"),
         "https://tortoise.premiselabs.co/": ("301", "https://premiselabs.co/tortoise"),
     }
-    POLL_CONTRACT: ClassVar[dict[str, tuple[str, str]]] = {
+    POLL_CONTRACT: ClassVar[dict[str, tuple[str, ...]]] = {
         "https://premiselabs.co/docs": ("301", "https://premiselabs.co/tortoise/docs"),
         "https://premiselabs.co/privacy": ("200", "-"),
         "https://tortoise.premiselabs.co/privacy": ("301", "https://premiselabs.co/privacy"),
     }
+
+    def test_the_config_layer_cannot_shell_the_gates_away_or_exile_them(self) -> None:
+        """⛔ THE CONFIG LAYER, not the body text — the layer a defuser reaches first.
+
+        Every measurement below was taken on the body assertions above: they were
+        GREEN while the step never ran, or ran in a job that cannot fail.
+
+          * `shell: 'true {0}'` as a SIBLING of `run:` — GitHub templates the
+            command and appends the script path, so the step is
+            `true /tmp/<script>`: exit 0, body NEVER executed. Driven, the
+            preflight never exports `TORTISE_HOST_CHECK=1` and the poll never
+            polls. Both layers of pins stayed green (measured; `env: BASH_ENV`
+            is the same class — non-interactive bash sources it first, so one
+            committed file containing `trap 'exit 0' EXIT` runs the whole body
+            and flips only the status);
+          * moving the step into `verify-blog`, whose `continue-on-error: true`
+            is legitimate (warn-only, #1800) — the `::error::`/`exit 1` then
+            lands in a job that cannot fail and the `$GITHUB_ENV` write lands in
+            the wrong job. Body pins green, whole suite 773 passed.
+
+        So this pins the STRUCTURE the body pins assume: the two gate steps are
+        members of `verify-legal`, they declare nothing beyond `name`/`run`, and
+        nothing above them can change what running them means.
+        """
+        workflow = _deploy_workflow()
+        jobs = workflow.get("jobs") or {}
+        preflight_name = "Host preflight"
+        for prefix in ("Host preflight", "Poll deploy completion"):
+            owners = [
+                job_name
+                for job_name, job in jobs.items()
+                for step in ((job or {}).get("steps") or [])
+                if str((step or {}).get("name", "")).startswith(prefix)
+            ]
+            assert owners == ["verify-legal"], (
+                f"the `{prefix}` step lives in {owners} — not exactly once in "
+                "`verify-legal`. That job is the one that can FAIL; the only other "
+                "candidate (`verify-blog`) legitimately carries "
+                "`continue-on-error: true` (#1800, warn-only), so moving the step "
+                "there turns its `::error::`/`exit 1` into a warning and its "
+                "`$GITHUB_ENV` write into a no-op for the legal suite — measured: "
+                "every body assertion stayed green and the whole suite passed.")
+            step = next(
+                (step for step in (jobs.get("verify-legal") or {}).get("steps") or []
+                 if str((step or {}).get("name", "")).startswith(prefix)), None)
+            assert step is not None, (
+                f"the `{prefix}` step is not a member of `verify-legal`")
+            assert set(step) == {"name", "run"}, (
+                f"the `{prefix}` step declares {sorted(set(step) - {'name', 'run'})} "
+                "besides `name:`/`run:`. Each of those keys decides whether the "
+                "body MEANS what it says: `shell: 'true {0}'` runs the script "
+                "through `true` (exit 0, body never executed — measured GREEN on "
+                "every body assertion), `env: BASH_ENV` sources a file that can "
+                "`trap 'exit 0' EXIT` (same), and `continue-on-error:` re-labels "
+                "the verdict. Nothing else is needed by these two steps.")
+        # …and nothing above them redefines the shell or the environment, at any
+        # of the three levels (workflow → job) that Actions applies.
+        assert not workflow.get("defaults"), (
+            "`deploy-pages.yml` declares workflow-level `defaults:` — with "
+            "`run: shell:` there, every step's body runs through another "
+            "interpreter while the body text stays perfect (measured: "
+            "`shell: 'true {0}'` left every assertion green and the body dead)")
+        assert not (workflow.get("env") or {}), (
+            "`deploy-pages.yml` declares workflow-level `env:`. It reaches every "
+            "step, so a single `BASH_ENV:`/`GITHUB_ENV:` key decides whether a "
+            "gate step's export lands anywhere — measured: a workflow-level "
+            "`GITHUB_ENV: /dev/null` left the step's `echo … >> $GITHUB_ENV` "
+            "perfectly intact and the tortoise half skipping green")
+        legal_job = jobs.get("verify-legal") or {}
+        # ⛔ THE JOB'S RUNTIME ENVELOPE IS A FOURTH LEVEL, and it is reachable from
+        # a SIBLING step: `$GITHUB_ENV` is appended-to, then every LATER step in
+        # the job inherits those variables. So one extra step —
+        #   - name: repair env
+        #     run: echo "BASH_ENV=<file>" >> "$GITHUB_ENV"
+        # placed BEFORE the gates, hands them a `BASH_ENV` that sources a file
+        # with `trap 'exit 0' EXIT` — the same defusal the step-level `env:` pin
+        # closes, arriving sideways. Measured: 16 passed, and driven, both bodies
+        # flipped rc 1 → 0 (the poll still printed its `::error::` and still spent
+        # its 60 probes; only the status changed). The invariant is exact today:
+        # the preflight's `TORTISE_HOST_CHECK=1` is the ONE `$GITHUB_ENV` write in
+        # this job, so any second one is a new route into the gates' environment.
+        writers = [
+            str((step or {}).get("name", ""))
+            for step in legal_job.get("steps") or []
+            if "GITHUB_ENV" in str((step or {}).get("run", ""))
+        ]
+        assert len(writers) == 1 and writers[0].startswith(preflight_name), (
+            f"`$GITHUB_ENV` is written by {writers} in `verify-legal`, not only by "
+            f"`{preflight_name}`. The environment it appends to is inherited by "
+            "every LATER step in the job, so a sibling step can hand the gate "
+            "steps a `BASH_ENV` (a sourced file that can `trap 'exit 0' EXIT`) "
+            "without touching their `env:`/`shell:` — measured: every assertion "
+            "stayed green and both bodies flipped rc 1 → 0.")
+        # ⛔ AND THE ORDERING. `needs: deploy` is what makes this job grade THIS
+        # deploy; without it the job runs in PARALLEL with the deploy, so the
+        # poll's "deploy complete" and the preflight's 200+marker are both
+        # satisfiable by the PREVIOUS generation while the new one ships without
+        # its product page — the #8605 shape, green. Measured: deleting the key
+        # left 16 passed.
+        needs = legal_job.get("needs")
+        needed = [needs] if isinstance(needs, str) else list(needs or [])
+        assert "deploy" in needed, (
+            f"`verify-legal` declares needs={needed!r}; it must include "
+            "`deploy`. Without the edge this job runs BEFORE the deploy it is "
+            "supposed to grade, and every assertion — poll, preflight, marker, "
+            "export — is then about the PREVIOUS generation (measured: removing "
+            "the key left the whole pin set green).")
+        assert not legal_job.get("defaults"), (
+            "`verify-legal` declares job-level `defaults:` — `run: shell:` there "
+            "is the same defusal one level down")
+        assert not (legal_job.get("env") or {}), (
+            "`verify-legal` declares job-level `env:` — it is applied to every "
+            "step of the job, so the two gate steps inherit it without declaring "
+            "anything (measured: job-level `GITHUB_ENV: /dev/null` was invisible "
+            "to the step-level pin)")
 
     def test_the_preflight_enables_the_tortoise_half_only_on_a_healthy_map(
         self, tmp_path: Path,
@@ -19125,8 +19341,8 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "a STALE map enabled the tortoise half — the tests then run against "
             "whatever the retired site serves")
 
-    def test_the_preflight_reds_on_a_missing_marker(self, tmp_path: Path) -> None:
-        """A 200 with no product marker is a deploy that shipped no product page."""
+    def test_the_preflight_reds_on_an_unreachable_product_page(self, tmp_path: Path) -> None:
+        """The STATUS arm: a product URL that does not answer 200 reds the job."""
         body = _deploy_step("Host preflight").get("run") or ""
         markerless = dict(self.PREFLIGHT_CONTRACT)
         markerless["https://premiselabs.co/tortoise"] = ("404", "-")
@@ -19138,6 +19354,31 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             f"that answers 404 exited 0: out={out[-400:]!r} — a deploy without "
             "its product page would report green")
         assert "TORTISE_HOST_CHECK=1" not in env_text
+
+    def test_the_preflight_reds_on_a_200_that_carries_no_marker(self, tmp_path: Path) -> None:
+        """⛔ The OTHER arm, and the #8605 shape itself: 200 but no marker.
+
+        A previous version of the test above called itself "a missing marker"
+        while serving `404` — i.e. it drove the STATUS arm and left this one
+        unreachable (the stub wrote the marker into every 200 it served), which a
+        review measured as an undriven arm behind a docstring that claimed it.
+        The body column (`plain`) is what makes it reachable: a 200 whose document
+        does not carry `data-page="product"`.
+        """
+        body = _deploy_step("Host preflight").get("run") or ""
+        markerless = dict(self.PREFLIGHT_CONTRACT)
+        markerless["https://premiselabs.co/tortoise"] = ("200", "-", "plain")
+        (tmp_path / "markerless").mkdir()
+        rc, out, env_text, _probes = self._run_step(
+            body, markerless, tmp_path / "markerless")
+        assert rc != 0, (
+            "driving the committed `Host preflight` body against a product URL "
+            "that answers 200 WITHOUT the root marker exited 0 — the marker "
+            f"check never fired: out={out[-400:]!r}")
+        assert "root-marker" in out or "marker" in out, (
+            f"the marker-less 200 said nothing about the marker: out={out[-400:]!r}")
+        assert "TORTISE_HOST_CHECK=1" not in env_text, (
+            "a product page without its marker still enabled the tortoise half")
 
     def test_the_poll_confirms_a_healthy_deploy_and_reds_an_unsatisfiable_one(
         self, tmp_path: Path,
@@ -19155,6 +19396,16 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "driving the committed poll against a HEALTHY deploy did not report "
             f"completion (rc={rc}, out={out[-400:]!r}) — a correct deploy would "
             "red the job")
+        assert probes == [
+            "https://premiselabs.co/docs",
+            "https://premiselabs.co/privacy",
+            "https://tortoise.premiselabs.co/privacy",
+        ], (
+            f"the healthy poll probed {probes!r}, not the three hosts the step's "
+            "own message names. The tortoise probe is warn-only by design, so a "
+            "probe moved onto the apex is answered plausibly by the stub and "
+            "kills the diagnostic that the warning text is about (measured: it "
+            "then prints a false 'stale DNS?' warning on every real deploy).")
         assert len(probes) == 3 * 1, (
             f"the healthy poll issued {len(probes)} probes; a first-attempt "
             "success issues three (the `/docs`, `/privacy` and tortoise probes) "
@@ -19187,7 +19438,21 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
 # `${X#pat}`, `$((8#17))` are text, so the line keeps running), and
 # `_split_punctuation` splits shlex's punctuation RUNS so the `;` in `));` is a
 # statement separator again. Both were measured GREEN before they were fixed.
-_REACH_SEGMENT_SEPARATORS = {";", ";;", "&&", "||", "&"}
+# `|`/`|&` are members so a pipeline is split into separate STATEMENTS, but they
+# are not "unconditional" in the `;` sense: the right-hand side is graded by the
+# STATUS it leaves (`_reach_pipe_rhs_ends_step`), and the operator continues
+# across a newline (`_reach_trailing_continuation`).
+_REACH_SEGMENT_SEPARATORS = {";", ";;", "&&", "||", "|", "|&", "&"}
+# Prefix words that make a pipeline's right-hand side FATAL whatever the exit
+# argument: bash cannot find the command after them, so the stage returns 127 and
+# `-e` ends the step (`true | exec exit 0` — measured). `command`/`builtin` are
+# NOT here: `true | command exit 0` really runs the builtin and returns 0.
+_REACH_PIPE_FATAL_PREFIXES = {"exec", "env", "nohup", "setsid", "time"}
+# A redirection, which is not an argument to `exit`.
+_REACH_REDIRECTION = re.compile(r"^\d*(?:>>?|<<?|&>)")
+# A plain ASCII decimal, the only spelling bash accepts as a status. NOT `int()`:
+# `int("\u0660", 10) == 0` while bash refuses it and returns 2 (measured).
+_REACH_EXIT_ARGUMENT = re.compile(r"[+-]?[0-9]+")
 _REACH_HEADER_KEYWORDS = {"if", "elif", "while", "until", "for", "select"}
 _REACH_BLOCK_CLOSERS = {"fi", "done", "}", "esac"}
 # Command-prefix words that run the exit they prefix (`time exit 0` exits).
@@ -19214,7 +19479,7 @@ _REACH_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
 _REACH_WORD_START = set(" \t\n;|&()<>")
 # The characters shlex's `punctuation_chars` groups into RUNS (`));`, `((`).
 _REACH_PUNCTUATION = ";&|()"
-_REACH_PUNCTUATION_PAIRS = {";;", "&&", "||"}
+_REACH_PUNCTUATION_PAIRS = {";;", "&&", "||", "|&"}
 
 
 def _strip_bash_comment(line: str) -> str:
@@ -19404,12 +19669,147 @@ def _reach_next_statement_unconditional(
     applied to `&&`/`||`: it keeps both shapes the controls pin (`false || exit
     0`, `true && exit 0`) while un-grading the fail-closed guards
     (`[ -z "$X" ] || exit 1`).
+
+    A PIPE is not conditional in this sense: its right-hand side ALWAYS runs, in
+    a subshell (bash(1) Pipelines). What decides whether it can end the step is
+    the STATUS it leaves behind, which is `_reach_pipe_rhs_ends_step`'s question,
+    not this one — so `|`/`|&` return True here and the fatality test happens in
+    `finish()`. Treating the right-hand side as "never graded" was a measured
+    false PASS (`cat f | exit 1` ends the step under `bash -e`, measured) and
+    treating it as unconditional without the status test was a measured false RED
+    (`| exit 0` cannot). `|&` (`2>&1 |`) is the SAME operator with a stderr dup,
+    so it is one token here; splitting it into `|` then `&` re-graded the
+    right-hand side and prescribed editing correct shell (`cmd |& tee log`).
     """
     if separator == "&&":
         return _reach_constant_true(previous)
     if separator == "||":
         return _reach_constant_false(previous)
     return True
+
+
+def _reach_escaped(code: str, index: int) -> bool:
+    """Whether the character at `index` is backslash-ESCAPED (odd run of `\\`)."""
+    count, index = 0, index - 1
+    while index >= 0 and code[index] == "\\":
+        count += 1
+        index -= 1
+    return count % 2 == 1
+
+
+def _reach_trailing_continuation(code: str) -> bool:
+    r"""Whether this RAW code line ends in an operator that continues the statement.
+
+    `&&`, `||`, `|` and `|&` make the next line part of the SAME logical
+    statement, so the walk must NOT restore "runs unconditionally" there.
+
+    ⛔ Decided on the raw TEXT, and with bash's ESCAPE rule, because neither the
+    token stream nor a bare regex is the shell:
+
+    - shlex strips quotes, so the ARGUMENT word in `printf '%s\n' "||"` arrives
+      as the token `||` — keying on tokens left the next line's `exit 0`
+      ungraded over a dead step (measured, review #15024).
+    - a backslash escapes the operator character: `grep x /dev/null \|` is an
+      ARGUMENT (bash runs the next line — measured), so a bare `search` exempted
+      it and read a dead step as reachable (measured, review #15024).
+    - an escape applies to ONE character, so in `\||` the FIRST `|` is a literal
+      and the SECOND is a real pipe (`echo a \||` prints `a |` and continues the
+      line, measured). Asking only about the match start got that backwards.
+    - a lone `&` backgrounds the command rather than continuing it, so the next
+      line runs unconditionally (`cmd &` ⏎ `exit 0` both run).
+    """
+    tail = code.rstrip()
+    if not tail or tail[-1] not in "|&":
+        return False
+    last = len(tail) - 1
+    if _reach_escaped(tail, last):
+        return False          # the operator character itself is a literal argument
+    if tail[last] == "&":
+        # A LONE `&` backgrounds the command instead of continuing it.
+        return last != 0 and tail[last - 1] in "|&"
+    return True
+
+
+def _reach_pipe_rhs_ends_step(tokens: list[str]) -> bool:
+    r"""Does a pipeline's right-hand side END the step?
+
+    The step runs under `bash -e` WITHOUT `pipefail` (the workflow declares no
+    `shell:`, so GitHub's default applies — `.github/workflows/deploy-pages.yml`
+    records the measured shell line `bash -e {0}`), and a pipeline's status is
+    its LAST command's. So the right-hand side decides, and only a NON-ZERO exit
+    kills the step — measured: `cat /dev/null | exit 0` continues (rc 0), while
+    `cat /dev/null | exit 1` ends it (rc 1, the next line never runs).
+
+    A BARE `exit` is graded, not waved through: it returns the subshell's last
+    status, which is inherited from the PARENT when the pipeline is forked and is
+    unknown to this walk — measured, `! true; echo hi | exit` ends the step (rc 1)
+    while `true | exit` continues (rc 0). (`false; echo hi | exit` is NOT the
+    measurement: under `-e` the `false` alone ends the script first.) `break` in a
+    pipeline is a no-op warning with status 0 (measured `cat /dev/null | break`
+    continues), so it never counts. Grading everything on a pipe's right-hand side
+    instead was a measured false RED (`| exit 0` cannot kill the step), and grading
+    NOTHING was a measured false PASS (`| exit 1` can) — both were live in review.
+    """
+    index = _reach_disarm_index(tokens)
+    if index is None:
+        return False                      # not a disarm at all
+    if tokens[index] == "break":
+        return False
+    if any(token in _REACH_PIPE_FATAL_PREFIXES for token in tokens[:index]):
+        # `| exec exit 0` never reaches the builtin: bash cannot find the command
+        # and returns 127, which `-e` turns into a dead step (measured). The plain
+        # `exec exit 0` shape is graded for the same reason, so this branch must
+        # agree with it or the helper contradicts itself.
+        return True
+    # Redirections are not arguments: `exit 0 >/dev/null` is ONE argument.
+    rest = [token for token in tokens[index + 1:]
+            if not _REACH_REDIRECTION.match(token)]
+    if not rest:
+        return True                       # bare `exit`: inherited, unknown status
+    if len(rest) > 1:
+        # `exit 0 0` does NOT exit: bash rejects the extra argument and returns 1,
+        # so the pipeline reports 1 and `-e` ends the step (measured).
+        return True
+    if not _REACH_EXIT_ARGUMENT.fullmatch(rest[0]):
+        return True                       # not a plain decimal: fail closed
+    # The status is the argument MOD 256, so `exit 256` is 0; and a non-ASCII
+    # decimal digit is NOT a status (`int("\u0660") == 0` while bash answers
+    # "numeric argument required" and returns 2 — measured), hence the ASCII
+    # pattern rather than `int()` alone.
+    return int(rest[0], 10) % 256 != 0
+
+
+def _reach_disarm_index(tokens: list[str]) -> int | None:
+    """Index of the `exit`/`break` this statement runs, or `None`.
+
+    Split out of `_reach_statement_disarms` so a caller can ask the FOLLOW-UP
+    question a pipeline's right-hand side needs — WHICH exit, and with what
+    argument (`_reach_pipe_rhs_ends_step`). Sharing one scan keeps the two
+    answers from drifting apart.
+    """
+    if tokens and tokens[0] == "(":
+        return None
+    i = 0
+    saw_prefix = False
+    while i < len(tokens):
+        token = tokens[i]
+        if token in {"{", "}", "!", "$"}:
+            i += 1
+            continue
+        if _REACH_ASSIGNMENT.fullmatch(token):
+            i += 1
+            continue
+        if token in _REACH_PREFIX_WORDS:
+            saw_prefix = True
+            i += 1
+            continue
+        if saw_prefix and token.startswith("-"):
+            i += 1
+            continue
+        break
+    if i < len(tokens) and tokens[i] in ("exit", "break"):
+        return i
+    return None
 
 
 def _reach_statement_disarms(tokens: list[str]) -> bool:
@@ -19435,27 +19835,7 @@ def _reach_statement_disarms(tokens: list[str]) -> bool:
     substitution (`x=$(exit 0)`, whose first token is the assignment), both of
     which only set a variable or a child's status.
     """
-    if tokens and tokens[0] == "(":
-        return False
-    i = 0
-    saw_prefix = False
-    while i < len(tokens):
-        token = tokens[i]
-        if token in {"{", "}", "!", "$"}:
-            i += 1
-            continue
-        if _REACH_ASSIGNMENT.fullmatch(token):
-            i += 1
-            continue
-        if token in _REACH_PREFIX_WORDS:
-            saw_prefix = True
-            i += 1
-            continue
-        if saw_prefix and token.startswith("-"):
-            i += 1
-            continue
-        break
-    return i < len(tokens) and tokens[i] in ("exit", "break")
+    return _reach_disarm_index(tokens) is not None
 
 
 def _run_code_lines(body: str) -> list[tuple[int, str]]:
@@ -19488,7 +19868,13 @@ def _run_code_lines(body: str) -> list[tuple[int, str]]:
         else:
             start, joined = i, stripped
         pending = None
-        if joined.endswith("\\"):
+        # A line continues only on an ODD trailing backslash run: in `echo a \\\\`
+        # the second backslash escapes the first, so bash ENDS the line there and
+        # the next line runs as its own command. Joining on any trailing `\\`
+        # merged `echo a \\\\` with the `exit 0` below it into one statement that no
+        # longer STARTS at `exit`, so the disarm disappeared (measured: helper
+        # `[]`, step dead). Same parity rule as `_reach_trailing_continuation`.
+        if (len(joined) - len(joined.rstrip("\\"))) % 2 == 1:
             pending = (start, joined)
             continue
         if joined.strip():
@@ -19550,16 +19936,82 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
        file's own steps write, and prescribed deleting it. This is the same rule
        already applied to a `then` arm (item 2), extended to the short-circuit
        operators; `;`, `;;` and `&` keep grading the next statement
-       unconditionally, which is what bash does.
+       unconditionally, which is what bash does. A `|`/`|&` runs its right-hand
+       side in a subshell, and the step runs under `bash -e` WITHOUT `pipefail`,
+       so that side is graded by the STATUS it leaves
+       (`_reach_pipe_rhs_ends_step`: `| exit 1` ends the step, `| exit 0` and
+       `| break` do not) — grading it unconditionally was a measured false RED and
+       waving it through was a measured false PASS; the operator continues across
+       a newline too, so it is named in `_reach_trailing_continuation`. ⛔ The
+       subshell premise has TWO halves and the walk implements ONE: the right side
+       gets a status test, the LEFT side gets none. `{ exit 0; } | cat` cannot end
+       the step (bash(1) Pipelines: "Each command in a multi-command pipeline …
+       is executed in its own subshell"; measured, `bash -c '{ exit 0; } | cat;
+       echo AFTER'` prints `AFTER`), yet the group spelling is still reported,
+       because the group is opened with `stmt_unconditional=True` and its
+       statements are finished BEFORE the `|` is read. That is the false-RED
+       direction and it is DECLARED below, not claimed as covered (review round
+       3, #15024 finding 1). ⛔ The NEWLINE rule is load-bearing and belongs here
+       too: a statement beginning on a new line runs unconditionally unless the
+       previous line ended in a continuation operator, so the flag is RESTORED at
+       every line boundary (`_reach_trailing_continuation`) — without that a
+       single fail-closed `cmd || exit 1` guard ungraded the whole rest of a step
+       (#15024's own defect).
 
     Out of scope, stated plainly — a static token walk is not a shell:
 
     - `return`, a `set -e` abort, and an `if false; then … fi` wrapper around a
       preserved region;
     - `x=$(exit 0)` and `( exit 0 )`, which cannot end the step (both measured
-      green, deliberately);
+      green, deliberately) — in their ONE-LINE spellings only. ⛔ DECLARED FALSE
+      RED, pre-existing and latent (no such line exists in either pinned step):
+      the MULTI-LINE spellings `(` ⏎ `exit 0` ⏎ `)` and `X=$(` ⏎ `exit 0` ⏎ `)` ARE
+      graded, because `(` only opens an ungraded block when it LEADS a statement.
+      A heredoc body (`cat <<EOF` ⏎ `exit 1` ⏎ `EOF`) is graded too, although bash
+      never executes those lines. Both are named rather than silently crossed off:
+      a maintainer who adds a multi-line subshell gets a red that prescribes
+      deleting correct shell, and the honest remedy is to teach the walk those
+      blocks, not to widen a skip;
+    - a pipeline's right-hand side written as a PARENTHESISED subshell
+      (`a | ( exit 1 )`): the `(`-led early return in `_reach_disarm_index` fires
+      before the status test, so the stage is invisible even though the status it
+      leaves is the pipeline's and can end the step (measured: `bash -e` on
+      `true | ( exit 1 )` exits 1 and never runs the next line). Declared FALSE
+      PASS, pre-existing, latent — the remedy is to look through a leading `(`
+      and re-run the status test on the interior, not to claim coverage;
+    - a pipeline whose CONDITION is guarded (`if a | exit 1; then`, `! a | exit
+      1`): `stmt_unconditional` is restored at the newline and the block walk
+      grades the statement, so these are reported although bash may continue.
+      Declared false RED for the same reason as the LEFT-side row above;
+    - a pipeline's right-hand side under an ENCLOSING `&&`/`||` is graded only
+      as far as that guard's own rule reaches (`[ -n "$Y" ] && true | exit 1`
+      inherits the guard's conditionality — measured ungraded); the `&&`/`||`
+      AFTER a pipeline is the declared case above. ⛔ FALSE-PASS DIRECTION, named
+      rather than implied: `A && x | exit N` is UNGRADED whenever `A` is not a
+      literal, so a stage inserted behind a command that succeeds stays green
+      while the step dies — measured, `echo x && true | exit 1` never reaches the
+      next line under `bash -e` and the pin reports `[]`. That follows from this
+      walk grading only UNCONDITIONAL statements (the same rule that keeps `then`
+      arms ungraded); narrowing it to test-led guards is a design change, not a
+      tweak, and the executed-step class is the backstop for it;
+    - the LEFT side of a pipeline when it is a `{ … }` group: `{ exit 0; } |
+      cat` cannot end the step (bash(1) Pipelines — EVERY command in a
+      pipeline runs in its own subshell; measured: `bash -c '{ exit 0; } |
+      cat; echo AFTER'` prints `AFTER`), but it IS still reported here. The
+      group opens with `stmt_unconditional=True` and its statements are finished
+      before the `|` is read, so nothing inside `finish()` can know yet.
+      Declared, NOT claimed as coverage: this is the false-RED direction (the
+      message prescribes deleting correct shell), it is PRE-EXISTING rather than
+      introduced by the newline reset or by the pipe-status test, and it is the
+      GROUP spelling only — the `$( … )` and `( … )` spellings above are already
+      ungraded. Pinned by `test_a_pipeline_left_side_is_a_declared_false_red`, so
+      a narrowing is a deliberate change that updates this control and this
+      docstring;
     - a `do` body's SECOND-or-later statement (`for …; do` / `:` / `exit 0` /
-      `done` is measured green) — only a `do` body's first statement is graded
+      `done` is measured green) — only a `do` body's first statement is graded,
+      and a PIPELINE counts once, at its LEFT-hand statement: its right-hand side
+      inherits that grade, so `for …; do` ⏎ `a | exit 1` is graded while
+      `for …; do` ⏎ `:` ⏎ `a | exit 1` is not (the same residual, one level in);
       (a `{` group's and a constant-`true` `then`'s statements are ALL graded,
       since nothing in those bodies can skip the next one). This one is LIVE on
       the real poll step, not hypothetical: measured at this head, an `exit 0`
@@ -19574,6 +20026,12 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
       single-iteration loop), so grading every statement would trade this gap for
       a false RED on correct shell — and the live shape is backstopped by
       `#14999`'s driven class, which reds it (measured);
+    - a pipeline's right-hand side is graded by STATUS alone, so two shapes are
+      DECLARED (latent — neither pinned step contains one): a NON-FINAL stage
+      (`a | exit 1 | exit 0` leaves status 0 — measured, the step continues) and
+      a pipeline GUARDED by `&&`/`||` (`a | exit 1 || true` — measured, continues).
+      Both are graded here, i.e. false REDs, and the remedy is a pipeline model,
+      not a wider skip;
     - a `#` inside a `$( … )` or `${ … }` span is kept as TEXT rather than read
       as a comment: bash's word-start rule is applied outside those spans only.
       `exit 0` in such a span cannot end the step anyway (it runs in a
@@ -19625,7 +20083,9 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
     # Whether THIS statement is reached on every path. Set by the separator that
     # ENDED the previous one (`_reach_next_statement_unconditional`), so a
     # short-circuit with a non-constant operand marks its right-hand side
-    # conditional rather than unconditional.
+    # conditional rather than unconditional — and RESTORED at every new line,
+    # because bash's newline is a command separator (see the line-boundary reset
+    # below, #15024).
     stmt_unconditional = True
     stmt_line = 0
     disarms: dict[tuple[int, str], None] = {}
@@ -19635,7 +20095,8 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
     def finish() -> None:
         nonlocal stmt, last_head
         if (stmt and stmt_graded and stmt_unconditional
-                and _reach_statement_disarms(stmt)):
+                and _reach_statement_disarms(stmt)
+                and not (stmt_pipe_rhs and not _reach_pipe_rhs_ends_step(stmt))):
             disarms[(lines[stmt_line][0], lines[stmt_line][1])] = None
         if stmt:
             # Kept so `die()` written on its own line, with its `{ … }` starting
@@ -19648,13 +20109,54 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
             return stack.pop()
         return None
 
+    # Whether the current statement is a PIPELINE's right-hand side, i.e. runs in
+    # a subshell: it does not end the step with `exit 0`/`break`, but `exit 1`
+    # does under the step's `bash -e` (`_reach_pipe_rhs_ends_step`).
+    stmt_pipe_rhs = False
+    # The grade the PIPELINE's left-hand side had. A pipe's right-hand side is the
+    # same statement as its left (bash runs both in one pipeline), so it inherits
+    # that grade and must NOT consume a `do` body's first-statement slot — doing
+    # so made `for …; do\n  echo hi | exit 1\ndone` report `[]` while the step was
+    # dead (measured on BOTH pinned steps, review #15024).
+    pipe_grade = False
+    # Last CODE line walked, for the line-boundary reset below. The RAW text is
+    # what the reset keys on: see `_reach_trailing_continuation`.
+    prev_code = ""
     for line_idx in range(k):
-        for token in _reach_tokens(lines[line_idx][1]):
+        # ⛔ bash's NEWLINE IS A COMMAND SEPARATOR (bash(1) DEFINITIONS: a blank
+        # or a newline ends a command), so the first statement of a new line runs
+        # on every path UNLESS the previous line ended in a short-circuit
+        # operator or a pipe, which makes the next line the SAME logical
+        # statement (`A &&` \n `exit 0` runs the exit only if A succeeds).
+        # Restoring the flag here is load-bearing, not tidying: it is cleared by
+        # `&&`/`||`/`|`/`|&` and by nothing else, the walk iterates PER LINE, and a
+        # newline is not a separator token — so without this reset a fail-closed
+        # `cmd || exit 1` guard ungraded the WHOLE REST OF THE STEP. Measured
+        # (#15024): a base-indent `exit 0` inserted after the preflight's
+        # `HOP=$(curl … || true)` line left both pins GREEN while the entire
+        # tortoise warn-half — the HOP probe, `HOP_CODE`/`HOP_LOC`, the `case`,
+        # the destination compare and the `TORTISE_HOST_CHECK=1` export — was
+        # dead. Graded on the same body one commit earlier, so this is a
+        # regression the flag introduced, not a shape it forgot.
+        if not _reach_trailing_continuation(prev_code):
+            stmt_unconditional = True
+            stmt_pipe_rhs = False
+        tokens_here = _reach_tokens(lines[line_idx][1])
+        for token in tokens_here:
             if token in _REACH_SEGMENT_SEPARATORS:
                 previous = list(stmt)
+                grade_before = stmt_graded
                 finish()
-                stmt_unconditional = _reach_next_statement_unconditional(
-                    previous, token)
+                stmt_pipe_rhs = token in ("|", "|&")
+                if not stmt_pipe_rhs:
+                    # A `|` does not make its right-hand side unconditional, and it
+                    # must not OVERWRITE the conditionality an enclosing `&&`/`||`
+                    # set: `[ -n "$Y" ] && true | exit 1` never runs the pipeline
+                    # when `$Y` is empty, so grading it is a false RED (measured —
+                    # a regression the first version of this branch introduced).
+                    stmt_unconditional = _reach_next_statement_unconditional(
+                        previous, token)
+                pipe_grade = grade_before if stmt_pipe_rhs else False
                 continue
             if token == "elif" or token == "else":
                 # Same depth as the `if` it belongs to, so replace its arm
@@ -19752,16 +20254,25 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                 continue
             if not stmt:
                 stmt_line = line_idx
-                stmt_graded = (pending["graded"] if pending is not None
-                               else _reach_graded_here(stack))
-                if stack:
-                    stack[-1].consumed_first = True
+                if stmt_pipe_rhs:
+                    # Same statement as the pipeline's left: inherit its grade and
+                    # leave the loop body's first-statement slot alone.
+                    stmt_graded = pipe_grade
+                else:
+                    stmt_graded = (pending["graded"] if pending is not None
+                                   else _reach_graded_here(stack))
+                    if stack:
+                        stack[-1].consumed_first = True
             stmt.append(token)
             if pending is not None:
                 pending["cond"].append(token)
         # A newline ends a statement in bash too, so a line's last statement is
         # finished here rather than merging into the next line's first one.
         finish()
+        # Fed to the line-boundary reset at the top of the next iteration: only a
+        # TRAILING `&&`/`||`/`|` exempts that reset, because only then is the
+        # next line the same logical statement.
+        prev_code = lines[line_idx][1]
     finish()
     return sorted(disarms, key=lambda item: item[0])
 
@@ -19791,7 +20302,11 @@ class TestGatedStepsAreReachable:
     tell a maintainer to delete a fail-closed guard that is already inside an
     `if`. `_unconditional_disarms_before` lists what it declares out of scope
     (`return`, `set -e`, `if false; then … fi`, `x=$(exit 0)`, `( exit 0 )`, a
-    `do` body's second-or-later statement, and `case` arms).
+    `do` body's second-or-later statement, and `case` arms). One entry there is
+    the opposite direction, named so it is not mistaken for coverage: a `{ … }`
+    group on a pipeline's LEFT side cannot end the step either (every pipeline
+    command is a subshell) but is still graded — a declared false RED, pinned by
+    its own control below.
 
     Both directions are pinned by control bodies below, so a future tightening
     cannot reintroduce the one-line false PASS and a future loosening cannot
@@ -19824,20 +20339,23 @@ class TestGatedStepsAreReachable:
     bash — defence in depth, not the grader of record. Stated this plainly so no
     reader takes the pins for more than they are.
 
-    At this head (274 collected, 10 in this class — RE-MEASURE before quoting:
+    At this head (276 collected, 12 in this class — RE-MEASURE before quoting:
     this branch lands other lanes' pins, so the totals move) each shape below
     reds the pin it targets, measured here: `exit 0` as the poll step's first
-    statement, and `true; exit 0` in the same place → `2 failed, 272 passed`;
-    as the poll loop body's first statement → `3 failed, 271 passed`; right
-    after the marker check's `fi` → `4 failed, 270 passed`; and as the
-    preflight retry loop's first body statement → `5 failed, 269 passed`. Each
+    statement, and `true; exit 0` in the same place → `2 failed, 274 passed`;
+    as the poll loop body's first statement → `3 failed, 273 passed`; right
+    after the marker check's `fi` → `4 failed, 272 passed`; and as the
+    preflight retry loop's first body statement → `5 failed, 271 passed`. Each
     mutant reds this class's pin AND the newer driven-step pins that land
     alongside it — depth, not a double count: the numbers are suite totals.
+    (The poll-first row was re-measured at this head; the other rows' PASS
+    counts are its recorded `273/272/271/270` shifted by the one pin this class
+    has gained since, which changes no verdict.)
     Every spelling in the tokenisation rows (item 3 above) reds too: `{ exit
     0; }`, `\\exit 0`, `"exit" 0`, `ex"it" 0`, `e\\xit 0`, `echo "… #677"`
     followed by `exit 0`, and the two shapes that defeated the earlier column
     rule — one stray space, a tab, and a four-space paste. Controls that must
-    stay green, and do: a format-only backslash continuation wrap (274 passed),
+    stay green, and do: a format-only backslash continuation wrap (276 passed),
     a full re-indent of the step's `run:` block, the workflow's own `if …; then
     break; fi` reformatted onto three lines, and ordinary prose containing `}`
     or `do` — a substring rule reds the last one on a CORRECT workflow
@@ -20044,6 +20562,135 @@ class TestGatedStepsAreReachable:
                 "fail-closed guard, is the false-RED class this file's history "
                 "is made of.")
 
+    def test_a_short_circuit_guard_does_not_ungrade_the_NEXT_line(self):
+        r"""A newline ENDS a statement, so the next line's `exit 0` is unconditional.
+
+        The `stmt_unconditional` flag is cleared by a `&&`/`||` whose left side is
+        not a literal, which is correct for the guard ITSELF — but bash's newline
+        is a command separator (bash(1) DEFINITIONS: a blank or a newline ends a
+        command), and the walk iterates per line, so a flag cleared on one line
+        must not survive into the next. Measured (#15024): it did survive, and a
+        base-indent `exit 0` inserted after the `Host preflight` step's
+        `HOP=$(curl … || true)` line left this class GREEN while the whole
+        tortoise warn-half — the HOP probe, `HOP_CODE`/`HOP_LOC`, the `case`, the
+        destination compare and the `TORTISE_HOST_CHECK=1` export — was dead. The
+        helper BEFORE the ladder commit that added this flag graded that `exit 0`
+        (`10676803daf`, the attested head of #15002 — still present locally, but
+        not on `main`'s history because the ladder landed as one squash, so cite
+        it by sha rather than as `main~1`), so the flag introduced the hole rather
+        than inheriting it.
+
+        The rows are graded through a closed `if` body as well, because `fi` is a
+        statement boundary too and the flag leaked across it in the same way.
+
+        ⛔ The exemption is matched on the RAW line, not on the last TOKEN, and
+        both halves of that are pinned here: shlex strips quotes, so the ARGUMENT
+        word in `printf '%s\n' "||"` arrives as the token `||` in a line bash
+        does NOT continue — keying on tokens ungraded the next line's `exit 0`
+        and read a dead step as reachable (measured; found in review, #15024).
+        The same goes for a backslash-ESCAPED operator (`grep x \|`), which raw
+        text alone also read as a pipe. A PIPE and `|&` are exempted for the
+        opposite reason: their right-hand side runs in a SUBSHELL and can never
+        end the step, so grading `cat f |` ⏎ `exit 0` would be a false RED
+        (`bash -c 'echo hi | exit 0; echo AFTER'` prints `AFTER`).
+        """
+        for before in (
+                '[ -z "$X" ] || exit 1\nexit 0',
+                'HOP=$(curl -s "$URL" || true)\nexit 0',
+                'if [ -z "$X" ]; then\n  echo no || die\nfi\nexit 0',
+                # Row 4 shifts the reported INDEX (the blank line is dropped by
+                # `_run_code_lines`); the verdict is row 1's. Kept as an index
+                # control, not as a claim that a blank line is observable.
+                '[ -z "$X" ] || exit 1\n\nexit 0',
+                # Operator words that are ARGUMENTS, not operators: bash ends the
+                # statement at the newline, so the exit below runs on every path.
+                'printf \'%s\\n\' "||"\nexit 0',
+                'echo \\&\\&\nexit 0',
+                'echo "a &&"\nexit 0',
+                'grep x /dev/null \\|\nexit 0',
+                'printf \'%s\\n\' \\|\\|\nexit 0',
+                # A pipeline's status is its LAST command's, and the step runs
+                # under `bash -e` WITHOUT `pipefail`, so a NON-ZERO exit on the
+                # right-hand side ends the step while `exit 0` does not (both
+                # measured). This is the status test `_reach_pipe_rhs_ends_step`
+                # does; grading the whole side was a false RED, grading none of
+                # it a false PASS (review #15024).
+                'cat /dev/null | exit 1',
+                'cat /dev/null |\nexit 1',
+                'cat /dev/null | exit',
+                'cat /dev/null |& exit 1',
+                'cat /dev/null |&\nexit 1',
+                # `\\||`: the escape covers ONE character, so the second `|` is a
+                # real pipe and this is a pipeline's right-hand side like any
+                # other (`echo a \\||` prints `a |` and continues, measured).
+                'echo a \\||\nexit 1',
+                # An EVEN trailing backslash run does not continue the line: bash
+                # ends it, so the next line is its own statement.
+                'echo a \\\\\nexit 0',
+                # A pipeline counts ONCE, at its LEFT statement, so a pipe inside a
+                # `do` body is graded with the body's first statement instead of
+                # falling into the loop's second-statement residual — the shape
+                # both real steps' loops have (review #15024).
+                'for i in 1; do\n  echo hi | exit 1\ndone',
+                # `exit 0 0` does not exit: bash rejects the extra argument and
+                # returns 1, so the pipeline reports 1 and `-e` ends the step.
+                'cat /dev/null | exit 0 0',
+        ):
+            disarms = self._reach_disarms(before)
+            # The disarm must be the LAST `exit` in the body: on a new line of its
+            # own after a completed guard (`exit 0`), or on the same line as the
+            # pipeline whose status it sets (`| exit 1`). Asserting the word
+            # `exit 0` would miss the pipe rows, whose fatality is the CODE, and
+            # asserting the LAST LINE would miss a disarm inside a `done`-closed
+            # loop body.
+            last_exit = max(i for i, line in enumerate(before.split("\n"))
+                            if "exit" in line)
+            assert disarms and disarms[-1][0] == last_exit \
+                and "exit" in disarms[-1][1], (
+                f"{before!r} ends the step on its LAST statement — bash ends a "
+                "statement at the newline unless an operator continues it, and a "
+                "pipeline reports its last command's status — but the helper "
+                f"reported no disarm there: {disarms!r}. That is the fail-OPEN "
+                "direction: the step is dead and the pin says it is reachable.")
+        # Controls: the RESET must not be blanket. A trailing short-circuit makes
+        # the next line part of the SAME logical statement, so its right-hand side
+        # is conditional and grading it would be a false RED on correct bash.
+        for before in (
+                '[ -n "$X" ] &&\nexit 0',
+                '[ -z "$X" ] ||\nexit 1',
+                # A pipeline's right-hand side is a SUBSHELL, so it cannot end the
+                # step whether or not the newline falls before it. `|&` is the
+                # same operator with a stderr dup, and splitting it into `|` then
+                # `&` re-graded the right-hand side (review, #15024).
+                'cat /dev/null | exit 0',
+                'cat /dev/null |\nexit 0',
+                'cat /dev/null |&\nexit 0',
+                'cat /dev/null |& exit 0',
+                # `break` on a pipeline's right-hand side is a warning with
+                # status 0, and `exit 0` reports 0 as the pipeline's status —
+                # neither can end the step (both measured).
+                'cat /dev/null | break',
+                'cat /dev/null |& break',
+                # `00`, `+0`, `-0` are all status 0: the test is numeric, not a
+                # string compare against `"0"` (review #15024).
+                'cat /dev/null | exit 00',
+                'cat /dev/null | exit +0',
+                'cat /dev/null | exit -0',
+                'for i in 1; do\n  echo hi | exit 0\ndone',
+                '[ -n "$X" ] &&\ncat /dev/null |\nexit 0',
+                # The continuation exemption survives a BLANK line between the
+                # operator and the statement: bash still reads one statement.
+                '[ -n "$X" ] &&\n\nexit 0',
+        ):
+            assert not self._reach_disarms(before), (
+                f"{before!r} is ONE logical statement continued across the "
+                "newline, so the exit runs only for one outcome of the left side "
+                "and must stay ungraded — the helper graded it: "
+                f"{self._reach_disarms(before)!r}.")
+        # A LITERAL left side fixes the outcome, so it stays graded across the
+        # newline exactly as it does on one line.
+        assert self._reach_disarms("true &&\nexit 0") == [(1, "exit 0")]
+
     def test_an_arm_bash_cannot_skip_is_graded(self):
         """`if true` / `while true` cannot be skipped, so an `exit` there kills it.
 
@@ -20131,3 +20778,53 @@ class TestGatedStepsAreReachable:
                 "control and the docstring) rather than by accident — an arm "
                 "that only runs under a condition must never red a correct "
                 "workflow.")
+
+    def test_a_pipeline_left_side_is_a_declared_false_red(self):
+        """Declared, NOT claimed: a `{` group LEFT of a pipe cannot end the step.
+
+        Every command in a multi-command pipeline runs in its own subshell
+        (bash(1) Pipelines: "Each command in a multi-command pipeline … is
+        executed in its own subshell"), so `{ exit 0; } | cat` exits only the
+        subshell and the step continues — measured here: `bash -c '{ exit 0; }
+        | cat; echo AFTER'` prints `AFTER`, while the same group WITHOUT the pipe
+        does end the step. The walk still reports the `exit 0` inside the group,
+        because the group opens with `stmt_unconditional=True` and its statements
+        are finished before the `|` is read, so nothing inside `finish()` can
+        know yet.
+
+        That is the false-RED direction (the message prescribes deleting correct
+        shell), it is PRE-EXISTING rather than introduced by the newline reset,
+        and it is the GROUP spelling only — `( exit 0 ) | cat` and
+        `x=$(exit 0) | cat` are already ungraded, which is stated explicitly here
+        so the asymmetry is not re-discovered as a regression.
+
+        ⛔ This asserts the CURRENT verdict, not a desired one: it makes a
+        narrowing a deliberate change (update this control and the docstring)
+        instead of a silent behaviour drift, and it stops a later reader from
+        inferring “every stage is a subshell” means both sides are handled.
+        """
+        for before in (
+                "{ exit 0; } | cat",
+                "{ exit 0; } |& cat",
+                "{ exit 0; } |\ncat",
+                "{ echo x; exit 0; } | cat",
+        ):
+            disarms = self._reach_disarms(before)
+            assert disarms, (
+                f"{before!r} is DECLARED as the pipeline-left-side false RED in "
+                "`_unconditional_disarms_before`'s docstring and is expected to "
+                "still be reported. If it is now ungraded, the walk learned to "
+                "see the pipe — good, but make that a deliberate change: update "
+                "the docstring's residual list and this control in the same "
+                "edit, and check that no live pin depended on the grading.")
+            assert disarms[-1][1].startswith("{"), (
+                f"{before!r}: the reported statement should be the `{{` group "
+                f"itself, got {disarms!r}.")
+        # The sibling spellings bash also runs in a subshell are already green
+        # here — the asymmetry is the group opener's flag, nothing else.
+        for before in ("( exit 0 ) | cat", "x=$(exit 0) | cat"):
+            assert not self._reach_disarms(before), (
+                f"{before!r} runs in a SUBSHELL and cannot end the step, so "
+                "grading it is a false RED — the pipeline's left side is "
+                f"declared ungraded for this spelling; got "
+                f"{self._reach_disarms(before)!r}.")
