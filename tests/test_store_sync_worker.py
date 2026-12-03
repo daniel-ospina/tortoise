@@ -1625,19 +1625,24 @@ def test_a_pass_that_could_not_READ_the_spool_cannot_clear_the_verdict(monkeypat
     assert status["reason"] == "entry_failed", status
 
 
-def test_the_UNREADABLE_discard_token_IS_the_ledger_token():
-    """`_SPOOL_UNREADABLE_DISCARD` is spelled literally, so pin it to the real token.
+def test_the_UNREADABLE_discard_tokens_ARE_the_ledger_tokens():
+    """`_SPOOL_UNREADABLE_DISCARDS` is spelled literally, so pin BOTH to the real tokens.
 
     Same lazy-import reason as the hold set: a rename of
-    `capture_spool.DISCARD_SPOOL_UNREADABLE` would silently drop the "this pass read
-    NOTHING" arm and re-open the erasure it closes.
+    `capture_spool.DISCARD_SPOOL_UNREADABLE` or `DISCARD_META_UNREADABLE` would
+    silently drop the "this pass read NOTHING" arm and re-open the erasure it
+    closes. Both are pinned: `entries/` being unlistable and the entry METAS being
+    unreadable are two distinct read refusals, and covering only the first left the
+    same false PASS open one reason over (measured).
 
-    MUTATION THAT REDS THIS: change the literal, or rename the capture_spool token.
+    MUTATION THAT REDS THIS: change either literal, or rename either capture_spool
+    token.
     """
-    from tortoise.capture_spool import DISCARD_SPOOL_UNREADABLE
-    from tortoise.store_sync import _SPOOL_UNREADABLE_DISCARD
+    from tortoise.capture_spool import DISCARD_META_UNREADABLE, DISCARD_SPOOL_UNREADABLE
+    from tortoise.store_sync import _SPOOL_UNREADABLE_DISCARDS
 
-    assert DISCARD_SPOOL_UNREADABLE == _SPOOL_UNREADABLE_DISCARD
+    assert frozenset(
+        {DISCARD_SPOOL_UNREADABLE, DISCARD_META_UNREADABLE}) == _SPOOL_UNREADABLE_DISCARDS
 
 
 def test_a_TARGETED_pass_cannot_erase_a_recorded_failure(tmp_path):
@@ -1881,6 +1886,81 @@ def test_the_PRODUCTION_spool_call_site_is_wired(monkeypatch, tmp_path):
     store_sync.write_sweep_status(receipt, cursor)
     status = json.loads((cursor / "sweep-status.json").read_text())
     assert status["ok"] is False, status
+    assert status["reason"] == "entry_failed", status
+
+
+def test_a_scan_that_could_not_READ_the_metas_is_no_evidence(tmp_path, monkeypatch):
+    """BOTH read refusals, not just the one on `entries/`.
+
+    The spool scan emits TWO read refusals: `spool_unreadable` when `entries/`
+    itself cannot be listed, and `meta_unreadable` when the listing worked but the
+    entry metas could not be decoded (the #12484 class — 1,356 entries measured).
+    Only the first was counted, so the identical false PASS stayed open one reason
+    over: measured end to end, two real entries with undecodable metas reported
+    `{filed: 0, attempted: 0, deferred: 0, spool_unreadable: 0}` -> `ok: true`, with
+    both entries still on the spool.
+
+    MUTATION THAT REDS THIS: count only `spool_unreadable` again -> the second write
+    clears the verdict.
+    """
+    from tortoise import capture_spool, store_sync
+    from tortoise.store_sync import write_sweep_status
+
+    # Pin the literals to the ledger's own tokens, so a rename cannot disarm it.
+    assert capture_spool.DISCARD_META_UNREADABLE == "meta_unreadable"
+    assert capture_spool.DISCARD_SPOOL_UNREADABLE == "spool_unreadable"
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False, "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 2, "error": "entry_failed"}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["reason"] == "entry_failed"
+
+    # The scan listed nothing it could decode: `metas: 0`, one aggregate discard.
+    summary = capture_spool.FlushSummary(discarded=[{"reason": "meta_unreadable"}])
+    receipt = {"ok": True, "log": {"ok": True, "errors": [], "shipped": 0},
+               "spool": store_sync._summary_dict(summary)}
+    assert receipt["spool"]["spool_unreadable"] == 1, receipt["spool"]
+    write_sweep_status(receipt, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, (
+        f"a pass that could not read any entry cleared the crash verdict: {status}")
+    assert status["reason"] == "entry_failed", status
+
+
+def test_a_LOG_half_failure_does_not_DISPLACE_the_crash_token(tmp_path):
+    """A whole-pass crash outranks a log/pre-file condition on the SAME sweep.
+
+    The spool arm only ran `if not reason`, so a log-half failure replaced the
+    crash token — and `_SPOOL_HOLD_REASONS` correctly refuses to carry a log token,
+    so nothing ever RECORDED `entry_failed` and nothing could hold it. Measured: on
+    a box whose `node` never resolves the log half fails on every sweep, so the
+    spool verdict was never persisted at all; once `node` healed, the next quiet
+    pass read green over a spool that was still crash-looping.
+
+    MUTATION THAT REDS THIS: resolve the log arms before the spool crash token
+    again -> the persisted reason becomes `node_unavailable`.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": False, "worker_status": "node_unavailable",
+                                "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 2, "error": "entry_failed"}},
+                       cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["reason"] == "entry_failed", (
+        f"the log half displaced the crash token, so nothing can hold it: {status}")
+
+    # ...and the next quiet pass HOLDS it, which is the whole point: before this,
+    # `entry_failed` had never been recorded, so `_SPOOL_HOLD_REASONS` had nothing
+    # to carry and the quiet pass cleared the record.
+    quiet = {"ok": True, "log": {"ok": True, "errors": [], "shipped": 0},
+             "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 1}}
+    write_sweep_status(quiet, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, "the crash verdict was not carried"
     assert status["reason"] == "entry_failed", status
 
 

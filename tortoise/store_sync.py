@@ -594,7 +594,7 @@ def _summary_dict(summary) -> dict[str, Any]:
         # regular file (ENOTDIR) against an armed `entry_failed` -> cleared.
         "spool_unreadable": sum(
             1 for d in (getattr(summary, "discarded", []) or [])
-            if isinstance(d, dict) and d.get("reason") == _SPOOL_UNREADABLE_DISCARD),
+            if isinstance(d, dict) and d.get("reason") in _SPOOL_UNREADABLE_DISCARDS),
         "capacity_stopped": bool(getattr(summary, "capacity_stopped", False)),
     }
 
@@ -641,11 +641,21 @@ def _sanitise_reason(text: str) -> str:
 #: of silently disarming the hold.
 _SPOOL_HOLD_REASONS = frozenset({"entry_failed"})
 
-#: The spool's own "I could not read the spool" discard token, spelled literally for
-#: the same lazy-import reason as the set above (`tests/test_store_sync_worker.py`
-#: pins it to `capture_spool.DISCARD_SPOOL_UNREADABLE`). A pass that recorded one
-#: read NOTHING, so its all-zero counters are not evidence that nothing is due.
-_SPOOL_UNREADABLE_DISCARD = "spool_unreadable"
+#: The spool's own read-refusal discard tokens, spelled literally for the same
+#: lazy-import reason as the set above (`tests/test_store_sync_worker.py` pins
+#: them to `capture_spool.DISCARD_SPOOL_UNREADABLE` / `DISCARD_META_UNREADABLE`).
+#: A pass that recorded either read NOTHING, so its all-zero counters are not
+#: evidence that nothing is due. ⛔ BOTH, not just the first: the scan emits TWO
+#: read refusals — `spool_unreadable` when `entries/` itself cannot be listed, and
+#: `meta_unreadable` when the listing worked but the entry metas could not be read
+#: (the #12484 class, measured at 1,356 entries). Covering only the first left the
+#: identical false PASS open one reason over: measured, two real entries with
+#: undecodable metas -> `{filed: 0, attempted: 0, deferred: 0, spool_unreadable: 0}`
+#: -> `ok: true` with both entries still on the spool. `meta_unreadable` is also
+#: emitted by WRITE-path refusals, so counting it here can only ever hold slightly
+#: longer on a genuinely damaged spool — fail-closed, and bounded by
+#: `_HOLD_MAX_AGE_SECONDS` like every other hold.
+_SPOOL_UNREADABLE_DISCARDS = frozenset({"spool_unreadable", "meta_unreadable"})
 
 #: The ``status`` values the session-events leg reports when it did NOT drain
 #: anything — the leg's own verdict, not an exception. Read by
@@ -847,7 +857,28 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
         # comma-delimited field: a free-form sentence there duplicated the line's
         # own "no TORTOISE_API_KEY" and put an unquoted em-dash clause inside a
         # comma-separated list. The full text is still on stderr and in --json.
-        reason = log.get("worker_status") or log.get("withheld") or _reason_token(errors)
+        # ⛔ A WHOLE-PASS CRASH OUTRANKS A LOG/PRE-FILE CONDITION. The spool arm
+        # below only runs `if not reason`, so a log-half failure on the SAME sweep
+        # (a box with no usable `node` fails that half on EVERY sweep) REPLACED the
+        # crash token — and since `_SPOOL_HOLD_REASONS` correctly refuses to carry a
+        # log token, nothing ever recorded `entry_failed` and nothing could hold it.
+        # Measured with the real writer: pass1 `spool.error='entry_failed'` persisted
+        # as `reason='node_unavailable'`; pass2 (log healthy, entry in backoff)
+        # `{filed: 0, attempted: 0, held_by_backoff: 1}` -> `{ok: true, reason:
+        # null}` with the crashing entry still unfiled. The log reason is re-derived
+        # on the next sweep anyway, so resolving the spool crash first loses nothing.
+        # Only the hold's OWN tokens are hoisted: benign/events precedence below is
+        # untouched, and a non-crash `spool.error` (e.g. a raw exception message)
+        # still loses to a log verdict as before.
+        spool_error = None
+        if receipt.get("ok") is False:
+            _spool = receipt.get("spool")
+            if isinstance(_spool, dict) and str(_spool.get("error")) in _SPOOL_HOLD_REASONS:
+                spool_error = _spool.get("error")
+        reason = (spool_error
+                  or log.get("worker_status")
+                  or log.get("withheld")
+                  or _reason_token(errors))
         if not reason and receipt.get("ok") is False:
             spool = receipt.get("spool") or {}
             reason = spool.get("error") if isinstance(spool, dict) else None
