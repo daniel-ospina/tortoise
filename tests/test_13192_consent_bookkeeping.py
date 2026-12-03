@@ -145,11 +145,28 @@ def _bash_fn_char_span(text: str, name: str) -> tuple[int, int]:
     for _ln in lines_kept:
         offsets.append(_acc)
         _acc += len(_ln)
+    # ⛔ ALL THREE OF BASH'S LEGAL FUNCTION SPELLINGS, NOT JUST THE ONE CHECKED-IN HERE
+    # (#15022 review cycle 10, P1 — MEASURED). A literal `startswith(f"{name}() {{")`
+    # recognises `name() {` and nothing else, so three behaviourally identical, `bash -n`
+    # clean re-spellings — `function name {`, `function name() {` and `name () {` — made the
+    # assertion below fire with "the step defines no … shell function", i.e. a false BLOCK
+    # whose message blames the artifact for a spelling this helper never learned. Measured:
+    # `function resolve_ledger {` in the workflow gave `6 failed, 34 passed` while
+    # `bash -n` on the extracted step returned 0. That is the same class as the `}  #
+    # comment` / `fi  # comment` / +2-re-indent false BLOCKs this file closes elsewhere, so
+    # it is closed here too rather than left one spelling over.
+    #
+    # ⛔ THE ANCHOR IS THE LINE'S OWN START (#15022 review cycle 9, P2). `ln.strip()` puts
+    # the match at column 0, so a `# resolve_ledger() { } …` doc comment cannot match — the
+    # comment test an earlier cut ALSO carried was provably unreachable, and a "⛔" marker
+    # on dead code tells the next reader a guard is protecting them when it is not.
+    _opener = _fn_opener(name)
     start = next((offsets[i] for i, ln in enumerate(lines_kept)
-                  if ln.strip().startswith(f"{name}() {{")), None)
+                  if _opener.match(ln.strip())), None)
     assert start is not None, (
-        f"the step defines no `{name}() {{` shell function — the span this helper derives "
-        "is unreadable, so no verdict resting on it is evidence")
+        f"the step defines no `{name}()` shell function in any of bash's spellings "
+        f"(`{name}() {{`, `{name} () {{`, `function {name} {{`, `function {name}() {{`) — "
+        "the span this helper derives is unreadable, so no verdict resting on it is evidence")
     depth, i = 0, text.index("{", start)
     while i < len(text):
         if text[i] == "{":
@@ -181,7 +198,8 @@ def _bash_fn_close_tail(lines: list[str], name: str) -> str:
 
     * drop the WHOLE line -> `} ; resolve_ledger "$drift_title" "RED-ARM"` is swallowed.
       This pin reported GREEN where origin/main reported RED — a strict loss of
-      discriminating power in the very check whose docstring claims "in ANY spelling".
+      discriminating power in the very check whose docstring claims "in any spelling of the
+      LITERAL script path".
     * drop NOTHING -> the false BLOCK returns on a trailing comment
       (`} # end resolve_ledger`), which is the shape this helper was added to accept.
 
@@ -221,6 +239,22 @@ def _resolve_ledger_fn_text(step_text: str) -> str:
 
 
 _GREEN_ARM_GUARD = 'if [ "${RC:-}" = "0" ]; then'
+
+
+def _fn_opener(name: str) -> re.Pattern[str]:
+    """A regex matching ANY of bash's legal `name` function-definition spellings.
+
+    ⛔ ONE IMPLEMENTATION, ALL THREE SPELLINGS (#15022 review cycle 10, P1 — MEASURED).
+    Bash accepts `name() {`, `name () {`, `function name {` and `function name() {`, and a
+    literal `startswith(f"{name}() {{")` recognises only the first. Measured: spelling the
+    workflow's helper as `function resolve_ledger {` — `bash -n` exit 0, behaviourally
+    identical — red six pins with "the step defines no … shell function", a false BLOCK
+    that blames the artifact for a spelling the helper never learned. Every site that has
+    to recognise the definition (the span walker, the crafted rows, the PRE-FIX indent rule
+    the crafted rows evaluate) uses THIS, so the accepted spelling set cannot drift apart.
+    """
+    return re.compile(
+        rf"(?:function\s+)?{re.escape(name)}\s*(?:\(\s*\))?\s*\{{")
 
 
 def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
@@ -310,7 +344,7 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
     the whole line also excluded a LIVE resolve written after the brace:
     `} ; resolve_ledger "$drift_title" "RED-ARM"` was invisible and this pin reported
     GREEN on an artifact origin/main reported RED — a strict loss of discriminating power,
-    in the pin whose docstring claims "in ANY spelling". Excluding NOTHING instead brings
+    in the pin whose docstring claims "in any spelling of the LITERAL script path". Excluding NOTHING instead brings
     back the false BLOCK on a trailing comment (`} # end resolve_ledger`), so the close
     line is excluded only when its tail is blank or opens a comment.
     """
@@ -352,8 +386,30 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         if def_first <= i < def_last or (i == def_last and close_line_inert):
             continue
         calls.append((i, norm))
-    inside = [i for i, _ in calls if guard_start < i < guard_end]
-    outside = [(i, t) for i, t in calls if not guard_start < i < guard_end]
+    # ⛔ THE GUARD LINE IS THE ARM'S OWN OPENING, AND ONLY PART OF IT IS GATED (#15022
+    # review cycle 10, P1 — MEASURED). The block used to be the STRICT open interval
+    # `guard_start < i < guard_end`, so a resolve written on the guard line after its
+    # `then` — legal bash, `bash -n` exit 0, and it runs ONLY when `RC == 0` — was reported
+    # as reachable from a red reading by a message that contradicted itself: "reachable …
+    # line 156" together with "The green arm is the `if [ … = "0" ]; then` block at line
+    # 156..203". A `then` is what makes the tail of that line conditional, so the split is
+    # decided by WHERE the resolve sits relative to it: after `then` it is inside the arm,
+    # before it (`if resolve_ledger …; then`) the command runs unconditionally and is an
+    # entry point reachable from a RED reading — the fail-open direction, which is why this
+    # is not simply `guard_start <= i`. The `fi` line stays EXCLUDED: a resolve after `fi`
+    # on that line is genuinely outside the block.
+    def _inside(i: int, text: str) -> bool:
+        if guard_start < i < guard_end:
+            return True
+        if i != guard_start:
+            return False
+        then_at = text.find("then")
+        needle_at = _RESOLVE_NEEDLE.search(text)
+        return (then_at != -1 and needle_at is not None
+                and needle_at.start() > then_at)
+
+    inside = [i for i, t in calls if _inside(i, t)]
+    outside = [(i, t) for i, t in calls if not _inside(i, t)]
     return inside, outside
 
 
@@ -2705,9 +2761,20 @@ class TestARedReadingStillFailsLoudly:
 
         So the derivation is graded HERE, on crafted copies of the real step — the same
         remedy `test_the_normalisation_reaches_what_it_claims_to_close` applies to
-        `_plain()`. Each crafted input reds the PRE-FIX derivation and greens the shipped
-        one; the legacy expression is evaluated in-row so the discrimination is
-        demonstrated rather than asserted.
+        `_plain()`.
+
+        ⛔ NOT EVERY ROW IS A DISCRIMINATION ROW, AND SAYING WHICH IS IS PART OF THE GRADE
+        (#15022 review cycle 10, P3 — MEASURED). An earlier cut of this docstring claimed
+        "each crafted input reds the PRE-FIX derivation and greens the shipped one; the
+        legacy expression is evaluated in-row" — and FIVE rows evaluate no pre-fix
+        expression at all: (b), (h1), (h2), (i) and (l). They grade a different property,
+        that the SHIPPED derivation SEES the hazard (non-vacuity, so the pin cannot pass on
+        a step that resolves the ledger nowhere) or that a semantics-free edit does not move
+        the derived span — a legacy evaluation would not strengthen either. The rows that DO
+        demonstrate discrimination against a named pre-fix expression are (a), (c), (e),
+        (g1), (g2), (n) and (k): each evaluates it in-row, so the difference is measured
+        rather than asserted. A blanket "each crafted input" was a claim with nothing behind
+        it in five places, which is the exact class this file's round-28/29 P2s name.
         """
         script = _script()
         lines = script.splitlines()
@@ -2803,7 +2870,7 @@ class TestARedReadingStillFailsLoudly:
 
         fn = _resolve_ledger_fn_text(reindented)
         span_end = reindented.index(fn) + len(fn)
-        assert fn.lstrip().startswith("resolve_ledger() {"), (
+        assert _fn_opener("resolve_ledger").match(fn.lstrip().splitlines()[0].strip()), (
             f"the re-indent moved the derived span off the definition: {fn[:60]!r}")
         closing = fn.rstrip("\n").splitlines()[-1]
         assert closing.strip().startswith("}"), (
@@ -2819,9 +2886,15 @@ class TestARedReadingStillFailsLoudly:
 
         # …and the PRE-FIX spelling cannot land on that span: the hard-coded two-space
         # closing brace needs a `}` at TWO spaces, which the re-indented arm no longer has.
-        # Evaluate it, don't assume.
-        legacy_start = reindented.index("resolve_ledger() {")
-        legacy_end = reindented.find("\n  }\n", legacy_start)
+        # Evaluate it, don't assume. ⛔ THE PRE-FIX DERIVATION IS ITSELF SPELLING-BOUND
+        # (#15022 review cycle 10, P1 — MEASURED): it anchors on the literal `name() {`, so
+        # on a workflow spelled `function name {` it raises `ValueError` instead of landing
+        # somewhere else — and a derivation that cannot find the definition certainly does
+        # not land on the shipped span. Both outcomes satisfy this row; only "it lands on
+        # the SAME span" fails it, so the row is a property, not a spelling check.
+        legacy_start = reindented.find("resolve_ledger() {")
+        legacy_end = (reindented.find("\n  }\n", legacy_start)
+                      if legacy_start != -1 else -1)
         if legacy_end != -1:
             legacy_end += len("\n  }\n")
         assert legacy_end != span_end, (
@@ -2917,7 +2990,7 @@ class TestARedReadingStillFailsLoudly:
             """The PRE-FIX indentation rule, evaluated in-row so each input PROVES it
             discriminates rather than asserting that it does. None = unreadable."""
             head = next((i for i, ln in enumerate(ls)
-                         if ln.strip().startswith("resolve_ledger() {")), None)
+                         if _fn_opener("resolve_ledger").match(ln.strip())), None)
             if head is None:
                 return None
             ind = len(ls[head]) - len(ls[head].lstrip())
@@ -3155,12 +3228,49 @@ class TestARedReadingStillFailsLoudly:
         # extraction. The crafted test is excluded BY NAME, not by line position: a lineno
         # filter also excluded every test appended below it (#15022 review cycle 9, P3).
         import ast as _ast
+
+        def _const_str(node) -> str | None:
+            """The constant string an AST node evaluates to, or None when not constant."""
+            if isinstance(node, _ast.Constant) and isinstance(node.value, str):
+                return node.value
+            if isinstance(node, _ast.BinOp) and isinstance(node.op, _ast.Add):
+                left, right = _const_str(node.left), _const_str(node.right)
+                if left is None or right is None:
+                    return None
+                return left + right
+            return None
+
+        def _needle_of(node, const_strs: dict[str, str]) -> str | None:
+            """Resolve a call's first argument to a constant string, through a local name."""
+            if isinstance(node, _ast.Name):
+                return const_strs.get(node.id)
+            return _const_str(node)
+
         legacy_calls: list[tuple[int, str]] = []
         for fn in _ast.walk(_ast.parse(own)):
-            if not isinstance(fn, _ast.FunctionDef) or not fn.name.startswith("test_"):
+            # ⛔ EVERY FUNCTION, NOT JUST THE `test_*` ONES (#15022 review cycle 10, P2 —
+            # MEASURED). The receiver rule below only visits `test_*`, so lifting the legacy
+            # span into a module helper — the natural refactor — hid it completely:
+            # `def _legacy_fn(step_text):  … step_text.index("\n  }\n", start) …` plus one
+            # arm pointed at `_legacy_fn(script)` gave `40 passed`, a false PASS in the ONLY
+            # pin that can see this revert (the legacy span is byte-identical on the
+            # checked-in step, so no behavioural arm can).
+            if not isinstance(fn, _ast.FunctionDef):
                 continue
+            # The crafted test spells the legacy form ON PURPOSE to prove its inputs
+            # discriminate, so it is excluded BY NAME (a lineno filter also excluded every
+            # test appended below it).
             if fn.name == "test_the_red_arm_scan_is_graded_on_crafted_inputs":
                 continue
+            # Constant strings bound in this scope, so a needle held in a local
+            # (`_needle = "\n  }\n"`) is graded too, not only an inline literal.
+            const_strs: dict[str, str] = {}
+            for node in _ast.walk(fn):
+                if (isinstance(node, _ast.Assign) and len(node.targets) == 1
+                        and isinstance(node.targets[0], _ast.Name)):
+                    value = _const_str(node.value)
+                    if value is not None:
+                        const_strs[node.targets[0].id] = value
             # Names that hold the STEP TEXT, closed over derivations of one another.
             step_names = {"script", "reindented"}
             changed = True
@@ -3190,9 +3300,20 @@ class TestARedReadingStillFailsLoudly:
                            or (isinstance(recv, _ast.Call)
                                and isinstance(recv.func, _ast.Name)
                                and recv.func.id == "_script"))
-                if is_step:
+                # ⛔ SECOND, RECEIVER-BLIND ROUTE TO THE SAME HAZARD (#15022 review cycle
+                # 10, P2 — MEASURED). The hazard is a needle that hard-codes a NEWLINE-plus-
+                # BRACE span, and that is visible in the ARGUMENT without knowing anything
+                # about the receiver — so a module helper taking `step_text` as a parameter,
+                # or a receiver aliased in a way the fixpoint does not follow, is graded
+                # here. `text.index("{", start)` and `text.find("\n", …)` (this file's own
+                # brace walk and close-line scan) carry only ONE of the two, so the
+                # legitimate helpers are not accused.
+                needle = _needle_of(node.args[0], const_strs) if node.args else None
+                hard_coded_span = (needle is not None and "\n" in needle
+                                   and ("{" in needle or "}" in needle))
+                if is_step or hard_coded_span:
                     legacy_calls.append((node.lineno, node.func.attr))
         assert not legacy_calls, (
-            "a test arm restates a hard-coded span over the step text instead of using "
-            "the shared extraction — that restores false BLOCK #15022 (b) with no "
-            f"behavioural signal. Offending call(s): {legacy_calls}")
+            "a test arm or helper restates a hard-coded newline-plus-brace span over the "
+            "step text instead of using the shared extraction — that restores false BLOCK "
+            f"#15022 (b) with no behavioural signal. Offending call(s): {legacy_calls}")
