@@ -1555,16 +1555,17 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         # a spelling it cannot span-read is SKIPPED rather than raised (#15022 review
         # cycle 10, P2 — MEASURED: `bookkeep () {` raised a false AssertionError).
         #
-        # ⛔ THE COMMENT THAT STOOD HERE CLAIMED THE SCAN "DOES NOT CARE" — IT DOES
-        # (#15022 review cycle 16, P3 — MEASURED). Skipping is safe only while the spelling
-        # is not enumerated at all. `rp(){`, `rp()   {` and `rp () {` ARE enumerated by the
-        # regex above and then fail ``_bash_fn_line_span`` (whose locator is the canonical
-        # `name() {`), so the span is NOT excluded and NOT tracked: a call to such a helper
-        # on the red arm reads GREEN (direction A), and the same helper hoisted and never
-        # called reds the pin on its own body line (direction B). Declared residual, with
-        # the fix, in #15040; the shape does not exist in the checked-in step (its only
-        # definition is the canonical `resolve_ledger() {`), which is why this is a
-        # follow-up rather than a block.
+        # ⛔ A RESIDUAL STOOD HERE AND IT WAS STALE (#15023 review cycle 7, P3 — MEASURED).
+        # It claimed `rp(){`, `rp()   {` and `rp () {` are enumerated but then fail
+        # `_bash_fn_line_span`, so a call to such a helper on the red arm would read GREEN.
+        # All three clauses are false against this code: `_fn_opener("rp").match("rp () {")`
+        # returns True, `_bash_fn_line_span([… "rp () {" …], "rp")` returns the span, and
+        # end-to-end `_ledger_resolve_scan` catches the hoisted-and-called spelling for all
+        # four of `rp() {`, `rp()   {`, `rp () {` and `rp(){` (`outside=[302]`), while the
+        # hoisted-and-never-called one stays GREEN (`outside=[]`) — both directions correct.
+        # A declared residual asserting a hole that has been closed is worse than none: it
+        # invites a fix cycle on work already done (#15040 was closed by `_fn_opener`,
+        # cycle 13), so it is deleted rather than re-worded.
         try:
             _first, _last = _bash_fn_line_span(lines, _name)
         except AssertionError:
