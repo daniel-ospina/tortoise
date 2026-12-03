@@ -614,6 +614,9 @@ export const _CREDENTIAL_MODE_WARNED = new Set<string>();
  *  machine without it warns ONE time instead of on every session start. */
 export const CANDIDATE_CLIS = ["tortoise"];
 let _SWEEP_UNAVAILABLE_WARNED = false;
+/** The in-flight sweep children, so shutdown/drain can tell when their handlers
+ *  (which call `warn`) have run — a real child outlives the row that spawned it. */
+const _liveSweepChildren = new Set<{ on(ev: string, cb: () => void): unknown }>();
 
 // ── The CLI the sweep runs (#15002, defect 2) ─────────────────────────────
 //
@@ -7127,6 +7130,32 @@ export function _setStatusMinInterval(ms: number): void {
   _minIntervalMs = Math.max(0, ms);
 }
 /** Test seam: forget both bindings and the change/rate-limit memory. */
+/**
+ * Test-only: wait out a REAL sweep child, then reset the routing state.
+ *
+ * Rows that set `sweepImpl: undefined` spawn a real process. Its `close` handler
+ * runs on a later tick and calls `warn(...)`, which lands in whatever row is
+ * CURRENT by then — so without draining, a late line from row N appends to row
+ * N+1's footer and the suite becomes order- and timing-dependent (measured: a
+ * `store-sync sweep exited 0 but wrote no fresh status` warning overwriting the
+ * held-back line in the next row). Nothing here is production behaviour: the
+ * reset is the same one every row already does.
+ */
+export async function _drainRealSweep(): Promise<void> {
+  // Await the child's OWN close rather than a fixed guess: a real `python -m
+  // tortoise` takes far longer than a shell shim, and a fixed sleep either leaks
+  // (too short) or slows every run (too long).
+  for (let i = 0; i < 100 && _liveSweepChildren.size > 0; i += 1) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  // Their `close` handlers run in the same tick chain as the removal above, so let
+  // one more macrotask pass before the state this drain resets can be re-dirtied.
+  await new Promise((r) => setTimeout(r, 100));
+  _SWEEP_UNAVAILABLE_WARNED = false;
+  _liveSweepChildren.clear();
+  _resetStatusRouting();
+}
+
 export function _resetStatusRouting(): void {
   if (_pendingTimer) {
     clearTimeout(_pendingTimer);
@@ -7713,6 +7742,8 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
         stdio: "ignore",
         ...(cli.cwd ? { cwd: cli.cwd } : {}),
       });
+      _liveSweepChildren.add(child);
+      child.on("close", () => { _liveSweepChildren.delete(child); });
       child.on("error", (err) => {
         // A CLI that RESOLVED and then could not be STARTED is not `cli_missing`.
         // That token tells the operator to install a console script, while the

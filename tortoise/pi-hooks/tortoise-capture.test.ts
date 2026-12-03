@@ -91,6 +91,7 @@ import {
   setStatusLogPath,
   log,
   resolveTortoiseCli,
+  _drainRealSweep,
   STATUS_LOG_MAX_BYTES,
   STATUS_LOG_NAME,
   warn,
@@ -9325,10 +9326,14 @@ test("#15002 (defect 2): the sweep RUNS the resolved CLI end-to-end (a fixture, 
     await pi.handlers.session_start(undefined, mockCtx({ entries: [], sessionId: "sid-live" }) as never);
     await settle();
   });
-  for (let i = 0; i < 50 && !existsSync(marker); i += 1) {
+  // Wait for the marker to have CONTENT, not merely to exist: the shim creates it
+  // and writes in two steps, so an `existsSync` poll can read an empty file and
+  // report "" as argv[0] — a race that read as `cli_missing` under load.
+  for (let i = 0; i < 50 && !(existsSync(marker) && readFileSync(marker, "utf8").trim().length > 0); i += 1) {
     await new Promise((r) => setTimeout(r, 100));
   }
-  assert.ok(existsSync(marker), "the sweep never ran the resolved CLI — cli_missing again");
+  assert.ok(existsSync(marker) && readFileSync(marker, "utf8").trim().length > 0,
+    "the sweep never ran the resolved CLI — cli_missing again");
   const argv = readFileSync(marker, "utf8").trim().split("\n");
   assert.equal(argv[0], "store-sync", "the subcommand the backstop needs");
   assert.ok(argv.includes("--cursor-dir"), `--cursor-dir is explicit: ${argv.join(" ")}`);
@@ -9340,6 +9345,7 @@ test("#15002 (defect 2): the sweep RUNS the resolved CLI end-to-end (a fixture, 
   assert.match(log, /store-sync CLI resolved via module-dir:/,
     `the resolution is recorded for the operator: ${log.slice(-400)}`);
   assert.ok(log.includes(venvBin), `the record names the command, not just the rung: ${log.slice(-400)}`);
+  await _drainRealSweep();   // the shim's close handler warns on a later tick
 });
 
 test("#15002 (defect 2): an UNRESOLVABLE box records `cli_missing` and spawns nothing", async () => {
@@ -9359,7 +9365,7 @@ test("#15002 (defect 2): an UNRESOLVABLE box records `cli_missing` and spawns no
     home: join(dir, "home"),
     env: { ...TEST_ENV, PATH: bin },   // an empty PATH: nothing to find
   });
-  await consoleLines(async () => {
+  const { out } = await consoleLines(async () => {
     await pi.handlers.session_start(undefined, mockCtx({ entries: [], sessionId: "sid-live" }) as never);
     await settle();
   });
@@ -9373,6 +9379,17 @@ test("#15002 (defect 2): an UNRESOLVABLE box records `cli_missing` and spawns no
   assert.equal(status?.ok, false);
   assert.equal(status?.reason, "cli_missing",
     "the reason the operator acts on: install the CLI, or point us at the checkout");
+  // `cli_missing` alone does not say what a Pi-only box can DO about it: that
+  // install writes no `hook-src-dir` record (#4680), so the warning must name
+  // `$TORTOISE_SRC_DIR` — the one route such a box has. Without this the message
+  // can silently degrade to naming a record that never exists.
+  // MUTATION THAT REDS THE LAST ASSERTION: drop "$TORTOISE_SRC_DIR, or " from the
+  // warning (`tortoise-capture.ts` :7691).
+  const warned = out.join("\n");
+  assert.match(warned, /no `tortoise` CLI resolved \(PATH, \$TORTOISE_CLI, /,
+    `the warning names the sources it tried: ${JSON.stringify(out)}`);
+  assert.match(warned, /\$TORTOISE_SRC_DIR/,
+    `and the route a Pi-only box can act on: ${JSON.stringify(out)}`);
 });
 
 test("#15002 (defect 2): a CLI that RESOLVED but cannot start records `cli_unrunnable`", async () => {
@@ -9413,6 +9430,7 @@ test("#15002 (defect 2): a CLI that RESOLVED but cannot start records `cli_unrun
   assert.equal(status?.ok, false);
   assert.equal(status?.reason, "cli_unrunnable",
     "a CLI that RESOLVED and cannot start is not `cli_missing` — the remedy is different");
+  await _drainRealSweep();   // `error` fires on a later tick than the status write
 });
 
 test("#15002 (defect 1): the factory's own warning never reaches the pane, but IS recorded once", async () => {
@@ -9539,7 +9557,7 @@ test("#15002 (defect 2): the rejection is FILED for the operator, not just the s
   const log = readFileSync(join(dirname(spool), STATUS_LOG_NAME), "utf8");
   assert.match(log, /is not executable — IGNORED/,
     `the ignored override is recorded: ${log.slice(-400)}`);
-  _resetStatusRouting();
+  await _drainRealSweep();   // it really spawned the shim; its close warns later
 });
 
 test("#15002 (defect 1): a rotated status log is re-pinned to 0600", async () => {

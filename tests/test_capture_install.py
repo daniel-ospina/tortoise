@@ -7415,7 +7415,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
 #: local edit after this merged. A byte change at a shipped generation therefore moves
 #: the generation, which is what this file's own doctrine says one line below.
 _PINNED_PI_SEAM_INSTALL_CONTRACT = (
-    35, "60739b468ff947030a75358642a0a96b9edbcc2fd37cbbb49fcd7d5cc368fcf2")
+    35, "0947787a56a5fa76dadca2c3f88b678a0f76174eb942e6e8d063a16518a8dcc2")
 
 #: One digest per generation from generation 3 forward, so "bytes changed,
 #: generation left alone" cannot be certified by editing the pair above by itself:
@@ -7643,9 +7643,12 @@ _GENERATION_DIGESTS = {
     # SHIPPED, so a generation-34 copy must read STALE ("reinstall"), never
     # `modified-artifact` ("local edit").
     # Re-cut IN PLACE, and the reason is measured rather than assumed: generation 35
-    # has never shipped (`origin/main` carries marker 34 and digest 90af077e…), so no
-    # installed copy can be carrying "marker 35, different bytes" and no
-    # `modified-artifact` grading can be tripped by re-cutting it. The byte change is
+    # has never shipped ON MAIN (`origin/main` carries marker 34 and digest 90af077e…),
+    # so no install MADE FROM MAIN can be carrying "marker 35, different bytes" and no
+    # `modified-artifact` grading can be tripped by re-cutting it. The scope matters:
+    # a copy installed from an earlier head of this branch DOES carry them
+    # (`c623458ade`, capture digest b4854c9f…) and reads `modified-artifact` until it
+    # is reinstalled — which is this file's grading doing its job, not a defect. The byte change is
     # the #15026 review's comment corrections — the inverted `takeOverStdout` causal
     # claim (it runs only when `appMode != "interactive"`, so an interactive session
     # is polluted because NOTHING redirects `console.log`), the `hook-src-dir`
@@ -7654,7 +7657,15 @@ _GENERATION_DIGESTS = {
     # route a Pi-only box can act on. Behaviour otherwise untouched. If generation 35
     # ever ships, this entry is frozen and a further comment edit must move the
     # generation.
-    35: "60739b468ff947030a75358642a0a96b9edbcc2fd37cbbb49fcd7d5cc368fcf2",
+    #
+    # SECOND re-cut of the same generation (same #15026 review, after the three
+    # corrections above): the byte change is the `_liveSweepChildren` tracker plus
+    # `_drainRealSweep`, a TEST seam on the same footing as `_resetStatusRouting` —
+    # without it a row's real sweep child emits its `close` warning on a later tick
+    # and the warning lands in the NEXT row's footer (measured: `store-sync sweep
+    # exited 0 but wrote no fresh status` overwriting a held-back line, order- and
+    # timing-dependent, ~2 failures in 3 full runs). No capture behaviour changes.
+    35: "0947787a56a5fa76dadca2c3f88b678a0f76174eb942e6e8d063a16518a8dcc2",
     3: "1f653d9b93775149c93838e6c9fbf70b44702341ac94e12f67ddb6480a8f0580",
     4: "cc8e496c03449d28f229cb1474e68c789f81d4d473c3f3a25156e1981ddaf498",
     5: "5b8e434f69f03127ff49787a5584e0c595343dad4a75533ebd3b845d4149aa8e",
