@@ -16592,6 +16592,34 @@ def _targets_hero_video(selector: str) -> bool:
     return "." not in subject
 
 
+#: A raw-text element whose CONTENT is not markup: `<style>` holds CSS,
+#: `<title>`/`<textarea>` hold RCDATA. A `<script>` or `<template>` TOKEN
+#: spelled inside one is text — it opens no element (#15049 review 28, finding 1,
+#: MEASURED): a CSS rule `.demo::before { content: "<script>" }` opened a
+#: `<script>` span that ran to EOF (the `\Z` arm), so every LATER real rule was
+#: inert and a later winning `cover` was skipped — `contain` certified over a
+#: cropping page; and the same string placed BEFORE the only sheet swallowed the
+#: real sheet instead, REDding a correct page. `<title>use <template></title>`
+#: did the same to the inert scan.
+_RAWTEXT_ELEMENT_RE = re.compile(
+    r"<(style|title|textarea)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
+
+
+def _tag_scannable(text: str) -> str:
+    r"""`text` with raw-text element CONTENTS blanked, SAME length.
+
+    The tag scans (`<script>`, `<noscript>`/`<template>`) run over this, never
+    over the raw page: a tag-shaped TOKEN inside a stylesheet string or in
+    `<title>` is text to the browser and an element to a regex.
+
+    Declared residual: an UNCLOSED `<style>` matches nothing here, so a
+    tag-shaped token inside one stays visible. That shape means everything to
+    EOF is CSS anyway, so the page has no live markup left to mis-read — the
+    residual is the same end-of-document condition the `\Z` arms exist for.
+    """
+    return _RAWTEXT_ELEMENT_RE.sub(lambda m: " " * len(m.group(0)), text)
+
+
 #: Conditional group rules that can switch a nested style rule OFF are already
 #: enumerated by `_conditional_at_rule_spans` (#14683 review cycle 2/3) —
 #: `@media`, `@supports`, `@container`, `@layer`, `@scope`, `@starting-style`,
@@ -16748,7 +16776,8 @@ def _hero_video_rules(
         _match.span() for _match in
         _INERT_CONTENT_SPAN_RE.finditer(
             _SCRIPT_CONTENT_SPAN_RE.sub(
-                lambda m: " " * len(m.group(0)), blanked))]
+                lambda m: " " * len(m.group(0)),
+                _tag_scannable(blanked)))]
     # ⛔ THE INERT SCAN MUST NOT READ A `<script>` BODY (#15049 review 27,
     # finding 3, MEASURED). With the `|\Z` EOF arm above, a bare `<template>` /
     # `<noscript>` MENTION inside JavaScript (`document.createElement("<template>")`)
@@ -16768,7 +16797,7 @@ def _hero_video_rules(
     # sheet `cover`.
     inert = inert + [
         _match.span() for _match in
-        _SCRIPT_CONTENT_SPAN_RE.finditer(blanked)]
+        _SCRIPT_CONTENT_SPAN_RE.finditer(_tag_scannable(blanked))]
     # ⛔ RULES ARE ENUMERATED INSIDE THE `<style>` ELEMENTS, NOT THE WHOLE
     # DOCUMENT (#15049 review 25, finding 2, MEASURED). `[^{}]+{` starts after
     # the previous `}` ANYWHERE in the text, so a prelude could span markup and
@@ -17550,14 +17579,37 @@ def _variables_resolved(text: str, value: str, depth: int = 2) -> str:
                 rf"{re.escape(name)}[ \t\n\r\f]*:[ \t\n\r\f]*([^;}}]+)",
                 blanked)
         ]
+        conditionally_declared = any(
+            start <= declarations[0][0] < end for start, end in conditional)
+        # ⛔ A DECLARED PROPERTY NEVER FALLS BACK (#15049 review 28, finding 2,
+        # MEASURED). `var(--fit, contain)` with `--fit: contain\u00a0` was
+        # credited as `contain` through the FALLBACK — but the engine only
+        # consults a fallback when the property is NOT declared, and here it is
+        # (to an invalid value), so `object-fit` computes to `fill` and the
+        # crop ships. A value this reader cannot use therefore keeps the `var()`
+        # TEXT and the row REDs; the fallback is honoured only when nothing
+        # declares the variable.
+        unusable = any(_NON_CSS_SPACE_RE.search(value)
+                       for _start, value in declarations)
         resolvable = (
             len(declarations) == 1
-            and not any(start <= declarations[0][0] < end
-                        for start, end in conditional)
-            and not _NON_CSS_SPACE_RE.search(declarations[0][1])
+            and not conditionally_declared
+            and not unusable
         )
         if resolvable:
-            return declarations[0][1].strip(" \t\n\r\f")
+            # ⛔ `!important` INSIDE A CUSTOM PROPERTY IS STRIPPED ON
+            # SUBSTITUTION (#15049 review 28, finding 3, MEASURED): CSS
+            # Variables 1 §2 — the flag belongs to the cascade, not to the
+            # value. Returning `contain !important` REDded a page Chrome
+            # letterboxes (`object-fit` computes to `contain`).
+            resolved = re.sub(
+                r"![ \t\n\r\f]*important[ \t\n\r\f]*$", "",
+                declarations[0][1], flags=re.IGNORECASE)
+            return resolved.strip(" \t\n\r\f")
+        if declarations:
+            # Declared, but not in a shape this reader can use: the engine uses
+            # THAT declaration, so the fallback is not the answer.
+            return match.group(0)
         return (fallback or match.group(0)).strip()
 
     for _ in range(depth):
@@ -18564,7 +18616,8 @@ def _style_elements_holding_hero_fullscreen(page: str) -> list[str]:
     # reader in this module, and a semantic change there is its own measurement
     # pass; this is the one caller that matches MARKUP tags, which is what makes
     # a string inside a script look like markup.
-    script = [_m.span() for _m in _SCRIPT_CONTENT_SPAN_RE.finditer(blanked)]
+    script = [_m.span() for _m in
+              _SCRIPT_CONTENT_SPAN_RE.finditer(_tag_scannable(blanked))]
     # ⛔ THE INERT SCAN MUST NOT READ A `<script>` BODY HERE EITHER (#15049
     # review 27, finding 3 — the reviewer's non-blocking note on the sibling
     # reader, closed for symmetry). With the `|\Z` EOF arm, a `<template>` /
@@ -18573,7 +18626,7 @@ def _style_elements_holding_hero_fullscreen(page: str) -> list[str]:
     # over-block direction, never a false credit, but the same defect either way.
     inert = [_m.span() for _m in _INERT_CONTENT_SPAN_RE.finditer(
         _SCRIPT_CONTENT_SPAN_RE.sub(
-            lambda m: " " * len(m.group(0)), blanked))]
+            lambda m: " " * len(m.group(0)), _tag_scannable(blanked)))]
     braces = [end - 1 for _start, end in
               _base_scope_hero_fullscreen_rule_spans(page)]
     holders: list[str] = []
@@ -20012,6 +20065,48 @@ class TestHeroVideoFullscreenLetterboxes:
                 "spelling this guard deliberately supports (a page may move its "
                 "`contain` into a custom property), so refusing it is a false "
                 "BLOCK.")
+        # ⛔ `!important` INSIDE A CUSTOM PROPERTY IS STRIPPED ON SUBSTITUTION
+        # (#15049 review 28, finding 3, MEASURED): CSS Variables 1 §2 — the flag
+        # belongs to the cascade, not to the value. Returning `contain
+        # !important` REDded a page Chrome letterboxes (it computes `contain`).
+        important_var = (
+            "#video:fullscreen { object-fit: var(--fit) }\n"
+            "#video:-webkit-full-screen { object-fit: var(--fit) }\n"
+            ":root { --fit: contain !important }")
+        assert _fullscreen_object_fit_declarations(important_var)[":fullscreen"] == (
+            "contain", None), (
+                "a custom property carrying `!important` was returned WITH the "
+                "flag, so a page every engine letterboxes REDded on the value "
+                "string `'contain !important'`. The flag is stripped on "
+                "substitution — it is cascade metadata, not part of the value.")
+        # ⛔ AND A DECLARED PROPERTY NEVER FALLS BACK (#15049 review 28, finding
+        # 2, MEASURED). `var(--fit, contain)` with `--fit: contain\u00a0` was
+        # credited `contain` THROUGH THE FALLBACK, but an engine consults a
+        # fallback only when NOTHING declares the property: here `--fit` exists
+        # (naming an invalid value), `object-fit` computes to `fill`, and the
+        # crop ships.
+        fallback_sheet = (
+            "#video:fullscreen { object-fit: var(--fit, contain); "
+            "background: #000 }\n"
+            "#video:-webkit-full-screen { object-fit: var(--fit, contain); "
+            "background: #000 }\n"
+            ":root { --fit: contain\u00a0 }")
+        entry = _fullscreen_object_fit_declarations(fallback_sheet)[":fullscreen"]
+        assert entry is not None and entry[0] != "contain", (
+            "a DECLARED-but-unusable custom property resolved through the "
+            "fallback and certified the letterbox. The engine only uses a "
+            "fallback when the property is UNDECLARED; `--fit: contain\u00a0` "
+            f"declares it, so `object-fit` computes to `fill` — read {entry!r}.")
+        # …and the accept side: with NOTHING declaring the variable, the
+        # fallback IS what applies, so it must still resolve.
+        no_declaration = (
+            "#video:fullscreen { object-fit: var(--fit, contain) }\n"
+            "#video:-webkit-full-screen { object-fit: var(--fit, contain) }")
+        assert _fullscreen_object_fit_declarations(no_declaration)[":fullscreen"] == (
+            "contain", None), (
+                "an UNDECLARED variable's fallback must resolve — refusing it "
+                "would be a false BLOCK on the ordinary `var(--x, <default>)` "
+                "spelling.")
 
         # …and END TO END, on a real page: the same defect with the page's own
         # rules rewritten to `var()` and the custom property carrying U+00A0.
@@ -20262,6 +20357,62 @@ class TestHeroVideoFullscreenLetterboxes:
                 "the accept side broke: a REAL `object-fit: contain` after a "
                 "quoted `;` must still be read, or the string-aware split drops "
                 "declarations that follow any quoted semicolon.")
+
+    def test_a_tag_shaped_token_in_css_or_rcdata_text_is_not_a_tag(self):
+        r"""A `<script>`-shaped TOKEN in CSS text is not an element.
+
+        ⛔ THE TAG SCANS ARE TOKEN-BLIND (#15049 review 28, finding 1,
+        MEASURED). `_SCRIPT_CONTENT_SPAN_RE` runs over the raw page, so a
+        `<script>` spelled inside a CSS STRING — text to the browser, an element
+        to a regex — opened a script span that, with the `\Z` arm, ran to
+        end-of-document:
+
+          .demo::before { content: "<script>" }
+          #video:fullscreen { object-fit: contain }      <- real, now inert
+          #video:fullscreen { object-fit: cover }        <- real, WINS
+
+        read `contain` while Chrome applies the later `cover`: the crop,
+        certified. The same string placed BEFORE the only sheet swallowed the
+        real sheet instead, REDding a correct page — the over-block mirror — and
+        `<title>use <template></title>` did the same to the inert scan. Raw-text
+        element CONTENTS (`<style>`, `<title>`, `<textarea>`) are blanked before
+        the tag scans, so both directions are read correctly.
+        """
+        css_text = (
+            "<style>\n"
+            "#video:fullscreen { object-fit: contain }\n"
+            "#video:-webkit-full-screen { object-fit: contain }\n"
+            '.demo::before { content: "<script>" }\n'
+            "#video:fullscreen { object-fit: cover }\n"
+            "#video:-webkit-full-screen { object-fit: cover }\n"
+            "</style>")
+        assert _fullscreen_object_fit_declarations(css_text)[":fullscreen"] == (
+            "cover", None), (
+                "a `<script>`-shaped STRING in a stylesheet opened a script span "
+                "to EOF, so every LATER real rule was inert and the winning "
+                "`cover` was skipped — `contain` certified over a cropping "
+                "page. CSS text is not markup: the tag scans must not read a "
+                "`<style>` element's contents.")
+        mirror = (
+            "<style>\n"
+            '.demo::before { content: "<script>" }\n'
+            "#video:fullscreen { object-fit: contain }\n"
+            "#video:-webkit-full-screen { object-fit: contain }\n"
+            "</style>")
+        assert _fullscreen_object_fit_declarations(mirror)[":fullscreen"] == (
+            "contain", None), (
+                "the same string placed BEFORE the only sheet swallowed it, and "
+                "a CORRECT page REDded — the over-block mirror of the same "
+                "token-blindness.")
+        rcdata = (
+            "<style>#video:fullscreen { object-fit: contain }\n"
+            "#video:-webkit-full-screen { object-fit: contain }</style>\n"
+            "<title>use <template></title>")
+        assert _fullscreen_object_fit_declarations(rcdata)[":fullscreen"] == (
+            "contain", None), (
+                "a `<template>`-shaped token inside `<title>` is RCDATA, not an "
+                "element, but it opened an inert span and hid the real sheet — "
+                "a correct page REDded.")
 
     def test_the_row_names_the_condition_not_the_missing_holder(
             self, tmp_path, monkeypatch):
