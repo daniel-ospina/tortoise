@@ -19465,13 +19465,11 @@ _REACH_PREFIX_WORDS = {"time", "command", "builtin", "exec", "env", "nohup", "se
 # A redirection operator (with its optional fd prefix) glued to its target:
 # `>/dev/null`, `2>/dev/null`, `&>/dev/null`, `</dev/null`, `>>log`. bash drops it
 # before the command word, so `>/dev/null exit 0` still runs the exit.
+# `_reach_redirection_span` is the one walk that consumes a redirection — it is
+# also used for an `exit`'s ARGUMENT list, where the `&`-glue forms are what tell
+# `exit 0 2>&1` (ONE argument, status 0) apart from `exit 0 0` (bash rejects the
+# extra argument and returns 1). Two patterns would let those drift apart.
 _REACH_REDIRECTION = re.compile(r"(?:\d+|&)?[<>]\S*$")
-# A redirection as it appears in an `exit` ARGUMENT list, where the operator and
-# its target are ONE token (`exit 0 >/dev/null` is one argument, not two). This
-# is a different question from the prefix skip above — that one asks "is this the
-# command word", this one asks "does this token count as an argument" — so they
-# are two patterns rather than one overloaded regex.
-_REACH_REDIRECTION_ARGUMENT = re.compile(r"^\d*(?:>>?|<<?|&>)")
 # A plain ASCII decimal, the only spelling bash accepts as a status. NOT `int()`:
 # `int("\u0660", 10) == 0` while bash refuses it and returns 2 (measured).
 _REACH_EXIT_ARGUMENT = re.compile(r"[+-]?[0-9]+")
@@ -19942,7 +19940,8 @@ def _reach_operand_constant(tokens: list[str]) -> bool | None:
     return (not value) if negate else value
 
 
-def _reach_loop_body_runs(header: str, cond: list[str]) -> bool:
+def _reach_loop_body_runs(header: str, cond: list[str],
+                          cond_list: bool | None = None) -> bool:
     """Whether a loop's body can run at least once.
 
     Only the CONSTANT cases are decidable by a token walk, and only those are
@@ -19951,6 +19950,14 @@ def _reach_loop_body_runs(header: str, cond: list[str]) -> bool:
     a list built at runtime, `for i in $(seq 1 0)` — is UNKNOWN and GRADES, which
     is the fail-closed direction and an accepted over-catch (named in the
     residuals).
+
+    ⛔ A condition written as an AND/OR LIST never reaches `cond` whole, because
+    `&&`/`||` are statement separators — so `while false && true` looked
+    unresolved and its body was graded. That is a measured FALSE RED: bash
+    evaluates the list to FALSE, never enters, reaches the anchor, and the
+    message told a maintainer to delete correct shell. The walk already folds
+    such a list for a `then` arm (`pending["cond_list"]`), so the folded value is
+    passed in here rather than re-derived — one fold, two consumers.
 
     A `for` whose list is EMPTY is the one decidable zero-iteration case: bash
     runs the body zero times, so `for i in ; do exit 0; done` reaches the anchor.
@@ -19970,6 +19977,9 @@ def _reach_loop_body_runs(header: str, cond: list[str]) -> bool:
         return not ("in" in cond and cond.index("in") == len(cond) - 1)
 
     outcome = _reach_operand_constant(cond)
+    if outcome is None:
+        # The single-operand reading is undecidable; the LIST may not be.
+        outcome = cond_list
     if header == "while":
         # The body runs only if the condition CAN be true, so a constant FALSE
         # outcome means it never enters.
@@ -20104,9 +20114,21 @@ def _reach_pipe_rhs_ends_step(tokens: list[str]) -> bool:
         # `exec exit 0` shape is graded for the same reason, so this branch must
         # agree with it or the helper contradicts itself.
         return True
-    # Redirections are not arguments: `exit 0 >/dev/null` is ONE argument.
-    rest = [token for token in tokens[index + 1:]
-            if not _REACH_REDIRECTION_ARGUMENT.match(token)]
+    # Redirections are not arguments: `exit 0 >/dev/null` and `exit 0 2>&1` are
+    # ONE argument each, and the SAME walk that skips them before a command word
+    # is what tells them apart from a genuine second argument — a per-token
+    # filter dropped only the operator, so `2>&1` left `&` and `1` behind and the
+    # real `exit 0 0` rule below graded a harmless fd-dup (measured false RED:
+    # `bash -e` on `cat /dev/null | exit 0 2>&1` reaches the next line, rc 0).
+    rest: list[str] = []
+    i = index + 1
+    while i < len(tokens):
+        span = _reach_redirection_span(tokens, i)
+        if span is not None:
+            i = span
+            continue
+        rest.append(tokens[i])
+        i += 1
     if not rest:
         return True                       # bare `exit`: inherited, unknown status
     if len(rest) > 1:
@@ -20120,6 +20142,68 @@ def _reach_pipe_rhs_ends_step(tokens: list[str]) -> bool:
     # "numeric argument required" and returns 2 — measured), hence the ASCII
     # pattern rather than `int()` alone.
     return int(rest[0], 10) % 256 != 0
+
+
+def _reach_function_head(head: list[str]) -> bool:
+    """Whether these tokens are a function/group DEFINITION head before a `{`.
+
+    The tokens of the statement being closed — NOT a rolling buffer: an unbounded
+    buffer let `echo function now` + a `{` group be read as a definition, which
+    silently ungraded the group. shlex groups a punctuation RUN, so `name()`
+    arrives as `["name", "()"]`; the split `["name", "(", ")"]` is accepted
+    too.
+
+    ONE predicate, used twice: the group branch asks it to decide whether a `{`
+    opens an ungraded definition body, and the "a `{` mid-statement is an
+    ARGUMENT" gate asks it for the exception (`die() {` is a head even though a
+    statement is open). Two copies of this test could disagree about which `{` is
+    a body, and the disagreement would be silent in one direction or the other.
+    """
+    name_like = r"[A-Za-z_][\w-]*"
+    parens = (len(head) == 2 and head[1] == "()") or (
+        len(head) == 3 and head[1] == "(" and head[2] == ")")
+    return (
+        (parens and re.fullmatch(name_like, head[0]) is not None)
+        or (parens and len(head) == 3 and head[0] == "function"
+            and re.fullmatch(name_like, head[1]) is not None)
+        # `function name()` arrives as ["function", name, "()"].
+        or (len(head) == 3 and head[0] == "function" and head[2] == "()"
+            and re.fullmatch(name_like, head[1]) is not None)
+        or (len(head) == 4 and head[0] == "function" and head[2] == "("
+            and head[3] == ")"
+            and re.fullmatch(name_like, head[1]) is not None)
+        or (len(head) == 2 and head[0] == "function"
+            and re.fullmatch(name_like, head[1]) is not None))
+
+
+def _reach_redirection_span(tokens: list[str], index: int) -> int | None:
+    """End index of the redirection starting at `tokens[index]`, or `None`.
+
+    shlex hands a GLUED redirection back as one token (`>/dev/null`) and the
+    `&`-glue forms as three or two (`2>&1` -> `2>`, `&`, `1`; `&>/dev/null` ->
+    `&`, `>/dev/null`), and a SPACED one as two (`>`, `/dev/null`). bash drops the
+    whole thing before the command word AND before an `exit`'s argument list, so
+    ONE walk answers both questions — and it must, because two copies drifted
+    apart here: the argument filter dropped only the operator token, so
+    `exit 0 2>&1` looked like TWO arguments and the pipeline's status test graded
+    it as `exit 0 0` (a false RED — measured: `bash -e` on
+    `cat /dev/null | exit 0 2>&1` reaches the next line, rc 0).
+    """
+    token = tokens[index]
+    if token == "&":
+        # The `&`-FIRST spelling (`&`, `>/dev/null`). A lone `&` is a background
+        # separator and never reaches here as part of a statement segment.
+        if index + 1 < len(tokens) and tokens[index + 1].startswith((">", "<")):
+            return index + 1
+        return min(index + 2, len(tokens))          # the glue of `2>&1`
+    if not _REACH_REDIRECTION.match(token):
+        return None
+    remainder = re.sub(r"^[<>]+", "", re.sub(r"^(?:\d+|&)", "", token))
+    if remainder in ("", "&"):
+        if index + 1 < len(tokens) and tokens[index + 1] == "&":
+            return index + 3                        # `2>` + `&` + `1`
+        return index + 2                            # bare operator + its target
+    return index + 1                                # glued: carries its target
 
 
 def _reach_disarm_index(tokens: list[str]) -> int | None:
@@ -20181,28 +20265,19 @@ def _reach_disarm_index(tokens: list[str]) -> int | None:
         if token in {"{", "}", "!", "$"}:
             i += 1
             continue
-        # A redirection's `&` reaches the statement as its own token (`2>&1`
-        # arrives as `2>`, `&`, `1`), and an `&`-FIRST redirection arrives as
-        # `&`, `>/dev/null`. bash drops the whole redirection before the command
-        # word, so `2>&1 exit 0` runs the exit (measured) — skipping the `&` and
-        # its fd target is what lets the walk see the command after it.
-        if token == "&":
-            # An `&` followed by a redirection token (`&`, `>/dev/null` — the
-            # `&`-FIRST spelling of `&>/dev/null`) is the OPERATOR's, not a
-            # background separator, so it takes no word with it; every other `&`
-            # here is the glue of `2>&1` and takes its fd target.
-            # ⛔ This IS a measured fix, and the SPACED spelling is what proves it:
-            # `&> out exit 0` and `&>> out exit 0` are VALID shell (measured: rc 0
-            # under `bash -e`, the anchor never printed — the exit really runs),
-            # and reverting this line to a bare `i += 2` leaves the command word
-            # as `out` and reports NO disarm. `&>/dev/null exit 0` and
-            # `&>>log exit 0` grade either way, so the two rows at the loop below
-            # are the ones that discriminate — `& > /dev/null exit 0` is a bash
-            # SYNTAX error (rc 2, `unexpected token '&'`), not evidence.
-            i += 1 if i + 1 < len(tokens) and tokens[i + 1].startswith((">", "<")) \
-                else 2
+        # A redirection reaches the statement in ONE of three shapes — GLUED
+        # (`2>&1` arrives as `2>`, `&`, `1`; `&>/dev/null` as `&`, `>/dev/null`;
+        # `>/dev/null` as one token) or SPACED (`>`, `/dev/null`). bash drops the
+        # whole thing before the command word, so `2>&1 exit 0` and
+        # `>/dev/null exit 0` both run the exit (measured) — the shared walk in
+        # `_reach_redirection_span` is what lets the scan see the command after
+        # it, and the SAME walk serves the pipeline's argument list.
+        span = _reach_redirection_span(tokens, i)
+        if span is not None:
+            i = span
             continue
         if _REACH_ASSIGNMENT.fullmatch(token):
+            # bash drops a leading `NAME=value` before the command word.
             i += 1
             continue
         if token in _REACH_PREFIX_WORDS:
@@ -20210,26 +20285,8 @@ def _reach_disarm_index(tokens: list[str]) -> int | None:
             i += 1
             continue
         if saw_prefix and token.startswith("-"):
+            # The option of a prefix command (`time -p exit 0`).
             i += 1
-            continue
-        # A REDIRECTION may precede the command word (`>/dev/null exit 0`,
-        # `2>/dev/null exit 0`) and bash runs the command anyway — the exit is
-        # unconditional. The operator and its target come back as ONE token when
-        # they are glued, and as TWO when a blank separates them (`> /dev/null
-        # exit 0`), so a bare operator token must take its target with it —
-        # skipping only the operator left `/dev/null` as the “command word” and
-        # reported no disarm while the step died before its first poll (measured).
-        if _REACH_REDIRECTION.match(token):
-            # A BARE operator (`>`, `2>`, `>&`) takes its target from the NEXT
-            # token; a GLUED one (`>/dev/null`, `&>/dev/null`) carries it.
-            remainder = re.sub(r"^[<>]+", "", re.sub(r"^(?:\d+|&)", "", token))
-            if remainder in ("", "&") and i + 1 < len(tokens) \
-                    and tokens[i + 1] == "&":
-                # `2>` + `&` + `1`: the `&` glue and the fd target are separate
-                # tokens, so the whole redirection is three.
-                i += 3
-            else:
-                i += 2 if remainder in ("", "&") else 1
             continue
         break
     if i < len(tokens) and tokens[i] in _REACH_DISARM_WORDS:
@@ -20352,12 +20409,17 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
        its closers. A statement runs unconditionally when it is at depth 0, or
        is the first statement of a `do` body / any statement of a `{` group or a
        `then` whose condition is the literal `true`/`:`. A `then`/`else`/`case`
-       body is CONDITIONAL: bash runs it only if a condition holds, so grading
-       it is the false-RED direction, and the message would then tell a
-       maintainer to delete a fail-closed guard that is already inside an `if`.
-       Measured with the earlier column rule: an `exit 0` at one stray space, at
-       a tab, or pasted from a neighbouring arm at four extra spaces was
-       invisible (suite green, warn-half dead). All three are red here.
+       body is CONDITIONAL unless its condition is a CONSTANT: bash runs it only
+       if a condition holds, so grading a non-constant one is the false-RED
+       direction and the message would then tell a maintainer to delete a
+       fail-closed guard that is already inside an `if` — but a CONSTANT decides
+       the arm on every deploy, and `_reach_operand_constant` normalises the
+       wrapper bash removes (`if (( 1 ))`, `if ! false`, `if time true`), so
+       those arms ARE graded and a resolved `else` behind a constant-false
+       predecessor runs from its first statement to its last. Measured with the
+       earlier column rule: an `exit 0` at one stray space, at a tab, or pasted
+       from a neighbouring arm at four extra spaces was invisible (suite green,
+       warn-half dead). All three are red here.
     3. **Every spelling bash resolves at TOKENISATION level**, because the line is
        tokenised rather than searched: `\\exit 0`, `{ exit 0; }`, `true; exit 0`,
        `"exit" 0`, `ex"it" 0`, `e\\xit 0`, and a `#` inside a quoted message
@@ -20774,52 +20836,61 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                 # is carried apart.
                 cond = pending["cond"] if pending is not None else []
                 header = (pending.get("header") or "") if pending is not None else ""
+                folded = (pending.get("cond_list")
+                          if pending is not None else None)
                 finish()
                 reached = (pending["graded"] if pending is not None
                            else _reach_graded_here(stack))
                 stack.append(_ReachBlock("do",
-                                         _reach_loop_body_runs(header, cond),
+                                         _reach_loop_body_runs(header, cond,
+                                                               folded),
                                          reached))
                 pending = None
+                continue
+            if token == "{" and stmt and not _reach_function_head(
+                    list(stmt) or list(last_head)):
+                # A `{` that is NOT at the head of a statement is an ordinary
+                # WORD, not a group opener: shlex has already dropped the quotes
+                # that told bash so, so `echo "{"` arrives here as `echo`, `{`.
+                # Opening a group on it left that group unclosed, and every
+                # statement after it ungraded — measured FAIL-OPEN:
+                # `if [ -n "$X" ]; then` / `echo "{"` / `fi` / `exit 0` reaches
+                # the exit under `bash -e` while the pin reported `[]`. The
+                # function-head test is the `die() {` / `function die {`
+                # exception, and it is the SAME predicate the group branch uses,
+                # so the two cannot disagree about which `{` is a body.
+                if pending is not None:
+                    pending["cond"].append(token)
+                stmt.append(token)
                 continue
             if token == "{":
                 # BEFORE finish() clears it; an empty statement means the head
                 # was written on the previous line (`die()` / `{ … }`).
                 head = list(stmt) or list(last_head)
                 finish()
-                # The tokens of the statement being closed — NOT a rolling
-                # buffer: an unbounded buffer let `echo function now` + a `{`
-                # group be read as a definition, which silently ungraded the
-                # group. shlex groups a punctuation RUN, so `name()` arrives as
-                # ["name", "()"]; the split ["name", "(", ")"] is accepted too.
-                name_like = r"[A-Za-z_][\w-]*"
-                parens = (len(head) == 2 and head[1] == "()") or (
-                    len(head) == 3 and head[1] == "(" and head[2] == ")")
-                function_head = (
-                    (parens and re.fullmatch(name_like, head[0]) is not None)
-                    or (parens and len(head) == 3 and head[0] == "function"
-                        and re.fullmatch(name_like, head[1]) is not None)
-                    # `function name()` arrives as ["function", name, "()"].
-                    or (len(head) == 3 and head[0] == "function" and head[2] == "()"
-                        and re.fullmatch(name_like, head[1]) is not None)
-                    or (len(head) == 4 and head[0] == "function" and head[2] == "("
-                        and head[3] == ")"
-                        and re.fullmatch(name_like, head[1]) is not None)
-                    or (len(head) == 2 and head[0] == "function"
-                        and re.fullmatch(name_like, head[1]) is not None))
+                function_head = _reach_function_head(head)
                 # A `{` group occupies its parent's FIRST slot: `while :; do { :; };
                 # break; done` is a single-iteration loop whose `break` is the body's
                 # SECOND statement (measured: bash reaches an anchor after `done`),
                 # so the declared "only a do body's first statement is graded"
                 # bound has to see the group as that first statement. Marked on the
                 # PARENT — the group pushes itself below.
+                #
+                # ⛔ COMPUTED BEFORE THE MARKING, and that order is load-bearing:
+                # `_reach_graded_here` reads the parent's `consumed_first`, so
+                # marking the parent first made the group read itself as a
+                # loop body's SECOND statement and ungraded its whole body —
+                # measured FAIL-OPEN (`for i in 1; do` / `{ exit 0; }` / `done`
+                # reports `[]` while `bash -e` never reaches the next line), and a
+                # regression against `origin/main`, which marks nothing here.
+                group_reached = (_reach_graded_here(stack)
+                                 and not function_head
+                                 and stmt_unconditional)
                 if stack:
                     stack[-1].consumed_first = True
                 stack.append(_ReachBlock("definition" if function_head else "group",
                                          not function_head,
-                                         _reach_graded_here(stack)
-                                         and not function_head
-                                         and stmt_unconditional,
+                                         group_reached,
                                          all_statements=not function_head))
                 continue
             if token == "in" and pending is not None and pending["case"]:
@@ -20828,6 +20899,20 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                 pending = None
                 continue
             if token in _REACH_BLOCK_CLOSERS:
+                if token == "}" and stmt and not pending:
+                    # A `}` that is NOT at the head of a statement is an ordinary
+                    # WORD: `echo "}"` arrives here as `echo`, `}` once shlex has
+                    # dropped the quotes. Popping on it closed the enclosing `do`
+                    # body early and graded a legitimate second-statement `break`
+                    # — measured FALSE RED: `while read -r l; do` / `echo "}"` /
+                    # `break` / `done < /dev/null` reaches the anchor under
+                    # `bash -e` while the pin told a maintainer to delete the
+                    # `break`. `pending` is the function-head case: `{ … }` opens
+                    # a group whose closer legitimately follows a head.
+                    if pending is not None:
+                        pending["cond"].append(token)
+                    stmt.append(token)
+                    continue
                 finish()
                 pending = None
                 if token == "esac":
@@ -21958,6 +22043,162 @@ class TestGatedStepsAreReachable:
                 "control and the docstring) rather than by accident — an arm "
                 "that only runs under a condition must never red a correct "
                 "workflow.")
+
+    def test_a_group_as_a_loop_body_first_statement_is_graded(self):
+        """A `{ … }` in a `do` body's first slot is that slot AND is graded.
+
+        The walk marks the PARENT's `consumed_first` so a `break` written after
+        the group is the loop body's declared SECOND statement — but the group
+        reads its own grade through the same flag, so marking the parent first
+        made the group read itself as the second statement and ungraded its whole
+        body. Measured FAIL-OPEN: `bash -e` on `for i in 1; do { exit 0; };
+        done; echo POLL` never prints POLL (the group runs `exit 0` in the
+        CURRENT shell), while the walk reported `[]` and the pin stayed green —
+        and `origin/main` graded it, so this was a regression, not an inherited
+        gap. The order is the fix: compute the grade, then mark.
+        """
+        for before, want in (
+                ("for i in 1; do\n{ exit 0; }\ndone", True),
+                ("while :; do { exit 0; }; done", True),
+                ("for i in 1; do\n{ echo x; exit 0; }\ndone", True),
+                # The sibling the marking exists for: a `break` AFTER the group
+                # is the loop body's second statement, so it stays ungraded —
+                # grading it would be a false RED (`bash -e` reaches the anchor,
+                # measured).
+                ("while :; do\n  { :; }\n  break\ndone", False),
+        ):
+            disarms = self._reach_disarms(before)
+            assert bool(disarms) is want, (
+                f"{before!r}: expected graded={want}, got {disarms!r}. A group "
+                "occupies its parent's first slot AND is reached from it; the "
+                "two readings must not be computed from the same pre-marked "
+                "flag.")
+
+    def test_a_quoted_brace_is_a_word_not_a_block(self):
+        """`echo "{"` / `echo "}"` are ARGUMENTS; shlex has already unquoted them.
+
+        `{` and `}` are deliberately absent from `_REACH_STRUCTURAL`, because a
+        `{` after a word is a function/group head and `in` after a case subject
+        belongs to the `case` — but their own branches decided them by TOKEN
+        alone, so a quoted brace behaved as structure. Both directions were
+        measured on real bodies:
+
+        - FAIL-OPEN: `if [ -n "$X" ]; then` / `echo "{"` / `fi` / `exit 0`
+          reaches the exit under `bash -e` while the walk reported `[]`, because
+          the phantom group was never closed and everything after it was
+          ungraded.
+        - FALSE RED: `while read -r l; do` / `echo "}"` / `break` /
+          `done < /dev/null` reaches the anchor, because the quoted closer popped
+          the enclosing `do` body and the legitimate `break` became the loop
+          body's FIRST statement.
+
+        The function-head exception is the same predicate the group branch uses,
+        so the two cannot disagree about which `{` opens a body.
+        """
+        for before in (
+                'if [ -n "$X" ]; then\n  echo "{"\nfi\nexit 0',
+                'for i in 1; do\n  echo "{"\ndone\nexit 0',
+        ):
+            assert self._reach_disarms(before), (
+                f"{before!r} runs `exit 0` on every path, but the walk reported "
+                "no disarm — a quoted `{` must not open an unclosed group.")
+        for before in (
+                'while read -r l; do\n  echo "}"\n  break\ndone < /dev/null',
+                'die() { echo "::error::boom" >&2; exit 1; }',
+                "function die { exit 1; }",
+                "die()\n{ exit 1; }",
+        ):
+            assert not self._reach_disarms(before), (
+                f"{before!r} reaches the anchor under `bash -e` (a quoted `}}` "
+                "is a word; a definition body does not run until it is called), "
+                f"so grading it prescribes deleting correct shell: "
+                f"{self._reach_disarms(before)!r}.")
+        # …while a REAL group and a REAL definition keep their verdicts.
+        assert self._reach_disarms("{ exit 0; }") == [(0, "{ exit 0; }")]
+        assert self._reach_disarms('echo "then"\n{ exit 0; }')
+
+    def test_a_redirection_is_not_an_exit_argument(self):
+        """`exit 0 2>&1` is ONE argument; `exit 0 0` is two and does not exit.
+
+        On a pipeline's right-hand side the argument list decides the status, so
+        this is load-bearing for the pipe test as well as for the disarm scan.
+        shlex splits the `&`-glue forms into several tokens (`2>&1` -> `2>`, `&`,
+        `1`), and filtering only the OPERATOR token left the glue behind — so the
+        "more than one argument" rule fired on a harmless fd-dup. Measured false
+        RED: `bash -e` on `cat /dev/null | exit 0 2>&1` reaches the next line
+        with rc 0. ONE redirection walk (`_reach_redirection_span`) now serves
+        the command-word skip and the argument list, so they cannot drift.
+        """
+        for before in (
+                "cat /dev/null | exit 0 2>&1",
+                "cat /dev/null | exit 0 &>/dev/null",
+                "cat /dev/null | exit 0 >/dev/null",
+                "cat /dev/null | exit 0 < /dev/null",
+                "cat /dev/null | exit 0 2> /dev/null",
+        ):
+            assert not self._reach_disarms(before), (
+                f"{before!r} is a fd-dup or a redirection, not a second "
+                "argument: the status is 0 and `bash -e` carries on (measured). "
+                f"The walk graded it: {self._reach_disarms(before)!r}.")
+        # A genuine second argument DOES fail: bash rejects it and returns 1.
+        for before in ("cat /dev/null | exit 0 0",):
+            assert self._reach_disarms(before), (
+                f"{before!r} does NOT exit — bash returns 1 — so the pipeline "
+                "reports 1 and the step dies. It must stay graded.")
+
+    def test_the_pipeline_status_follows_the_argument_and_the_prefix(self):
+        """`_REACH_EXIT_ARGUMENT` and `_REACH_PIPE_FATAL_PREFIXES`, both pinned.
+
+        Neither had a control: deleting `% 256`, widening the pattern to `\\d+`,
+        or deleting the whole prefix set left the suite green. Both are measured
+        here against `bash -e` on the pipeline's own status.
+        """
+        # exit's status is the argument MOD 256, and only an ASCII decimal is a
+        # status: `exit 256` is 0 (the step continues) while an ARABIC-INDIC zero
+        # is a "numeric argument required" error, rc 2 (the step dies).
+        assert not self._reach_disarms("cat /dev/null | exit 256"), (
+            "`exit 256` is status 0 — the pipeline continues, so grading it is a "
+            "false RED.")
+        assert not self._reach_disarms("cat /dev/null | exit 00")
+        assert self._reach_disarms("cat /dev/null | exit \u0660"), (
+            "a non-ASCII zero is NOT a status: bash answers `numeric argument "
+            "required` and returns 2, so the step dies and the walk must grade "
+            "it.")
+        # A prefix that cannot find the builtin is fatal whatever the argument
+        # (rc 127), so `| exec exit 0` kills the step; `command`/`builtin`
+        # really run it and leave status 0.
+        assert self._reach_disarms("cat /dev/null | exec exit 0"), (
+            "`cat f | exec exit 0` returns 127 and `-e` ends the step (measured) "
+            "— the fatal-prefix rule must grade it, agreeing with the plain "
+            "`exec exit 0` shape.")
+        assert not self._reach_disarms("cat /dev/null | command exit 0"), (
+            "`command exit 0` really runs the builtin and leaves status 0, so it "
+            "is NOT in the fatal set — grading it is a false RED.")
+
+    def test_a_constant_loop_list_is_modelled(self):
+        """`while false && true` never enters, so its body must stay ungraded.
+
+        A condition written as an AND/OR list never reaches `cond` whole,
+        because `&&`/`||` are statement separators — so it looked unresolved and
+        the loop body was graded. Both `bash -e` rows below reach the anchor
+        (measured), so grading them prescribes deleting correct shell. The fold
+        the `then` arm already uses is now passed to the loop test instead of
+        being re-derived there.
+        """
+        for before in (
+                "while false && true; do exit 0; done",
+                "while false || false; do exit 0; done",
+                "until true || true; do exit 0; done",
+        ):
+            assert not self._reach_disarms(before), (
+                f"{before!r} never enters its body — bash evaluates the constant "
+                f"LIST and reaches the anchor (measured) — but the walk graded "
+                f"it: {self._reach_disarms(before)!r}.")
+        # The single-operand constants and a live body keep their verdicts.
+        assert not self._reach_disarms("while false; do exit 0; done")
+        assert self._reach_disarms("while true; do exit 0; done")
+        assert self._reach_disarms("for i in 1; do exit 0; done")
+        assert not self._reach_disarms("for i in ; do exit 0; done")
 
     def test_a_pipeline_left_side_is_a_declared_false_red(self):
         """Declared, NOT claimed: a `{` group LEFT of a pipe cannot end the step.
