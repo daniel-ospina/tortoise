@@ -2424,9 +2424,11 @@ def test_the_position_axis_is_read_from_the_props_carrier():
     `live._terminal_expression` ends a node on TWO axes / FOUR markers: the
     lifecycle word, the legacy `outdated` flag, the durable `isClosed` marker,
     and a stage in the `terminal` pipeline slot. This module's mirror carried
-    only the first two, so a point ended by `isClosed` — the marker
-    `sdk.update_knowledge(point_id, isClosed=True)` stores verbatim on a
-    `:Point` — or by a terminal slot read as LIVE here and TERMINAL in the fold.
+    only the first two, so a point ended by `isClosed` — the marker a
+    journalling door carries, e.g. `sdk.update_point(..., isClosed=True)` via
+    `emit_props` (`sdk.py:24248-24253` → `:24321-24324`); ⛔ NOT
+    `update_knowledge`, whose Point arm journals no `isClosed` at all — or by a
+    terminal slot read as LIVE here and TERMINAL by the gate on the live graph.
     The predicate feeds the chain MOVE's `moved` conjunct, so the divergence was
     a row the graph's delete-leg removed and the record kept (#9972/#9973's
     `live != record-rebuild` class, one axis over).
@@ -2455,14 +2457,14 @@ def test_the_position_axis_is_read_from_the_props_carrier():
     assert rp._TERMINAL_POINT_SLOT == TERMINAL_STAGE_SLOT, (
         rp._TERMINAL_POINT_SLOT, TERMINAL_STAGE_SLOT)
     predicate = rp._terminal_point_sql("p")
+    position_props = (rp._POSITION_PROP_IS_CLOSED, rp._POSITION_PROP_PIPELINE_SLOT)
     # BOTH ARMS BY FULL LITERAL, defaults included, against the LITERAL SPELLINGS
-    # (`'isClosed'` / `'pipelineSlot'`), never against `_POSITION_PROPS[i]`:
-    # building the expectation from the same indexes the arms use makes a REORDER
-    # invisible — measured: `_POSITION_PROPS` swapped to
-    # `("pipelineSlot", "isClosed")` left the whole suite GREEN while the JSONB
-    # `<> 'false'` arm began reading `pipelineSlot`, so every point carrying ANY
-    # pipeline slot read TERMINAL and the MOVE re-parented relation rows at LIVE
-    # points (#15122 review cycle 4).
+    # (`'isClosed'` / `'pipelineSlot'`), never against a positional listing:
+    # building the expectation from the same order the arms read makes a SWAP
+    # invisible — measured: an ordered tuple of the two names, swapped, left the
+    # whole suite GREEN while the JSONB `<> 'false'` arm began reading
+    # `pipelineSlot`, so every point carrying ANY pipeline slot read TERMINAL and
+    # the MOVE re-parented relation rows at LIVE points (#15122 review cycle 4).
     assert (
         "OR coalesce(nullif(p.props -> 'isClosed', "
         "'null'::jsonb), 'false'::jsonb) <> 'false'::jsonb "
@@ -2472,20 +2474,19 @@ def test_the_position_axis_is_read_from_the_props_carrier():
         f"OR coalesce(p.props ->> 'pipelineSlot', '') "
         f"= '{TERMINAL_STAGE_SLOT}'"
         in predicate), predicate
-    # …and the named constants are those spellings, so the arms above and the
-    # tuple cannot drift apart silently.
+    # …and the named constants are those spellings, so the arms above cannot read
+    # a name the pins do not cover (cycle 6 removed the ordered tuple that used to
+    # sit beside them: production surface with no production consumer, whose only
+    # possible red was a harmless reorder).
     assert rp._POSITION_PROP_IS_CLOSED == "isClosed", rp._POSITION_PROP_IS_CLOSED
     assert rp._POSITION_PROP_PIPELINE_SLOT == "pipelineSlot", (
         rp._POSITION_PROP_PIPELINE_SLOT)
-    assert rp._POSITION_PROPS == ("isClosed", "pipelineSlot"), rp._POSITION_PROPS
-    # The defaults ARE the "every existing row keeps its verdict" claim: a
-    # flipped default makes every prop-less row terminal, so the `moved` conjunct
-    # fires at every point that HAS a successor and a resolvable destination (the
-    # MOVE re-parents `public.relation` rows between points — `public.point` is
-    # only READ). That consequence is already pinned by the full-literal
-    # assertions above; no weaker substring restatement is needed here.
-    # (Cycle 3: three such substrings stood here — they were strict substrings of
-    # the literals above, so they could only fail after this test already had.)
+    # The defaults ARE the "a prop-less row keeps its verdict" claim: a flipped
+    # default makes every prop-less row terminal, so the `moved` conjunct fires at
+    # every point that HAS a successor and a resolvable destination (the MOVE
+    # re-parents `public.relation` rows between points — `public.point` is only
+    # READ). That consequence is already pinned by the full-literal assertions
+    # above; no weaker substring restatement is needed here.
     # The predicate is COMPOSED, not written once: a dropped paren is a syntax
     # error the DB-free suite cannot otherwise see (it emits a string), and the
     # arms above are spliced at the tail of that composition.
@@ -2496,13 +2497,13 @@ def test_the_position_axis_is_read_from_the_props_carrier():
     stage = pipeline.PipelineStage(stage_id="cancelled", label="Cancelled",
                                    order=9, slot=TERMINAL_STAGE_SLOT)
     emitted = pipeline.stage_move_props("acme", stage, at=None)
-    assert set(rp._POSITION_PROPS) <= set(emitted), (
-        rp._POSITION_PROPS, sorted(emitted))
+    assert set(position_props) <= set(emitted), (
+        position_props, sorted(emitted))
     assert emitted["isClosed"] is True, emitted   # a terminal stage CLOSES
     # …and the placement, from the schema and the splitter that decides it.
     cols = rp.table_columns().get("point", frozenset())
     refused = rp.refused_props_names().get("point", frozenset())
-    for prop in rp._POSITION_PROPS:
+    for prop in position_props:
         assert rp.snake(prop) not in cols, (
             prop, "gained a COLUMN — the props tail is no longer its carrier")
         assert prop not in refused, (prop, "the schema refuses it as a props key")
@@ -2544,7 +2545,7 @@ def test_the_position_axis_is_read_from_the_props_carrier():
                         if isinstance(p, str) and p.startswith("{")]
         assert props_params, (door, [s.sql for s in emitted_sql])
         carried = json.loads(props_params[0])
-        assert set(rp._POSITION_PROPS) <= set(carried), (
+        assert set(position_props) <= set(carried), (
             door, carried, props_params[0])
         assert carried["isClosed"] is True, (door, carried)
 
@@ -2562,7 +2563,7 @@ def test_the_position_axis_is_read_from_the_props_carrier():
         col_values, tail = rp._split_properties(
             "point", marker, columns=cols_map, refused=refused_map,
             drop=drop, patch=True)
-        assert set(tail) == set(rp._POSITION_PROPS), (drop, col_values, tail)
+        assert set(tail) == set(position_props), (drop, col_values, tail)
         assert col_values == {}, (drop, col_values)
 
 

@@ -4980,22 +4980,20 @@ _TERMINAL_POINT_SLOT: str = "terminal"
 #: The position-axis prop NAMES, the ones a `public.point` row can carry in its
 #: `props` tail (the journal names `_split_properties` tails verbatim).
 #:
-#: ⛔ THE PAIRING IS LOAD-BEARING, THE TUPLE'S ORDER IS NOT (#15122 review cycle 5,
-#: measured — an earlier revision of this comment claimed the order was
-#: load-bearing and thereby described a mechanism that does not exist): each ARM
+#: ⛔ THE PAIRING IS LOAD-BEARING (#15122 review cycles 4-6, measured): each ARM
 #: reads its own NAMED constant — `_POSITION_PROP_IS_CLOSED` with the JSONB
 #: `<> 'false'::jsonb` comparison, `_POSITION_PROP_PIPELINE_SLOT` with the exact
-#: `= 'terminal'` text comparison — and NOTHING indexes this tuple, so reordering
-#: it changes no behaviour (it reds only the pin's own literal-order assertion).
-#: The real hazards are (1) swapping the VALUES of the two constants, which makes
-#: any pipeline-slot-bearing point read TERMINAL and re-parents relation rows at
-#: LIVE points, and (2) re-pointing an arm at the other constant. Both are pinned
-#: against the literal spellings in `test_the_position_axis_is_read_from_the_
-#: props_carrier`; this tuple is the listing, kept for callers that want the set.
+#: `= 'terminal'` text comparison — and nothing OUTSIDE those two arms reads them.
+#: So the two names are the whole surface, and there is deliberately NO tuple over
+#: them: an ordered listing would be a fixture living in production code, its pin
+#: could only red on a harmless reorder, and reordering it has never changed a
+#: behaviour. The real hazards are (1) swapping the VALUES of the two constants,
+#: which makes any pipeline-slot-bearing point read TERMINAL and re-parents
+#: `public.relation` rows at LIVE points, and (2) re-pointing an arm at the other
+#: constant. Both are pinned against the literal spellings in
+#: `test_the_position_axis_is_read_from_the_props_carrier`.
 _POSITION_PROP_IS_CLOSED: str = "isClosed"
 _POSITION_PROP_PIPELINE_SLOT: str = "pipelineSlot"
-_POSITION_PROPS: tuple[str, ...] = (
-    _POSITION_PROP_IS_CLOSED, _POSITION_PROP_PIPELINE_SLOT)
 #: ⛔ "Pinned to the writer" would be too strong, and the overstatement matters:
 #: `pipeline.stage_move_props` emits BOTH of these among other props (the
 #: pipeline axis — id/key/outcome/since/pending), but it is NOT the writer of
@@ -5074,21 +5072,24 @@ def _terminal_point_sql(alias: str) -> str:
         where it is true, and it is not evidence about the journal.
 
     Without these two arms the record's gate answered
-    the LIFECYCLE axis only while the fold answered both, so a point ended by
-    `isClosed` (the durable marker, when a door above journalled it) or by a
-    `terminal` pipeline slot read as **live** here and TERMINAL in the fold. The
-    gate this predicate feeds is the chain MOVE ("the row at a SUPERSEDED
-    point"), so the divergence was a resurrection the graph deleted and the
-    record kept.
+    the LIFECYCLE axis only while those Cypher arms answered both, so a point
+    ended by `isClosed` (the durable marker, when a door above journalled it) or
+    by a `terminal` pipeline slot read as **live** here and TERMINAL by the gate
+    on the live graph. The gate this predicate feeds is the chain MOVE ("the row
+    at a SUPERSEDED point"), so the divergence was a resurrection the graph
+    deleted and the record kept.
     """
     literals = ", ".join(f"'{status}'" for status in _TERMINAL_POINT_STATUSES)
     return (f"({alias}.status IN ({literals}) "
             f"OR coalesce({alias}.outdated, false) = true "
             # The position axis, in the POSITIVE direction — the mirror of
             # `_terminal_expression`'s two `<> false` / `= 'terminal'` arms. A
-            # row carrying neither prop coalesces to `(false, '')` and is
-            # unaffected by construction, so every existing row keeps its
-            # verdict.
+            # row carrying NEITHER prop coalesces to `(false, '')` and keeps its
+            # verdict; the rows whose verdict changes are exactly the ones
+            # ALREADY carrying a marker in their `props` tail — storable today
+            # through the `update_point` / `PointAdded` passthrough, so this is a
+            # behaviour change on existing records, not only on new ones (the
+            # MOVE re-parents their `public.relation` rows).
             #
             # ⛔ `<> 'false'::jsonb` on the JSONB VALUE, never `->> = 'true'` on
             # its TEXT (#15122 review, P2, measured): `->>` stringifies, so a
@@ -5121,8 +5122,9 @@ def _terminal_point_sql(alias: str) -> str:
             # `set_clauses` never replays the position axis). So a point closed
             # after creation LOSES the marker in a `rebuild_all`, while this arm
             # (which reads the journalled props) keeps it: that fold gap is a
-            # separate residual — a WRITE/REPLAY-side defect, filed as a follow-up
-            # and out of scope here — and on this value class the intra-layer
+            # separate residual — a WRITE/REPLAY-side defect, filed as **#15129**
+            # (it owns the record-vs-rebuild MOVE divergence too) and out of scope
+            # here — and on this value class the intra-layer
             # consequence is stated rather than hidden: `record_vector`'s `bool()`
             # leg reads LIVE where this arm reads TERMINAL. Same root cause and
             # same value class as #13034's Python/Cypher asymmetry, but NEWLY
@@ -5153,10 +5155,12 @@ def _supersede_chain_cte(org_id: str, graph_id: str,
     `terminal` — `_terminal_point_sql` for THIS hop, i.e. the POSITIVE-direction
     fold of `live._terminal_expression`, the De Morgan dual of
     `live._terminal_excluded`, which is what `_src_is_terminal` reads on the
-    graph side. ⛔ NOT `live.is_terminal_status`: that Python arm answers the
-    falsy-non-boolean class differently from the Cypher arms (#13034's inherited
-    residual, `live.py:176-199`) and this column must match what the Cypher legs
-    materialised.
+    graph side. ⛔ NOT `live.is_terminal_status`: that Python arm answers the falsy-non-boolean class differently from the Cypher arms (#13034's inherited
+    residual, `live.py:176-199`) — and ⛔ NOT what the graph's REPLAY materialises
+    either: `_revise_point` folds no position axis (#15129), so `_src_is_terminal`
+    over the rebuilt node and this column can disagree, and the record's MOVE then
+    fires where a rebuild-driven `_terminal_excluded` would not. This column's
+    commitment is to the CYPHER ARMS on one stored value, nothing further.
     """
     terminal = _terminal_point_sql("n")
     return (
