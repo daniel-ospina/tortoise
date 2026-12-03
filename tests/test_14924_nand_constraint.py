@@ -8,6 +8,7 @@ pack can extend with no code change.
 """
 from __future__ import annotations
 
+import re
 from fractions import Fraction
 from types import SimpleNamespace
 
@@ -26,6 +27,7 @@ from tortoise.connection_dispatch import (
     writes_nand,
 )
 from tortoise.constraint_incompatibility import (
+    _CAPACITY_NOUN_PHRASES,
     _VERY_CAP_HEADS,
     SHARE_OF_ONE_WHOLE,
     check_pair,
@@ -4352,3 +4354,57 @@ class TestTheIntensifiedCapIsOneConstruction:
         for a, b in (("Marketing takes 60% of the budget.", "Sales takes 70% of the budget."),
                      ("Marketing takes 55% of the budget.", "Sales takes 60% of the budget.")):
             assert check_pair(a, b) is not None, f"{a!r} + {b!r} IS impossible and must fire"
+
+
+class TestACapacityNounDecidesFromEitherSide:
+    """#14978 round-35 review, P2 — the trailing-noun arm was DEAD code.
+
+    `_quantity_is_capacity` tested the noun that FOLLOWS the number with
+    `_CAPACITY_NOUN.match(after[:64])`, and `after` always begins with a separator, where a
+    pattern starting `\\b` cannot match: `_CAPACITY_NOUN.match(" seats maximum")` -> False
+    (measured). So the role depended on which side of the number the noun sat, and a real
+    `25 > 20` conflict was lost to word order:
+
+        "The ceiling on the Acme licence is 20 seats."   + "25 people need access" -> MINT
+        "20 seats is the ceiling on the Acme licence."   + the same               -> abstain
+
+    The arm is now anchored the way `_CAPACITY_AFTER` already is — leading separators, up to
+    three words, no comma crossing — and derived from the same tuple as `_CAPACITY_NOUN`, so
+    one vocabulary decides both sides. The sweep is DERIVED, so a noun added later is graded
+    in both positions automatically.
+    """
+
+    CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                         bound=20, unit="seat", capacity_by_unit={"seat": "person"})
+    DEMAND = "Twenty-five people need access to the tool."
+
+    @staticmethod
+    def _spelled(pattern: str) -> str:
+        """A pattern's own text as a sentence would spell it — expanded GENERALLY, so a
+        member added later needs no edit here: an optional separator class disappears, a
+        required class takes its first member, `\s+` becomes a space and `\.` a period."""
+        spelled = re.sub(r"\[([^\]]*)\]\?", "", pattern, flags=0)
+        if spelled == pattern:
+            spelled = re.sub(r"\[([^\]]*)\]", lambda m: m.group(1)[0], pattern)
+        return spelled.replace(r"\s+", " ").replace(r"\.", ".").replace("?", "")
+
+    def test_the_table_has_more_than_one_noun(self) -> None:
+        assert len(_CAPACITY_NOUN_PHRASES) > 1
+
+    @pytest.mark.parametrize("noun", _CAPACITY_NOUN_PHRASES)
+    def test_the_noun_settles_the_role_in_BOTH_positions(self, noun: str) -> None:
+        """25 > 20 is a real conflict, whichever side of the number the noun sits on."""
+        spelled = self._spelled(noun)
+        fronted = f"The {spelled} on the Acme licence is 20 seats."
+        trailing = f"20 seats is the {spelled} on the Acme licence."
+        for sentence in (fronted, trailing):
+            assert check_pair(sentence, self.DEMAND, constraints=[self.CAP]) is not None, (
+                f"{sentence!r} states a ceiling of 20 seats against a demand of 25, so the "
+                "conflict is real and must fire — an abstention here is the recall loss the "
+                "round-35 P2 records")
+
+    def test_a_beneficiary_noun_does_not_lend_the_role_across_a_comma(self) -> None:
+        """The anchor must not reach a noun in a LATER clause — the over-detection mirror."""
+        assert check_pair("8 seats have been reserved per the ceiling policy.",
+                          "Eight people need access to the tool.",
+                          constraints=[self.CAP]) is None

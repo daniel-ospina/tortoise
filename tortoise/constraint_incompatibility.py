@@ -411,9 +411,27 @@ _LOWER_BOUND_MARK = re.compile(
 #: the same idiom's other tense (`is capped at`) fell through to the declared bound and
 #: fired. Growing the VERB list is the failure mode the module's own docstrings name, so
 #: the noun closes it instead.
-_CAPACITY_NOUN = re.compile(
-    r"\b(?:capacity|ceiling|caps?|maximum|max|headcount|seat[\s-]?count|quota|allowance"
-    r"|licen[cs]e|licences)\b",
+_CAPACITY_NOUN_PHRASES = (
+    r"capacity", r"ceiling", r"caps?", r"maximum", r"max", r"headcount",
+    r"seat[\s-]?count", r"quota", r"allowance", r"licen[cs]e", r"licences",
+)
+_CAPACITY_NOUN = re.compile(r"\b(?:" + "|".join(_CAPACITY_NOUN_PHRASES) + r")\b",
+                            re.IGNORECASE)
+#: ⛔ THE TRAILING NOUN NEEDS ITS OWN ANCHOR (#14978 round-35 review, P2). The reader called
+#: `_CAPACITY_NOUN.match(after[:64])`, and `after` is the text that FOLLOWS the quantity's
+#: `verbatim` — so it always begins with a separator, where a pattern starting `\b` cannot
+#: match (`_CAPACITY_NOUN.match(" seats maximum")` -> False, measured). The arm was therefore
+#: DEAD, and the role depended on which side of the number the noun sat: measured with a
+#: `capacity` spec of `bound=20`,
+#:   *"The ceiling on the Acme licence is 20 seats."*   + *"25 people need access"*  -> MINT
+#:   *"20 seats is the ceiling on the Acme licence."*   + the same                    -> abstain
+#: — and the same asymmetry for `quota`, `headcount` and `caps at`, i.e. a real `25 > 20`
+#: conflict lost to word order. Anchored the way `_CAPACITY_AFTER` already is: leading
+#: separators and up to three words (a copula) BEFORE the noun, and no comma crossing, so
+#: *"…, per the ceiling policy"* cannot reach it. Derived from the same tuple as
+#: `_CAPACITY_NOUN`, so one vocabulary decides both sides of the number.
+_CAPACITY_NOUN_AFTER = re.compile(
+    r"^[\s,;:(\[\"']*(?:\w+\s+){0,3}(?:" + "|".join(_CAPACITY_NOUN_PHRASES) + r")\b",
     re.IGNORECASE)
 #: ⛔ A FIGURE GOVERNED BY ITS SUBJECT AND NO VERB IS STILL THE CEILING (#14978 review round
 #: 35, P2): *"The vendor licence (20 seats)."*, *"A vendor licence of 20 seats."*, *"For the
@@ -486,7 +504,7 @@ def _quantity_is_capacity(text: str, quantity: Quantity) -> bool:
     return bool(_CAPACITY_BEFORE.search(before[-96:])
                 or _CAPACITY_AFTER.match(after[:64])
                 or _CAPACITY_NOUN.search(before[-96:])
-                or _CAPACITY_NOUN.match(after[:64])
+                or _CAPACITY_NOUN_AFTER.match(after[:64])
                 or _SUBJECT_BEFORE.search(before[-96:]))
 
 
