@@ -135,14 +135,18 @@ def _bash_fn_char_span(text: str, name: str) -> tuple[int, int]:
     # { }` instead of the function, so five pins reddened with "the guard is gone" — a
     # diagnosis measurably false about the artifact. Documenting a bash function as
     # `name() { … }` is the natural spelling and this file's own style.
+    # ⛔ THE MECHANISM IS THE LINE ANCHOR, NOT A COMMENT TEST (#15022 review cycle 9, P2 —
+    # MEASURED). `strip().startswith(signature)` already excludes comments, because a
+    # comment's stripped form begins with `#`. An earlier cut ALSO carried
+    # `not ln.lstrip().startswith("#")`: provably unreachable, and a "⛔" marker on dead
+    # code tells the next reader the comment skip is what protects them when it is not.
     lines_kept = text.splitlines(keepends=True)
     offsets, _acc = [], 0
     for _ln in lines_kept:
         offsets.append(_acc)
         _acc += len(_ln)
     start = next((offsets[i] for i, ln in enumerate(lines_kept)
-                  if not ln.lstrip().startswith("#")
-                  and ln.strip().startswith(f"{name}() {{")), None)
+                  if ln.strip().startswith(f"{name}() {{")), None)
     assert start is not None, (
         f"the step defines no `{name}() {{` shell function — the span this helper derives "
         "is unreadable, so no verdict resting on it is evidence")
@@ -2645,7 +2649,8 @@ class TestARedReadingStillFailsLoudly:
         step's own source, not how any sentence reads. Every `resolve_ledger` call and
         every `auto-file-issue.sh resolve` invocation must sit INSIDE the
         `if [ "${RC:-}" = "0" ]` block that gates the green arm, so any resolve added
-        outside that guard reds here — in ANY spelling, INCLUDING the `\\`-continuation
+        outside that guard reds here — in any spelling of the LITERAL script path,
+        INCLUDING the `\\`-continuation
         wrapping this file uses for every long substrate call. The block's extent is read
         from the guard's own indentation, which is what makes this robust to the arm being
         re-indented as a whole. The helper's own DEFINITION is excluded from the count: a
@@ -3061,6 +3066,27 @@ class TestARedReadingStillFailsLoudly:
             "a LIVE resolve with a QUOTED script path was not recognised — a literal "
             f"substring needle is hidden by the closing quote. Got: {m_outside!r}")
 
+        # ---- (n) a DOC COMMENT spelling the signature is not the definition ------------
+        # `# resolve_ledger() { } wraps the substrate call` is the natural way to document a
+        # bash function, and this step is dense with such comments. The anchor is the LINE's
+        # own start, so a comment cannot match — but nothing graded that until now
+        # (#15022 review cycle 9, P2). Row (i) covers the SCAN's skip; this covers the
+        # EXTRACTOR's anchor, which is a different mechanism.
+        doc_lines = [
+            *lines[:def_first],
+            "  # resolve_ledger() { } wraps the substrate call; the CALLER decides severity",
+            *lines[def_first:],
+        ]
+        doc_text = "\n".join(doc_lines) + "\n"
+        full_fn = _resolve_ledger_fn_text(script)
+        assert _resolve_ledger_fn_text(doc_text) == full_fn, (
+            "a DOC COMMENT spelling the signature was extracted instead of the function "
+            "— the anchor is no longer line-bounded")
+        # …and the input discriminates: the PRE-FIX substring anchor lands on the comment.
+        assert doc_text.find("resolve_ledger() {") < doc_text.index(full_fn), (
+            "the crafted doc comment does not fool the PRE-FIX substring anchor — this "
+            "row grades nothing")
+
         # ---- (k) the arm's closing `fi` is matched as a KEYWORD, not a whole line ------
         # `fi  # end of the green arm` is legal bash and semantics-free, but an exact-line
         # match reddens it — the same false BLOCK this file closes for the definition's `}`
@@ -3120,33 +3146,44 @@ class TestARedReadingStillFailsLoudly:
         # that merely spelled `text.find("}\n")`, and still missed `own.find`, `s =
         # _script(); s.find` and `_script().find` because it allow-listed two NAMES. The
         # hazard is an ARM searching the STEP TEXT for a brace, so the driver is the
-        # receiver: `script`, `reindented`, any local bound to `_script()`, or a direct
-        # `_script()` call. A deny-list over every non-`text` receiver was tried and is too
-        # wide — it accused `_pfx.rfind(")")`, a clause-boundary scan unrelated to span
-        # extraction. The crafted test is excluded because it spells the legacy form ON
-        # PURPOSE to prove the input discriminates.
+        # receiver: `script`, `reindented`, a direct `_script()` call, or ANY local derived
+        # from one (`script.splitlines()`, `"\n".join(script.splitlines())`) — propagated
+        # to a fixpoint, because `_ls = script.splitlines(); _ls.index(…)` was the sibling
+        # spelling that slipped the one-level allow-list (#15022 review cycle 9, P2 —
+        # MEASURED). A deny-list over every non-`text` receiver was tried and is too WIDE —
+        # it accused `_pfx.rfind(")")`, a clause-boundary scan unrelated to span
+        # extraction. The crafted test is excluded BY NAME, not by line position: a lineno
+        # filter also excluded every test appended below it (#15022 review cycle 9, P3).
         import ast as _ast
-        crafted_at = own.split(
-            "def test_the_red_arm_scan_is_graded_on_crafted_inputs")[0].count("\n") + 1
         legacy_calls: list[tuple[int, str]] = []
         for fn in _ast.walk(_ast.parse(own)):
             if not isinstance(fn, _ast.FunctionDef) or not fn.name.startswith("test_"):
                 continue
-            # Names that hold the STEP TEXT: the two literals plus any local bound to
-            # `_script()`. Aliasing the source is how the previous allow-list was escaped.
+            if fn.name == "test_the_red_arm_scan_is_graded_on_crafted_inputs":
+                continue
+            # Names that hold the STEP TEXT, closed over derivations of one another.
             step_names = {"script", "reindented"}
-            for node in _ast.walk(fn):
-                if (isinstance(node, _ast.Assign)
-                        and isinstance(node.value, _ast.Call)
-                        and isinstance(node.value.func, _ast.Name)
-                        and node.value.func.id == "_script"):
-                    step_names |= {t.id for t in node.targets
-                                   if isinstance(t, _ast.Name)}
+            changed = True
+            while changed:
+                changed = False
+                for node in _ast.walk(fn):
+                    if not isinstance(node, _ast.Assign):
+                        continue
+                    refs = {n.id for n in _ast.walk(node.value)
+                            if isinstance(n, _ast.Name)}
+                    direct = (isinstance(node.value, _ast.Call)
+                              and isinstance(node.value.func, _ast.Name)
+                              and node.value.func.id == "_script")
+                    if not (refs & step_names or direct):
+                        continue
+                    for t in node.targets:
+                        if isinstance(t, _ast.Name) and t.id not in step_names:
+                            step_names.add(t.id)
+                            changed = True
             for node in _ast.walk(fn):
                 if not (isinstance(node, _ast.Call)
                         and isinstance(node.func, _ast.Attribute)
-                        and node.func.attr in {"index", "find", "rindex", "rfind"}
-                        and node.lineno < crafted_at):
+                        and node.func.attr in {"index", "find", "rindex", "rfind"}):
                     continue
                 recv = node.func.value
                 is_step = ((isinstance(recv, _ast.Name) and recv.id in step_names)
