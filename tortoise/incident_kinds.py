@@ -378,7 +378,9 @@ SPECS: dict[str, KindSpec] = {
     KIND_ENUM_DELTA: _spec(
         WRITER_UNSPECIFIED, resolve_streak=DR_RECOVERY_STREAK,
         meaning="team enumeration collapsed — went >0 -> 0 (#669), or lost "
-                "half or more of its high-water mark in one run (#8040)"),
+                "half or more of its high-water mark (#8040; measured against "
+                "a MONOTONE peak, so attrition to that level fires too — this "
+                "is not a one-run test)"),
     KIND_GRAPH_NAME_RESOLUTION_FAIL: _spec(
         WRITER_UNSPECIFIED, meaning="every team failed graph-name resolution"),
     KIND_ALERTER_DOWN: _spec(
