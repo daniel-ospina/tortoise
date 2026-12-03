@@ -9500,16 +9500,23 @@ test("#15026 (review finding 1): a batch shim is spawned as ONE pre-quoted line 
   // separator, so `--exclude-session-id abc&calc.exe` becomes a SECOND command
   // inside the owner's process. This token carries an operator and NO space, so
   // the `\s` branch alone does not quote it; only the operator class does.
-  // MUTATION THAT REDS THIS: narrow `_cmdQuote`'s class from `[\s"&|<>^()]` to
-  // `\s` — measured, this row is the only one in the suite that reds (the rest of
-  // suite stays 306/0 against that mutant, which is how the gap was found).
-  const withOperator = sweepSpawnArgs(
-    cli!, ["store-sync", "--exclude-session-id", "abc&calc.exe"],
-  );
-  assert.ok(Array.isArray(withOperator) && withOperator.length === 4,
-    "an operator-bearing token is REPRESENTABLE — quoted, not refused");
-  assert.ok(String(withOperator![3]).includes('"abc&calc.exe"'),
-    `an unquoted & would be a command separator inside the owner's process: ${withOperator![3]}`);
+  // EVERY character in the class, not one sample of it: `&` is the "obvious"
+  // separator, so a tidy-up that keeps `&` and drops `|<>^()` would ride a
+  // single-character assertion to green while a session id carrying `|` or a path
+  // carrying `(` is emitted bare inside the verbatim line. Measured, each mutant that
+  // drops ANY ONE of these reds this loop (the whole suite stays green otherwise —
+  // that is how the gap was found).
+  // MUTATION THAT REDS THIS: narrow `_cmdQuote`'s class from `[\s&|<>^()]` to `\s`,
+  // or to any subset that drops one of these characters.
+  for (const op of ["&", "|", "<", ">", "^", "(", ")"]) {
+    const withOperator = sweepSpawnArgs(
+      cli!, ["store-sync", "--exclude-session-id", `abc${op}calc.exe`],
+    );
+    assert.ok(Array.isArray(withOperator) && withOperator.length === 4,
+      `an operator-bearing token is REPRESENTABLE — quoted, not refused (${op})`);
+    assert.ok(String(withOperator![3]).includes(`"abc${op}calc.exe"`),
+      `an unquoted ${op} is a cmd operator inside the owner's process: ${withOperator![3]}`);
+  }
 });
 
 test("#15026: PATH resolves DIRECTORY-major, like cmd.exe and libuv", () => {
