@@ -1,0 +1,2483 @@
+"""#13192 — a failed LEDGER RESOLVE must not redden a GREEN drift reading.
+
+The drift monitor has three stable titles (one per finding: MISMATCH, HALF
+configured, could-not-verify) and a GREEN reading (`rc=0`, i.e. the two halves
+`AGREE`) resolves all three. The ledger substrate
+(`.github/scripts/auto-file-issue.sh`, `af_resolve`) returns 1 when its dedupe
+search can only answer `__ERR__`, and it states the contract the CALLER must
+apply:
+
+    "The CALLER decides severity: a red run may fail loudly, a green run must
+     not be reddened by bookkeeping."
+
+These tests execute the real step script as shell (offline: `gh` is a stub, the
+body is never posted) against the shapes that matter:
+
+1. **A green reading stays green** when the ledger search fails, and the failure
+   is still VISIBLE — `::warning::` on the run page, the substrate's own reason
+   preserved in the log.
+2. **The remaining titles are still attempted** after one fails. `af_resolve`
+   fail-closes per title, so a short-circuit leaves a *resolved* finding's issue
+   OPEN forever — the silent direction of the same bug.
+3. **A red reading still fails loudly**, because on that path the failing run IS
+   the alert. The fix must not be reachable from it.
+4. **The warning an operator reads says the right thing** — pinned on the meaning,
+   not on a spelling: the AFTER-close partition (a note that exists is not a note
+   that is missing, or the operator posts a duplicate) and the pre-close retry
+   split (a credential fault is not a tick you can wait for). On a green reading
+   the `[ledger]` line and this warning are all the operator gets.
+
+⛔ The runner invokes `run:` as **`bash -e {0}`** — bash's BINARY, `sh`'s ARG
+FORMAT — because this workflow declares no `shell:` key. `ScriptHandler.cs`
+sets `shellCommand = "sh"` on the default arm and only resolves the binary
+with `Which("bash", …)`; the arg format then comes from
+`ScriptHandlerHelpers._defaultArguments["sh"]`, which is `-e {0}`.
+`--noprofile --norc -e -o pipefail {0}` is the `shell: bash` form (what you get
+only when a step SAYS `shell: bash`), and it is STRICTER than what runs here:
+modelling `pipefail` would red a test on a future `… | head` that CI passes,
+which is the over-block direction. So the harness below runs `bash -e -c`.
+`-e` is the part that is real, and it is what the runner sets — but it is NOT
+what kills the bare-call mutant, and saying so would be a false claim in the
+docstring of the test that exists to stop exactly that. Under a plain
+`bash -c` harness (no `-e`) the pre-fix body still reds MOST of these pins,
+because the visibility and warning-count pins grade what reached the log, not the
+exit status — and the count is deliberately NOT restated here: it moves with every
+pin added, and a carried per-head count is the class
+`test_the_fast_shards_header_block_states_the_measured_emission` reds elsewhere.
+Where `-e` does matter, it is only the `returncode` assertion that is defeated, and
+the one pin that flips is
+`test_every_title_is_still_attempted_after_one_fails` — which then PASSES, because it has
+no visibility assertion of its own (`test_a_failed_ledger_search_does_not_red_a_green_sweep`
+is the pin whose `returncode` assertion is defeated AND which reds anyway, at
+`assert "::warning::" in _streams(done)`). So the harness models `-e` because the
+runner does, and the mutant is killed by the pins either way — a weaker claim
+than the one this sentence used to make.
+"""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from urllib.parse import unquote
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+WORKFLOW = ROOT / ".github" / "workflows" / "consent-key-drift.yml"
+
+#: The substrate refuses to run without `gh` AND `jq` (`af_have_gh`) — `gh` is stubbed
+#: below, `jq` is not. Without a skip guard a `jq`-less box makes these pins fail with
+#: messages that misdiagnose the cause ("never ran", "dropped entirely") when the true
+#: reason is a missing dependency. Same guard the repo's other substrate tests carry
+#: (`test_10951_population.py`, `test_fly_secret_declaration_report.py`).
+pytestmark = pytest.mark.skipif(
+    shutil.which("jq") is None,
+    reason="the ledger substrate parses `gh api` output with jq (af_have_gh)")
+
+STEP_PREFIX = "Auto-file the drift"
+
+# The three stable titles are the dedupe keys; a mutation that drops one is how
+# a resolved finding is left OPEN forever (the substrate fail-closes per title).
+TITLES = ("different keys (#10488)", "only HALF configured (#10488)",
+          "could not be verified (#10488)")
+
+
+def _doc() -> dict:
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+
+
+def _script() -> str:
+    for step in _doc()["jobs"]["check"]["steps"]:
+        name = step.get("name", step.get("uses", "?"))
+        if "run" in step and name.startswith(STEP_PREFIX):
+            return step["run"]
+    raise AssertionError(f"no run step starting with {STEP_PREFIX!r}")
+
+
+def _bash(script: str, *, env: dict, cwd: Path) -> subprocess.CompletedProcess:
+    """Run the step the way the RUNNER does: `bash -e -c` (see module docstring)."""
+    base = {k: v for k, v in os.environ.items()
+            if not k.startswith(("GH_", "GITHUB_", "RC", "VERDICT"))}
+    base["PATH"] = os.environ.get("PATH", "")
+    merged = {**base, **env}
+    return subprocess.run(["bash", "-e", "-c", script],
+                          cwd=str(cwd), env=merged,
+                          capture_output=True, text=True, timeout=120)
+
+
+def _streams(done: subprocess.CompletedProcess) -> str:
+    """Both streams, because the RUNNER parses workflow commands from STDOUT too.
+
+    A scan of `stderr` alone is a no-op gate over half the annotation surface: the
+    sibling driver (`.github/workflows/test-graph-reaper.yml`) emits its own
+    `::warning::` on stdout with no redirection."""
+    return f"{done.stdout}\n{done.stderr}"
+
+
+def _plain(s: str) -> str:
+    """Emphasis stripped before matching: the runbook bolds its load-bearing words
+    (`the note **EXISTS**`), and a pin defeated by a `**` would false-red on a
+    cosmetic edit while still missing a real revert.
+
+    ⛔ BOTH Markdown emphasis characters are stripped, `*` AND `_` (#14969 review
+    round 7). Stripping only `*` left the OTHER spelling of the same emphasis as a
+    false PASS: `_` is a WORD character to Python's `re`, so `\b(?:open|…)\b`
+    cannot match `_OPEN_` — the state term went ungraded and the pin stayed green
+    on a claim it exists to refuse (measured: `the state is _OPEN_` kept all ten
+    pins green, while `**OPEN**` and plain `OPEN` both red it).
+
+    ⛔ THE TYPOGRAPHIC APOSTROPHE IS A ONE-KEYSTROKE BYPASS OF EVERY CONTRACTION
+    (#14969 review round 26, P1). `_RETRY_DENIAL`'s `won't`/`isn't`/`doesn't` were
+    matched literally, so an autocorrected `won’t` (U+2019) was not a denial AT ALL and
+    kept every pin green (measured: `won’t be retried by the next green tick`,
+    `isn’t retried …`, `doesn’t get retried …`). `_plain()` is the single normalisation
+    point, so the fold belongs HERE — the same reasoning that made every dash an
+    autoformatter produces a clause boundary two definitions up. `_NEG_GOVERNS` carries
+    `can't` and is shared with the STATE predicate, so the same blind spot existed one
+    arm over and is closed by the same line."""
+    return s.replace("*", "").replace("_", "").replace("\u2019", "'").lower()
+
+
+# ⛔ `_benign_headings` WAS DEFINED HERE AND READ BY NOTHING (#14969 review round 27, P2
+# — MEASURED: `grep -c _benign_headings` returned 1, its own `def`). It was worse than
+# dead: its comment described the detector's rule as "any command NOT in this list is
+# treated as reddening", which `_reddening_annotations` does NOT do — it reds only a
+# REGISTERED `error` and lets `::notice::`/`::debug::`/`::group::` through on the
+# registration gate below. A future editor wiring the constant up would have imported
+# the wrong rule, so the constant is deleted rather than left to be picked up.
+
+#: The runner's V2 command set, verbatim (`ActionCommandManager.cs:34-46`: `stop-commands`
+#: plus every registered extension's `Command`). ⛔ `resume-commands` is NOT in it —
+#: `grep -rn 'resume-commands' src --include=*.cs` over `actions/runner` returns nothing —
+#: which is why a `::` prefix is NOT evidence that V2 parsed the line (#14969 review round
+#: 25, P2). A `::resume-commands:: …` line therefore falls through to the LEGACY parser and
+#: its `##[error]` really does annotate.
+_V2_REGISTERED = frozenset({
+    "add-mask", "add-matcher", "add-path", "debug", "echo", "endgroup", "error",
+    "group", "internal-set-repo-path", "notice", "remove-matcher", "save-state",
+    "set-env", "set-output", "warning", "stop-commands",
+})
+
+#: ⛔ THE LEGACY PARSER'S ACCEPTANCE RULE, NOT AN APPROXIMATION OF IT (#14969 review
+#: rounds 24 and 25, P2). `ActionCommand.TryParse` takes ONE lookup at the FIRST `##[`
+#: (`ActionCommand.cs:132`, `IndexOf(Prefix)` — no rescan), reads the name as the text up to
+#: the first SPACE (`:146-156`), and requires a closing `]` (`:139`). So only the FIRST
+#: prefix can ever be acted on, and only with an exact (case-insensitive) registered name.
+#: REJECTED by the runner, so they must NOT red a correct fix:
+#:   `##[ error]`       -> name `" error"`, spaceIndex==0 -> `""` -> unregistered
+#:   `##[\terror]`      -> a tab is not the name/property separator
+#:   `##[error boom`    -> no `]` -> `rbIndex < 0` -> false
+#:   `##[error,file=x]` -> name is `error,file=x`; legacy splits properties on `;`, not `,`
+#:   `##[bogus] then ##[error] x` -> the FIRST prefix is `bogus`; the runner never rescans
+#: `erroring`/`errors` are excluded because that name would not match.
+_LEGACY_PREFIX_RE = re.compile(r"##\[([^\] ]*)(?: [^\]]*)?\]")
+
+
+def _v2_command_name(line: str) -> str:
+    """The V2 command name `TryParseV2` would read, or `""` if the line is not V2-shaped."""
+    s = line.lstrip()
+    if not s.startswith("::"):
+        return ""
+    rest = s[2:]
+    cut = len(rest)
+    for sep in (" ", ":"):
+        i = rest.find(sep)
+        if i != -1:
+            cut = min(cut, i)
+    return rest[:cut].lower()
+
+
+def _legacy_error_at_first_prefix(line: str) -> bool:
+    """True iff the FIRST `##[` carries the `error` command, as `TryParse` decides."""
+    m = _LEGACY_PREFIX_RE.search(line)
+    return bool(m) and m.group(1).lower() == "error"
+
+
+#: ⛔ ONE IMPLEMENTATION OF "DOES THIS TEXT CLAIM THE ISSUE IS IN A STATE". Three
+#: different ad-hoc graders of this same claim produced three different defects across
+#: five review rounds — an enumerated spelling list (ordinary phrasings missing), a naive
+#: `"open" not in text` (false-red `UNVERIFIED, not OPEN`), and a line-wide negation scan
+#: (a negator in an earlier clause excused a claim in a later one). The class only
+#: converged once the *predicate* was written down once, with a decision table.
+#:
+#: WHAT IS GRADED — a state TERM is a CLAIM unless a negator governs it in its own
+#: clause (the boundaries are the `_CLAUSE_BREAK` set below, and are NOT re-listed here:
+#: a second copy of that list is the drift class this file keeps recording):
+#:
+#:   text                                         | graded as
+#:   ---------------------------------------------|---------------------------
+#:   `the issue stays OPEN`                       | CLAIM  (red)
+#:   `it leaves the issue open`                    | CLAIM  (red)
+#:   `the state remains open`                      | CLAIM  (red)
+#:   `still CLOSED`                                | CLAIM  (red)
+#:   `the issue is UNVERIFIED, not OPEN`           | denial (green)
+#:   `UNVERIFIED rather than OPEN`                 | denial (green)
+#:   `UNVERIFIED and cannot be called OPEN`        | denial (green)
+#:   `it does not claim the issue is closed`       | denial (green)
+#:   `nothing is closed by it`                     | denial (green)
+#:   `no ledger state is unverified`               | denial (green)
+#:   `nothing was claimed; the issue is still open`| CLAIM  (red — negator is in another clause)
+#:
+#: ⛔ WHAT IS **NOT** GRADED — ONE statement, so the residual cannot drift from itself:
+#: this predicate adjudicates a state TERM and a negator in its own clause. It does not
+#: parse English, so a fold-back written with NO state term passes: `the matter is
+#: disputed` and `we are still waiting on it` both measure `[]`. (⛔ `the close is
+#: disputed` is NOT such an example — `close` is a state term in `_STATE_TERMS`
+#: below, so that one is refused; it was written here as a passing case and measured
+#: the opposite.) A negator before the term is read as a DENIAL, in both directions:
+#: `the issue was never closed`
+#: and `the issue is not open` both measure `[]`, and the second is a TRUE denial that
+#: stays green — an earlier draft of this comment claimed it was refused, which is false.
+#: The scope is DELIBERATELY narrow and the honest claim is "the graded phrasings in the
+#: table above", not "every way of saying it": five rounds of regex refinements each
+#: closed one bypass and opened a false block, so re-opening this needs a structured
+#: state the code EMITS, not a better regex.
+_STATE_TERMS = r"open|opened|closed|close|closure|resolved|pending|await\w*"
+#: ⛔ TWO DENIAL VOCABULARIES, and the reason is SCOPE, not drift (#14969 review round
+#: 10). `_NEGATOR` is applied to a CLAUSE WINDOW — the text between the last
+#: `_CLAUSE_BREAK` and the state term — where a verb-binding denial such as `nothing` or
+#: `rather` is doing real work (`nothing is closed by it`, `UNVERIFIED rather than OPEN`,
+#: both in the decision table above). `_NEG_GOVERNS` is applied to a WHOLE GUARD, with no
+#: clause bound, and there those same two words excuse a claim in a DIFFERENT clause:
+#:   `(if the PATCH landed nothing is recorded and the issue stays OPEN …)`
+#: measured RED at `cdd35bdd65` and GREEN at `56209cafd8`, because round 9 unified the two
+#: sides onto `_NEGATOR` itself and `nothing` came along — a bypass, so the deletion gate
+#: reads the narrow list. The difference is written down HERE rather than discovered
+#: again, and the narrow list is deliberately fail-CLOSED (a refused correct artifact),
+#: never fail-open.
+#: ⛔ `unless` IS IN BOTH, AND THAT IS A TRADE WITH A COST, STATED (#14969 review round
+#: 11). It is accepted as a conditional by the predicate's `_COND_WORD`, so leaving it out
+#: of the denial vocabulary refused a CORRECT sub-case
+#: (`(unless the PATCH landed, the issue stays OPEN and no later tick writes the record)`,
+#: measured) — the same false-block `cannot` had, one conditional word over. The price is
+#: the residual class above, one word over: a hedge that binds the CLAUSE rather than the
+#: state term now excuses a flat `it leaves the issue OPEN`
+#: (`… unless you disagree, it leaves the issue OPEN`, measured GREEN at the head that
+#: added `unless`, RED before it). A clause-bounded `_NEG_WORD` would reinstate the false
+#: block (measured), so the two are ONE trade and there is no bounded rule that separates
+#: them — the false-block direction is the more likely of the two in a reword, and a
+#: refused correct artifact is the failure class this file exists to prevent.
+_NEG_GOVERNS = r"no|not|never|nobody|neither|nor|without|cannot|can't|unless"
+_NEGATOR = re.compile(rf"\b(?:{_NEG_GOVERNS}|nothing|rather)\b")
+#: ⛔ CONTRACTIONS ARE DENIALS TOO, AND THE BEFORE ARM'S POLARITY NOW RESTS ON THIS
+#: (#14969 review round 25, P2). `_NEG_GOVERNS` carries `can't` alone, so a plain
+#: inversion written with any other contraction passed the cause-clause scan — measured:
+#: `a transient search fault won't be retried by the next green tick` and `… isn't
+#: retried …` kept every pin green, while `never` and `does not` red. Kept SEPARATE from
+#: `_NEGATOR` on purpose: widening the STATE predicate's vocabulary is a different
+#: trade (a miss for a false block) and its decision table is not re-measured here.
+_RETRY_DENIAL = re.compile(
+    rf"\b(?:{_NEG_GOVERNS}|won't|isn't|aren't|doesn't|don't|hasn't|haven't|"
+    rf"wouldn't|shouldn't|couldn't)\b")
+#: ⛔ A DENIAL OF SOMETHING ELSE IN THE SAME SENTENCE IS NOT A DENIAL OF THE RETRY
+#: (#14969 review round 26, P1). A bare presence test over the promise's sentence
+#: FALSE-RED the arm's plainly-correct forms — measured, every pin red:
+#:   `… is retried by the next green tick, not by the credential`
+#:   `… is retried by the next green tick, and no operator action is needed`
+#:   `… is retried by the next green tick, without operator action`
+#: and the file names that direction as the unacceptable one. A negator whose object is
+#: an AGENT or a NEED is about the operator, not about the retry, so those spans are
+#: removed before the denial is read.
+#: ⚠️ STATED RESIDUAL (measured, not chased): the filter admits a miss —
+#: `… and no action by anyone will retry it` now reads green. So does a denial attached
+#: across an AUTO-CORRECTED DASH (`… next green tick — which will not happen`), because
+#: `_SENTENCE_BREAK` must not break on a dash there: the live sentence re-joined by a
+#: dash (`… next green tick — a missing token or gh/jq is NOT …`) would then FALSE-RED.
+#: Separating the two needs the same object binding one level further, and five rounds of
+#: regex refinement in this file each closed one bypass and opened a false block. The
+#: trigger to revisit is a state the CODE emits, not a better regex.
+_RETRY_DENIAL_BENIGN = re.compile(
+    r"\b(?:not|no|never)\b[^.;]{0,20}\bby\s+(?:the\s+)?(?:credential|operator|"
+    r"hand|manual|human)\b"
+    r"|\bno\b[^.;]{0,24}\b(?:action|intervention|step|repair|credential|further)\b"
+    r"|\bwithout\b[^.;]{0,20}\b(?:operator|manual|human|further|additional)\b")
+
+
+def _denies_the_retry(segment: str) -> bool:
+    """A denial of the RETRY, not merely a negator in the same sentence.
+
+    ⛔ IT NORMALISES FIRST, LIKE EVERY OTHER READER (#14969 review round 28, P2).
+    This function matched the RAW segment while `_promises_a_retry`, `unnegated_state_terms`
+    and `_is_true_sub_case` all went through `_plain()`, so the U+2019 fold the docstring
+    above calls "the single normalisation point" did not reach here: `won’t be retried by
+    the next green tick` was NOT a denial (measured, `_denies_the_retry` → `False`, against
+    `True` for the ASCII form, while `_plain()` of both is the identical string). The two
+    shipped call sites hand it already-`_plain`ed text, which is why nothing red — which is
+    exactly why the gap needed closing by the code and a pin, not by the call sites."""
+    return bool(_RETRY_DENIAL.search(_RETRY_DENIAL_BENIGN.sub("", _plain(segment))))
+#: ⛔ PARENTHESES ARE CLAUSE BOUNDARIES TOO. Without them a negator in the PARENT clause
+#: governs a claim inside a nested one: `… did not confirm it leaves the state UNVERIFIED
+#: (if the issue stays OPEN, no tick will retry)` read `did not confirm` as the denial for
+#: the guard's OPEN and went GREEN (measured). The assertion a state word belongs to does
+#: not cross a bracket.
+#: ⛔ ONE CONNECTIVE LIST, READ BY BOTH GATES (#14969 review round 10). Round 9 gave the
+#: DELETION gate its own connective list, NARROWER than this one, so a claim the GRADER
+#: already attributes to a new assertion was deleted along with the guard it followed:
+#:   `… UNVERIFIED, if the PATCH did not land it is retried (no later tick writes the
+#:    record), leaving the issue OPEN`                                   — measured GREEN
+#: `leaving`/`then` are boundaries forty lines up and were missing from the deletion set,
+#: and so were `thus`/`therefore`/`hence`/`consequently`/`meaning`/`whereupon` and the
+#: bracket. A third hand-written list in a file whose thesis is that the predicate is
+#: written down ONCE is itself the defect, so the alternation is stated once here.
+_CLAUSE_CONNECTIVES = (
+    r"and|but|so|which|while|yet|whereas|leaving|then|instead|however|though|although|"
+    r"since|because|thus|therefore|hence|consequently|meaning|whereupon")
+#: ⛔ EVERY DASH AN AUTOCONVERTER PRODUCES IS A BOUNDARY, not just the em dash
+#: (#14969 review round 13, P1 — a BYPASS). The alternation used to be `\s*—\s*`
+#: alone, so the ordinary artefacts an editor substitutes for `—` — the en dash, a
+#: spaced hyphen, a doubled hyphen, an ellipsis — broke NO clause, and the window for
+#: a state term then ran back into the PREVIOUS clause, where a denial excused it.
+#: MEASURED at `abc403432e` by rewriting the real AT clause and running this file's
+#: own pins (control: 11 passed):
+#:   `… UNVERIFIED – the issue may stay OPEN (…)`   — 11 PASSED  (missed, U+2013)
+#:   `… UNVERIFIED - the issue may stay OPEN (…)`   — 11 PASSED  (missed, hyphen)
+#:   `… UNVERIFIED -- the issue may stay OPEN (…)`  — 11 PASSED  (missed)
+#:   `… UNVERIFIED… the issue may stay OPEN (…)`    — 11 PASSED  (missed, U+2026)
+#:   `… UNVERIFIED — the issue may stay OPEN (…)`   — 1 FAILED   (caught, em dash)
+#: ⚠️ `{{1,2}}` is doubled ON PURPOSE — inside an f-string a bare `{1,2}` is a TUPLE
+#: replacement, not a quantifier, and silently matches nothing.
+_CLAUSE_BREAK = re.compile(
+    rf"[.;:,]|\s*[—–]\s*|\s+-{{1,2}}\s|…|[()]|\b(?:{_CLAUSE_CONNECTIVES})\b")
+#: ⛔ A SENTENCE BOUND IS NOT A CLAUSE BOUND, AND THE DIFFERENCE IS LOAD-BEARING (#14969
+#: review round 25, P1). `_CLAUSE_BREAK` ends at a COMMA and at every connective, which is
+#: right for attributing a state word to the assertion it belongs to — but it means a
+#: denial attached AFTER the promise's own comma is read by no window: measured on the
+#: live clause, `… retried by the next green tick, which will not happen`,
+#: `… , unless the search keeps failing` and `… , though that will not happen` all kept
+#: every pin green. Those are coherent single-sentence rewrites that state the retry will
+#: NOT happen, so the promise's polarity is graded to the end of its SENTENCE: `;`, `.`,
+#: any dash an autocorverter produces, and a bracket — but NOT the comma and NOT the
+#: connectives, which is exactly what lets `, which/that/though/unless` stay inside.
+_SENTENCE_BREAK = re.compile(r"[.;]|\s*[—–]\s*|\s+-{1,2}\s|…|[()]")
+#: ⛔ SENTENCE AND CLAUSE PUNCTUATION ARE THE STRONGEST BOUNDARIES OF ALL, and leaving
+#: them out was the largest hole in this rule (#14969 review round 9). With only the
+#: CONNECTIVE words listed, every one of these carried an OPEN claim straight past the
+#: `not` in `did not confirm` and measured GREEN:
+#:   `… UNVERIFIED. The issue stays OPEN (…)`          — a sentence period
+#:   `… UNVERIFIED: the issue stays OPEN (…)`          — a colon
+#:   `… UNVERIFIED—the issue stays OPEN (…)`           — a dash with NO surrounding spaces
+#:   `… UNVERIFIED however the issue stays OPEN (…)`   — `however`
+#: The em dash is `\s*—\s*` precisely because the spaced-only form `\s+—\s+` missed the
+#: tight one. `though`/`although`/`since`/`because` join `however` for the same reason
+#: `but`/`so` did: each introduces a new assertion.
+#: ⛔ A RETRY PROMISE, AND THE TWO WAYS A CLAUSE LIES ABOUT ONE. Module level so the AT,
+#: BEFORE and AFTER arms all read ONE definition (#14969 review round 21).
+#: ⛔ A FRONTED STATE CLAIM BELONGS TO ITS ARM (#14969 review round 25, P1). Each arm's
+#: window began AT its own label, so the passive voice of the same sentence — `the issue
+#: is left OPEN by a failure BEFORE the close`, `the state is left UNVERIFIED by a close
+#: whose RESPONSE did not confirm it`, `with the state CLOSED, a failure AFTER a close …`
+#: — was outside the window and went ungraded, while the pin reported the arm as stating
+#: no state at all. Three content-identical rewrites, three reds (measured). The window is
+#: therefore widened to include what INTRODUCES the arm. 80 characters is measured, not
+#: chosen: a fronted adverbial of this size sits ~20-40 characters before the label.
+#: ⛔ AND 80 ALONE IS NOT SAFE (#14969 review round 26, P1): the previous arm's state
+#: claim measured 59 characters back, not the 250+ an earlier version of this comment
+#: claimed, so a bare lookbehind reached a SIBLING's `CLOSED` and let this arm state
+#: `UNVERIFIED` and stay green. The AFTER-close window therefore stops at the previous clause
+#: boundary (`)`, `;`, an em dash) — its bound is the boundary and the 80 is only a cap. ⛔ THE
+#: OTHER TWO WINDOWS ARE STILL BARE CAPS, and this sentence does not cover them: the BEFORE arm's
+#: lookbehind at `start = max(0, _bm.start() - _FRONTING_WINDOW)` and the AT-fronted arm's at
+#: `head[0][-_FRONTING_WINDOW:] + at` are 80-char slices with NO boundary. MEASURED on the text
+#: those arms actually emit, the AT slice reaches NO state term while the BEFORE slice reaches ONE
+#: — `resolved`, the tail of "could not be resolved", cut mid-word so its `not` falls outside the
+#: slice. That grades nothing: the BEFORE arm requires `open` in
+#: `unnegated_state_terms(text)` and asserts nothing about `resolved`. So nothing passes or fails
+#: wrongly on the current prose; the residual is a future false BLOCK, not a bypass. Bounding both
+#: the way the AFTER arm is bounded is the durable fix.
+_FRONTING_WINDOW = 80
+
+#: ⛔ THE ARM LABELS — ONE DEFINITION EACH (#14969 review round 24, P1). A selector is
+#: not a pin on the ARTICLE: `a failure BEFORE a close` and `the close whose RESPONSE did
+#: not confirm it` are grammar-only edits of the live text, and pinning `the`/`a` refused
+#: them while reporting the arm as unidentifiable (`_AFTER_LABEL` already carried the
+#: tolerance; these two were left behind). Module-level because each is used by more than
+#: one pin — `_AT_LABEL` is also the segment splitter.
+_BEFORE_LABEL = re.compile(
+    r"before\s+(?:(?:the|a|any)\s+clos\w*|it\s+clos\w*)", re.I)
+_AT_LABEL = re.compile(r"(?:a|the)\s+close\s+(?:whose|that\s+the)", re.I)
+
+_RETRY_PROMISE = re.compile(
+    r"(?:next|following|subsequent|later|another)\s+(?:\w+\s+){0,2}"
+    r"(?:tick|run|sweep|pass)|wait\s+(?:for|on)\s+the\s+next", re.I)
+#: A negation bound to the FAILURE of the retry asserts the retry DOES happen, so it is
+#: not a denial — the same rule the file already applies to the record's write.
+_COUNTER_NEGATED = re.compile(
+    r"\bfail\w*\b[^.;]{0,20}\b(?:to|in)\b|\b(?:avoid|neglect)\w*\b")
+
+
+def _promises_a_retry(segment: str) -> bool:
+    """A retry promise NOT denied in its own clause.
+
+    ⛔ THE DENIAL MUST GOVERN THE RETRY, NOT MERELY SIT NEAR IT (#14969 review rounds 20
+    and 21). A bare presence test refused the three correct forms that say what these arms
+    must say (`the next tick will not write it either`, `do not wait for the next green
+    tick`, `a later sweep cannot write it`), and a bare `_NEGATOR` test then ACCEPTED the
+    counter-negations that assert the opposite (`the next green tick will not fail to post
+    it`, `a later run cannot avoid writing the note`). So a negator in the clause excuses
+    the match only when it is not bound to the retry's own failure verb.
+    """
+    low = _plain(segment)
+    for m in _RETRY_PROMISE.finditer(low):
+        start = max((b.end() for b in _CLAUSE_BREAK.finditer(low, 0, m.start())), default=0)
+        nxt = _CLAUSE_BREAK.search(low, m.end())
+        win = low[start:nxt.start() if nxt else len(low)]
+        if _NEGATOR.search(win) and not _COUNTER_NEGATED.search(win):
+            continue                      # "will NOT write it": the guidance we want
+        return True
+    return False
+
+
+#: ⛔ `instead` IS HERE, NOT IN `_NEGATOR` (#14969 review round 8). It INTRODUCES a new
+#: assertion (`no note is recorded; instead the issue stays OPEN`) rather than denying
+#: one, so as a negator it excused the OPEN that follows it — the same shape `but` and
+#: `so` were moved here for, one word over. ⛔ `nothing` and `rather` STAY negators while
+#: they are the only thing keeping two CORRECT forms green (`nothing is closed by it`,
+#: `UNVERIFIED rather than OPEN` — both in the decision table above), so when they bind a
+#: VERB instead (`nothing prevents the issue staying OPEN`, `we would rather leave the
+#: issue OPEN`) they are a STATED RESIDUAL, not a fix: separating a negated verb from the
+#: state it fails to deny is parsing, and five rounds of regex refinement in this file
+#: each closed one bypass and opened a false block. The trigger to revisit is a state the
+#: CODE emits, not a better regex.
+#: ⛔ AN ESCAPE CONNECTIVE IS A CLAUSE BOUNDARY. "A negator governs it" is not "a negator
+#: is present before it": with the boundary set stopping at `and`, the `not` in `did NOT
+#: confirm` (which negates CONFIRM) excused every later state term, so six AT mutants and
+#: two SKIP mutants went GREEN — `…did not confirm it leaves the state UNVERIFIED but
+#: leaves the ISSUE open…`, `…while the issue stays OPEN…`, `…it closes nothing so the
+#: issue remains OPEN`, and three more. `but`/`so`/`which`/`while`/`yet`/`whereas`/
+#: `leaving`/`then` begin a NEW assertion and therefore END the denial's reach.
+#: Measured: all eight red, and every green in the decision table above stays green.
+
+
+def unnegated_state_terms(text: str, terms: str = _STATE_TERMS) -> list[str]:
+    """Every state TERM in <text> NOT governed by a negator in its own clause."""
+    flat = _plain(text)
+    out = []
+    for m in re.finditer(rf"\b(?:{terms})\b", flat):
+        start = max((b.end() for b in _CLAUSE_BREAK.finditer(flat, 0, m.start())),
+                    default=0)
+        if _NEGATOR.search(flat[start:m.start()]):
+            continue                      # a denial, not a claim
+        out.append(m.group(0))
+    return out
+
+
+def _reddening_annotations(done: subprocess.CompletedProcess) -> list[str]:
+    """Workflow commands in EITHER stream that would annotate a run as an ERROR.
+
+    ⛔ TWO SYNTAXES REACH THE RUNNER, NOT ONE (#14969 review round 22, P2). Modelling
+    only `::` is how this helper shared the workflow comment's blind spot. The runner
+    tries the legacy form when V2 declines:
+
+        if (!ActionCommand.TryParseV2(input, …) &&
+            !ActionCommand.TryParse(input, …)) return false;
+
+    and `ActionCommand.TryParse` finds its prefix ANYWHERE in the line —
+    `int prefixIndex = message.IndexOf(Prefix);` with `Prefix = "##["`. So a mid-line
+    `##[error]` annotates the run exactly as a leading `::error::` does, and the
+    `[ledger]` marker (which only defeats V2) does not stop it. Verified against
+    `src/Runner.Common/ActionCommand.cs` and `src/Runner.Worker/ActionCommandManager.cs`.
+    """
+    offenders: list[str] = []
+    for ln in _streams(done).splitlines():
+        #: (a peer commit's V2-REGISTRATION model replaced both sides of this hunk; it
+        #: subsumes the case-fold fix and grades an UNKNOWN command the same way — kept
+        #: whole, not merged, so the two models cannot disagree.)
+        # ⛔ THE GATE IS V2 *REGISTRATION*, NOT A `::` PREFIX (#14969 review round 25, P2).
+        # `TryProcessCommand` consults the legacy parser only when `TryParseV2` returns
+        # FALSE (`ActionCommandManager.cs:70-71`), and `TryParseV2` returns false for an
+        # UNREGISTERED name — so `::resume-commands:: ##[error] boom` DOES reach the legacy
+        # parser and DOES annotate, while `::notice::see ##[error] usage` does not (one
+        # `notice`, `:44`). A `startswith("::")` test conflates those two.
+        name = _v2_command_name(ln)
+        if name in _V2_REGISTERED:
+            # V2 accepted the line, so the legacy parser is never consulted. Only a V2
+            # `error` command annotates as an error (`warning`/`notice` do not).
+            if name == "error":
+                offenders.append(ln)
+        elif _legacy_error_at_first_prefix(ln):
+            # ⛔ GRADE THE GRAMMAR, NOT A SPELLING (#14969 review round 23, P2).
+            # `"##[error]" in ln` matched ONE literal spelling, so narrowing the
+            # workflow's substitution to `##[error]` alone left every pin green while a
+            # captured `##[ERROR]` — or `##[error file=x;line=3]` — still annotated the
+            # green run. The name is matched case-insensitively
+            # (`src/Runner.Worker/ActionCommandManager.cs:25`) and may carry properties
+            # after a space (`ActionCommand.cs:146-156`), so a substring test is the
+            # wrong shape entirely.
+            #
+            # ⛔ AND IT MUST NOT OVER-RED — THE FALSE-RED DIRECTION IS THE
+            # UNACCEPTABLE ONE (#14969 review round 24, P2). Every caller is
+            # `assert not _reddening_annotations(…)`, so a shape the runner REJECTS that
+            # this helper flags is a pin failing on a CORRECT fix. That is why the
+            # legacy test reads only the FIRST prefix (the runner never rescans) and why
+            # the V2 arm is gated on `/registration/` rather than on the `::` prefix.
+            offenders.append(ln)
+    return offenders
+
+
+def _stub(tmp_path: Path, exit_code: int) -> tuple[Path, Path]:
+    """A `gh` that always answers <exit_code> and records its own invocations."""
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    calls = tmp_path / "gh-calls.log"
+    gh = stub / "gh"
+    gh.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{calls}"\nexit {exit_code}\n')
+    gh.chmod(0o755)
+    return stub, calls
+
+
+#: A `search/issues` answer with NO machine-authored match — the substrate's own
+#: "nothing to resolve" arm (`af_resolve` finds `n` empty and returns 0).
+_NO_MATCH_JSON = '{"total_count": 0, "incomplete_results": false, "items": []}'
+
+
+def _healthy_stub(tmp_path: Path) -> tuple[Path, Path]:
+    """A `gh` whose ledger search WORKS and finds nothing, recording its calls.
+
+    A succeeding resolve is the arm the `if [ "$rc" -ne 0 ]` guard must stay silent on;
+    without this stub every green-path pin drives a FAILURE, so a fix that warns (or
+    skips) unconditionally would pass them all. Measured as a reviewer mutant: a
+    `if true;` replacement for that guard left all five original pins green.
+    """
+    stub = tmp_path / "stub-healthy"
+    stub.mkdir()
+    calls = tmp_path / "gh-calls-healthy.log"
+    gh = stub / "gh"
+    gh.write_text("#!/bin/sh\n"
+                  f'printf "%s\\n" "$*" >> "{calls}"\n'
+                  f"echo '{_NO_MATCH_JSON}'\n"
+                  "exit 0\n")
+    gh.chmod(0o755)
+    return stub, calls
+
+
+def _partly_failing_stub(tmp_path: Path) -> tuple[Path, Path]:
+    """A `gh` that fails ONLY the middle title's ledger search, recording its calls.
+
+    ⛔ THE MIXED OUTCOME IS THE ARM A STICKY `rc` CORRUPTS (#14969 review round 13).
+    Every other stub here drives all-fail or all-succeed, so `local errf line;
+    rc=${rc:-0}` — which never RESETS the rc between titles — passed all ten pins
+    (measured). It makes a SUCCESSFUL resolve warn `the '<title>' ledger could not be
+    resolved (exit 1)`: a false statement to the operator, emitted by the one signal a
+    green run produces, about a title that was in fact resolved. (`exit 1` is the
+    substrate's own `__ERR__` code, `auto-file-issue.sh:361-362`, and is what a sticky rc
+    actually reports — quoting the stub's own 7 would name an observable nothing emits.)
+    """
+    stub = tmp_path / "stub-mixed"
+    stub.mkdir()
+    calls = tmp_path / "gh-calls-mixed.log"
+    gh = stub / "gh"
+    gh.write_text("#!/bin/sh\n"
+                  f'printf "%s\\n" "$*" >> "{calls}"\n'
+                  # the title reaches `gh` URL-ENCODED inside the query, so match the
+                  # one word that identifies this title rather than its spaced spelling
+                  'case "$*" in *HALF*) exit 7 ;; esac\n'
+                  f"echo '{_NO_MATCH_JSON}'\n"
+                  "exit 0\n")
+    gh.chmod(0o755)
+    return stub, calls
+
+
+class TestAGreenReadingIsNeverReddenedByBookkeeping:
+    # ⛔ NO PIN ON THE SUBSTRATE'S DOCSTRING (#13192 review cycle 3). An earlier cut
+    # asserted the sentence "a green run must not be reddened by bookkeeping" in
+    # `auto-file-issue.sh`. It graded PROSE, in a file this change does not touch:
+    # it was green under every mutant of the code under review, and a harmless reword
+    # of the rationale would have redded it — the false-block-on-TRUE-prose class this
+    # repo already records (`test_ci_selection.py`'s ratio reader). The licence is
+    # better carried by BEHAVIOUR, which the pins below do carry — MEASURED on a copy
+    # by flipping `af_resolve`'s `__ERR__` arm from `return 1` to `return 0`: the
+    # warning-count pin reds AND the not-red pin reds at its warning assertion. ⛔ Not
+    # the title-attempt pin, and the earlier cut of this comment claimed the evidence
+    # pin would not red either: it did not, because it was satisfied by
+    # `af_open_issue`'s own line whenever `af_resolve`'s was silenced — which is why an
+    # earlier cut made it name BOTH substrate lines. ⛔ NEITHER of those readings is
+    # still current, and the count is deliberately not restated: pins have been ADDED
+    # since (the AFTER/BEFORE/AT-the-close partition pins), so re-running the same
+    # `__ERR__` experiment now reds MORE than two rows. That is the point of the pins;
+    # a number here would be the stale-measurement class this repo keeps recording. The
+    # property is what matters: every row reds for a reason it names. ⛔ THAT NAMING WAS ITSELF A PROSE PIN (#13192 review cycle 11):
+    # both literals live in `auto-file-issue.sh`, a file this change does not touch,
+    # so a harmless reword there redded this pin (MEASURED: renaming
+    # "ledger search failed" to "the ledger could not be searched" reds it and
+    # nothing else) — the same false-block-on-TRUE-prose class, one level down. The
+    # evidence is now pinned STRUCTURALLY, on this diff's own contract (the `[ledger]`
+    # marker plus the title), which reds the single-line-silenced mutant for the
+    # right reason and cannot be reddened by a reword in another file.
+
+    def test_a_failed_ledger_search_does_not_red_a_green_sweep(self, tmp_path):
+        """MEASURED 2026-12-02 (run 46805587529, 03:51Z, `RC: 0` / `VERDICT: AGREE`):
+
+            ##[error]issue search failed — refusing to file a possible duplicate…
+            ##[error]ledger search failed — NOT claiming 'CONSENT_TOKEN_SECRET: the
+                     consent bridge's key could not be verified (#10488)' is
+                     resolved; the issue stays OPEN until a run can see the ledger
+            ##[error]Process completed with exit code 1.
+
+        MUTANT that reverts this pin: the three BARE `bash … resolve` calls under
+        the runner's `bash -e {0}` — NOT `-eo pipefail`, which is the `shell: bash`
+        form this workflow does not ask for (see the module docstring: no `shell:`
+        key ⇒ `sh`'s ARG FORMAT with bash's BINARY) — the shape #13192 records and
+        this lane OBSERVED on
+        runs 46719517881, 46724969035, 46736952639, 46741544690 and 46805587529 (a
+        count is not quoted: the list is what was read, and it does not go stale)."""
+        stub, _calls = _stub(tmp_path, 1)          # the ledger cannot be read
+        done = _bash(_script(), cwd=ROOT, env={
+            "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
+            "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        assert done.returncode == 0, (
+            "a GREEN drift reading was REDDENED by a ledger search failure — the "
+            f"exact #13192 shape; rc={done.returncode} out={done.stdout} "
+            f"err={done.stderr}")
+        # Silent-and-green is the other fail-open direction: the failure must
+        # still be VISIBLE on the run page.
+        # ⛔ VISIBILITY, not the fd: the runner parses workflow commands from BOTH
+        # streams, so grading `stderr` alone false-reds an equivalent fix that warns on
+        # stdout (measured as a reviewer mutant) and the message would misdiagnose it as
+        # "swallowed".
+        # ⛔ A COMMAND NAME IS ORDINAL-IGNORECASE (#14969 review round 26, P1): this was
+        # the last case-sensitive PRESENCE test in a file that folds case in every other
+        # selector, so a recased `::WARNING::` red it and the diagnostic said the warning
+        # was "swallowed" while it sat on the stream in upper case.
+        assert any(ln.lstrip().lower().startswith("::warning::")
+                   for ln in _streams(done).splitlines()), (
+            f"the failed resolve was swallowed instead of warned on: {done.stderr!r}")
+        # …and the reason must survive as evidence — pinned on THIS diff's contract,
+        # not on the substrate's wording (#13192 review cycle 11). ⛔ NOT the literal
+        # "issue search failed"/"ledger search failed": both are strings in
+        # `.github/scripts/auto-file-issue.sh:156/:361`, a file this change does not
+        # touch, so a reword there reds this pin for no behavioural reason (MEASURED).
+        # What IS this diff's contract is the documented `[ledger]` marker and the
+        # title it failed on, so that is what is graded — per title, so a mutant that
+        # silences only `af_resolve`'s line still reds (the marker line for that title
+        # disappears), which is the sibling-evidence hole the prose pin was reaching
+        # for. MEASURED: dropping the `[ledger]` marker from both `case` arms reds this
+        # and nothing else — the strip alone leaves `::` off the line start, so the
+        # marker is the half that nothing else protects.
+        # ⛔ STATED RESIDUAL: a mutant that KEEPS a marker line but REPLACES the
+        # substrate's text with a synthesised one (`echo "    [ledger] the ledger for
+        # '$1' could not be resolved"`) keeps every pin in this class green. Catching
+        # it would
+        # need this assertion to grade the substrate's WORDING, which is exactly the
+        # false-block-on-TRUE-prose pin this file deleted at review cycle 11 — so the
+        # gap is the price of the property, taken deliberately. The realistic mutants
+        # (marker dropped, marker demoted to a warning, `af_resolve`'s line silenced,
+        # stderr swallowed) are all caught; only a wholesale rewrite of the message
+        # escapes, and it is visible in the diff that would do it.
+        marked = [ln.lstrip() for ln in _streams(done).splitlines()
+                  if ln.lstrip().startswith("[ledger]")]
+        for title in TITLES:
+            assert any(title in ln for ln in marked), (
+                f"the ledger diagnostic for {title!r} never reached the log behind "
+                f"the documented `[ledger]` marker — an operator reading the run page "
+                f"has no reason for the unresolved title; marked={marked!r}")
+        # ⛔ THE STRIP IS COSMETIC, AND THIS PINS ITS ONE OBSERVABLE EFFECT (#14969
+        # review round 26, P2 — MEASURED). Deleting `${line#::error::}` from the emit left
+        # every pin GREEN, because the un-stripped `    [ledger] ::error::…` is inert to
+        # BOTH runner parsers (`TryParseV2` needs `::` after its `TrimStart`; the legacy
+        # `TryParse` needs `##[`) — so the workflow comment that enumerated it as one of
+        # "THREE defences" was a claim no assertion could falsify. Its only effect is on
+        # what the LOG prints, which is what this grades: the diagnostic must never be
+        # rendered behind a doubled prefix, because that is what a reader sees.
+        assert not [ln for ln in _streams(done).splitlines() if "[ledger] ::" in ln], (
+            "the ledger diagnostic was printed behind a doubled `::` prefix — the "
+            f"`${{line#::error::}}` strip is gone; streams={_streams(done)!r}")
+        # ⛔ THE RUNNER'S RULE, NOT `startswith`: `ActionCommand.TryParseV2` does
+        # `message = message.TrimStart()` BEFORE matching `::`, so a merely
+        # INDENTED line still annotates. This models `lstrip`, which is why an
+        # indentation-only "fix" fails here instead of certifying a no-op.
+        # ⛔ AND THE RUNNER PARSES STDOUT TOO (a `::warning::` on stdout annotates
+        # exactly like one on stderr — the reaper sibling emits its warning that
+        # way), so the scan is over BOTH streams: a mutant that marks the line on
+        # stderr and ALSO echoes it raw on stdout passed every pin while annotating
+        # the green run, which is the surface this fix exists to keep clean.
+        offenders = _reddening_annotations(done)
+        assert not offenders, (
+            f"the substrate's `::error::` annotations still arrive as WORKFLOW "
+            f"COMMANDS on a green run (they would annotate it 'Error: … this "
+            f"failing run IS the alert'): {offenders}")
+
+    def test_every_title_is_still_attempted_after_one_fails(self, tmp_path):
+        """`af_resolve` fail-closes PER TITLE: a short-circuit leaves the other
+        two findings' issues OPEN forever, and nothing in the log says so. This
+        is the silent direction of the same bug — so it is pinned."""
+        stub, calls = _stub(tmp_path, 1)
+        done = _bash(_script(), cwd=ROOT, env={
+            "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
+            "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        assert done.returncode == 0, done.stderr
+        log = unquote(calls.read_text(encoding="utf-8")) if calls.is_file() else ""
+        for title in TITLES:
+            assert title in log, (
+                f"the resolve for {title!r} never ran — a failed ledger search "
+                f"short-circuited the remaining titles, leaving that finding's "
+                f"issue OPEN with no record; gh log={log!r}")
+
+    def test_a_failed_resolve_warns_once_per_title(self, tmp_path):
+        stub, _calls = _stub(tmp_path, 1)
+        done = _bash(_script(), cwd=ROOT, env={
+            "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
+            "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        # ⛔ The runner's own rule again (`TrimStart()` then match), so a DEMOTED
+        # warning — `    [ledger] …` instead of an annotation — is not counted as a
+        # warning. A substring test would accept it, which leaves the one signal an
+        # operator sees unpinned (measured as a reviewer mutant).
+        warnings = [ln for ln in _streams(done).splitlines()
+                    if ln.lstrip().lower().startswith("::warning::")]
+        assert len(warnings) == len(TITLES), (
+            f"expected one warning per unresolved title ({len(TITLES)}), got "
+            f"{len(warnings)}: {warnings}")
+
+    def test_a_MIXED_resolve_warns_only_for_the_title_that_failed(self, tmp_path):
+        """⛔ ONE TITLE FAILING IS NOT ALL OF THEM (#14969 review round 13).
+
+        `rc` is declared INSIDE `resolve_ledger` (`local rc=0 errf line`), so it is per
+        title by construction — but no pin exercised a MIXED outcome, and a sticky rc
+        (`local errf line; rc=${rc:-0}`) passed all ten (measured). The operator then
+        reads `the '<title>' ledger could not be resolved (exit 7)` about a title that
+        RESOLVED, on a green run, where the warning is the only signal.
+        """
+        stub, calls = _partly_failing_stub(tmp_path)
+        done = _bash(_script(), cwd=ROOT, env={
+            "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
+            "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        assert done.returncode == 0, done.stderr
+        warnings = [ln for ln in _streams(done).splitlines()
+                    if ln.lstrip().lower().startswith("::warning::")]
+        assert len(warnings) == 1, (
+            f"expected exactly ONE warning (the one title whose search failed), got "
+            f"{len(warnings)} — a sticky rc carries a failure onto a title that "
+            f"RESOLVED: {warnings}")
+        assert "only HALF configured" in warnings[0], (
+            f"the warning names a title that RESOLVED, not the one that failed: "
+            f"{warnings[0]!r}")
+        log = unquote(calls.read_text(encoding="utf-8")) if calls.is_file() else ""
+        for title in TITLES:
+            assert title in log, (
+                f"the resolve for {title!r} never ran; gh log={log!r}")
+
+    def test_the_AFTER_close_arms_name_what_is_actually_wrong(self, tmp_path):
+        """⛔ `af_actor_ok` IS REACHED ONLY AFTER THE POST SUCCEEDED.
+
+        `auto-file-issue.sh:393-399`: the resolution comment is POSTed at `:394-395` and
+        `af_actor_ok "$resp"` runs at `:399`, so on the write-author exit the note EXISTS
+        — the substrate's own "the record is missing" line (`:396`) belongs to the POST
+        failure, not to this arm. The warning used to fold both into one clause,
+        "the record missing (no resolution NOTE, or a note whose author could not be
+        verified)", which contradicts itself: a note whose author could not be verified
+        IS a note. The consequence is not cosmetic — the operator is told the record is
+        absent, acts on it, and posts a DUPLICATE resolution note onto an already-closed
+        issue, while what is actually wrong goes unnamed. The warning is doubly
+        load-bearing here because the run stays GREEN, so it is the only signal.
+
+        This is the PIN for that wording (the wording itself landed separately); it
+        reds on a revert and on any rewording that loses either arm.
+        """
+        stub, _calls = _stub(tmp_path, 1)
+        done = _bash(_script(), cwd=ROOT, env={
+            "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
+            "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        assert done.returncode == 0, done.stderr
+        # ⛔ A SELECTOR IS NOT A PIN ON THE ARTICLE (#14969 review round 21, P1): the
+        # literal `"AFTER a close"` refused the grammatical `AFTER the close` and reported
+        # "got 0" warnings — they were present, only the selector missed them, so the
+        # diagnostic itself lied (measured: three tests red).
+        _AFTER_LABEL = re.compile(r"after\s+(?:(?:the|a)\s+)?close", re.I)
+        after = [ln for ln in _streams(done).splitlines()
+                 if ln.lstrip().lower().startswith("::warning::") and _AFTER_LABEL.search(_plain(ln))]
+        assert len(after) == len(TITLES), (
+            f"expected one AFTER-a-close warning per title ({len(TITLES)}), got "
+            f"{len(after)}: {after}")
+        _am = _AFTER_LABEL.search(_plain(after[0]))
+        assert _am is not None, (
+            f"the AFTER-close arm is no longer identifiable in the warning: {after[0]!r}")
+        text = _plain(after[0])[_am.end():]
+        #: ⛔ THE FRONTED STATE MUST NOT CONTRADICT THE ONE THIS ARM OWES (#14969 review
+        #: round 27, P2). The negative check below grades the OPEN family, which does not
+        #: include `unverified`, so `with the state UNVERIFIED, a failure AFTER a close
+        #: leaves it CLOSED …` — a self-contradiction — passed. `unverified` CANNOT be
+        #: graded on the whole window: `only its AUTHOR is unverified` is a CORRECT part of
+        #: this arm's text, and grading it there would refuse the live warning. It is
+        #: graded on the INTRODUCER only, where nothing true says it.
+        #: the same window, extended to what introduces the arm — but BOUNDED AT THE
+        #: PREVIOUS CLAUSE BOUNDARY (#14969 review round 26, P1). The bare lookbehind
+        #: reached the AT arm's own `(if the PATCH landed it is CLOSED …)` 59 characters
+        #: back, so this arm's `CLOSED` requirement was satisfied by its SIBLING: the AFTER
+        #: arm could state `UNVERIFIED`, or no state at all, and stay green (both
+        #: measured). `)`/`;`/`—` are the file's own strong boundaries (`_CLAUSE_BREAK`).
+        _pfx = _plain(after[0])[:_am.start()]
+        _cut = max(_pfx.rfind(")"), _pfx.rfind(";"), _pfx.rfind("—"))
+        _fronting = _pfx[max(_cut + 1, len(_pfx) - _FRONTING_WINDOW):]
+        _text_state = _fronting + _plain(after[0])[_am.start():]
+        assert not unnegated_state_terms(_fronting, r"unverif\w*|unconfirm\w*|uncertain"), (
+            "the clause INTRODUCING the AFTER arm states a different state than the one a "
+            "landed close leaves (UNVERIFIED/UNCONFIRMED) — the close LANDED here, so this "
+            f"arm may state CLOSED and nothing else: {_fronting!r}")
+        # ⛔ AND THE SAME BLACKLIST MUST COVER THE ARM'S OWN BODY, or it is one-directional
+        # (#14969 review, P1, MEASURED). The check above grades the INTRODUCER only, and the
+        # positive check below accepts `closed` ANYWHERE in the window — so a reword that keeps
+        # `closed` in the introducer and states the WRONG state in the body passed:
+        #   `… record), and, with the state CLOSED, a failure AFTER a close leaves it
+        #    UNVERIFIED with the RECORD defective …`   -> 34 passed, all of them green
+        # which is the exact operator mis-description this arm exists to refuse.
+        # ⛔ The removal is the ONE legitimate use of `unverified` on this arm and nothing more:
+        # the substrate can post a note whose AUTHOR is unproven while the STATE is fine, so
+        # `only its AUTHOR is unverified` is true text this pin must not refuse (the same
+        # false-block the `resolved` exclusion above records, measured). Every other occurrence
+        # is a state claim and is graded.
+        # ⛔ THE AFTER ARM MUST NOT CLAIM A STATE EITHER (#14969 review round 18, P1).
+        # Every other arm was graded for this — the AT segment, its bracket forms, the
+        # skip arm — and the AFTER arm was graded only on its record/remedy families, so
+        # `… a failure AFTER a close leaves the issue OPEN until the record is written —
+        # either the resolution note was never POSTED … or it exists and only its AUTHOR
+        # is unverified` passed all eleven pins (measured). The workflow states the
+        # contract it breaks, in its own postmortem: "The STATE is correct in both, so the
+        # line must not claim the issue is still open … an earlier wording … folded the
+        # refused/unconfirmed close into 'still OPEN' — both mis-describe at least one
+        # real exit". The cost is exactly the lost-record path the AT pin exists to stop,
+        # one clause over: the operator waits for a close that has already landed, and no
+        # later tick ever writes the note.
+        # ⛔ THE ALTERNATION, STATED BECAUSE IT IS NOT THE FULL VOCABULARY. TWO FAMILIES
+        # ARE EXCLUDED DELIBERATELY, both because on this arm the close DID land and they
+        # are therefore TRUE statements the pin must not refuse: `closed|close|closure`,
+        # and `resolved` — the substrate posts `✅ **Resolved**`, so `leaves it CLOSED and
+        # the finding RESOLVED` is a correct artifact (both measured RED while `resolved`
+        # was graded here, which is exactly the false-block class this file exists to
+        # prevent). `unresolved` is graded as ITS OWN term, not via `resolved`: `\bresolved\b`
+        # cannot match inside `unresolved`, so the term that was supposed to catch the
+        # fold-back caught nothing and refused true text instead (measured both ways).
+        assert not unnegated_state_terms(
+            _text_state, r"open|opened|pending|await\w*|unresolved"), (
+            "the AFTER-close clause claims a ledger STATE (OPEN/unresolved) — the close "
+            "LANDED here, so the state is correct and only the RECORD is defective; "
+            f"'still OPEN' sends the operator to wait for what cannot happen: {text!r}")
+        # ⛔ AND THE STATE MUST BE THE ONE THE LANDED CLOSE LEAVES (#14969 review round
+        # 13, P1). The negative check above grades the OPEN family; it is blind to a
+        # reword that states a DIFFERENT non-CLOSED state, and `unverified` is not in
+        # `_STATE_TERMS` at all, so that reword is invisible to every family here.
+        # MEASURED at `abc403432e` by rewording the real warning (control: 11 passed):
+        #   `… a failure AFTER a close leaves it OPEN with the RECORD defective`       RED
+        #   `… a failure AFTER a close leaves it UNVERIFIED with the RECORD defective` 11
+        #                                                              PASSED  (missed)
+        # This arm is reached only after `#${n} was CLOSED` (`auto-file-issue.sh:396`),
+        # so CLOSED is the state it must STATE. The positive half is what closes the
+        # gap: the shared predicate, not a third grader.
+        # ⛔ THE EXEMPTION IS ON THE CLAIM, NOT ON A PHRASE (#14969 review, P2). The first cut
+        # removed the literal `only its AUTHOR is unverified`, so a CORRECT reword that drops one
+        # word — `or it exists and its AUTHOR is unverified (write nothing)` — FALSE-BLOCKED
+        # (measured: 1 failed). What is exempt is any `unverified` whose SUBJECT is the AUTHOR;
+        # a state claim has no such subject and is graded.
+        _body_raw = _plain(after[0])[_am.start():]
+        _body = re.sub(
+            r"(?:its|the)\s+AUTHOR\s+(?:is|cannot be|could not be|remains)\s+unverif\w*", "",
+            _body_raw, flags=re.I)
+        assert not unnegated_state_terms(_body, r"unverif\w*|unconfirm\w*|uncertain"), (
+            "the AFTER-close clause states the state as UNVERIFIED/UNCONFIRMED outside the "
+            "one place that is true here (the note EXISTS and only its AUTHOR is unproven) — "
+            "the close LANDED, so the STATE is correct and only the RECORD is defective: "
+            f"{_body!r}")
+        after_state = unnegated_state_terms(_text_state)
+        assert "closed" in after_state, (
+            "the AFTER-a-close arm no longer states the state a LANDED close leaves "
+            f"(CLOSED) — an operator told OPEN/UNVERIFIED waits for a tick that cannot "
+            f"come: graded={after_state} text={text!r}")
+        # ⛔ NO RETRY PROMISE ON THIS ARM (#14969 review round 19, P1). The close has
+        # LANDED, so the next tick's resolve finds no open match and returns without
+        # writing anything (`auto-file-issue.sh:368`, "nothing to resolve") — a promise to
+        # retry is unperformable, which is exactly what the AT text refuses ("a bare 'it
+        # retries' tells an operator to wait for what cannot happen"). Three phrasings of
+        # it passed all eleven pins before this line (measured):
+        #   `… (the next green tick posts it)`, `… (a later run adds the note)`,
+        #   `… (wait for the next green tick to write it)`.
+        # ⛔ AND A NEGATED RETRY IS THE GUIDANCE, NOT THE DEFECT (#14969 review round 20,
+        # P1). A bare search for the words refused the three correct rewords that say
+        # exactly what this arm must say — `(write nothing; the next tick will not write it
+        # either)`, `(write nothing; do not wait for the next green tick)`, `(write nothing
+        # — a later sweep cannot write it)` — all measured PASS → RED. The denial must be
+        # read in the SAME clause as the match, the way `unnegated_state_terms` reads one.
+        assert not _promises_a_retry(text), (
+            "the AFTER-close clause promises a RETRY — the close already landed, so no "
+            "later tick will write the note (the resolve finds nothing open and returns); "
+            f"the operator waits forever and the record is never written: {text!r}")
+        # ⛔ THE SAME PROMISE ON THE AT ARM (#14969 review round 20, P2): the file's own
+        # doctrine is "the retry above applies only when the close did not land", and a
+        # blanket `(the next green tick retries the resolve; only if the PATCH landed is it
+        # CLOSED …)` passes every AT pin (measured). Negation-aware, so the correct
+        # `no later tick writes the record` form stays green.
+        _at_pre = _plain(after[0])[:_am.start()]
+        _at_m = _AT_LABEL.search(_at_pre)
+        assert _at_m, (
+            "the AT-the-close clause is no longer identifiable — a missing delimiter "
+            f"must RED, never degrade to an empty subject that cannot fail: {_at_pre!r}")
+        _at_segment = _at_pre[_at_m.end():]
+        assert not _promises_a_retry(_at_segment), (
+            "the AT-the-close arm promises a RETRY — the retry applies only when the close "
+            f"did NOT land, and this arm is the unconfirmed one: {_at_segment!r}")
+        # The class conflation, verbatim as it was: the note that EXISTS is called a
+        # missing record in the same breath as the one that does not.
+        assert ("record missing (no resolution note, or a note whose author could "
+                "not be verified)") not in text, (
+            "the AFTER-close clause is back to ONE class: it calls the unattributable-note "
+            "arm 'the record missing' although `af_actor_ok` runs only AFTER the POST "
+            "succeeded (`auto-file-issue.sh:393-399`), so that note EXISTS — an operator "
+            f"acting on this posts a duplicate note: {text!r}")
+        # …and BOTH sub-arms must still be named — the one where no note exists AND the
+        # one where it does — so the fix cannot drift into 'delete the half that was
+        # wrong'. Alternatives are listed because the pin is on the MEANING; a reword
+        # inside one family stays green, dropping an arm does not.
+        # ⛔ FAMILIES, NOT SPELLINGS (#14969 review round 21, P1). These were three
+        # literal tuples, so the plainly-correct `the note is PRESENT`, `the note was not
+        # posted` and `post it manually` were REFUSED — by an assertion whose own comment
+        # promises that a reword inside one family stays green. A list cannot keep that
+        # promise; a pattern can.
+        #: ⛔ A UNION, NOT A REPLACEMENT (#14969 review round 22, P1): the pattern that
+        #: replaced these tuples DROPPED spellings the tuples accepted (`no resolution
+        #: note was ever POSTED`, `the note is already present`, `add nothing`), so a reword that was green became RED. The literals are back
+        #: alongside the patterns, and the residual class is declared below rather than
+        #: chased: an English synonym set cannot be enumerated, and the file's own rule is
+        #: that a false block is the unacceptable side.
+        #: ⛔ BOUND TO THE NOTE (#14969 review round 23, P1): the loose arms
+        #: `(?:never|not|no)\W+post\w*` matched the PRESENT arm's own REMEDY
+        #: (`do NOT post a second note`, the runbook's wording), so a correct clause
+        #: tripped the both-arms check and was reported as an arm swap. The denial is
+        #: graded only where its object is the note.
+        absent = re.compile(
+            r"\b(?:resolution\s+)?note\b[^.;]{0,60}?\b(?:never|not|no)\W+"
+            r"(?:been\s+)?(?:post|writ|sen[dt]|deliver)\w*"
+            r"|(?:never|not|no)\W+(?:been\s+)?(?:post|writ|sen[dt]|deliver)\w*\s+"
+            r"(?:a\s+|the\s+)?(?:resolution\s+)?note\b"
+            r"|\bno\s+(?:resolution\s+)?note\b|never\s+(?:made\s+it|posted)", re.I)
+        present = re.compile(
+            r"\b(?:it|the note|a note)\s+(?:already\s+)?(?:exists?|is\s+(?:already\s+)?"
+            r"present|is\s+there|present)\b|\bnote\s+(?:exists?|present)\b|"
+            r"\bthere\s+is\s+(?:a\s+)?note\b", re.I)
+        no_write = re.compile(
+            r"(?:write|post|add)\s+nothing|do\s+n(?:o|')t\s+(?:post|add|write)|"
+            r"nothing\s+to\s+add|add\s+nothing", re.I)
+        _by_hand = re.compile(r"by\s+hand|manual\w*|hand-?writ\w*", re.I)
+        # ⛔ Emphasis is stripped before matching (module-level `_plain`): the runbook
+        # bolds the load-bearing words (`the note **EXISTS**`), and a pin defeated by a
+        # `**` would false-red on a cosmetic edit while still missing a real revert.
+        assert absent.search(_plain(text)), (
+            f"the no-note half (the POST failed) is no longer named: {text!r}")
+        assert present.search(_plain(text)), (
+            f"the unattributable-note half is no longer named as a note that EXISTS — "
+            f"that is the half an operator must not write a second copy of: {text!r}")
+        assert no_write.search(_plain(text)), (
+            f"the unattributable-note half lost its remedy (write NOTHING), so the "
+            f"operator's only alternative to a duplicate note is guesswork: {text!r}")
+        # ⛔ PRESENCE IS NOT PAIRING (#14969 review round 19, P2). The three families
+        # above are graded somewhere in the segment, so a swap that keeps every lexeme
+        # and switches which ARM owns it passed all eleven pins (measured):
+        #   `either the resolution note exists (write it by hand) or it was never POSTED
+        #    and only its AUTHOR is unverified (write nothing)`
+        # — which tells the operator to hand-write a note that EXISTS (the duplicate this
+        # test exists to prevent) and to write nothing where nothing was written. The
+        # remedy must sit in the SAME clause as the arm it belongs to, so each arm's
+        # family is found and its own remedy alongside it.
+        # ⛔ THE SPLIT INCLUDES `or` — the two arms are one sentence joined by it, so a
+        # split on punctuation alone kept them in the SAME clause and the swap this check
+        # exists for still passed (measured: 11 passed). ⛔ AND AN EM DASH IS NOT A SPLIT
+        # POINT (#14969 review round 20, P1): a remedy written as an appositive
+        # (`never POSTED — write it by hand — or it exists … — write nothing`) was cut
+        # from its own arm and refused, though it gives the same instruction in this
+        # warning's own voice. Sentence punctuation and `or` separate the arms; a dash
+        # inside one arm does not.
+        _clauses = re.split(r"[.;]|\bor\b", _plain(text))
+        for _arm, _remedy, _label in ((present, no_write, "note-EXISTS"),
+                                      (absent, _by_hand, "no-note")):
+            _hit = next((c for c in _clauses if _arm.search(c)), None)
+            assert _hit is not None and _remedy.search(_hit), (
+                f"the {_label} arm no longer carries ITS OWN remedy — the remedies were "
+                f"found somewhere in the clause but not beside the arm they belong to, "
+                f"so a swap tells the operator to hand-write a note that already exists "
+                f"(the duplicate) or to write nothing where nothing was written: {text!r}")
+        # ⛔ AND NO CLAUSE MAY CARRY BOTH ARMS (#14969 review round 21, P1). Dropping the
+        # em dash from the split (round 20) let the two arms collapse into ONE clause when
+        # joined by a dash and `and`, so a swap passed again (measured). Keeping the dash
+        # out of the split AND refusing a clause that holds both families covers both
+        # spellings: a dash INSIDE an arm is fine, a dash BETWEEN arms is not.
+        assert not any(absent.search(c) and present.search(c) for c in _clauses), (
+            f"both record arms are named in ONE clause — an arm swap keeps every word and "
+            f"switches which arm owns the remedy: {text!r}")
+
+        #: ⛔ THREE DECLARED MISSES ON THIS ARM, EACH WITH ITS COST (#14969 review round
+        #: 21). Stated rather than discovered again, and stated rather than chased: each
+        #: needs per-cause binding this pin does not do, and every attempt to add it has
+        #: false-blocked a correct reword.
+        #:   · BUCKET ORDER. The three arms are located by their own labels, but the
+        #:     BEFORE segment still ends at the AT label, so a reorder that puts AFTER
+        #:     first is refused. Content-identical, and no operator ever reads it that way.
+        #:   · THE BEFORE ARM'S RETRY PROMISE. `a transient search fault is retried by the
+        #:     next green tick` is CORRECT there and `a missing token … is cleared by the
+        #:     next green tick` is not, and separating them means binding the promise to
+        #:     its CAUSE — the same parsing limit this file records for verb-binding
+        #:     negators. An appended affirmative retry sentence therefore passes.
+        #:   · THE SYNONYM GAP. Every family above is an English word set, and a set
+        #:     cannot be closed: `never made it`, `post nothing`, `repair the credential`,
+        #:     `a PATCH that PERMISSIONS refused` were each refused until it was added.
+        #:     This is the class that makes a FALSE BLOCK the live risk on a reword, and it
+        #:     is why every family was widened by UNION rather than replaced — the tuples
+        #:     are kept beside the patterns. Closing it needs the workflow to emit a
+        #:     structured state the pin can read, not a better regex (the same conclusion
+        #:     `_STATE_TERMS` records for the fold-back check).
+        #:   · THE BEFORE ARM'S PUNCTUATION. The live text separates the retryable cause from
+        #:     the non-retried ones with `;`. Re-punctuating that SAME sentence with
+        #:     `, but` / `, and` / `, while` / `, whereas` / `, however` / `, though` /
+        #:     `, so` / `, yet` / `, which means` — nine ordinary copy-edits — puts the
+        #:     SECOND cause's own denial (`a missing token or gh/jq is NOT`) inside the
+        #:     promise's sentence, and the polarity scan then calls a correct warning a
+        #:     contradiction (measured, all nine). Declared rather than fixed: the filter
+        #:     that would exempt it (a denial whose subject is the arm's own cause) was
+        #:     written and MEASURED in round 27, and it let `… next green tick — which will
+        #:     not happen` through — a denial of the PROMISE itself, the miss this pin
+        #:     exists to catch. One boundary set cannot be both tight enough for the dash
+        #:     and loose enough for the coordinator; the same trade the `;` vs `,` note
+        #:     above records, and the same trigger to revisit (a state the CODE emits).
+        #:   · PRESENCE, NOT EXHAUSTION. A clause ADDED beside the two remedies
+        #:     (`the drift reading itself is RED`, `… so no action`) is not refused; only
+        #:     the arms' own content is graded.
+        # ⛔ THE SAME DEFECT ONE SURFACE OUT: §4.4's table is what the operator actually
+        # reads, and a merged row there tells the author-unverified arm to 'add the
+        # `Resolved` note by hand' — the duplicate again, this time as a remedy.
+        section = ((ROOT / "docs" / "infra-runbook.md").read_text(encoding="utf-8")
+                   .split("\n### 4.4 ", 1)[1].split("\n## ", 1)[0])
+        author_rows = [ln for ln in section.splitlines()
+                       if ln.startswith("|") and "author could not be verified" in ln]
+        assert author_rows, (
+            "§4.4 no longer gives the author-unverified arm its own row — merged into "
+            "the no-note row, it reads as 'add the note by hand'")
+        assert all(present.search(_plain(ln)) for ln in author_rows), (
+            f"§4.4's author-unverified row no longer says the note EXISTS, although "
+            f"`af_actor_ok` runs after the POST: {author_rows}")
+        assert not [ln for ln in author_rows if "add the `Resolved` note by hand" in ln], (
+            "§4.4 tells the operator to add a `Resolved` note BY HAND on the "
+            f"author-unverified arm — the note EXISTS, so that duplicates it: {author_rows}")
+
+    def test_the_BEFORE_close_arm_splits_the_retry_promise(self, tmp_path):
+        """⛔ NOT EVERY PRE-CLOSE CAUSE IS CLEARED BY "the next green tick".
+
+        The pre-close bucket is defined to include the exits that happen in
+        `auto-file-issue.sh` BEFORE the dedupe search is ever attempted: `GH_TOKEN`
+        unset (`af_resolve`) and `gh`/`jq` missing (`af_have_gh`). Those fail
+        IDENTICALLY on every tick, so a bare "the next green tick retries" sends an
+        operator to wait for a retry that cannot happen — and on a GREEN reading the
+        warning is the ONLY signal, so the wrong one leaves the ledger unclosed.
+
+        The same sentence also read "a failure BEFORE a refused close", which EXCLUDES
+        the refused close although it IS a pre-close failure with its own OPEN row — so
+        the fix names that bucket too. It is NOT filed under "retried" either: a PATCH
+        refused on PERMISSIONS (`issues: write` missing) is refused on every tick, and
+        `af_close_issue` sends the PATCH's stderr to `/dev/null`, so a 403 is
+        indistinguishable from a 5xx and the log will look transient forever. The
+        retryable half is the transient SEARCH fault; everything else here needs a
+        credential or a tool.
+
+        MUTANT that reverts this pin (MEASURED: GREEN under every pin before this one):
+        restore "a failure BEFORE a refused close leaves the issue OPEN (nothing is
+        claimed resolved) and the next green tick retries, " — the COUNT assertion reds
+        first and reports the arm as absent (it is selected by the label `BEFORE the
+        close`, which that spelling no longer carries), then the retry-split assertions
+        red once the label is restored. Dropping §4.4's credential caveat reds the
+        last one."""
+        stub, _calls = _stub(tmp_path, 1)
+        done = _bash(_script(), cwd=ROOT, env={
+            "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
+            "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        assert done.returncode == 0, done.stderr
+        # ⛔ THE LABEL IS MATCHED ONCE (#14969 review round 23, P1): this selector was a
+        # case-sensitive literal while the arm locator below is `re.I`, so a pure recase
+        # of the live label refused all three warnings and reported `got 0` — the same
+        # lie this file already records for the sibling arm. One pattern, both uses.
+        # (The arm labels are module-level `_BEFORE_LABEL`/`_AT_LABEL`, so this selector
+        # and the locator below cannot disagree — #14969 review round 24, P1.)
+        before = [ln for ln in _streams(done).splitlines()
+                  if ln.lstrip().lower().startswith("::warning::") and _BEFORE_LABEL.search(_plain(ln))]
+        assert len(before) == len(TITLES), (
+            f"expected one pre-close warning per title ({len(TITLES)}), got "
+            f"{len(before)}: {before}")
+        # ⛔ Scoped to the PRE-close arm as a SEGMENT, not a `;`-clause: its own
+        # parenthetical contains semicolons, so clause-splitting grades only its head
+        # (measured — the state and cause claims below then survive on the wrong side).
+        low_all = _plain(before[0])
+        # ⛔ LABELS, NOT OFFSETS (#14969 review round 21, P1): `find()` on the literal
+        # text made these pins depend on the ORDER of the three buckets, so a
+        # content-identical reorder was refused (measured) — an ordering requirement no
+        # comment declared. Each arm is located by its own label.
+        _bm = _BEFORE_LABEL.search(low_all)
+        _cm = _AT_LABEL.search(low_all)
+        # ⛔ `- _FRONTING_WINDOW`: a state FRONTED before the label belongs to this arm
+        # (#14969 review round 25, P1) — `the issue is left OPEN by a failure BEFORE the
+        # close …` was ungraded and reported as stating no state (measured).
+        start = max(0, _bm.start() - _FRONTING_WINDOW) if _bm else -1
+        end = _cm.start() if _cm else -1
+        assert start != -1 and end > start, (
+            f"the pre-close arm is no longer delimited where this pin reads it: {before[0]!r}")
+        text = low_all[start:end]
+        assert ("the issue open (nothing is claimed resolved) and the next green "
+                "tick retries") not in text, (
+            "the pre-close clause is back to ONE retry promise for a bucket that "
+            "includes exits no tick can clear (a missing token, or no gh/jq) — that "
+            "sends an operator to wait for a retry that cannot happen: "
+            f"{before[0]!r}")
+        # ⛔ The STATE the bucket leaves, on the surface an operator actually reads: no
+        # sibling pin grades this (`§4.4`'s READ row is the runbook, not the warning), and
+        # striking "leaves the issue OPEN" left every pin green until this line existed.
+        # ⛔ THE CLAIM, NOT THE WORD (#14969 review round 23, P2). A bare
+        # `"open" in text` grades the PRESENCE of a state word, so it admits a claim of
+        # the OPPOSITE state: `leaves the issue NOT OPEN` kept every pin green
+        # (measured), and only a word lacking the substring (`CLOSED`) red it. This file
+        # already owns the polarity-aware reader for exactly this, and the AT and AFTER
+        # arms use it — the BEFORE arm was the one place it was not applied.
+        assert "open" in unnegated_state_terms(text), (
+            "the pre-close arm stopped saying what state it leaves the ledger in (or "
+            "asserts the INVERSE of it) — an operator cannot tell OPEN from CLOSED: "
+            f"{before[0]!r}")
+        # ⛔ And the CAUSES by name: "a credential or tool fault" is the abstraction that
+        # hides which knob to turn, and dropping the concrete pair stayed green too.
+        assert "token" in text and re.search(r"gh\s*(?:/|or|and)\s*jq", text), (
+            "the pre-close arm stopped naming the concrete causes no tick can clear "
+            f"(no token, no `gh`/`jq`): {before[0]!r}")
+        # ⛔ THE CAUSE'S OWN CLAUSE, NOT THE WHOLE ARM (#14969 review round 24, P1).
+        # `_RETRY_PROMISE`/`_promises_a_retry` are module level so the AT, BEFORE and
+        # AFTER arms read ONE rule, and this arm read a two-literal substring tuple
+        # instead — which cannot see polarity: `is retried ON the next green tick` (one
+        # preposition, same meaning) FALSE-RED, while `is NOT retried by the next green
+        # tick` (the inverse) stayed green.
+        # ⛔ AND GRADING THE WHOLE ARM IS NOT THE FIX: `text` spans five clauses, and
+        # `_CLAUSE_BREAK` deliberately ends a denial's reach at `;`, `—` and `(` — so
+        # `a transient search fault is NOT retried — the next green tick is unrelated to
+        # it` satisfied a whole-arm `_promises_a_retry` on the promise in the SECOND
+        # clause and kept every pin green (measured). The clause the cause is named in
+        # must therefore carry no denial of its own, while the promise may legitimately
+        # sit in that clause or the next (`is retried; the next green tick clears it`).
+        _cause_match = re.search(r"search (?:fault|error|failure)\b", text)
+        _cause_at = _cause_match.start() if _cause_match else -1
+        assert _cause_at != -1, (
+            "the retryable half (a transient search fault / error / failure) is no longer "
+            f"named: {text!r}")
+        _cause_start = max(
+            (b.end() for b in _CLAUSE_BREAK.finditer(text, 0, _cause_at)), default=0)
+        _cause_next = _CLAUSE_BREAK.search(text, _cause_at)
+        _cause = text[_cause_start:_cause_next.start() if _cause_next else len(text)]
+        assert _promises_a_retry(text), (
+            f"the retryable half (a transient search fault) is no longer named as "
+            f"retried: {text!r}")
+        assert not _denies_the_retry(_cause), (
+            "the retryable half (a transient search fault) is now DENIED its retry, so "
+            "the arm tells an operator to wait for something it says will not happen: "
+            f"{_cause!r}")
+        # ⛔ AND TO THE END OF THE PROMISE'S OWN SENTENCE (#14969 review round 25, P1).
+        # The clause above stops at a comma, so a denial attached AFTER the promise is in
+        # neither window — measured on the live clause, all of these kept every pin green:
+        #   `… retried by the next green tick, which will not happen`
+        #   `… retried by the next green tick, unless the search keeps failing`
+        #   `… retried by the next green tick, though that will not happen`
+        # Each is a coherent single sentence stating the retry will not happen, i.e. the
+        # exact false promise this arm exists to refuse. `_CLAUSE_BREAK` is deliberately
+        # NOT widened for this: it also bounds the STATE grades, whose decision table is
+        # measured against it. A sentence bound does the job without touching them.
+        _promise = _RETRY_PROMISE.search(text)
+        _sent_start = max(
+            (b.end() for b in _SENTENCE_BREAK.finditer(text, 0, _promise.start())),
+            default=0)
+        _sent_next = _SENTENCE_BREAK.search(text, _promise.end())
+        _sentence = text[_sent_start:_sent_next.start() if _sent_next else len(text)]
+        assert not _denies_the_retry(_sentence), (
+            "the retryable half promises a retry and then DENIES it in the same "
+            f"sentence, so the arm tells an operator to wait for nothing: {_sentence!r}")
+        # ⛔ The refused PATCH is NAMED, but on the NOT-retried side: a permissions
+        # refusal repeats every tick and the substrate discards the HTTP status, so
+        # "the next tick retries" would be the same false promise as the token case.
+        # ⛔ THE RELATION, NOT THE PHRASING (#14969 review round 22, P1): the literal
+        # refused the equally-true `a PATCH that PERMISSIONS refused`.
+        assert re.search(r"(?:refus|reject|deni)\w*\b[^.;]{0,24}\bpermission|"
+                         r"permissions?\b[^.;]{0,24}\b(?:refus|reject|deni)", text), (
+            "the permissions-refused PATCH is no longer named in the pre-close clause — "
+            f"it is this workflow's own named hazard (`issues: write`): {text!r}")
+        filed_not_retried = ("neither is", "is not either", "nor is", "also cannot",
+                             #: ⛔ the AGREEMENT form of the same relation (#14969 review
+                             #: round 26, P2): `and so is a PATCH refused on PERMISSIONS`
+                             #: says exactly what `and neither is …` says.
+                             "so is a patch", "so is the patch")
+        assert any(f in text for f in filed_not_retried), (
+            "the permissions-refused PATCH is no longer filed with the NON-retried "
+            f"causes, so it reads as something to wait out: {text!r}")
+        # ⛔ NO "never clear until" MEMBER. It was added for a wording the live text does
+        # not carry (`every tick fails` already satisfies this family), and it ADMITS the
+        # INVERTED claim: "those never clear until the next green tick retries them"
+        # states the retry promise this pin exists to refuse, and passed (measured, 10
+        # passed) where the family without it reds. A member that only ever widens is a
+        # bypass, not a synonym. ⛔ AND ITS EVIDENCE IS THE ASSERTION BELOW, NOT A LINE
+        # NUMBER (#14969 review round 14, P1): this used to cite
+        # `consent-key-drift.yml:310`, which was correct when written and went stale in
+        # the round-11 diff (`4215b4f8fb`), which added ten comment lines above it — and a
+        # stale pointer is a broken pin wherever it is offered as evidence. The claim is
+        # "the LIVE warning carries `every tick fails`", and `text` below is that warning
+        # after `_plain()`, so the family is graded on the operator-visible prose, without
+        # a number to drift. ⛔ NOT on `_script()`: that was tried and measured WRONG in
+        # both directions (#14969 review round 15, P2) — it reds the all-caps emphasis this
+        # warning's own voice uses (`… fail identically on EVERY tick`), which `_plain`
+        # exists to tolerate, and it PASSES when the phrase survives only in a shell
+        # comment, which is not the warning at all.
+        #: ⛔ A RELATION, NOT A PHRASE (#14969 review round 24, P2 — declared synonym
+        #: gap): `every tick fails those the same way` is one word order, so
+        #: `those fail identically on each tick` red. The relation is a FAILURE VERB and a
+        #: TICK, in either order.
+        not_retried = (r"fail\w*[^.;]{0,40}?(?:every|each|any)\s+tick",
+                       r"(?:every|each|any)\s+tick[^.;]{0,40}?fail\w*",
+                       r"fails?\s+the\s+same\s+way", r"identically[^.;]{0,20}fail\w*")
+        assert any(re.search(n, text) for n in not_retried), (
+            "the credential/tool half is no longer named as NOT retried — a missing "
+            f"token or gh/jq fails on every tick: {text!r}")
+        # ⛔ A REPAIR IS A FIX (#14969 review round 22, P1): `repair the credential … until
+        # they are repaired` is the same instruction and was refused.
+        remedy = ("fix the credential", "restore the credential",
+                  "repair the credential", "until they are fixed",
+                  "until they are repaired", "until it is fixed",
+                  "until it is repaired")
+        assert any(r in text for r in remedy), (
+            "the non-retried half lost its remedy (the credential/tool must be FIXED, "
+            f"not waited on), so 'not retried' is a dead end: {text!r}")
+
+        # ⛔ The same split one surface out: §4.4's READ row is what the operator
+        # actually reads, and "nothing — no re-run is needed" alone is the false
+        # reassurance this pin exists to refuse.
+        section = ((ROOT / "docs" / "infra-runbook.md").read_text(encoding="utf-8")
+                   .split("\n### 4.4 ", 1)[1].split("\n## ", 1)[0])
+        read_rows = [ln for ln in section.splitlines()
+                     if ln.startswith("|") and "could not be READ" in ln]
+        assert read_rows, "§4.4 no longer has the ledger-could-not-be-READ row"
+        row = _plain(read_rows[0])
+        assert "missing token" in row, (
+            f"§4.4's READ row no longer names the credential as a cause: {read_rows[0]!r}")
+        assert any(n in row for n in not_retried) or "fix that first" in row, (
+            "§4.4 tells the operator nothing is needed on a ledger it cannot read, "
+            f"including when the cause is a missing token or gh/jq: {read_rows[0]!r}")
+
+    def test_the_AT_the_close_arm_names_UNVERIFIED_not_still_open(self, tmp_path):
+        """⛔ THE THIRD BUCKET — the state this fix was written for, and the one no
+        assertion reached (measured as a reviewer mutant: deleting the clause and its
+        §4.4 row left both suites green).
+
+        `af_close_issue` distinguishes a PATCH the API *refused* (BEFORE the close, the
+        ledger is still OPEN, `it stays OPEN`) from one whose RESPONSE did not confirm
+        `state=closed` — and the second is a THIRD state, not "still OPEN": the write may
+        have LANDED. If it did, the issue IS closed and `af_resolve` then matches nothing
+        open and reports "nothing to resolve" on every later tick, so nobody ever writes
+        the resolution note. Folding that into the OPEN bucket — which an earlier wording
+        did — is how a lost record reads as "still waiting", and it is the same class of
+        error as the AFTER-close conflation one bucket up.
+
+        Pinned on both surfaces an operator reads: the warning (the only signal on a GREEN
+        run) and §4.4's row, whose remedy must be "check the issue itself" — NOT "add the
+        note by hand" (they may have to, but only once they have CONFIRMED the close
+        landed) and not a promise that a tick will fix it.
+
+        ⛔ §4.4 IS ANOTHER FILE'S PROSE, so its pins are on the MEANING, never on one
+        lexeme — the convention the sibling pin states verbatim ("a reword inside one
+        family stays green, dropping an arm does not"). Measured against the single
+        lexemes this file used to carry: `check the issue itself` → `verify the issue's
+        state first`, and `unless the refusal is a permissions one` → `unless the token has
+        no `issues: write` scope`, both red the file while the row still said exactly the
+        right thing — a false block on a CORRECT artifact (third recurrence of the class
+        `a538b1c82a` fixed, then `b279573475` re-introduced). The families below accept
+        either phrasing; deleting the remedy or the caveat still reds.
+        """
+        stub, _calls = _stub(tmp_path, 1)
+        done = _bash(_script(), cwd=ROOT, env={
+            "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
+            "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        assert done.returncode == 0, done.stderr
+        warns = [ln for ln in _streams(done).splitlines()
+                 if ln.lstrip().lower().startswith("::warning::")]
+        assert warns, "no warning on the resolve-failure path at all"
+
+        # ⛔ Judged on the AT-the-close CLAUSE, not on the whole string: "unverified"
+        # also appears in the AFTER-close author arm, so a string-wide substring test
+        # stays green when this clause says "still OPEN" (measured as a reviewer mutant).
+        text = _plain(" ".join(warns))
+        # ⛔ The AT SEgment: from its own "a close whose" to the AFTER arm's start. A
+        # `;`-split instead yields ONE chunk spanning the BEFORE parenthetical, the AT
+        # clause and the AFTER clause — so "unverified" was supplied by the AFTER arm's
+        # "only its AUTHOR is unverified", and rewording this clause to "OPEN" stayed
+        # green (both measured). Segment slicing cannot be cross-satisfied.
+        _at_m = _AT_LABEL.search(text)
+        assert _at_m, (
+            f"the AT-the-close clause is no longer identifiable in the warning: {text!r}")
+        head = [text[:_at_m.start()], text[_at_m.end():]]
+        # ⛔ THE DELIMITER IS THE WORDS, NOT THE PUNCTUATION (#14969 review round 21,
+        # P1): the literal `", and a failure after"` refused a correct em-dash join of the
+        # same two clauses, and the message blamed the artifact for a comma.
+        # ⛔ THE COORDINATOR IS OPTIONAL (#14969 review round 22, P1): requiring `and`
+        # refused a correct `… record) — a failure AFTER the close …` and a `… record); a
+        # failure …`, both of which say exactly the same thing.
+        tail = re.split(r"[,;.—]?\s*(?:and\s+)?(?:a |the )?failure\s+(?:after|AFTER)\b",
+                        head[1], maxsplit=1)
+        assert len(tail) == 2, (
+            "the AT arm is no longer TERMINATED where this pin reads it — without the "
+            "end delimiter `at` silently spans the AFTER arm and every later warning, so "
+            f"this pin grades the wrong clause: {head[1]!r}")
+        # ⛔ THE NEXT ARM'S FRONTED ADVERBIAL IS NOT THIS ARM'S STATE (#14969 review round
+        # 25, P1): in `… , and, with the state CLOSED, a failure AFTER a close …` the
+        # fronted `CLOSED` belongs to the AFTER arm but sits BEFORE this arm's end
+        # delimiter, so grading it here reported the AT arm as claiming CLOSED (measured).
+        # ⛔ THE BOUNDARY SET IS NOT A HAND-LIST (#14969 review, P2): the deleted pattern was
+        # `[,;.—]|\.`, which omitted `:`, the second dash and the ellipsis — all of which
+        # `_CLAUSE_BREAK` declares boundaries — so a ONE-CHARACTER join of the same fronted state
+        # (`: with the state closed`, `– with …`, `… with …`, ` - with …`) red the AT pin on a
+        # CORRECT warning (measured, each 1 failed). That is the false-block class this file
+        # exists to prevent, one boundary over. ⛔ AND THE FIRST FIX STILL OMITTED `(`, which
+        # `_CLAUSE_BREAK` also names — `record) (with the state CLOSED) and a failure AFTER …`
+        # FALSE-BLOCKED the same way (measured, 1 failed) — so the set below is the full glyph
+        # list, brackets included, and the comment claims only what it is: a mirror of
+        # `_CLAUSE_BREAK`'s GLYPHS, which is not derived and must be checked against that rule
+        # when either moves.
+        _AT_TRIM_BOUND = r"(?:[.;:,]|\s*[\u2014\u2013]\s*|\s+-{1,2}\s|\u2026|[()])"
+        at = re.sub(
+            _AT_TRIM_BOUND + r"\s*(?:and\s*,?\s*)?(?:with|given)\s+(?:the|its)\s+state\b"
+            r"[^.;:,\u2014\u2013\u2026]*$",
+            "", tail[0])
+        #: ⛔ the AT arm's state claim may be FRONTED before its label (#14969 review
+        #: round 25, P1): `the state is left UNVERIFIED by a close whose RESPONSE did not
+        #: confirm it` was ungraded (measured). `head[0]` holds the preceding text, and
+        #: the bound keeps it clear of the BEFORE arm's own state claim.
+        _at_fronted = head[0][-_FRONTING_WINDOW:] + at
+        # ⛔ THE MECHANISM, STATED ONCE: remove ONLY a TRUE SUB-CASE GUARD — a
+        # conditional that either states no OPEN at all, or states it only after a
+        # negator ("if it did not land …"). Everything else is GRADED, never deleted.
+        # ⛔ Three earlier forms of this pin each failed a fresh review, and the reason
+        # was always the same: they removed or enumerated TEXT instead of grading the
+        # CLAIM. Recorded, because each failure is a distinct bypass and the next editor
+        # should not re-introduce one:
+        #   · `at.split("(", 1)[0]` — blinded the pin to any OPEN claim AFTER a paren,
+        #     and made it VACUOUS (a single space) when the clause opened with one.
+        #   · removing every paren that OPENS with one of five words — deleted
+        #     `(if the PATCH landed the issue stays OPEN)` without reading it, so an
+        #     INVERTED conditional was silently discarded.
+        #   · an enumerated `folded` tuple — the ordinary phrasings `leaves the ISSUE
+        #     open`, `the state remains open`, `still OPEN` were all absent from it and
+        #     passed (measured). A spelling list is never the claim.
+        # ⛔ ONE NEGATOR VOCABULARY, read by BOTH sides of this pin (#14969 review round
+        # 7, CORRECTED at round 9). Round 7 unified the two sides onto a NEW seven-token
+        # list — and that was still a SECOND vocabulary: `_NEGATOR` (used by
+        # `unnegated_state_terms`) carries eleven tokens, so `cannot`, `can't`, `nothing`,
+        # `rather` and `no` reached one side and not the other. Measured consequence: a
+        # true sub-case negated with `cannot` (`(if the PATCH cannot land because the
+        # token lacks the scope, the issue stays OPEN …)`) had its OPEN graded and
+        # FALSE-RED, while the same `cannot` is a perfectly good denial to the other side.
+        # There is now no second list: both sides read `_NEGATOR` itself.
+        # ⛔ THE PATTERN ONLY LOCATES A CONDITIONAL — it must NOT demand a negator.
+        # Requiring one refused a conditional that states only CLOSED
+        # (`(if the PATCH landed it is CLOSED)`) and one whose negator sat in the form
+        # `nobody ever writes the record` before this vocabulary was unified: both are
+        # CORRECT artifacts and both false-RED (measured, three phrasings).
+        # `_is_true_sub_case` is the SOLE gate — no OPEN, or OPEN preceded by a negator —
+        # and it reads `_NEGATOR` itself, so this pin cannot drift back into two.
+        _true_sub_case = re.compile(
+            r"\([^()]*\b(?:if|unless|otherwise|where|when)\b[^()]*\)")
+        # ⛔ A NEGATOR ANYWHERE IN THE PAREN IS NOT ENOUGH — an OPEN claim can be the
+        # ANTECEDENT rather than the consequent. Measured GREEN against the negator-only
+        # test: `(if the issue stays OPEN, no tick will retry …)` — it opens with `if`,
+        # carries `no`, was removed, and its OPEN claim went with it. The true sub-case
+        # states OPEN as the CONSEQUENT of a NEGATED condition (`if it did not land …
+        # stays OPEN`); an inverted one presupposes OPEN as the condition.
+        # So: a conditional paren may state CLOSED freely (the landed branch), but it may
+        # state OPEN only when a negator PRECEDES that OPEN inside the paren.
+        # ⛔ AND THE PATTERN MUST NOT DEMAND A NEGATOR ITSELF: it used to, so a conditional
+        # that states only CLOSED — `(if the PATCH landed it is CLOSED)` — never matched,
+        # was never removed, and RED on the CLOSED it legitimately states. Three correct
+        # artifacts were refused (measured). `_is_true_sub_case` is the SOLE gate; the
+        # pattern only has to find a conditional, wherever in the paren it starts.
+        _OPEN_WORD = re.compile(r"\bopen\b")
+        #: THE DELETION GATE's denial vocabulary — the narrow one, for the SCOPE reason
+        #: recorded beside `_NEG_GOVERNS`, and the same for its clause boundary.
+        _NEG_WORD = re.compile(rf"\b(?:{_NEG_GOVERNS})\b")
+
+        def _is_true_sub_case(paren: str) -> bool:
+            low = _plain(paren)
+            om = _OPEN_WORD.search(low)
+            if om is None:
+                return True
+            return bool(_NEG_WORD.search(low[:om.start()]))
+
+        # ⛔ A PARENTHESISED GUARD IS NOT A LICENCE TO DELETE THE WHOLE PAREN (#14969
+        # review round 11, P1). The substitution that used to stand here decided on the
+        # WHOLE region — `" " if _is_true_sub_case(m.group(0)) else m.group(0)` — so a
+        # real claim that FOLLOWED the guard but still sat inside the bracket was deleted
+        # with it. That is round 9's greedy-delete bypass one bracket over, and it is the
+        # bracket the SHIPPED warning actually uses (`(if the PATCH landed it is CLOSED
+        # and no later tick writes the record)`), so it is the door a future reword is
+        # most likely to walk through. MEASURED at `6bdd0b4fc9` by rewriting the real AT
+        # clause of the workflow and running these pins (control: 10 passed):
+        #   `… UNVERIFIED (if the PATCH did not land that is a retryable fault; the issue
+        #    stays OPEN and no later tick writes the record)`      — 10 PASSED  (missed)
+        #   `… UNVERIFIED (if the PATCH did not land that is a retryable fault — the issue
+        #    stays OPEN and no later tick writes the record)`      — 10 PASSED  (missed)
+        #   the SAME claim outside any paren                          — 1 FAILED  (caught)
+        # So the pin whose whole purpose is to refuse `the issue stays OPEN` in the AT
+        # clause passed a warning that says exactly that. The fix is the one already
+        # applied to the clause form: SPLIT INSIDE THE BRACKET on the same boundaries and
+        # delete ONLY the guard, leaving whatever follows it inside the paren graded.
+        def _drop_true_sub_case_parens(text: str) -> str:
+            def repl(m: re.Match[str]) -> str:
+                whole = m.group(0)
+                inner = whole[1:-1]                 # the region without its brackets
+                cm = _COND_WORD.search(inner)
+                if cm is None:
+                    return whole
+                rest = inner[cm.start():]
+                end = _guard_end(rest)      # the SAME terminator as the clause form
+                guard, tail = (rest[:end], rest[end:]) if end is not None else (rest, "")
+                if not _is_true_sub_case(guard):
+                    return whole                    # a real claim: graded, never deleted
+                kept = inner[:cm.start()] + tail
+                # Keep the tail — it is the part of the bracket the guard did not cover.
+                # ⛔ AND KEEP ITS BRACKETS (#14969 review round 12, P1 — a BYPASS).
+                # Returning `kept` bare drops the `(` that bounded it, so the PARENT
+                # clause's denial governs it again and the claim is excused. MEASURED at
+                # `28d172e623be` by rewriting the real AT clause and running this file
+                # (control: 11 passed):
+                #   `… UNVERIFIED (the ledger may still be OPEN if the response was
+                #    truncated and no later tick writes the record)`  — 11 PASSED (missed)
+                # The `did not confirm` OUTSIDE the bracket negated the `OPEN` INSIDE it,
+                # because `(` is a `_CLAUSE_BREAK` and re-joining the text removed the
+                # boundary. Bracketing the remainder restores it without changing which
+                # part of the bracket is graded — the guard is still the only text cut.
+                return " " if not kept.strip() else f"({kept})"
+            return _true_sub_case.sub(repl, text)
+        # ⛔ THE SAME GUARD OUTSIDE PARENTHESES (#14969 review round 8). The mechanism
+        # above is a PAREN pattern, so the other spellings of the SAME true sub-case were
+        # graded on their `CLOSED` and FALSE-RED (measured on ALL FIVE: `;`, an em dash, a
+        # period, a comma, a colon). The clause form is adjudicated by the SAME
+        # `_is_true_sub_case` rule, so the spellings cannot disagree — which is what "one
+        # predicate" has to mean. ⛔ AND THE GUARD IS A SEGMENT, NOT A SEGMENT PREFIX: a
+        # conditional may start anywhere in a sentence (`… UNVERIFIED, if the PATCH
+        # landed, it is CLOSED …`), and the commas INSIDE it belong to the guard, so the
+        # slices are the STRONG boundaries only and the conditional runs from its own word
+        # to the next one. Splitting on `,` as well (`round 8` did, and it split the guard
+        # down the middle) grades the guard's own tail.
+        _COND_WORD = re.compile(r"(?i)\b(?:if|unless|when|where|otherwise)\b")
+
+        # ⛔ AND THE GUARD ENDS WHERE THE NEXT ASSERTION BEGINS (#14969 review round 9,
+        # P0). Round 8's slice ran from the conditional to the END of the strong-boundary
+        # segment, so a claim separated from the guard by one of `_CLAUSE_BREAK`'s own
+        # connectives was deleted with it: `… UNVERIFIED, if the PATCH did not land it is
+        # CLOSED, so the issue stays OPEN` measured GREEN (three of those shapes RED at the
+        # parent) — a real bypass, and the guard most likely to survive a reword is
+        # precisely the one carrying the negator (`did not land`). The guard therefore ends
+        # at the first boundary that STARTS an assertion — the strong punctuation and the
+        # connectives — and what follows is still graded. ⛔ `and` IS a boundary here and
+        # `,` is NOT: the legal guard uses `and` internally (`if the PATCH landed, it is
+        # CLOSED and no later tick writes the record`) and what follows it states no state
+        # term, while its `,` is INSIDE the guard — splitting there cut the guard in half
+        # and graded its own tail (measured, both directions).
+        #: …and it reads `_CLAUSE_CONNECTIVES`, the SAME alternation the grading side
+        #: uses, plus the bracket (a parenthetical is its own assertion) and minus the
+        #: comma. ⛔ THE BARE-COMMA RESIDUAL, STATED WITH ITS COST (#14969 review round 10):
+        #: a claim introduced by nothing but a comma is still deleted with the guard before
+        #: it — `… if the PATCH did not land it is retried, the issue stays OPEN` measures
+        #: GREEN, and that is a MISS, not a decision that the shape is fine. It is left
+        #: because the legal guard's own `,` sits INSIDE it (`if the PATCH landed, it is
+        #: CLOSED and no later tick writes the record`) and splitting there graded the
+        #: guard's own tail — a FALSE BLOCK on the artifact the file exists to protect
+        #: (measured, both directions). An em dash, `;`, `:` or any connective CLOSES it;
+        #: a connective ABSENT from `_CLAUSE_CONNECTIVES` (`plus`, `thereby`, `whereby`,
+        #: `also`, `whilst`) does NOT — that is the same miss, one word over, and the list
+        #: is the whole of what closes it. THE SAME MISS APPLIES INSIDE A BRACKET, since
+        #: the paren pass reads `_guard_end` too: `(if the PATCH did not land it is
+        #: retried, the issue stays OPEN and no later tick writes the record)` measures
+        #: GREEN (measured at this head) — one residual, both spellings. ⛔ AND A HEDGE
+        #: PARENTHETICAL CAN NOW CARRY THE DENIAL THAT LETS IT THROUGH (#14969 review round
+        #: 13): `(if the PATCH landed (it was not a 500), the issue stays OPEN and no later
+        #: tick writes the record)` is RED at `6bdd0b4fc9` and GREEN here, because the
+        #: `not` inside the bracket that used to END the guard now belongs to it and
+        #: `_is_true_sub_case` reads it as the guard's denial. Same class (a comma-
+        #: introduced claim deleted with the guard), wider reachable inputs — stated here
+        #: rather than discovered again.
+        #: ⛔ THE BRACKET HAS THE SAME TRADE, AND ITS COST IS THE MIRROR (#14969 review
+        #: round 11). Without `\(` a claim inside a following parenthetical was deleted
+        #: (`… retried (the issue stays OPEN) and …`, measured GREEN), so the bracket IS
+        #: a boundary; the price is the shape measured at `6bdd0b4fc9` — a conditional
+        #: whose OWN parenthetical cut the guard before its consequent and graded
+        #: `(if the PATCH landed (as the response would say) it is CLOSED …)` as a claim
+        #: (a FALSE BLOCK). `_guard_end` pays neither: a balanced bracket THAT STATES NO
+        #: STATE TERM belongs to the guard, and any other bracket — one claiming a state,
+        #: or one that never closes — is a boundary.
+        _ASSERT_START = re.compile(
+            rf"[.;:]|\s*[—–]\s*|\s+-{{1,2}}\s|…|\(|\b(?:{_CLAUSE_CONNECTIVES})\b")
+
+        #: The ones that can CONTINUE an antecedent rather than start an assertion; see
+        #: `_guard_end`. They end the guard only after it has stated a state term.
+        _GUARD_ANTECEDENT_WORDS = frozenset(
+            {"and", "because", "since", "though", "although", "while"})
+
+        def _guard_end(rest: str) -> int | None:
+            r"""Where the conditional's own text stops, or `None` if it runs to the end.
+
+            ⛔ A COORDINATOR OR SUBORDINATOR CAN CONTINUE THE ANTECEDENT, and terminating
+            the guard on one of them BEFORE the conditional has stated a state term cuts
+            the guard off its own consequent and grades that consequent — a FALSE BLOCK
+            the paren pass exposed when it stopped deleting the whole bracket:
+              `(if the PATCH cannot land because the token lacks scope, the issue stays
+               OPEN and no later tick writes the record)`
+              — GREEN at `6bdd0b4fc9`, RED at `4215b4f8fb` (measured)
+            `and`/`because`/`since`/`though`/`although`/`while` join two parts of a
+            CONDITION (`if the PATCH landed and the token has scope, …`), so one of them
+            ends the guard only once the guard has ALREADY stated a state term — which is
+            what "the conditional's consequent has been said" means. Every other
+            connective starts a new assertion and always ends the guard.
+
+            A `\(` that CLOSES inside `rest` and states no STATE TERM opens a parenthetical
+            belonging to the conditional (`if the PATCH landed (as the response would say)
+            it is CLOSED`), so the scan steps over it and looks for the next boundary. A
+            parenthetical that DOES state one is an assertion of its own
+            (`… it is retried (the issue stays OPEN) and …`, measured GREEN when this
+            stepped over every balanced bracket), and an unclosed `\(` starts a new
+            assertion too — both end the guard.
+            """
+            i = 0
+            while True:
+                m = _ASSERT_START.search(rest, i)
+                if m is None:
+                    return None
+                word = m.group(0).strip().lower()
+                if word in _GUARD_ANTECEDENT_WORDS:
+                    # ⛔ A CONNECTIVE'S OWN PART OF THE CONDITION CANNOT STATE AN
+                    # UN-NEGATED `open`. `(if the PATCH did not land and the issue stays
+                    # OPEN and no later tick writes the record)` read that claim as part
+                    # of the ANTECEDENT, where the negator-before-OPEN licence then
+                    # excused it: CAUGHT at `4215b4f8fb`, MISSED at `cbdaaadd3b`.
+                    # ⛔ THE TEST IS THE PIN'S OWN, NOT A RAW STATE SCAN: a first version
+                    # of this rule scanned the segment with `_STATE_TERMS` and therefore
+                    # REFUSED five correct wordings of the clause it protects —
+                    # `landed and nothing is pending`, `landed and the issue is not OPEN`,
+                    # `landed and the ledger resolved`, `landed and the issue is CLOSED`,
+                    # `has scope and the issue stays closed` (all GREEN at the parent,
+                    # all RED — measured). `_is_true_sub_case` is exactly "no OPEN, or
+                    # OPEN behind a negator", so a CLOSED branch and a denial stay green
+                    # while a claim cuts the guard.
+                    # …and it applies to EVERY antecedent word, not only `and`: the
+                    # subordinator spelling of the same swallowed claim
+                    # (`… was not confirmed while the issue stays OPEN`) was MISSED by the
+                    # coordinator-only version, for the same reason.
+                    # ⛔ THE TEST IS THE PIN'S OWN, AND ONLY THE SEGMENT'S (#14969 review
+                    # round 17). ⛔ THE PRE-CHECK THIS REPLACED WAS REDUNDANT FOR THE FIVE
+                    # LANDED-CASE SHAPES IT WAS CREDITED WITH, AND ITS REMOVAL IS PINNED
+                    # BY THE ROW BELOW — the first version of this
+                    # comment claimed the deletion closed five landed-case false blocks,
+                    # and that was FALSIFIED: those were the SEGMENT test scanning raw
+                    # `_STATE_TERMS`, already fixed before this commit (measured across six
+                    # heads). The pre-check could not fire on them at all — the text before
+                    # its `and` holds no state term. What it DID refuse is the degenerate
+                    # `(if the PATCH landed the issue is CLOSED and it is CLOSED)`
+                    # (`['closed']` with it, `[]` without), and that is the row that keeps
+                    # this deletion from being reverted silently.
+                    # `_is_true_sub_case` reads `_plain()` first, so `_OPEN_` emphasis no
+                    # longer defeats it either (it did at the raw `_STATE_TERMS` scan this
+                    # replaced, measured).
+                    # ⛔ `seg.split(",", 1)[0]` STAYS, and the cost is the DECLARED comma
+                    # miss one connective over: `(… did not land and the retry is cheap,
+                    # the issue stays OPEN …)` measures GREEN. Removing it closes that row
+                    # and RE-OPENS a false block on the shape the licence exists for —
+                    # `cannot land BECAUSE the token lacks scope, the issue stays OPEN`,
+                    # whose segment (`… the token lacks scope, the issue stays OPEN`) is
+                    # then read as a claim (measured: `[]` → `['open']`). A refused
+                    # correct artifact is the failure class this file exists to prevent,
+                    # so the comma truncation is the side to keep, and the miss it buys is
+                    # already stated with its cost above.
+                    nxt = _ASSERT_START.search(rest, m.end())
+                    seg = rest[m.end():nxt.start() if nxt else len(rest)]
+                    if not _is_true_sub_case(seg.split(",", 1)[0]):
+                        return m.start()     # it claims OPEN: not the guard's
+                    i = m.end()              # still inside the antecedent
+                    continue
+                if m.group(0) == "(":
+                    depth = 0
+                    for j in range(m.start(), len(rest)):
+                        depth += {"(": 1, ")": -1}.get(rest[j], 0)
+                        if depth == 0:
+                            break
+                    else:
+                        return m.start()     # never closes: a new assertion
+                    # ⛔ THE PRICE OF ASKING THE PIN'S OWN TEST HERE, STATED (#14969
+                    # review round 17, P2): `_is_true_sub_case` reasons about `open`
+                    # ALONE, so a nested bracket stating a DIFFERENT state term no longer
+                    # ends the guard — `(if the PATCH landed (the issue is CLOSED) and …)`
+                    # went from `['closed']` to `[]` here. Same class as the residual
+                    # declared beside `_is_true_sub_case`, now reachable one bracket in;
+                    # what it buys is that `_OPEN_` emphasis can no longer defeat this
+                    # check (both directions measured).
+                    if not _is_true_sub_case(rest[m.start():j + 1]):
+                        return m.start()     # it claims OPEN: not the guard's
+                    i = j + 1                # a hedge inside the guard
+                    continue
+                return m.start()
+
+
+        def _drop_conditional_clauses(text: str) -> str:
+            out = []
+            for i, seg in enumerate(re.split(r"([.;:]|\s*—\s*)", text)):
+                if i % 2:                      # the delimiter itself
+                    out.append(seg)
+                    continue
+                m = _COND_WORD.search(seg)
+                if not m:
+                    out.append(seg)
+                    continue
+                rest = seg[m.start():]
+                end = _guard_end(rest)
+                guard, tail = (rest[:end], rest[end:]) if end is not None else (rest, "")
+                out.append(seg[:m.start()] + ("" if _is_true_sub_case(guard) else guard) + tail)
+            return "".join(out)
+
+        def _unguard(text: str) -> str:
+            """The COMPOSITION the pin below reads, named so it can itself be graded.
+
+            ⛔ THE WIRING WAS UNGRADED (#14969 review round 26, P2). Each pass was graded
+            by the rule table, but the ORDER between them was not:
+            `unguarded = _unguard(_at_fronted)` -> `unguarded = _at_fronted` left every
+            pin GREEN, and with the paren pass gone a TRUE-sub-case paren followed by an
+            OPEN claim is swallowed whole by the clause pass (it then sees the bracket
+            still present and deletes through it).
+            ⛔ THAT WAS STILL TRUE AFTER THE FIRST CUT OF THIS FIX, and round 27 measured
+            it (#14969 review round 27, P2 — MEASURED): the call-site mutant stayed GREEN
+            because a second, REDUNDANT `unguarded = _drop_conditional_clauses(unguarded)`
+            line re-applied the clause pass that this function had ALREADY applied, so
+            removing either one alone was invisible. Both the call site's dependence and
+            that redundant line are pinned now — the redundant line is deleted, and the
+            call-site mutant reds `test_the_AT_the_close_arm_names_UNVERIFIED_not_still_open`
+            (35 -> 34 passed) instead of passing silently.
+            """
+            return _drop_conditional_clauses(_drop_true_sub_case_parens(text))
+
+        # The paren pass runs HERE, after `_COND_WORD`/`_ASSERT_START` exist: it reuses
+        # the same boundaries as the clause pass, so the bracket and the clause forms
+        # cannot disagree — the same reason both read `_CLAUSE_CONNECTIVES`.
+        #: ⛔ graded on the window that includes what INTRODUCES the arm, so a FRONTED
+        #: state claim is graded (#14969 review round 25, P1 — see `_FRONTING_WINDOW`)
+        unguarded = _unguard(_at_fronted)
+        # ⛔ THE RULE TABLE, EXECUTED (#14969 review round 13). Every trade recorded in
+        # this file used to be established by a HAND run that nothing re-executed: putting
+        # the parent's `_ASSERT_START.search(rest)` back in place of `_guard_end` (re-
+        # introducing the false block it exists to fix), and deleting the state-term check
+        # (`re-opening the claim-inside-a-following-parenthetical bypass`), BOTH left
+        # every pin GREEN (measured). A comment that says "measured" is not a pin; this table
+        # is the same measurement, executable, driving the REAL helpers in the direction
+        # each one is supposed to grade.
+        for _shape, _expected in (
+            # FALSE BLOCKS the two rules exist to prevent: no term may survive
+            ("(if the PATCH cannot land because the token lacks scope, the issue stays "
+             "OPEN and no later tick writes the record)", []),
+            ("(if the PATCH landed and the token has scope, it is CLOSED and no later "
+             "tick writes the record)", []),
+            ("(if the PATCH landed (as the response would say) it is CLOSED and no "
+             "later tick writes the record)", []),
+            # BYPASSES: the claim is separated from the guard and must be graded
+            ("if the PATCH did not land it is CLOSED, so the issue stays OPEN", ["open"]),
+            ("if the PATCH did not land it is CLOSED and the issue stays OPEN", ["open"]),
+            ("if the PATCH did not land it is retried (no later tick writes the record), "
+             "leaving the issue OPEN", ["open"]),
+            ("if the PATCH did not land it is retried (the issue stays OPEN) and no "
+             "later tick writes the record", ["open"]),
+            ("if the PATCH landed nothing is recorded and the issue stays OPEN and no "
+             "later tick writes the record", ["open"]),
+            ("; if the PATCH did not land it is retried, thus the issue stays OPEN and "
+             "no later tick writes the record", ["open"]),
+            # the coordinator-antecedent licence is not a licence to DELETE a claim
+            ("(if the PATCH did not land and the issue stays OPEN and no later tick "
+             "writes the record)", ["open"]),
+            ("if the PATCH did not land and the issue stays OPEN and no later tick "
+             "writes the record", ["open"]),
+            # …while a landed-case guard may state CLOSED, joined by `and` or not
+            ("(if the PATCH landed and it is CLOSED, no later tick writes the record)", []),
+            ("(if the PATCH landed and the issue was closed, no later tick writes the "
+             "record)", []),
+            # …and what the PRE-CHECK (deleted above) uniquely refused, so that deletion
+            # is falsifiable: `['closed']` with it restored, `[]` at this head. (This row
+            # used to duplicate row 1 byte-for-byte, which pinned nothing.)
+            ("(if the PATCH landed the issue is CLOSED and it is CLOSED)", []),
+            # THE DECLARED COMMA MISS, EXECUTABLE — it grades `[]`, and that is the
+            # point: the row does not claim the pin is right, it pins WHICH trade was
+            # chosen. Drop `seg.split(",", 1)[0]` and it reds (`['open']`), so the next
+            # editor learns the cost from a failure instead of from a comment.
+            ("(if the PATCH did not land and the retry is cheap, the issue stays OPEN "
+             "and no later tick writes the record)", []),
+        ):
+            _graded = unnegated_state_terms(
+                _drop_conditional_clauses(_drop_true_sub_case_parens(_shape)))
+            assert _graded == _expected, (
+                f"the conditional-guard rule changed — {_shape!r} graded {_graded}, "
+                f"expected {_expected}; the comments above claim both directions")
+        # ⛔ THE SECOND `_drop_conditional_clauses` PASS THAT USED TO SIT HERE IS GONE
+        # (#14969 review round 27, P2 — MEASURED). `_unguard` already applies the clause
+        # pass, so re-applying it here made BOTH the redundant line and the call site's
+        # dependence on `_unguard` individually invisible: deleting either left 35 passed.
+        # With it removed, the call-site composition is observable — `unguarded =
+        # _at_fronted` now reds the AT-arm row (35 -> 34). `_unguard` is the one place the
+        # order is stated, which is what the docstring above claims.
+        # ⛔ The STATE claim must SURVIVE OUTSIDE every paren. A clause whose only
+        # `UNVERIFIED` lives inside a conditional states no state at all: wrapping the
+        # whole clause in one such paren left `unguarded` a single space and every later
+        # assertion satisfied vacuously (measured GREEN).
+        # Alternatives, not one spelling: UNCONFIRMED is the same state under another
+        # name and must not red a true warning (a synonym reword did, measured) — the
+        # SLICE above is what makes this assertion falsifiable, not the exact word.
+        # ⛔ THE STATE, WITH ITS NEGATED SPELLINGS (#14969 review round 21, P1): the
+        # two-element tuple refused `leaves its state NOT CONFIRMED` and `UNCERTAIN`,
+        # which state exactly what this clause states — the false-block-on-a-correct-
+        # artifact class, in the assertion whose own comment promised alternatives.
+        # ⛔ AND NOT SATISFIED BY THE CLAUSE'S OWN OPENING WORDS (#14969 review round 22,
+        # P2): the alternative `(?:not|never) confirm` matched the AT arm's own
+        # `a close whose RESPONSE did not confirm it`, so deleting the STATE word outright
+        # still passed (measured). The state is graded on its own lexemes only.
+        _AT_STATE = re.compile(
+            r"un(?:verified|confirmed|certain|known|determined|proven|clear|decided)"
+            r"|\bnot\s+confirmed\b", re.I)
+        assert _AT_STATE.search(unguarded), (
+            "the AT-the-close response no longer STATES unverified/unconfirmed in its "
+            f"own clause (only inside a conditional paren, or not at all): {at!r}")
+        # ⛔ THE STATE WORD, via the shared predicate. After the true sub-case is
+        # removed, ANY un-negated state term left in the main clause IS the clause
+        # asserting a state it did not observe — whatever the subject, adverb or verb
+        # around it. `UNVERIFIED, not OPEN` is a DENIAL of OPEN and stays green; the true
+        # sub-case's own `CLOSED` sits inside the removed guard and stays green.
+        # (This was `assert "open" not in unguarded and "closed" not in unguarded`, which
+        # refused the natural repair `UNVERIFIED, not OPEN` — the false-block-on-a-
+        # correct-artifact class this file records twice — and missed every inflection:
+        # `has yet to close`, `awaits closure`. Both directions are measured.)
+        assert not unnegated_state_terms(unguarded), (
+            "the AT-the-close state is described as OPEN/CLOSED again outside the TRUE "
+            f"conditional sub-case: {at!r}")
+        # ⛔ THE BRACKET FORM OF THE SAME BYPASS, PINNED (#14969 review round 11, P1).
+        # The paren pass used to decide on the WHOLE bracket, so a claim that FOLLOWED
+        # the guard but still sat inside it was deleted with it and never graded. Both
+        # shapes below were MEASURED GREEN at `6bdd0b4fc9`: rewriting the real AT clause
+        # to each of them left the pin set at `10 passed`, while the IDENTICAL claim
+        # outside the bracket correctly red. They are graded through the SAME chain the
+        # assertion above uses — not a second predicate — so a future reword cannot
+        # re-open this door without reddening this list.
+        for shape, want_claim in (
+            ("(if the PATCH did not land that is a retryable fault; the issue stays "
+             "OPEN and no later tick writes the record)", True),
+            ("(if the PATCH did not land that is a retryable fault — the issue stays "
+             "OPEN and no later tick writes the record)", True),
+            # ⛔ THE OTHER DASHES, PINNED HERE TOO (#14969 review round 13, P1).
+            # `_ASSERT_START` (in `_guard_end`) had the same em-dash-only gap as
+            # `_CLAUSE_BREAK`, and a claim joined to the guard by an en dash, a spaced
+            # hyphen, a doubled hyphen or an ellipsis was read as part of the guard's
+            # own segment instead of a new assertion. These rows red the mutant that
+            # reverts `_ASSERT_START` alone (measured: 1 failed, 12 passed).
+            ("(if the PATCH did not land that is a retryable fault – the issue stays "
+             "OPEN and no later tick writes the record)", True),
+            ("(if the PATCH did not land that is a retryable fault - the issue stays "
+             "OPEN and no later tick writes the record)", True),
+            ("(if the PATCH did not land that is a retryable fault -- the issue stays "
+             "OPEN and no later tick writes the record)", True),
+            ("(if the PATCH did not land that is a retryable fault… the issue stays "
+             "OPEN and no later tick writes the record)", True),
+            # The TRUE sub-case, which must stay GREEN — otherwise this pin blocks the
+            # very artifact the file exists to protect.
+            ("(if the PATCH landed it is CLOSED and no later tick writes the record)",
+             False),
+            # ⛔ THE COMPOSITION, on the one shape that discriminates it: a TRUE-sub-case
+            # paren FOLLOWED BY a claim OUTSIDE it. With the paren pass un-wired the clause
+            # pass still sees the bracket and deletes through it, swallowing the trailing
+            # OPEN claim — so this row is what reds when `_unguard` loses its first pass
+            # (#14969 review round 26, P2).
+            ("(if the PATCH landed it is CLOSED and no later tick writes the record), "
+             "the ledger may still be OPEN", True),
+        ):
+            seen = _unguard(shape)
+            assert bool(unnegated_state_terms(seen)) is want_claim, (
+                "a claim sitting INSIDE a bracket is deleted with the guard before it "
+                "— the bracket form of the greedy-delete bypass, or its over-block "
+                f"twin: {shape!r} -> {seen!r}")
+        # ⛔ DISCLOSED RESIDUAL, MEASURED (#14969 review round 11). `_is_true_sub_case`
+        # reasons about `open` ALONE — the state the AT clause must not assert. A guard
+        # whose consequent states a DIFFERENT state term is still deleted whole, so
+        #   `(when the ledger lagged the record is PENDING a manual re-read and no later
+        #    tick writes the record)`
+        # measures GREEN at this head. Closing it means teaching the deletion gate the
+        # full `_STATE_TERMS` vocabulary, which is a predicate change that can false-RED
+        # the CLOSED branch the landed-case guard legitimately states — so it is recorded
+        # here as a KNOWN MISS with its shape, not silently widened, exactly as the
+        # bare-comma residual above is recorded.
+        # The CONSEQUENCE is what sends the operator to the issue itself. Graded on
+        # MEANING (alternatives), because a synonym reword must not red a true pin —
+        # `no later tick writes the record` → `no subsequent tick …` did (measured).
+        # ⛔ STRUCTURAL, not a list of spellings: the claim is "no future run writes this
+        # record", and a passive reword ("the record will never be written by a later
+        # tick") carries it while matching no literal — measured as a false red.
+        # ⛔ BOUND, not three INDEPENDENT tokens: `never` in a sentence about something
+        # else plus the words "write" and "record" anywhere in the clause satisfied the
+        # token test — including a warning that said a later tick DOES write the record
+        # and "never bother checking it" (measured GREEN). The negation must bind the
+        # write, and the write must be the record's.
+        # ⛔ AND THE WRITE IS NOT ITSELF NEGATED. A negator bound to a verb that negates
+        # the write says the OPPOSITE: `no later tick can avoid writing the record` and
+        # `no later tick fails to write the record` both assert the record IS written, and
+        # both passed the shape above (measured GREEN, at two heads).
+        _COUNTER_NEGATED_WRITE = re.compile(r"\b(avoid\w*|fail\w*\s+to|neglect\w*)\b")
+        consequence = re.search(
+            r"(?:no later|no subsequent)\s+\S+(?:\s+\S+)?[^.;]{0,24}?\bwrit\w*\b[^.;]{0,24}?\brecord\b"
+            r"|never\s+be\s+written\s+by\s+a\s+(?:later|subsequent)\s+tick"
+            r"|(?:nobody|no one)\s+(?:ever\s+)?writ\w*[^.;]{0,24}?\brecord\b", at)
+        assert consequence and not _COUNTER_NEGATED_WRITE.search(
+            at[consequence.start():consequence.end()]), (
+            "the AT-the-close clause stopped saying the record is never written by a "
+            f"later tick — the reason an operator must check the issue itself: {at!r}")
+
+        section = ((ROOT / "docs" / "infra-runbook.md").read_text(encoding="utf-8")
+                   .split("\n### 4.4 ", 1)[1].split("\n## ", 1)[0])
+        rows = [ln for ln in section.splitlines() if ln.startswith("|")]
+        unverified = [ln for ln in rows if "unverified" in _plain(ln)]
+        assert unverified, (
+            "§4.4 lost the UNVERIFIED row — the only place an operator is told to "
+            "CHECK the issue before acting on a close whose response did not confirm it")
+        # ⛔ REMEDY FAMILY, not a lexeme (see the docstring). Every member names THE
+        # ISSUE, so the author-unverified row's "check that the note is the one you
+        # expect" cannot satisfy it — the assertion can only be met by the AT-the-close
+        # row telling the operator to establish the issue's actual state.
+        check_issue = ("check the issue", "verify the issue", "confirm the issue",
+                       "inspect the issue", "look at the issue", "check its state",
+                       "the issue's state", "whether it is closed")
+        assert any(any(_plain(c) in _plain(ln) for c in check_issue)
+                   for ln in unverified), (
+            "§4.4's UNVERIFIED row lost its remedy — the operator is no longer told to "
+            "establish the issue's ACTUAL state before acting on a close whose response "
+            f"did not confirm it (so 'still waiting' reads as 'nothing to do'): {unverified}")
+        assert not [ln for ln in unverified if "still open" in _plain(ln)], (
+            f"§4.4 files the AT-the-close state as still OPEN again: {unverified}")
+
+        # …and the sibling row the same table needs, because a permissions-class refusal
+        # is this workflow's own named hazard and the substrate hides its HTTP status.
+        refused = [ln for ln in rows if "refused" in _plain(ln)]
+        assert refused, f"§4.4 lost the refused-PATCH row: {rows}"
+        # ⛔ Same convention one row down: the row's CLAIM is "a refusal on the GRANT is
+        # not a tick you can wait for", so either a permissions-class word or the grant
+        # itself expresses it. Measured: the single lexeme `permission` red the row when
+        # it was reworded to the equally-true `unless the token has no `issues: write`
+        # scope`; deleting the caveat leaves `the next green tick retries` and reds.
+        credential = ("permission", "issues: write", "scope", "grant", "credential",
+                      "authoriz", "403", "token without", "token has no")
+        assert any(any(_plain(c) in _plain(ln) for c in credential) for ln in refused), (
+            "§4.4's refused-PATCH row no longer names the CREDENTIAL side of a refusal — "
+            "a token without `issues: write` is refused identically on EVERY tick and the "
+            "substrate discards the PATCH's HTTP status, so a row that only promises a "
+            f"retry sends the operator to wait for what cannot happen: {refused}")
+
+    def test_a_TEMP_FILE_FAILURE_still_leaves_a_green_reading_green(self, tmp_path):
+        """⛔ The fix's OWN new arm, pinned: `mktemp` is a bare command under the
+        runner's `-e`, so a full/unwritable `$TMPDIR` would redden the green reading
+        the skip arm protects — the #13192 class arriving through its own fix. The
+        guard therefore SKIPS the resolve with a warning (`fail-closed`: a skipped
+        resolve closes nothing).
+
+        Discriminating: with the guard replaced by a bare `errf="$(mktemp)"`, this
+        step exits 1 here (measured: `mktemp: failed to create file via template …`) —
+        and so does `test_a_BROKEN_LOG_STREAM_still_leaves_a_green_reading_green`, which
+        drives the same unusable-`$TMPDIR` shape (measured: 2 failed, 35 passed). This pin
+        is therefore NOT the only killer of that mutant; an earlier cut of this docstring
+        claimed it was (round 31, P2)."""
+        stub, _calls = _stub(tmp_path, 1)
+        done = _bash(_script(), cwd=ROOT, env={
+            "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
+            "TMPDIR": str(tmp_path / "no-such-dir"),
+            "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        assert done.returncode == 0, (
+            f"an unusable $TMPDIR REDDENED a green reading — the exact #13192 class, "
+            f"arriving through the fix's own temp file; rc={done.returncode} "
+            f"err={done.stderr!r}")
+        skipped = [ln for ln in _streams(done).splitlines()
+                   if ln.lstrip().lower().startswith("::warning::") and "could not create a temp file" in ln]
+        assert len(skipped) == len(TITLES), (
+            f"expected one skip warning per title ({len(TITLES)}), got {len(skipped)}: "
+            f"{skipped}")
+
+        # ⛔ THE GREEN-RUN CONTRACT ITSELF, on this arm too: a `::error::` annotation makes
+        # the RUN an error even though the step exits 0, and this arm is where a future
+        # edit would naturally reach for one ("the temp file could not be created" IS an
+        # error). Three `::error::` lines here kept every pin green until this assertion.
+        assert not _reddening_annotations(done), (
+            "the skip arm emitted an ERROR annotation on a GREEN reading — the reader "
+            f"sees a failed run for a bookkeeping skip: {_streams(done)!r}")
+        # ⛔ §4.4 tells an operator that NO `[ledger]` line means the resolve never
+        # reached the substrate. That is only true if this arm really emits none (with a
+        # `[ledger]` line added, the pre-delta file stayed GREEN — measured, so this is
+        # the half that discriminates), and only useful if the warning does not claim a
+        # ledger STATE the substrate never observed.
+        text = _streams(done)
+        assert "[ledger]" not in text, (
+            "the skip arm emitted a `[ledger]` line, which §4.4 reads as 'the "
+            f"substrate ran and named a cause': {text!r}")
+        skip_warns = [ln for ln in text.splitlines()
+                      if ln.lstrip().lower().startswith("::warning::")]
+        # ⛔ THE SHARED PREDICATE, not a third bespoke regex (see its decision table at
+        # the top of this file) — with ONE term added, and the addition is the point:
+        # `unverified` is refused here because the skip arm never reached the substrate,
+        # so it cannot have verified anything either way. The ad-hoc scan this replaced
+        # refused it; a term list copied verbatim from `_STATE_TERMS` (which never carried
+        # it) would have silently dropped that strength while the comment said it was kept.
+        _SKIP_FORBIDDEN_TERMS = r"open|opened|closed|close|closure|resolved|pending|await\w*|unverified"
+        assert not [ln for ln in skip_warns
+                    if unnegated_state_terms(ln, _SKIP_FORBIDDEN_TERMS)], (
+            "the skip warning claims a ledger STATE (OPEN/CLOSED/UNVERIFIED) for an arm "
+            f"that never reached the substrate: {skip_warns}")
+
+    def test_a_BROKEN_LOG_STREAM_still_leaves_a_green_reading_green(self, tmp_path):
+        r"""⛔ EVERY `>&2` ON THIS PATH CARRIES ITS OWN GUARD, AND THIS IS THE PIN.
+
+        The `mktemp` skip arm, the emit loop and the per-title warning are each a bare write to
+        stderr on the GREEN arm, and the runner's `-e` applies inside an `if` BODY as well as at
+        top level. So each of the three needs its own `|| true`: without it a log stream that
+        cannot accept a write aborts the step before `return 0`, and a GREEN reading goes red on
+        bookkeeping — the #13192 class arriving through the fix's own warning. MEASURED at
+        `7901daa0`: the three guards are present in the workflow and NOTHING in this file could
+        see them (deleting any one of them left this suite green), which is the gap this pin
+        closes (#14969 review round 29, P2).
+
+        Both broken-stream shapes are driven because they fail differently: `/dev/full` accepts the
+        fd but every WRITE fails (ENOSPC); a closed fd 2 accepts no write at all (EBADF). And both
+        are driven with a WORKING and an UNUSABLE `$TMPDIR`, because the `mktemp`-failure warning is
+        only reachable when `mktemp` itself fails — with only the working-`$TMPDIR` shapes, deleting
+        that warning's guard left the whole suite green (measured).
+
+        MUTANT that reverts the fix: drop any ONE of the three `|| true` guards on this path
+        (`done < "$errf" || true`, the `mktemp`-failure warning, the per-title warning) — this pin
+        then exits 1. ⛔ NOT ALONE, AND AN EARLIER CUT OF THIS DOCSTRING SAID IT WAS (round 31, P2;
+        the same false-exclusivity class as the two docstrings corrected beside it —
+        no line numbers here, because they drift and that is this file's own rule): dropping `done < "$errf" || true` reds
+        THIS pin AND `test_a_broken_log_stream_cannot_abort_the_green_arm` (2 failed, 35 passed);
+        dropping the per-title warning's guard does the same (2 failed, 35 passed); dropping the
+        `mktemp`-failure warning's guard reds THIS pin alone (1 failed, 36 passed).
+        """
+        stub, _calls = _stub(tmp_path, 1)
+        base = {k: v for k, v in os.environ.items()
+                if not k.startswith(("GH_", "GITHUB_", "RC", "VERDICT"))}
+        env = {**base, "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
+               "PATH": f"{stub}:{os.environ.get('PATH', '')}"}
+        broken_tmp = {**env, "TMPDIR": str(tmp_path / "no-such-dir")}
+        script = _script()
+
+        def _run(env_map: dict, *, closed_fd: bool) -> subprocess.CompletedProcess:
+            argv = ["bash", "-e", "-c",
+                    ("exec 2>&-\n" + script) if closed_fd else script]
+            kw = {"cwd": str(ROOT), "env": env_map,
+                  "stdout": subprocess.PIPE, "text": True, "timeout": 120}
+            if closed_fd or not os.path.exists("/dev/full"):
+                return subprocess.run(argv, stderr=subprocess.PIPE, **kw)
+            with open("/dev/full", "w", encoding="utf-8") as full:
+                return subprocess.run(argv, stderr=full, **kw)
+
+        # (a) the loop's own writes and the per-title warning, on a broken stream…
+        # (b) and the `mktemp`-failure warning, which only a failing `mktemp` reaches.
+        for label, env_map in (("a green reading", env),
+                               ("an unusable $TMPDIR", broken_tmp)):
+            for shape in ("a stream that cannot accept a write", "a CLOSED fd 2"):
+                done = _run(env_map, closed_fd=(shape == "a CLOSED fd 2"))
+                assert done.returncode == 0, (
+                    f"{shape} REDDENED {label} — the #13192 class arriving through the "
+                    f"fix's own warning; every `>&2` write on this path (the `mktemp` arm, the "
+                    f"loop's, and the per-title warning) needs its own guard; rc="
+                    f"{done.returncode} out={done.stdout!r} err={done.stderr!r}")
+
+    def test_the_substrate_own_warning_stays_an_annotation(self, tmp_path):
+        """⛔ The passthrough branch, driven by a REAL `::warning::` from the substrate
+        (`af_open_issue`'s forged-title line: the search matched a look-alike that is
+        neither ours nor the exact title). A warning on this path must stay an
+        ANNOTATION — demoting it to `    [ledger] …` would silence the one loud line
+        the substrate emits, and a substring/`splitlines` test cannot see the
+        difference: the reviewer's demote-mutant passed every pin before this one."""
+        stub = tmp_path / "stub-lookalike"
+        stub.mkdir()
+        body = ('{"total_count": 1, "incomplete_results": false, "items": '
+                '[{"number": 7, "title": "CONSENT_TOKEN_SECRET: a look-alike, not ours",'
+                ' "user": {"login": "someone-else"}, "state": "open"}]}')
+        gh = stub / "gh"
+        gh.write_text("#!/bin/sh\n" f"echo '{body}'\nexit 0\n")
+        gh.chmod(0o755)
+        done = _bash(_script(), cwd=ROOT, env={
+            "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
+            "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        assert done.returncode == 0, done.stderr
+        # ⛔ THE GREEN-RUN CONTRACT ON THIS ARM TOO: a `::error::` emitted anywhere on the
+        # pass-through branch makes the RUN an error while the step exits 0 — the phantom
+        # red this PR exists to remove — and the scoped assertions below (which look only
+        # at lines containing "matched"/"look-alike") cannot see it. Measured: an
+        # `echo "::error::…"` beside the `'::warning::'*)` arm kept all ten pins green.
+        assert not _reddening_annotations(done), (
+            "the substrate pass-through arm emitted an ERROR annotation on a GREEN "
+            f"reading: {_streams(done)!r}")
+        passthrough = [ln for ln in _streams(done).splitlines()
+                       if "matched" in ln and "look-alike" in ln]
+        assert passthrough, (
+            f"the substrate's warning never reached the log: {done.stderr!r}")
+        assert all(ln.lstrip().lower().startswith("::warning::") for ln in passthrough), (
+            f"the substrate's warning was DEMOTED to a plain log line — on this path a "
+            f"warning IS a warning: {passthrough}")
+        assert not [ln for ln in passthrough if "[ledger]" in ln], (
+            f"the warning was re-marked as the error stream: {passthrough}")
+
+    def test_a_broken_log_stream_cannot_abort_the_green_arm(self, tmp_path):
+        """The `done < "$errf" || true` guard, on the EXTRACTED function (#14969 review, P2).
+
+        That guard exists so a failing `>&2` write inside the drain loop cannot abort
+        `resolve_ledger` under the runner's `-e` — the #13192 class arriving through its
+        own fix, on a GREEN reading. MEASURED here: as shipped rc=0, with the guard
+        deleted rc=1.
+
+        ⛔ NOT THE ONLY PIN ON IT, AND AN EARLIER VERSION OF THIS DOCSTRING SAID IT WAS
+        (round 30, P2 — a false "measured" claim, which is the class this PR exists to
+        close). It read "deleting the guard left every pin in this file GREEN", and that
+        was true only before `test_a_BROKEN_LOG_STREAM_still_leaves_a_green_reading_green`
+        landed: at this head, deleting the guard reds BOTH this test and that neighbour,
+        so the neighbour already killed the mutant (measured: 2 failed, 35 passed).
+        Nor does a whole-step run "re-open fd 2": `2>"$errf"` binds only the
+        `auto-file-issue.sh` CHILD, the shell's own fd 2 stays broken, which is exactly
+        why the neighbour's whole-step `/dev/full` arm reaches the loop at all.
+
+        What this test still adds is the narrower harness — the extracted function alone,
+        fd 2 closed immediately before the call, no step scaffolding — so a future change
+        that breaks only the standalone function is still caught. It does NOT add a
+        second discriminating shape; the neighbour is the broader pin.
+        """
+        script = _script()
+        start = script.index("resolve_ledger() {")
+        depth, i = 0, script.index("{", start)
+        while True:
+            if script[i] == "{":
+                depth += 1
+            elif script[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        fn = script[start:i + 1]
+        stub, _calls = _stub(tmp_path, 1)             # the ledger cannot be read
+        done = subprocess.run(
+            ["bash", "-e", "-c",
+             f'{fn}\nexec 2>&-\nresolve_ledger "a title" "a why"\n'],
+            cwd=str(ROOT), capture_output=True, text=True, timeout=120,
+            env={**os.environ, "GH_TOKEN": "stub",
+                 "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        assert done.returncode == 0, (
+            "a BROKEN log stream aborted the green arm — the `done < \"$errf\" || true` "
+            f"guard is gone, so a green reading can be reddened by bookkeeping; "
+            f"rc={done.returncode}")
+
+    def test_a_HEALTHY_ledger_search_warns_NOTHING(self, tmp_path):
+        """The false direction of the same guard: a resolve that SUCCEEDS on a green
+        reading must produce NO warning and NO annotation — three `::warning::` every
+        30 minutes on a healthy run is the noise the warning exists to avoid, and
+        `if true;` in place of the `rc` guard passed every other pin here.
+
+        ⛔ The name says `_NOTHING` because that is the contract; an earlier name
+        (`…_warns_at_all`) asserted the OPPOSITE of the body, so a failure summary
+        read `…_warns_at_all FAILED` for a pin that grades the ABSENCE."""
+        stub, calls = _healthy_stub(tmp_path)
+        done = _bash(_script(), cwd=ROOT, env={
+            "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
+            "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        assert done.returncode == 0, done.stderr
+        # ⛔ …and the ABSENCE arm folds case too (#14969 review round 26, P1): a
+        # case-sensitive negative lets a recased warning escape the healthy-path pin.
+        assert not any(ln.lstrip().lower().startswith("::warning::")
+                       for ln in _streams(done).splitlines()), (
+            f"a HEALTHY ledger resolve warned — the guard is not reading `rc`: {done.stderr!r}")
+        # `::notice::` is legal here (that IS the substrate's happy-path output); an
+        # `::error::` is not, in either stream.
+        assert not _reddening_annotations(done), (
+            f"a healthy green run carried an error annotation: {_reddening_annotations(done)}")
+        log = unquote(calls.read_text(encoding="utf-8")) if calls.is_file() else ""
+        for title in TITLES:
+            assert title in log, (
+                f"the successful resolve for {title!r} never ran; gh log={log!r}")
+
+    def test_every_dash_an_editor_autoconverts_is_a_clause_boundary(self):
+        r"""Every dash a word processor substitutes for `—` ends the denial's reach.
+
+        ⛔ A BYPASS PINNED BY ITS MEASURED SHAPE (#14969 review round 13, P1). The
+        boundary set carried `\s*—\s*` alone, so with an en dash, a spaced hyphen, a
+        doubled hyphen or an ellipsis the window before `OPEN` ran back into the
+        PREVIOUS clause — where `did not confirm` excused it. MEASURED at
+        `abc403432e` by rewriting the real AT clause: the four non-em-dash spellings
+        kept all 11 pins GREEN, the em-dash one red. Each spelling below is the same
+        claim and must be graded as one.
+
+        MUTANT that reverts this pin: drop the `[—–]`/hyphen/ellipsis alternatives from
+        `_CLAUSE_BREAK`, and every row except the em dash fails here.
+        """
+        denial = ("a close whose response did not confirm it leaves the state "
+                  "unverified")
+        for sep in ("—", "–", "-", "--", "…"):
+            text = f"{denial} {sep} the issue may stay open (no later tick writes it)"
+            assert "open" in unnegated_state_terms(text), (
+                f"a state claim after {sep!r} is excused by a negator in the PREVIOUS "
+                f"clause — the boundary set does not treat that dash as a clause "
+                f"break: {text!r}")
+            # No surrounding spaces: the em/en dash and the ellipsis are boundaries
+            # tight too (a spaced-hyphen form is only ordinary WITH spaces).
+            if sep in ("—", "–", "…"):
+                tight = f"{denial}{sep}the issue may stay open"
+                assert "open" in unnegated_state_terms(tight), (
+                    f"a tight {sep!r} is not a clause boundary: {tight!r}")
+        # …and the trade stays the safe one: a DENIAL after the same dash is still a
+        # denial, so the pin cannot be satisfied by refusing every dash-joined clause.
+        assert unnegated_state_terms("the issue is not open – it is closed now") == [
+            "closed"], (
+            "a denial after a dash was mis-graded as a claim — the boundary change "
+            "must widen only what ENDS a denial's reach, never what starts one")
+
+    def test_the_normalisation_reaches_what_it_claims_to_close(self):
+        r"""Each normalisation `_plain()` performs is graded, not merely described.
+
+        ⛔ A CLAIM IN A COMMENT WITH NOTHING THAT CAN FAIL (#14969 review round 28, P2).
+        `_plain()`'s docstring states two rules as MEASURED bypasses it closed — the `_`
+        strip (`_` is a word character, so `\b(?:open|…)\b` cannot match `_OPEN_`) and the
+        U+2019 fold (`won’t` was not a denial at all). MEASURED: deleting EITHER from that
+        one return line left all 37 pins green, so the file graded its dash class with a
+        pin and left these two unpinned — a false PASS exactly one level under the case
+        this file exists to police for artifacts. And the fold was genuinely not reaching
+        `_denies_the_retry`, which matched the raw segment.
+
+        MUTANT that reverts this pin: delete `.replace("_", "")` from `_plain()` (the first
+        assertion fails on `_OPEN_`), or delete `.replace("\u2019", "'")` (both apostrophe
+        assertions fail). """
+        assert unnegated_state_terms("the state is _OPEN_") == ["open"], (
+            "`_OPEN_` went ungraded — the `_` strip is not applied, and `_` being a word "
+            "character means the state-term pattern cannot see it")
+        assert unnegated_state_terms("the state is **OPEN**") == ["open"]
+        assert _denies_the_retry(
+            "a transient search fault won\u2019t be retried by the next green tick"), (
+            "a typographic apostrophe is not a denial — the U+2019 fold does not reach "
+            "_denies_the_retry")
+        assert _denies_the_retry(
+            "a transient search fault isn\u2019t retried by the next green tick")
+
+    def test_a_CR_before_an_error_prefix_is_still_neutralised(self, tmp_path):
+        r"""A bare CR must not smuggle a fresh `::` line past the `[ledger]` marker.
+
+        ⛔ LATENT, AND STATED AS SUCH (#14969 review round 13, P2). `read` splits only
+        on `\n`, so `\r::error::…` arrives intact, misses both literal arms and falls to
+        `*)` — emitting `    [ledger] \r::error::…`. Both the runner's line reader and
+        `splitlines` (which the pins use) treat `\r` as a terminator, so the stream then
+        carries a FRESH line beginning `::`, which is exactly the annotation the marker
+        exists to prevent. Today's substrate emits 0 CR bytes, so this is robustness,
+        not the live #13192 shape — but the comment's promise is absolute.
+
+        Driven on the EXTRACTED `resolve_ledger` against a stub substrate writing
+        `\r::error::MARK boom`, because the real substrate cannot be made to emit a CR.
+        MUTANT: delete `line=${line//$'\r'/}` — this pin then sees `::error::MARK boom`
+        as a line of its own and fails.
+        """
+        script = _script()
+        start = script.index("resolve_ledger() {")
+        end = script.index("\n  }\n", start) + len("\n  }\n")
+        fn = script[start:end]
+        sub = tmp_path / ".github" / "scripts"
+        sub.mkdir(parents=True)
+        (sub / "auto-file-issue.sh").write_text(
+            "#!/bin/sh\nprintf '\\r::error::MARK boom\\n' >&2\nexit 1\n",
+            encoding="utf-8")
+        done = _bash("set -e\n" + fn + '\nresolve_ledger "title" "why"\n',
+                     cwd=tmp_path, env={})
+        assert done.returncode == 0, done.stderr
+        assert "MARK boom" in _streams(done), (
+            f"the substrate's CR-prefixed diagnostic was lost rather than marked "
+            f"inert: {_streams(done)!r}")
+        assert not _reddening_annotations(done), (
+            "a bare CR before `::error::` survived the `[ledger]` marker, so the "
+            "diagnostic annotates the GREEN run it was meant to explain: "
+            f"{_reddening_annotations(done)!r}")
+
+    def test_a_substrate_line_with_no_trailing_newline_still_reaches_the_log(
+            self, tmp_path):
+        r"""An unterminated FINAL stderr line must not be silently dropped.
+
+        ⛔ THIS PINS A GUARD THAT WAS ALREADY ARGUED FOR IN PROSE (#14969 review
+        round 22, P2). `consent-key-drift.yml` calls `|| [ -n "$line" ]`
+        "IS LOAD-BEARING", and states a measurement against
+        `first reason\nlast reason with NO trailing newline` — but nothing executable
+        graded it, so deleting the guard left every check green. That is the exact
+        defect this file's own rule forbids: *a comment that says 'measured' is not a
+        pin; the table is the same measurement, executable.*
+
+        Latent today (`af_err` uses `echo`, which terminates its line), which is the
+        same class as the CR and `mktemp` pins above — and the diff exists so the
+        reason SURVIVES as evidence, so losing the last line to a missing newline is
+        the failure this arm is for.
+
+        Driven on the EXTRACTED `resolve_ledger` against a stub substrate writing
+        `printf 'first reason\nlast reason'`. MUTANT: reduce the loop head to
+        `while IFS= read -r line` — this pin then loses `last reason` and fails.
+        """
+        script = _script()
+        start = script.index("resolve_ledger() {")
+        end = script.index("\n  }\n", start) + len("\n  }\n")
+        fn = script[start:end]
+        sub = tmp_path / ".github" / "scripts"
+        sub.mkdir(parents=True)
+        (sub / "auto-file-issue.sh").write_text(
+            "#!/bin/sh\nprintf 'first reason\\nlast reason' >&2\nexit 1\n",
+            encoding="utf-8")
+        done = _bash("set -e\n" + fn + '\nresolve_ledger "title" "why"\n',
+                     cwd=tmp_path, env={})
+        assert done.returncode == 0, done.stderr
+        streams = _streams(done)
+        for reason in ("first reason", "last reason"):
+            assert reason in streams, (
+                f"the substrate diagnostic {reason!r} is in NEITHER stream — a bare "
+                f"`while read` DROPS a final line that carries no trailing newline, "
+                f"so the only reason the ledger failed was lost: {streams!r}")
+
+    def test_a_legacy_bracket_error_prefix_is_neutralised(self, tmp_path):
+        """The runner's LEGACY parser finds `##[` anywhere, so the marker is not enough.
+
+        ⛔ THE `[ledger]` MARKER DEFEATS ONE OF TWO SYNTAXES (#14969 review round 22,
+        P2). `ActionCommand.TryParseV2` requires the `::` prefix after trimming, but
+        when it declines the runner falls back to `ActionCommand.TryParse`, which does
+        `int prefixIndex = message.IndexOf(Prefix);` with `Prefix = "##["` — i.e. the
+        prefix is accepted MID-LINE. A captured stderr line carrying `##[error]`
+        therefore annotates the green run regardless of the marker. Verified against
+        `src/Runner.Common/ActionCommand.cs`.
+
+        Driven on the EXTRACTED `resolve_ledger` against a stub substrate writing the
+        three spellings the runner's legacy parser ACCEPTS: the plain form, the
+        CASE-VARIED form (registration is `OrdinalIgnoreCase`), and the
+        PROPERTY-BEARING form (`##[error file=x;line=3]`).
+
+        ⛔ ALL THREE ARE LOAD-BEARING (#14969 review round 23, P2). Pinning only
+        `##[error]` let a NARROWING of the substitution — `${line//'##['/'# #['}`
+        reduced to `${line//"##[error]"/…}` — keep all 15 pins green while
+        `##[ERROR]boom` still annotated a green run. The pin must feed every spelling
+        the parser accepts, or it protects only the mutants its author imagined.
+        MUTANT: delete `line=${line//'##['/'# #['}` — `_reddening_annotations` (which
+        now grades the GRAMMAR, case-insensitively) sees the surviving legacy command
+        and fails.
+        """
+        script = _script()
+        start = script.index("resolve_ledger() {")
+        end = script.index("\n  }\n", start) + len("\n  }\n")
+        fn = script[start:end]
+        sub = tmp_path / ".github" / "scripts"
+        sub.mkdir(parents=True)
+        (sub / "auto-file-issue.sh").write_text(
+            "#!/bin/sh\n"
+            "printf '##[error]MARK legacy boom\\n"
+            "##[ERROR]MARK case boom\\n"
+            "##[error file=x;line=3]MARK prop boom\\n"
+            # ⛔ THE V2 PROPERTY FORM IS ITS OWN SHAPE (#14969 review round 25, P2).
+            # `::error file=x;line=3::boom` does NOT match the `'::error::'` arm (the
+            # command name is followed by a space, not `::`), so it falls to `*)` — and
+            # there the `[ledger]` marker is the ONLY thing standing between it and a
+            # green run annotated red. Measured: dropping the marker from the `*)` arm
+            # kept every pin green, because no fixture fed a captured line in this form.
+            "::error file=x;line=3::MARK v2prop boom\\n' >&2\n"
+            "exit 1\n",
+            encoding="utf-8")
+        done = _bash("set -e\n" + fn + '\nresolve_ledger "title" "why"\n',
+                     cwd=tmp_path, env={})
+        assert done.returncode == 0, done.stderr
+        for mark in ("legacy boom", "case boom", "prop boom", "v2prop boom"):
+            assert mark in _streams(done), (
+                f"the substrate's legacy-prefixed diagnostic {mark!r} was dropped "
+                f"rather than marked inert: {_streams(done)!r}")
+        assert not _reddening_annotations(done), (
+            "a legacy `##[…]` command survived to annotate the GREEN run it was meant "
+            "to explain — the marker only defeats the `::` syntax, and the runner's "
+            "second parser matches `##[` + a REGISTERED COMMAND NAME at ANY offset, "
+            "case-insensitively and with properties allowed: "
+            f"{_reddening_annotations(done)!r}")
+
+
+class TestTheAnnotationDetectorModelsTheRunnersGrammar:
+    """⛔ THE DETECTOR IS THE PROTECTION, SO THE DETECTOR IS WHAT IS PINNED.
+
+    (#14969 review round 24, P2.) Measured: reverting `_reddening_annotations` to the
+    old `"##[error]" in ln` substring left ALL 15 pins green, and dropping `re.I` from
+    it reds nothing either — because the workflow's own `##[` neutralisation makes the
+    emitted stream inert whatever the detector says. So the detector was carrying the
+    protection while nothing graded it: one "this regex is overkill" refactor and it
+    vanishes silently. These pins call it DIRECTLY, on synthetic streams, so the
+    grammar it models is graded on its own.
+
+    Both directions are pinned, because both are real: a MISS is a green run annotated
+    red (the #13192 defect), and an OVER-RED is a pin failing on a CORRECT fix, which
+    this file calls out three times as the unacceptable direction. Every shape below was
+    checked against `ActionCommand.TryParse` (`src/Runner.Common/ActionCommand.cs:132-156`)
+    and `ActionCommandManager` (`src/Runner.Worker/ActionCommandManager.cs:25`, `:44`).
+    """
+
+    @staticmethod
+    def _flagged(line: str) -> bool:
+        return bool(_reddening_annotations(
+            subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr=line)))
+
+    @pytest.mark.parametrize("line", [
+        "##[error]boom",                  # the plain form
+        "##[ERROR]boom",                  # OrdinalIgnoreCase registration
+        "##[error file=x;line=3]boom",    # name up to the first space -> properties
+        "text before ##[error]boom",      # TryParse: IndexOf(Prefix), ANY offset
+        "::error::boom",                  # the V2 form
+        "::ERROR::boom",                  # V2 command name is OrdinalIgnoreCase
+        "::error file=x::boom",           # V2 with properties
+        "::resume-commands:: ##[error] boom",   # NOT a V2 command -> legacy runs (round 25)
+        "::bogus-not-registered:: ##[error] boom",
+    ])
+    def test_the_runner_accepts_this_and_a_green_run_would_be_annotated(self, line):
+        assert self._flagged(line), (
+            f"{line!r} is accepted by the runner as an ERROR command, so it would "
+            f"annotate a GREEN run — the detector MISSED it, which is the #13192 "
+            f"defect itself")
+
+    @pytest.mark.parametrize("line", [
+        "##[ error]boom",          # name is `" error"`, spaceIndex==0 -> name `""`
+        "##[\terror]boom",         # a tab is not the name/property separator
+        "##[error boom",           # no `]` -> rbIndex < 0 -> TryParse false
+        "##[error,file=x]boom",    # no space -> name is `error,file=x`; legacy uses `;`
+        "##[erroring]boom",        # name would be `erroring` -> unregistered
+        "##[errors]boom",          # likewise
+        "::notice::see ##[error] usage",   # V2 parses as ONE notice; legacy never runs
+        "::warning::##[error] usage",      # same, as a warning
+        "##[bogus] then ##[error] x",      # TryParse takes ONLY the FIRST `##[` (no rescan)
+        "plain text, no command at all",
+    ])
+    def test_the_runner_rejects_this_so_flagging_it_would_red_a_correct_fix(self, line):
+        assert not self._flagged(line), (
+            f"{line!r} is NOT an error command the runner would act on, so flagging "
+            f"it fails a pin on a CORRECT fix — the false-red direction this file "
+            f"names as the unacceptable one: {_reddening_annotations(subprocess.CompletedProcess(args=[], returncode=0, stdout='', stderr=line))!r}")
+
+    def test_the_detector_is_case_insensitive_and_not_a_substring_match(self):
+        """The two properties that are deliberately load-bearing, stated as one pin.
+
+        MUTANT: `m.group(1).lower()` -> `m.group(1)` at `_legacy_error_at_first_prefix`
+        -> `##[ERROR]boom` reds (the fold is a `.lower()` CALL, NOT the `re.I` flag —
+        MEASURED at review round 26: flipping `re.I` to `re.ASCII` on `_LEGACY_PREFIX_RE`
+        leaves every pin GREEN, because the pattern holds no case-bearing literal).
+        MUTANT: drop the `.lower()` in `_v2_command_name` -> `::ERROR::boom` reds (that
+        row exists for exactly this: before round 26 there was no `::ERROR::` accept row,
+        so the V2 fold was ungraded too).
+        MUTANT: revert to `"##[error]" in ln` -> `##[ERROR]boom` and
+        `##[error file=x;line=3]boom` red.
+        """
+        assert self._flagged("##[ERROR]boom") is True
+        assert self._flagged("##[erroring]boom") is False
+
+
+class TestARedReadingStillFailsLoudly:
+    def test_a_red_reading_with_an_unreadable_ledger_is_still_red(self, tmp_path):
+        """⛔ The fix lives on the GREEN arm only. On a red reading the failing run
+        IS the alert, so a `file` that cannot search must fail the step — a
+        warning there would be the monitor going deaf (#2140)."""
+        stub, _calls = _stub(tmp_path, 1)
+        done = _bash(_script(), cwd=ROOT, env={
+            "RC": "1", "VERDICT": "MISMATCH", "GH_TOKEN": "stub",
+            "GITHUB_SERVER_URL": "https://example", "GITHUB_REPOSITORY": "o/r",
+            "GITHUB_RUN_ID": "1",
+            "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        assert done.returncode != 0, (
+            "a RED drift reading was swallowed — the monitor failed open: "
+            f"rc={done.returncode} out={done.stdout} err={done.stderr}")
+
+    def test_no_ledger_resolve_is_reachable_from_a_red_reading(self):
+        """⛔ THIS CLASS'S DOCSTRING CLAIMS THE FIX IS GREEN-ARM-ONLY; this is the pin.
+
+        The arm above asserts `returncode != 0` and nothing asserted that the RED path
+        performs no ledger bookkeeping at all. MEASURED (#14969 review, P2): inserting
+        `resolve_ledger "$drift_title" "closing on a red reading"` between the green
+        arm's closing `fi` and `body="$(mktemp)"` left the arm above GREEN — and the
+        substrate spelling of the same edit (`bash .github/scripts/auto-file-issue.sh
+        resolve … || true`) CLOSES the standing ledger issue while a MISMATCH is live,
+        which is the monitor claiming a drift is resolved on the reading that says it is
+        not. `|| true` also hides the failure, so the `returncode != 0` arm cannot see it:
+        the harm is in the DIRECTION that arm cannot measure.
+
+        ⛔ STRUCTURAL, NOT PROSE: this grades where the resolve ENTRY POINTS live in the
+        step's own source, not how any sentence reads. Every `resolve_ledger` call and
+        every `auto-file-issue.sh resolve` invocation must sit INSIDE the
+        `if [ "${RC:-}" = "0" ]` block that gates the green arm, so any resolve added
+        outside that guard reds here — in ANY spelling, INCLUDING the `\`-continuation
+        wrapping this file uses for every long substrate call. The block's extent is read
+        from the guard's own indentation, which is what makes this robust to the arm being
+        re-indented as a whole.
+        """
+        lines = _script().splitlines()
+
+        def _logical_lines() -> list[tuple[int, str]]:
+            """Join the step's `\\` continuations, keeping each logical line's FIRST index.
+
+            ⛔ THE STEP'S OWN WRAPPING STYLE IS A SPELLING OF THE SAME EDIT (#14969
+            review cycle 2, P3 — MEASURED). This file wraps every long substrate call as
+            `bash .github/scripts/auto-file-issue.sh \\` + `  resolve …` (see the
+            `resolve` call at :283 and the `file` call at :478), so a scan of RAW lines
+            cannot see the verb: inserting that wrapped form on the RED arm left all 39
+            pins green, including this one. The index kept is the PHYSICAL line the
+            continuation STARTS on, so a failure message still names a real line.
+            """
+            out: list[tuple[int, str]] = []
+            buf, start = "", None
+            for i, ln in enumerate(lines):
+                if start is None:
+                    start = i
+                if ln.rstrip().endswith("\\"):
+                    buf += ln.rstrip()[:-1] + " "
+                    continue
+                out.append((start, buf + ln))
+                buf, start = "", None
+            if start is not None:
+                out.append((start, buf))
+            return out
+
+        guard = 'if [ "${RC:-}" = "0" ]; then'
+        starts = [i for i, ln in enumerate(lines) if ln.strip() == guard]
+        assert len(starts) == 1, (
+            f"expected exactly ONE `{guard}` guard in the step, found {len(starts)} at "
+            f"{starts!r} — with the green arm's gate unrecognisable this pin cannot say "
+            "what it protects")
+        start = starts[0]
+        indent = len(lines[start]) - len(lines[start].lstrip())
+        end = next((j for j in range(start + 1, len(lines))
+                    if lines[j].strip() == "fi"
+                    and len(lines[j]) - len(lines[j].lstrip()) == indent), None)
+        assert end is not None, (
+            f"the green arm's `{guard}` at line {start + 1} has no closing `fi` at the same "
+            "indentation — the block this pin measures is unreadable, so no verdict here "
+            "is evidence")
+
+        def _resolve_lines() -> list[tuple[int, str]]:
+            """The logical lines carrying a ledger-resolve entry point, with their index.
+
+            ⛔ WHITESPACE IS COLLAPSED BEFORE MATCHING (#14969 review cycle 2, P3 —
+            MEASURED). Joining the continuations alone is NOT enough: the continuation's
+            own INDENTATION sits between the script path and the verb, so the joined text
+            reads `auto-file-issue.sh` + many spaces + `resolve` and a literal
+            `"auto-file-issue.sh resolve"` substring still misses it. Collapsing runs of
+            whitespace is what makes the wrapping style un-spellable-around.
+            """
+            found: list[tuple[int, str]] = []
+            for i, text in _logical_lines():
+                norm = " ".join(text.split())
+                if ("auto-file-issue.sh resolve" in norm
+                        or ("resolve_ledger" in norm
+                            and not norm.startswith("resolve_ledger()"))):
+                    found.append((i, norm))
+            return found
+
+        calls = _resolve_lines()
+        inside = [i for i, _ in calls if start < i < end]
+        outside = [(i, text) for i, text in calls if not start < i < end]
+        assert inside, (
+            "NO ledger-resolve entry point sits inside the green arm — the pin would "
+            "then pass on a script that resolves the ledger nowhere at all, which is a "
+            "different change from the one it grades (#14969 review, non-vacuity)")
+        assert not outside, (
+            "a ledger resolve is reachable from a RED reading: "
+            + ", ".join(f"line {i + 1}: {text.strip()!r}" for i, text in outside)
+            + f". The green arm is the `{guard}` block at line {start + 1}..{end + 1}; "
+            "bookkeeping OUTSIDE it runs while a MISMATCH is live, so the monitor would "
+            "close the ledger issue on the very reading that says the drift is real "
+            "(#2140, #13192). The fix lives on the GREEN arm only")
