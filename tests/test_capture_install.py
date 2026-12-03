@@ -7678,7 +7678,9 @@ _GENERATION_DIGESTS = {
     # REGRESSION, not a pre-existing gap. The platform now decides what a console
     # script is (`_cliNames`, `.venv/Scripts/`, existence instead of an exec bit),
     # with `platform`/`delimiter` seams so the Windows shape is testable on POSIX.
-    # Still never shipped on main, so still a re-cut and not a bump.
+    # 35 was UNSHIPPED at the time, so that was a re-cut and not a bump — 35 has
+    # since SHIPPED (#15026, dea739e1ec), so the entry is frozen (see the note beside
+    # the `35:` digest below).
     #
     # FOURTH re-cut (same #15026 review, on the win32 fix itself): probing `.cmd`/
     # `.bat` while spawning them DIRECTLY is not a fix — Node's `process_wrap.cc`
@@ -7712,8 +7714,11 @@ _GENERATION_DIGESTS = {
     # added (the `cross-spawn` shape). The same byte set also stops `_wrapBatch`
     # reading `process.env.ComSpec` a second time — the resolver is a seam and must
     # see only the `env` it was handed, which is what made one suite row green on
-    # POSIX and red on every Windows host. Generation 35 has never shipped on `main`
-    # (main's marker is 34), so this re-cuts 35 in place under the entry's own rule.
+    # POSIX and red on every Windows host. Generation 35 was UNSHIPPED at the time
+    # (main's marker was then 34), so that in-place re-cut was legitimate under the
+    # entry's own rule — ⛔ 35 has since SHIPPED on main (#15026, dea739e1ec, digest
+    # cc698302…), so its entry is FROZEN and a further byte edit MOVES the generation
+    # (that is what 36 is).
     # Re-cut again here (#15026): `sweepSpawnArgs` returned `tail` for a NON-batch
     # CLI, which silently dropped the module rung's `-m tortoise` prefix — spawning
     # `python store-sync …`, inert forever on the checkout-only box #15002 was filed
