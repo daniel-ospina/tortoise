@@ -563,3 +563,123 @@ code):
 verdict is about its default namespace, not `org_{org_id}`), so deleting the
 demoted graph — an ordinary custom graph after the move — no longer sends the
 onboarding projection down its no-write defaults path.
+
+## 7. Which graph is canonical for a tenant — id vs namespace (#15138)
+
+`#15138` was filed as *"one tenant, three graph-naming schemes, 55 graphs"*. The
+research pass measured the tenant and the answer is sharper and simpler: **there
+are two legal namespaces and one id, and the id was being read as a third
+scheme.**
+
+| the thing | shape | what it is | may it be opened? |
+|---|---|---|---|
+| org default namespace | `org_{org_id}` | the locator for the graph the **default** lives in | yes, while `organizations.graph_name` names it |
+| legacy org namespace | `team_{org_id}` | the pre-#3543 spelling of the same locator — **still live on disk**, no data migration rewrote it | yes (every resolver accepts both) |
+| per-graph namespace | `org_{org_id}_{gid}` (`team_{org_id}_{gid}` pre-#3543) | the locator for a **custom** graph, and for a **promoted** default | yes |
+| graph **id** | `g_{8..32 hex}` | the durable identity: `public.graphs.id`, `api_keys.graph_id`, the record tenant | **no — never a name** |
+
+**The decision: canonicalise the LOCATOR, not the data.**
+
+1. `graphs.namespace` is the only authority for *where* a tenant graph lives, and
+   it is answered by ONE function (`tortoise/graph_identity.py`) that the meter,
+   the backup sweep, the write path and the ACL all call. The two legal shapes
+   are `org_{org_id}` and `org_{org_id}_{gid}`; a name shaped like a graph **id**
+   is REFUSED at that seam, so the "third scheme" cannot be created or opened.
+2. The tenant's canonical graph is its **default** — `organizations.graph_name`,
+   which a promotion moves (`§6`). A tenant does not need more than one graph;
+   extra graphs exist only because a *workload* asked for one, and that is a
+   decision to record, not a default.
+3. **Nothing is migrated and nothing is deleted** by this decision. The
+   projection is replaceable (`#13082`), the record is not, and no census has yet
+   shown that a retired graph's content exists anywhere else — which is
+   precisely the gate below.
+
+### 7.1 The measurement (live, 2026-12-04)
+
+`tortoise_graph_overview(section='graphs')` on the hosted MCP (server 3.4.6)
+returned **five** names for the org `3326a01ea34ae595d84de5d8f9` — and **no bare
+`g_…` name among them**:
+
+```
+org_3326a01ea34ae595d84de5d8f9                                    # the org default
+org_3326a01ea34ae595d84de5d8f9_g_311d79c684de4d0e8953d189ed       # graph `live-v5`
+org_3326a01ea34ae595d84de5d8f9_g_d99392a8c0334f37be7efd8219       # graph `acl-verify-20261027`
+org_3326a01ea34ae595d84de5d8f9_g_2b7e4c9d1a6f8035                 # graph `live-v4`
+team_3326a01ea34ae595d84de5d8f9                                   # pre-#3543 legacy
+```
+
+and `GET /v1/team/keys` showed the fleet's credential bound to graph **id**
+`g_311d79c684de4d0e8953d189ed` — which `tortoise_graph_overview` names as
+`live-v5`. So the row `#15138` recorded as a third scheme (`g_311d…`, size `?`)
+was a **graph id read as a graph name**; its locator is the `org_…_g_311d…`
+namespace, and that graph holds real data (7,388 nodes / 1,627 operators,
+measured through the same MCP call).
+
+Two consequences the table above makes visible:
+
+- **three of the four control-plane graphs are self-inflicted test graphs**
+  (`live-v4`, `live-v5`, `acl-verify-20261027`). The fleet's own memory lives in
+  `live-v5`, i.e. on a custom graph a human created for a live-extractor test.
+- **`team_3326…` exists on disk with NO control-plane row** — it is in the
+  discovery list and absent from the reachable-graph set.
+
+### 7.2 Two blind spots this exposes (both category A)
+
+1. **An unrowed namespace is unmetered and unbacked-up.** The sweep and the
+   storage meter enumerate control-plane rows (`graph_metadata`: the default from
+   `organizations.graph_name` + active `graphs` rows). A namespace that exists on
+   the store with no active row is in neither, so it is never dumped and never
+   billed. Live instance: `team_3326…`. **This is a backup of nothing, in the
+   direction the issue did not expect** — not a wrong name in the sweep, but a
+   real graph outside it.
+2. **The ACL derives a name the writer reads.** `acl_graph_users._graph_namespace`
+   computes `org_{org_id}_{graph_id}`; the write path opens
+   `graphs.namespace` verbatim. They agree on every row this repo mints, and
+   disagree on a pre-#3543 `team_{org_id}_{gid}` row — which `_moved_default_namespace`
+   states is *still stored for older graphs*. On such a row the tenant's ACL
+   user is confined to a graph that holds nothing while the graph holding the data
+   is unguarded by that pattern.
+
+### 7.3 Running the census (reproducible, not eyeballed)
+
+`tools/graph_topology_census.py` classifies **every** graph on the instance
+against the set the product actually sweeps, with live node counts:
+
+```bash
+uv run python tools/graph_topology_census.py            # markdown table
+uv run python tools/graph_topology_census.py --json      # machine-readable
+uv run python tools/graph_topology_census.py --org <id>  # one tenant
+```
+
+Buckets (mutually exclusive, exported as `SWEPT` / `BLIND_SPOT` / `UNRESOLVED` /
+`SWEEP_UNREADABLE`): a graph in an org's sweep list is `swept`; a graph an org
+OWNS but the sweep omits is a `blind-spot` (§7.2.1); a graph no row or org
+spelling claims is `unresolved` — a human question, never a deletion candidate;
+and an org whose sweep list raised is `sweep-unreadable`, because "not measured"
+is not "clean". It is READ-ONLY: the only commands issued are `GRAPH.LIST`,
+`MATCH (n) RETURN count(n)` and `GRAPH.MEMORY USAGE`, through the write-free
+handle `reap_empty_test_graphs._read_handle` (the flag PAIR — `ensure_indexes=False`
+alone still creates a missing graph via the open-time probe, #11113).
+
+### 7.4 What may be retired, and in what order
+
+⛔ **Not before its classification AND its durable copy are both established.**
+The order is forced by the blind spots above:
+
+1. **Dump `team_{org_id}` graphs first** (§7.2.1) — they are currently
+   unprotected, so this is a durability action, not a tidy-up.
+2. **Re-home the fleet's credential** onto the org's default graph (an org-wide
+   key, not a key bound to `live-v5`), then run the fleet's own memory as a
+   normal tenant. `live-v5` becomes an archive, not a live graph.
+3. **Retire the test graphs** (`live-v4`, `acl-verify-*`) once (2) is done and
+   their content is confirmed to be test residue.
+4. **Do not plan a rebuild from the record yet.** The record retains the
+   *extraction* (Points, relations, Sources with `summary` / `_search_text` /
+   `content_hash`) but **not the raw document text** — `public.source` has no body
+   column, its `_search_text` is `_build_search_text(title, summary, topics)`
+   (`tortoise/record_writer.py:1845`), and no raw-text table exists in
+   `supabase/migrations`. So a
+   re-**projection** is available and a re-**extraction with a newer extractor is
+   not**: `docs/architecture/STORAGE-ARCHITECTURE.md` places raw text in Postgres
+   as a design (§3/D30), and that store has not landed. Any "clean rebuild with
+   the current extractor" is gated on it.
