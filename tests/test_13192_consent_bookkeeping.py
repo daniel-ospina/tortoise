@@ -119,12 +119,15 @@ def _bash_fn_char_span(text: str, name: str) -> tuple[int, int]:
     A brace walk is immune to both, and it is what this file ALREADY trusted at
     `test_a_BROKEN_LOG_STREAM_still_leaves_a_green_reading_green`; this helper is now its
     ONLY implementation, so the two cannot diverge (#15022 review cycle 4, P3). It is exact
-    on this function: every brace in `resolve_ledger`'s body is a balanced `${…}` expansion
-    (`${line//$'\r'/}`, `${line//'##['/'# #['}`, `${line#::error::}`, `${rc}`).
+    on this function because EVERY brace in `resolve_ledger`'s body belongs to a balanced
+    `${…}` expansion — `${line//$'\r'/}` (twice: once in code and once inside a `#`
+    comment), `${line//'##['/'# #['}`, `${line#::error::}`, `${line}` and `${rc}`.
 
-    Residual, stated rather than hidden: a `}` inside a quoted string or a `#` comment
-    would fool the walk. Today's body has none, and a future one is caught loudly — a
-    mis-derived span makes the extraction arms fail `bash -n` rather than pass silently.
+    Residual, stated rather than hidden: an UNBALANCED brace inside a quoted string or a
+    `#` comment would fool the walk, and one of the pairs above does sit inside a comment
+    — it is balanced, which is why the walk survives it. A future UNBALANCED one is caught
+    loudly: a mis-derived span makes the extraction arms fail `bash -n` rather than pass
+    silently.
     """
     start = text.find(f"{name}() {{")
     assert start != -1, (
@@ -156,7 +159,7 @@ def _bash_fn_close_tail(lines: list[str], name: str) -> str:
 
     ⛔ THE CLOSE LINE IS ONLY *MOSTLY* INSIDE THE DEFINITION (#15022 review cycle 4, P2 —
     MEASURED). The definition ends AT the `}`, not at the end of its line, so the tail is
-    only inert when nothing execuable is written there. Both extremes are wrong and both
+    only inert when nothing executable is written there. Both extremes are wrong and both
     were measured against a hoisted definition:
 
     * drop the WHOLE line -> `} ; resolve_ledger "$drift_title" "RED-ARM"` is swallowed.
@@ -262,7 +265,8 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
     `test_the_red_arm_scan_is_graded_on_crafted_inputs` — both tolerances above describe
     shapes the checked-in step does NOT have, so without crafted inputs a revert of either
     one is invisible to the whole suite (#15022 review round 29, P2 — MEASURED: restoring
-    the signature-only filter, or the hard-coded two-space arm span, left `39 passed`).
+    the signature-only filter, or the hard-coded two-space arm span, left all 39 pins that
+    existed at the time green — the file was 39 tests before this one was added).
 
     ⛔ THE CLOSE LINE IS ONLY *MOSTLY* INSIDE THE DEFINITION (#15022 review cycle 4, P2 —
     MEASURED). The definition ends AT its `}`, not at the end of that line, so excluding
@@ -2244,7 +2248,6 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # function, and on a de-indented-signature hoist they disagreed by 100 lines. It
         # also spelled the signature literally, so a future rename escaped as a bare
         # `ValueError` — the class #14969 exists to close.
-        start, _end = _bash_fn_char_span(script, "resolve_ledger")
         fn = _resolve_ledger_fn_text(script)
         stub, _calls = _stub(tmp_path, 1)             # the ledger cannot be read
         done = subprocess.run(
@@ -2596,7 +2599,8 @@ class TestARedReadingStillFailsLoudly:
         ⛔ AND THE DERIVATION ITSELF IS GRADED — a claim in a comment with nothing that can
         fail was this file's round-28 P2 one level up, and round 29 (#15022) found the same
         class here: both tolerances named above describe shapes the CHECKED-IN step does not
-        have, so a revert of either left `39 passed` (MEASURED). The scan is lifted into
+        have, so a revert of either left every pin that existed at the time green
+        (MEASURED, 39 tests then). The scan is lifted into
         `_ledger_resolve_scan` and pinned on crafted copies of the real step by
         `test_the_red_arm_scan_is_graded_on_crafted_inputs`.
 
@@ -2629,7 +2633,8 @@ class TestARedReadingStillFailsLoudly:
         (5) the green ARM re-indented / a wrapped resolve outside it. Because none of those
         shapes exists in the real workflow, reverting any tolerance was INVISIBLE —
         measured: restoring the signature-only filter (`not norm.startswith("resolve_ledger()")`)
-        gave `39 passed`; restoring the whole-close-line exclusion for (3) reported GREEN on
+        gave a fully green suite (39 pins then); restoring the whole-close-line exclusion
+        for (3) reported GREEN on
         an artifact origin/main reports RED; reverting the brace walk to the indentation rule
         for (4) gave `40 passed`; and reverting either the arm span or the continuation join
         for (5) also gave `40 passed`. Every one of those reversions silently restores a
