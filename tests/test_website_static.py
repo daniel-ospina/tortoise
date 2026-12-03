@@ -16848,7 +16848,18 @@ def _hero_video_rules(
             # `!`, so the wider test cannot false-block. An ESCAPED identifier
             # (`:full\73 creen`) remains a DECLARED RESIDUAL — not decoded, so it
             # is refused rather than credited; write the pseudo-class literally.
-            if re.search(r"!\s*(?:important)?\s*$", prelude):
+            # ⛔ ANY `!` TAIL — NOT ONLY THE LOWER-CASE `important` (#15049
+            # review 27, MEASURED). CSS Syntax 3 §9 makes the `!important` marker
+            # an ASCII case-INSENSITIVE match, so `!Important`, `!IMPORTANT` and
+            # even the typo `!importnat` are the SAME family: measured, Chrome
+            # builds no rule for any of them (`cssRules` empty), yet all three
+            # were credited — both fullscreen rules dead, the inline `cover` crop
+            # shipping, and the certifying row GREEN (measured on
+            # `investors.html` with the two hero preludes spelled `!Important`).
+            # No valid selector ends with `!` plus name characters, so the wider
+            # test cannot false-block; `object-fit: contain !important` is a
+            # DECLARATION and is still credited.
+            if re.search(r"!\s*[-\w]*\s*$", prelude):
                 continue
             if not prelude or prelude.startswith("@"):
                 continue
@@ -18862,11 +18873,15 @@ class TestHeroVideoFullscreenLetterboxes:
         # rule at all.
         for _delim in ("#video:fullscreen! { object-fit: contain }",
                        "#video:fullscreen!important { object-fit: contain }",
-                       "#video:fullscreen !important { object-fit: contain }"):
+                       "#video:fullscreen !important { object-fit: contain }",
+                       "#video:fullscreen!Important { object-fit: contain }",
+                       "#video:fullscreen!IMPORTANT { object-fit: contain }",
+                       "#video:fullscreen!importnat { object-fit: contain }"):
             assert _fullscreen_object_fit_declarations(_delim) == {}, (
-                f"`{_delim.split(' ')[0]}` is not a selector an engine parses "
-                "(Chrome's `cssRules` for the no-space `!important` shape is "
-                "EMPTY), so the rule is coverage for nothing — got "
+                f"`{_delim.split('{')[0].strip()}` is not a selector an engine "
+                "parses (Chrome's `cssRules` for it is EMPTY — §9 makes the "
+                "marker case-insensitive, so every `!<name>` tail is the same "
+                "family), so the rule is coverage for nothing — got "
                 f"{_fullscreen_object_fit_declarations(_delim)}.")
         # ⛔ THE PRELUDE IS SCOPED TO THE SHEET, so markup and script text BEFORE
         # a `<style>` cannot invalidate a real rule (#15049 review 25, finding 2,
