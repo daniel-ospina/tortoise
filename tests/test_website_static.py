@@ -20877,8 +20877,13 @@ class TestHeroVideoFullscreenLetterboxes:
         certified. The same string placed BEFORE the only sheet swallowed the
         real sheet instead, REDding a correct page — the over-block mirror — and
         `<title>use <template></title>` did the same to the inert scan. Raw-text
-        element CONTENTS (`<style>`, `<title>`, `<textarea>`) are blanked before
-        the tag scans, so both directions are read correctly.
+        element CONTENTS (`<style>`, `<title>`, `<textarea>`) are established by
+        `_region_spans`' single left-to-right text-region pass — an opener found
+        inside one is not a tag — so both directions are read correctly. (The
+        previous mechanism blanked those contents with `_tag_scannable` before
+        two independent tag scans; this PR deleted it, and this sentence names
+        the pass that replaced it so a maintainer does not go looking for a
+        blanking step that no longer exists.)
         """
         css_text = (
             "<style>\n"
