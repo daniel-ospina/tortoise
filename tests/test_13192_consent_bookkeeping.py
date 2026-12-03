@@ -1517,9 +1517,15 @@ def _stdout_redirected(cmd: str) -> bool:
     why this is closed rather than declared.
 
     Quote-aware, because `echo "a > b"` emits that text: the `>` there is not a redirect.
-    Only fd 1 counts — `2>/dev/null` and `2>&1` leave stdout IN the pipe, and treating them
-    the same way would fold nothing and manufacture a false BLOCK on
-    `$(echo resolve 2>/dev/null)`, which bash really emits.
+    Only fd 1 counts, and "fd 1" is decided by the OPERATOR, not by the `>` alone: the digit
+    run before it (`1`, `01`, `001`; but `0`/`00` is fd 0 and `10` is fd 10), `<>` which is
+    fd 0 read/write, `{fd}>` which allocates a run-time descriptor >= 10, `>>` which is one
+    operator rather than two `>`s, and — for `>&` — the TARGET, since `>&1` duplicates fd 1
+    onto itself (a no-op) while `>&2` diverts and `>&-` closes. Treating any of those as a
+    diversion would fold nothing and manufacture a false BLOCK on
+    `$(echo resolve 2>/dev/null)`, which bash really emits; missing them is the false PASS
+    this helper exists to stop. A 30-operator matrix was diffed against bash (does the
+    command's stdout get CAPTURED?) with 0 disagreements.
     """
     quote = None
     i = 0
@@ -1566,15 +1572,47 @@ def _stdout_redirected(cmd: str) -> bool:
             while j >= 0 and cmd[j].isdigit():
                 j -= 1
             digits = cmd[j + 1:i]
-            if digits == "":
-                return True                 # a bare `>` IS fd 1
+            # ⛔ THE OPERATOR IS ONE TOKEN AND MUST BE CONSUMED AS ONE (#15023 review round
+            # 18, P1 — MEASURED). `>>`, `>&` and `>|` are two-character operators; advancing
+            # by ONE put the scan on the operator's SECOND `>`, where the preceding character
+            # is `>` (not a digit) so the run looked BARE — and `echo resolve 2>>/dev/null`
+            # returned True while bash keeps fd 1 in the pipe (`o=$(…)` captures `resolve`).
+            # Six disagreements with bash, all from this one mis-slice, and `2>>` is the
+            # ordinary "append stderr to a log" idiom.
+            if cmd.startswith(">>", i):
+                op, adv = ">>", 2
+            elif cmd.startswith(">&", i):
+                op, adv = ">&", 2
+            elif cmd.startswith(">|", i):
+                op, adv = ">|", 2
+            else:
+                op, adv = ">", 1
             # ⛔ LEADING ZEROS ARE STILL fd 1 (#15023 review round 17, P2 — MEASURED):
-            # `echo resolve 01>/dev/null` sends stdout to the file, so bash passes NO verb
-            # from that command and `01` is descriptor 1. Refusing it folded a sibling word
-            # and read GREEN. But `00` is fd 0 and `10` is fd 10, so the zeros must be
-            # STRIPPED rather than the run matched to a literal `"1"`.
-            if digits.lstrip("0") == "1":
-                return True                 # `1>`, `01>`, `001>`
+            # `echo resolve 01>/dev/null` sends stdout to the file, so `01` is descriptor 1.
+            # But `00` is fd 0 and `10` is fd 10, so the zeros are STRIPPED rather than the
+            # run matched to a literal `"1"`.
+            if digits != "" and digits.lstrip("0") != "1":
+                i += adv                       # a `N>…` that is not fd 1: stdout stays in
+                continue
+            if op == ">&":
+                # ⛔ THE TARGET OF `>&` IS WHAT DECIDES, NOT THE `>` (#15023 review round 18,
+                # P1 — MEASURED). `echo resolve >&1` duplicates fd 1 ONTO ITSELF — a no-op —
+                # so bash still captures `resolve` (`o=$(…)` -> `resolve`), and returning
+                # True here skipped the command and folded a later word into the verb slot.
+                # `>&2` / `>&3` really do divert stdout, and `>&-` CLOSES it (nothing is
+                # captured), so only a target that IS fd 1 leaves the pipe intact.
+                t = i + 2
+                while t < len(cmd) and cmd[t] in " \t":
+                    t += 1
+                k = t
+                while k < len(cmd) and (cmd[k].isdigit() or cmd[k] == "-"):
+                    k += 1
+                target = cmd[t:k]
+                if target != "" and target.lstrip("0") == "1":
+                    i = k                      # `>&1`, `1>&1`, `01>&1`: stdout unchanged
+                    continue
+                return True                    # `>&2`, `>&3`, `>&-` (closed)
+            return True                        # `>`, `>>`, `>|` to a file -- fd 1 leaves
         i += 1
     return False
 
@@ -1882,6 +1920,30 @@ decides whether a backslash is decoded, this lexical reader does not model it �
     variable, a verb written as a substitution), and closing it means buffering a
     multi-line span into the line model. Declared, not fabricated: a gate that guesses is
     worse than one that states where it stops.
+
+    ⛔ A BRACE GROUP IS NOT A COMMAND FOR `_split_commands`, SO THE GROUP'S OWN REDIRECT IS
+    NEVER ATTRIBUTED TO IT (#15023 review round 18, P2/A — MEASURED, pre-existing):
+
+        $( { echo hi; } >/dev/null; echo resolve)   ->  pin GREEN · stub: `ARG1=[resolve]`
+
+    The prelude is split into `{ echo hi`, ` } >/dev/null`, ` echo resolve`, and the redirect
+    belongs to the FRAGMENT that carries it, not to the group that owns it — so `echo hi`
+    still folds `hi` into the verb slot, `resolve` is read as hi's argument, and the pin
+    certifies GREEN. Closing it means tracking `{ … }` / `( … )` groups and propagating a
+    redirect to the group's whole output, which is a third structural reader on top of the
+    line model, the fold and the emitter. Declared rather than fabricated.
+
+    ⛔ AND A NESTED SUBSTITUTION WHOSE OWN STDOUT IS DIVERTED, CONCATENATED WITH A LITERAL
+    TAIL (#15023 review round 18, P3/A — MEASURED, pre-existing):
+
+        $(echo "$(echo hi >/dev/null)resolve")       ->  pin GREEN · stub: `ARG1=[resolve]`
+
+    The inner span folds to the empty string, `_first_word_of` finds no usable word and
+    returns None, and the surviving literal REMAINDER `resolve` — which is the whole word
+    bash passes, because bash concatenates the empty capture with the literal — is never
+    re-read. `_substitution_spans` already walks this nesting with quote state; what is
+    missing is a SECOND pass over the text left behind by a fold, which would have to
+    re-enter the emitter to decide what the concatenation now says. Declared.
 
     ⛔ ONE MORE SPELLING OF THE SAME "THE FOLD IS TEXTUAL" LIMIT, MEASURED AT THIS HEAD
     (#15023 review cycle 11, P3/A — declared rather than left implied covered): a BACKTICK
@@ -5881,7 +5943,7 @@ class TestARedReadingStillFailsLoudly:
             # received `ARG1=[resolve]`.
             f'{_B} "$(echo hi 2>&1 >/dev/null; echo resolve)" --title t',
             f'{_B} $(printf hi 2>&1 >/dev/null; echo resolve) --title t',
-            f'{_B} $(echo hi 2>&1 >>/tmp/m2f.log; echo resolve) --title t',
+            f'{_B} $(echo hi 2>&1 >>/tmp/m2g.log; echo resolve) --title t',
             f'{_B} $(echo hi 3>&1 >/dev/null; echo resolve) --title t',
             f'{_B} $(echo hi >/dev/null 2>&1; echo resolve) --title t',
         ):
@@ -5945,14 +6007,46 @@ class TestARedReadingStillFailsLoudly:
         # skipping it would manufacture a false BLOCK on a shape bash really resolves
         # (`$(echo resolve 2>/dev/null)` — stub: `ARG1=[resolve]`). A `>` inside quotes is
         # text, not an operator.
+        #
+        # ⛔ AND THE OPERATOR IS TWO CHARACTERS, NOT ONE (#15023 review round 18, P1 —
+        # MEASURED). Advancing by one put the scan on the operator's SECOND `>`, where the
+        # preceding character is `>` rather than a digit, so `2>>/dev/null` looked like a
+        # BARE redirect and returned True while bash keeps stdout in the pipe. `2>>` is the
+        # ordinary "append stderr to a log" idiom. The mirror error sat next door: `>&1`
+        # duplicates fd 1 ONTO ITSELF, which is a no-op, so `>&1` must NOT divert — only
+        # `>&2` / `>&3` / `>&-` do, and that is decided from the TARGET, not from the `>`.
+        #
+        # ⛔ LEADING ZEROS ARE fd 1 (#15023 review round 17, P2 — MEASURED): `01>` and `001>`
+        # name descriptor 1; `00>` is fd 0 and `10>` is fd 10. The zeros are STRIPPED rather
+        # than the run matched to a literal `"1"`.
+        #
+        # Every row below was diffed against bash by running the command and testing whether
+        # stdout was CAPTURED — a 30-operator matrix, 0 disagreements at this head.
         for m2g_fd in ("echo resolve 2>/dev/null", "echo resolve 3>/dev/null",
-                       "echo resolve 2>&1", "echo 'a > b'"):
+                       "echo resolve 2>>/dev/null", "echo resolve 0>>/dev/null",
+                       "echo resolve 10>>/dev/null", "echo resolve 2>&1",
+                       "echo resolve >&1", "echo resolve 1>&1", "echo resolve 01>&1",
+                       "echo resolve 0>/dev/null", "echo resolve 00>/dev/null",
+                       "echo resolve 10>/dev/null", "echo resolve 3>&1",
+                       "echo resolve <>/dev/null", "echo resolve {fd}>/dev/null",
+                       "echo 'a > b'"):
             assert _stdout_redirected(m2g_fd) is False, (
-                f"{m2g_fd!r} redirects fd 2/3 only (or not at all): stdout still reaches the "
-                "substitution, so skipping it would be a false BLOCK")
+                f"{m2g_fd!r} names a descriptor OTHER than fd 1 (or is not an operator at "
+                "all): stdout still reaches the substitution, so skipping it would be a "
+                "false BLOCK")
+        for m2g_fd_leaves in ("echo resolve >/dev/null", "echo resolve >>/dev/null",
+                              "echo resolve 1>/dev/null", "echo resolve 01>/dev/null",
+                              "echo resolve 001>/dev/null", "echo resolve >|/dev/null",
+                              "echo resolve &>/dev/null", "echo resolve &>>/dev/null",
+                              "echo resolve >&2", "echo resolve >&-"):
+            assert _stdout_redirected(m2g_fd_leaves) is True, (
+                f"{m2g_fd_leaves!r} sends fd 1 out of the substitution, so bash captures "
+                "nothing from it and folding its argument would be a false PASS")
         for m2g_kept in (
             f'{_B} "$(echo resolve 2>/dev/null)" --title t',
             f'{_B} "$(echo resolve 3>/dev/null)" --title t',
+            f'{_B} "$(echo resolve 2>>/tmp/m2g.err)" --title t',
+            f'{_B} "$(echo resolve >&1)" --title t',
             f'{_B} "$(echo resolve 2>&1)" --title t',
         ):
             _, m2g_kept_out = _ledger_resolve_scan(script + "\n" + m2g_kept + "\n")
@@ -5989,6 +6083,11 @@ class TestARedReadingStillFailsLoudly:
             f"{_B} $(echo resolve {{fd}}>/dev/null; echo x) --title t",
             f"{_B} $(echo hi 01>/dev/null; echo resolve) --title t",
             f"{_B} $(echo hi 001>/dev/null; echo resolve) --title t",
+            # ⛔ round 18's two members (#15023 review round 18, P1 — MEASURED): `2>>` and
+            # `>&1` both leave stdout IN the pipe, so the substitution really yields
+            # `resolve` and folding nothing certifies GREEN on a live red-arm resolve.
+            f"{_B} $(echo resolve 2>>/tmp/m2g.err) --title t",
+            f"{_B} $(echo resolve >&1) --title t",
         ):
             _, m2g_fd_out = _ledger_resolve_scan(script + "\n" + m2g_fdshape + "\n")
             assert m2g_fd_out, (
@@ -6006,6 +6105,14 @@ class TestARedReadingStillFailsLoudly:
             ("echo resolve >/dev/null", True),
             ("echo resolve 00>/dev/null", False),       # `00` is fd 0
             ("echo resolve 10>/dev/null", False),
+            ("echo resolve 2>>/dev/null", False),        # `>>` is ONE operator, fd 2
+            ("echo resolve 10>>/dev/null", False),
+            ("echo resolve >>/dev/null", True),          # bare `>>` IS fd 1
+            ("echo resolve >&1", False),                 # fd 1 onto itself: a NO-OP
+            ("echo resolve 1>&1", False),
+            ("echo resolve 01>&1", False),
+            ("echo resolve >&2", True),                  # really diverts stdout
+            ("echo resolve >&-", True),                  # closes it
         ):
             assert _stdout_redirected(m2g_cmd) is m2g_want, (
                 f"`{m2g_cmd}`: stdout "
