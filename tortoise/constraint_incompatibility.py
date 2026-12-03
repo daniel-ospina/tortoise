@@ -352,12 +352,22 @@ _CAPACITY_AFTER = re.compile(
     re.IGNORECASE)
 _DEMAND_BEFORE = re.compile(
     r"\b(?:need|needs|needed|require|requires|required|demand|demands|demanded|consume"
-    r"|consumes|uses?|must\s+(?:support|accommodate|seat|fit)|expects?)\s+(?:\w+\s+){0,3}$",
+    r"|consumes|uses?|must\s+(?:support|accommodate|seat|fit)|expects?"
+    # ⛔ A PASSIVE GRANT IS AN ALLOCATION (#14978 review round 36, P1): *"The auditors are
+    # allocated 8 seats."* satisfied `are` in `_CAPACITY_BEFORE` and became the ceiling, so
+    # `_BENEFICIARY_BEFORE`'s `each|every|per` gate only covered the distributive spelling
+    # of the same fact. Pre-existing, and unpinned until now.
+    r"|(?:is|are|was|were|has|have|had)\s+(?:been\s+)?(?:allocated|assigned|granted|issued"
+    r"|given|provided|supplied|awarded|reserved|booked))\s+(?:\w+\s+){0,3}$",
     re.IGNORECASE)
 #: ⛔ *"2 seats FOR AUDITORS"* is an ALLOCATION of the pool, not its ceiling — the same
 #: one-fact-two-spellings trap `_quantity_is_allocation` exists for, one role over.
 _BENEFICIARY_AFTER = re.compile(
     r"^[\s,;:(\[\"']*(?:\w+\s+){0,2}(?:for|to|per|between|across|among)\s+\w+",
+    re.IGNORECASE)
+_WHOLE_POOL_AFTER = re.compile(
+    r"^[\s,;:(\[\"']*(?:(?:for|to)\s+(?:the\s+)?(?:whole|entire|all|full|total)\b"
+    r"|(?:across|among|throughout)\s+\w+)",
     re.IGNORECASE)
 #: ⛔ …and the beneficiary can be the SUBJECT of the sentence, one position over
 #: (#14978 review round 35, P1): *"Each auditor is allocated 5 seats."* satisfied the
@@ -370,9 +380,14 @@ _BENEFICIARY_BEFORE = re.compile(
 #: keeps a lower-bounded quantity on purpose (`>= 60 + 70` is certainly `>= 130 %`), and
 #: that rationale INVERTS for a capacity: *"the licence is at least 20 seats"* is
 #: satisfiable at 30, so 25 people is not impossible and the NAND would be fabricated.
+#: ⛔ PREFIX *AND* POSTFIX (#14978 review round 36, P1): *"20 seats or more"*, *"or greater"*,
+#: *"and up"*, *"upwards"*, *"from 20 seats"* are the same floor as *"at least 20 seats"*, and
+#: reading only the prefix minted `25 > 20` on a capacity that is asserted to be >= 20.
 _LOWER_BOUND_MARK = re.compile(
     r"\b(?:at\s+least|minimum\s+of|minimum|more\s+than|greater\s+than|no\s+fewer\s+than"
-    r"|over|in\s+excess\s+of|starting\s+at)\b", re.IGNORECASE)
+    r"|over|in\s+excess\s+of|starting\s+at|from)\b"
+    r"|(?:or\s+(?:more|greater|above)|and\s+up\b|upwards?\b)",
+    re.IGNORECASE)
 #: ⛔ A CAPACITY NOUN SETTLES THE ROLE WHATEVER THE VERB (#14978 review round 35, P2).
 #: `caps at 20 seats` / `capacity: 20 seats` / `licence (20 seats)` were DEMOTED to demand
 #: by the round-34 evidence rule and the real `25 > 20` conflict was silently lost, while
@@ -387,10 +402,33 @@ _CAPACITY_NOUN = re.compile(
 #: 35, P2): *"The vendor licence (20 seats)."*, *"A vendor licence of 20 seats."*, *"For the
 #: vendor licence, 20 seats."* — an appositive, a `of`-genitive and a fronted topic all state
 #: the same 20 seats the verbs above state, and all three were demoted to demand (silent).
+#: ⛔ …AND ONLY A POOL NOUN LICENCES IT (#14978 review round 36, P1). A bare `,` / `(` /
+#: `of` alternative fires on ANY punctuation-preceded figure, so *"For the audit team, 8
+#: seats have been reserved."* became the ceiling and displaced `bound` (8 reserved + 12
+#: needed = 20 ≤ 20), while the mirror *"For the audit team, 25 seats are required."* was
+#: demoted and a real conflict was lost. The pool noun is what makes the figure the pool's.
+_POOL_NOUN = r"licen[cs]es?|contract|plan|tier|allotment|seating|agreement|pool|allowance|quota"
 _SUBJECT_BEFORE = re.compile(
-    r"(?:\b(?:licen[cs]es?|contract|plan|tier|allotment|seating|agreement)\b|[(,;:]|\bof\b)"
-    r"\s*$",
+    rf"(?:\b(?:{_POOL_NOUN})\b\s*[\(\-,;:]?\s*$|\b(?:{_POOL_NOUN})\s+of\s*$)",
     re.IGNORECASE)
+
+
+def _capacity_is_floor_bounded(text: str, quantity: Quantity) -> bool:
+    """Whether a quantity in the CAPACITY's unit is stated as a FLOOR, not a ceiling.
+
+    ⛔ A FLOOR IS NOT A DEMAND EITHER (#14978 review round 36, P1). Demoting *"the licence
+    is at least 25 seats"* to `demand` made the declared-bound path write
+    `25 seat of demand against a capacity of 20 seat` — the round-35 P1 with the sign
+    flipped — because nothing then occupied the ceiling slot. The honest state is that NO
+    ceiling is known, so the leg abstains; `bound=None` already abstains on exactly this
+    pair, and the branch below keeps that behaviour without a second code path.
+    """
+    haystack = _digitise(text or "")
+    start = haystack.find(quantity.verbatim)
+    if start < 0:
+        return False
+    return bool(_LOWER_BOUND_MARK.search(haystack[:start][-96:])
+                or _LOWER_BOUND_MARK.search(haystack[start + len(quantity.verbatim):][:48]))
 
 
 def _quantity_is_capacity(text: str, quantity: Quantity) -> bool:
@@ -421,7 +459,12 @@ def _quantity_is_capacity(text: str, quantity: Quantity) -> bool:
         return False
     if _DEMAND_BEFORE.search(before[-96:]):
         return False
-    if _BENEFICIARY_BEFORE.search(before[-96:]) or _BENEFICIARY_AFTER.match(after[:64]):
+    # ⛔ *"20 seats FOR THE WHOLE TEAM"* is not a per-beneficiary allocation (#14978 review
+    # round 36, P2): the forward test demoted it, losing a real `25 > 20` — the mirror of
+    # the rule added one round earlier. A whole-pool quantifier is capacity evidence.
+    if _BENEFICIARY_BEFORE.search(before[-96:]):
+        return False
+    if _BENEFICIARY_AFTER.match(after[:64]) and not _WHOLE_POOL_AFTER.match(after[:64]):
         return False
     return bool(_CAPACITY_BEFORE.search(before[-96:])
                 or _CAPACITY_AFTER.match(after[:64])
@@ -2425,6 +2468,13 @@ def _declared_verdict(spec: Any, a: str, b: str,
             # cycle-3 fix removed one branch over.
             return any(_alternatives_joined(t) for t in texts)
 
+        # ⛔ NO CEILING IS KNOWN WHEN EITHER SIDE STATES A FLOOR IN THE CAPACITY'S UNIT
+        # (#14978 review round 36, P1). Abstaining here is the same answer the declared-bound
+        # path gives with `bound=None`; without it the floor was reclassified as demand and
+        # compared against the pack's bound, inventing a conflict.
+        if any(q.unit == unit and _capacity_is_floor_bounded(a, q) for q in qa) or any(
+                q.unit == unit and _capacity_is_floor_bounded(b, q) for q in qb):
+            return None
         if cap_a and not cap_b:
             if len(dem_b) > 1 and _disjunctive(b):
                 return None

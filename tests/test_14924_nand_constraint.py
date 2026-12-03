@@ -3105,6 +3105,74 @@ class TestADisjunctionWithANonShareBranchIsAStatedLimit:
                           "instead.", "Sales takes 70% of the budget.") is None
 
 
+class TestTheTwelfthReviewRound:
+    """#14978 round-36 review — the round-35 rules' own licences, all five reproduced.
+
+    Every finding here was a spelling one delimiter, one word class or one position away
+    from a case the previous round pinned: the punctuation licence, the passive grant, the
+    postfix floor, the floor reclassified as demand, and the whole-pool quantifier."""
+
+    CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                         bound=20, unit="seat", capacity_by_unit={"seat": "person"})
+    DEMAND = "The team needs 25 people."
+
+    def test_punctuation_alone_does_not_make_a_figure_the_ceiling(self) -> None:
+        """P1 — a bare `,` / `(` / `of` alternative promoted ANY figure to the pool.
+
+        8 reserved + 12 needed = 20 ≤ 20, yet the 8 became the ceiling and displaced the
+        declared bound; and the mirror `25 seats are required` was demoted, losing a real
+        conflict. The pool NOUN is what licences the figure.
+        """
+        assert check_pair("For the audit team, 8 seats have been reserved.",
+                          "The team needs 12 people.", constraints=[self.CAP]) is None
+        assert check_pair("An allocation of 5 seats.",
+                          "The team needs 8 people.", constraints=[self.CAP]) is None
+        assert check_pair("For the audit team, 25 seats are required.",
+                          "The licence is 20 seats.", constraints=[self.CAP]) is not None
+
+    def test_a_passive_grant_is_an_allocation(self) -> None:
+        """P1 — `The auditors are allocated 8 seats` satisfied `are` and became the ceiling.
+
+        The round-35 fix keyed the distributive SUBJECT on `each|every|per` and left the
+        plural subject of the same sentence promoted (pre-existing, unpinned).
+        """
+        for grant in ("The auditors are allocated 8 seats.",
+                      "The auditors are assigned 8 seats.",
+                      "The audit team is granted 8 seats."):
+            assert check_pair(grant, "The team needs 12 people.",
+                              constraints=[self.CAP]) is None, grant
+
+    def test_a_postfix_floor_is_a_floor(self) -> None:
+        """P1 — `20 seats or more` read as the EXACT ceiling: 25 people is satisfiable."""
+        for capacity in ("The vendor licence is 20 seats or more.",
+                         "The vendor licence is 20 seats or greater.",
+                         "The vendor licence is 20 seats and up.",
+                         "The vendor licence is 20 seats upwards.",
+                         "The vendor licence is from 20 seats."):
+            assert check_pair(capacity, self.DEMAND, constraints=[self.CAP]) is None, capacity
+
+    def test_a_floor_in_the_capacity_unit_is_not_a_demand_either(self) -> None:
+        """P1 — demoting the floor made the declared-bound path invent the conflict.
+
+        `The licence is at least 25 seats` against a side stating no number wrote
+        `25 seat of demand against a capacity of 20 seat` — no ceiling is known, so the
+        leg abstains, exactly as it does with `bound=None`.
+        """
+        assert check_pair("The vendor licence is at least 25 seats.",
+                          "We rely on the vendor licence.", constraints=[self.CAP]) is None
+
+    def test_a_whole_pool_quantifier_is_not_a_partition_frame(self) -> None:
+        """P2 — `20 seats for the whole team` is still the ceiling."""
+        assert check_pair("The vendor licence is 20 seats for the whole team.",
+                          self.DEMAND, constraints=[self.CAP]) is not None
+        assert check_pair("The vendor licence allows 20 seats across the team.",
+                          self.DEMAND, constraints=[self.CAP]) is not None
+        # ⛔ and the per-beneficiary spelling that round 34 demoted stays demoted
+        assert check_pair("The vendor licence allows 2 seats for auditors.",
+                          "The vendor licence must support 5 people.",
+                          constraints=[self.CAP]) is None
+
+
 class TestTheEleventhReviewRound:
     """#14978 round-35 review — the round-34 fix's own blind spots, both directions.
 
