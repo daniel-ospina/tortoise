@@ -1023,18 +1023,29 @@ decision, vision, strategy, plan, goal, target, observation, hypothesis, humanAp
 
 ```text
 Project, WorkItem, Problem, tag, user, skill, tool, agent, workflow, agreement, standard, other,
-strategy, plan, goal, target    # commitment-state family (state-centric, 2026-08-12) — states that
+strategy, plan, goal, target,   # commitment-state family (state-centric, 2026-08-12) — states that
                                 # commitments produce; carry lifecycle + derived confidence
+indicator                       # a measured quantity — a DEFINITION, and the core kind that gives a
+                                # goal a measurement surface (#7860). It names what is measured
+                                # (unit, source, cadence, owner) and carries NO pass/fail: a reading
+                                # is a separate append-only `:Event`, and the verdict belongs to the
+                                # derived state, never to the definition. GENERAL, not dev-scoped —
+                                # the `dev` pack's DORA/DRIVE metrics are ONE family of indicators
+                                # and declare it as a subclass (`dev:doraMetric`). Owner ruled
+                                # `metric` ≡ `indicator`, so no `metric` kind exists (2026-10-11).
 ```
 
 > **Legacy extraction path (pinned, #2727):** the Phase-2 entity stage in
 > `tortoise/extractor.py` (`_OBJECT_KIND_VOCAB`) intentionally supports a
-> narrower 12-kind subset only — it omits the four commitment-state kinds
+> narrower 13-kind subset only — it omits the four commitment-state kinds
 > (`strategy`/`plan`/`goal`/`target`), which are extraction surfaces of
 > `extractor_v2.CORE_OBJECT_KEYS` (state-centric); `_intersect_object_kinds`
 > drops them from the prompt vocabulary and `_normalize_object_kind` collapses
 > any that still appear to `other`. The test
 > `test_legacy_extractor_vocab_is_a_documented_subset` pins exactly that gap.
+> **`indicator` is IN that 13-kind subset, not in the omission set** — #7860
+> promoted it to core and added it to the legacy vocabulary in the same change,
+> so the pinned omission set stays exactly the four commitment-state kinds.
 > **Problem family (2026-08-31):** `Problem` = a deviation between actual and desired
 > state (anchored in a core `standard`, SLO/target, or declared need). The problem-family
 > parent: packs subclass it (dev:`bug` — code deviates from expected behavior,
@@ -1210,7 +1221,7 @@ At query time, `expand_kind("Project")` returns `["Project", "dev:epic"]`. Queri
 
 | Parent | Core subclasses |
 |--------|-----------------|
-| Object | Project, WorkItem, Problem, tag, user, skill, tool, agent, workflow, agreement, standard, other, strategy, plan, goal, target |
+| Object | Project, WorkItem, Problem, tag, user, skill, tool, agent, workflow, agreement, standard, other, strategy, plan, goal, target, indicator |
 | Document | **Not a subclass** — a document is a `:Source` (§4.4). Its vocabulary is the `documentKind` genre axis over `sourceKind: document` (§5) |
 | Subject | organization, team, role, legalPerson, naturalPerson |
 
@@ -1414,6 +1425,73 @@ relations:
     toKind: dev:issue
     nearMisses: [related]
 ```
+
+#### The goal-measurement spine (`measuredBy` / `hasTarget`) — declared, never free text
+
+A goal's measurement surface is three core kinds and two **declared** predicates (#7860 step 1,
+epic #11934). The kinds are `goal`, `indicator` (§5) and `target`; the predicates are declared
+here as pack relation declarations, because a predicate that is only prose is a label a lane
+invents — and this repo has already paid for one of those (§3.9's `measures`).
+
+```yaml
+relations:
+  - predicate: measuredBy
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: core:goal
+    toKind: core:indicator
+    cardinality: many_to_many
+    nearMisses: [related, targets]
+  - predicate: hasTarget          # the goal the target serves
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: core:goal
+    toKind: core:target
+    cardinality: one_to_many
+    nearMisses: [related, targets]
+  - predicate: hasTarget          # the indicator the target is measured against
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: core:indicator
+    toKind: core:target
+    cardinality: one_to_many
+    nearMisses: [related, targets]
+```
+
+⛔ **Never `measures`** — §3.9 records it as a name a lane invented when it could not find a
+declared predicate — and **never `targets`** — `product-strategy` already declares it for
+product → customerSegment, so reusing it here would give one word two meanings (#7860 **D7**).
+
+**A target is linked to BOTH its goal and its indicator**, which is why `hasTarget` carries two
+rows. One indicator can feed more than one target and some indicators have none (D4 — SRE's
+*"one SLI can feed more than one SLO … two marks on the same ruler"*), so the indicator row is
+`one_to_many` and nothing requires a target to exist.
+
+**`mechanism: IMPL` is the declaration's CARRIAGE, not a claim that a reading moves a goal's
+belief.** A pack relation with `fromKind`/`toKind` must name `IMPL` or `NAND`
+(`pack_registry._validate`), so the mechanism here is the `op_type` a caller would pass to
+`create_operator` — exactly the `ownedBy` precedent (§8's `ownedBy` row declares no mechanism of
+its own, and the relation resolves to its structural path). What actually moves a goal's belief is
+the **derived judgement** (§6: a `statement` Point, `claimClass: 'derived'`, wired `IMPL` into the
+goal, #11822), and the reading→indicator edge needs no new predicate at all —
+`(Event)-[:aboutObject]->(Object)` already exists. So **D7's neutrality requirement holds**: a
+reading reaches a goal through the judgement, never through these definitional links.
+
+**`semantics: addresses` — why an IMPL meaning at all.** `addresses` is §8's weakest IMPL row
+(*"aimed at / applies to — scope. A one-way link carries weak confidence"*), which is the honest
+reading: an indicator or target *existing* is weak evidence that the goal is a real commitment,
+while a reading carries no belief along the link. This is the same reading `dev` already records
+for `dev:epic --addresses--> core:goal`.
+
+**Where the declaration lives, and the residual.** The three rows are declared in
+`packs/dev/manifest.yaml` beside the commitment spine, because there is no
+`packs/core/manifest.yaml` and `dev` is already the home of the `core:goal` endpoint relations;
+`product-strategy` (the pack a non-engineering goal would use) declares `depends_on: [dev]`, so
+every deployment that can hold a product goal reaches the predicates. ⚠️ **Stated residual, not
+hidden:** a deployment carrying neither `dev` nor a pack that depends on it — e.g. `agent-ops` or
+`project-management`, both `depends_on: []` — still has the core `indicator` kind but not the
+declared predicates. Closing that needs a core-relations surface, which does not exist and is out
+of this change's scope.
 
 ---
 

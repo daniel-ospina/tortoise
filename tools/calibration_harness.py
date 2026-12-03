@@ -210,7 +210,7 @@ VOCAB = CORE_VOCAB | {
          "product-strategy:requirement", "product-strategy:architecture",
          "dev:epic", "dev:issue", "dev:code", "dev:api", "dev:database",
          "dev:software", "dev:infrastructure",
-         "dev:indicator", "marketing:campaign", "marketing:content",
+         "dev:doraMetric", "marketing:campaign", "marketing:content",
          "marketing:channel", "marketing:audience", "marketing:keyword",
          "marketing:competitorContent", "pm:issue", "pm:sprint",
          "pm:kanbanBoard", "pm:card"}
