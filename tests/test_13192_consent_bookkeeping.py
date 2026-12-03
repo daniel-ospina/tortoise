@@ -1398,7 +1398,7 @@ def _comment_start(ln: str, mid_word_before: bool = False) -> tuple[bool, int | 
     return True, None
 
 
-def _word_state_at_end(ln: str) -> bool:
+def _word_state_at_end(ln: str, mid_word_before: bool = False) -> bool:
     r"""Does `ln` END inside a bash WORD? — the carried state for a `\`+newline join.
 
     ⛔ THE LAST CHARACTER IS NOT THE WORD STATE (#15067 review round 43, P0/A — MEASURED,
@@ -1416,13 +1416,20 @@ def _word_state_at_end(ln: str) -> bool:
     the word, separators end it, and an UNREADABLE line (an open quote, say) counts as
     CONTINUING — the direction that keeps text the scan might need.
     """
-    _readable, _cut = _comment_start(ln)
+    # ⛔ THE CARRY MUST CROSS A PIECE THAT CONTRIBUTES NO TEXT (#15067 review round 44, P1/A
+    # — MEASURED, end-to-end). A piece like a bare `\` or `# comment\` re-lexes to nothing,
+    # so starting from `mid = False` DISCARDED the incoming state; the next piece's `#` was
+    # then cut as a comment and the enumeration lost the line:
+    #     : a\  /  \  /  #x ; … resolve …        -> joined text `: a` ONLY
+    # `outside == []` GREEN, the RC=1 run's stub receiving `resolve --title t --why REDARM`,
+    # and the whole suite `181 passed`. `mid_word_before` is threaded from the caller.
+    _readable, _cut = _comment_start(ln, mid_word_before)
     if not _readable:
         return True                 # an open quote / unsegmentable construct: keep, do not cut
     if _cut is not None:
         ln = ln[:_cut]
     _i, _n = 0, len(ln)
-    _mid = False
+    _mid = mid_word_before
     stack: list[str] = []
     while _i < _n:
         ch = ln[_i]
@@ -1507,8 +1514,8 @@ def _continuation_piece(ln: str, mid_word_before: bool = False) -> tuple[str, bo
         # mid-word although bash joins to `: a ` — a boundary — and a following column-0
         # comment was then KEPT as code: a measured false BLOCK on a resolved RED arm.
         _body = code[:-1]
-        return _body, True, _word_state_at_end(_body)
-    return code, False, _word_state_at_end(code)
+        return _body, True, _word_state_at_end(_body, mid_word_before)
+    return code, False, _word_state_at_end(code, mid_word_before)
 
 
 def _strip_trailing_comment(ln: str, mid_word_before: bool = False) -> str:
@@ -10220,6 +10227,19 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         # `179 passed`).
         assert _continuation_piece("  : a\\ \\")[2] is True, (
             "an escaped space is a QUOTED space: the word continues")
+        # ⛔ AND THE CARRY CROSSES A PIECE THAT CONTRIBUTES NO TEXT (#15067 review round 44,
+        # P1/A — MEASURED, end-to-end). Re-lexing such a piece from `mid = False` DISCARDED
+        # the incoming state, so `: a\` / `\` / `#x ; … resolve …` joined to `: a` alone —
+        # `outside == []` GREEN, the RC=1 run's stub receiving `resolve --title t --why
+        # REDARM`, and `181 passed`.
+        assert _continuation_piece("\\", True)[2] is True, (
+            "a bare continuation backslash contributes no text: the word state must be "
+            "CARRIED, not reset")
+        assert _continuation_piece("# comment\\", True)[2] is True, (
+            "a comment piece inside a word-join contributes no text either")
+        _joined = _step_logical_lines((": a\\", "\\", "#x ; resolve --title t"))
+        assert len(_joined) == 1 and "resolve --title t" in _joined[0][1], (
+            f"the joined logical line lost the resolve: {_joined!r}")
         assert _continuation_piece('  echo "a \\')[2] is True, (
             "the piece ends INSIDE an open quote: the word continues")
         assert _continuation_piece("  : a \\")[2] is False, (
@@ -10250,6 +10270,11 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         checked-in step has no `case` inside `$( … )` (measured: 0 lines).
         """
         _line = "  : $(case q in x) echo ;; esac)#tag ; echo MARK"
+        # ⛔ `case` IS MATCHED AS A WORD, NOT AS A SUBSTRING (#15067 review round 44, P3/B —
+        # MEASURED: dropping `not mid` made these three REFUSED, and no row noticed).
+        for _ok in (": $(1case) #zz ; echo HIT", ": $(x=case) #zz", ": $(=case) #zz"):
+            assert _comment_start(_ok)[0] is True, (
+                f"a `case` inside a longer WORD is not a `case` keyword: {_ok!r}")
         assert _comment_start(_line) == (False, None), (
             "a `case` inside a substitution must be refused, not counted")
         assert _bash_code_text(_line) is None, (
