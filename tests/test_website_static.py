@@ -19199,7 +19199,19 @@ _REACH_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
 
 # Characters a bash WORD can begin after: a `#` right after one of these starts
 # a comment, while the `#` in `$#`, `${X#pat}` or `X=#v` does not.
-_REACH_WORD_START = set(" \t\n;|&(){}<>")
+#
+# ⛔ `{` and `}` are NOT in this set, and that is load-bearing. Bash's manual
+# (3.1.3 Comments, and the Metacharacter definition) makes a word begin at the
+# line start, after unquoted whitespace, or after an OPERATOR — and a
+# metacharacter is one of `| & ; ( ) < >`. Braces are neither, so `{#x}` is a
+# single literal word: `bash -c 'echo {#x}; echo AFTER'` prints `{#x}` AND
+# `AFTER`. Listing the braces here stripped the rest of the line at that `#` and
+# reported no disarm for `echo {#x}; exit 0` (measured), so the pin read the
+# step as REACHABLE while bash had already left it — the fail-OPEN direction
+# this class exists to close. `${X}#y` is the same shape (a `#` after an
+# expansion's closing brace is text), which is why the brace is wrong in BOTH
+# positions rather than merely unnecessary.
+_REACH_WORD_START = set(" \t\n;|&()<>")
 # The characters shlex's `punctuation_chars` groups into RUNS (`));`, `((`).
 _REACH_PUNCTUATION = ";&|()"
 _REACH_PUNCTUATION_PAIRS = {";;", "&&", "||"}
@@ -19366,6 +19378,40 @@ def _reach_constant_true(tokens: list[str]) -> bool:
     return tokens in (["true"], [":"])
 
 
+def _reach_constant_false(tokens: list[str]) -> bool:
+    """True for the operand that makes `||` unconditional: the literal `false`.
+
+    `A && exit 0` runs the exit only if `A` SUCCEEDS and `A || exit 0` only if it
+    FAILS, so neither is unconditional unless the left operand is a constant:
+    `true && exit 0` and `false || exit 0` always reach the exit, while
+    `false && exit 0` and `[ -z "$X" ] || exit 1` never do so on a correct run.
+    Grading the non-constant forms was a measured false RED: it told a
+    maintainer to delete the `cmd || exit 1` guard this file's own steps write,
+    and the rationale for never grading a `then` body ("bash runs it only if a
+    condition holds") applies to a short-circuit operand verbatim.
+    """
+    return tokens in (["false"],)
+
+
+def _reach_next_statement_unconditional(
+        previous: list[str], separator: str) -> bool:
+    """Whether the statement AFTER `separator` runs on every path.
+
+    `;`, `;;` and `&` run the next statement whatever the previous one did. The
+    short-circuit operators do not: they run it for ONE outcome of the previous
+    statement, which is unconditional only when that outcome is fixed by a
+    literal. This is the boundary the walk already draws for a `then` arm,
+    applied to `&&`/`||`: it keeps both shapes the controls pin (`false || exit
+    0`, `true && exit 0`) while un-grading the fail-closed guards
+    (`[ -z "$X" ] || exit 1`).
+    """
+    if separator == "&&":
+        return _reach_constant_true(previous)
+    if separator == "||":
+        return _reach_constant_false(previous)
+    return True
+
+
 def _reach_statement_disarms(tokens: list[str]) -> bool:
     """True when this one STATEMENT starts with `exit`/`break`.
 
@@ -19486,6 +19532,15 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
        0; fi` and `while true; do exit 0; done` as a step's first statement left
        the pin GREEN (the `if`/`while` prefix made the segment not start at
        `exit`), so a one-line edit still killed the step.
+    5. **A `&&`/`||` operand only when the LEFT side fixes the outcome**, i.e. a
+       literal: `true && exit 0` and `false || exit 0` always reach the exit and
+       are graded, while `false && exit 0` and `[ -z "$X" ] || exit 1` never do
+       on a correct run and are NOT. Grading every right-hand side was a
+       measured false RED — it flagged the `cmd || exit 1` fail-closed guard this
+       file's own steps write, and prescribed deleting it. This is the same rule
+       already applied to a `then` arm (item 2), extended to the short-circuit
+       operators; `;`, `;;` and `&` keep grading the next statement
+       unconditionally, which is what bash does.
 
     Out of scope, stated plainly — a static token walk is not a shell:
 
@@ -19499,9 +19554,16 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
       since nothing in those bodies can skip the next one). This one is LIVE on
       the real poll step, not hypothetical: measured at this head, an `exit 0`
       inserted after the loop body's first `curl` gives `[]` — the poll can no
-      longer complete while the pin stays green. Grading every statement of a
-      loop body would instead false-RED on a genuinely conditional arm (the
-      preflight body's `break`/`sleep` arms), so this stays declared;
+      longer complete while the pin stays green. It STAYS declared, and the
+      reason is NOT a false RED: grading every statement of a loop body does not
+      red either real pin (measured — the preflight's `break`/`sleep` arms are
+      `then` bodies, already ungraded by item 2, so a wider `do` scope leaves
+      both pins green and only the synthetic residual row below disagrees). It
+      stays declared because a `break` written as a loop body's SECOND statement
+      is a legitimate shape (`while read -r line; do … ; break; done` is a
+      single-iteration loop), so grading every statement would trade this gap for
+      a false RED on correct shell — and the live shape is backstopped by
+      `#14999`'s driven class, which reds it (measured);
     - a `#` inside a `$( … )` or `${ … }` span is kept as TEXT rather than read
       as a comment: bash's word-start rule is applied outside those spans only.
       `exit 0` in such a span cannot end the step anyway (it runs in a
@@ -19544,6 +19606,11 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
     pending: dict | None = None
     stmt: list[str] = []
     stmt_graded = False
+    # Whether THIS statement is reached on every path. Set by the separator that
+    # ENDED the previous one (`_reach_next_statement_unconditional`), so a
+    # short-circuit with a non-constant operand marks its right-hand side
+    # conditional rather than unconditional.
+    stmt_unconditional = True
     stmt_line = 0
     disarms: dict[tuple[int, str], None] = {}
 
@@ -19551,7 +19618,8 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
 
     def finish() -> None:
         nonlocal stmt, last_head
-        if stmt and stmt_graded and _reach_statement_disarms(stmt):
+        if (stmt and stmt_graded and stmt_unconditional
+                and _reach_statement_disarms(stmt)):
             disarms[(lines[stmt_line][0], lines[stmt_line][1])] = None
         if stmt:
             # Kept so `die()` written on its own line, with its `{ … }` starting
@@ -19567,7 +19635,10 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
     for line_idx in range(k):
         for token in _reach_tokens(lines[line_idx][1]):
             if token in _REACH_SEGMENT_SEPARATORS:
+                previous = list(stmt)
                 finish()
+                stmt_unconditional = _reach_next_statement_unconditional(
+                    previous, token)
                 continue
             if token == "elif" or token == "else":
                 # Same depth as the `if` it belongs to, so replace its arm
@@ -19640,7 +19711,9 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                         and re.fullmatch(name_like, head[1]) is not None))
                 stack.append(_ReachBlock("definition" if function_head else "group",
                                          not function_head,
-                                         _reach_graded_here(stack) and not function_head,
+                                         _reach_graded_here(stack)
+                                         and not function_head
+                                         and stmt_unconditional,
                                          all_statements=not function_head))
                 continue
             if token == "in" and pending is not None and pending["case"]:
@@ -19711,9 +19784,10 @@ class TestGatedStepsAreReachable:
     that reads as conditional still killed the step).
 
     Measured, mutants applied to `.github/workflows/deploy-pages.yml` in scratch
-    worktrees of the merge base `origin/main` 2f1a3dd52e3 (259 pins — the branch's
+    worktrees of the main this was FIRST measured on (`2f1a3dd52e3`, 259 collected
+    — it is NOT the merge base at this head, which is `bfbea512f5`); the branch's
     first commit `e3ad63bd7e5` is its child and already carries the two new
-    pins): `exit 0` right after the marker check's `fi`, and `exit 0` as the poll
+    pins: `exit 0` right after the marker check's `fi`, and `exit 0` as the poll
     step's first statement, each gave **259 passed, zero red** — the gap this
     class closes.
 
@@ -19833,6 +19907,13 @@ class TestGatedStepsAreReachable:
                 "echo ${#arr[@]}; exit 0",
                 "HOP_LOC=${HOP#*/}; exit 0",
                 "x=$((8#17)); exit 0",
+                # A `#` right after `{`/`}` is TEXT too: braces are neither
+                # metacharacters nor operators, so no bash WORD begins there
+                # (`bash -c 'echo {#x}; echo AFTER'` prints both). Listing the
+                # braces as word starts stripped the rest of the line and read
+                # a dead step as reachable — measured on the previous head.
+                "echo {#x}; exit 0",
+                "X=1; echo ${X}#y; exit 0",
                 'HOP_CODE="${HOP%% *}"; exit 0',   # control: caught before
         ):
             disarms = self._reach_disarms(before)
@@ -19890,13 +19971,17 @@ class TestGatedStepsAreReachable:
     def test_a_conditional_arm_is_never_graded(self):
         """A legitimate fail-closed arm runs only if its condition holds.
 
-        All three bodies are correct, fail-closed guards placed above the
-        anchor. Grading any of them is a false RED whose only remedies are
-        "delete the guard" or "make it conditional" — already true of each.
-        Measured on the previous revision: the two `exit 1` arms were listed as
-        disarms (the `then` body was treated as first-pass-unconditional and the
-        depth counter dropped its leading `fi`), and the retry loop reded the
-        moment its inline `…; then break; fi` was reformatted onto its own line.
+        Every body here is a correct, fail-closed guard placed above the anchor.
+        Grading any of them is a false RED whose only remedies are "delete the
+        guard" or "make it conditional" — already true of each. Measured on an
+        earlier revision: the two `exit 1` arms were listed as disarms (the
+        `then` body was treated as first-pass-unconditional and the depth
+        counter dropped its leading `fi`), and the retry loop redded the moment
+        its inline `…; then break; fi` was reformatted onto its own line. The
+        short-circuit rows were the NEXT measured false RED: `A && exit` runs
+        the exit only if `A` succeeds and `A || exit` only if it fails, so a
+        non-literal left side is conditional exactly like a `then` arm — the
+        `cmd || exit 1` idiom this file's own steps write was being graded.
         """
         for before in (
                 'if [ -z "$CANONICAL_PRODUCT_URL" ]; then\n  exit 1\nfi',
@@ -19907,6 +19992,16 @@ class TestGatedStepsAreReachable:
                 '  fi\n'
                 '  sleep 5\n'
                 'done',
+                # A short-circuit's right-hand side runs only for ONE outcome of
+                # its left side. A literal fixes that outcome (`true &&`,
+                # `false ||`) and stays graded in the control below; anything
+                # else is the `cmd || exit 1` fail-closed idiom and must NOT be
+                # graded, or the pin tells a maintainer to delete a correct guard.
+                "false && exit 0",
+                '[ -z "$CANONICAL_PRODUCT_URL" ] || exit 1',
+                'command -v jq >/dev/null || exit 1',
+                'false && { exit 0; }',
+                '[ -z "$CANONICAL_PRODUCT_URL" ] || { exit 1; }',
         ):
             assert not self._reach_disarms(before), (
                 f"{before!r} is a CONDITIONAL early-out above the anchor, so it "
