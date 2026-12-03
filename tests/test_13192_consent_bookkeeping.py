@@ -304,18 +304,37 @@ _GREEN_ARM_GUARDS = (
 #: correctly and a red-arm resolve after it is still `outside`). At THIS head both pins pass
 #: on that spelling, MEASURED, so the limit is GONE rather than re-worded — a declared gap
 #: that no longer exists is the same defect as an undeclared one.
+#: ⛔ AND SO ARE `test` / `[[ … ]]` / `-eq` — the three semantics-free respellings bash cannot
+#: observe, which red 67 pins EACH until round 19 normalised them (#15023 review round 19,
+#: P2/B — MEASURED). They are GRADED by row (u), not merely tolerated by this note.
 def _is_green_arm_guard(line: str) -> bool:
     """Is this line the step's `RC == 0` guard, under any semantics-free spelling?
 
     Tolerated, each MEASURED at 106 passed while the literal `startswith` red 67 pins:
     `… ];then` (a deleted space), `[   "${RC:-}"   ==   "0"   ]` (wide spacing, `==`), an
-    UNQUOTED `0`, a SWAPPED operand order, and `then` on its own line. ⛔ SINGLE QUOTES are
+    UNQUOTED `0`, a SWAPPED operand order, `then` on its own line, and — since round 19 —
+    the three SEMANTICS-FREE respellings a maintainer might reach for: `test …` for `[ … ]`,
+    `[[ … ]]` for `[ … ]`, and `-eq` for `=`. ⛔ THOSE THREE RED 67 PINS EACH BEFORE THIS
+    NORMALISATION (#15023 review round 19, P2/B — MEASURED: `67 failed / 39 passed` per
+    spelling, every failure "the green arm's gate unrecognisable", while bash cannot observe
+    the edit). ⛔ SINGLE QUOTES are
     NOT tolerated and must not be listed here: `'${RC:-}'` suppresses expansion, so bash
     compares the literal to `0` and the green arm never runs — a BEHAVIOUR change, where this
     predicate deliberately refuses only spellings bash cannot observe.
     """
     _sq = re.sub(r"\s+", "", line.split("#", 1)[0])
     _sq = _sq.replace('"', "").replace("'", "")
+    # ⛔ SEMANTICS-FREE RESPELLINGS ARE NORMALISED, NOT REFUSED (#15023 review round 19,
+    # P2/B — MEASURED). See the docstring: each of these three red 67 pins before.
+    _sq = _sq.replace("[[", "[").replace("]]", "]").replace("-eq", "=")
+    # `test …` is `[ … ]` to bash, but the squeezed form has no `[` and no closing `]`, so
+    # both are supplied — the predicate compares against the bracketed bases below.
+    _sq = _sq.replace("iftest", "if[")
+    if _sq.startswith("if[") and "]" not in _sq:
+        _head_, _sep_, _tail_ = _sq.partition(";")
+        _sq = _head_ + "]" + _sep_ + _tail_
+    _sq = re.sub(r"\[x(?=\$)", "[", _sq)       # the `[ "x${V}" = "x0" ]` idiom
+    _sq = re.sub(r"=x0(?=[\];]|$)", "=0", _sq)
     for _base in _GREEN_ARM_GUARDS:
         _head = _base[: -len("then")]
         # `then` may be written on the NEXT line (`if [ … ]; ` then `then`), which bash
@@ -1525,8 +1544,15 @@ def _printf_template(fmt: str, operands: list[str]) -> str | None:
     return fields[0] if fields else None
 
 
-def _split_commands(body: str) -> list[str]:
-    """Split a substitution body into commands at UNQUOTED `;`, `|`, `&` and newline."""
+def _split_commands(body: str, keep_pipes: bool = False) -> list[str]:
+    """Split a substitution body into commands at UNQUOTED `;`, `|`, `&` and newline.
+
+    `keep_pipes=True` splits at `;`, `&` and newline but NOT at a single `|`, so the pieces
+    are STATEMENTS (each of which may be a pipeline) rather than stages — what
+    `_first_word_of` needs, because a pipeline's output is its LAST stage's and treating the
+    stages as sequential commands hides a later `echo resolve` (#15023 review round 19, A1).
+    `||` is still one separator in both modes.
+    """
     parts: list[str] = []
     cur: list[str] = []
     quote = None
@@ -1564,7 +1590,7 @@ def _split_commands(body: str) -> list[str]:
             # and read GREEN while bash passed `resolve`. `&>`/`&>>` redirect BOTH streams
             # in one operator; only a BARE `&` (and `&&`) separates commands.
             cur.append(ch)
-        elif ch in ";|&\n":
+        elif ch in ";|&\n" and not (keep_pipes and ch == "|" and not body.startswith("||", i)):
             parts.append("".join(cur))
             cur = []
             if i + 1 < len(body) and body[i + 1] == ch:
@@ -1574,6 +1600,45 @@ def _split_commands(body: str) -> list[str]:
         i += 1
     parts.append("".join(cur))
     return parts
+
+
+def _pipeline_stages(stmt: str) -> list[str]:
+    """Split ONE statement into its pipeline stages at UNQUOTED single `|` (not `||`).
+
+    ⛔ A PIPELINE'S OUTPUT IS ITS LAST STAGE'S STDOUT (#15023 review round 19, P1/A —
+    MEASURED). `_split_commands` treated `a | b` as two SEQUENTIAL commands, so
+    `_first_word_of` prepended the FIRST stage's word — the one whose output goes into the
+    pipe, not into the substitution — and `$(echo hi | cat >/dev/null; echo resolve)` folded
+    `hi`, occupying the verb position and hiding the live `echo resolve`. The pin read GREEN
+    while a recording stub received `ARG1=[resolve]`, and the whole family was invisible to
+    the full suite: `| awk 1 >/dev/null`, `| sed -n 1p >/dev/null`, `| grep -q .`.
+    """
+    stages: list[str] = []
+    cur: list[str] = []
+    quote = None
+    i = 0
+    while i < len(stmt):
+        ch = stmt[i]
+        if quote:
+            cur.append(ch)
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+            cur.append(ch)
+        elif ch == "\\":
+            cur.append(ch)
+            if i + 1 < len(stmt):
+                i += 1
+                cur.append(stmt[i])
+        elif ch == "|" and not stmt.startswith("||", i) and not (i and stmt[i - 1] == "|"):
+            stages.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    stages.append("".join(cur))
+    return [s for s in stages if s.strip()] or [""]
 
 
 def _stdout_redirected(cmd: str) -> bool:
@@ -1709,31 +1774,48 @@ def _first_word_of(body: str, env: dict[str, str] | None = None) -> str | None:
     covered while the code did not cover it — see `_stdout_redirected`, which decides it
     from the command's own fd-1 redirect rather than from the word it happens to return.
     """
-    for cmd in _split_commands(body):
-        # ⛔ A COMMAND THAT REDIRECTS ITS OWN STDOUT CONTRIBUTES NOTHING (#15023 review
-        # round 16, P1 — MEASURED). Checked BEFORE the emitter, because `_emitted_word`
-        # answers "which word would this command print", and the answer does not matter when
-        # the output never reaches the substitution: `echo hi >/dev/null` prints `hi` into a
-        # file, and folding it prepends a word bash never passes, which then occupies the
-        # VERB position and hides the real one in a later command.
-        if _stdout_redirected(cmd):
+    for stmt in _split_commands(body, keep_pipes=True):
+        # ⛔ A STATEMENT'S WORD IS ITS LAST STAGE'S, AND A REDIRECTED LAST STAGE EMITS NOTHING
+        # (#15023 review round 19, P1/A — MEASURED). The stages of `a | b` are not sequential
+        # commands: bash captures the LAST stage's stdout, so when that stage is redirected the
+        # whole pipeline contributes nothing and the live `echo resolve` behind it is the verb.
+        # Earlier stages are still consulted as a FALLBACK when the last is undecidable, which
+        # is what keeps `$(echo resolve | cat)` RED.
+        _stages = _pipeline_stages(stmt)
+        if _stdout_redirected(_stages[-1]):
             continue
-        # ⛔ THE BINDINGS MUST BE FORWARDED (#15023 review, P1 — MEASURED at `c5f70841a7c64`).
-        # `env` was accepted here and never used, so this fallback classified the emitter
-        # WITHOUT the step's bindings: `$(echo "$v"; echo hi)` discarded `echo "$v"` as "a
-        # possible option" and prepended `hi` — a word from a LATER command — while bash
-        # really passed `resolve` as `$1` (recording stub: `resolve hi --title x`).
-        word = _emitted_word(cmd, env)
-        if word is None:
-            continue
-        bare = _unquoted(word)
-        # ⛔ A REDIRECT TOKEN IS NOT A WORD BASH PASSES, WHATEVER ITS FD (#15023 review round
-        # 18, P1 — MEASURED). The guard was `bare[:1] in "<>"`, so `2>/dev/null` and `2>&1`
-        # — which `_emitted_word` used to return as the emitted word — went through and
-        # occupied verb position.
-        if bare == "" or _REDIRECT_OP_RE.match(bare):
-            continue
-        return word
+        # ⛔ THE EARLIER-STAGE FALLBACK IS FOR A PASS-THROUGH TAIL ONLY (#15023 review round
+        # 19, P1/A — MEASURED). `$(echo resolve | cat)` must stay RED, so `cat` has to hand the
+        # earlier word up; but a tail that CONSUMES or TRANSFORMS what it reads emits none of
+        # it — `printf %s hi | grep -q .` prints nothing at all, and falling back to `hi` put
+        # a word in verb position that bash never passes, hiding the live `echo resolve` after
+        # it (`outside=[]` while a stub received `ARG1=[resolve]`). For any other tail the
+        # pipeline simply contributes no word, and a later statement decides the verb.
+        _tail = (_unquoted(_stages[-1].split() [0] if _stages[-1].split() else "").rsplit("/", 1)[-1])
+        _cands = [_stages[-1], *reversed(_stages[:-1])] if _tail == "cat" else [_stages[-1]]
+        for cmd in _cands:
+            # ⛔ A STAGE THAT REDIRECTS ITS OWN STDOUT CONTRIBUTES NOTHING (#15023 review
+            # round 16, P1 — MEASURED). Checked BEFORE the emitter, because `_emitted_word`
+            # answers "which word would this command print", and the answer does not matter
+            # when the output never reaches the substitution.
+            if _stdout_redirected(cmd):
+                continue
+            # ⛔ THE BINDINGS MUST BE FORWARDED (#15023 review, P1 — MEASURED at
+            # `c5f70841a7c64`). `env` was accepted here and never used, so this fallback
+            # classified the emitter WITHOUT the step's bindings: `$(echo "$v"; echo hi)`
+            # discarded `echo "$v"` as "a possible option" and prepended `hi` — a word from
+            # a LATER command — while bash really passed `resolve` as `$1`.
+            word = _emitted_word(cmd, env)
+            if word is None:
+                continue
+            bare = _unquoted(word)
+            # ⛔ A REDIRECT TOKEN IS NOT A WORD BASH PASSES, WHATEVER ITS FD (#15023 review
+            # round 18, P1 — MEASURED). The guard was `bare[:1] in "<>"`, so `2>/dev/null`
+            # and `2>&1` — which `_emitted_word` used to return as the emitted word — went
+            # through and occupied verb position.
+            if bare == "" or _REDIRECT_OP_RE.match(bare):
+                continue
+            return word
     return None
 
 
@@ -2265,6 +2347,16 @@ def _is_ledger_resolve(norm: str, env: dict[str, str] | None = None) -> bool:
 
         read -r v <<< resolve    ·  printf -v v resolve  ·  arrays (`a=(resolve)`, `${a[0]}`)
         set -- resolve; … "$1"   ·  `for v in resolve` loop variance
+        `$(<cmd> <<< resolve)` — a HERE-STRING fed to a command inside a substitution
+        (`$(cat <<< resolve)` hands `resolve` to `$1`)  ·  `{resolve,}` BRACE EXPANSION
+        (`{resolve,}` is the word `resolve` to bash)
+
+        ⛔ THE LAST TWO ARRIVED THROUGH A FRESH-CONTEXT REVIEW OF THIS HEAD (#15023 review
+        round 19, P2/A — MEASURED: pin GREEN, recording stub `ARGC=3 [resolve] [--title] [t]`,
+        full suite `0 failed / 106 passed`). They are DECLARED rather than closed: a here-string
+        emitter needs the same lexer pass as a redirection target, and brace expansion is a
+        word-level rewriter — the same scope-increase argument as `printf -v` / `set --` above.
+        An undeclared false PASS would be category A; declared, it is the accepted B class.
         ⛔ A HELPER THAT FORWARDS ITS OWN ARGUMENTS (`f() { bash … "$@"; }` + `f resolve`),
         and a HELPER WHOSE BODY READS A STEP-LEVEL BINDING rather than one bound inside
         it. BOTH MEASURED GREEN with the substrate really called (#15023 review round 13,
@@ -7036,11 +7128,24 @@ class TestARedReadingStillFailsLoudly:
             'if [   "${RC:-}"   ==   "0"   ]; then',
             'if [ "${RC:-}" = 0 ]; then',
             'if [ "0" = "${RC:-}" ]; then',
+            # ⛔ THE THREE SEMANTICS-FREE RESPELLINGS A MAINTAINER MIGHT REACH FOR (#15023
+            # review round 19, P2/B — MEASURED: `67 failed / 39 passed` per spelling before
+            # the normalisation in `_is_green_arm_guard`, every failure "the green arm's gate
+            # unrecognisable", while bash cannot observe the edit). Graded HERE so a revert
+            # of the normalisation reds this row instead of silently over-blocking again.
+            'if test "${RC:-}" = "0"; then',
+            'if [[ "${RC:-}" == "0" ]]; then',
+            'if [ "${RC:-}" -eq 0 ]; then',
+            'if [ "x${RC:-}" = "x0" ]; then',
         ):
             _rl = list(_src_lines)
             _rl[_guard_at] = f"{_guard_indent}{respelt}\n"
             assert _rl[_guard_at].strip() == respelt, (
                 f"the guard respelling was not applied, so this row grades nothing: {respelt!r}")
+            assert _is_green_arm_guard(_rl[_guard_at]), (
+                "the predicate does not RECOGNISE a semantics-free respelling of the guard, so "
+                "every spelling-specific pin reds on an edit bash cannot observe — this is "
+                f"the 67-failed over-block of round 19: {respelt!r}")
             assert _green_arm_line_span(_rl) == _pristine_span, (
                 "a SEMANTICS-FREE respelling of the green arm's guard moved its derived span "
                 f"— bash cannot observe this edit: {respelt!r}. Got "
@@ -7197,6 +7302,22 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         'x_probe=$(echo hi && bash .github/scripts/auto-file-issue.sh resolve --title t)',
         'x_probe=$(echo hi || bash .github/scripts/auto-file-issue.sh resolve --title t)',
         'x_probe=$(echo hi | bash .github/scripts/auto-file-issue.sh resolve --title t)',
+        # ⛔ A PIPELINE STAGE IS NOT A SEQUENTIAL COMMAND (#15023 review round 19, P1/A —
+        # MEASURED). `_split_commands` split at `|`, so `_first_word_of` prepended the FIRST
+        # stage's word — the one whose output goes into the PIPE, not into the substitution —
+        # and a redirected TAIL emitted nothing while its word still occupied the verb
+        # position, hiding the live resolve behind it. All five read GREEN while a recording
+        # stub received `ARG1=[resolve]`, and the whole family was invisible to this class:
+        # `0 failed / 106 passed` on the full suite with each mutant on the RED arm. bash
+        # captures the LAST stage's stdout, so a redirected tail means the pipeline
+        # contributes nothing and a non-pass-through tail (`grep -q`, `logger`) emits none of
+        # what it reads.
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | cat >/dev/null; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | awk 1 >/dev/null; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | sed -n 1p >/dev/null; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(printf %s hi | grep -q .; echo resolve)" --title t',
+        'v_probe=$(echo hi | cat >/dev/null; echo resolve); '
+        'bash .github/scripts/auto-file-issue.sh "$v_probe" --title t',
         'x_probe=$(echo hi; af_close_issue 5)',
         # the same, in the backtick spelling the fold normalises
         'x_probe=`echo hi; bash .github/scripts/auto-file-issue.sh resolve --title t`',
