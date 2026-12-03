@@ -19587,7 +19587,15 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # EXECUTED guard check, with a message that is true.
         r'(?:(?:export|readonly)[ \t]+|declare(?:[ \t]+-[A-Za-z]+)*[ \t]+)?'
         r'(?P<name>[A-Za-z_][A-Za-z0-9_]*)='
-        r'(?P<quote>"?)(?P<open>\$\()[ \t\n]*curl(?=[ \t\n\\])')
+        # ⛔ AND THE COMMAND MAY OPEN WITH A COMMENT OR A NEWLINE. `X=$(  # note`
+        # followed by a newline then `echo "$REF")` is legal bash that captures the
+        # URL, and `$(\n  curl …)` is the same request; neither is a different
+        # read, so neither may be refused — the refusal would assert, about a
+        # CORRECT body, that no assignment "NAMES the canonical URL", which is the
+        # send-the-next-reader-hunting message this anchor exists to remove
+        # (measured, review round 14).
+        r'(?P<quote>"?)(?P<open>\$\()[ \t\n]*(?:#[^\n]*\n[ \t\n]*)*'
+        r'curl(?=[ \t\n\\])')
 
     def _status_read_span(self, body: str) -> tuple[str, str, str]:
         """(the substitution's span, its indent, its variable name) for the status read.
@@ -19838,6 +19846,14 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             if re.fullmatch(r"""'[^'$\\]*'""", rhs) or re.fullmatch(
                     r'"[^"$\\]*"', rhs):
                 return rhs[1:-1]
+            # ⛔ EXCEPT A `$(curl …)` ASSIGNMENT, WHICH IS EMPTY HERE (measured).
+            # `curl` is stubbed to FAIL, and a failed substitution produces nothing,
+            # so `HOP=$(curl …)` really leaves `HOP` empty and `|| [ -n "$HOP" ]`
+            # really DOES end the step (rc=1 under the step's own bindings). A
+            # non-empty placeholder graded that guard unable-to-fail — the same
+            # fail-OPEN in the computed half of the rule above.
+            if re.match(r"\$\(\s*curl\b", rhs):
+                return ""
             return "stub-value"
 
         prelude = "".join(
@@ -19847,7 +19863,14 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         try:
             proc = subprocess.run(
                 ["bash", "-e", "-c", script],
-                capture_output=True, text=True, timeout=30)
+                capture_output=True, text=True, timeout=30,
+                # ⛔ NOT IN THE CHECKOUT. This EXECUTES a line lifted from a
+                # workflow, so a literal redirect in it (`> out.html`) creates
+                # that path wherever the process runs — measured: the witness a
+                # few lines up left an untracked `preflight-guard-litter.html`
+                # AT THE WORKTREE ROOT, which a lane's clean-tree check then reds
+                # on. A throwaway cwd costs nothing and removes the class.
+                cwd=tempfile.mkdtemp(prefix="preflight-guard-"))
         except (OSError, subprocess.SubprocessError):
             return False  # no shell to check with is not a pass
         return proc.returncode == 0
@@ -19998,10 +20021,12 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             that merely MENTIONS the URL from selecting the line.
           - Inside `${…}` nothing splits: `${NAME:?must be set}` is one word.
           - A `$` that a shell would NOT expand — inside `'…'`, inside `$'…'`, or
-            backslash-escaped — is marked INERT, so `'$CANONICAL_PRODUCT_URL'`
-            and `\\$CANONICAL_PRODUCT_URL` hand curl a literal string and must not
-            compare equal to the variable reference (measured: bash prints `$V`
-            for both).
+            backslash-escaped (INCLUDING `\\$` inside `"…"`, where a backslash
+            does escape `$`) — is marked INERT, so `'$CANONICAL_PRODUCT_URL'`,
+            `"\\$CANONICAL_PRODUCT_URL"` and `"$"CANONICAL_PRODUCT_URL` hand curl
+            a literal string and must not compare equal to the variable
+            reference (measured: bash prints `$V` for each). `$"…"` is bash's
+            locale quoting and DOES expand, so it is lexed as a plain `"…"`.
         """
         words: list[str] = []
         word: list[str] = []
@@ -20033,17 +20058,31 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             elif quote == '"':
                 if char == "\\" and index + 1 < len(text):
                     index += 1
-                    word.append(text[index])
+                    # ⛔ A BACKSLASH INSIDE `"…"` DOES ESCAPE `$` (measured: bash
+                    # prints `$V` for `"\$V"`), so the escaped character is
+                    # INERT — the escaped form hands curl a literal string and
+                    # was SELECTED before this was marked.
+                    word.append(cls._inert(text[index]))
                 elif char == '"':
                     quote = ""
                 else:
-                    word.append(char)
+                    # ⛔ AND A `$` BEFORE THE CLOSING QUOTE IS LITERAL TOO:
+                    # `"$"NAME` is a QUOTED `$` followed by a bare word, so bash
+                    # expands nothing and curl receives `$NAME` (measured).
+                    word.append(cls._inert(char)
+                                if char == "$" and text.startswith('"', index + 1)
+                                else char)
             elif char == "\\" and index + 1 < len(text):
                 index += 1
                 if text[index] != "\n":
                     word.append(cls._inert(text[index]))
             elif text.startswith("$'", index):
                 quote = "ansi"
+                index += 1
+            elif text.startswith('$"', index):
+                # `$"…"` is bash locale quoting: the string is still subject to
+                # normal double-quote EXPANSION, so it lexes as a plain `"…"`.
+                quote = '"'
                 index += 1
             elif char in "'\"":
                 quote = char
@@ -20303,6 +20342,31 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "the same option — is refused while `--url=` and the positional form "
             "are accepted")
 
+        # ⛔ `$"…"` IS BASH'S LOCALE QUOTING, and it still EXPANDS `$REF` — so it
+        # is the same request and must be accepted. Lexed as a plain `"…"`, it is.
+        locale_quoted = old.replace('"$CANONICAL_PRODUCT_URL"',
+                                    '$"$CANONICAL_PRODUCT_URL"')
+        assert locale_quoted != old
+        assert self._status_read_span(body.replace(old, locale_quoted)) == (
+            locale_quoted, indent, name), (
+            '`$"$CANONICAL_PRODUCT_URL"` — locale quoting, which still expands '
+            "the reference and so fetches the same URL — is refused while the "
+            "plain quoted spelling is accepted")
+
+        # ⛔ A COMMENT BETWEEN `$(` AND `curl` IS LEGAL BASH and the same read
+        # (measured: `X=$(  # note` + newline + `echo "$REF")` captures the URL).
+        # The anchor could not cross it, and the refusal then asserted about a
+        # CORRECT body that no read "NAMES the canonical URL" — the very
+        # send-the-next-reader-hunting message this PR exists to remove.
+        comment_before_curl = old.replace(
+            "$(curl", "$(  # note (x)\n    curl", 1)
+        assert comment_before_curl != old
+        assert self._status_read_span(body.replace(old, comment_before_curl)) == (
+            comment_before_curl, indent, name), (
+            "a status read with a COMMENT between `$(` and `curl` — legal bash, "
+            "the same request — is refused with a message claiming no assignment "
+            "NAMES the canonical URL")
+
         # ⛔ THE URL PROPERTY ITSELF, PINNED — it had NO witness (measured, review
         # round 6): widening the reference to a bare substring left the class green
         # while a read fetching `…/other`, `…?x=1` or a DIFFERENT variable was
@@ -20396,7 +20460,19 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 ("backslash-escaped, so a shell never expands it",
                  "\\$CANONICAL_PRODUCT_URL"),
                 ("in an ANSI-C quote, so a shell never expands it",
-                 "$'$CANONICAL_PRODUCT_URL'")):
+                 "$'$CANONICAL_PRODUCT_URL'"),
+                # ⛔ A BACKSLASH INSIDE `"…"` DOES ESCAPE `$` (measured: bash
+                # prints `$V` for `"\$V"`), so curl receives the literal string
+                # and the line fetches nothing — it was SELECTED while the
+                # UNQUOTED `\$REF` was already refused.
+                ("backslash-escaped inside double quotes",
+                 '"\\$CANONICAL_PRODUCT_URL"'),
+                # ⛔ `"$"NAME` IS A QUOTED `$` plus a bare word: bash expands
+                # nothing and curl receives the literal `$NAME` (measured), which
+                # the lexer cannot see without marking a `$` that abuts the
+                # closing quote.
+                ("a `$` quoted away from its name",
+                 '"$"CANONICAL_PRODUCT_URL')):
             variant = body.replace(old, old.replace(
                 '"$CANONICAL_PRODUCT_URL"', rewritten))
             assert variant != body
@@ -20483,6 +20559,45 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "so `${TARGET_CODE:?…}` succeeds here and a body that aborts the step on the "
             "first failed attempt is graded CORRECT — a fail-OPEN. Bind the value the "
             "step DECLARES, emptiness included")
+
+        # ⛔ AND THE COMPUTED HALF OF THE SAME RULE. `HOP` is assigned from
+        # `$(curl …)`, which produces NOTHING when `curl` fails, so
+        # `|| [ -n "$HOP" ]` really does end the step; a non-empty placeholder
+        # graded it unable to fail (measured). The mirror is pinned too:
+        # `|| [ -z "$TARGET_CODE" ]` really does NOT fail, while a non-empty
+        # placeholder refused it — a false RED on a correct body.
+        for label, guard, expected in (
+                ("a non-empty test on a variable the failed curl left empty",
+                 '|| [ -n "$HOP" ])', False),
+                ("an empty test on an EMPTY declared variable",
+                 '|| [ -z "$TARGET_CODE" ])', True)):
+            assert guard[:-1] not in body, (
+                "the witness is void: the step's own bindings changed and this "
+                f"case no longer describes them ({guard!r})")
+            assert self._cannot_fail_under_e(
+                old.replace("|| true)", guard), body) is expected, (
+                f"{label}: the step's own bindings make this guard "
+                f"{'unable' if expected else 'able'} to fail under `bash -e`, and "
+                "the helper disagreed — it is deciding the guard from a value the "
+                "workflow never has. Replay the step's literal and "
+                "command-substitution assignments")
+
+        # ⛔ …AND THE SPAN IS NOT EXECUTED IN THE CHECKOUT. It is a line lifted
+        # from a workflow, so a literal redirect in it (`> out.html`) creates that
+        # path wherever the process runs — measured: the witness below left an
+        # untracked `preflight-guard-litter.html` at the WORKTREE ROOT, which a
+        # lane's clean-tree check then reds on.
+        litter = "preflight-guard-litter.html"
+        litter_path = os.path.join(os.getcwd(), litter)
+        assert not os.path.exists(litter_path), (
+            f"{litter_path} already exists before the case runs — remove it, the "
+            "witness below cannot distinguish this test's litter from a leftover")
+        self._cannot_fail_under_e(
+            old.replace("|| true)", f'> "{litter}" || true)'), body)
+        assert not os.path.exists(litter_path), (
+            "a driven status read that REDIRECTS ran in the checkout: the file it "
+            "writes lands in the worktree, so a lane's clean-tree check reds on "
+            "litter the test itself created. Run it with a throwaway cwd")
 
         # ⛔ A `#` COMMENT INSIDE THE SUBSTITUTION IS PART OF A CORRECT LINE, and the
         # scan must skip it: a `)` inside a comment otherwise CLOSES the substitution.
