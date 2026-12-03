@@ -19574,7 +19574,7 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     # spellings the token this replaced refused.
     _STATUS_READ = re.compile(
         r'(?m)^(?P<indent>[ \t]*)(?P<name>[A-Za-z_][A-Za-z0-9_]*)='
-        r'(?P<quote>"?)\$\([ \t]*curl(?=[ \t\\])')
+        r'(?P<quote>"?)\$\([ \t\n]*curl(?=[ \t\\])')
 
     def _status_read_span(self, body: str) -> tuple[str, str, str]:
         """(the whole line, its indent, its variable name) for the status read.
@@ -19870,6 +19870,20 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "a `$'…'` ANSI-C quoted argument closed the substitution early: inside "
             "ANSI-C quoting a backslash DOES escape the quote, and the scan models "
             "only plain `'…'`")
+        # ⛔ A `$(` OPENED ON ITS OWN LINE. Legal bash, `_closing_paren` already spans
+        # it, and the harness grades the resulting body GREEN — but the open's
+        # whitespace class was `[ \t]`, which cannot cross a newline, so this was
+        # REFUSED with "would fetch a different URL and grade nothing" (measured,
+        # review round 5). MEASURED now: with `[ \t\n]*` the span equals the
+        # substitution exactly and narrowing the class back reds here (1 failed).
+        multiline = f"{indent}{name}=$(\n" + indent + "  " + args[2:]
+        assert multiline != old
+        assert self._status_read_span(body.replace(old, multiline)) == (
+            multiline, indent, name), (
+            "a status read whose `$(` is opened on its OWN LINE — legal bash, and a "
+            "body this harness grades GREEN — is refused: the open's whitespace "
+            "class cannot cross a newline, so a correct body reds a required check "
+            "with a message claiming it would grade nothing")
 
         compound_line = (
             f"{old}; SECOND=$(curl -s -o /dev/null -w '%{{http_code}}' "
