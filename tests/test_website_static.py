@@ -20703,13 +20703,20 @@ def _reach_disarm_index(tokens: list[str]) -> int | None:
     are graded by one WORD test with no depth check — pinned in
     `test_a_base_level_early_exit_is_still_graded` so the residual cannot drift.
 
-    A command PREFIX is looked past, because it runs what it prefixes:
+    A command PREFIX is looked past — `time`/`command`/`builtin` run the word
+    they prefix, and `exec` cannot find it (`exec: exit: not found`, rc 127) yet
+    ends the shell just the same, so either way the anchor is unreached.
+    ⛔ One option is an exception and
+    is a declared over-catch: a LOOKUP option never runs its trailing word
+    (`command -v exit` PRINTS `exit`, rc 0 — measured), yet the word is still
+    scanned here, so that statement grades. `_reach_operand_constant` answers the
+    same question the other way (a lookup is UNRESOLVED) because there the word's
+    STATUS is at stake, not whether it is an `exit` word; the two are allowed to
+    differ for that reason, and this is the safe direction.
     `time exit 0`, `command exit 0`, `builtin exit 0`, `exec exit 0`, the
     option-bearing `time -p exit 0`, and a leading ASSIGNMENT before any of them
-    (`X=1 exit 0`, `X=1 exec exit 0`) — bash drops `NAME=value` first. `exec` is
-    graded although it does NOT reach the builtin (`exec exit 7` is
-    `bash: exec: exit: not found`, rc 127): the missing command ends the shell
-    just the same, so the anchor is equally unreached. `env`, `nohup` and
+    (`X=1 exit 0`, `X=1 exec exit 0`) — bash drops `NAME=value` first. `env`,
+    `nohup` and
     `setsid` are listed for the same reason (over-catch: `nohup exit 0` prints
     `failed to run command 'exit'`; in a plain shell the script continues, while
     under the step's `set -e` the 127 aborts it — grading is right in that case
@@ -21033,6 +21040,12 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
       stays a declared fail-open (backstopped by `#14999`'s driven class). A BARE
       assignment (`X=1 && exit 0`) IS resolved, because its status is 0 by
       definition;
+    - a COMMAND PREFIX that REPLACES THE SHELL, when its outcome is what decides
+      the list: `exec /bin/false` ends the step whatever follows, so
+      `exec /bin/false || exit 1` is a real false PASS here (`bash -e`: rc 1, the
+      anchor never printed — measured) and `exec false && exit 0` is the same one
+      operator over. `_REACH_PREFIX_WORDS` lists `exec` so a literal behind it
+      resolves, but nothing models the replacement itself. Declared, not claimed;
     - a command substitution holding MORE THAN ONE command (`x=$(echo a; exit
       0)`) is GRADED, although the `exit` runs in the substitution's child and
       cannot end the step — the `;` inside `$(` splits the statement for this
@@ -22508,6 +22521,14 @@ class TestGatedStepsAreReachable:
                 # siblings rather than held green by prose alone.
                 'eval "exit 0"',
                 "return",
+                # A PREFIX that REPLACES THE SHELL is not modelled: `exec`
+                # /bin/false ends the step whatever follows (measured: rc 1, the
+                # anchor never printed), so both spellings below report no
+                # disarm here — a real false PASS, named in the docstring's
+                # out-of-scope list. Nothing models the replacement; the literal
+                # behind `exec` (item 3's prefix rule) is a different question.
+                "exec /bin/false || exit 1",
+                "exec false && exit 0",
                 # A heredoc BODY is stdin text, not statements: nothing on these
                 # lines runs as a command, so grading one is a FALSE RED.
                 "cat <<'EOF'\nexit 0\nEOF",
