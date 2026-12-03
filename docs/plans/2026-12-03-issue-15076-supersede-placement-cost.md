@@ -116,30 +116,40 @@ slices, not float`:
 
 ```text
 if page_limit is None:                 edge = None   # no page is being cut
-elif math.isinf(page_limit):           edge = None if page_limit > 0 else -2
-                                                   # ±inf: the shipped guard answered
-                                                   # (inf >= n served all, -inf <= 0 none)
-                                                   # and math.ceil(inf) raises OverflowError
-else:
-    last_served = math.ceil(page_limit) - 1           # page_limit may be a FLOAT
-    if last_served < 0:                edge = -2      # nothing served: guard always fires
-    elif last_served >= n - 1:         edge = None   # the whole page is served
-    else:                              edge = last_served
+elif page_limit > n - 1:               edge = None   # the last row is served
+elif page_limit <= 0:                  edge = -2     # nothing served: guard always fires
+else:                                  edge = math.ceil(page_limit) - 1
+                                     # 0 < page_limit <= n-1, so edge is in [0, n-2]
 ```
 
-⛔ The `isinf` arm is NOT decoration: `ceil` normalises a finite real, and `math.ceil(inf)` raises
-`OverflowError`, so normalising unconditionally would regress `inf`/`-inf` — two reals the shipped
-guard answered — in the hunk that exists to accept any real. `nan` is unordered: the PRE-#15076 shipped
-body's single `there >= page_limit` guard falls through for it and serves the whole page, identically
-to `page_limit=None` (measured — an accident of an unordered comparison), while `origin/main` and this
-branch both refuse it (`TypeError` from `tag[nan]` there, `ValueError` from `ceil` here). It is
-deliberately given no meaning.
+⛔ **THE ORDER OF THE ARMS IS THE FIX, not a style choice: both BOUNDS are compared natively,
+before anything is converted to a float.** Three value classes depend on it, and every earlier
+ordering of this block regressed one of them:
 
-⛔ `ceil`, and the comparison is on the CEILING, not on `page_limit`: the shipped guard compared a
-POSITION against the limit (`there >= page_limit`), which accepted any real, so `2.5` means positions
-`0..2` are served and the edge is 2 — truncating would serve one row fewer. And when the ceiling reaches
-`n` the whole page is served, which is `None`: leaving `edge` at `n - 1` there lets the pop-step advance
-it to `-1` and silently alias `tag[-1]`/`prv[-1]`.
+- **`±inf`** — the shipped guard ANSWERED it (`inf >= n` served the whole page, `-inf <= 0` served
+  none). `math.ceil(inf)` raises `OverflowError`, so normalising before the bounds regresses two
+  reals in the hunk that exists to accept any real. `inf > n - 1` is `True` natively.
+- **any-magnitude `int`** — `10**400` is an ordinary `int` and the DECLARED type of
+  `rerank(page_limit=…)`, but it has no float value: both `math.ceil()` and `math.isinf()` convert
+  through `PyFloat_AsDouble`, so an `isinf`-then-`ceil` ordering raises `OverflowError` here while
+  `origin/main`'s `page_limit >= n` — an int↔int comparison — answered. ⛔ This is the same bug one
+  value class over, which is why `±inf` must NOT be special-cased: one arm covers both.
+- **a finite REAL** — `page_limit` may be a float from the IN-PROCESS route. Only after the bounds
+  is it safe to `ceil`, and `page_limit > n - 1` is exactly "the whole page is served": the shipped
+  guard compared a POSITION against the limit (`there >= page_limit`), so `2.5` means positions
+  `0..2` are served and `edge` is 2 — truncating would serve one row fewer.
+
+⛔ `edge = n - 1` must never be produced: the pop-step advances `edge` and `n - 1` is the only value
+that reaches `-1`, which silently aliases `tag[-1]`/`prv[-1]`. `page_limit > n - 1` → `None` is what
+makes it unreachable, so the clamp is structural rather than a guard after the fact.
+
+`nan` is unordered — it satisfies neither bound and falls to `ceil`, which raises `ValueError`. The
+PRE-#15076 shipped body's single `there >= page_limit` guard falls through for `nan` and serves the
+whole page, identically to `page_limit=None` (measured — an accident of an unordered comparison),
+while `origin/main` and this branch both refuse it (`TypeError` from `tag[nan]` there, `ValueError`
+here). It is deliberately given no meaning, and the refusal is PINNED
+(`test_an_unordered_page_limit_is_refused_rather_than_served`) — a stated deviation with no pin is how
+a decision reverts silently.
 
 Both edge mutations in steps 3–4 are gated `if edge is not None and edge != -2:` (the `-2` case is
 already `continue`d by step 2). ⛔ Skipping the clamp is not a simplification: with `page_limit == n`
