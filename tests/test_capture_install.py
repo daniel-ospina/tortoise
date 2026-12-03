@@ -7415,7 +7415,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
 #: local edit after this merged. A byte change at a shipped generation therefore moves
 #: the generation, which is what this file's own doctrine says one line below.
 _PINNED_PI_SEAM_INSTALL_CONTRACT = (
-    36, "d4c682fc6836bec3e9dcd9293545412ce335d7704d20519ea9fcd90f9a24b75a")
+    36, "346905d89f90d165bcb23f82ef01cf71c5898256032e357f923154dec4ff3d9a")
 
 #: One digest per generation from generation 3 forward, so "bytes changed,
 #: generation left alone" cannot be certified by editing the pair above by itself:
@@ -7642,10 +7642,13 @@ _GENERATION_DIGESTS = {
     # recording `cli_missing` forever. Behaviour moved on shipped bytes and 34 has
     # SHIPPED, so a generation-34 copy must read STALE ("reinstall"), never
     # `modified-artifact` ("local edit").
-    # Re-cut IN PLACE, and the reason is measured rather than assumed: generation 35
-    # has never shipped ON MAIN (`origin/main` carries marker 34 and digest 90af077e…),
-    # so no install MADE FROM MAIN can be carrying "marker 35, different bytes" and no
-    # `modified-artifact` grading can be tripped by re-cutting it. The scope matters:
+    # Re-cut IN PLACE, and the reason was measured rather than assumed: at that point
+    # generation 35 had never shipped ON MAIN (`origin/main` then carried marker 34 and
+    # digest 90af077e…), so no install MADE FROM MAIN could be carrying "marker 35,
+    # different bytes" and no `modified-artifact` grading could be tripped by re-cutting
+    # it. ⛔ THAT WINDOW CLOSED when #15026 merged (`dea739e1ec`): 35 shipped, so the
+    # entry below is FROZEN at main's bytes and this follow-up moves to generation 36.
+    # The scope matters:
     # a copy installed from an earlier head of this branch DOES carry them
     # (`c623458ade`, capture digest b4854c9f…) and reads `modified-artifact` until it
     # is reinstalled — which is this file's grading doing its job, not a defect. The byte change is
@@ -7654,9 +7657,10 @@ _GENERATION_DIGESTS = {
     # is polluted because NOTHING redirects `console.log`), the `hook-src-dir`
     # record's real owner (a shell-hook install; a Pi install writes none, #4680), and
     # the sweep's "nothing resolved" warning now naming `$TORTOISE_SRC_DIR`, the one
-    # route a Pi-only box can act on. Behaviour otherwise untouched. If generation 35
-    # ever ships, this entry is frozen and a further comment edit must move the
-    # generation.
+    # route a Pi-only box can act on. Behaviour otherwise untouched. ⛔ If generation 35
+    # ever ships, this entry freezes and a further comment edit must move the
+    # generation — which is what happened: #15026 merged, so the follow-up below is
+    # generation 36.
     #
     # SECOND re-cut of the same generation (same #15026 review, after the three
     # corrections above): the byte change is the `_liveSweepChildren` tracker plus
@@ -7675,7 +7679,7 @@ _GENERATION_DIGESTS = {
     # REGRESSION, not a pre-existing gap. The platform now decides what a console
     # script is (`_cliNames`, `.venv/Scripts/`, existence instead of an exec bit),
     # with `platform`/`delimiter` seams so the Windows shape is testable on POSIX.
-    # Still never shipped on main, so still a re-cut and not a bump.
+    # Still never shipped on main at this point, so still a re-cut and not a bump.
     #
     # FOURTH re-cut (same #15026 review, on the win32 fix itself): probing `.cmd`/
     # `.bat` while spawning them DIRECTLY is not a fix — Node's `process_wrap.cc`
@@ -7709,8 +7713,9 @@ _GENERATION_DIGESTS = {
     # added (the `cross-spawn` shape). The same byte set also stops `_wrapBatch`
     # reading `process.env.ComSpec` a second time — the resolver is a seam and must
     # see only the `env` it was handed, which is what made one suite row green on
-    # POSIX and red on every Windows host. Generation 35 has never shipped on `main`
-    # (main's marker is 34), so this re-cuts 35 in place under the entry's own rule.
+    # POSIX and red on every Windows host. At that point generation 35 had still not
+    # shipped on `main` (main's marker was 34), so this re-cut 35 in place under the
+    # entry's own rule — the window #15026 closed.
     # Re-cut again here (#15026): `sweepSpawnArgs` returned `tail` for a NON-batch
     # CLI, which silently dropped the module rung's `-m tortoise` prefix — spawning
     # `python store-sync …`, inert forever on the checkout-only box #15002 was filed
@@ -7745,7 +7750,13 @@ _GENERATION_DIGESTS = {
     # one — the footer settling on a superseded verdict while the durable record read
     # `A, B, A`. Cleared there now, and the row that covered the sequence (which asserted
     # the INVERTED expectation) is corrected. The read half moves with it (marker only).
-    36: "d4c682fc6836bec3e9dcd9293545412ce335d7704d20519ea9fcd90f9a24b75a",
+    # Re-cut IN PLACE (36 has NOT shipped), and the byte change is the `reportStatus()`
+    # docstring: it still promised that a held-back line is "pending, not lost — shown
+    # when the interval elapses", which this change makes false. A held line is pending
+    # in the DURABLE record, but it reaches the footer only unless a later production
+    # made it stale (the re-produced-shown-text supersession above, or a newer shown
+    # line). Comment-only on the behaviour; the bytes still move, so the digest does.
+    36: "346905d89f90d165bcb23f82ef01cf71c5898256032e357f923154dec4ff3d9a",
     3: "1f653d9b93775149c93838e6c9fbf70b44702341ac94e12f67ddb6480a8f0580",
     4: "cc8e496c03449d28f229cb1474e68c789f81d4d473c3f3a25156e1981ddaf498",
     5: "5b8e434f69f03127ff49787a5584e0c595343dad4a75533ebd3b845d4149aa8e",

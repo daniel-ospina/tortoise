@@ -7447,11 +7447,16 @@ function appendStatusLog(line: string): void {
  * normal console channel applies.
  *
  * Three distinct facts, deliberately kept apart (review finding 2 on #15019):
- *  - a REPEAT (`text === _lastProducedText`) is neither logged nor shown;
+ *  - a REPEAT (`text === _lastProducedText`) is neither logged nor shown — and it
+ *    does NOT disarm a held-back line: a repeat is not a change, so the footer
+ *    still shows an OLDER text and the held line is still the current state;
  *  - every other CHANGE reaches the durable record, always;
- *  - the FOOTER is rate-limited, and a line held back is **pending**, not lost —
- *    it is shown when the interval elapses. Treating "not shown yet" as "shown"
- *    is how the footer ends up permanently displaying an unrelated one-off line
+ *  - the FOOTER is rate-limited, and a line held back is **pending**, not lost
+ *    FROM THE DURABLE RECORD — it reaches the footer when the interval elapses
+ *    UNLESS a later production made it stale: re-producing the text the footer
+ *    already shows (`A` → `B` held → `A`) SUPERSEDES the held `B`, and a newer
+ *    SHOWN line clears it (`showStatus`). Treating "not shown yet" as "shown" is
+ *    how the footer ends up permanently displaying an unrelated one-off line
  *    while the box is DRAINING.
  */
 function reportStatus(
