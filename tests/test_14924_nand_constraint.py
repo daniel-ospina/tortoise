@@ -3105,6 +3105,80 @@ class TestADisjunctionWithANonShareBranchIsAStatedLimit:
                           "instead.", "Sales takes 70% of the budget.") is None
 
 
+class TestTheThirteenthReviewRound:
+    """#14978 round-37 review — six fixes, each one line away from a case round 36 pinned.
+
+    The recurring shape: a licensed alternative (`across|among`, a passive grant, `from`) was
+    written wider than the fact it names, or narrower than the noun class it serves. Each is
+    pinned here in BOTH directions, which is the property the loop keeps needing."""
+
+    CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                         bound=20, unit="seat", capacity_by_unit={"seat": "person"})
+    DEMAND = "The team needs 25 people."
+
+    def test_a_distributive_word_under_across_is_still_a_rate(self) -> None:
+        """P1 — `across|among \w+` matched ANY word, licensing `2 seats across each auditor`."""
+        for rate in ("The vendor licence allows 2 seats across each auditor.",
+                     "The vendor licence allows 2 seats across every auditor.",
+                     "The vendor licence allows 2 seats among each auditor."):
+            assert check_pair(rate, "The vendor licence must support 5 people.",
+                              constraints=[self.CAP]) is None, rate
+        # ⛔ and the whole-pool spellings must keep firing
+        assert check_pair("The vendor licence is 20 seats for the whole team.",
+                          self.DEMAND, constraints=[self.CAP]) is not None
+        assert check_pair("The vendor licence allows 20 seats across the team.",
+                          self.DEMAND, constraints=[self.CAP]) is not None
+
+    def test_one_demand_spelled_in_both_units_is_one_demand(self) -> None:
+        """P1 — `18 seats for 18 people` was summed ACROSS the mapped unit pair to `36 > 20`.
+
+        `capacity_by_unit` declares both units the SAME pool, so a demand side spanning them
+        is one fact in two spellings; summing it double counts. Both sides read exactly, so
+        this was a MECHANISM mint, not a spelling one.
+        """
+        assert check_pair("The vendor licence is 20 seats.",
+                          "The team needs 18 seats for 18 people.",
+                          constraints=[self.CAP]) is None
+
+    def test_a_floor_on_a_demand_in_the_capacity_unit_still_decides(self) -> None:
+        """P2 — the no-ceiling abstain also silenced a floor-bounded DEMAND."""
+        for demand in ("At least 25 seats are needed.", "We require 25 seats or more.",
+                       "The team needs at least 25 seats.", "No less than 25 seats are required."):
+            assert check_pair("The vendor licence is 20 seats.", demand,
+                              constraints=[self.CAP]) is not None, demand
+        # …while a floor that WOULD have been the ceiling still abstains
+        assert check_pair("The vendor licence is at least 25 seats.",
+                          "We rely on the vendor licence.", constraints=[self.CAP]) is None
+        assert check_pair("The vendor licence is 20 seats or more.", self.DEMAND,
+                          constraints=[self.CAP]) is None
+
+    def test_a_passive_grant_about_the_pool_is_the_ceiling(self) -> None:
+        """P2 — the passive veto demoted the pool's own size, losing a real `25 > 20`."""
+        for capacity in ("The vendor licence is allocated 20 seats.",
+                         "The vendor contract is granted 20 seats."):
+            assert check_pair(capacity, self.DEMAND, constraints=[self.CAP]) is not None, capacity
+        # ⛔ and the beneficiary-subject spelling stays demoted
+        assert check_pair("The auditors are allocated 8 seats.",
+                          "The team needs 12 people.", constraints=[self.CAP]) is None
+
+    def test_from_is_a_floor_only_when_it_governs_the_number(self) -> None:
+        """P2 — a bare `from` demoted every provenance sentence."""
+        for capacity in ("The vendor licence from our reseller is 20 seats.",
+                         "The licence we bought from Acme is 20 seats."):
+            assert check_pair(capacity, self.DEMAND, constraints=[self.CAP]) is not None, capacity
+        assert check_pair("The vendor licence is from 20 seats.", self.DEMAND,
+                          constraints=[self.CAP]) is None
+
+    def test_the_subject_rule_serves_the_noun_class_not_a_list_of_nine(self) -> None:
+        """P2 — `entitlement` / `subscription` lost the appositive spelling of the same fact."""
+        for capacity in ("The vendor entitlement, 20 seats.",
+                         "The vendor subscription (20 seats)."):
+            assert check_pair(capacity, self.DEMAND, constraints=[self.CAP]) is not None, capacity
+        # ⛔ and punctuation alone still licences nothing
+        assert check_pair("For the audit team, 8 seats have been reserved.",
+                          "The team needs 12 people.", constraints=[self.CAP]) is None
+
+
 class TestTheTwelfthReviewRound:
     """#14978 round-36 review — the round-35 rules' own licences, all five reproduced.
 
