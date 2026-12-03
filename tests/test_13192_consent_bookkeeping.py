@@ -401,10 +401,23 @@ _CMD_POSITION_WORDS = ("then", "do", "else")
 #: Each one was a +1 depth inflation with bash's delta at 0, and one arm line of that shape plus
 #: one here-document `fi` BODY carried the derived arm over the resolve on the RED arm: scan
 #: `outside == []` (GREEN), `bash -n` rc 0, and the stub received `resolve --title t --why w`.
-#: ⛔ SO THE PREFIX IS SCANNED FOR CONTEXT FIRST, AND **AN UNCLOSED CONTEXT MEANS "NOT COMMAND
-#: POSITION"** — inside `[[ … ]]`, `(( … ))` or a `case` pattern list, nothing the word list says
-#: applies. The gate is deliberately blunt: any `[[`/`((`/`case` our own counting cannot pair up
-#: declines the opener, which is the fail-closed direction (see `_green_arm_line_span`).
+#: ⛔ SO THE PREFIX IS SCANNED FOR CONTEXT FIRST, AND **AN UNCLOSED CONTEXT ON THE SAME LINE
+#: MEANS "NOT COMMAND POSITION"** — inside `[[ … ]]`, `(( … ))` or a `case` pattern list, nothing
+#: the word list says applies. The gate is deliberately blunt: any `[[`/`((`/`case` our own
+#: counting cannot pair up declines the opener, which is the fail-closed direction (see
+#: `_green_arm_line_span`).
+#: ⚠️ **AND IT IS PER PHYSICAL LINE, WHICH IS AN OPEN RESIDUAL — DECLARED, NOT CLOSED** (#15067
+#: review round 30, P2/A — MEASURED). `_green_arm_line_span` hands this predicate ONE LINE at a
+#: time, so a context opened on an EARLIER line is invisible to it. Two measured shapes ride
+#: that: a `case` opened on one line whose pattern list starts the next with `if ` (bash rc 0,
+#: and the arm's derived end runs past its real one), and — the larger one — a HERE-DOCUMENT
+#: BODY, which `_bash_code_text` does not blank at all, so a body line reading `if true; then :`
+#: opens and its `fi` closes: measured `(48, 206)` against a baseline `(48, 202)` with no
+#: assertion. ⛔ THE FIX IS NOT A WIDER REGEX HERE — it needs here-document and multi-line
+#: `case` awareness in the span reader, i.e. the reader has to know where a heredoc BODY ends
+#: before it can decide what is code. That work is #15070, and this
+#: comment states the hole rather than letting the paragraph above read as a closure. A
+#: red-arm `resolve` placed inside a heredoc body is the shape to watch for when that lands.
 _CONTEXT_UNPAIRED_RE = re.compile(r"\[\[|\]\]|\(\(|\)\)|\bcase\b|\besac\b")
 
 
@@ -442,17 +455,29 @@ def _in_command_position(prefix: str) -> bool:
         return True
     for word in _CMD_POSITION_WORDS:
         if s.endswith(word):
-            # ⛔ THERE IS NO `head[-1]` GUARD HERE, AND ITS ABSENCE IS THE MEASUREMENT
-            # (#15023 review round 29, P1/A). Round 28 shipped one — `if head and head[-1]
-            # .isalnum() … return False` — to catch `echo dodo` / `$do` / `_else`, and it was
-            # UNGRADED IN BOTH DIRECTIONS: deleting it left `155 passed`, and INVERTING it
-            # (fail-open) also left `155 passed`. It was not dead, it was REDUNDANT — the
-            # recursion below already answers those shapes correctly and for the same reason,
-            # because `echo do` recurses into `echo`, which is not a separator, a word or a
-            # brace, so it returns False on its own. A second decider that can only agree with
-            # the first is a decider that can only ever be wrong by being edited; the rows for
-            # `echo dodo if`, `$do` and `_else` grade the one that remains.
-            return _in_command_position(s[: -len(word)])
+            # ⛔ THIS GUARD IS LOAD-BEARING, AND ROUND 29 DELETED IT ON A FALSE MEASUREMENT
+            # (#15067 review round 30, P0/A). Round 29 read its ungradedness as REDUNDANCY and
+            # removed it; that was wrong. `dodo` ENDS IN `do`, so recursion strips `do` from
+            # `dodo` and lands on `…else do`, strips `do`, and reaches `else` -> `;` -> True:
+            #
+            #     bash -n -c 'if true; then :; else dodo if ; fi'   rc 0   (1 block, not 2)
+            #     bash -c  '… ; else dodo if ; fi; echo AFTER'      prints AFTER, rc 0
+            #
+            # MEASURED across the whole corpus of 22 tokens x depth-3 prefixes: deleting the
+            # guard newly ACCEPTS 1437 prefixes and newly rejects ZERO — strictly one-directional,
+            # i.e. strictly fail-open. End to end on the real step, `else dodo if ;` plus one
+            # here-document `fi` body carried the arm's end three lines past the real one and
+            # the pin read GREEN while the stub received `resolve --title t --why w`.
+            # ⛔ SO IT STAYS, AND WHAT WAS ACTUALLY MISSING WAS A ROW: the three round-29 rows
+            # (`echo dodo if`, `$do`, `_else`) pass IDENTICALLY with and without this guard —
+            # they grade the recursion, not the guard. The shape the guard decides is a word
+            # that ENDS IN a reserved word as a BRANCH BODY (`else dodo if ;`), and that row now
+            # exists and reds when this branch is removed or inverted.
+            head = s[: -len(word)]
+            if head and (head[-1].isalnum() or head[-1] in "_$}"):
+                # `echo dodo`, `$do`, `else dodo` — the word is an ARGUMENT or a name tail.
+                return False
+            return _in_command_position(head)
     if s.endswith("{") or s.endswith("("):
         return _in_command_position(s[:-1])
     return False
@@ -8478,7 +8503,9 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
                          # the three operator contexts: `if` is an operand there, not a keyword
                          "echo x && [[ 1 == 1 && if ]]",
                          "echo x && (( 1 && if ))",
-                         "case x in a| if ) : ;; esac"):
+                         "case x in a| if ) : ;; esac",
+                         # a reserved word as a branch BODY suffix — the fail-open shape
+                         ":; else dodo if"):
             inflated = [*lines[:_base_start + 1],
                         f"  if true; then {spelling} ; fi",
                         *lines[_base_start + 1:]]
@@ -8536,6 +8563,15 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
                 ("if true; then echo dodo if ; fi", 1),
                 ("if true; then echo $do if ; fi", 1),
                 ("if true; then echo _else if ; fi", 1),
+                # ⛔ THE SHAPE THE DELETED GUARD ACTUALLY DECIDED (#15067 review round 30,
+                # P0/A — MEASURED): a reserved word AS A SUFFIX OF A BRANCH BODY. `dodo` ends
+                # in `do`, so without the guard the recursion strips `do`, then `do`, and
+                # reaches `else` -> `;` -> True, counting an `if` that bash reads as `dodo`'s
+                # ARGUMENT (`bash -n` rc 0, and `bash -c '…; else dodo if ; fi; echo AFTER'`
+                # prints AFTER). This row reds when the guard is removed OR inverted.
+                ("if true; then :; else dodo if ; fi", 1),
+                ("if true; then :; else $do if ; fi", 1),
+                ("if true; then :; else _else if ; fi", 1),
                 # ⛔ AND THE THREE NON-SEPARATOR CONTEXTS THE SAME ROUND MEASURED (P0/A):
                 # `&&`/`|` there are OPERATORS and the `if` is an OPERAND/pattern, so the
                 # token must NOT count — bash -n rc 0 for all three.
