@@ -147,8 +147,9 @@ version: 1
 # default rather than a reading. What is claimed here is REGISTRATION and PROVENANCE, which a sweep
 # cannot move.
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
-# sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING this PR's
-# own registrations of `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk`, and
+# sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING `#8694`'s
+# own registrations of `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk`,
+# which are on BOTH sides and so are NOT this lane's, and
 # `main`'s `tests/test_14852_edge_direction.py` (`core`, flat 2.0 s) — the sentence is deliberately
 # NOT restated here: both parents had re-derived it, and the `merge=union` fold of this file printed
 # it TWICE, with figures that disagreed with each other and with the emission this tree actually
@@ -182,7 +183,7 @@ version: 1
 # reads). Measured by loading each tree's OWN manifest through `fast_pool()` — `git show
 # origin/main:config/ci-surfaces.yml` for the other side:
 # `set(fast_pool(head)) - set(fast_pool(main))` returns exactly ONE entry at this head —
-# `tests/test_13094_graphevent_record_home.py`, from the single `core` registration this lane
+# `tests/test_14924_nand_constraint.py`, from the single `core` registration this lane
 # adds (the pool is a SET, so a registration is one member) — and the
 # REVERSE difference is empty. ⛔ THIS SAID "EMPTY at this head, in BOTH directions: this lane
 # adds no test file" — `main`'s reading, true of `main` and FALSE here, and it contradicted the
@@ -372,17 +373,23 @@ version: 1
 # `main` lacked (`tests/test_5058_provider_silent_cost.py`, at the flat `DEFAULT_FAST_WEIGHT`) and
 # `surfaces` differed by that same file's three registrations (`core` / `api` / `eval`), while its
 # `ep` key alone was identical — the row there is `main`'s
-# `tests/test_14721_superseded_never_outranks.py` on BOTH sides. On THIS tree the forward difference
-# is that one file (`set(fast_pool(head)) - set(fast_pool(main))`, measured above) and the reverse is
-# empty — ⛔ not "BOTH differences are empty", which is what this sentence carried from `main`.
-# `durations` differs from `main`'s by exactly ONE row — this PR's own
-# `tests/test_key_revocation_cascade_8694.py`, at the flat default it already packed at — ⛔ THE
-# EMISSION STILL MOVES on this fold, but NOT because of that row: `main`'s `#14858` and `#14860`
-# rows moved the bins, which is what the sentence above re-derives. ⛔ NO NUMBER IS QUOTED FOR THAT
-# WEIGHT: `_row_claims` and
-# `_carry_row_claims` are both blind to it (measured: the 8694 file is in NEITHER), so a figure
+# `tests/test_14721_superseded_never_outranks.py` on BOTH sides. On THIS tree the forward
+# difference is `tests/test_14924_nand_constraint.py` (`set(fast_pool(head)) -
+# set(fast_pool(main))`, measured above) and the reverse is empty — ⛔ not "BOTH differences are
+# empty", which is what this sentence carried from `main`, and NOT the `#14855` file named a
+# paragraph up: `tests/test_5058_provider_silent_cost.py` is on BOTH sides at this head, so it
+# cannot be this tree's forward difference.
+# `durations` is IDENTICAL to `main`'s, row for row — measured at this head: both maps hold the same
+# keys, no key changed, and `#8694`'s `tests/test_key_revocation_cascade_8694.py` is among them on
+# BOTH sides at the value it already packed at — ⛔ THE EMISSION STILL MOVES on this fold, and it is
+# `tests/test_14924_nand_constraint.py`'s `core` registration that is this LANE's, which the
+# sentence above re-derives; the fold ALSO re-packed the bins by bringing `main`'s `#14969`
+# registration (`tests/test_13192_consent_bookkeeping.py`, `core`+`tier1`) with it, which is why
+# neither parent's last emission describes this tree. ⛔ NO NUMBER IS QUOTED FOR EITHER WEIGHT: `_row_claims` and
+# `_carry_row_claims` are both blind to them, so a figure
 # there would be GRADED-OR-ABSENT's failing half — stated, and read by nothing — and `surfaces`
-# differs by that one file's three registrations (`api`/`core`/`sdk`) — and `main`'s `#14858` triple
+# differs by ONE registration of ONE file, this PR's `tests/test_14924_nand_constraint.py` on `core`,
+# NOT by `#8694`'s three (`api`/`core`/`sdk`), which are on BOTH sides — and `main`'s `#14858` triple
 # is on BOTH sides, so it is not this delta. So the blanket word is the defect, and the per-key
 # reading is the durable form, because it is what settles which of the two a given head is — re-done
 # per head with a per-key parse of the two manifests, never remembered (#14587 review cycle 10, P2:
@@ -620,7 +627,9 @@ version: 1
 #
 # Raising this trades WALL CLOCK for AGGREGATE runner time (the same self-hosted capacity the epic
 # is trying to enlarge), so it is a wall-clock lever, not a free win.
-# ⛔ #14978's fold, reconciling this block at the rebase onto `origin/main` `a42840581278f`: the
+# ⛔ #14978's fold, reconciling this block against the `origin/main` head this merge brings in (no
+# sha is restated here, for the reason the fold label above gives, and an earlier cut of this line
+# named the FOLD BASE `a42840581278f` as "`origin/main`", which it was not): the
 # emission sentence above is RE-DERIVED with `--emit-push-matrix` on THIS merged tree, and the ONE
 # row that moved it is `tests/test_14924_nand_constraint.py` — this PR's single `core` registration,
 # carrying NO `durations` row, so it takes the header's flat default. `main` had already registered
