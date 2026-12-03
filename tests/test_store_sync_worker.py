@@ -2082,9 +2082,12 @@ def test_a_SPOOL_half_RAISE_survives_the_next_pass(tmp_path):
     held_by_backoff: 1}` -> `{ok: true, reason: null}`, while the `entry_failed`
     control was held.
 
-    MUTATION THAT REDS THIS: drop the `spool_raised` marker (payload key, the hold's
-    `or prior.get("spool_raised")`, or `"raised": True` on the arm) -> the second
-    write clears it.
+    MUTATION THAT REDS THIS: drop the `spool_raised` marker — the payload key, or the
+    hold's `or prior.get("spool_raised")` — and the second write clears it. ⛔ It does
+    NOT cover the PRODUCER (`"raised": True` on `run_sweep`'s arm): this row hand-builds
+    the receipt, so dropping the producer leaves it green (measured). That link is pinned
+    by `test_the_RAISE_marker_is_WIRED_to_a_REAL_raising_spool`, which is the only row
+    that runs a real `run_sweep` over a raising `flush_spool`.
     """
     from tortoise.store_sync import write_sweep_status
 
