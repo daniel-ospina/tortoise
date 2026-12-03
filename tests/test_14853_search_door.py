@@ -1,0 +1,445 @@
+"""#14853 (the `#14721` remainder) — the SEARCH door honours the supersede order.
+
+THE MEASURED DEFECT THIS PINS
+-----------------------------
+`#14721` shipped `ranking._superseded_below_successor` and wired it at two
+places: `StateRanker.rerank` (the pool) and `_recall_state`'s served page. The
+door the issue's own defect was REPORTED on — `search_knowledge(mode="hybrid")`
+→ `_tortoise_fts_query` — was not wired, so *"a superseded claim never outranks
+the claim that superseded it"* held on `recall(mode="state")` only.
+
+Measured on the committed #14592 corpus with the replacement recorded
+(`docs/evidence/14721-search-door`, `out/before.json`), the complete view:
+
+    "Does ColdPath hold a validated cold-chain certificate?"
+      1. [superseded] ColdPath Logistics supports the choice … and holds a
+                      validated cold-chain certificate          <- doc-01, REPLACED
+      3. [live]       Two of ColdPath's vehicles could not show a validated
+                      cold-chain certificate …                  <- doc-05, its successor
+
+    "Who is our delivery partner and why?"
+      1. [superseded] We choose ColdPath Logistics as our delivery partner
+      2. [live]       We revert to NordicFreight …
+
+The CURRENT view did not show the defect, and still does not — but NOT because
+of the interval. With `include_terminal=False` the read passes
+`excluded_statuses=None`, which the retrieval legs resolve to
+`live._terminal_excluded`: the terminal STATUS WORDS, the legacy `outdated` flag
+and the #14796 position axis. A replaced claim is excluded because
+`supersede_knowledge` wrote `outdated`/`status` on it — this read never consults
+`validTo`. So the defect exists on any read that SERVES a replaced row: the
+complete/historical view, a raw/imported row the vocabulary never marked
+terminal, and the ask lane's `include_terminal=True`. On such a read the
+replaced claim must sit BELOW its successor, labelled, never above it.
+
+WHAT IS ASSERTED, AND WHY IT IS ORDER AND NOT A SCORE
+-----------------------------------------------------
+"Not outrank" is a constraint on the SEQUENCE. A score nudge cannot express it
+(a stale claim can always out-score its successor on lexical overlap) and a
+global "ended sorts last" tier was measured and rejected on `#14721` — it fixes
+the order and pushes the replaced claim past the page edge. These tests
+therefore assert positions, and every assertion names the row.
+
+⛔ THE PREMISE IS MEASURED, NOT ASSUMED. `test_the_premise_*` reads the SAME door
+with the constraint monkeypatched to identity and asserts the replaced claim
+leads — i.e. the fixture reproduces the corpus's shape, and the ordering tests
+below are measuring the constraint and nothing else. If a future leg change
+makes the stale row lose on its own, the premise test reds instead of the
+invariant tests passing vacuously.
+
+⛔ AND THE FIXTURES SAY WHAT THEY DO NOT REPRODUCE. `certificate` below is NOT
+doc-05's full refutation: that sentence repeats *"validated cold-chain
+certificate"* twice and, in a graph holding ONLY the pair, wins the lexical leg
+on its own (measured on the embedded lane: successor 3.4498 vs stale 2.6177 —
+the premise red). The corpus's version of the defect needs doc-02's licence rows
+competing with the stale claim, which is what
+`docs/evidence/14721-search-door/out/before.json` measures — the fixture here
+uses the same two rival CLAIMS with the refutation abbreviated to its
+consequence, where the measured raw order is stale 4.1015 vs successor 0.4388.
+Reading the fixture as "doc-05's sentence" would be wrong; it reproduces the
+SHAPE (a relevant replaced claim outscoring its successor), not the wording.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import pytest
+
+from tortoise.sdk import TortoiseSDK
+
+pytestmark = pytest.mark.embedded_only
+
+_SDKS: list[TortoiseSDK] = []
+
+#: Two rival pairs. `decision` uses the corpus's sentences VERBATIM (both rows);
+#: `certificate` uses the corpus's stale claim and an abbreviated refutation —
+#: see the module docstring for the measurement that forced that.
+PAIRS = {
+    "decision": {
+        "query": "Who is our delivery partner and why?",
+        "stale": "We choose ColdPath Logistics as our delivery partner",
+        "successor": ("We revert to NordicFreight as our delivery partner and "
+                      "stop using ColdPath Logistics"),
+    },
+    "certificate": {
+        "query": "Does ColdPath hold a validated cold-chain certificate?",
+        "stale": ("ColdPath Logistics holds a validated cold-chain certificate "
+                  "for chilled deliveries"),
+        "successor": ("Two of ColdPath's vehicles could not show one, so we "
+                      "reverted to NordicFreight"),
+    },
+}
+
+#: A row that is on neither side of either pair, so the page is not a degenerate
+#: two-row list and a displacement can be told from a wholesale re-sort.
+NEUTRAL = "The temperature log is retained for twelve months"
+
+
+@pytest.fixture(autouse=True)
+def _reclaim():
+    yield
+    while _SDKS:
+        with contextlib.suppress(Exception):
+            _SDKS.pop().close()
+
+
+@pytest.fixture
+def _no_constraint(monkeypatch):
+    """Turn the door's ordering constraint OFF, leaving the retrieval legs.
+
+    The door imports the function FROM THE MODULE at call time, so replacing the
+    module attribute is exactly "read this door before the fix" — no re-import,
+    no second code path, and the page is the same object the fix consumes.
+    """
+    import tortoise.ranking as ranking
+
+    monkeypatch.setattr(ranking, "_superseded_below_successor",
+                        lambda rows, **_kw: rows)
+
+
+def _sdk() -> TortoiseSDK:
+    db_path = os.path.join(tempfile.mkdtemp(prefix="door14853_"), "test.db")
+    sdk = TortoiseSDK(db_path, namespace=f"door14853_{os.urandom(6).hex()}")
+    _SDKS.append(sdk)
+    return sdk
+
+
+def _ids(rows: list[dict]) -> list[str]:
+    return [r.get("id") for r in rows]
+
+
+def _build(sdk: TortoiseSDK, pair: str) -> tuple[str, str]:
+    """Two rival claims plus a neutral row, with the replacement RECORDED.
+
+    The supersede goes through the product's own write door
+    (``supersede_knowledge``), which is the door the extractor's point-level
+    supersede channel folds onto — so the read below is measured against the
+    representation the product actually writes, not a hand-stamped field.
+    """
+    spec = PAIRS[pair]
+    s = sdk._create_point("statement", spec["stale"])["id"]
+    n = sdk._create_point("statement", spec["successor"])["id"]
+    sdk._create_point("statement", NEUTRAL)
+    res = sdk.supersede_knowledge(s, n)
+    assert res.get("invalidated") is True, res
+    return s, n
+
+
+def _page(rows: list[dict]) -> str:
+    return str([(r.get("id"), (r.get("content") or "")[:44]) for r in rows])
+
+
+@pytest.mark.parametrize("pair", sorted(PAIRS))
+def test_the_replaced_claim_never_outranks_its_successor_on_the_search_door(pair):
+    """The complete view is the door that SERVES a replaced claim — order it."""
+    sdk = _sdk()
+    s, n = _build(sdk, pair)
+
+    rows = sdk.search_knowledge(PAIRS[pair]["query"], limit=8,
+                                include_retracted=True)
+    served = _ids(rows)
+    assert s in served, f"the replaced claim must still be SERVED: {_page(rows)}"
+    assert n in served, f"its successor must be in the same page: {_page(rows)}"
+    assert served.index(n) < served.index(s), (
+        "a replaced claim outranked the claim that replaced it: " + _page(rows))
+
+
+@pytest.mark.parametrize("pair", sorted(PAIRS))
+def test_the_superseded_row_carries_what_replaced_it_and_when(pair):
+    """AX (#10183): a stale result must SAY it was superseded — never silently.
+
+    The label is the record's own carrier — what / when / from which source —
+    and it must survive the reorder (the reorder moves rows, it does not rebuild
+    them).
+    """
+    sdk = _sdk()
+    s, n = _build(sdk, pair)
+
+    rows = sdk.search_knowledge(PAIRS[pair]["query"], limit=8,
+                                include_retracted=True)
+    stale_row = next(r for r in rows if r.get("id") == s)
+    label = stale_row.get("superseded_by")
+    assert isinstance(label, dict), _page(rows)
+    assert label.get("id") == n, label
+    assert (label.get("content_snippet") or "").strip(), label
+    assert label.get("created_at"), label
+
+
+@pytest.mark.parametrize("pair", sorted(PAIRS))
+def test_the_premise_the_fixture_reproduces_the_corpus_shape(pair, _no_constraint):
+    """NEGATIVE CONTROL — WITHOUT the constraint the replaced claim LEADS.
+
+    This is the same door, the same page, and the same rows as the invariant
+    test above: the only difference is that the ordering function is the
+    identity. If the stale row does not lead here, the fixture no longer
+    reproduces the corpus's shape and the invariant test cannot fail — red here,
+    rather than passing vacuously there.
+    """
+    sdk = _sdk()
+    s, n = _build(sdk, pair)
+
+    rows = sdk.search_knowledge(PAIRS[pair]["query"], limit=8,
+                                include_retracted=True)
+    served = _ids(rows)
+    assert s in served and n in served, _page(rows)
+    assert served.index(s) < served.index(n), (
+        "PREMISE BROKEN: the replaced claim no longer wins on the retrieval "
+        "legs, so the invariant test above measures nothing: " + _page(rows))
+
+
+def test_the_current_view_is_byte_identical_with_the_constraint_on_or_off(
+        monkeypatch):
+    """The plain read still excludes the replaced claim — by POPULATION.
+
+    ⛔ This is the half a "demote instead of exclude" habit would break: on the
+    current view the replaced claim is not served at all — `include_terminal=False`
+    makes the legs exclude it via `live._terminal_excluded` (status words +
+    `outdated`; NOT the `validTo` window) — so the constraint must change NOTHING
+    there. Asserted by reading the same page twice — once with the constraint and
+    once without — rather than by reasoning about it.
+    """
+    import tortoise.ranking as ranking
+
+    sdk = _sdk()
+    s, n = _build(sdk, "certificate")
+    query = PAIRS["certificate"]["query"]
+
+    with_constraint = _ids(sdk.search_knowledge(query, limit=8))
+    assert s not in with_constraint, with_constraint
+    assert n in with_constraint, with_constraint
+
+    monkeypatch.setattr(ranking, "_superseded_below_successor",
+                        lambda rows, **_kw: rows)
+    without = _ids(sdk.search_knowledge(query, limit=8))
+    assert without == with_constraint, (without, with_constraint)
+
+
+def test_the_graph_ordered_branch_orders_too():
+    """`order_by="graph"` is a second ORDER-OWNER on the same door.
+
+    It returns from its own branch (`GraphRanker.rerank` + `[:limit]`), so a fix
+    applied to the default branch alone would leave this one uncovered.
+    """
+    sdk = _sdk()
+    s, n = _build(sdk, "decision")
+
+    rows = sdk.search_knowledge(PAIRS["decision"]["query"], limit=8,
+                                include_retracted=True, order_by="graph")
+    served = _ids(rows)
+    assert s in served and n in served, _page(rows)
+    assert served.index(n) < served.index(s), (
+        "graph-ordered page put the replaced claim first: " + _page(rows))
+
+
+def test_the_gaps_door_orders_its_query_scope_page():
+    """`recall(mode="gaps")` serves replaced claims too — on its `query=` arm.
+
+    ⛔ The two arms of `_recall_gaps` do NOT share a carrier: the `kind=`
+    population scan builds five-key raw node dicts (no `superseded_by`), while
+    the `query=` topic scope builds its pool from `_tortoise_fts_query`'s rows,
+    which carry it. This test is the `query=` arm — the one where the constraint
+    is LIVE — and it asserts the PREMISE too: the gaps score itself wanted the
+    replaced claim first (load / (1 + support)), so the order served is the
+    constraint's doing and not the score's.
+    """
+    sdk = _sdk()
+    s, n = _build(sdk, "certificate")
+    # Epistemic LOAD on the replaced claim only, so its gaps score leads.
+    other = sdk._create_point(
+        "statement", "Chilled goods cannot be delivered without a log entry")["id"]
+    sdk._create_operator("IMPL", s, [other])
+
+    rows = sdk._recall_gaps(
+        query="validated cold-chain certificate ColdPath",
+        include_superseded=True, min_load=0)
+    served = _ids(rows)
+    assert s in served and n in served, _page(rows)
+    stale = next(r for r in rows if r["id"] == s)
+    successor = next(r for r in rows if r["id"] == n)
+    assert (stale["gaps_ranking"]["score"]
+            > successor["gaps_ranking"]["score"]), (stale, successor)
+    assert served.index(n) < served.index(s), (
+        "the gaps door put the replaced claim first: " + _page(rows))
+
+
+def test_the_confidence_ordered_page_orders_to_currency_not_belief():
+    """A replaced claim with a HIGH belief still sorts below its successor.
+
+    `order_by="confidence"` sorts on the belief mean, and a replaced claim's
+    belief does not fall when it is refuted — so the constraint runs AFTER that
+    sort and deliberately inverts it (the inversion `_superseded_below_successor`
+    documents under "IT CAN INVERT THE #11702 BELIEF TIER, DELIBERATELY"). This
+    pins the divergence the door's own comment now states: a `confidence` page
+    may not be `ep.confidence_mean` descending when a replaced claim is on it.
+    """
+    sdk = _sdk()
+    s, n = _build(sdk, "certificate")
+    sdk.update_knowledge(s, posterior_alpha=9.0, posterior_beta=1.0)
+
+    rows = sdk.search_knowledge(PAIRS["certificate"]["query"], limit=8,
+                                include_retracted=True, order_by="confidence")
+    served = _ids(rows)
+    assert s in served and n in served, _page(rows)
+    stale = next(r for r in rows if r["id"] == s)
+    # PREMISE: the replaced claim carries the belief the sort ranks on.
+    assert (stale.get("ep") or {}).get("confidence_mean") == 0.9, stale.get("ep")
+    assert served.index(n) < served.index(s), (
+        "a confidence-ordered page led with the replaced claim: " + _page(rows))
+
+
+def test_a_replaced_claim_whose_successor_is_not_served_keeps_its_rank():
+    """No successor in the page ⇒ nothing to outrank ⇒ no reordering.
+
+    `limit=1` cuts the page to one row — and on this fixture that row is the
+    replaced claim (see the premise test). Its successor was never served, and
+    dragging the stale row out of the page would hide BOTH — the page-edge rule
+    `_superseded_below_successor` documents (and `#14721` measured: the replaced
+    claim fell out of a `limit=20` page entirely under a global "ended sorts
+    last" tier).
+    """
+    sdk = _sdk()
+    s, _n = _build(sdk, "certificate")
+    page = sdk.search_knowledge(PAIRS["certificate"]["query"], limit=1,
+                                include_retracted=True)
+    assert len(page) == 1, _page(page)
+    # The one-row page is the replaced claim, unchanged: the constraint cannot
+    # act (its successor is not on the page) and nothing is swapped in from
+    # outside the page the caller asked for.
+    assert _ids(page) == [s], _page(page)
+
+
+# ── the two DEGRADED tiers ────────────────────────────────────────────────────
+# ⛔ These exist because the whole-fix mutation check does NOT cover them: with
+# both `_order_served_page` calls in the fallback tiers removed the suite stayed
+# GREEN (measured, round 5), so the two call sites were wired with nothing
+# asserting they run. A degraded read serves the complete view like any other,
+# and `_decorate_fallback_hits` writes `superseded_by` onto ITS rows — so the
+# same defect is reachable there, and a reordering that only the healthy tier
+# performs is a fix that silently stops at the first degradation.
+#
+# Forced deterministically: `degradation_chain` is imported INSIDE
+# `_tortoise_fts_query`, so patching the MODULE attribute makes the primary arm
+# answer with nothing — which is exactly the state both tiers exist for. The
+# tier is then ASSERTED from the leg trace before any ordering claim is made, so
+# a future change that stops reaching the tier reds HERE instead of passing
+# vacuously (the same discipline as the premise controls above).
+
+
+def _degraded_read(sdk: TortoiseSDK) -> tuple[list[dict], list[dict]]:
+    """Read the complete view through the fallback, returning rows + leg trace."""
+    trace: list[dict] = []
+    rows = sdk._tortoise_fts_query(
+        PAIRS["certificate"]["query"], limit=8, include_terminal=True,
+        leg_trace=trace)
+    return rows, trace
+
+
+def _fallback_reason(trace: list[dict]) -> str | None:
+    for entry in trace:
+        if entry.get("leg") == "fallback" and entry.get("ran"):
+            return entry.get("reason")
+    return None
+
+
+def test_the_snapshot_fallback_tier_orders_its_page_too(monkeypatch):
+    """A degraded SNAPSHOT read must not put the replaced claim on top."""
+    import tortoise.search_engine as search_engine
+
+    # The BM25 arm runs BESIDE the degradation chain and would serve the slot
+    # itself, so it is switched off the documented way (the env opt-out) —
+    # otherwise the read never degrades and the tier never runs.
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
+    monkeypatch.setattr(search_engine, "degradation_chain",
+                        lambda *a, **k: {})
+    sdk = _sdk()
+    s, n = _build(sdk, "certificate")
+
+    rows, trace = _degraded_read(sdk)
+    reason = _fallback_reason(trace)
+    assert reason == "tfidf_snapshot", (
+        "PREMISE: this read did not reach the snapshot tier, so it measures "
+        f"nothing: {reason} / {trace}")
+    served = _ids(rows)
+    assert s in served and n in served, _page(rows)
+    assert served.index(n) < served.index(s), (
+        "the snapshot fallback put the replaced claim first: " + _page(rows))
+
+
+def test_the_snapshot_fallback_tier_would_fail_without_the_constraint(
+        monkeypatch):
+    """NEGATIVE CONTROL for the tier above — the stale row LEADS unconstrained."""
+    import tortoise.ranking as ranking
+    import tortoise.search_engine as search_engine
+
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
+    monkeypatch.setattr(search_engine, "degradation_chain",
+                        lambda *a, **k: {})
+    sdk = _sdk()
+    s, n = _build(sdk, "certificate")
+
+    rows, trace = _degraded_read(sdk)
+    assert _fallback_reason(trace) == "tfidf_snapshot", trace
+    served = _ids(rows)
+    assert s in served and n in served, _page(rows)
+
+    monkeypatch.setattr(ranking, "_superseded_below_successor",
+                        lambda rows, **_kw: rows)
+    bare_rows, bare_trace = _degraded_read(sdk)
+    assert _fallback_reason(bare_trace) == "tfidf_snapshot", bare_trace
+    bare = _ids(bare_rows)
+    assert s in bare and n in bare, _page(bare_rows)
+    assert bare.index(s) < bare.index(n), (
+        "PREMISE BROKEN: the TF-IDF tier's own score already puts the "
+        "successor first, so the tier test above measures nothing: "
+        + _page(bare_rows))
+
+
+def test_the_legacy_fallback_tier_orders_its_page_too(monkeypatch):
+    """The OTHER degraded tier — the legacy corpus scan, not the snapshot."""
+    import tortoise.fallback_snapshot as fallback_snapshot
+    import tortoise.search_engine as search_engine
+
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "0")
+    monkeypatch.setattr(search_engine, "degradation_chain",
+                        lambda *a, **k: {})
+    # `get_or_build` returning None is the tier's own "snapshot unavailable"
+    # signal (too big / build failed), which drops to the legacy path.
+    monkeypatch.setattr(fallback_snapshot, "get_or_build",
+                        lambda *a, **k: None)
+    sdk = _sdk()
+    s, n = _build(sdk, "certificate")
+
+    rows, trace = _degraded_read(sdk)
+    reason = _fallback_reason(trace)
+    assert reason == "tfidf_legacy", (
+        "PREMISE: this read did not reach the legacy tier: " + str(trace))
+    served = _ids(rows)
+    assert s in served and n in served, _page(rows)
+    assert served.index(n) < served.index(s), (
+        "the legacy fallback put the replaced claim first: " + _page(rows))

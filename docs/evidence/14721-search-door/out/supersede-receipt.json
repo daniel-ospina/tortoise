@@ -1,0 +1,40 @@
+[
+  {
+    "pair": "decision",
+    "old_needle": "we choose coldpath logistics",
+    "new_needle": "we revert to nordicfreight",
+    "old": {
+      "id": "pt_f0a2b9650921173ef84fa14fd3756343a55e309890c4b129158ca52c60d62d",
+      "content": "We choose ColdPath Logistics as our delivery partner"
+    },
+    "new": {
+      "id": "pt_9a75c36123b1c7d1c65abbaf3aa4f0e9051d87f188047559e3199a00ab878f",
+      "content": "We revert to NordicFreight as our delivery partner and stop using ColdPath Logistics"
+    },
+    "result": {
+      "invalidated": true,
+      "id": "pt_f0a2b9650921173ef84fa14fd3756343a55e309890c4b129158ca52c60d62d",
+      "corrected_by": "pt_9a75c36123b1c7d1c65abbaf3aa4f0e9051d87f188047559e3199a00ab878f",
+      "edges_transferred": 3
+    }
+  },
+  {
+    "pair": "certificate",
+    "old_needle": "holds a validated cold-chain certificate",
+    "new_needle": "could not show a validated cold-chain certificate",
+    "old": {
+      "id": "pt_e917d7b226e88eec115c228b787d60d6b10d9ed1b66da17f864f82b676a782",
+      "content": "ColdPath Logistics supports the choice because it offers a 9pm cutoff that meets the morning restaurant slots and holds "
+    },
+    "new": {
+      "id": "pt_b44d17132b7b0f1a4e0a3b0b0e3892f16fe98ea53bd3a808d6363442b36607",
+      "content": "Two of ColdPath's vehicles could not show a validated cold-chain certificate, so ColdPath does not hold a validated cold"
+    },
+    "result": {
+      "invalidated": true,
+      "id": "pt_e917d7b226e88eec115c228b787d60d6b10d9ed1b66da17f864f82b676a782",
+      "corrected_by": "pt_b44d17132b7b0f1a4e0a3b0b0e3892f16fe98ea53bd3a808d6363442b36607",
+      "edges_transferred": 3
+    }
+  }
+]
