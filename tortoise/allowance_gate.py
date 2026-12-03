@@ -531,6 +531,21 @@ class AllowanceDimension:
     #: so its refusal is about the thing being refused. (Its gauge is the open
     #: seam on #13526 and is deliberately untouched here.)
     derived_layer: bool = False
+    #: Whether a caller-supplied ``make_room`` may be attempted before this
+    #: dimension's refusal (#13989).
+    #:
+    #: ⛔ DEFAULT-DENY, and it is the narrowest widening in this block: the hook
+    #: can only ever REDUCE a measured figure by MOVING data off the store being
+    #: metered, and it runs only on a dimension whose store is a DERIVED cache
+    #: (the record holds the truth). A dimension measuring the system of record
+    #: must never declare it — "make room" there would mean deleting records.
+    #:
+    #: What it buys: a projection over its budget gets one bounded pass that
+    #: evicts by USAGE recency (with the Object/Subject/Source booster) and then
+    #: RE-MEASURES, so the write is admitted because the projection actually fits
+    #: rather than because a threshold was raised. If the pass cannot get under
+    #: the stop, enforcement proceeds exactly as it does today.
+    evictable_by_policy: bool = False
 
     @property
     def blocked(self) -> bool:
@@ -677,7 +692,10 @@ def _graph_storage_mb(org_id: str) -> MeterReading | None:
               "(~2x low on the total, 8.5x-21.7x low on the index share), so "
               "the real figure is AT LEAST this one UP TO this estimate's "
               "sampling error (which is UNMEASURED when the reading comes from "
-              "a single sample); it is not invoice-grade"),
+              "a single sample); it is not invoice-grade, AND it is the SUM "
+              "across every graph in the account, so a retired or unused graph's "
+              "bytes count against the working set of the one being written "
+              "(#13989 — per-graph attribution is not on the ledger yet)"),
     )
 
 
@@ -1057,6 +1075,12 @@ DIMENSIONS: tuple[AllowanceDimension, ...] = (
         # eviction path is licence-gated and out-of-band; this declaration only
         # decides WHICH layer's write the comparison may refuse.
         derived_layer=True,
+        # ⛔ THE MAKE-ROOM HOOK (#13989), and only because the paragraph above is
+        # true: this dimension meters a DERIVED cache, so reducing its figure means
+        # moving data the record already holds — never deleting truth. The hook is
+        # inert unless a door passes one (`enforce_allowances(make_room=…)`), so
+        # nothing changes for any door that has not opted in.
+        evictable_by_policy=True,
         # ⛔ NO READING MUST NEVER REFUSE A PAYING TENANT (#13102 P0-1, the
         # blocker). Every unmeasured state of THIS gauge — no row, ``unreported``,
         # ``read_error``, ``period_error``, a reason the gate has never seen, a
@@ -1708,6 +1732,84 @@ def clear_cache_fold_denial() -> None:
     _CACHE_FOLD_DENIED.set(None)
 
 
+def _finite_used(reading: MeterReading, dim: AllowanceDimension,
+                 org_id: str) -> float:
+    """The reading's figure as a FINITE float, or a refusal (#3665/#4051).
+
+    ⛔ ``nan >= allowance`` is False, so a NaN reading would SILENTLY PASS (a
+    disarmed allowance), and ``inf`` would raise a bare OverflowError out of
+    ``int(used)`` — an unmapped 500 this module promises never to produce. And a
+    reading that is not number-LIKE at all (``None``, ``"five"``, an arbitrary
+    object) would raise a bare TypeError at the comparison. So the figure is
+    COERCED once, here, and every shape that does not coerce to a FINITE float is
+    REFUSED.
+
+    ⚠️ Coercion, not a type gate — and the honest statement matters more than a
+    tidier one (#9567 review round 12, P2). ``float()`` accepts a NUMERIC STRING:
+    ``MeterReading(used="5")`` is read as ``5.0``, and ``used="1e9"`` is refused
+    as OVER the cap, not as non-numeric. That is sound for what this refusal
+    exists to stop (never a silently-passing or uncomparable figure — the two
+    shipped meters both hand back a float), and a stricter
+    ``isinstance(used, (int, float))`` gate would refuse a ``Decimal`` meter for
+    its TYPE rather than its value.
+    """
+    raw_used = getattr(reading, "used", None)
+    try:
+        used = float(raw_used)
+    except (TypeError, ValueError):
+        _logger.error(
+            "allowance reading non-numeric (fail-closed): team=%s "
+            "dimension=%s used=%r", org_id, dim.dimension, raw_used)
+        raise QuotaCheckError(
+            f"{dim.dimension} usage reading for team {org_id!r} is not a "
+            f"number ({raw_used!r}) — refusing to enforce "
+            f"{dim.limit_key} from it") from None
+    if not math.isfinite(used):
+        _logger.error(
+            "allowance reading non-finite (fail-closed): team=%s "
+            "dimension=%s used=%r", org_id, dim.dimension, used)
+        raise QuotaCheckError(
+            f"{dim.dimension} usage reading for team {org_id!r} is not a "
+            f"finite number ({used!r}) — refusing to enforce "
+            f"{dim.limit_key} from it")
+    return used
+
+
+#: The hook a door supplies so an over-budget projection can make room instead of
+#: refusing (#13989). It is handed the dimension, the org that is over, and the
+#: two figures the gate compared, and it returns True when it MEASURED the store
+#: back under the stop. False (or a raise) leaves today's enforcement untouched.
+MakeRoom = Callable[[AllowanceDimension, str, float, float], bool]
+
+
+def _make_room(*, dim: AllowanceDimension, org_id: str, allowance: float,
+               refuse_at: float, used: float,
+               make_room: MakeRoom | None) -> str | None:
+    """Attempt ONE bounded make-room pass. Returns a log line, or ``None``.
+
+    ⛔ IT NEVER DECIDES THE WRITE. The gate re-reads the meter itself after this
+    returns, so a hook that claims success without moving anything changes
+    nothing — the refusal then fires on the re-read figure. That inversion is
+    deliberate: the hook is a MUTATION, and a mutation must never be able to
+    authorise a write on its own word.
+
+    A hook that RAISES is contained here: an eviction fault must not become the
+    refusal a tenant sees, and it must not stop the gate's own decision either.
+    """
+    try:
+        moved = make_room(dim, org_id, allowance, refuse_at)
+    except Exception:
+        _logger.warning(
+            "make-room hook failed (dimension=%s team=%s used=%s stop=%s) — "
+            "enforcing on the un-refreshed reading",
+            dim.dimension, org_id, used, refuse_at, exc_info=True)
+        return None
+    if moved is not True:
+        return None
+    return (f"make room (#13989): team={org_id} dimension={dim.dimension} "
+            f"used={used} stop={refuse_at}")
+
+
 def _hard_stop(dim: AllowanceDimension, allowance: float,
                reading: MeterReading) -> float:
     """The figure at which a WRITE is refused — the cap or a measured deadband.
@@ -1969,6 +2071,7 @@ def enforce_allowances(
         limits: dict | None, *, org_id: str | None = None, resource: str = "points",
         meters: Mapping[str, Callable[[str], MeterReading | None]] | None = None,
         truth_carried: bool = False,
+        make_room: MakeRoom | None = None,
 ) -> None:
     """Apply every CONFIGURED dimension allowance. Unconfigured ones are inert.
 
@@ -1997,6 +2100,14 @@ def enforce_allowances(
             (the door consumes :func:`cache_fold_denial` where it writes the
             cache, and appends first). An unenumerated path is an UNPROVEN path
             and keeps the refusal.
+
+        make_room: the door's HOOK that tries to move the coldest usage off a
+            DERIVED store before this dimension refuses (#13989). It is attempted
+            once, only on a dimension that declares ``evictable_by_policy``, and
+            only when the reading is at or over the hard stop. ⛔ Nothing it
+            returns is trusted: the gate RE-READS the meter afterwards and decides
+            on the fresh figure, so a hook that freed nothing cannot serve a
+            write. ``None`` (the default) is today's behaviour exactly.
 
             On the opted-in arm an over-cap reading is NOT raised: the verdict is
             published as a :class:`CacheFoldDenial` for the chokepoint to consume
@@ -2033,7 +2144,8 @@ def enforce_allowances(
     try:
         _enforce_each_dimension(
             limits, org_id=org_id, resource=resource, meters=meters,
-            truth_carried=truth_carried, published=_published)
+            truth_carried=truth_carried, published=_published,
+            make_room=make_room)
     except BaseException:
         if _published:
             _CACHE_FOLD_DENIED.set(None)
@@ -2119,6 +2231,7 @@ def _enforce_each_dimension(
         limits: dict, *, org_id: str, resource: str,
         meters: Mapping[str, Callable[[str], MeterReading | None]] | None,
         truth_carried: bool, published: list[bool],
+        make_room: MakeRoom | None = None,
 ) -> None:
     """The dimension loop of :func:`enforce_allowances`.
 
@@ -2165,46 +2278,51 @@ def _enforce_each_dimension(
             # (log + counter, and a durable incident for the reasons that mean our
             # plumbing failed); the write is SERVED and the cap does not bind.
             continue
-        # #3665's trap, in the other direction: ``nan >= allowance`` is False, so
-        # a NaN reading would SILENTLY PASS (a disarmed allowance), and ``inf``
-        # would raise a bare OverflowError out of ``int(used)`` below — an
-        # unmapped 500 this module promises never to produce (#4051). And a
-        # reading that is not number-LIKE at all (``None``, ``"five"``, an
-        # arbitrary object) would raise a bare TypeError at the comparison. So
-        # the figure is COERCED once, here, and every shape that does not coerce
-        # to a FINITE float is REFUSED.
-        #
-        # ⚠️ Coercion, not a type gate — and the honest statement matters more
-        # than a tidier one (#9567 review round 12, P2). ``float()`` accepts a
-        # NUMERIC STRING: ``MeterReading(used="5")`` is read as ``5.0``, and
-        # ``used="1e9"`` is refused as OVER the cap, not as non-numeric. That is
-        # sound for what this refusal exists to stop (never a silently-passing
-        # or uncomparable figure — the two shipped meters both hand back a
-        # float), and a stricter ``isinstance(used, (int, float))`` gate would
-        # refuse a ``Decimal`` meter for its TYPE rather than its value. What is
-        # REFUSED is exactly: a value that raises out of ``float()``, and the
-        # non-finite ones NaN / +/-inf.
-        raw_used = getattr(reading, "used", None)
-        try:
-            used = float(raw_used)
-        except (TypeError, ValueError):
-            _logger.error(
-                "allowance reading non-numeric (fail-closed): team=%s "
-                "dimension=%s used=%r", org_id, dim.dimension, raw_used)
-            raise QuotaCheckError(
-                f"{dim.dimension} usage reading for team {org_id!r} is not a "
-                f"number ({raw_used!r}) — refusing to enforce "
-                f"{dim.limit_key} from it") from None
-        if not math.isfinite(used):
-            _logger.error(
-                "allowance reading non-finite (fail-closed): team=%s "
-                "dimension=%s used=%r", org_id, dim.dimension, used)
-            raise QuotaCheckError(
-                f"{dim.dimension} usage reading for team {org_id!r} is not a "
-                f"finite number ({used!r}) — refusing to enforce "
-                f"{dim.limit_key} from it")
+        # #3665's trap, in the other direction: a NaN/inf/non-numeric reading is a
+        # REFUSAL, never a silently-passing figure (see `_finite_used`).
+        used = _finite_used(reading, dim, org_id)
         band = dim.cap_band
         refuse_at = _hard_stop(dim, allowance, reading)
+        # ── #13989: MAKE ROOM BEFORE REFUSING (and re-read to prove it) ─────
+        # The projection is a DERIVED cache, so being over its budget is not a
+        # reason to refuse a write — it is a reason to move the coldest usage off
+        # it. One bounded pass; then the gate RE-READS the meter and decides on the
+        # fresh figure, so a hook that did not actually free anything cannot serves
+        # the write by claiming it did.
+        if used >= refuse_at and dim.evictable_by_policy and make_room is not None:
+            moved_note = _make_room(
+                dim=dim, org_id=org_id, allowance=allowance,
+                refuse_at=refuse_at, used=used, make_room=make_room)
+            if moved_note is not None:
+                # ⛔ THE RE-READ IS CONTAINED, like the hook itself. It can raise
+                # (a non-finite/stale/absent figure becomes ``QuotaCheckError`` in
+                # ``_reading``/``_finite_used``), and an exception path must never
+                # turn a write that is SERVED today into a hard refusal: a door
+                # that passes this hook to make room must not thereby make a
+                # booked tenant's write unsendable when the meter wobbles. On any
+                # fault the ORIGINAL reading stands and enforcement proceeds
+                # exactly as it does today.
+                try:
+                    refreshed = _reading(dim, org_id, meters, observed_only=False)
+                    if refreshed is not None:
+                        new_used = _finite_used(refreshed, dim, org_id)
+                        new_stop = _hard_stop(dim, allowance, refreshed)
+                    else:
+                        new_used = new_stop = None
+                except Exception:
+                    _logger.warning(
+                        "%s; the post-make-room RE-READ failed — keeping the "
+                        "original reading (used=%s stop=%s) so the decision is "
+                        "the one the door already had", moved_note, used, refuse_at,
+                        exc_info=True)
+                    refreshed = None
+                if refreshed is not None and new_used is not None:
+                    _logger.warning(
+                        "%s; re-read used=%s stop=%s — %s", moved_note,
+                        new_used, new_stop,
+                        "the write is served" if new_used < new_stop else
+                        "STILL over, enforcing on the fresh figure")
+                    reading, used, refuse_at = refreshed, new_used, new_stop
         warn_at = allowance * band.warn_at
         if band.refuse_at != 1.0 and warn_at <= used < refuse_at:
             # AN ESTIMATE WARNS BEFORE IT REFUSES (see ``CapBand``). The write

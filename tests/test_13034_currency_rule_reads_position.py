@@ -892,6 +892,21 @@ def _docstring_nodes(tree: ast.AST) -> set[int]:
     return out
 
 
+def _container_words(node) -> list[str]:
+    """The string literals inside a membership CONTAINER (`a in (…, …)`).
+
+    `_name` answers "" for an `ast.Tuple`/`List`/`Set`, so without this the
+    membership arm could not see the spelling it was added for (measured — see
+    the arm's own note). A container that names a vocabulary (`TERMINAL_EXCLUDED
+    _STATUSES`) still resolves to nothing here, which is one of the limits the
+    arm's comment states rather than hides.
+    """
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return [elt.value for elt in node.elts
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str)]
+    return []
+
+
 def _currency_comparisons(path: str) -> list[str]:
     """Every hand-written terminal-status comparison that is real CODE."""
     tree = ast.parse(Path(path).read_text(encoding="utf-8"))
@@ -951,14 +966,31 @@ def _currency_comparisons(path: str) -> list[str]:
                 # #14796: membership too — a currency test written as
                 # `status in ('retracted', 'superseded')` answers the same
                 # question as `status == 'retracted'` and was invisible before.
+                # ⛔ THE CONTAINER HAS TO BE RESOLVED, not just named: `_name`
+                # of an `ast.Tuple` is `""`, so the first cut of this arm could
+                # only ever fire on `x in 'retracted'` and MISSED the very shape
+                # its comment named (measured: `status in ('retracted',
+                # 'superseded')`, `status in TERMINAL_EXCLUDED_STATUSES` and
+                # `status not in ('archived',)` all passed unseen). The container
+                # is therefore also scanned for a vocabulary LITERAL, which is
+                # what a hand-written re-spelling most naturally writes.
                 if isinstance(op, (ast.In, ast.NotIn)):
                     if "status" not in (left + right):
                         continue
-                    word = (left if _PY_COMPARISON.match(left or "") else
-                            right if _PY_COMPARISON.match(right or "") else "")
-                    if word:
+                    # ⛔ DEDUPED, order preserved: BOTH suppliers can name the
+                    # same literal. `_name` learned a container arm in review
+                    # round 8 (it returns the FIRST vocabulary word of the
+                    # tuple), and `_container_words` was added beside it to name
+                    # EVERY literal — so the naive concatenation emitted the
+                    # first word twice (`status in ['retracted', 'retracted',
+                    # 'superseded']`, measured on the rebase over `origin/main`).
+                    # Keep both intents: the widest set, stated once.
+                    words = list(dict.fromkeys(
+                        w for w in [left, right, *_container_words(comp)]
+                        if _PY_COMPARISON.match(w or "")))
+                    if words:
                         found.append(f"{path}:{node.lineno}: "
-                                     f"{left} in {word!r}")
+                                     f"{left} in {words!r}")
                     continue
                 if not isinstance(op, (ast.Eq, ast.NotEq)):
                     continue
@@ -1015,7 +1047,8 @@ class TestNoReaderRespellsThePredicate:
             encoding="utf-8",
         )
         hits = _currency_comparisons(str(scratch))
-        assert any("status in 'retracted'" in hit for hit in hits), hits
+        assert any("status in ['retracted', 'superseded']" in hit
+                   for hit in hits), hits
 
         scratch_set = tmp_path / "scratch_membership_set.py"
         scratch_set.write_text(
@@ -1024,9 +1057,15 @@ class TestNoReaderRespellsThePredicate:
             encoding="utf-8",
         )
         set_hits = _currency_comparisons(str(scratch_set))
-        assert any("status in 'deprecated'" in hit
-                   or "status in 'retracted'" in hit
-                   for hit in set_hits), set_hits
+        # ⛔ The RENDER is the union of both suppliers, not `_name`'s first word
+        # alone: `_container_words` names EVERY literal, which is the wider and
+        # more useful report, so the assertion is on the words rather than on a
+        # one-word format that no longer exists. What the round-8 pin is FOR —
+        # the container spelling is SEEN at all — is unchanged, and now names
+        # both terminal words instead of one.
+        assert any(
+            "status in ['retracted', 'deprecated']" in hit for hit in set_hits
+        ), set_hits
 
     def test_the_hit_wire_carries_the_position_axis(self):
         """The PRODUCER half of the ask lane's D8 gate (#14796, round 8).
@@ -2737,7 +2776,18 @@ class TestNoModuleSpellsAVocabularyMembership:
 #: The predicate under census. BOTH spellings, because a module is free to alias
 #: the import (`from tortoise.live import is_terminal_status as _is_terminal_status`,
 #: which `mcp_server` does) and an alias is still a call to this rule.
-_PREDICATE_NAMES = frozenset({"is_terminal_status", "_is_terminal_status"})
+#: ⛔ A HARD-CODED SET IS NOT ENOUGH — an arbitrary alias (`… as _cur`) would be
+#: invisible, which is the cheapest way an axis-less call could pass this guard.
+#: `_terminal_call_sites` therefore ALSO resolves the module's own
+#: `from tortoise.live import <name> as <alias>` bindings and matches on those
+#: names; this set is the fallback for a call made through an `ast.Attribute`
+#: (`live.is_terminal_status(...)`) or an un-aliased bare import.
+#: ⛔ `ending_axes` is here (#14796 review, P2): it is the rule's own ONE declaration and the
+#: second entry point this issue names, and a truthy return IS a currency verdict — so a
+#: module doing `from tortoise.live import ending_axes` + `if ending_axes(status, outdated):`
+#: was counted by neither arm. `is_position_ended` stays out: it takes no word axis, so a call
+#: that gives it none is not the defect this census exists for.
+_PREDICATE_NAMES = frozenset({"is_terminal_status", "_is_terminal_status", "ending_axes"})
 
 #: The two keyword-only inputs that carry the POSITION axis. ONE of them is
 #: enough: `is_closed` alone answers "the durable marker is set", and
@@ -2771,6 +2821,27 @@ _TERMINAL_CALL_EXCEPTIONS: dict[tuple[str, str], str] = {
         "not. Re-deriving the resolved stage's slot here was tried and MEASURED "
         "wrong (it reordered two pinned refusals and minted a second spelling of "
         "a rule `plan_position` owns). A new caller must repeat that gate."),
+    ("tortoise/live.py", "classify_lifecycle_fanout"): (
+        "The row is a 3-tuple from `LIFECYCLE_FANOUT_QUERY` (`is_operator`, "
+        "`status`, `outdated`) — the statement `sdk._assert_lifecycle_guard` "
+        "repeats IN LOCKSTEP, so its arity is a contract two modules share. The "
+        "position columns are not in it, and widening it is the WRITE GUARD's "
+        "residual, recorded as #13450's decision."),
+    ("tortoise/live.py", "first_terminal_row"): (
+        "Same row shape and same reason as `classify_lifecycle_fanout` above: it "
+        "names WHICH row of a `LIFECYCLE_FANOUT_QUERY` result ended the record, "
+        "over the same 3-tuple the SDK guard repeats in lockstep."),
+    ("tortoise/audit.py", "audit_graph"): (
+        "The inverted-WINDOW check, and the WORD axis is the CORRECT read: the "
+        "remedy it withholds ('Not repairable through the SDK') is withheld "
+        "because `_assert_lifecycle_guard`'s fan-out query selects only "
+        "`is_operator`, `status` and `outdated` — so `update_point(id, "
+        "{'validTo': …})` SUCCEEDS on a claim ended only by `isClosed` or a "
+        "`terminal` slot. Passing the axis here was tried and MEASURED wrong: it "
+        "told the operator a write was refused that the SDK accepts. The finding's "
+        "severity is unconditional (`high` on BOTH branches), so the axis cannot "
+        "move it — only the remedy text. Widening the freeze itself is the write "
+        "guard's residual (#13450)."),
     ("tortoise/sdk.py", "_is_terminal_point_word"): (
         "Not a currency call: its input is a status WORD from a row the caller "
         "already holds, and what it feeds is the word reported in a refusal "
@@ -2780,21 +2851,43 @@ _TERMINAL_CALL_EXCEPTIONS: dict[tuple[str, str], str] = {
 }
 
 
+def _terminal_aliases(tree: ast.AST) -> frozenset[str]:
+    """The names ``tree`` binds the shared predicate to, in THIS module.
+
+    Resolves `from tortoise.live import is_terminal_status as _cur` as well as
+    the un-aliased form, so an arbitrary alias cannot slip past the census
+    (#14796 review, P3 — the hard-coded name set was invisible to it). The
+    `from .live import …` relative spelling is matched too, because half this
+    package uses it.
+    """
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom) or not node.module:
+            continue
+        if not (node.module == "live" or node.module.endswith(".live")):
+            continue
+        for alias in node.names:
+            if alias.name in _PREDICATE_NAMES:
+                names.add(alias.asname or alias.name)
+    return frozenset(names)
+
+
 def _terminal_call_sites(path: str) -> list[tuple[str, int, frozenset[str]]]:
     """Every CALL to the currency predicate in ``path`` — code, never prose.
 
-    Returns ``(enclosing qualname, lineno, keyword names)`` per call.
-
-    ⛔ ``live.py`` is NOT scanned — see ``_census_modules``, which excludes the
-    module that DECLARES the rule outright (``p.name != "live.py"``). It is an
-    EXCLUSION, not a name-based grandfather list: there is no per-callable
-    allowance for that file anywhere in this test, so its own axis-less calls
-    (``:671``, ``:696``, ``:1295`` at this head) are UNSCANNED. Stated because an
-    earlier cut of this docstring said the opposite — that the file was scanned
-    and its calls grandfathered by name — which would tell a reader auditing
-    coverage that the declaring module is covered when it is not.
+    Returns ``(enclosing qualname, lineno, keyword names)`` per call. The
+    predicate name is matched through the MODULE'S OWN import bindings (see
+    `_terminal_aliases`) plus the canonical names, so an IMPORT alias is not a
+    way out of the census — while a REBOUND name (`f = is_terminal_status;
+    f(row)`) still is: the walk resolves `from … import … as …` bindings only,
+    and saying "an alias cannot slip past" would over-claim what it reads.
+    ⛔ ``live.py`` IS scanned (#14796 review, P1): the module that DECLARES the
+    rule still makes two axis-less calls of its own (``:671``/``:696``), and a
+    declaration that skips its own file could never notice them. They are
+    registered per callable, like every other exemption.
     """
     tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+    known = _PREDICATE_NAMES | _terminal_aliases(tree)
     out: list[tuple[str, int, frozenset[str]]] = []
     stack: list[str] = []
 
@@ -2810,7 +2903,7 @@ def _terminal_call_sites(path: str) -> list[tuple[str, int, frozenset[str]]]:
             fn = node.func
             name = (fn.id if isinstance(fn, ast.Name)
                     else fn.attr if isinstance(fn, ast.Attribute) else None)
-            if name in _PREDICATE_NAMES:
+            if name in known:
                 out.append((".".join(stack), node.lineno,
                             frozenset(k.arg for k in node.keywords
                                       if k.arg is not None)))
@@ -2841,9 +2934,18 @@ def _axis_less_calls(paths) -> tuple[list[str], list[str], int]:
 
 
 def _census_modules() -> list[Path]:
-    """Every ``tortoise/**/*.py`` except the module that DECLARES the predicate."""
+    """Every ``tortoise/**/*.py`` — INCLUDING the module that declares the rule.
+
+    ⛔ `live.py` is in the population (#14796 review, P1). Excluding it by
+    filename was a MODULE-LEVEL exemption in everything but name, and it hid a
+    real site: `endpoint_permits_operator_promotion` is the all-endpoints gate
+    for operator promotion, its caller had `isClosed` in hand and passed it only
+    to `plan_position`, and a filename exclusion could not see it. The two calls
+    in `live.py` that genuinely cannot answer the axis are REGISTERED in `_TERMINAL_CALL_EXCEPTIONS` above,
+    per callable, like every other exception.
+    """
     return sorted(p for p in Path("tortoise").rglob("*.py")
-                  if p.name != "live.py" and "__pycache__" not in p.parts)
+                  if "__pycache__" not in p.parts)
 
 
 class TestEveryCurrencyCallHandsItBothAxes:
@@ -2859,9 +2961,18 @@ class TestEveryCurrencyCallHandsItBothAxes:
     ⛔ IT FAILS CLOSED. There is no module-level exemption and no "the module is
     mostly converted" allowance: an unlisted axis-less call reds, and adding an
     entry to `_TERMINAL_CALL_EXCEPTIONS` is a decision that has to be argued
-    about the ROW that call is given (see the reasons there). A key is a
-    ``(module, enclosing qualname)`` pair, so a NEW call inside an exempted
-    callable still reds, and a new callable in an exempted module certainly does.
+    about the ROW that call is given (see the reasons there).
+
+    ⚠️ WHAT A KEY ACTUALLY EXEMPTS, stated exactly rather than generously
+    (#14796 review, P3 — an earlier cut of this paragraph claimed more): the key
+    is a ``(module, enclosing qualname)`` pair, so it excuses EVERY axis-less
+    call made in that callable's own body — a SECOND such call added to
+    `_resolve_plan` would be exempted too, not caught. What reds is a call in a
+    DIFFERENT callable: a new function in an exempted module, or a nested one
+    (qualname `_resolve_plan.helper`). The register is therefore a list of
+    argued decisions of bounded size (6 registered callables, 7 exempted call
+    sites — the count assertion below is the authority), not a per-call allowlist;
+    the count assertion below is what stops it growing quietly.
     """
 
     def test_no_call_site_omits_the_position_axis(self):
@@ -2875,8 +2986,11 @@ class TestEveryCurrencyCallHandsItBothAxes:
             "the reason the ROW cannot carry it:\n" + "\n".join(offenders))
         # ⛔ NON-VACUITY: a census that scanned nothing would also report no
         # offenders, which is the fail-open shape this class exists to prevent.
-        # The floor is the measured population at #14796's head (25 calls across
-        # 14 modules, 21 of them carrying the axis), stated as a FLOOR rather
+        # The floor is the measured population at this head (37 calls across 15
+        # modules, 30 of them carrying the axis, 7 exempted — re-measured on the
+        # rebase over `origin/main` after `ending_axes` joined the census and
+        # `live.py` entered the population; the pre-rebase note said 32/16/25 and
+        # every one of those three had moved), stated as a FLOOR rather
         # than an equality so a conversion that REMOVES a call (by deleting the
         # read) is still allowed while a scan that silently stopped seeing the
         # tree reds.
@@ -2884,17 +2998,19 @@ class TestEveryCurrencyCallHandsItBothAxes:
             f"the keyword census found only {total} calls to the shared "
             f"predicate across {len(_census_modules())} modules — it is no "
             "longer looking at the tree it is meant to guard")
-        assert len(exempted) == 4, (
+        assert len(exempted) == 7, (
             "the declared-exception population moved; the register and the tree "
             f"must be re-measured together (exempted: {exempted})")
 
     def test_the_exception_register_cannot_be_satisfied_by_a_module(self):
         """A key is a CALLABLE, and it carries a reason — asserted, not assumed.
 
-        This is the anti-fail-open half of the register: a ``("tortoise/x.py",
-        "")`` entry would exempt a whole module, and an empty reason would make
-        the exemption undocumented. Both are refused here rather than described
-        in a comment.
+        This is the anti-fail-open half of the register. ⚠️ What is enforced is
+        narrower than "a module": an empty qualname would only match calls made
+        at MODULE level (the empty qualname stack) — it would not exempt the
+        module's functions, and it is still refused here because a module-scope
+        currency call is not a callable anyone argued about. An empty reason is
+        refused because that is how an exemption list becomes fail-open.
         """
         for (module, qualname), reason in _TERMINAL_CALL_EXCEPTIONS.items():
             assert module.startswith("tortoise/") and module.endswith(".py"), (
@@ -2931,6 +3047,35 @@ class TestEveryCurrencyCallHandsItBothAxes:
         assert "decide" in offenders[0] and "decide_with_axis" not in offenders[0], (
             offenders)
 
+    def test_the_census_follows_an_ARBITRARY_alias(self, tmp_path):
+        """A one-word alias is the cheapest way out of this guard (#14796 P3).
+
+        The first cut matched a hard-coded name set, so
+        `from tortoise.live import is_terminal_status as _cur` followed by
+        `_cur(row[4], row[5])` was invisible. The census now resolves the
+        module's own `ImportFrom(.live)` bindings, and this pins both spellings —
+        including the RELATIVE import half this package actually uses.
+        """
+        scratch = tmp_path / "scratch_aliased.py"
+        scratch.write_text(
+            "from tortoise.live import is_terminal_status as _cur\n"
+            "\n"
+            "def decide(row):\n"
+            "    return _cur(row[4], bool(row[5]))\n",
+            encoding="utf-8",
+        )
+        relative = tmp_path / "scratch_relative.py"
+        relative.write_text(
+            "from .live import is_terminal_status as _c2\n"
+            "\n"
+            "def decide(row):\n"
+            "    return _c2(row[4], bool(row[5]))\n",
+            encoding="utf-8",
+        )
+        for path in (scratch, relative):
+            offenders, _exempted, total = _axis_less_calls([path])
+            assert total == 1, (path, offenders, total)
+            assert len(offenders) == 1, (path, offenders)
 
 # ══ #14796 review round 9 — the two halves a finding's remedy left unpinned ═══
 # Both exist because a recorded finding's FIX had no assertion behind it: deleting

@@ -43,10 +43,33 @@ not flip is testing some other arm.
 """
 from __future__ import annotations
 
+import sys
+
+# #5128: refuse a <3.12 interpreter BEFORE every other import — a module-level
+# 3.12+-only construct would otherwise fail first, and it would fail with an
+# ImportError traceback instead of this refusal. This tool landed in #15047 without
+# the guard, which reds `python-ci-gate` on every PR built on that main
+# (tortoise#15072).
+#
+# 4, not 2 and not the historical `raise SystemExit(<message>)` shape (which CPython
+# maps to status 1): `main()` returns 2 for CANNOT MEASURE (the base ref did not load)
+# and 0/1 for the verdict pair, so an environment refusal wearing any of those would
+# be read as a finding this run never reached — the #11342 collision this guard's
+# census row exists to prevent. `SystemExit(<int>)` carries no message, so the
+# refusal prints its own. Pinned in
+# tests/test_entry_point_python_guard.py:REFUSAL_CODES / REFUSAL_WHY.
+if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
+    print(
+        f"tools/ceiling_attachment_probe_15047.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        f"`uv run python tools/ceiling_attachment_probe_15047.py`",
+        file=sys.stderr,
+    )
+    raise SystemExit(4)
+
 import argparse
 import importlib.util
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace

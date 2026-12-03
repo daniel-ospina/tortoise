@@ -647,6 +647,11 @@ DR_RECOVERY_KINDS_3146 = frozenset({
     "SWEEP_CONFIG_ERROR", "SWEEP_OFF_STALE", "SWEEP_NO_COVERAGE", "POOL_STALE",
     "PURGE_FAILED", "RECONCILE_FAILED", "STALE", "NEVER_BACKED_UP",
     "METADATA_LOST", "BACKUP_SET_MISSING", "DRIVER_DOWN",
+    # #8040: ENUM_DELTA's collapse form is a THRESHOLD reading (`<= half the
+    # high-water mark`), so a census hovering at the boundary must not be cleared
+    # by one lucky run — 112 peak, a run at 50 fires, a run at 57 emits nothing,
+    # and a single-reading resolve would close it with 55 of 112 orgs still gone.
+    "ENUM_DELTA",
     # #14407 (review P1): the two abuse kinds a RULE EPISODE can file. Their
     # recovery condition is the abuse engine's own bounded SLIDING-WINDOW
     # measurement (points/keys over the last `window_s` against a threshold) —
@@ -695,6 +700,8 @@ def test_resolve_streak_config_contract(caplog):
 
     assert ik.resolve_streak_for("R2_DOWN", {}) == 2
     assert ik.resolve_streak_for("DATA_LOSS_CANDIDATE", {}) == 1
+    # #8040: the census collapse is a threshold reading (see the plane set).
+    assert ik.resolve_streak_for("ENUM_DELTA", {}) == ik.DR_RECOVERY_STREAK
     assert ik.resolve_streak_for("POOL_STALE", {"BACKUP_POOL_RESOLVE_STREAK": "3"}) == 3
     assert ik.resolve_streak_for(
         "R2_DOWN", {"ALERT_RECOVERY_STREAKS": "R2_DOWN=4,STALE=7"}) == 4

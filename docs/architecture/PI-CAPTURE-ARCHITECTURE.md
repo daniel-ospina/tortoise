@@ -327,8 +327,25 @@ verdict never implies data loss and never blocks a retry; it only stops the
   be read as covering it. It is tracked by #15053. (What a deferral DOES affect is
   the hold: a pass that filed nothing is no evidence about a recorded crash, so an
   outage pass carries the standing `entry_failed` forward instead of clearing it —
-  and a MIXED pass, one raising entry beside one deferred entry, IS a crash verdict
-  from the spool rule, because an entry raised.)
+  and a MIXED pass, one raising entry beside one deferred entry, is a crash verdict
+  from the spool rule ONLY when the raise happens before the attempt is counted
+  (turn read, digest). ⛔ A raise FROM the POST is counted as an attempt, so with
+  `filed == 0` every attempt contributes one `attempted` (a capacity refusal
+  re-attempts the same entry) and the relation is `attempted - capacity_refusals =
+  raises + NON-capacity deferrals + attempts that are NEITHER` — a quarantine for a
+  non-keepable status, or a body a concurrent flush filed. The rule `failures >=
+  attempted - capacity_refusals` therefore cannot fire while **any** of those
+  coexists, and ⛔ not only a non-capacity deferral: those last attempts are not
+  deferrals (`deferred` stays flat) and suppress it identically. What cancels out is
+  a capacity refusal — it bumps `attempted`, `deferred` AND `capacity_refusals` —
+  measured: `attempted=5, deferred=5, capacity_refusals=4, failures=1` is still
+  `filing_crashed=True`. Measured for the transport case: 1 raise + 1 transport
+  deferral persisted `{ok: true, reason: null}` with the crashed entry still
+  unfiled, and 1 raise + 1 permanent rejection -> `attempted=2, deferred=1,
+  discarded=[entry_failed, http_rejected]` -> `filing_crashed=False`. That residual
+  is `#15053`'s (its denominator includes failures that
+  never raised) and is recorded there; the spool rule's own docstring now states the
+  qualifier instead of claiming every mixed pass.)
 
 #### REACH — which caller this verdict actually covers (measured, not assumed)
 
@@ -339,7 +356,7 @@ invoked WITHOUT `--no-spool`, and only the shapes below reach it:
 |---|---|---|
 | the Pi extension's detached backstop (`tortoise-capture.ts` spawns `store-sync --no-spool`) | **off** | cannot fire here, and — because it writes the SAME `--cursor-dir` — it must not ERASE the manual record either: a non-run spool half is treated as no evidence and the recorded failure is carried |
 | a consent `declined` pass | off | a receipt with no `attempted` key is no evidence, so the recorded failure is carried |
-| a `no_credential` pass | off — but its OWN reason wins | ⛔ NOT carried: this receipt arrives `ok: false`, and the hold is only consulted while `ok` is true, so the persisted reason becomes the credential failure. The standing crash cause is therefore REPLACED, not held |
+| a `no_credential` pass | off — its own reason wins ONLY when no crash is armed | ⛔ CARRIED WHEN A CRASH IS ARMED, and that is deliberate: this receipt also arrives `ok: false`, and the hold is no longer gated on `ok` (a crash that outlives a log-half failure must still be held), so `spool_ran` is false, the pass is no evidence about the crash, and the standing crash cause is kept — the credential failure is REPLACED by the armed cause, which is `entry_failed` when the crash was the token half and `run_sweep`'s exception TEXT (e.g. `OSError: [Errno 28] …`) when the crash was a `spool_raised`: `entry_failed` is the hold's only TOKEN, and the marker is what carries the raise class. This is the same trade the hoist makes one section up: a cause that a later pass can no longer see at all outranks a cause that re-reports itself on its own sweep, and `no_credential` still reaches the operator on stderr and in `--json` on the MANUAL whole-spool cadence (`store_sync`'s own print), and again on every pass until a key is present. ⛔ On the `--no-spool` backstop — the cadence the first row of this table covers — the child is spawned with `stdio: "ignore"` and the record persists counts, not the events leg's `status`/`detail`, so a masked credential failure is persisted NOWHERE there; that half is #15060's. Pinned by `test_a_no_credential_pass_does_NOT_clear_a_recorded_crash` (the writer's branch) together with `test_the_no_credential_row_is_WIRED_to_a_REAL_receipt` (the producer's shape — no `attempted` key — and the raise case named above) so this row cannot drift from the code again |
 | a human/other `tortoise store-sync` (whole spool) | on | fires, persisted to `sweep-status.json` |
 | `tortoise store-sync --file <one session>` | on, TARGETED | computes a verdict for that session only; whether or not the targeted entry was due — **and whether or not it filed it** — it proves nothing about the rest of the spool, so the writer treats it as no evidence and does not clear a recorded failure |
 

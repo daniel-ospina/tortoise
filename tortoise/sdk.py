@@ -24398,10 +24398,14 @@ class TortoiseSDK:
 
             - absent → False: keep retrying, the abort surfaces on exhaustion
               (``ValueError('No point …')`` here would abandon the window).
-            - ``None`` / ``draft`` → False: re-issuing matches — UNLESS the
-              legacy ``outdated`` flag is set, which is terminal on its own
-              (#12586): a re-issue can never match that row either, so it takes
-              the documented ``ValueError`` instead of retrying out the window.
+            - ``None`` / ``draft`` → False: re-issuing matches — UNLESS the row
+              is ENDED, which takes the documented ``ValueError`` instead of
+              retrying out the window. The legacy ``outdated`` flag is one such
+              ending (#12586); the POSITION axis is the other (#14796 — an
+              ``isClosed`` marker, or a stage in the ``terminal`` slot), and it
+              is refused for the same reason: ``_PROMOTABLE_CLAUSE`` embeds the
+              position-aware ``_terminal_excluded``, so the re-issue genuinely
+              cannot match that row either.
             - ``live`` → the #1088 idempotent success for a STATUS-ONLY promote;
               with other props nothing was applied, so the caller gets the SAME
               documented refusal the first-attempt route raises.
@@ -28533,7 +28537,27 @@ class TortoiseSDK:
                     plan_state=(plan_position(stage_id, outcome=outcome,
                                               is_closed=bool(closed),
                                               pipeline_key=key)
-                                if is_plan_kind(kind) else None))
+                                if is_plan_kind(kind) else None),
+                    # #14796: the SAME marker, for every endpoint kind. The
+                    # column has ridden this read since #13100 but reached only
+                    # `plan_position`, and only for a plan — so a
+                    # `:Point`/`:Object` endpoint ended by `isClosed` was
+                    # promoted over, which is the pollution this gate exists to
+                    # stop, one axis over. The SLOT is deliberately not passed:
+                    # `pipelineSlot` is the cache a generic-door ending leaves
+                    # stale (the reason `plan_position` exists), and a plan's
+                    # terminal slot is that resolver's answer, not this prop's.
+                    # ⛔ NOT for a plan endpoint (#14796 review round 4, P1):
+                    # a plan settled through the real doors carries the marker
+                    # (`stage_move_props` writes `isClosed=target.is_terminal`),
+                    # and `plan_state` already answers the axis for it — passing
+                    # the marker here too would pre-empt the plan arm and REFUSE
+                    # promotion over a settled plan, inverting the bound above
+                    # ("an ENDED plan is a settled record") and reddening the
+                    # four `test_13100_planned_occurrences` pins. The marker
+                    # arm exists for the endpoint kinds `plan_position` never
+                    # sees.
+                    is_closed=(bool(closed) if not is_plan_kind(kind) else None))
                 for (_, st, od, kind, stage_id, outcome, closed,
                      key) in eps
             )
@@ -48267,6 +48291,13 @@ class TortoiseSDK:
                     # is still the open stage here and its contract already
                     # covers "whatever the graph answers".
                     _decorated = _decorate_fallback_hits(snap_hits, graph)
+                    # #14853: a DEGRADED tier still serves the complete view, and
+                    # `_decorate_fallback_hits` writes `superseded_by` onto these
+                    # rows itself — so this page can serve a replaced claim above
+                    # its successor unless the constraint runs here too. Applied
+                    # on the served page, like every other call site.
+                    from .ranking import _superseded_below_successor as _order_served_page
+                    _decorated = _order_served_page(_decorated)
                     _mark_read_stage(STAGE_RESPONSE)
                     return _with_read_status(_decorated)
                 points = self._query(kind=kind,
@@ -48342,6 +48373,11 @@ class TortoiseSDK:
                 # round trips, `retrieval`'s own contract) before the terminal
                 # mark, never inside it.
                 _decorated = _decorate_fallback_hits(legacy_hits, graph)
+                # #14853: the second degraded tier — same reasoning as the
+                # snapshot tier above (`_decorate_fallback_hits` writes the
+                # carrier), so the same served-page application.
+                from .ranking import _superseded_below_successor as _order_served_page2
+                _decorated = _order_served_page2(_decorated)
                 _mark_read_stage(STAGE_RESPONSE)
                 return _with_read_status(_decorated)
             if status_trace is not None:
@@ -49933,6 +49969,22 @@ class TortoiseSDK:
                 ranked = w4_enrich_items(proj, ranked)
             if _claim_class_applies and _claim_classes_ok:
                 ranked = _with_claim_class(ranked, claim_classes)
+            # #14853 (the #14721 remainder): a REPLACED claim never outranks the
+            # claim that replaced it, on THIS door too. MEASURED before this
+            # line, on the committed #14592 corpus with the replacement recorded
+            # (docs/evidence/14721-search-door, `out/before.json`):
+            #   complete view, "Does ColdPath hold a validated cold-chain
+            #   certificate?" — the superseded doc-01 claim at rank 1, the
+            #   doc-05 refutation that replaced it at rank 3.
+            # `StateRanker.rerank` and `_recall_state` have applied this since
+            # #14737; `search_knowledge(mode="hybrid")` → this function did not,
+            # so the invariant held on `recall(mode="state")` only. It is applied
+            # on the SERVED page, the way `_recall_state` applies it: a successor
+            # that is not in this list is not served either, so this can only
+            # reorder rows already here, and cannot drag the replaced claim out
+            # of the page behind a successor the caller never receives.
+            from .ranking import _superseded_below_successor as _order_served_page
+            ranked = _order_served_page(ranked)
             from .ranking import annotate_belief_order as _belief_label
             from .ranking import belief_read_for as _belief_read
             # #10137 review rounds 3-4: the label describes the READ, not the
@@ -49992,16 +50044,28 @@ class TortoiseSDK:
             answered = frozenset(
                 pid for pid, sig in (read or {}).items() if sig.get("has_prior"))
             belief_consulted = bool(answered)
-        # Default: RRF relevance order (already in fused order) — with one
-        # exception, and it is not cosmetic: when the #12297 rerank is ON (opt-in)
-        # the ORDER below is the reranker's, while each hit's ``scores.rrf`` is
-        # still ``fused.get(pid)``, the PRE-rerank fused score (set above, before
-        # the rerank reassigns ``result_ids``). The cross-encoder produces a
-        # RANKING, not a value on the RRF scale, so it cannot be folded in; what
-        # would be dishonest is leaving the divergence unstated, because a caller
-        # that sorts by ``scores.rrf`` then gets a different order than the one
-        # returned. The trace's ``rerank`` block records that the order changed;
+        # Default: RRF relevance order (already in fused order) — with TWO
+        # exceptions, and neither is cosmetic. (1) when the #12297 rerank is ON
+        # (opt-in) the ORDER below is the reranker's, while each hit's
+        # ``scores.rrf`` is still ``fused.get(pid)``, the PRE-rerank fused score
+        # (set above, before the rerank reassigns ``result_ids``). The
+        # cross-encoder produces a RANKING, not a value on the RRF scale, so it
+        # cannot be folded in. (2) #14853: the pairwise supersede constraint
+        # applied below (and in the two branches above) can place a row BELOW one
+        # it outscores — that is the point of it. Either way, what would be
+        # dishonest is leaving the divergence unstated, because a caller that
+        # sorts by ``scores.rrf`` then gets a different order than the one
+        # returned. The trace's ``rerank`` block records exception (1);
         # ``scores.rrf`` deliberately keeps the fused value it always meant.
+        # ⛔ Exception (2) is NOT confined to the relevance order: it applies to
+        # EVERY ``order_by`` arm of this door that serves a replaced row — a
+        # ``confidence`` page may therefore not be ``ep.confidence_mean``
+        # descending, and a ``graph`` page may not be ``graph_ranking.
+        # final_score`` descending, when the displaced row is a replaced claim
+        # and its successor is on the same page. Stated rather than implied:
+        # the axis is epistemic CURRENCY, and it deliberately outranks the sort
+        # the caller asked for (see `_superseded_below_successor`'s own note on
+        # inverting the #11702 belief tier).
 
         # #10137: `order_by="confidence"` above sorts on the belief mean — so
         # it DID consult the layer, unless its signal read failed (then every
@@ -50017,6 +50081,33 @@ class TortoiseSDK:
             out = w4_enrich_items(proj, out)
         if _claim_class_applies and _claim_classes_ok:
             out = _with_claim_class(out, claim_classes)
+        # #14853 (the #14721 remainder): the same pairwise constraint as the
+        # `order_by == "graph"` branch above, on the SERVED page of every
+        # non-degraded arm that reaches this tail (``relevance`` and
+        # ``confidence`` — the ``graph`` arm RETURNED at its own branch above,
+        # so it is covered there and never arrives here). This is the
+        # door the #14721 defect was reported on. MEASURED before this line
+        # (docs/evidence/14721-search-door `out/before.json`): complete view,
+        # "Who is our delivery partner and why?" — the superseded doc-01 decision
+        # at rank 1, the doc-05 revert that replaced it at rank 2; and the
+        # certificate question with the superseded doc-01 claim at rank 1 against
+        # its successor at rank 3. The two DEGRADED tiers return above this block
+        # and carry the constraint at their own returns.
+        # ⛔ The CURRENT view needs none of this, and the mechanism is the STATUS
+        # vocabulary, not the interval: with ``include_terminal=False`` this read
+        # passes ``excluded_statuses=None`` (step 5), which the legs resolve to
+        # ``live._terminal_excluded`` — the terminal status words, the legacy
+        # ``outdated`` flag and the #14796 position axis. A replaced claim is
+        # excluded because ``supersede_knowledge`` wrote ``outdated``/``status``
+        # on it, NOT because #14198 closed its ``validTo`` (this read never
+        # consults the window). So the defect exists on any read that serves a
+        # replaced row — this complete view, a raw/imported row the vocabulary
+        # never marked terminal, and the ask lane's ``include_terminal=True``.
+        # Applied on the SERVED page for `_recall_state`'s reason: only rows
+        # already in the page can move, and a successor past the page edge is
+        # left alone rather than hiding both rows from the caller.
+        from .ranking import _superseded_below_successor as _order_served_page
+        out = _order_served_page(out)
         from .ranking import annotate_belief_order as _belief_label
         # `answered` is only meaningful on the confidence path, which is the
         # only one that reads (`read` stays None on the relevance path).
@@ -51687,6 +51778,20 @@ class TortoiseSDK:
             if r["gaps_ranking"]["load"] >= min_load
             and r["gaps_ranking"]["support"] <= max_support
         ][:limit]
+        # #14853 (the #14721 remainder): the same pairwise constraint as the
+        # search door, on the SERVED page. WHICH ARM CARRIES THE CARRIER IS NOT
+        # THE SAME ON BOTH — stated because it decides what this line does:
+        #   * ``query=`` (topic scope) builds its pool from
+        #     ``_tortoise_fts_query``'s rows (``dict(r, entity_type="point")``
+        #     above), and those carry ``superseded_by`` — so this line is LIVE
+        #     there, and measured: the replaced claim at index 0 above its
+        #     successor at index 1 before it.
+        #   * ``kind=`` (population scan) builds 5-key raw node dicts, which
+        #     carry NO ``superseded_by``, so this line is INERT on that arm
+        #     today. It is one call site because the page is one page; closing
+        #     that arm needs the carrier, not a second call (``#14853``).
+        from .ranking import _superseded_below_successor as _order_served_page
+        ranked = _order_served_page(ranked)
         # #7983: the pool above opted out; the rows the caller RECEIVES are a read.
         _ledger_record("Point", ranked, kind="traversal")
         return ranked

@@ -736,6 +736,12 @@ def _parse_iso(value) -> datetime | None:
 # operator IS a ``:Point`` (``validate_entity_type`` maps it to ``:Point``,
 # ontology §4.3), so point signals are the CORRECT signals for it.
 
+# The order-key step for ``_superseded_below_successor``'s linked list (#15076).
+# Large enough that a bisection between two adjacent tags can absorb ~64 inserts
+# into the same slot before the gap closes; Python ints are unbounded, so the
+# label universe is too — that is what makes an O(1) placement possible.
+_TAG_SPACE = 1 << 64
+
 
 def _superseded_below_successor(ann: list[dict], *,
                                 page_limit: int | None = None) -> list[dict]:
@@ -792,9 +798,9 @@ def _superseded_below_successor(ann: list[dict], *,
     by B, …) must resolve to ``D, C, B, A``. Each row's DEPTH is its number of
     links to a terminal successor (``D``=0, ``C``=1, ``B``=2, ``A``=3), and the
     rows are placed shallowest-first, so a row is placed only after its own
-    successor has reached its final position. That is one placement per row —
-    ``O(n²)`` including the re-indexing — and it has no pass budget to get
-    wrong: the first version counted PASSES (``n`` of them, one move each) and
+    successor has reached its final position. That is one placement per row, and
+    a placement is ``O(1)`` — see the COST paragraph below — so there is no pass
+    budget to get wrong: the first version counted PASSES (``n`` of them, one move each) and
     was measured wrong at four links (a ``k``-link chain needs moves in
     decreasing depth order, not ``k`` passes — it came out ``B, A, D, C``,
     leaving B above C), and the second bounded MOVES at ``n·(n-1)`` with an
@@ -820,18 +826,96 @@ def _superseded_below_successor(ann: list[dict], *,
     returning nothing. So a pair whose successor falls at or beyond the page
     edge is left alone. ``None`` (the default) means "no page is being cut".
 
-    ⛔ WHICH DOORS THIS REACHES — NOT ALL OF THEM, AND IT SAYS SO. The two
-    call sites are ``StateRanker.rerank`` (the pool pass, with ``page_limit``)
-    and ``_recall_state``'s served page (``sdk.py``). So the invariant holds
-    for ``recall(mode="state")``. It does NOT reach
-    ``search_knowledge(mode="hybrid")`` / ``_tortoise_fts_query``, the default
-    fused branch, ``GraphRanker`` or ``GapsRanker`` — and that is a REAL gap,
-    not an inert one: ``_tortoise_fts_query`` does read
-    ``fetch_point_epistemic_state`` for point searches and populates
-    ``superseded_by`` on every hit, so a superseded row that IS served there
-    still outranks its successor today. This function is simply not applied
-    on that path. Stated here rather than left to be re-derived; the uncovered
-    doors are ``#14853``.
+    COST — ``O(n)`` on chains and scattered pairs, ``O(n²/64)`` on fan-in
+    (#15076). A placement used to re-derive the id list and scan it positionally
+    (three ``list.index`` calls per row, ``O(n²)`` overall): at the widest
+    REACHABLE page — ``_recall_state`` reads ``max(limit * 3, 30)`` with
+    ``limit <= 10000`` (``sdk.py``), i.e. 30 000 rows — a single chain spent
+    **160.96 s** against #3834's 10 s wait bound. The placement now walks a
+    doubly linked list over the row indices and compares integer ORDER TAGS, so
+    the same 30 000-row chain is **0.29 s** through ``StateRanker.rerank`` (and
+    0.27 s scattered / 1.04 s fan-in at that width — measured by
+    ``docs/evidence/15076-placement-cost/measure.py``, which re-runs every claim
+    in this paragraph). The tags are spaced ``SPACE = 2**64``
+    apart; a bisection between two of them closes a gap after ~64 inserts into
+    the same slot, and that path re-spaces the whole list (``_relabel_tags``),
+    which is why the fan-in shape (many rows naming ONE successor) is
+    ``O(n²/64)`` and not ``O(n)``: measured at 30 000 rows, **~1.0 s whether the
+    common successor sits mid-page or last**, still ~10× inside the
+    bound. The cost is pinned (``tests/test_14721_superseded_never_outranks.py``)
+    at that width, not at the 300 rows the previous pin stopped at, where the
+    quadratic term is invisible.
+
+    ⛔ THE PAGE EDGE IS A ROW, NOT A POSITION. The shipped guard is ``index >=
+    page_limit`` against a CONSTANT, so the boundary moves when a row is
+    inserted at it; tracking a sentinel position instead of the edge ROW
+    produced 7 order mismatches in 30 000 random pages (all with ``page_limit``
+    set). ``edge`` therefore holds the index of the row currently at position
+    ``page_limit - 1`` and steps with each placement — and it is ``None`` when no
+    page is cut and ``-2`` when nothing is served, so the guard cannot alias
+    ``tag[-1]``.
+
+    ⛔ WHICH DOORS THIS REACHES — AN INVENTORY, NOT A GUARANTEE. A call site is
+    only meaningful where the row CARRIES ``superseded_by`` **as this function
+    reads it** (a dict with an ``id``), so both halves are listed.
+
+    Servants where the constraint RUNS and the carrier is there:
+      * ``StateRanker.rerank`` (the pool pass, with ``page_limit``);
+      * ``_recall_state``'s served page (``sdk.py``);
+      * ``_tortoise_fts_query``'s served page — every non-degraded arm
+        (``order_by`` ``relevance`` / ``confidence`` / ``graph``) AND the two
+        degraded tiers (``search_snapshot`` and ``fallback_tfidf``, whose rows
+        gain the carrier inside ``_decorate_fallback_hits``) — added by
+        ``#14853``, the ``#14721`` remainder. That is the door ``#14721``'s
+        defect was REPORTED on; measured before it was wired
+        (``docs/evidence/14721-search-door``, ``out/before.json``): the complete
+        view returned the superseded doc-01 claim at rank 1 above the doc-05
+        refutation at rank 3, on the corpus's own question;
+      * ``_recall_gaps``'s served page (``sdk.py``) — LIVE on its ``query=``
+        (topic scope) arm, whose pool is built from ``_tortoise_fts_query``'s
+        rows and therefore carries the carrier.
+    So the invariant holds for ``recall(mode="state")`` and for
+    ``recall(mode="gaps")``/``search_knowledge(mode="hybrid")`` **on the arms
+    named above**.
+
+    ⛔ WHAT IS STILL OUT OF REACH, WITH THE REASON — so the next lane does not
+    "close" one by adding a call that does nothing, and does not read this list
+    as exhaustive without checking the carrier:
+      * ``recall_gaps``'s ``kind=`` (population-scan) arm — its pool rows are
+        built in ``_recall_gaps`` as five-key raw node dicts (``{id, content,
+        point_kind, status, entity_type}``), which carry no ``superseded_by``.
+        The call site is ALREADY there (the page is shared with the ``query=``
+        arm); what is missing is the carrier, i.e. a per-page epistemic read on
+        that path — a cost decision, not another call.
+      * ``_suggest_entry_points`` — it returns ``{id, name, kind, confidence}``
+        rows and drops the carrier at construction.
+      * ``entity_type="object"`` rows — their carrier is the successor's NAME
+        string (``_supersede_entity``: the ARGUMENT is an id, the STORED value is
+        the successor's name — ``sdk.py:26034-26036``), and this function
+        requires a dict ``id``. Making that arm
+        live needs a name→row resolution, not a call site.
+      * ``search_knowledge(mode="full_text")`` and ``mode="tag"`` — raw
+        ``properties(p)`` rows, no carrier dict at all.
+      * the ``ended_scope`` and ``_commitment_scope`` served pages INSIDE
+        ``_tortoise_fts_query`` (``sdk.py:47618`` and ``sdk.py:47677``, the
+        ``#13557`` routing arms) — not reached by any call site, and inert on
+        today's data for the ``kind=`` reason, but they are the two pages of the
+        SAME function this inventory would otherwise read as complete. The ended
+        page's carrier is ``ended.py:267-269``'s ``successorId`` /
+        ``allSuccessorIds`` / ``successorName`` (not a ``superseded_by`` dict),
+        and the commitments page carries none (``commitments.py``). It is not
+        only vocabulary that keeps them inert: the ended page orders
+        ``ORDER BY <ended_at coalesce> DESC`` (``ended.py:205``), and under DESC
+        the LARGER key is served FIRST — so a chain an importer wrote with the
+        replaced record ending AFTER its successor (the successor's ``ended_at``
+        the earlier one) serves the replaced row above the successor. (The
+        opposite case — replaced ended BEFORE its successor — is already served
+        in the right order. Getting the direction right matters: it is the same
+        inversion as reading the interval as the fix.) Live only for such a
+        chain, and it needs the carrier, not a call.
+    The above stay tracked on ``#14853``. Stated here rather than left to be
+    re-derived: the failure this list prevents is a lane reading "the search
+    door is covered" and not checking which ARM of it.
     """
     n = len(ann)
     if n < 2:
@@ -872,22 +956,111 @@ def _superseded_below_successor(ann: list[dict], *,
             by_depth.setdefault(d, []).append(k)
     if not by_depth:
         return ann
-    order = list(ann)
+    # The placement structure (#15076): a doubly linked list over the SAME
+    # indices as ``ann`` (so no row is ever copied or re-derived), a strictly
+    # increasing integer tag per node as its order key, and ``edge`` = the node
+    # at position ``page_limit - 1``. Nothing below compares positions; the two
+    # order guards compare tags, which is what makes a placement O(1).
+    nxt = [*range(1, n), -1]
+    prv = [-1, *range(n - 1)]
+    head = 0
+    tag = [i * _TAG_SPACE for i in range(n)]
+    if page_limit is None or page_limit >= n:
+        edge = None          # no page is being cut: the guard never fires
+    elif page_limit <= 0:
+        edge = -2            # nothing served: the guard always fires
+    else:
+        edge = page_limit - 1
     for depth in sorted(by_depth):
         for k in by_depth[depth]:
-            # Re-locate BOTH rows by id on every placement: a previous move in
-            # this level shifted positions, and a dict comparison would land on
-            # a twin row with identical content (never on the addressable set).
-            now = [_row_id(r) for r in order]
-            here = now.index(ids[k])
-            there = now.index(succ_of[k])
-            if here > there:
+            s = where[succ_of[k]]
+            if tag[k] > tag[s]:
                 continue                     # already correctly ranked
-            if page_limit is not None and there >= page_limit:
-                continue                     # the successor is not served: see above
-            row = order.pop(here)
-            order.insert([_row_id(r) for r in order].index(succ_of[k]) + 1, row)
+            if edge is not None:
+                if edge == -2:
+                    continue                 # nothing is served: see above
+                if tag[s] > tag[edge]:
+                    continue                 # the successor is not served
+            # Pop the row UNCONDITIONALLY: only the EDGE ADVANCE is gated. Six of
+            # the seven call sites pass no ``page_limit``, so gating the unlink
+            # would leave the row in place AND insert a second copy of it.
+            p, q = prv[k], nxt[k]
+            if edge is not None and edge != -2 and tag[k] <= tag[edge]:
+                edge = nxt[edge]
+            if p != -1:
+                nxt[p] = q
+            else:
+                head = q
+            if q != -1:
+                prv[q] = p
+            # Insert immediately after the successor. ``nx`` is the row the
+            # moved row lands in front OF; ``-1`` means the successor is the
+            # list TAIL, which is why the tail branch below cannot read tag[-1].
+            if edge is not None and edge != -2:
+                if prv[edge] == s:
+                    edge = k                 # the move lands exactly at the edge
+                elif tag[s] < tag[edge]:
+                    edge = prv[edge]         # the move lands strictly before it
+            nx = nxt[s]
+            new = _tag_between(tag, s, nx)
+            if new is None:
+                # The gap between s and nx closed. Re-space the whole list and
+                # derive ONCE more: after a relabel every gap is a full SPACE,
+                # so a second exhaustion would mean the invariant broke.
+                _relabel_tags(tag, head, nxt)
+                nx = nxt[s]
+                new = _tag_between(tag, s, nx)
+                if new is None:  # pragma: no cover - defensive
+                    raise RuntimeError("tag gap exhausted after relabel")
+            tag[k] = new
+            prv[k] = s
+            nxt[k] = nx
+            nxt[s] = k
+            if nx != -1:
+                prv[nx] = k
+    order = []
+    i = head
+    while i != -1:
+        order.append(ann[i])
+        i = nxt[i]
     return order
+
+
+def _tag_between(tag: list[int], s: int, nx: int) -> int | None:
+    """An order tag for a node inserted between ``s`` and ``nx`` (#15076).
+
+    ``nx`` is ``-1`` when ``s`` is the list TAIL — a sentinel, NOT an index:
+    reading ``tag[-1]`` there silently returns the LAST node's tag and duplicates
+    an order key, which no order assertion can see (the duplicate only bites a
+    later ``tag[k] > tag[s]`` comparison). So the tail returns ``tag[s] +
+    SPACE``.
+
+    Returns ``None`` when the midpoint equals ``tag[s]``, i.e. the gap is
+    exhausted: the CALLER owns the response (it holds ``head``/``nxt``), calling
+    :func:`_relabel_tags` and retrying once. Keeping that response out of this
+    helper is what makes the relabel observable — its own effect is order-silent.
+    """
+    if nx == -1:
+        return tag[s] + _TAG_SPACE
+    mid = (tag[s] + tag[nx]) // 2
+    if mid == tag[s]:
+        return None
+    return mid
+
+
+def _relabel_tags(tag: list[int], head: int, nxt: list[int]) -> None:
+    """Re-space every order tag to ``i * SPACE`` in list order (#15076).
+
+    Called only when :func:`_tag_between` reports an exhausted gap — after ~64
+    consecutive inserts into one slot. ``O(n)``, and amortised to ``O(n/64)``
+    placements per call, which is the fan-in cost shape.
+    """
+    i = head
+    t = 0
+    while i != -1:
+        tag[i] = t
+        t += _TAG_SPACE
+        i = nxt[i]
 
 
 def _successor_depths(succ_of: list[str | None],
