@@ -236,7 +236,7 @@ own dependencies (`ModuleNotFoundError: No module named 'prometheus_client'`):
 | Condition | `ok` | `reason` | Where it lands |
 |---|---|---|---|
 | every attempt raised, nothing filed (`FlushSummary.filing_crashed`) | `false` | `entry_failed` | `capture: DRAINING (n queued), store-sync FAILED (entry_failed)` |
-| a pass that FILED NOTHING over a recorded failure | holds the prior verdict (`at`/counts still refresh) | prior | the failure is not erased by a pass that produced no filing |
+| a pass that FILED NOTHING over a recorded failure, while work can still be filed | holds the prior verdict (`at`/counts still refresh) | prior | the failure is not erased by a pass that produced no filing |
 | a pass that did NOT RUN the spool half (`--no-spool`, consent `declined`) | holds the prior verdict | prior | not running the substrate is not evidence about it |
 | a benign per-file refusal beside an actionable one | `false` | the ACTIONABLE one (a raw read/parse error included) | `no_header_id` cannot mask a crash, and one header-less file cannot demote a real error |
 
@@ -319,9 +319,10 @@ invoked WITHOUT `--no-spool`, and only the shapes below reach it:
 | caller | spool half | this verdict |
 |---|---|---|
 | the Pi extension's detached backstop (`tortoise-capture.ts` spawns `store-sync --no-spool`) | **off** | cannot fire here, and — because it writes the SAME `--cursor-dir` — it must not ERASE the manual record either: a non-run spool half is treated as no evidence and the recorded failure is carried |
-| a consent `declined` / `no_credential` pass | off | same: a receipt with no `attempted` key is no evidence |
+| a consent `declined` pass | off | a receipt with no `attempted` key is no evidence, so the recorded failure is carried |
+| a `no_credential` pass | off — but its OWN reason wins | ⛔ NOT carried: this receipt arrives `ok: false`, and the hold is only consulted while `ok` is true, so the persisted reason becomes the credential failure. The standing crash cause is therefore REPLACED, not held |
 | a human/other `tortoise store-sync` (whole spool) | on | fires, persisted to `sweep-status.json` |
-| `tortoise store-sync --file <one session>` | on, TARGETED | computes a verdict for that session only; whether or not the targeted entry was due, it proves nothing about the rest of the spool, so the writer treats it as no evidence and does not clear a recorded failure |
+| `tortoise store-sync --file <one session>` | on, TARGETED | computes a verdict for that session only; whether or not the targeted entry was due — **and whether or not it filed it** — it proves nothing about the rest of the spool, so the writer treats it as no evidence and does not clear a recorded failure |
 
 ⛔ **The hold needs a release, or the row above is a permanent pin.** On a Pi box
 only the MANUAL invocation runs a whole-spool pass, so once a `--no-spool` sweep

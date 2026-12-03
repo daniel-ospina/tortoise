@@ -1041,9 +1041,24 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
             # `{ok: true, reason: null}`, and a `--file` pass that tried its one due
             # entry (`attempted=1, targeted=True`) did the same — contradicting the
             # documented behaviour of the targeted shape.
-            if spool_ran and not spool_half.get("filed"):
-                no_evidence = any(bool(spool_half.get(key)) for key in (
-                    "held_by_claim", "lost_claim", "targeted"))
+            targeted = spool_ran and bool(spool_half.get("targeted"))
+            if spool_ran and (targeted or not spool_half.get("filed")):
+                # ⛔ A TARGETED PASS IS NO EVIDENCE WHATEVER IT FILED. `--file
+                # <one session>` computes a verdict for THAT session only, so it
+                # proves nothing about the rest of the spool — that is what the
+                # REACH table promises, and gating on `filed` alone broke the
+                # promise for the shape an operator actually uses WHILE
+                # investigating the red: measured, a targeted pass that FILED its
+                # one target (`{attempted: 1, filed: 1, targeted: true}`) cleared a
+                # standing whole-spool `entry_failed`, with the crashing entry still
+                # unfiled on the spool. Forced here rather than left to the
+                # `any(...)` arm below, because that arm is only consulted when
+                # nothing was ATTEMPTED.
+                if targeted:
+                    no_evidence = True
+                else:
+                    no_evidence = any(bool(spool_half.get(key)) for key in (
+                        "held_by_claim", "lost_claim"))
                 # ...and a pass that could not READ the spool has no evidence
                 # either: `_scan_spool` returns no metas, so every counter above is
                 # zero on a pass that examined nothing at all.

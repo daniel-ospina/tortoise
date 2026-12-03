@@ -1788,6 +1788,92 @@ def test_an_ACTIONABLE_needle_LATER_in_the_SAME_text_is_not_demoted():
     assert _reason_token(errors) == "permission_denied", _reason_token(errors)
 
 
+def test_a_TARGETED_pass_that_FILED_its_target_still_cannot_erase(tmp_path):
+    """`--file <one>` is no evidence about the REST of the spool, even when it files.
+
+    The REACH table promises the targeted shape "is treated as no evidence and does
+    not clear a recorded failure" — *whether or not the targeted entry was due*.
+    Gating the no-evidence arm on `filed` broke that promise for exactly the shape
+    an operator uses WHILE investigating a red: measured, a targeted pass that
+    FILED its one target (`{attempted: 1, filed: 1, targeted: true}`) cleared a
+    standing whole-spool `entry_failed`, with the crashed entry still unfiled on the
+    only spool the verdict is about.
+
+    MUTATION THAT REDS THIS: gate the no-evidence arm on `filed` alone (drop the
+    `targeted` disjunct) -> this row reports `ok: true`.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False, "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 2, "error": "entry_failed"}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["reason"] == "entry_failed"
+
+    # `tortoise store-sync --file <a DIFFERENT, due session>`: it FILED its one
+    # target, and it says nothing about the crashed entry still on the spool.
+    targeted = {"ok": True, "log": {"ok": True, "errors": [], "shipped": 0},
+                "spool": {"filed": 1, "attempted": 1, "targeted": True}}
+    write_sweep_status(targeted, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, (
+        f"a one-session pass cleared a whole-spool crash verdict: {status}")
+    assert status["reason"] == "entry_failed", status
+
+    # Counterweight: a WHOLE-SPOOL pass that filed something still clears it, so a
+    # repaired box cannot inherit a permanent red.
+    whole = {"ok": True, "log": {"ok": True, "errors": [], "shipped": 0},
+             "spool": {"filed": 1, "attempted": 1}}
+    write_sweep_status(whole, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is True, status
+    assert status["reason"] is None, status
+
+
+def test_the_PRODUCTION_spool_call_site_is_wired(monkeypatch, tmp_path):
+    """The `api_key` branch — the only one the product actually runs — is pinned.
+
+    `_record_spool_outcome` is called from TWO sites. Every other crash row drives
+    the `post=` branch (the second site), which is what a TEST passes; the first
+    site is the manual `tortoise store-sync` with a real key, i.e. the only caller
+    the REACH table says fires. Measured: reverting THAT call site back to
+    `receipt["spool"] = _summary_dict(summary_obj)` left **77 passed** — the fix
+    could be silently disarmed on the one path the product claim is about while
+    the whole suite stayed green, the same vacuity this file calls out for the
+    `HEALTHY_log` row (202 passed) and the `WIRED` row (55 passed).
+
+    MUTATION THAT REDS THIS: revert the `api_key` call site to
+    `receipt["spool"] = _summary_dict(summary_obj)` → `spool.error` disappears and
+    the persisted reason is null.
+    """
+    import tortoise.__main__ as main_mod
+    from tortoise import store_sync
+    from tortoise.store_sync import run_sweep
+
+    def fake_session_post(api_key, api_url):
+        def post(payload):
+            raise ModuleNotFoundError("No module named 'prometheus_client'")
+        return post
+
+    monkeypatch.setenv("TORTOISE_CAPTURE", "1")
+    # Log half healthy, so nothing masks the spool verdict.
+    monkeypatch.setattr(store_sync, "run_worker", lambda **kw: {
+        "ok": True, "errors": [], "files": [], "shipped": 0, "skipped": 0})
+    monkeypatch.setattr(main_mod, "_session_post", fake_session_post)
+    _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-prod",))
+    cursor = tmp_path / "store-sync"
+
+    receipt = run_sweep(spool=True, api_key="k", node="/nonexistent/node")
+    assert receipt["spool"]["error"] == "entry_failed", receipt["spool"]
+    assert receipt["log"]["ok"] is True, "the premise: the log half is healthy"
+    assert receipt["ok"] is False, "a crashed spool leg over a healthy log leg is not a success"
+
+    store_sync.write_sweep_status(receipt, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, status
+    assert status["reason"] == "entry_failed", status
+
+
 def test_a_benign_per_file_refusal_cannot_MASK_the_crash(tmp_path):
     """`errors[0]` used to win over `spool.error` for a routine, unactionable refusal.
 
