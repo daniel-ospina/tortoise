@@ -82,6 +82,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import uuid
 import zlib
 from html import unescape
 from html.parser import HTMLParser
@@ -18986,7 +18987,7 @@ class TestCssDesktopReachAndSpecificity:
 
 
 def _step_environ(sandbox: Path, bin_dir: Path, work: Path,
-                  env_file: Path) -> dict[str, str]:
+                  env_file: Path, home: Path) -> dict[str, str]:
     r"""The COMPLETE environment a graded step body is run with — six keys, nothing else.
 
     ⛔ IT IS A FUNCTION SO THE ALLOWLIST IS PINNED, not a dict literal inlined at
@@ -19009,7 +19010,7 @@ def _step_environ(sandbox: Path, bin_dir: Path, work: Path,
     """
     return {
         "PATH": f"{bin_dir}{os.pathsep}/usr/local/bin:/usr/bin:/bin",
-        "HOME": str(sandbox),
+        "HOME": str(home),
         "TMPDIR": str(work),
         "RUNNER_TEMP": str(work),
         "GITHUB_ENV": str(env_file),
@@ -19252,12 +19253,23 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         runner-shaped environment. The sandbox is therefore built under a neutral
         `/tmp/runner-…` root, and the paths handed to the body are neutral.
 
-        ⚠️ DECLARED RESIDUAL: the ABSOLUTE prefixes still differ (`/tmp/runner-…`
-        here vs a runner's `/home/runner/work/_temp`), so a step that branches on
-        the *shape* of `$HOME`/`$TMPDIR` (not on a harness marker) can still tell
-        the two apart. Closing that needs a filesystem namespace with
-        runner-shaped paths, which is out of scope for this file — stated here so
-        nobody reads the guarantee as wider than it is.
+        ⛔ WHAT IS AND IS NOT CLAIMED, so nobody reads the guarantee as wider
+        than it is. CLAIMED, and pinned: none of the identifiers this harness
+        HANDS the body carries a harness marker — not an environment value, not
+        the basename of `$GITHUB_ENV` (runner-shaped `set_env_<uuid>`), not the
+        basename of `$0` (a uuid), not the contents of `$HOME` (empty).
+
+        NOT CLAIMED — a body that goes LOOKING cannot be stopped without a
+        namespace, because the harness is a real process on a real filesystem:
+        - absolute prefixes differ (`/tmp/…` here vs `/home/runner/work/_temp`
+          there), so branching on the SHAPE of `$HOME`/`$TMPDIR` still diverges;
+        - the artifact FILES (`stub.txt`, `probes.txt`) exist somewhere reachable
+          and can be found by walking the tree;
+        - `$PPID` is `python -m pytest …` (measured).
+        Closing any of those needs bwrap/chroot with runner-shaped paths. They are
+        declared here, in the PR, and in the follow-up issue — not chased: this
+        file's job is the ACCIDENTAL one-line disarm, and an adversarial step that
+        inspects its own process tree is out of its scope.
         """
         tmp_path.mkdir(parents=True, exist_ok=True)
         # A marker-free sandbox: not under pytest's `pytest-of-…` root.
@@ -19272,19 +19284,30 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         sleep_stub.write_text("#!/usr/bin/env bash\nexit 0\n")
         sleep_stub.chmod(0o755)
 
+        # ⛔ NOTHING in the sandbox may carry a name a body could recognise.
+        # Measured one-line disarms that were GREEN here and dead on a runner,
+        # before this: `case "$GITHUB_ENV" in *github_env.txt) ;; *) exit 0 ;; esac`,
+        # `case "$0" in *step.sh) …`, and `ls "$HOME" | grep -qx probes.txt`.
+        # So HOME is a FRESH EMPTY dir, the script is named with a uuid, and the
+        # env file is named the way a runner names it.
+        home = sandbox / "home"
+        home.mkdir()
+        commands = sandbox / "_runner_file_commands"
+        commands.mkdir()
+        tag = uuid.uuid4().hex
         stub_file = sandbox / "stub.txt"
         stub_file.write_text(
             "".join(f"{url} {spec[0]} {spec[1]} {spec[2] if len(spec) > 2 else 'marker'}\n"
                     for url, spec in contract.items()))
         probe_log = sandbox / "probes.txt"
         probe_log.write_text("")
-        env_file = sandbox / "github_env.txt"
+        env_file = commands / f"set_env_{tag}"
         # The delivered record is written by the STUB, beside itself
         # (`$here/delivered.txt`, i.e. `sandbox/delivered.txt`), and copied into
         # the caller's directory after the run — never exported to the body.
         env_file.write_text("")
 
-        script = sandbox / "step.sh"
+        script = sandbox / f"{tag}.sh"
         script.write_text(run_body)
         # ⛔ A MINIMAL environment, never `**os.environ`: the graded body must not
         # be able to condition on anything the harness did not intend to provide.
@@ -19294,7 +19317,7 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # environment predicts nothing about the runner it is meant to model.
         work = sandbox / "work"
         work.mkdir(exist_ok=True)
-        environ = _step_environ(sandbox, bin_dir, work, env_file)
+        environ = _step_environ(sandbox, bin_dir, work, env_file, home)
         try:
             done = subprocess.run(  # a fixed argv, no shell, stubs first on PATH
                 ["bash", "-e", str(script)], capture_output=True, text=True,
@@ -19503,7 +19526,14 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # exited before the poll on a runner.
         rc, out, _env, _probes = self._run_step("env", {}, tmp_path)
         assert rc == 0, out
-        for marker in ("pytest-of", ".worktrees", str(Path.cwd())):
+        # …and the probe must have actually REACHED the body: without this floor a
+        # future change that stops `env` from running turns the checks below into
+        # a no-op gate (measured: `_run_step("true", …)` passed the assertion).
+        assert "HOME=" in out and "TMPDIR=" in out, (
+            "the env probe produced no environment — the control below would "
+            f"pass vacuously. out={out[:400]!r}")
+        for marker in ("pytest-of", ".worktrees", "github_env.txt", "step.sh",
+                       str(Path.cwd())):
             assert marker not in out, (
                 f"the graded body's environment contains {marker!r}, so a step "
                 "can tell it is being tested and disarm only on a real runner:\n"
@@ -19518,7 +19548,8 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         allowed = _step_environ(Path("/tmp/runner-assert"),
                                 Path("/tmp/runner-assert/bin"),
                                 Path("/tmp/runner-assert/work"),
-                                Path("/tmp/runner-assert/github_env.txt"))
+                                Path("/tmp/runner-assert/github_env.txt"),
+                                Path("/tmp/runner-assert/home"))
         assert set(allowed) == _STEP_ENV_KEYS, (
             "the graded body's environment is no longer the six-key allowlist "
             f"{sorted(_STEP_ENV_KEYS)} but {sorted(allowed)} — every extra key is "
