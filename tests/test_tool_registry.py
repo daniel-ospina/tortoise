@@ -222,7 +222,15 @@ class TestRegistryEquivalence:
         # #11609 lane P11: 39 -> 30 — nine envelope doors retired forward once the
         # CONTAINERS carried the envelope (`_row_section_envelope` at four boundaries),
         # with no container row added in either term.
-        assert len(TOOL_REGISTRY) == 30, f"Expected 30, got {len(TOOL_REGISTRY)}"
+        # #11609 lane P12: 30 -> 29 — `tortoise_org_create` ARCHIVED (tenancy is not on the
+        # MCP, settled 2026-09-22; the door was already excluded from tenant HTTP), then
+        # 29 -> 28 — `tortoise_query` ARCHIVED after its two retired pointers moved onto
+        # `tortoise_search_knowledge`'s `mode=` arms. ⛔ An ARCHIVED door leaves the
+        # ADVERTISED count and does NOT enter `RETIRED_TOOL_REGISTRY` either: it has no
+        # forwarding pointer, so it is neither live nor retired — that is the shape this
+        # chain's every earlier step did not have, which is why the two counts now move
+        # in the same direction instead of opposite ones.
+        assert len(TOOL_REGISTRY) == 28, f"Expected 28, got {len(TOOL_REGISTRY)}"
         names = {t.name for t in TOOL_REGISTRY}
         # The 16 #3863 retirements, the 2 per-source switches #3540 ruling B
         # consolidated, the 5 #4282 container members, the 14 #11609 lane B
@@ -333,8 +341,12 @@ class TestRegistryEquivalence:
             "#888 W1's recall capability must name the arm that serves it — a pointer "
             "without `recall=True` lands the caller on the calibration view, a "
             "different read")
-        # #454-era surface tools covered by this PR's tests
-        for name in ("tortoise_query", "tortoise_graph_overview"):
+        # #454-era surface tools covered by this PR's tests. ⛔ `tortoise_query` LEFT this
+        # pair in #11609 lane P12 (ARCHIVED with the two pointers it held); the capability is
+        # asserted at its container instead — `tortoise_search_knowledge(mode="full_text")`
+        # is the read the door answered, and `tests/test_11609_p12_query_destination.py`
+        # drives that arm rather than checking that a name is advertised.
+        for name in ("tortoise_search_knowledge", "tortoise_graph_overview"):
             assert name in names, f"Missing tool: {name}"
         # #11609 lane P11: `tortoise_suggest_entry_points` retired FORWARD into the
         # `search_knowledge` container's `mode="entry_points"` arm, so the assertion
@@ -775,14 +787,37 @@ class TestDescriptionImprovements:
         raise AssertionError(f"{name} is neither live nor retired")
 
     def test_query_description_covers_merged_params(self):
-        d = self._desc("tortoise_query")
-        assert "offset" in d and "limit" in d and "tag" in d, d
-        assert "tortoise_search" in d, "must point at the semantic alternative"
+        """The EXACT read still advertises its paging, at the door that now carries it.
+
+        ⛔ #11609 lane P12 ARCHIVED `tortoise_query` (this test's subject), so the
+        assertions read the container that performs the same two jobs: `_full_text` for
+        the paged exact read and `tag` for the tag arm. The claims are unchanged —
+        `offset`/`limit` paging, `tag`, and a pointer at the semantic alternative — because
+        those were never about the spelling.
+        """
+        d = self._desc("tortoise_search_knowledge")
+        # The two arms the archived door owned must be DISCOVERABLE from the description a
+        # model actually receives — the paged exact read and the tag read — plus the
+        # pointer at the semantic alternative, which is the `hybrid` default here.
+        assert "full_text" in d and "paged" in d.lower(), (
+            f"the exact paged read is not advertised on the container: {d}")
+        assert "tag" in d, d
+        assert "hybrid" in d.lower(), (
+            "must point at the semantic alternative (the hybrid default)")
 
     def test_search_description_distinguishes_from_query(self):
+        """⛔ The pointer must RESOLVE, and this row used to PIN the dead one (#11609 lane
+        P12 review, finding 4). It asserted `"tortoise_query" in d` — and P12 ARCHIVED
+        `tortoise_query` (neither registry, no shim), so the test went on demanding a name
+        no client can call: the assertion was the reason the stale sentence SURVIVED, not
+        the gate that would have caught it. The structural alternative is now the container
+        arm the archived name's own forwarders name, and the assertion reads that spelling.
+        """
         d = self._desc("tortoise_search")
         assert "semantic" in d.lower(), d
-        assert "tortoise_query" in d, "must point at the structural alternative"
+        assert "tortoise_search_knowledge" in d and "full_text" in d, (
+            "must point at the structural alternative that RESOLVES (the container's "
+            f"`full_text` arm), not at a name the archive removed: {d}")
 
     def test_entity_profile_distinguished_from_list_topics(self):
         """#11609 Phase 2 moved BOTH doors into containers, so the distinction the pair
@@ -800,15 +835,35 @@ class TestDescriptionImprovements:
 
     def test_query_aliases_retired(self):
         """The two query aliases are RETIRED (#3883), keeping their DEPRECATED
-        description and naming tortoise_query as the replacement."""
-        from tortoise.tool_registry import RETIRED_TOOL_REGISTRY
+        description and naming a LIVE container as the replacement.
+
+        ⛔ #11609 lane P12: they used to name `tortoise_query`, which that lane ARCHIVED,
+        so both pointers were re-pointed at the container arm that runs the SAME accessor
+        the door bound to. The assertions are deliberately on the FULL form — a live name
+        plus the discriminator that selects the arm — because a pointer that drops
+        `mode="tag"` lands the caller on the ranked hybrid read, which is a different
+        operation answering a different question.
+        """
+        from tortoise.tool_registry import RETIRED_TOOL_REGISTRY, TOOL_REGISTRY
+
+        live = {t.name for t in TOOL_REGISTRY}
         by_name = {t.name: t for t in RETIRED_TOOL_REGISTRY}
         pq = by_name["tortoise_paginated_query"]
         qt = by_name["tortoise_query_points_by_tag"]
-        assert "DEPRECATED" in pq.description and "tortoise_query" in pq.description, pq.description
-        assert "DEPRECATED" in qt.description and "tortoise_query" in qt.description, qt.description
-        assert pq.retired_use_instead.startswith("tortoise_query")
-        assert qt.retired_use_instead.startswith("tortoise_query")
+        assert "DEPRECATED" in pq.description and "tortoise_search_knowledge" in pq.description, (
+            pq.description)
+        assert "DEPRECATED" in qt.description and "tortoise_search_knowledge" in qt.description, (
+            qt.description)
+        expectations = {pq: 'mode="full_text"', qt: 'mode="tag"'}
+        for entry, discriminator in expectations.items():
+            target = entry.retired_use_instead.split("(", 1)[0].strip()
+            assert target in live, (
+                f"{entry.name} points at {target!r}, which is not advertised (#3883: a "
+                "retirement must name a live replacement)")
+            assert discriminator in entry.retired_use_instead, (
+                f"{entry.name}'s pointer omits {discriminator}: without it the container's "
+                "DEFAULT is a different operation, so the migrating caller gets another "
+                f"answer with no error — {entry.retired_use_instead!r}")
 
     def test_session_capture_description_states_the_settled_consent_contract(self):
         """#3662 (Option 1): the hosted MCP capture tool's ``tools/list``
@@ -902,8 +957,13 @@ class TestFastMCPAdapter:
             assert cp.annotations.idempotentHint is True
             assert cp.annotations.destructiveHint is False
 
-            # Spot-check: tortoise_query is readOnly=True
-            q = by_name["tortoise_query"]
+            # Spot-check: a pure READ is readOnly=True. ⛔ #11609 lane P12: the
+            # archived `tortoise_query` was this row, and neither of its successors
+            # (`search_knowledge` / `list_knowledge`) can stand in for it here — both are
+            # `risk="maintenance"` because their reads record a ledger entry, so
+            # `readOnlyHint` is DELIBERATELY False on them (#4122). The spot-check moves
+            # to a tool that really is `read`, which is the property this arm is about.
+            q = by_name["tortoise_get_entity"]
             assert q.annotations.readOnlyHint is True
 
         asyncio.run(_check())
@@ -927,7 +987,12 @@ class TestFastMCPAdapter:
             # LIVE registry — a retired name is served through the warning shim instead,
             # which the two assertions below pin. So compare against the live half.
             excluded &= {e.name for e in TOOL_REGISTRY}
-            assert "tortoise_org_create" in excluded  # non-vacuity sentinel
+            # ⛔ Non-vacuity sentinel. It named `tortoise_org_create` until #11609 lane
+            # P12 ARCHIVED that door — a sentinel over a name the registry no longer
+            # carries is vacuously true and would let the derivation stop covering
+            # anything. `tortoise_index_sources_from_directory` is the live member the
+            # capability derivation still reaches (a HOST filesystem walk).
+            assert "tortoise_index_sources_from_directory" in excluded
 
             mcp = FastMCP("test_excluded")
             adapter = FastMCPAdapter(mcp)
@@ -2256,16 +2321,20 @@ class TestReadTierCannotHideAnOutOfBoundaryWrite:
         one real carve-out is declared."""
         import tool_surface_capabilities as tsc
 
-        # Pretend the accessor `tortoise_query` reaches were an out-of-boundary
-        # mutator: it is NOT declared, so it must fire. #10602 moved that tool off
+        # Pretend the accessor the paged read reaches were an out-of-boundary
+        # mutator: it is NOT declared, so it must fire. #10602 moved the tool off
         # `sdk.query` (no LIMIT in its Cypher) onto `paginated_query`, which is the
-        # accessor its handler actually reaches now — probing `query` would test a
-        # binding that no longer exists and pass vacuously.
+        # accessor it actually reaches — probing `query` would test a binding that no
+        # longer exists and pass vacuously.
+        # ⛔ #11609 lane P12: the tool that reaches it is now the SERVED alias
+        # `tortoise_paginated_query` (the door that used to reach it is archived), so the
+        # probe asserts on THAT name. The arm's property is unchanged — an undeclared
+        # reading-tier tool reaching an out-of-boundary mutation is reported.
         monkeypatch.setitem(
             tsc.OUT_OF_BOUNDARY_MUTATORS, "_paginated_query",
             "probe: pretend a mutation lives outside sdk.py")
         violations = tsc.write_classification_violations(tsc.served_registry())
-        assert any("out-of-boundary mutation" in v and "tortoise_query" in v
+        assert any("out-of-boundary mutation" in v and "tortoise_paginated_query" in v
                    for v in violations), violations
         # …and a WRITE-classified tool is not what this arm is for: a writer is
         # already refused a `graphs:read` key and has no read hint to misuse. The
@@ -2301,23 +2370,24 @@ class TestReadTierCannotHideAnOutOfBoundaryWrite:
 
         import tool_surface_capabilities as tsc
 
-        # #10602: tortoise_query now reaches `paginated_query`, not `query` — the
+        # #10602: the paged read now reaches `paginated_query`, not `query` — the
         # probe must name the accessor the handler ACTUALLY reaches, or the arm
         # looks vacuous while the binding it was written for is gone.
         monkeypatch.setitem(tsc.OUT_OF_BOUNDARY_MUTATORS, "_paginated_query",
                             "probe: pretend a mutation lives outside sdk.py")
         # A REAL entry (so the handler resolution is real) moved to the
         # `maintenance` tier — exactly the re-tiering a lane might attempt.
-        real = next(e for e in tsc.served_registry() if e.name == "tortoise_query")
+        real = next(e for e in tsc.served_registry()
+                    if e.name == "tortoise_paginated_query")
         maint = dataclasses.replace(real, risk="maintenance")
         # the premise: the hint does NOT say read, and the permission says read
         assert maint.annotations.readOnlyHint is False
         assert maint.writes is False
         violations = tsc.write_classification_violations([maint])
-        assert any("out-of-boundary mutation" in v and "tortoise_query" in v
-                   for v in violations), violations
+        assert any("out-of-boundary mutation" in v
+                   and "tortoise_paginated_query" in v for v in violations), violations
         # …and with the carve-out declared, the same entry is clean.
-        monkeypatch.setitem(tsc.RETENTION_CARVEOUTS, "tortoise_query",
+        monkeypatch.setitem(tsc.RETENTION_CARVEOUTS, "tortoise_paginated_query",
                             "probe: declared")
         assert not any("out-of-boundary" in v for v in
                        tsc.write_classification_violations([maint])), (
@@ -2630,9 +2700,9 @@ class TestToolIdentity:
         # surface, and the two arrivals are one net new writer on each side. No
         # capability was added — every one of the four was already reachable through
         # the doors and the SDK.
-        assert len(WRITE_TOOL_NAMES) == 56, f"write census moved: {len(WRITE_TOOL_NAMES)}"
+        assert len(WRITE_TOOL_NAMES) == 55, f"write census moved: {len(WRITE_TOOL_NAMES)}"
         live = frozenset(t.name for t in TOOL_REGISTRY if t.writes)
-        assert len(live) == 19, f"live write census moved: {len(live)}"
+        assert len(live) == 18, f"live write census moved: {len(live)}"
 
     def test_gate_refuses_read_scope_for_every_writer_annotated_entry(self):
         """#4474: a `graphs:read`-only key is REFUSED for EVERY entry that writes.
@@ -2676,10 +2746,11 @@ class TestToolIdentity:
         # header used to read `54 / 29 live / 25 retired` — refuted by the assert four
         # lines down.
         # Pinned here so the derived loop below can never pass by covering nothing.
-        assert len(writers) == 56, writers
+        # ⛔ #11609 lane P12: `tortoise_org_create` was ARCHIVED (not retired forward), so
+        # it leaves the SERVED census outright — 56 -> 55 (and the LIVE write half 19 -> 18).
+        assert len(writers) == 55, writers
         for name in ("tortoise_index_files", "tortoise_dream",
-                     "tortoise_index_sessions", "tortoise_ingest_corpus",
-                     "tortoise_org_create"):
+                     "tortoise_index_sessions", "tortoise_ingest_corpus"):
             assert name in writers, f"#4474 case dropped: {name}"
         # #4122: the read-through pair is NOT write-permissioned — the drift the
         # ruling retires would show up here as an availability loss. (The third,
@@ -2751,7 +2822,7 @@ class TestToolIdentity:
         try:
             with pytest.raises(AuthorizationError):
                 _enforce_mcp_tool_scope("tortoise_create_point")  # risk="write"
-            _enforce_mcp_tool_scope("tortoise_query")             # risk="read"
+            _enforce_mcp_tool_scope("tortoise_paginated_query")   # risk="read"
         finally:
             _current_scopes.reset(scopes_tok)
             _current_legacy_full_access.reset(legacy_tok)

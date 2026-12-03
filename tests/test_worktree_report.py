@@ -397,3 +397,91 @@ def test_count_regex_stays_the_single_authority() -> None:
     from tools.worktree_report import COUNT_RE
 
     assert COUNT_RE.pattern == fleet_count_re.pattern
+
+
+# ── a timed-out suite is a TREE, and killing only the shell makes a false INVALID ──
+
+
+def test_a_timed_out_suite_kills_its_descendants_so_the_log_stops_moving(
+        wt: Path, tmp_path: Path) -> None:
+    """The instrument's own failure mode, reproduced and pinned (#10220/#2977).
+
+    ⛔ WHAT WENT WRONG, MEASURED. `run --timeout` used `subprocess.run(timeout=)`, which
+    kills only the DIRECT child — the `sh -c` wrapper. A suite is a tree
+    (`sh` → `uv run` → `pytest` → workers), so the grandchildren survived the timeout,
+    kept the log's file descriptor open and KEPT WRITING. The hash recorded at timeout
+    time then no longer matched the file, and `check` reported
+    `suite-log-hash-mismatch` — an INVALID verdict, and the merge path refuses on it,
+    against a lane whose only fault was running a suite too big for its budget.
+    Measured 2026-12-01: `uv run pytest` (pid 2161327) and its pytest child (2161492)
+    were still alive 1 h 46 m after a 5400 s timeout.
+
+    The assertion is the CONSEQUENCE, not the mechanism: a grandchild that would keep
+    appending must be dead, and the report must verify. A `sleep`-based tree is the
+    smallest reproduction of the shape — `sh -c` parent, a writer below it.
+    """
+    marker = tmp_path / "late-writes.txt"
+    # The outer shell spawns a BACKGROUND writer (a grandchild, exactly like `uv` is to
+    # `sh`) that appends forever, then sleeps. Killing only the outer shell leaves the
+    # writer alive; killing the group stops it.
+    command = (
+        f"( while true; do printf 'x' >> {marker}; sleep 0.05; done ) & sleep 300"
+    )
+    state = tool(wt, "run", "--cmd", command, "--timeout", "2")
+    assert state.returncode == 124, (
+        f"a timed-out suite must exit 124, got {state.returncode}: {state.stdout}")
+    entry = state_of(wt)["suites"][-1]
+    assert entry["exit"] == 124, entry
+    # ⛔ THE PIN: no writer survives the timeout. Sampled twice, because the defect was
+    # that a writer appends LATER — the log looked complete at timeout time and grew
+    # after the hash was taken.
+    settled = marker.stat().st_size if marker.exists() else 0
+    import time as _time
+
+    _time.sleep(0.6)
+    after = marker.stat().st_size if marker.exists() else 0
+    assert after == settled, (
+        "a descendant of the timed-out suite is STILL WRITING after `run` returned — "
+        f"the log grew from {settled} to {after} bytes. `check` would record "
+        "`suite-log-hash-mismatch` and refuse a lane that did nothing wrong (#10220).")
+    verdict = tool(wt, "check")
+    assert verdict.returncode in (0, 3), (
+        f"a timed-out suite is VALID EVIDENCE (red, never invalid), got "
+        f"{verdict.returncode}: {verdict.stdout}")
+
+
+def test_a_superseded_rows_stale_log_hash_cannot_invalidate_the_report(wt: Path) -> None:
+    """A lane must be able to REPAIR its own report by re-running the command.
+
+    ⛔ THE DEAD END THIS CLOSES. A timeout used to kill only the shell and leave the
+    suite's descendants writing to the log (`_kill_process_group` now kills the group),
+    so a row written BEFORE this fix has a `log_sha256` that does not match its file.
+    `suite-log-hash-mismatch` is an INVALID verdict — and the merge path refuses on it —
+    but the remedy an honest lane has (run the same command again) did not clear it:
+    the stale row was still graded, so the report stayed INVALID forever. That is
+    exactly the permanent refusal this file's own `_superseded_by_later_run` exists to
+    prevent for `suite-incomplete`; a hash mismatch is the same situation, so it uses
+    the same predicate.
+
+    The pair: the same report is INVALID while the bad row is UNSUPERSEDED, and valid
+    once a later run of the same command completes — the log corruption is unchanged
+    in both halves, so the only variable is the supersede.
+    """
+    assert tool(wt, "init").returncode == 0
+    assert tool(wt, "run", "--cmd", GREEN).returncode == 0
+    log = wt / state_of(wt)["suites"][-1]["log"]
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write("bytes written after the hash was taken\n")
+
+    # (a) unsuperseded ⇒ the mismatch is a real INVALID (the arm is not inert).
+    alone = tool(wt, "check", "--json")
+    assert alone.returncode == 1, alone.stdout
+    assert "suite-log-hash-mismatch:suite-1" in alone.stdout, alone.stdout
+
+    # (b) the SAME report, with a later completed run of the same command ⇒ valid.
+    assert tool(wt, "run", "--cmd", GREEN).returncode == 0
+    repaired = tool(wt, "check", "--json")
+    assert repaired.returncode in (0, 3), (
+        "re-running the command did not supersede the stale row, so an honest lane "
+        f"can never clear its own INVALID: {repaired.stdout}")
+    assert "suite-log-hash-mismatch" not in repaired.stdout, repaired.stdout

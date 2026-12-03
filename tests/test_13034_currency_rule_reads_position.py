@@ -709,23 +709,28 @@ class TestTheMcpTagArm:
     @pytest.fixture()
     def tool(self, monkeypatch):
         from tortoise import mcp_server
+
+        # ⛔ A REAL `TortoiseSDK`, not a double that mirrors the arm. Measured by the
+        # gate review: while the double answered `search_knowledge` itself, reverting
+        # `sdk.py`'s tag-arm predicate to `status != "retracted"` left this row GREEN —
+        # a double that re-implements the code under test cannot detect a change in it,
+        # which is the exact false-PASS this batch diagnoses one class over.
+        from tortoise import sdk as sdk_mod
         from tortoise.mcp_auth import (
             _current_org_id,
             _current_org_limits,
             _transport_mode,
         )
+        from tortoise.sdk import TortoiseSDK
 
-        class _Stub:
-            # The door calls the PRIVATE seam (`mcp_server.py` →
-            # `_safe(_get_org_sdk()._query_points_by_tag, …)`), so the double must
-            # answer the spelling the class actually holds — a public `def` here
-            # left the assertions running over an AttributeError envelope.
-            def _query_points_by_tag(self, tag, *, _record_reads=True):
-                return [dict(r) for r in TestTheMcpTagArm._ROWS]
-
-        monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: _Stub())
-        # Drive the tool body directly, without the HTTP middleware — the same
-        # shape `tests/test_12500_query_args_dropped.py` uses.
+        sdk = TortoiseSDK.__new__(TortoiseSDK)
+        sdk._query_points_by_tag = (
+            lambda tag, _record_reads=True: [dict(r) for r in TestTheMcpTagArm._ROWS])
+        monkeypatch.setattr(sdk_mod, "_ledger_record", lambda *a, **k: None)
+        monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: sdk)
+        # Drive the tool body directly, without the HTTP middleware — the shape
+        # `tests/test_12500_query_args_dropped.py` used before #11609 lane P12
+        # deleted it (its cases now live in `tests/test_11609_p12_query_destination.py`).
         _transport_mode.set("http")
         _current_org_id.set(None)
         _current_org_limits.set(None)
@@ -737,14 +742,18 @@ class TestTheMcpTagArm:
             _current_org_limits.set(None)
 
     def test_the_tag_arm_excludes_every_ending(self, tool):
-        served = {r["id"] for r in tool.tortoise_query(tag="t")}
+        # ⛔ #11609 lane P12: `tool.tortoise_query(tag=...)` was ARCHIVED; the tag arm
+        # lives on the container now, and this is the arm its retired pointers name — so
+        # this is where #13034's predicate has to hold.
+        page = tool.tortoise_search_knowledge(mode="tag", tag="t")
+        served = {r["id"] for r in page["results"]}
         assert served == {"live", "no-status", "draft", "active-stage"}, (
             f"the tag arm served ended rows as current: {sorted(served)}")
 
     def test_include_retracted_still_surfaces_everything(self, tool):
-        served = {r["id"] for r in tool.tortoise_query(
-            tag="t", include_retracted=True)}
-        assert served == {r["id"] for r in self._ROWS}
+        page = tool.tortoise_search_knowledge(
+            mode="tag", tag="t", include_retracted=True)
+        assert {r["id"] for r in page["results"]} == {r["id"] for r in self._ROWS}
 
 
 @_needs_db

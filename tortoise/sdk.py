@@ -15622,7 +15622,7 @@ class TortoiseSDK:
             # every path that reaches the projection THROUGH `_get_proj`,
             # without naming any of them. It does NOT reach a caller that
             # assigns `_proj` directly and never calls this method: the
-            # docker-URI MCP lane at `mcp_server.py:985`
+            # docker-URI MCP lane at `mcp_server.py:3493`
             # (`_sdk._proj = _proj`) is journal-less by construction, so a bind
             # there is a provable no-op (its own comment records this), and the
             # `_projection_for(target)` assignments in `__main__.py` hand the
@@ -30769,10 +30769,10 @@ class TortoiseSDK:
         # #1914: invalid pagination params fail cleanly instead of looping
         # (limit=0 → hasMore = skip + 0 < total always True on non-empty
         # graphs → infinite pagination loop) or passing raw negatives into
-        # Cypher. Mirrors the guard in tortoise_query (mcp_server.py) and the same
-        # `limit` guard on several other reads (e.g. belief_timeline,
-        # list_dedup_candidates, suggest_entry_points). This is the only SDK read with
-        # a `skip`, so the `skip < 0` half has no peer.
+        # Cypher. Mirrors the guard the ARCHIVED door carried (archive/mcp-tools/
+        # b12-last-three/tortoise_query.py) and the same `limit` guard on several
+        # other reads (e.g. belief_timeline, list_dedup_candidates,
+        # suggest_entry_points). The only SDK read with a `skip`, so no peer.
         if skip < 0:
             raise ValueError(f"skip must be >= 0, got {skip}")
         if limit < 1:
@@ -31245,6 +31245,32 @@ class TortoiseSDK:
             raise ValueError(
                 f"search_knowledge: unknown mode {mode!r}. Valid modes: "
                 f"{', '.join(self.SEARCH_KNOWLEDGE_MODES)}")
+        # ⛔ #12500 / #12372 / #12455 CARRIED FROM THE ARCHIVED `tortoise_query` (#11609
+        # lane P12): an argument that door REFUSED, or turned into a PROPERTY, must not
+        # be accepted-and-dropped here. `min_confidence`/`order_by` are hybrid-only;
+        # `entity_type` is taken by neither exact accessor; `filters=` is forwarded only
+        # on `full_text`; and the door's `text=`/`page=` spellings land in `**filters` as
+        # property filters that match nothing — an authoritative empty page (#6146).
+        # Served, each answers as if it applied (`entity_type="operator"` → the POINTS
+        # population with a real `total` (#12372); `status=` → the whole tag (#12455)).
+        # The "not set" spellings (`0.0` / `"relevance"` / `"point"`) stay served.
+        if mode in ("full_text", "tag"):
+            dropped = []
+            if min_confidence:
+                dropped.append("min_confidence")
+            if order_by not in (None, "", "relevance"):
+                dropped.append("order_by")
+            if entity_type not in (None, "", "point"):
+                dropped.append("entity_type")
+            if mode == "tag" and filters:
+                dropped.append("filters")
+            dropped += [k for k in ("text", "page") if k in filters]
+            if dropped:
+                raise ValueError(
+                    f"search_knowledge: {', '.join(dropped)} cannot be applied on mode={mode!r} as "
+                    f"asked — this arm does not apply {'/'.join(dropped)}, so it would not honour "
+                    f"it (#12500/#12372/#12455). `page=` -> `offset=`; `text=` -> hybrid `query=`; "
+                    f"`filters=` -> `full_text`; rest -> hybrid (`min_confidence`: point).")
         if mode == "hybrid":
             return self._tortoise_fts_query(
                 query=query, kind=kind, entity_type=entity_type,
@@ -31268,22 +31294,35 @@ class TortoiseSDK:
             # accessor would count the WHOLE tag population for a call that
             # receives one page of it, biased `f` HIGH (“the direction that must
             # not happen”); recording nothing would leave the served rows
-            # unrecorded. The MCP tag arm performs the same two steps
-            # (`mcp_server.tortoise_query`), and the two must measure one thing.
+            # unrecorded. The retired alias that still answers this question
+            # (`mcp_server.tortoise_query_points_by_tag`) takes the same two steps.
             rows = self._query_points_by_tag(tag, _record_reads=False)
             # `query_points_by_tag` has no terminal-status exclusion of its own
             # (it returns `properties(p)` for the whole tag population), so the
-            # `include_retracted=` this container DECLARES has to be applied
-            # here — the pre-existing door for the same question
-            # (`mcp_server.tortoise_query_points_by_tag`) filters
-            # `status != "retracted"` for exactly this reason (Epic #888).
-            # Unapplied, a caller who omitted the flag (every caller — the
-            # default is False) was served tombstones, and two live doors
-            # answering "the Points reachable through one Tag" would disagree
-            # about tombstones with no signal. Filtered BEFORE the slice, so
+            # `include_retracted=` this container DECLARES has to be applied here:
+            # the alias that serves this question returns the RAW population by
+            # design (no terminal-status filter, tombstones included), so the
+            # declared flag is the container's own obligation (Epic #888).
+            # Unapplied, a caller who omitted it (every caller — the default is
+            # False) was served tombstones the docstring says are filtered — a
+            # difference the alias's contract DECLARES rather than one that is
+            # silent. Filtered BEFORE the slice, so
             # `total`/`hasMore` describe the population the caller asked for.
+            # ⛔ #13034 CARRIED HERE FROM THE ARCHIVED `tortoise_query` (#11609 lane P12).
+            # This arm used to filter `status != "retracted"` — a hand-written SUBSET of
+            # the terminal vocabulary — so a superseded / deprecated / archived /
+            # `outdated` row was served as CURRENT on the one arm whose docstring promises
+            # tombstones on every path. The door asked the ONE shared predicate and passed
+            # the POSITION axis too; archiving the door without moving that here would have
+            # re-opened #13034 on the read the door's pointers now send callers to, which
+            # is why the predicate moves with the capability rather than dying with the
+            # spelling. `include_retracted=True` is still the escape hatch: an audit caller
+            # asking for tombstones gets every ended row.
             if not include_retracted:
-                rows = [r for r in rows if r.get("status") != "retracted"]
+                rows = [r for r in rows if not is_terminal_status(
+                    r.get("status"), bool(r.get("outdated")),
+                    is_closed=r.get("isClosed"),
+                    stage_slot=r.get("pipelineSlot"))]
             page = rows[offset:offset + (limit or 100)]
             _ledger_record("Point", page, kind="lookup")  # #7983: the served page
             return {"results": page, "total": len(rows),
@@ -64357,7 +64396,7 @@ def _registry_revoke_key_descendants(reg, key_id: str, now: str) -> list[str]:
 #: review F4). The guard was first wired for `create_entity` alone while the
 #: comment above enumerates THREE declaring doors; the second cut enumerated
 #: three units and still MISSED `_create_point` — the callee of the
-#: `tortoise_create_point` #3883 shim (`mcp_server.py:4524`, still answering,
+#: `tortoise_create_point` #3883 shim (`mcp_server.py:4545`, still answering,
 #: still declaring). `_create_point` validates before its fold too
 #: (`_refuse_invisible_kind`, `_refuse_unapproved_kind`, `_coerce_props`,
 #: `_refuse_unpaired_narrative`, `story_arc`), so a refused point write leaked the

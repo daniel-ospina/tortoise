@@ -2154,6 +2154,36 @@ def test_a_raising_close_in_the_alert_drive_still_heartbeats(caplog):
     assert ch.issues, "the incident must stay OPEN — the close did not happen"
 
 
+def test_a_raised_poll_reports_no_classification(monkeypatch):
+    """#14981 review P3 (round 11): a RAISED poll is "no classification".
+
+    ``poll()`` catches everything and stores ``{"poll_error": ...}``. Without
+    ``unknown: True`` in that dict, ``/status`` served `per_team: {}` beside a
+    default ``unknown: false`` — indistinguishable from a completed poll that
+    classified nothing — and the DR driver's scope gate published
+    ``CONFIRMED — 0 org(s) outside the sweep's eligible set`` about a poll that
+    never finished. The flag is the only thing that tells those two apart.
+
+    Reachability: the fixture makes ``_poll_inner`` raise, which is the exact
+    state the production wrapper exists for.
+    """
+    storage = MemoryStorage()
+    ch = _Channels()
+    w = _watcher(storage, ch)
+
+    def _boom(now):
+        raise RuntimeError("poll exploded")
+
+    monkeypatch.setattr(w, "_poll_inner", _boom)
+    status = w.poll()
+
+    assert status["poll_error"] == "poll exploded", status
+    assert status.get("unknown") is True, (
+        "a poll that never completed must not read as a confirmed "
+        f"'nothing is unknown' classification: {status}"
+    )
+
+
 def test_a_failed_close_is_isolated_to_its_leg_and_does_not_stop_the_others():
     """#5191: one alert leg failing must not take down the rest of the poll.
 

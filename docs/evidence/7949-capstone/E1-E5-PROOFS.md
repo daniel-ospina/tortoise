@@ -186,8 +186,8 @@ number in this document is unguarded until it earns a row there.
 The only entry point the capstone may drive is `TortoiseSDK.capture_session`. Its
 receipt folds the extractor's `stats` and `error_census` and nothing else —
 `tortoise/sdk.py:22368` is the meta fold — while the extractor builds
-`result["classify_later"]` (`tortoise/extractor_v2.py:16561`) and `result["vet"]`
-(`tortoise/extractor_v2.py:16571`) on the extractor's OWN return.
+`result["classify_later"]` (`tortoise/extractor_v2.py:16631`) and `result["vet"]`
+(`tortoise/extractor_v2.py:16641`) on the extractor's OWN return.
 
 ⛔ **`#9116`'s seam has since LANDED, and this paragraph is the pre-seam state
 it was written in.** The fold no longer forwards `stats` alone — it calls

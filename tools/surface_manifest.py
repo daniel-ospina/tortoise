@@ -351,6 +351,15 @@ MANIFEST_HEADER = (
     "# cannot be green by construction.\n"
     "#\n"
     "#\n"
+    "# LOWERED 30 \u2192 28 (tools) on 2026-12-02 by #11609 lane P12, the batch that ARCHIVED\n"
+    "# `tortoise_org_create` and `tortoise_query`: `counts:` fell 30 \u2192 28 and `cut` carried\n"
+    "# the pin forward at 30, leaving exactly the two slots the archived names would land\n"
+    "# under if either were re-registered. `surface-guard` step 7 only reds `live > pin`,\n"
+    "# so at 30 that re-registration would have stayed GREEN over a surface that grew back.\n"
+    "# Lowered to the count THIS tree derives \u2014 28, as `counts:` states \u2014 same reason as\n"
+    "# every line below. `tortoise_ingest` \u2014 the third door of the batch \u2014 is still LIVE\n"
+    "# (its precondition is #14919), so it is inside both numbers and stays pinned here.\n"
+    "#\n"
     "# LOWERED 105 \u2192 39 (SDK methods) on 2026-11-20 by #12901's FINAL batch (PR #13899), to\n"
     "# the count THIS tree derives \u2014 39, as `counts:` states \u2014 because the pin was left at\n"
     "# the pre-batch 105 by the cut that moved `counts:` (105 \u2192 39) but carried the pin\n"
@@ -3740,7 +3749,7 @@ def cmd_render(args: argparse.Namespace) -> int:
     add("")
     add(f"Cut against `{doc['cut_at_commit'][:9]}`, the default-branch commit this baseline "
         f"was cut from — the ROWS' provenance. The counts are this baseline's own and need "
-        f"not match that commit (four no-destination MCP tools are archived under "
+        f"not match that commit (the no-destination MCP tools are archived under "
         f"`archive/mcp-tools/`, so they count there and not here): "
         f"**{len(tools)} MCP tools · {len(sdk)} SDK methods.**")
     add("")
@@ -3828,9 +3837,9 @@ def cmd_render(args: argparse.Namespace) -> int:
     add("**What is not a gate failure: an added field on an existing response.** A field that is off")
     add("by default, and leaves the response unchanged when it is off, is neither a new tool nor a new")
     add("endpoint, so it is not a name-level change and does not gate **as an addition**. The precedent")
-    add("is in the tree: the W4 why-layer key on the `tortoise_search` / `tortoise_query` response")
-    add("is written only when `TORTOISE_W4_ENRICHMENT` is truthy (1/true/yes/on; unset or `0` means")
-    add("off) — and every other field stays byte-identical when it is absent (`tortoise/why.py`).")
+    add("is in the tree: the W4 why-layer key on the `tortoise_search` response is written only")
+    add("when `TORTOISE_W4_ENRICHMENT` is truthy (1/true/yes/on; unset or `0` means off) — and every")
+    add("other field stays byte-identical when it is absent (`tortoise/why.py`).")
     add("(The example used to be `tortoise_analyze`, whose door #11609 batch 1 ARCHIVED — a")
     add("generated doc must not teach a reader a call that answers \"Unknown tool\".) That is a")
     add("different `why` key from the one on `volunteer_context`, which is present by default.")

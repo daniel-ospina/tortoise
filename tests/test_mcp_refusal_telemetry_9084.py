@@ -562,24 +562,20 @@ async def test_create_point_tag_cap_is_recorded_as_a_failure(events, hosted):
     assert row["error_kind"] == "safe_error", row
 
 
-@pytest.mark.asyncio
-async def test_query_bad_paging_is_recorded_as_a_failure(events, hosted):
-    """`tortoise_query` is a `list[dict] | dict` tool — a dict is ADMISSIBLE in
-    its envelope, so #8482's repair has nothing to act on and the row used to
-    read `ok`. This is the union-envelope half of the producer class.
-
-    The refusal arrives under the wrap envelope's ``result`` (measured), so the
-    read is through it — the seam's `_returned_safe_failure` reads both levels
-    for exactly this reason (#8135 P1).
-    """
-    result = await ms.mcp.call_tool("tortoise_query", {"page": 0})
-
-    payload = result.structured_content
-    refusal = payload.get("result", payload)
-    assert "page must be >= 1" in refusal["error"], payload
-    row = events[-1]
-    assert row["status"] == "exec_error", row
-    assert row["error_kind"] == "safe_error", row
+# ⛔ `test_query_bad_paging_is_recorded_as_a_failure` stood here until #11609 lane P12
+# ARCHIVED `tortoise_query`. It pinned ONE cell of the body-level `_SafeError` family: a
+# refusal answered under a UNION envelope (``list[dict] | dict``), where a dict is
+# ADMISSIBLE, so #8482's repair has nothing to act on. That producer left the surface with
+# the door and no served door declares a union envelope any more — the population is pinned
+# EMPTY by `tests/test_mcp_wrap_envelope_error_8482.py`, which is what makes the absence a
+# finding rather than an omission. The family itself stays pinned on live doors below
+# (`create_point` tag cap, `get_entity` bad type, `graph_overview` unknown section), so the
+# cell that is GONE is the union envelope, not the producer class. The #12582 guard the
+# door carried did not die with it — it MOVED to the read (#12582's non-str `kind` refusal
+# now lives on `tortoise_search_knowledge`), where it is refused by the SDK and pinned by
+# `tests/test_11609_p12_query_destination.py`; it is NOT reachable through MCP at all,
+# because the served schema types `kind` as a string and pydantic refuses a non-str first
+# (measured — an attempt to re-home this test there failed on the pydantic validation).
 
 
 @pytest.mark.asyncio

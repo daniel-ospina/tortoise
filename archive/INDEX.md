@@ -9,16 +9,18 @@ is not served on the MCP surface, and no retired-forward name points at it. The 
 is kept here so a removal can be inspected and — if it was a mistake — read back.
 The mechanism and its rules: [`README.md`](README.md).
 
-**4 archived MCP tools · 106 archived SDK methods · 1 archived modules.**
+**6 archived MCP tools · 106 archived SDK methods · 1 archived modules.**
 
-## MCP tools (4)
+## MCP tools (6)
 
 | archived tool | batch | reason | archived from |
 |---|---|---|---|
 | `tortoise_analyze` | b1-removed-no-destination | no destination in the approved 27-tool surface; no replacement (owner ruling, #11609) | `tortoise/tool_registry.py` @ `b85194d6bcb1` |
 | `tortoise_backfill_v25` | b1-removed-no-destination | no destination in the approved 27-tool surface; no replacement (owner ruling, #11609) | `tortoise/tool_registry.py` @ `73c479ce405b` |
+| `tortoise_org_create` | b12-last-three | account tenancy is not on the MCP (settled 2026-09-22); provisioning is the console/internal path and create_memory_graph is the approved SDK row 29 | `tortoise/tool_registry.py` @ `30674016dfb7` |
 | `tortoise_pack_install` | b1-removed-no-destination | no destination in the approved 27-tool surface; no replacement (owner ruling, #11609) | `tortoise/tool_registry.py` @ `73c479ce405b` |
 | `tortoise_packs_list` | b1-removed-no-destination | no destination in the approved 27-tool surface; no replacement (owner ruling, #11609) | `tortoise/tool_registry.py` @ `73c479ce405b` |
+| `tortoise_query` | b12-last-three | the paged destination of two already-retired pointers, both re-pointed at search_knowledge(mode=full_text\|tag) which run the same _paginated_query/_query_points_by_tag accessors; canonical row 2 absorbs query into list_knowledge | `tortoise/tool_registry.py` @ `30674016dfb7` |
 
 ## SDK methods (106)
 

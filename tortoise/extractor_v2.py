@@ -180,7 +180,7 @@ import unicodedata
 import warnings
 import weakref
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -15165,6 +15165,65 @@ def _gap_fill_collisions(base: object, added: object) -> dict[str, int]:
     return counts
 
 
+def _veto_declared_nand_rows(
+    complete_list: dict,
+    nand_verdicts: Sequence[Mapping],
+    warn: Callable[[str], None],
+) -> int:
+    """Apply the CROSS-ARM VETO to the batch's own operator rows (#14983).
+
+    `connection_dispatch.writes_nand` gates the verdicts the DISPATCH writes. The
+    extraction arm writes `op_type: "NAND"` operators of its own, and `#14928`
+    measured four of them on pairs the triage had HELD — every one `source:
+    graph_only`. A held pair must never become an edge because a model declared the
+    verb, so the triage's declined set is applied here, BEFORE `execute_embed` reads
+    the operator list.
+
+    Returns the number of rows refused (0 when the triage declined nothing). Every
+    refusal is named through ``warn``, never skipped silently. Never raises: a veto
+    that cannot run reports itself rather than blocking the capture.
+    """
+    try:
+        from tortoise.connection_dispatch import held_pairs, veto_held_operators
+
+        declined = held_pairs(nand_verdicts or ())
+        if not declined or not isinstance(complete_list, dict):
+            return 0
+        if not complete_list.get("operators"):
+            return 0
+        contents: dict[str, str] = {}
+        for section in ("points", "events"):
+            for item in complete_list.get(section) or ():
+                if not isinstance(item, Mapping):
+                    continue
+                text = str(item.get("content") or "").strip()
+                if not text:
+                    continue
+                for field_name in ("id", "ref", "content"):
+                    key = str(item.get(field_name) or "").strip()
+                    if key:
+                        contents.setdefault(key, text)
+        kept, refused = veto_held_operators(
+            complete_list.get("operators") or (), declined, contents)
+        if not refused:
+            return 0
+        complete_list["operators"] = list(kept)
+        for op in refused:
+            warn(
+                "NAND refused by the cross-arm veto (#14983): the triage already "
+                "looked at this pair and HELD it, so a declared verb may not write "
+                f"it ({str(op.get('src'))[:60]!r} -> "
+                f"{str(op.get('dst'))[:60]!r}) — a held verdict is not a gate on "
+                "the write, it IS the gate (#14924 row 5)")
+        return len(refused)
+    except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+        warn(
+            "the cross-arm NAND veto could not run "
+            f"({type(exc).__name__}: {exc}) — this capture's declared NAND rows "
+            "were written UNVETTED against the triage's held pairs")
+        return 0
+
+
 def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                        session_id: str | None = None, chunk_size: int = 50,
                        master: dict | None = None,
@@ -16260,6 +16319,17 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 "type-dispatched connection was proposed for this capture "
                 "(pre-#14910 stage-3 behaviour)")
             _bump_census_class(error_census, "connection_dispatch_failed")
+
+    # ── the CROSS-ARM VETO (#14983 / #14978 review round 7, finding 4) ─────
+    # ⛔ `writes_nand` gates the verdicts the dispatch writes. It does NOT gate the
+    # extraction arm's own `op_type: "NAND"` rows, and `#14928` measured FOUR such
+    # operators on pairs the triage had HELD — every one `source: graph_only`. A held
+    # pair must never become an edge because a model declared the verb. The veto runs
+    # HERE, before `execute_embed` reads the operator list, and it names every refusal.
+    _veto_declared_nand_rows(
+        complete_list,
+        connection_dispatch.get("nand") or (),
+        lambda _m: connection_dispatch.setdefault("warnings", []).append(_m))
 
     # ── entity resolution (D3): deterministic-first, bounded LLM fallback.
     # Runs BETWEEN S4 and S5; rewrites the embed list's entity names +

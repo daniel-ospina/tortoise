@@ -260,10 +260,12 @@ LIVE_TOOLS = frozenset(t.name for t in TOOL_REGISTRY)
 #: Every entry names the mechanism, because "could not drive it" is a finding
 #: only when it says why. None of these is a pass.
 UNDRIVEN: dict[str, str] = {
-    "tortoise_org_create":
-        "UNDRIVEN — excluded from tenant HTTP by design: graph provisioning is a "
-        "privilege boundary served by /internal/provision, not by the tenant MCP "
-        "door (handler returns the -32004 HTTP-exclusion refusal).",
+    # ⛔ `tortoise_org_create` LEFT THIS MAP IN #11609 LANE P12, with the door itself:
+    # it was the one `UNDRIVEN` row whose "excluded from tenant HTTP by design" reason
+    # described a door that had NO tenant caller to exclude — it answered stdio only.
+    # Tenancy is not on the MCP (settled 2026-09-22), so the row is now DRIVEN where the
+    # operation actually lives: `test_tenancy_is_driven_through_the_sdk_block_not_an_mcp_door`
+    # provisions a graph through the approved SDK method (`create_memory_graph`, row 29).
     "tortoise_index_sources_from_directory":
         "UNDRIVEN — excluded from tenant HTTP by design: the directory argument is "
         "a caller-controlled filesystem walk on the HOST, a vector the tenant door "
@@ -282,7 +284,6 @@ UNDRIVEN: dict[str, str] = {
 #: can refuse it is the transport guard this file credits with the refusal — a
 #: malformed probe would "refuse" for the wrong reason and prove nothing.
 _UNDRIVEN_PROBE_ARGS: dict[str, dict] = {
-    "tortoise_org_create": {"name": "capstone-undriven-team"},
     "tortoise_index_sources_from_directory": {"directory": "/tmp"},
     "tortoise_mine_knowledge_from_directory": {"directory": "/tmp"},
     "tortoise_refresh_confidence": {},
@@ -738,6 +739,40 @@ def test_undriven_entries_name_a_mechanism():
         f"probe: {sorted(set(UNDRIVEN) ^ set(_UNDRIVEN_PROBE_ARGS))}")
 
 
+def test_tenancy_is_driven_through_the_sdk_block_not_an_mcp_door(tmp_path, monkeypatch):
+    """`tortoise_org_create`'s replacement is DRIVEN here, not asserted by name.
+
+    ⛔ WHY THIS TEST EXISTS. #11609 lane P12 archived the `tortoise_org_create` door:
+    account tenancy is not on the MCP (settled 2026-09-22) and the door was excluded
+    from tenant HTTP, so its only caller was stdio. The risk a retirement carries is
+    that the capability quietly stops existing, so the SDK/REST equivalent that
+    replaces it is DRIVEN in this file rather than credited by a comment:
+
+      · the approved SDK tenancy method (`create_memory_graph`, row 29) actually
+        provisions a graph and answers a graph id/namespace — the same operation the
+        archived door performed;
+      · the tenant MCP surface no longer advertises the door.
+
+    ⛔ It is provisioned on the EMBEDDED fixture (no Supabase), because the assertion
+    is about the METHOD answering, not about a control-plane backend.
+    """
+    from tortoise.sdk import TortoiseSDK
+
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    db = str(tmp_path / "tenancy.db")
+    reg = TortoiseSDK(db_path=db, namespace="registry")
+    team = reg._org_create("capstone-p12-tenancy")
+    sdk = TortoiseSDK(db_path=db, namespace=team["id"])
+
+    created = sdk.create_memory_graph(team["id"], "capstone-p12-graph")
+    assert created.get("graph_id"), f"create_memory_graph answered no graph id: {created}"
+    assert created.get("name") == "capstone-p12-graph", created
+    # …and the MCP door it replaces is GONE from the advertised surface.
+    assert "tortoise_org_create" not in LIVE_TOOLS, (
+        "the tenancy door is advertised again — reopening a recorded ruling (#11609 "
+        "settled 2026-09-22: tenancy is not on the MCP), not fixing a defect")
+
+
 def test_every_http_excluded_tool_is_accounted_for():
     """A tool declared OFF the tenant HTTP surface must be either UNDRIVEN or a
     recorded disagreement — so a new `http_policy=False` row cannot appear and be
@@ -828,7 +863,10 @@ RETIRED_DRIVEN = (
 
 _DRIVEN_BY_TEST = (
     "tortoise_list_knowledge", "tortoise_search_knowledge", "tortoise_search",
-    "tortoise_query", "tortoise_get_entity", "tortoise_create_entity",
+    # ⛔ #11609 lane P12 ARCHIVED `tortoise_query`; its read is driven through
+    # `tortoise_search_knowledge(mode="full_text")` (already listed above), which is the
+    # arm the door's two retired pointers name.
+    "tortoise_get_entity", "tortoise_create_entity",
     "tortoise_graph_overview", "tortoise_check_confidence",
     "tortoise_calibrate_summary", "tortoise_check_connection",
     "tortoise_check_structure", "tortoise_explore_connections",
@@ -1111,51 +1149,52 @@ class TestSearchReturnsSeededClaim:
         assert isinstance(out, list) and out, out
         assert s["claim"] in _ids(out), out
 
-    def test_query_structural_read_returns_the_seeded_claim(self, seeded):
-        door, s, _ = seeded
-        status, out = door.call("tortoise_query", {"kind": "statement"})
-        assert status == 200
-        assert isinstance(out, list) and out, out
-        assert s["claim"] in _ids(out), out
+    def test_exact_read_returns_the_seeded_claim(self, seeded):
+        """The exact read, driven where it lives after #11609 lane P12.
 
-    def test_query_text_arm_returns_the_seeded_claim(self, seeded):
-        """`text=` routes through ``tortoise_fts_query`` — a DIFFERENT accessor
-        from the structural arm (``sdk.paginated_query``) the case above drives,
-        so the two are different queries behind one name and neither proves the
-        other. Undriven until the r5 review, which had the structural case as
-        the only `tortoise_query` arm in the file."""
+        ⛔ This case used to call `tortoise_query(kind=...)`, which that lane ARCHIVED. It
+        now calls the container arm the door's two retired pointers name —
+        `search_knowledge(mode="full_text")` — and the assertion is about the ROWS, not the
+        envelope: the `full_text` arm answers a `{results,total,hasMore}` PAGE (a dict),
+        so reading `.results` is what makes this case about the seeded claim rather than
+        about the shape.
+        """
         door, s, _ = seeded
-        status, out = door.call("tortoise_query", {"text": "capstone"})
-        assert status == 200
-        assert isinstance(out, list) and out, out
-        assert s["claim"] in _ids(out), out
+        status, out = door.call("tortoise_search_knowledge",
+                                {"mode": "full_text", "kind": "statement"})
+        assert status == 200, out
+        rows = out.get("results") if isinstance(out, dict) else out
+        assert isinstance(rows, list) and rows, out
+        assert s["claim"] in _ids(rows), out
 
     @pytest.mark.parametrize("argument,value", [
         ("min_confidence", 0.5),
         ("order_by", "confidence"),
     ])
-    def test_query_REFUSES_a_structural_arm_argument_it_cannot_apply(
+    def test_the_exact_read_REFUSES_a_ranking_knob_it_cannot_apply(
             self, seeded, argument, value):
-        """#12500: ``paginated_query`` — the accessor both structural arms read
-        through — takes neither a confidence floor nor an ordering, so the arm
-        REFUSES them instead of dropping them. Before #12500 the value was
-        accepted and discarded and the UNFILTERED population was served as if
-        it had applied: a wrong answer that looked like a right one.
+        """#12500, carried to the container by #11609 lane P12.
 
-        Asserting the refusal NAMES the knob and the arm that can apply it is
-        what distinguishes this from the dropped-value behaviour — a payload
-        carrying `results` means the argument was silently ignored."""
+        `min_confidence`/`order_by` are consumed by the HYBRID arm only: the `full_text`
+        and `tag` arms read through the exact accessor (`_paginated_query` /
+        `_query_points_by_tag`), which declares neither. Before #12500 a value set on the
+        structural path was ACCEPTED and DISCARDED and the unfiltered population served as
+        if it had applied — a wrong answer that looked like a right one. The door that
+        refused it is archived, so the guard moved into `TortoiseSDK.search_knowledge`,
+        and this case drives it through the MCP door a caller actually has.
+
+        The refusal must NAME the knob and the arm that can apply it; a payload carrying
+        `results` means the argument was silently dropped again.
+        """
         door, _s, _ = seeded
-        status, out = door.call("tortoise_query",
-                                {"kind": "statement", argument: value})
-        assert status == 200
-        assert isinstance(out, dict), out
-        error = str(out.get("error") or "")
+        _status, out = door.call("tortoise_search_knowledge",
+                                {"mode": "full_text", "kind": "statement",
+                                 argument: value})
+        error = str(out.get("error") if isinstance(out, dict) else out)
         assert argument in error, out
-        assert "structural arm" in error, out
-        assert "text=" in error, (
+        assert "mode='hybrid'" in error or "hybrid" in error, (
             f"the refusal must name the arm that CAN apply it: {out}")
-        assert "results" not in out, (
+        assert "results" not in (out if isinstance(out, dict) else {}), (
             f"the refused argument was dropped and the read served anyway: {out}")
 
     def test_suggest_entry_points_returns_the_seeded_claim(self, seeded):
