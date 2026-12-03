@@ -26992,12 +26992,17 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "SELECTED as the product-page read — the UNSAFE direction this "
             "lexicon exists to prevent. The inventory is literal above because a "
             "loop over the set cannot detect a deletion from the set")
+        # No local void-witness assert here on purpose: the variant loop above
+        # already refuses a body whose status read has stopped carrying
+        # `"$CANONICAL_PRODUCT_URL"` (`the {label} variant changed nothing`), so a
+        # second copy in this loop could never be the row that reds — dead weight
+        # that reads as coverage. Measured, review cycle 4: rewriting the
+        # workflow's status read to `"${CANONICAL_PRODUCT_URL}"` reds the variant
+        # loop, long before this loop is reached.
         for letter in sorted(set(value_short_inventory)):
             body_letter = body.replace(old, old.replace(
                 '"$CANONICAL_PRODUCT_URL"',
                 f'"$PRODUCT_PAGE_URL" -{letter} "$CANONICAL_PRODUCT_URL"'))
-            assert body_letter != body, (
-                f"the witness for `-{letter}` is void: the rewrite changed nothing")
             refused = ""
             try:
                 self._status_read_span(body_letter)
