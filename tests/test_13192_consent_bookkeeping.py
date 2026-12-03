@@ -602,6 +602,23 @@ _PARAM_DEFAULT_RE = re.compile(
 #: hands the substrate `resolve` as `$1` (#15023 review, P3 — MEASURED).
 _ECHO_SUBST_RE = re.compile(
     r"\$\(\s*(?:echo|printf\s+['\"]?%s['\"]?)\s+([^)]*?)\s*\)")
+#: `` `cmd` `` is `$(cmd)` in bash (`bash(1)`, COMMAND SUBSTITUTION: "the command … may be
+#: replaced by `` `command` ``"), so the two spellings are ONE class and folding only the
+#: modern one left the same ledger close GREEN (#15023 review — MEASURED). The opening
+#: fence used to come from `$(` alone, so a backtick substitution was never even offered to
+#: the decidable fold:
+#:
+#:     verb_probe=`echo resolve`; bash …/auto-file-issue.sh "$verb_probe"   ->  GREEN
+#:
+#: while bash really closed the ledger on the red arm (a recording stub printed
+#: `resolve --title t`). Normalising the SPELLING here, rather than duplicating the
+#: echo/printf decision, keeps one decider for both — a second pattern is how the two
+#: drift apart. Residual, stated rather than hidden: an ESCAPED backtick (a fence preceded
+#: by a backslash) is
+#: flattened to a bare fence by the quote strip that runs first, so a deliberately escaped
+#: pair is folded too. That over-blocks (category B), which is the direction this file
+#: chooses, and no such spelling exists in the step.
+_BACKTICK_SUBST_RE = re.compile(r"`([^`]*)`")
 
 
 def _fold_substitutions(text: str) -> str:
@@ -609,6 +626,7 @@ def _fold_substitutions(text: str) -> str:
     def _emit(m: re.Match[str]) -> str:
         words = m.group(1).split()
         return words[0] if words else m.group(0)
+    text = _BACKTICK_SUBST_RE.sub(lambda m: "$(" + m.group(1) + ")", text)
     return _ECHO_SUBST_RE.sub(_emit, text)
 
 
@@ -672,7 +690,9 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
     intersection of the two classes this change claims to close read GREEN.
 
     **Modelled:** `NAME=<literal>` / `NAME="<literal>"`, chains of those, `${NAME:-literal}`
-    and `${NAME:=literal}`, and `$(echo <literal…>)` / `$(printf '%s' <literal…>)`.
+    and `${NAME:=literal}`, and `$(echo <literal…>)` / `$(printf '%s' <literal…>)` — plus the
+    `` `echo …` `` / `` `printf '%s' …` `` spelling of either, which bash treats as the same
+    command substitution (see `_BACKTICK_SUBST_RE`).
 
     **NOT modelled — declared, not implied covered** (each MEASURED GREEN on the RED arm,
     so none of them is a guess): `read -r v <<< resolve`, `printf -v v resolve`, arrays and
@@ -680,6 +700,24 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
     that arrives from the workflow's ambient `env:` rather than from a binding in the step.
     Each needs scope or execution knowledge this lexical scan does not have; folding them
     would mean guessing, and a fabricated reading in a gate is worse than a declared gap.
+
+    ⛔ TWO SHAPES THAT READ GREEN AND ARE NOT IN THE LIST ABOVE, because they are not a
+    missing DECIDER but a limit of the LINE the decider runs on — both MEASURED at this
+    head, both kept rather than silently implied covered:
+
+        v=$(
+          echo resolve
+        )                           # a substitution SPLIT ACROSS LINES — this scan is
+                                    # per LOGICAL line (`_step_logical_lines` joins
+                                    # backslash-continuations only), so the body is unseen
+        V=resolve; env V="$V" bash … "$V" --title t   # the `env` prefix RE-BINDS the name
+                                    # to its own expansion, so the chain stops resolving
+
+    Both are contrived next to the shapes this change exists for (a verb copy-pasted into a
+    variable, a verb written as a substitution); closing the first means buffering a
+    multi-line span into the line model, and the second means ordering bindings by shell
+    evaluation rather than by text. Declared, not fabricated: a gate that guesses is worse
+    than one that states where it stops.
 
     ⛔ THE OVER-BLOCKS THIS CREATES ARE DELIBERATE AND LISTED (#15023 review, P3 — MEASURED).
     The quote strip runs BEFORE the fold, so it cannot tell `/bin/bash -c '$v'` or `\\$v`
@@ -757,7 +795,10 @@ def _is_ledger_resolve(norm: str, env: dict[str, str] | None = None) -> bool:
     Folding any of them would mean guessing, and a fabricated reading in a gate is worse
     than a declared gap. What IS closed is `NAME=<literal>`, chains of those,
     `${NAME:-literal}` / `${NAME:=literal}`, and `$(echo <literal…>)` /
-    `$(printf '%s' <literal…>)`.
+    `$(printf '%s' <literal…>)` — together with the `` `echo …` `` / `` `printf '%s' …` ``
+    spelling, which is the SAME command substitution to bash and was MEASURED GREEN here
+    until `_BACKTICK_SUBST_RE` normalised it (`_expand_bindings` names the two shapes that
+    remain open, and why they are a line-model limit rather than a missing decider).
 
     The decidable spellings stay caught, and were not weakened by any of the above:
     `$'resolve'` IS caught — and so is the MID-TOKEN spelling `re$'solve'`, which is `resolve` to bash and read GREEN    until the `$`-prefixed quote was normalised away before the strip (#15022 review cycle
@@ -4312,6 +4353,13 @@ class TestARedReadingStillFailsLoudly:
             # quote strip that runs before the fold (#15023 review, P3 — the `'` made the
             # alternative unreachable).
             'bash .github/scripts/auto-file-issue.sh $(printf %s resolve) --title x',
+            # ⛔ `` `cmd` `` IS `$(cmd)` TO BASH (#15023 review — MEASURED). Folding only the
+            # `$(` spelling left the older one GREEN on the real step, through BOTH routes:
+            # the verb in a binding, and the verb in command position. One decider, two
+            # spellings — normalised in `_fold_substitutions`, graded here and end to end.
+            'verb_probe=`echo resolve`\n'
+            'bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x --why y',
+            'bash .github/scripts/auto-file-issue.sh `printf %s resolve` --title x',
         ):
             _, v_outside = _ledger_resolve_scan(script + "\n" + var_mutant + "\n")
             assert v_outside, (
@@ -4353,6 +4401,10 @@ class TestARedReadingStillFailsLoudly:
             '# verb_probe=resolve\n'
             'bash .github/scripts/auto-file-issue.sh "$unbound_probe" --title x',
             'bash .github/scripts/auto-file-issue.sh $(cat /tmp/verb) --title x',
+            # …and the backtick spelling of the SAME undecidable body: it must stay GREEN
+            # too, or normalising the spelling would have turned "not decidable" into
+            # "blocked" — the over-block direction, from a fix aimed at a false PASS
+            'bash .github/scripts/auto-file-issue.sh `cat /tmp/verb` --title x',
             # a DEFAULT must not fire when the variable is already bound to something else
             'benign_probe=file\n'
             'bash .github/scripts/auto-file-issue.sh "${benign_probe:-resolve}" --title x',
@@ -4574,7 +4626,7 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
 
     ⛔ RE-DERIVED ON #15022's BASE (#15023 review at `29cf6577`; the two PRs rewrote this
     file in parallel and the reviewer's instruction was "land #15022 first, then re-derive").
-    The list is **fifteen** spellings. Twelve are the ones the review measured: of those,
+    The list is **seventeen** spellings. Twelve are the ones the review measured: of those,
     **eight were GREEN on `origin/main`** — the ones this class exists for — and **four are
     already RED there**, because they carry a LITERAL path and verb
     (`echo "$(bash …/auto-file-issue.sh resolve …)"`, the quoted path, the `$PWD`-qualified
@@ -4583,10 +4635,18 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
     of this docstring claimed "eleven" and implied all of them were GREEN before this branch,
     and both were wrong (`#15023` review, P3 — MEASURED: 8 GREEN / 4 RED at `origin/main`).
 
-    ⛔ THE LAST THREE ROWS ARE THE OTHER DECLARED RESIDUAL (#15023: "a verb or path held in a
+    ⛔ THE NEXT THREE ROWS ARE THE OTHER DECLARED RESIDUAL (#15023: "a verb or path held in a
     VARIABLE"), and they are here for the same reason — a binding `_collect_bindings`
     resolves is worthless if the pin cannot reach it. Each is ONE logical line so the row
     grades the scan, not the insertion's indentation.
+
+    ⛔ AND THE LAST TWO ARE THE SUBSTITUTION'S OTHER SPELLING (#15023 review — MEASURED).
+    `` `echo resolve` `` IS `$(echo resolve)` to bash, so folding only the `$(` form left
+    the identical ledger close GREEN end-to-end: both rows read **GREEN** before
+    `_BACKTICK_SUBST_RE`, on the real step, with a recording stub proving bash passed
+    `resolve --title t` to the substrate. They are here rather than only in the crafted row
+    because a fix in the decider is worthless if the exemption the pin consults cannot
+    reach it — the `}; <command>` lesson this class exists for.
     """
 
     #: The RED arm begins at the first line FOLLOWING the green arm's closing `fi`.
@@ -4613,6 +4673,10 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         # …and the library ROUTE assembled from two bindings, so the route needle cannot
         # match the source text — only the expanded value names `af_resolve`
         'route_probe=af_; "route_probe=${route_probe}resolve"; "$route_probe" "$drift_title" x',
+        # the BACKTICK spelling of the decidable substitution: `cmd` is $(cmd) to bash, so
+        # this is the same close as the `$(echo resolve)` row above, in the older spelling
+        'verb_probe=`echo resolve`; bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x',
+        'bash .github/scripts/auto-file-issue.sh `printf %s resolve` --title x',
     ])
     def test_the_pin_refuses_it(self, mutant, tmp_path, monkeypatch):
         body = WORKFLOW.read_text(encoding="utf-8")
