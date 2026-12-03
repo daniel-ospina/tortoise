@@ -630,6 +630,16 @@ class FlushSummary:
     #: stopping (``DRAIN_CAPACITY_YIELDS`` is the ceiling). Published so a busy
     #: box's drain says it politeness-waited rather than looking stuck.
     capacity_yields: int = 0
+    #: #15054 review: how many ATTEMPTS the server refused for CAPACITY. Distinct
+    #: from ``capacity_yields``, which counts only the refusals that were followed
+    #: by a retry: the refusal that STOPS the pass (the cap, or a targeted pass
+    #: that may not yield) breaks out before ``capacity_yields`` is incremented, so
+    #: ``capacity_yields`` under-counts refusals by exactly one whenever the pass
+    #: ends on one. :attr:`filing_crashed` needs the exact count — it subtracts
+    #: these from ``attempted`` to recover the number of FILING attempts, and an
+    #: off-by-one there is a false PASS (measured: `attempted=5,
+    #: capacity_yields=3, filed=0, entry_failed=1` missed the crash).
+    capacity_refusals: int = 0
     #: #14350: the operator line naming WHO holds the claim when this pass gave up
     #: (``held_by_claim``). A count alone cannot be acted on — the pid and the
     #: lease expiry are what tell a human whether to wait or investigate.
@@ -680,16 +690,32 @@ class FlushSummary:
         a `python3` without the CLI's own dependencies: 3,993 attempts, 0 filed,
         and a stored `ok: true`.
 
-        ``attempted`` counts EVENTS, not entries, and a CAPACITY yield retries the
-        SAME entry (`continue`, same index), so every yield adds one to
+        ``attempted`` counts EVENTS, not entries, and a CAPACITY refusal retries the
+        SAME entry (`continue`, same index), so every refusal adds one to
         ``attempted`` without adding a filing attempt. Subtracting
-        ``capacity_yields`` is what makes the two comparable — without it a pass
-        that yielded on a 429 and THEN crashed reports `failures=1,
+        ``capacity_refusals`` is what makes the two comparable — without it a pass
+        that was refused on a 429 and THEN crashed reports `failures=1,
         attempted=2` and the crash is missed (measured).
+
+        ⛔ Subtract ``capacity_refusals``, NOT ``capacity_yields``: the refusal
+        that STOPS the pass breaks out before ``capacity_yields`` is incremented
+        (the cap check and the "targeted pass must never yield" check both precede
+        it), so the yield counter is short by one on exactly the saturated boxes
+        this verdict exists for. Measured on a real drain (one crashing entry, one
+        capacity-refused entry): `attempted=5, capacity_yields=3, filed=0,
+        entry_failed=1` — `1 >= 5-3` is false, so a pass that filed nothing and
+        crashed every entry it touched still persisted `{ok: true}`.
+
+        ⚠️ There is deliberately no ``attempted > 0`` arm: an entry can raise in
+        the steps BEFORE the POST (turn read, digest), which records
+        ``entry_failed`` without incrementing ``attempted``. Such a pass filed
+        nothing and crashed everything it touched, so it is a crash — an
+        ``attempted > 0`` guard would mask precisely that case while adding
+        nothing (``failures <= 0`` already covers a pass that attempted nothing).
 
         ⚠️ The ``filed > 0`` arm is DEFENCE IN DEPTH against the comparison AS
         WRITTEN: a pass with any success cannot reach the failure comparison while
-        it is ``failures >= attempted - capacity_yields``, so removing that arm
+        it is ``failures >= attempted - capacity_refusals``, so removing that arm
         alone reds no row (measured). It is the counterweight to a WIDENED
         comparison (``failures > 0``) — the over-reporting change a future reader
         is most likely to make — and that pair reds the partial-drain row in one
@@ -704,13 +730,13 @@ class FlushSummary:
         ``transcript_empty`` entry beside a raising one): this flag says nothing
         about losses — ``lost`` is the axis to read for that.
         """
-        if self.attempted <= 0 or self.filed > 0:
+        if self.filed > 0:
             return False
         failures = sum(1 for d in self.discarded
                        if d.get("reason") == DISCARD_ENTRY_FAILED)
         if failures <= 0:
             return False
-        return failures >= self.attempted - self.capacity_yields
+        return failures >= self.attempted - self.capacity_refusals
 
 
 # ── Paths ──────────────────────────────────────────────────────────────────
@@ -5081,6 +5107,7 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         # refusal each (which `/health` counts as `capture_capacity_saturated`).
         summary.capacity = capacity
         summary.capacity_stopped = True
+        summary.capacity_refusals += 1
         summary.deferred += 1
         return
     # Re-read before the backoff write-back for the same reason as the CAS

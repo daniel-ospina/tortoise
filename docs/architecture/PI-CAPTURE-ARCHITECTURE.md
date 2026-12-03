@@ -240,16 +240,18 @@ own dependencies (`ModuleNotFoundError: No module named 'prometheus_client'`):
 | a benign per-file refusal beside an actionable one | `false` | the ACTIONABLE one (a raw read/parse error included) | `no_header_id` cannot mask a crash, and one header-less file cannot demote a real error |
 
 The rule is `attempted > 0`, `filed == 0`, and the `entry_failed` ledger count at
-least the attempt count **less `capacity_yields`** (a capacity refusal retries the
-SAME entry and adds an attempt without adding a filing attempt, so a 429 yield
-before a crash would otherwise hide it). `entry_failed` is a DEFERRAL — the entry
+least the attempt count **less `capacity_refusals`** (a capacity refusal retries the
+SAME entry and adds an attempt without adding a filing attempt, so a 429 refusal
+before a crash would otherwise hide it). It is `capacity_refusals`, not
+`capacity_yields`: the refusal that STOPS the pass breaks before the yield counter
+is incremented, so the yield count is short by one on exactly the saturated boxes
+this verdict exists for. `entry_failed` is a DEFERRAL — the entry
 stays on the spool with a backoff (`FlushSummary.lost` excludes it) — so this
 verdict never implies data loss and never blocks a retry; it only stops the
 *report*. Two corollaries the code states in situ:
 
 - a pass that **attempted nothing** may not CLEAR a recorded failure (the next
   sweep after a crash sees only entries inside their backoff, and used to
-  overwrite the verdict with `ok: true`). Self-healing, not sticky: the next pass
   overwrite the verdict with `ok: true`). Self-healing, not sticky: the next pass
   that attempts and succeeds writes `ok` again, and an **empty** spool clears the
   verdict outright — nothing left to file is not a failure. The hold requires work
@@ -260,9 +262,10 @@ verdict never implies data loss and never blocks a retry; it only stops the
   line reports a stale backlog for ever.
 - a **transport outage does not raise** — `_session_post` converts every transport
   failure into a `PostOutcome` with `ok=false` — so those entries land in
-  `deferred` and this verdict does not fire for them. That case has its own
-  verdict on the log half (see the table above); it is named here so the spool
-  rule is not read as covering it.
+  `deferred` and this verdict does not fire for them. ⛔ That case is **not
+  reported anywhere**: a spool-side outage persists
+  `{filed: 0, deferred: 2, discarded: 0}` → `ok: true`, so the spool rule must not
+  be read as covering it. It is tracked by #15053.
 
 #### REACH — which caller this verdict actually covers (measured, not assumed)
 

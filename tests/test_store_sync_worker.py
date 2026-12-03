@@ -1159,6 +1159,78 @@ def test_a_benign_per_file_refusal_cannot_MASK_the_crash(tmp_path):
     assert json.loads((cursor2 / "sweep-status.json").read_text())["reason"] == "no_header_id"
 
 
+def test_an_UNCLASSIFIED_error_is_not_masked_by_a_benign_refusal(tmp_path):
+    """The benign-token demotion must not become a benign-token MASK (#15054 review).
+
+    `_reason_token` returned ``None`` as soon as ANY error carried a benign token,
+    so `errors[0]` — an UNCLASSIFIED failure whose raw text is the only clue there
+    is — was discarded whenever a header-less file sat beside it. Measured at this
+    head: ``EMFILE: too many open files`` beside one `no session header id`
+    persisted ``reason: no_header_id``, i.e. the same masking class this change
+    exists to end, pointing the other way.
+
+    An unclassified error is ACTIONABLE: it is not one of the known per-file
+    refusals. So it is named, and the benign token is left to the last resort it
+    was demoted to (the control row above proves that path still works).
+
+    MUTATION THAT REDS THIS: return ``None`` when ``_non_actionable_token(errors)``
+    is not ``None`` (the previous shape) -> the reason becomes `no_header_id`.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    receipt = {"ok": False,
+               "log": {"ok": False, "shipped": 0, "withheld": None,
+                       "errors": [
+                           "Error: EMFILE: too many open files, open '/s/x.jsonl'",
+                           "/s/f.jsonl: no session header id — refused (never invented)",
+                       ]}}
+    write_sweep_status(receipt, cursor)
+    reason = json.loads((cursor / "sweep-status.json").read_text())["reason"]
+    assert "EMFILE" in reason, reason
+    assert reason != "no_header_id", reason
+
+
+def test_a_pass_that_ENDS_on_a_CAPACITY_refusal_still_reports_its_crash(monkeypatch, tmp_path):
+    """`capacity_yields` is short by one whenever the pass ENDS on a refusal.
+
+    A capacity refusal retries the SAME entry, so it inflates `attempted` without
+    adding a filing attempt — which is why the crash comparison subtracts the
+    refusals. But the refusal that STOPS the pass (the `DRAIN_CAPACITY_YIELDS` cap,
+    or a targeted pass that may not yield) breaks out BEFORE `capacity_yields` is
+    incremented, so subtracting the YIELD count over-states the denominator by one
+    on exactly the saturated boxes this verdict exists for.
+
+    Measured on a real drain (one crashing entry, one capacity-refused entry):
+    `attempted=5, capacity_yields=3, filed=0, entry_failed=1` -> `1 >= 5-3` is
+    false, so a pass that filed nothing and crashed every entry it touched still
+    persisted `{ok: true, reason: null}`. `capacity_refusals` is counted at the
+    refusal itself, so the subtraction is exact.
+
+    MUTATION THAT REDS THIS: subtract `self.capacity_yields` instead of
+    `self.capacity_refusals` in `FlushSummary.filing_crashed`.
+    """
+    from tortoise.capture_spool import PostOutcome, flush_spool
+
+    calls: list[int] = []
+
+    def post(payload):
+        calls.append(1)
+        if len(calls) == 1:
+            raise ModuleNotFoundError("No module named 'prometheus_client'")
+        return PostOutcome(ok=False, status=429,
+                           body={"code": "capture_capacity_saturated"})
+
+    root = _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-a", "sess-b"))
+    summary = flush_spool(root, post, sleep=lambda _s: None)
+
+    assert summary.filed == 0
+    assert summary.attempted == 5, summary.attempted
+    assert summary.capacity_refusals == 4, summary.capacity_refusals
+    assert summary.capacity_yields == 3, summary.capacity_yields
+    assert summary.filing_crashed is True, "the crash was missed behind the last refusal"
+
+
 def test_a_dry_run_drains_NO_spool_entry_and_stamps_NOTHING(monkeypatch, tmp_path):
     """`--dry-run` is "Plan only — POST nothing, move no cursor" (`--help`).
 

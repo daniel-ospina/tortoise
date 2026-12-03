@@ -645,12 +645,12 @@ def _reason_token(errors: list[Any]) -> str | None:
     one header-less session file, persisted ``reason: "no_header_id"`` — the
     ``entry_failed`` verdict dropped from the only surface the operator reads.
 
-    ⛔ The skip is PER ERROR, and only when EVERY error is benign does this return
-    ``None``. Returning ``None`` as soon as ONE benign refusal was seen dropped a
-    co-present RAW error (an unreadable/unparseable session file arrives as
-    ``"<path>: <message>"``, which matches no known class and falls through as
-    text) — one header-less file would then demote every real read error in the
-    same sweep, which is the masking this function is here to stop, merely
+    ⛔ The skip is PER ERROR AND PER NEEDLE, and only when EVERY error is benign
+    does this return ``None``. Returning ``None`` as soon as ONE benign refusal was
+    seen dropped a co-present RAW error (an unreadable/unparseable session file
+    arrives as ``"<path>: <message>"``, which matches no known class and falls
+    through as text) — one header-less file would then demote every real read error
+    in the same sweep, which is the masking this function is here to stop, merely
     pointing the other way (measured).
 
     ⛔ Skipped here is not DROPPED: :func:`_non_actionable_token` is consulted
@@ -666,15 +666,27 @@ def _reason_token(errors: list[Any]) -> str | None:
         for needle, token in _REASON_TOKENS:
             if needle in text:
                 if token in _NON_ACTIONABLE_REFUSALS:
-                    benign = True
-                    break        # a later needle may still name a real class
+                    # benign HERE — but keep scanning this TEXT's other needles,
+                    # because one error string can carry both a benign refusal and
+                    # a real class, and `break` would demote the real one.
+                    continue
                 return token
-        if benign:
-            continue
-        # No known class: raw text, which is ACTIONABLE by default — this is the
-        # unreadable/unparseable file the worker reports as `<path>: <message>`.
-        return text
-    return None              # EVERY error was a benign refusal
+    # No KNOWN actionable class matched. An UNCLASSIFIED error is still actionable —
+    # its own text is the only clue there is — so name the first error that is not a
+    # benign per-file refusal, and fall through to ``None`` only when EVERY error was
+    # one (then :func:`_non_actionable_token` names it as the last resort).
+    #
+    # ⛔ This loop exists because the earlier shape returned ``None`` as soon as ANY
+    # error carried a benign token, which DROPPED an unclassified actionable error:
+    # ``errors[0] = "Error: EMFILE: too many open files"`` beside one header-less
+    # file persisted ``reason: no_header_id`` and the read failure was named nowhere
+    # — the mask-in-reverse of the bug this function was widened to close (measured,
+    # #15054 review).
+    for error in errors:
+        text = str(error)
+        if _non_actionable_token([text]) is None:
+            return text
+    return None
 
 
 def _non_actionable_token(errors: list[Any]) -> str | None:
