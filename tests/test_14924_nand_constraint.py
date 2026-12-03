@@ -7215,3 +7215,104 @@ class TestASingleValuedSlotIsNotATwoValueStore:
         assert len(kept) == 2 and drops == [], (
             f"an edge no declaration covers occupied the slot and refused a true one: "
             f"{[d.reason for d in drops]}")
+
+    def test_a_refusal_names_the_folded_meaning_the_edge_was_carrying(self) -> None:
+        """⛔ A GUARD REFUSAL MUST ACCOUNT FOR EVERY MEANING IT LOSES (#15075 review, P2).
+
+        The cardinality guard runs AFTER planning, and planning has already folded a
+        second stated verb of the same pair onto the kept edge (`_fold_onto`). The guard
+        named only the STATED verb and `continue`d, so the folded verb appeared in no edge
+        and in no drop row: `written + dropped + folded` recounted the stated population
+        as 3 → 2, on the arm the ACCOUNTING docstring promises reconciles.
+
+        Reached with SHIPPED pack data, no graph: `packs/venture/manifest.yaml` declares
+        `protects` and `producedBy` both `venture:asset → venture:program`, both
+        `many_to_one`, and neither is a structural predicate — so both take the direct
+        arm, where they share one `(IMPL, src, dst)` identity and the second FOLDS onto
+        the first, which is then the edge the guard refuses.
+
+        ⛔ MUTANTS: (a) drop the `_folded_meaning_drops` call in the guard's refusal arm —
+        `producedBy` is named nowhere and the three statements reconcile as 2; (b) name
+        the folded verb but let it stay in a landed edge — impossible here, the carrier is
+        refused, which is why the drop row is the only place the meaning can be counted.
+        """
+        from tortoise.relation_write import plan_relation_edges
+
+        index = {"Asset A": [("a1", "venture:asset")],
+                 "Program P": [("p1", "venture:program")],
+                 "Program Q": [("q1", "venture:program")]}
+        edges, drops = plan_relation_edges([
+            {"src": "Asset A", "dst": "Program P", "predicate": "protects"},
+            # refused by the guard: a second program for one asset, many_to_one
+            {"src": "Asset A", "dst": "Program Q", "predicate": "protects"},
+            # folded onto THAT refused edge at planning time
+            {"src": "Asset A", "dst": "Program Q", "predicate": "producedBy"},
+        ], index)
+
+        assert [(e.stated_predicate, e.dst_name) for e in edges] == [
+            ("protects", "Program P")], f"a second value landed: {edges}"
+        named = [d.predicate for d in drops]
+        assert sorted(named) == ["producedBy", "protects"], (
+            f"a meaning the refused edge was carrying went nowhere: drops={named}")
+        # the DISAGREEMENT row, and the fold-loss row beside it
+        assert "DISAGREEMENT" in drops[0].reason, drops[0].reason
+        assert drops[1].predicate == "producedBy", (
+            f"the fold-loss row must name the LOST MEANING as its predicate "
+            f"(that is the field `folded` is reconciled against): {drops[1]!r}")
+        assert "protects" in drops[1].reason, (
+            f"the fold-loss row must name the carrier it rode: {drops[1].reason!r}")
+        # ⛔ THE INVARIANT ITSELF: three stated relations, three accounted outcomes.
+        assert len(edges) + len(drops) == 3, (
+            f"written+dropped does not reconcile with the stated population: "
+            f"written={len(edges)} dropped={len(drops)}")
+
+    def test_one_to_many_guards_the_TARGET_end(self, monkeypatch) -> None:
+        """⛔ `one_to_many` IS A LIVE, SHIPPED RULE AND HAD NO PIN (#15075 review, P3).
+
+        `guard_dst = card in ("one_to_many", "one_to_one")` — only the `one_to_one` half
+        was pinned, so mutating the tuple to `("one_to_one",)` left every test in this
+        class green while the target-end guard on four shipped relations
+        (`decomposesInto`, `hasPart`, `contains`, `funds`) stopped refusing. A second epic
+        claiming the same issue is refused by this branch today; deleting it reds nothing
+        without this pin.
+
+        The other half is asserted too, because the asymmetry IS the rule: `one_to_many`
+        lets the SOURCE reach many targets (a parent really can have many parts) and
+        constrains only the TARGET.
+
+        ⛔ MUTANT: `guard_dst = card in ("one_to_one",)` — both `one_to_many` cases keep 2.
+        """
+        from tortoise import declared_relations as dr
+        from tortoise.relation_write import (
+            RELATION_STRUCTURAL,
+            RelationEdge,
+            _single_valued_violations,
+        )
+
+        # the shipped shape: `packs/dev/manifest.yaml:147` declares
+        # `decomposesInto: dev:epic -> dev:issue` one_to_many
+        monkeypatch.setattr(
+            dr, "declared_relations",
+            lambda *a, **k: [dr.RelationDeclaration(
+                predicate="decomposesInto", cardinality="one_to_many")])
+
+        def edge(src: str, dst: str):
+            return RelationEdge(src_id=src, dst_id=dst, predicate="decomposesInto",
+                                write_path=RELATION_STRUCTURAL, declared_by=None,
+                                stated_predicate="decomposesInto",
+                                src_name=src, dst_name=dst)
+
+        # two SOURCES into ONE target: each issue has one epic, so the TARGET end refuses
+        kept, drops = _single_valued_violations(
+            [edge("e1", "i1"), edge("e2", "i1")], [])
+        assert len(kept) == 1 and len(drops) == 1, (
+            f"the one_to_many TARGET end is unguarded: kept={[e.src_id for e in kept]}")
+        assert "one_to_many" in drops[0].reason, (
+            f"the refusal must name the pack's rule: {drops[0].reason!r}")
+
+        # one SOURCE into MANY targets: still legal — the source end is not guarded
+        kept, drops = _single_valued_violations(
+            [edge("e1", "i1"), edge("e1", "i2")], [])
+        assert len(kept) == 2 and drops == [], (
+            f"one_to_many narrowed the SOURCE end and deleted true facts: "
+            f"{[d.reason for d in drops]}")

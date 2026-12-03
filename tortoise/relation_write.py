@@ -734,6 +734,32 @@ def _fold_onto(
         kept, folded=(*kept.folded, stated_predicate))
 
 
+def _folded_meaning_drops(
+    drops: list[RelationDrop], edge: RelationEdge, why: str,
+) -> None:
+    """Name every MEANING a refused edge had absorbed — ONE helper, every channel.
+
+    ⛔ A REFUSAL MUST ACCOUNT FOR EVERY MEANING IT LOSES, ON EVERY CHANNEL. An edge
+    can carry ``folded`` verbs (`_fold_onto`), and the ``written + dropped + folded``
+    reconciliation this module promises (:docstring ACCOUNTING) counts a fold only on
+    an edge that LANDED, so a refusal arm that names the STATED verb alone makes that
+    promise false for a two-statement population — the absorbed verb appears in no
+    edge and in no drop row. The writer-refusal arm has done this since #11548 round
+    3; the cardinality guard's arm was measured losing the same meaning (#15075
+    review, P2: `protects` refusing the edge that carried `producedBy` reported
+    ``written=1, dropped=1, folded=0`` for a stated population of **3**).
+
+    ⛔ ONE HELPER, NOT TWO COPIES. Two channels already existed and drifted; a third
+    refusal site must not be able to repeat the omission by not knowing about it.
+    """
+    for folded_verb in edge.folded:
+        drops.append(RelationDrop(
+            edge.src_name, edge.dst_name, folded_verb,
+            f"this meaning was folded onto {edge.stated_predicate!r} "
+            f"({edge.predicate!r}), whose write was refused ({why}) — "
+            f"the fold lost the meaning with the edge"))
+
+
 def _stated_verdict(predicate: str, mechanism: str | None) -> tuple[str, ...]:
     """The registry's declared write paths for this verb, consumed verbatim."""
     try:
@@ -870,12 +896,20 @@ def _single_valued_violations(edges: list[RelationEdge],
             if first is not None and first.src_id != edge.src_id:
                 refused = first
         if refused is not None:
+            why = (
+                f"the packs declare {declared_relation!r} {card} for this kind "
+                f"pair — one value per slot — so this is a DISAGREEMENT with "
+                f"{refused.src_name!r} → {refused.dst_name!r}, not a second fact; "
+                "the first stands and this one is recorded rather than written")
             drops.append(RelationDrop(
-                edge.src_name, edge.dst_name, edge.stated_predicate,
-                f"the packs declare {declared_relation!r} {card} for this kind pair — "
-                f"one value per slot — so this is a DISAGREEMENT with "
-                f"{refused.src_name!r} → {refused.dst_name!r}, not a second fact; the "
-                "first stands and this one is recorded rather than written"))
+                edge.src_name, edge.dst_name, edge.stated_predicate, why))
+            # ⛔ THE MEANINGS THIS EDGE ABSORBED ARE LOST WITH IT TOO (#15075
+            # review, P2). A planned edge can carry folds (`_fold_onto` runs at
+            # PLANNING time, before this guard), and `folded` is counted by
+            # `apply_relation_edges` only from edges that LANDED — so naming the
+            # stated verb alone leaves every folded verb in no edge and no drop
+            # row, and the receipt under-counts the stated population.
+            _folded_meaning_drops(drops, edge, why)
             continue
         # ⛔ ONLY AN EDGE ITS OWN RULE GUARDS MAY OCCUPY A SLOT (#15075 review, P1).
         # Registering EVERY kept edge let one this guard could not decide (no
@@ -1252,12 +1286,7 @@ def apply_relation_edges(
             edge.src_name, edge.dst_name, edge.stated_predicate,
             f"the writer refused {edge.predicate!r} ({why}) — the relation "
             f"stays uncommitted"))
-        for folded_verb in edge.folded:
-            drops.append(RelationDrop(
-                edge.src_name, edge.dst_name, folded_verb,
-                f"this meaning was folded onto {edge.stated_predicate!r} "
-                f"({edge.predicate!r}), whose write the writer refused "
-                f"({why}) — the fold lost the meaning with the edge"))
+        _folded_meaning_drops(drops, edge, why)
 
     for edge in plan:
         try:
