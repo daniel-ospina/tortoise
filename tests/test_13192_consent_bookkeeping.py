@@ -800,7 +800,14 @@ def _emitted_word(body: str) -> str | None:
     # output from the NEXT argument; a format with no directive IS the output. A directive
     # with no operand is not folded (`printf '100%'`) — the conservative choice.
     if "%" in _unquoted(words[0]):
-        return words[1] if len(words) > 1 else None
+        # ⛔ AN EMPTY OPERAND IS DROPPED BY BASH HERE TOO (#15023 review, P2 — MEASURED):
+        # `$(printf '%s\n' '' resolve)` emits `resolve`, but folding `words[1]` took the
+        # empty string and read GREEN. The echo branch had this skip; the printf branch
+        # did not.
+        rest = words[1:]
+        while rest and _unquoted(rest[0]) == "":
+            rest = rest[1:]
+        return rest[0] if rest else None
     return words[0]
 
 
@@ -829,6 +836,61 @@ def _first_command(body: str) -> str:
     return body
 
 
+def _split_commands(body: str) -> list[str]:
+    """Split a substitution body into commands at UNQUOTED `;`, `|`, `&` and newline."""
+    parts: list[str] = []
+    cur: list[str] = []
+    quote = None
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if quote:
+            cur.append(ch)
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+            cur.append(ch)
+        elif ch == "\\":
+            cur.append(ch)
+            if i + 1 < len(body):
+                i += 1
+                cur.append(body[i])
+        elif ch in ";|&\n":
+            parts.append("".join(cur))
+            cur = []
+            if i + 1 < len(body) and body[i + 1] == ch:
+                i += 1                          # `&&` / `||` are one separator
+        else:
+            cur.append(ch)
+        i += 1
+    parts.append("".join(cur))
+    return parts
+
+
+def _first_word_of(body: str) -> str | None:
+    """The first word any command in `body` emits that bash would actually pass on.
+
+    ⛔ WALKING ONLY THE FIRST COMMAND LEFT THE VERB HIDDEN (#15023 review, P1 — MEASURED).
+    A leading side-effect command emits nothing — `$(cd /tmp && echo resolve)`,
+    `$(true; echo resolve)`, `$(: ; echo resolve)` — so prepending ITS word prepended
+    nothing, the captured token stayed `$(cd`, and the pin read GREEN on a live red-arm
+    resolve. Commands are therefore walked until one yields a usable word.
+
+    Redirections are skipped too: `_emitted_word` happily returns `>/dev/null`, which is
+    not a word bash passes to the next command.
+    """
+    for cmd in _split_commands(body):
+        word = _emitted_word(cmd)
+        if word is None:
+            continue
+        bare = _unquoted(word)
+        if bare == "" or bare[:1] in "<>":
+            continue
+        return word
+    return None
+
+
 def _fold_substitutions(text: str) -> str:
     """Replace each decidable command substitution with the word it would emit.
 
@@ -837,9 +899,12 @@ def _fold_substitutions(text: str) -> str:
     multi-command span with one word DELETES the rest of it, so
     `x=$(echo hi; …auto-file-issue.sh resolve …)` lost the live resolve; leaving it wholly
     unfolded hides the verb behind `$(`, so `$(echo resolve; echo x)` read GREEN. Both
-    directions are now covered: the FIRST command's emitted word is PREPENDED and the
-    original span is kept, so nothing is deleted and the verb position sees what bash will
-    dispatch.
+    directions are now covered: the first usable emitted word is PREPENDED and the original
+    span is kept, so nothing is deleted and the verb position sees what bash will dispatch.
+
+    Declared residual: a multi-command body in which NO command emits a decidable word
+    (`$(cd /tmp; cat file)`) is left unfolded, so its verb is not visible. That needs the
+    body's output, which is the same limit as `$(cat …)` — declared, not claimed closed.
     """
     # ⛔ `` `cmd` `` IS `$(cmd)` TO BASH — normalise the SPELLING so ONE decider serves
     # both (#15023 review — MEASURED: folding only the modern spelling left a backtick close
@@ -853,7 +918,7 @@ def _fold_substitutions(text: str) -> str:
         if word is not None:
             out.append(word)
         elif not _body_is_single_command(body):
-            first = _emitted_word(_first_command(body))
+            first = _first_word_of(body)
             out.append((first + " " + text[start:end]) if first is not None
                        else text[start:end])
         else:
@@ -4741,6 +4806,17 @@ class TestARedReadingStillFailsLoudly:
             # an `echo` whose leading OPTION is consumed before the emitted word
             'bash .github/scripts/auto-file-issue.sh $(echo -n resolve) --title x',
             'bash .github/scripts/auto-file-issue.sh $(echo -ne resolve) --title x',
+            # ⛔ A LEADING COMMAND THAT EMITS NOTHING (#15023 review, P1 — MEASURED).
+            # Walking only the FIRST command prepended nothing, so the captured token stayed
+            # `$(cd` and the pin read GREEN on a live red-arm resolve. The walk continues to
+            # the first command that emits a usable word.
+            'bash .github/scripts/auto-file-issue.sh $(cd /tmp && echo resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(true; echo resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(: ; echo resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(echo >/dev/null; echo resolve) --title x',
+            # ⛔ AN EMPTY printf OPERAND IS DROPPED BY BASH (#15023 review, P2 — MEASURED):
+            # the echo branch had the skip, the printf branch did not.
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%s\\n\' \'\' resolve) --title x',
             # a substitution nested inside the emitting one
             'bash .github/scripts/auto-file-issue.sh $(echo "$(echo resolve)") --title x',
             # ⛔ A MULTI-COMMAND BODY IN THE VERB POSITION (#15023 review, P1 — MEASURED,
@@ -4820,6 +4896,8 @@ class TestARedReadingStillFailsLoudly:
             'bash .github/scripts/auto-file-issue.sh $(echo x; echo resolve) --title x',
             # `printf -v NAME` assigns instead of emitting, so it must not be folded
             'bash .github/scripts/auto-file-issue.sh $(printf -v v %s resolve) --title x',
+            # a printf format with an EMPTY operand and nothing after it emits nothing
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%s\' \'\') --title x',
         ):
             _, benign_outside = _ledger_resolve_scan(script + "\n" + benign + "\n")
             assert benign_outside == [], (
