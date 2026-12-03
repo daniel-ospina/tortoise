@@ -882,8 +882,12 @@ def _bash_code_text(line: str) -> str | None:
     # ever asked about a JOINED logical line (`_step_logical_lines`/`_step_logical_spans`),
     # where `_comment_start` re-derives it in the walk. A parameter that no caller ever
     # passes is the "mechanism no assertion can falsify" this file deletes elsewhere, so it
-    # was dropped rather than kept as a wish: measured, every one of the 26 call sites uses
-    # the one-argument form.
+    # was dropped rather than kept as a wish. ⛔ AND THE "JOINED LOGICAL LINE ONLY" HALF WAS
+    # MEASURABLY FALSE (#15067 review round 45, P3/B — MEASURED): there are 27 call sites,
+    # and one of them is a PHYSICAL line — the unreadable-line message
+    # (`_bash_code_text(lines[_i])`), which therefore reports the CHAIN's first line rather
+    # than the line that carries the quote. Diagnosis only (the caller still raises), so it
+    # is recorded here instead of fixed: passing a state there would name the right line.
     _readable, _cut = _comment_start(line)
     if not _readable:
         return None
@@ -1205,7 +1209,7 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
     """
     out: list[tuple[int, str]] = []
     buf, start = "", None
-    _mid = False                     # carries bash's WORD state across a `\`+newline join
+    _state = _COMMENT_STATE0         # the carry across a `\`+newline join
     for i, ln in enumerate(lines):
         if start is None:
             start = i
@@ -1233,7 +1237,7 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
         # RED reading (after the guard's `fi`, which the green path never reaches because it
         # `exit 0`s above) was enumerated into the arm and certified `outside == []` — GREEN —
         # while the RC=1 run's stub received `resolve --title t --why w` and the suite passed.
-        _piece, _cont2, _mid = _continuation_piece(ln, _mid)
+        _piece, _cont2, _state = _continuation_piece(ln, _state)
         if _cont2:
             buf += _piece
             continue
@@ -1249,7 +1253,7 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
         # `[(204, '… resolve …')]`, and `_step_logical_lines` joined the two lines where the
         # base keeps them apart — the `# … \` false PASS round 7 closed, re-opened by the
         # carried state.
-        _mid = False
+        _state = _COMMENT_STATE0
         out.append((start, buf + _piece))
         buf, start = "", None
     if start is not None:
@@ -1257,7 +1261,17 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
     return out
 
 
-def _comment_start(ln: str, mid_word_before: bool = False) -> tuple[bool, int | None]:
+#: The carry across a `\`+newline join: bash's word bit, the OPEN `(` kinds (a `)` that
+#: closes `$( … )` continues the word, and one opened on the PREVIOUS piece still counts),
+#: and the last character (a `(` at index 0 of the next piece still needs its predecessor).
+_COMMENT_STATE0 = (False, (), "")
+
+
+def _comment_scan(
+    ln: str,
+    state: tuple[bool, tuple[str, ...], str] = _COMMENT_STATE0,
+) -> tuple[bool, int | None, tuple[bool, tuple[str, ...], str]]:
+    """`(readable, comment index, state after)` — the walk, with bash's carry as a VALUE."""
     r"""`(readable, index where bash's `#` COMMENT starts)` — ONE authority for both lexers.
 
     ⛔ THE COMMENT RULE IS A WORD-START RULE, AND TWO SEPARATE MODELS OF IT DRIFTED (#15098
@@ -1286,6 +1300,17 @@ def _comment_start(ln: str, mid_word_before: bool = False) -> tuple[bool, int | 
     mid-word, not a comment. Stripping each physical piece independently cut `#b …` away and
     reported the red arm GREEN. `mid_word_before` is that carried state.
 
+    ⛔ AN UNCLOSED `$( … )` CONTINUES TO THE NEXT LINE IN BASH, AND THESE READERS ARE
+    PER-PHYSICAL-LINE — #15070'S REGION-AWARENESS CLASS, DECLARED (#15067 review round 45,
+    P0/A — MEASURED, end-to-end). `: $(` + `)#tag ; … resolve …` is `bash -n` rc 0 with the
+    `#` INSIDE the substitution's word, while a line beginning `)` has no `(` on it: the
+    stack is empty, the `)` is read as a bare subshell's, and the rest of the line is cut.
+    That mutant reads GREEN (`outside == []`) with the RC=1 substrate resolving and the
+    whole suite green. The state DOES cross a `\`+newline join, which is why the same shape
+    written `: $(echo \` + `)#tag` is RED — but an IMPLICIT continuation (no backslash) is
+    the #15070 hole, not this one, and closing it needs region awareness in the span reader
+    rather than another carry bit.
+
     ⛔ A `case` INSIDE A SUBSTITUTION IS REFUSED, NOT GUESSED (#15098 review round 4, P0/A —
     MEASURED). `$(case q in x) echo ;; esac)#tag ; echo MARK` prints `MARK` (the `#` is
     mid-word), because the `)` at `x)` terminates a PATTERN and not the substitution. A
@@ -1296,9 +1321,9 @@ def _comment_start(ln: str, mid_word_before: bool = False) -> tuple[bool, int | 
     closed (the arm reader raises, the enumeration keeps the whole line). The checked-in step
     has no `case` inside `$( … )` (measured), so this costs it nothing.
     """
+    mid, _stack_in, _prev_carry = state
     i, n = 0, len(ln)
-    mid = mid_word_before
-    stack: list[str] = []           # open `(` kinds, innermost last: "bare" | "dollar"
+    stack: list[str] = list(_stack_in)   # open `(` kinds, innermost last: "bare" | "dollar"
     while i < n:
         ch = ln[i]
         if ch == "\\":                  # an escape is part of the word
@@ -1308,7 +1333,7 @@ def _comment_start(ln: str, mid_word_before: bool = False) -> tuple[bool, int | 
         if ch == "$" and ln.startswith("${", i):
             _end = _parameter_expansion_end(ln, i)
             if _end is None:
-                return False, None
+                return False, None, (True, tuple(stack), ln[-1] if ln else _prev_carry)
             i = _end
             mid = True
             continue
@@ -1332,7 +1357,7 @@ def _comment_start(ln: str, mid_word_before: bool = False) -> tuple[bool, int | 
                     break
                 j += 1
             if j >= n:
-                return False, None
+                return False, None, (True, tuple(stack), ln[-1] if ln else _prev_carry)
             i = j + 1
             mid = True
             continue
@@ -1347,12 +1372,12 @@ def _comment_start(ln: str, mid_word_before: bool = False) -> tuple[bool, int | 
                     break
                 j += 1
             if j >= n:
-                return False, None
+                return False, None, (True, tuple(stack), ln[-1] if ln else _prev_carry)
             i = j + 1
             mid = True
             continue
         if ch == "#" and not mid:
-            return True, i
+            return True, i, (mid, tuple(stack), ln[i - 1] if i else _prev_carry)
         if ch == "(":
             # ⛔ `)` CONTINUES THE WORD FOR A PROCESS SUBSTITUTION AND AN ARRAY ASSIGNMENT
             # TOO (#15098 review round 5 / #15067 review round 42, P0/A — MEASURED,
@@ -1373,7 +1398,7 @@ def _comment_start(ln: str, mid_word_before: bool = False) -> tuple[bool, int | 
             # RC=1 run's stub receiving `resolve --title t --why REDARM`, and `179 passed`.
             # No `=(`-preceded form is measured as a boundary, so the name-character test is
             # gone rather than extended (it also removes its unproven `}` member).
-            _prev = ln[i - 1] if i else ""
+            _prev = ln[i - 1] if i else _prev_carry
             _word_open = _prev in ("<", ">", "=")
             stack.append("dollar" if _word_open else "bare")
             i += 1
@@ -1389,102 +1414,66 @@ def _comment_start(ln: str, mid_word_before: bool = False) -> tuple[bool, int | 
             while j < n and (ln[j].isalnum() or ln[j] == "_"):
                 j += 1
             if ln[i:j] == "case":
-                return False, None      # pattern phases: refuse rather than guess
+                return False, None, (True, tuple(stack), ln[-1] if ln else _prev_carry)
             i = j
             mid = True
             continue
         mid = ch not in " \t;&|"     # a separator ends the word, anything else starts it
         i += 1
-    return True, None
+    return True, None, (mid, tuple(stack), ln[-1] if ln else _prev_carry)
 
 
-def _word_state_at_end(ln: str, mid_word_before: bool = False) -> bool:
-    r"""Does `ln` END inside a bash WORD? — the carried state for a `\`+newline join.
+def _comment_start(ln: str, mid_word_before: bool = False) -> tuple[bool, int | None]:
+    """`(readable, comment index)` — the 2-tuple form every caller of this rule uses."""
+    _readable, _cut, _state = _comment_scan(ln, (mid_word_before, (), ""))
+    return _readable, _cut
 
-    ⛔ THE LAST CHARACTER IS NOT THE WORD STATE (#15067 review round 43, P0/A — MEASURED,
-    end-to-end). Reading `body[-1]` said "separator" for an ESCAPED separator (`\ ` is a
-    quoted space, so the word continues) and for a piece whose final space sits INSIDE an
-    open quote (`echo "a \` is still inside the string). Bash keeps the next fragment in the
-    same word in both, so the next line's `#` is mid-word and is CODE — while this said it
-    was a comment and CUT it:
 
-        : a\ \                        echo "a \
-        # ; … resolve …               #$(… resolve …)
+def _word_state_at_end(
+    ln: str,
+    state: tuple[bool, tuple[str, ...], str] = _COMMENT_STATE0,
+) -> tuple[bool, tuple[str, ...], str]:
+    r"""The state bash is in at the END of `ln` — the carry for a `\`+newline join.
 
-    both gave `outside == []` GREEN with the RC=1 run's stub receiving `resolve`. The state
-    is therefore LEXED with `_comment_start`'s own rules: escapes and closed spans continue
-    the word, separators end it, and an UNREADABLE line (an open quote, say) counts as
-    CONTINUING — the direction that keeps text the scan might need.
+    ⛔ THIS IS A VALUE, NOT A CHARACTER (#15067 review round 43, P0/A; round 45, P0/A —
+    MEASURED, end-to-end). Reading `body[-1]` said "boundary" for an ESCAPED separator
+    (`\ ` is a quoted space, so the word continues) and for a piece ending INSIDE an open
+    quote; and re-lexing from an empty state DISCARDED the incoming one, so a piece like a
+    bare continuation backslash or a comment piece reset the word. Every one of those spellings hid a red-arm
+    `resolve` from the enumeration. The state is (word bit, OPEN `(` KINDS, last character)
+    — the LAST TWO are needed because the `)` that continues the word can be on a LATER
+    physical line than its `(`:
+        : $(echo \       (a `$(` opened and never closed on this piece)
+        )#tag ; … resolve …
+    bash glues `#tag` to the word, so the `#` is CODE; a line-local walk sees `)` with an
+    EMPTY stack, calls it a bare subshell and CUTS. Same for `arr+=\` + `(a b)#` and
+    `cat <(true\` + `)#`. Those four spellings each gave `outside == []` GREEN, the RC=1
+    run's substrate resolving, and `181 passed`.
     """
-    # ⛔ THE CARRY MUST CROSS A PIECE THAT CONTRIBUTES NO TEXT (#15067 review round 44, P1/A
-    # — MEASURED, end-to-end). A piece like a bare `\` or `# comment\` re-lexes to nothing,
-    # so starting from `mid = False` DISCARDED the incoming state; the next piece's `#` was
-    # then cut as a comment and the enumeration lost the line:
-    #     : a\  /  \  /  #x ; … resolve …        -> joined text `: a` ONLY
-    # `outside == []` GREEN, the RC=1 run's stub receiving `resolve --title t --why REDARM`,
-    # and the whole suite `181 passed`. `mid_word_before` is threaded from the caller.
-    _readable, _cut = _comment_start(ln, mid_word_before)
+    _readable, _cut, _after = _comment_scan(ln, state)
     if not _readable:
-        return True                 # an open quote / unsegmentable construct: keep, do not cut
+        # an open quote / unsegmentable construct: treat as CONTINUING, the direction that
+        # keeps text the scan might need
+        return (True, _after[1], _after[2])
     if _cut is not None:
         ln = ln[:_cut]
-    _i, _n = 0, len(ln)
-    _mid = mid_word_before
-    stack: list[str] = []
-    while _i < _n:
-        ch = ln[_i]
-        if ch == "\\":
-            _i += 2
-            _mid = True
-            continue
-        if ch in "'\"":
-            _ansi = ch == "'" and _i > 0 and ln[_i - 1] == "$"
-            j = _i + 1
-            while j < _n:
-                if ln[j] == "\\" and (_ansi or ch == '"'):
-                    j += 2
-                    continue
-                if ln[j] == ch:
-                    break
-                j += 1
-            if j >= _n:
-                return True         # still inside the quote: the word continues
-            _i = j + 1
-            _mid = True
-            continue
-        if ch == "$" and ln.startswith("${", _i):
-            _end = _parameter_expansion_end(ln, _i)
-            if _end is None:
-                return True
-            _i = _end
-            _mid = True
-            continue
-        if ch == "$" and ln.startswith("$((", _i):
-            stack.extend(["dollar", "dollar"])
-            _i += 3
-            _mid = False
-            continue
-        if ch == "$" and ln.startswith("$(", _i):
-            stack.append("dollar")
-            _i += 2
-            _mid = False
-            continue
-        if ch == "(":
-            _prev = ln[_i - 1] if _i else ""
-            stack.append("dollar" if _prev in ("<", ">", "=") else "bare")
-            _i += 1
-            _mid = False
-            continue
-        if ch == ")" and stack:
-            _mid = stack.pop() == "dollar"
-            _i += 1
-            continue
-        _mid = ch not in " \t;&|"
-        _i += 1
-    return _mid
+        _readable, _c2, _after = _comment_scan(ln, state)
+        if not _readable:
+            return (True, _after[1], _after[2])
+    return (_after[0] or bool(_after[1]), _after[1], _after[2] if ln else state[2])
 
 
-def _continuation_piece(ln: str, mid_word_before: bool = False) -> tuple[str, bool, bool]:
+def _continuation_piece(
+    ln: str,
+    state: tuple[bool, tuple[str, ...], str] | bool = False,
+) -> tuple[str, bool, tuple[bool, tuple[str, ...], str]]:
+    """`(this line's CODE, does it continue, the state after)`.
+
+    `state` accepts a bare bool for readability at simple call sites (it means "a word is in
+    progress"), and a full `_comment_scan` state for a JOIN CHAIN — see `_word_state_at_end`.
+    """
+    if isinstance(state, bool):
+        state = (state, (), "")
     r"""`(this line's CODE, does it continue onto the next physical line)`.
 
     ⛔ BASH'S RULE, MEASURED, AND THE THREE SHAPES THE OLD TEST GOT WRONG (#15067 review
@@ -1506,7 +1495,7 @@ def _continuation_piece(ln: str, mid_word_before: bool = False) -> tuple[str, bo
     BLOCK). So: cut the unquoted `#` comment first, then require an ODD run of backslashes
     as the last character of what remains.
     """
-    code = _strip_trailing_comment(ln, mid_word_before)
+    code = _strip_trailing_comment(ln, state)
     run = len(code) - len(code.rstrip("\\"))
     if run and run % 2 == 1:
         # ⛔ THE BACKSLASH IS DELETED, SO THE WORD STATE IS THE TEXT BEFORE IT (#15067 review
@@ -1514,11 +1503,15 @@ def _continuation_piece(ln: str, mid_word_before: bool = False) -> tuple[str, bo
         # mid-word although bash joins to `: a ` — a boundary — and a following column-0
         # comment was then KEPT as code: a measured false BLOCK on a resolved RED arm.
         _body = code[:-1]
-        return _body, True, _word_state_at_end(_body, mid_word_before)
-    return code, False, _word_state_at_end(code, mid_word_before)
+        return _body, True, _word_state_at_end(_body, state)
+    return code, False, _word_state_at_end(code, state)
 
 
-def _strip_trailing_comment(ln: str, mid_word_before: bool = False) -> str:
+def _strip_trailing_comment(
+    ln: str,
+    state: tuple[bool, tuple[str, ...], str] | bool = False,
+    mid_word_before: bool | None = None,
+) -> str:
     r"""`ln` with an unquoted `#` comment removed — ONE lexer, via `_comment_start`.
 
     ⛔ THIS FUNCTION AND `_bash_code_text` MUST AGREE ABOUT WHERE A COMMENT STARTS (#15067
@@ -1531,7 +1524,11 @@ def _strip_trailing_comment(ln: str, mid_word_before: bool = False) -> str:
     only add needles (the enumeration then reds, the closed direction), while guessing a cut
     is how the resolve disappeared.
     """
-    _cut = _comment_start(ln, mid_word_before)[1]
+    if mid_word_before is not None:     # readability alias used by rows and single lines
+        state = mid_word_before
+    if isinstance(state, bool):
+        state = (state, (), "")
+    _cut = _comment_scan(ln, state)[1]
     if _cut is None:                # no comment, or an UNREADABLE line: keep it whole
         return ln
     return ln[:_cut]
@@ -1559,18 +1556,18 @@ def _step_logical_spans(lines: list[str]) -> list[tuple[int, int, str, list[tupl
     """
     out: list[tuple[int, int, str, list[tuple[int, int, int]]]] = []
     buf, segs, first, last = "", [], None, None
-    _mid = False                     # carries bash's WORD state across a `\`+newline join
+    _state = _COMMENT_STATE0         # the carry across a `\`+newline join
     for i, ln in enumerate(lines):
         if first is None:
             first = i
         last = i
-        _code_piece, _cont, _mid = _continuation_piece(ln, _mid)
+        _code_piece, _cont, _state = _continuation_piece(ln, _state)
         if _cont:
             piece = _code_piece
             segs.append((len(buf), len(buf) + len(piece), i))
             buf += piece
             continue
-        _mid = False                 # a plain newline is a SEPARATOR: the word ends here
+        _state = _COMMENT_STATE0     # a plain newline is a SEPARATOR: the word ends here
         segs.append((len(buf), len(buf) + len(_code_piece), i))
         out.append((first, last, buf + _code_piece, segs))
         buf, segs, first, last = "", [], None, None
@@ -10046,8 +10043,8 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         REDARM`, and the whole suite `174 passed`. `_continuation_piece` now carries the word
         state into the next piece and both joiners thread it.
         """
-        _code, _cont, _mid = _continuation_piece("          : a\\")
-        assert (_cont, _mid) == (True, True), (
+        _code, _cont, _state = _continuation_piece("          : a\\")
+        assert (_cont, _state[0]) == (True, True), (
             "the piece continues AND ends inside a word — that state must reach the next one")
         assert _strip_trailing_comment("#b ; echo MARK", mid_word_before=True) == (
             "#b ; echo MARK"), "a `#` that CONTINUES a word is not a comment"
@@ -10087,8 +10084,8 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         comment ONTO the resolve line, where the base keeps the two separate.
         """
         # The state IS real across a join: the piece before it ends inside a word.
-        _code, _cont, _mid = _continuation_piece("          : a\\")
-        assert (_cont, _mid) == (True, True), (
+        _code, _cont, _state = _continuation_piece("          : a\\")
+        assert (_cont, _state[0]) == (True, True), (
             "a `\\` join leaves bash inside a word — that state is real and must cross it")
         # …and it must NOT survive the flush that ENDS the logical line.
         assert [t for _i, t in _step_logical_lines(["fi", "# note \\", "echo NEXT"])] == [
@@ -10225,24 +10222,50 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         # P0/A — MEASURED: `body[-1]` reported a boundary for BOTH of these, so the following
         # `#` was cut and a red-arm resolve vanished — `outside == []`, stub resolving,
         # `179 passed`).
-        assert _continuation_piece("  : a\\ \\")[2] is True, (
+        assert _continuation_piece("  : a\\ \\")[2][0] is True, (
             "an escaped space is a QUOTED space: the word continues")
         # ⛔ AND THE CARRY CROSSES A PIECE THAT CONTRIBUTES NO TEXT (#15067 review round 44,
         # P1/A — MEASURED, end-to-end). Re-lexing such a piece from `mid = False` DISCARDED
         # the incoming state, so `: a\` / `\` / `#x ; … resolve …` joined to `: a` alone —
         # `outside == []` GREEN, the RC=1 run's stub receiving `resolve --title t --why
         # REDARM`, and `181 passed`.
-        assert _continuation_piece("\\", True)[2] is True, (
+        # ⛔ THE `(`-KIND STACK CROSSES THE JOIN TOO (#15067 review round 45, P0/A —
+        # MEASURED, end-to-end). The `)` that continues the word may be on a LATER physical
+        # line than the `(` that opened it; a line-local stack sees `)` ALONE, calls it a
+        # bare subshell, and cuts the `#` that follows — while bash glues it to the word:
+        #     : $(echo \   /   )#tag ; … resolve …     -> joined text `  : $(echo )` ONLY
+        #     arr+=\      /   (a b)#tag ; … resolve …  -> CUT
+        #     cat <(true\  /   )#tag ; … resolve …      -> CUT
+        # Each gave `outside == []` GREEN, the RC=1 run's substrate resolving, `181 passed`.
+        script = _script()
+        lines = script.splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        for _first, _second in (("  : $(echo \\", ")#tag ; "),
+                                ("  arr+=\\", "(a b)#tag ; "),
+                                ("  : cat <(true\\", ")#tag ; ")):
+            mutant = list(lines)
+            mutant.insert(_end + 1, _first)
+            mutant.insert(
+                _end + 2,
+                _second
+                + "bash .github/scripts/auto-file-issue.sh resolve --title t --why REDARM")
+            _joined = _step_logical_lines(mutant)
+            assert any("#tag" in _t for _s, _t in _joined), (
+                f"the `#` a substitution's `)` continues was cut as a comment: {_joined!r}")
+            _, outside = _ledger_resolve_scan("\n".join(mutant))
+            assert outside, f"a red-arm resolve lost behind a split `)` — {_first!r}"
+
+        assert _continuation_piece("\\", True)[2][0] is True, (
             "a bare continuation backslash contributes no text: the word state must be "
             "CARRIED, not reset")
-        assert _continuation_piece("# comment\\", True)[2] is True, (
+        assert _continuation_piece("# comment\\", True)[2][0] is True, (
             "a comment piece inside a word-join contributes no text either")
         _joined = _step_logical_lines((": a\\", "\\", "#x ; resolve --title t"))
         assert len(_joined) == 1 and "resolve --title t" in _joined[0][1], (
             f"the joined logical line lost the resolve: {_joined!r}")
-        assert _continuation_piece('  echo "a \\')[2] is True, (
+        assert _continuation_piece('  echo "a \\')[2][0] is True, (
             "the piece ends INSIDE an open quote: the word continues")
-        assert _continuation_piece("  : a \\")[2] is False, (
+        assert _continuation_piece("  : a \\")[2][0] is False, (
             "the backslash-space leaves a boundary, so the word has ENDED")
         # ⛔ AND THE JOINER MUST THREAD IT (#15067 review round 42, P2/B — MEASURED: passing
         # `False` here left the suite green while the `: a\` + `#b ; else` shape flipped to
