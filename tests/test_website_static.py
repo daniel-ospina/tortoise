@@ -15640,13 +15640,11 @@ class TestProductTeamsIdentity:
 #: `_fullscreen_object_fit_declarations` for the consequence (#15049 F1/F2).
 FULLSCREEN_PSEUDO_CLASSES = (":fullscreen", ":-webkit-full-screen")
 
-#: Fullscreen pseudo-classes this page does NOT use and no engine here needs.
-#: A rule naming one of these is neither coverage for the modelled spellings nor
-#: "state-inert" — it is a spelling Chromium/WebKit reject, so counting it as
-#: inert let `#video:-moz-full-screen { object-fit: contain }` supply coverage
-#: for both while the crop stayed live (#15049 review 10, finding 4, measured).
-_OTHER_FULLSCREEN_SPELLING_RE = re.compile(
-    r":-(?:moz|ms|o|khtml)-full-?screen\b", re.IGNORECASE)
+#: Any pseudo-class at all, used to decide whether a member is state-INERT.
+#: A member carrying one (`:hover`, `:-moz-full-screen`, a typo like
+#: `:-webkit-fullscreen`) is not unconditional, so it must not supply coverage
+#: (#15049 review 11, finding 2, measured).
+_PSEUDO_CLASS_RE = re.compile(r"::?[-\w]+", re.IGNORECASE)
 
 #: The two FORGIVING selector lists in Selectors 4 §16.1. An unknown member
 #: inside one is dropped on its own and the rest still match, which is the
@@ -15986,6 +15984,21 @@ def _fullscreen_specificity(selector: str) -> tuple[int, int, int] | None:
     return tuple(a + b for a, b in zip(total, base, strict=True))
 
 
+def _names_spelling(selector: str, pseudo: str) -> bool:
+    """Does `selector` name `pseudo` as a WHOLE pseudo-class NAME?
+
+    Boundary-anchored. A plain substring test reads `:-webkit-fullscreen` (no
+    `-` before `screen`) and `:fullscreenx` as naming `:-webkit-full-screen` /
+    `:fullscreen`, though no engine parses either — and `:-webkit-fullscreen`
+    is a plausible typo of the very spelling this PR mandates (#15049 review
+    11, finding 2, measured). Negations are blanked first, so `:not(:fullscreen)`
+    does not count as naming it.
+    """
+    return re.search(
+        re.escape(pseudo) + r"(?![\w-])",
+        _negations_blanked(selector), re.IGNORECASE) is not None
+
+
 def _fullscreen_rule_members(text: str, pseudo: str,
                              include_merged: bool = False,
                              ) -> list[tuple[int, tuple[int, int, int], str, str | None]]:
@@ -16044,29 +16057,29 @@ def _fullscreen_rule_members(text: str, pseudo: str,
         # rightmost compound there IS `#video` and it does pass.
         naming = [
             m for m in members
-            if pseudo.lower() in _negations_blanked(_selector_subject(m)).lower()
+            if _names_spelling(_selector_subject(m), pseudo)
         ]
         # ...and only on a member that selects the hero video.
         naming = [m for m in naming if _targets_hero_video(m)]
-        # State-inert: names NEITHER spelling, so it applies in fullscreen too
-        # and must be ranked against the fullscreen-scoped rules. Tested on the
-        # WHOLE member on purpose — a member that names a spelling anywhere
-        # (on an ancestor, say) is not state-inert, it is inapplicable, and the
-        # asymmetry with `naming` above is what keeps `#video-frame:fullscreen
-        # #video` out of both buckets.
+        # State-inert: carries NO pseudo-class at all, so it applies in
+        # fullscreen too and must be ranked against the fullscreen-scoped rules.
+        # Tested on the WHOLE member on purpose — a member that names a spelling
+        # anywhere (on an ancestor, say) is not state-inert, it is inapplicable,
+        # and the asymmetry with `naming` above is what keeps
+        # `#video-frame:fullscreen #video` out of both buckets.
+        #
+        # ⛔ "NO PSEUDO-CLASS AT ALL", NOT "names neither modelled spelling"
+        # (#15049 review 11, finding 2, measured). The substring test plus a
+        # vendor-name list let every UNPARSEABLE near-miss certify coverage:
+        # `#video:-webkit-fullscreen`, `#video:full-screen` and
+        # `#video:fullscreenx` are parsed by no engine, so a page that replaced
+        # the fix with one of them kept the crop while both spellings read
+        # `contain`. `:-webkit-fullscreen` is a plausible typo of the very
+        # spelling this PR mandates. Requiring the absence of ANY pseudo-class
+        # fails closed for all of them, and subsumes the vendor list — a
+        # `:hover`/`:focus` member is excluded for the same reason.
         inert = [m for m in members
-                 if not any(p.lower() in m.lower()
-                            for p in FULLSCREEN_PSEUDO_CLASSES)
-                 # ⛔ AN UNMODELLED FULLSCREEN SPELLING IS NOT STATE-INERT
-                 # (#15049 review 10, finding 4, measured).
-                 # `#video:-moz-full-screen { object-fit: contain }` names
-                 # neither modelled spelling, so it was treated as applying in
-                 # `:fullscreen` too and supplied coverage for BOTH — on a page
-                 # that replaced the fix with the Gecko-prefixed spelling, while
-                 # Chromium and WebKit (which reject `:-moz-`) keep the crop.
-                 # Plausible precisely because this PR's rule is "one rule per
-                 # spelling".
-                 and not _OTHER_FULLSCREEN_SPELLING_RE.search(m)
+                 if not _PSEUDO_CLASS_RE.search(_negations_blanked(m))
                  and _targets_hero_video(m)]
         candidates = naming + inert
         if not candidates:
@@ -16084,12 +16097,18 @@ def _fullscreen_rule_members(text: str, pseudo: str,
         # exact prelude shape this PR's own F1 says not to write. Callers that
         # want the VALUE a real browser shows pass `include_merged=True`.
         if not include_merged:
-            parseable = [_forgiving_selectors_blanked(m).lower() for m in members]
+            # Boundary-anchored, so `:-webkit-fullscreen` (no `-` before
+            # `screen`) is NOT mistaken for the modelled `:-webkit-full-screen`
+            # and does not make a correct prelude look unparseable
+            # (#15049 review 11, finding 2). The `:is()`/`:where()` contents are
+            # BLANKED first: an unknown alternative inside a forgiving list costs
+            # only itself, so it must not make the prelude look unparseable.
+            parseable_parts = [_forgiving_selectors_blanked(m) for m in members]
             if any(
-                other.lower() in part
+                _names_spelling(part, other)
                 for other in FULLSCREEN_PSEUDO_CLASSES
                 if other.lower() != pseudo.lower()
-                for part in parseable
+                for part in parseable_parts
             ):
                 continue
         # ONE CANDIDATE PER MEMBER, EACH WITH ITS OWN SPECIFICITY. Collapsing a
@@ -16275,7 +16294,7 @@ def _hero_video_inline_background(html: str) -> str | None:
     `background` SHORTHAND resets the other longhands (§2.10) — `background-
     color` never clears an image — so the fold below keeps them in separate
     slots and returns the image when there is one, exactly as the sheet-side
-    reader does (:16282, :16440).
+    reader does (:16440, veto at :16483).
 
     Returns the `background-image` value when the attribute paints an image (an
     image layer is a texture, not a flat bar — `_BACKGROUND_IMAGE_RE`), else the
@@ -16456,7 +16475,7 @@ def _winning_fullscreen_bar_colour(
             value = _variables_resolved(text, value)
             colour = value if prop == "background-color" else (
                 value if _COLOUR_TOKEN_RE.search(value) or "var(" in value.lower()
-            else "transparent")
+            else "an image layer, which is not a flat colour")
             if winner is None or rank > winner[0]:
                 winner = (rank, colour, blocked_by)
         if winner is not None:
@@ -17388,9 +17407,14 @@ class TestHeroVideoFullscreenLetterboxes:
                 # with all four rows green — neither this row nor the inline row
                 # models the interaction, because each reads only the sheet. The
                 # only thing that can beat it is `!important`, so that is what
-                # is required here. `cover` in the attribute stays legal (it is
-                # the inline default) — this assertion only fires when the
-                # attribute says something else.
+                # is required here. ⛔ THE ASSERTION FIRES ON `cover` TOO — an
+                # earlier version of this comment claimed `cover` in the
+                # attribute stays legal, which is the opposite of what the
+                # branch below does (#15049 review 11, finding 4, measured):
+                # an inline `cover` is exactly the declaration that restores the
+                # crop, so it is the case that most needs the `!important`
+                # check. `cover` is also not `object-fit`'s initial value (`fill`
+                # is), so it is not "the inline default" either.
                 inline_fit = _hero_video_inline_object_fit(css)
                 if (inline_fit is not None
                         and inline_fit.strip().lower() not in ("", "contain")):
@@ -17493,15 +17517,17 @@ class TestHeroVideoFullscreenLetterboxes:
             # `object-fit: cover !important` read as the string
             # `'cover !important'` and REDdened a correct page. And
             # `declaring[-1]` took the LAST matching rule in source order,
-            # so a redundant `@media` restatement of the SAME `cover` —
-            # byte-for-byte the non-defect commit 2455db8 ruled on for the
-            # fullscreen row — REDdened this one.
-            inline, blocked_by = max(
-                ((body, blocked) for body, blocked in declaring
-                 if blocked is None),
-                key=lambda pair: _fullscreen_specificity(
-                    ".video .frame video") or _MOST_SPECIFIC,
-                default=declaring[-1])
+            # `declaring[-1]` took the LAST matching rule in source order, so a
+            # redundant `@media` restatement of the SAME `cover` REDdened — the
+            # non-defect commit 2455db8 ruled on for the fullscreen row,
+            # applied to one caller only. The BASE-SCOPE declaration is what
+            # applies unconditionally, and among several the LAST one written
+            # wins (they tie on specificity, and the last declaration wins a
+            # tie) — `max()` with a key computed from a LITERAL selector is a
+            # constant, i.e. "first", which disagreed with the companion reader
+            # on the same text (#15049 review 11, finding 1, measured).
+            base_scope = [pair for pair in declaring if pair[1] is None]
+            inline, blocked_by = base_scope[-1] if base_scope else declaring[-1]
             ranked = _effective_decl_ranked(inline, "object-fit")
             value = ranked[1] if ranked is not None else None
             assert value.strip().lower() == "cover", (
