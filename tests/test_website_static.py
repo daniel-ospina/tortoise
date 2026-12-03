@@ -20220,6 +20220,32 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "class cannot cross a newline, so a correct body reds a required check "
             "with a message claiming it would grade nothing")
 
+        # ⛔ A NEWLINE RIGHT AFTER `curl`. Legal bash inside `$( )` and the very
+        # same request; the open's lookahead class was `[ \t\\]`, which cannot
+        # cross a newline, so this CORRECT body was REFUSED (measured). Narrowing
+        # the class back to exclude `\n` reds here.
+        curl_then_newline = old.replace("curl ", "curl\n    ", 1)
+        assert curl_then_newline != old
+        assert self._status_read_span(body.replace(old, curl_then_newline)) == (
+            curl_then_newline, indent, name), (
+            "a status read whose `curl` is followed by a NEWLINE — legal bash, and "
+            "the same request — is refused: the open's lookahead cannot cross a "
+            "newline, so a correct body reds with a message claiming it grades "
+            "nothing")
+
+        # ⛔ `--url=<REF>` IS THE SAME REQUEST as `--url "$REF"` and as the bare
+        # positional. It was refused while the space-separated form was ACCEPTED —
+        # a spelling-dependent false RED (measured). Dropping the `--url=` arm of
+        # the walk reds here.
+        url_option = old.replace('"$CANONICAL_PRODUCT_URL"',
+                                 '"--url=$CANONICAL_PRODUCT_URL"')
+        assert url_option != old
+        assert self._status_read_span(body.replace(old, url_option)) == (
+            url_option, indent, name), (
+            '`--url="$CANONICAL_PRODUCT_URL"` — curl\'s own explicit URL option, '
+            "the same request as the positional form — is refused while the "
+            "positional spelling is accepted")
+
         # ⛔ THE URL PROPERTY ITSELF, PINNED — it had NO witness (measured, review
         # round 6): widening the reference to a bare substring left the class green
         # while a read fetching `…/other`, `…?x=1` or a DIFFERENT variable was
