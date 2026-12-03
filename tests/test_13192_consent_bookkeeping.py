@@ -559,8 +559,17 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
 #: stays out, row m3).
 _REDIRECTION = (r"""(?:[0-9]*(?:&>>|&>|<<<|<<|<>|>>|>&|<&|>|<)\s*"""
                 r"""(?:&\s*[0-9-]+|[^\s;|&<>()]+)\s*)""")
+#: ⛔ AN OPERATOR ATTACHED TO THE PATH IS STILL A REDIRECTION (#15023 review round 11, P1 —
+#: MEASURED). The first cut of the skip required `\s+` right after `.sh`, so
+#: `…/auto-file-issue.sh</dev/null resolve` produced NO match at all — the capture never
+#: started, the verb was invisible, and the pin read GREEN while bash passed `resolve` as
+#: `$1` (recording stub). `>>/tmp/l` and `>/dev/null` attached the same way were also GREEN.
+#: A space is therefore not required: the pattern walks redirection-or-whitespace tokens
+#: after the path and only then takes the verb. `\b` keeps `auto-file-issue.shfoo` out, and
+#: the token class is unchanged, so "the verb is the FIRST argument after the path" still
+#: holds (row m3).
 _SUBSTRATE_CALL_RE = re.compile(
-    r"""auto-file-issue\.sh\s+(?:""" + _REDIRECTION + r""")*([^\s;|&<>()]+)""")
+    r"""auto-file-issue\.sh\b(?:""" + _REDIRECTION + r"""|\s)*(?P<verb>[^\s;|&<>()]+)""")
 #: `$'…'` / `$"…"` introduce a QUOTED WORD whose `$` is not part of the word's value:
 #: `re$'solve'` is `resolve` to bash (measured: `bash -c 'v=re$'"'"'solve'"'"'; echo "$v"'`
 #: prints `resolve`). Dropping the `$` and keeping the quote lets the single strip below do
@@ -1091,16 +1100,118 @@ def _emitted_word(body: str, env: dict[str, str] | None = None) -> str | None:
     # operand at worst over-blocks (category B) when the unresolved format carried no
     # directive. `-v` is checked above and still emits nothing.
     _format = _decided_word(words[0], env)
-    if _format is None or "%" in _format:
-        # ⛔ AN EMPTY OPERAND IS DROPPED BY BASH HERE TOO (#15023 review, P2 — MEASURED):
-        # `$(printf '%s\n' '' resolve)` emits `resolve`, but folding `words[1]` took the
-        # empty string and read GREEN. The echo branch had this skip; the printf branch
-        # did not.
-        rest = words[1:]
-        while rest and _decided_word(rest[0], env) == "":
-            rest = rest[1:]
-        return rest[0] if rest else None
-    return words[0]
+    # ⛔ A FORMAT IS A TEMPLATE, NOT A CHOICE (#15023 review round 11, P1 — MEASURED).
+    # The earlier model — "a directive takes its output from the NEXT argument" — is FALSE
+    # for any format carrying literal text AROUND the directive, and the fold then DELETED
+    # the literal prefix. Four live false PASSes on the real step, each with a recording stub
+    # proving bash handed the substrate the verb as `$1`:
+    #
+    #     $(printf 'res%s' olve)          -> bash emits `resolve`, pin read GREEN
+    #     $(printf '%s%s' re solve)       -> `resolve`,                       GREEN
+    #     $(printf 're%s' solve)          -> `resolve`,                       GREEN
+    #     $(printf 'resolve%s' '')        -> `resolve`,                       GREEN
+    #
+    # The output is computed the way bash computes it — the format is a TEMPLATE whose
+    # directives are replaced by operands in order, and bash REPEATS the format while
+    # operands remain (`printf '%s\n' '' resolve` prints two lines) — and then the two
+    # command-substitution rules are applied: trailing newlines are stripped, and an
+    # UNQUOTED substitution is word-split, so only the first field reaches `$1`.
+    #
+    # ⛔ THE EMPTY-OPERAND SKIP BELONGS ONLY TO THE UNDECIDABLE-FORMAT FALLBACK (#15023
+    # review round 11, P2 — MEASURED). It used to run for every directive-bearing format, so
+    # `$(printf 'resolve%s' '')` dropped the `''` the directive really consumes and fell
+    # through to "no operands left". An empty operand is CONSUMED by its directive.
+    if _format is not None:
+        if "%" in _format:
+            _ops: list[str] = []
+            _all_decided = True
+            for _w in words[1:]:
+                _d = _decided_word(_w, env)
+                if _d is None:
+                    _all_decided = False
+                    break
+                _ops.append(_d)
+            if _all_decided:
+                _emitted = _printf_template(_format, _ops)
+                if _emitted is not None:
+                    return _emitted
+        else:
+            # A format with no directive IS the output (`printf 'resolve'` prints resolve).
+            return words[0]
+    # The FALLBACK: an undecidable format is treated as directive-capable (it might carry
+    # one), so the first non-empty operand is the conservative word — leaving the span
+    # unfolded would keep `$(printf` in the token position, which matches NOTHING, and that
+    # is the false-PASS direction this pin must not take. Over-blocking is category B.
+    rest = words[1:]
+    while rest and _decided_word(rest[0], env) == "":
+        rest = rest[1:]
+    return rest[0] if rest else None
+
+
+#: Bash's `printf` format escapes that decode to one character. `\xHH`, `\0nnn` and
+#: `\uXXXX` are NOT modelled — `_printf_template` bails on them rather than emit text bash
+#: would transform, because a transformed operand could hide the word bash really produces.
+_PRINTF_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b",
+                   "f": "\f", "v": "\v", "\\": "\\", '"': '"', "'": "'"}
+
+
+def _printf_template(fmt: str, operands: list[str]) -> str | None:
+    """The first WORD bash's `printf` hands on for ``fmt`` and ``operands``, or None.
+
+    ⛔ THE FORMAT IS A TEMPLATE, NOT A CHOICE (#15023 review round 11, P1 — MEASURED).
+    The earlier model took "the operand" whenever the format carried a directive, which
+    DELETED the literal text around it: `printf 'res%s' olve` emits `resolve` (MEASURED)
+    and the pin read GREEN on a live red-arm resolve. So the template is walked: a literal
+    character is emitted, a directive consumes the next operand, `%%` is a `%`, and the
+    format REPEATS while operands remain — which is what bash does (`printf '%s\n' ''
+    resolve` prints two lines, MEASURED). Then the command-substitution rules: trailing
+    newlines are stripped, and an UNQUOTED substitution is WORD-SPLIT, so only the FIRST
+    FIELD reaches `$1`.
+
+    ⛔ THAT LAST RULE IS WHY ONE DECLARED OVER-BLOCK IS NOW A CORRECT GREEN: for
+    `$(printf 'hello %s' resolve)` bash hands over TWO words and `$1` is `hello`, so reding
+    the line was the false BLOCK, not the fold. MEASURED with a recording stub.
+    """
+    out: list[str] = []
+    idx = 0
+    while idx < len(operands):
+        i = 0
+        consumed = 0
+        while i < len(fmt):
+            ch = fmt[i]
+            if ch == "\\":
+                nxt = fmt[i + 1:i + 2]
+                if nxt in _PRINTF_ESCAPES:
+                    out.append(_PRINTF_ESCAPES[nxt])
+                    i += 2
+                    continue
+                if nxt.isdigit() or nxt in ("x", "u", "U"):
+                    return None      # a byte/unicode escape: not modelled, so not folded
+                out.append(ch)
+                i += 1
+                continue
+            if ch != "%":
+                out.append(ch)
+                i += 1
+                continue
+            if fmt[i + 1:i + 2] == "%":
+                out.append("%")      # `%%` consumes no operand
+                i += 2
+                continue
+            # A conversion: its operand is emitted verbatim, so a `resolve` operand stays
+            # visible in the token stream instead of being deleted.
+            out.append(operands[idx])
+            idx += 1
+            consumed += 1
+            i += 1
+            while i < len(fmt) and fmt[i] in "-+ #0.0123456789":
+                i += 1
+            i += 1                       # the conversion character itself
+        if consumed == 0:
+            break                        # a format with no directive emits once
+    text = "".join(out).rstrip("\n")     # command substitution strips trailing newlines
+    fields = text.split()                # an unquoted substitution is word-split
+    return fields[0] if fields else None
 
 
 def _split_commands(body: str) -> list[str]:
@@ -1392,7 +1503,7 @@ decides whether a backslash is decoded, this lexical reader does not model it �
 
     ⛔ THE OVER-BLOCKS THIS CREATES ARE DELIBERATE AND LISTED (#15023 review, P3 —
     RE-MEASURED at this head, because the list itself went stale and two earlier cuts
-    disagreed on its LENGTH). NINE channels, each MEASURED RED while bash resolves nothing
+    disagreed on its LENGTH). EIGHT channels, each MEASURED RED while bash resolves nothing
     on that line:
 
         verb_probe=resolve; … \\$verb_probe …            # an ESCAPED reference is literal
@@ -1401,8 +1512,6 @@ decides whether a backslash is decoded, this lexical reader does not model it �
         a="$b"; b=…; … "$a"                         # a FORWARD reference (bash: empty)
         echo "::warning::af_resolve did not close …"    # a quoted PROSE mention of a route
         verb_probe=resolve; bash -c '… "$verb_probe"'   # the INNER shell has no `verb_probe`
-        $(printf 'hello %s' resolve)                    # a MIXED format folds to its operand,
-                                                       # not to the literal prefix bash emits
         $(echo "$ambient_opt" resolve) / $(printf "$ambient_fmt" resolve)
                                                        # an UNRESOLVED reference in the
                                                        # emitter's option/format position is
@@ -1588,11 +1697,18 @@ def _is_ledger_resolve(norm: str, env: dict[str, str] | None = None) -> bool:
     # found, so the verb and the path are judged on what bash will actually pass, not on the
     # spelling in the file. An UNKNOWN variable stays a `$name` token and still matches
     # nothing — no new false BLOCK from an unresolved name.
+    # ⛔ `lstrip("$")` CONTRADICTED THAT SENTENCE (#15023 review round 11, P2 — MEASURED):
+    # the one name that can NEVER "match nothing" was the verb itself, so `"$resolve"` and
+    # `$$resolve` red the pin while bash passes no `resolve` at all (an unset variable, or a
+    # PID-prefixed word). That is a false BLOCK whose prose said the opposite — the class
+    # this file deletes elsewhere. A `$`-prefixed token is an UNRESOLVED reference and is
+    # compared as written; the `$'…'` spelling never reaches here, because `_DOLLAR_QUOTE_RE`
+    # has already normalised it before the strip.
     flat = _expand_bindings(flat, env or {})
     if _RESOLVE_HELPER_RE.search(flat) or _LIBRARY_ROUTE_RE.search(flat):
         return True
     for m in _SUBSTRATE_CALL_RE.finditer(flat):
-        token = m.group(1).lstrip("$").rstrip(";|&)")
+        token = m.group(1).rstrip(";|&)")
         if token == "resolve":
             return True
     return False
@@ -1955,9 +2071,21 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         # A word SPLIT across a continuation (`resolve_le\` newline `dger`) is NOT a
         # residual: the joiner deletes the pair exactly as bash does, so the reconstructed
         # token reaches this needle. Row (m4) grades it.
+        # ⛔ THE HELPER NAME IS MATCHED ON THE FLATTENED LINE, LIKE THE VERB (#15023 review
+        # round 11, P1 — MEASURED). The name was searched on the RAW line, so
+        # `hoist_prob\e` — which bash resolves to the helper `hoist_probe` (a backslash is
+        # removed before the command lookup) — called a resolving helper and read GREEN
+        # while a recording stub received `resolve --title t`. That is the identical
+        # spelling-evasion class the VERB needle was fixed for (#15022 cycle 12: `\resolve`,
+        # `r\esolve`, `r""eso""lve`), reintroduced one reader over. The flattened line —
+        # quotes and escapes stripped, as `_SUBSTRATE_CALL_RE` sees it — is what a name is
+        # looked for in; `fn="hoist""_probe"` + `"$fn"` is the binding form of the same
+        # evasion and is closed by the same flattening for the assembled spelling.
+        _name_text = _QUOTES_AND_ESCAPES_RE.sub(
+            "", _DOLLAR_QUOTE_RE.sub(r"\1", norm))
         if not (_is_ledger_resolve(norm, _env)
                 or any(re.search(rf"(?<![\w.-]){re.escape(nm)}(?![\w-])(?!\s*[:=])",
-                                 norm)
+                                 _name_text)
                        for nm in resolver_names)):
             continue
         if any(f <= i < l_ or (i == l_ and inert) for f, l_, inert in def_spans):
@@ -5168,6 +5296,76 @@ class TestARedReadingStillFailsLoudly:
                 "the redirection skip turned the dispatcher's SAFE `file` arm into an "
                 f"entry point — a false BLOCK: {m2d_safe!r}. Got: {m2d_safe_out!r}")
 
+        # ---- (m2e) the redirection can be ATTACHED to the path, and the printf format is
+        #           a TEMPLATE (#15023 review round 11, P1 — BOTH MEASURED at `b907148`).
+        # The first cut of the redirection skip required `\s+` after `.sh`, so an operator
+        # with NO space — legal, and the same argv — produced no match at all and the verb
+        # was invisible (`…auto-file-issue.sh</dev/null resolve`: pin GREEN, recording stub
+        # received `resolve --title t`). The printf model took "the operand" whenever the
+        # format carried a directive and DELETED the literal text around it, so
+        # `$(printf 'res%s' olve)` — bash emits exactly `resolve` — read GREEN.
+        for m2e_seen in (
+            f"{_B}</dev/null resolve --title t",
+            f"{_B}>/dev/null resolve --title t",
+            f"{_B}>>/tmp/l resolve --title t",
+            # ⛔ NOT `{_B}2>/dev/null …`: `…auto-file-issue.sh2` is a DIFFERENT command word
+            # to bash (the `2` attaches to the path, not to the operator), so the substrate
+            # is never called — it is not a redirection-attached-to-the-path shape at all and
+            # would grade nothing.
+            'bash .github/scripts/auto-file-issue.sh $(printf \'res%s\' olve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%s%s\' re solve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(printf \'re%s\' solve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(printf \'resolve%s\' \'\') --title x',
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%s \\n\' resolve) --title x',
+        ):
+            _, m2e_out = _ledger_resolve_scan(script + "\n" + m2e_seen + "\n")
+            assert m2e_out, (
+                "an ATTACHED redirection or a TEMPLATE printf format hid a live red-arm "
+                "resolve: bash hands the substrate `resolve` as `$1` (recording stub), so "
+                f"the pin certifying GREEN is the #2140 false PASS: {m2e_seen!r}. "
+                f"Got: {m2e_out!r}")
+
+        # …and the same two fixes do NOT over-block. Each of these hands the substrate a
+        # first word that is NOT `resolve`, MEASURED with the recording stub:
+        #   * `$(printf 'hello %s' resolve)` emits `hello resolve`, and the UNQUOTED
+        #     substitution is WORD-SPLIT, so `$1` is `hello` — reding it was a false BLOCK,
+        #     and it is no longer claimed as an over-block in `_expand_bindings`;
+        #   * `"$resolve"` is an UNRESOLVED reference (bash passes the empty string, or
+        #     aborts under `set -u`) — the class the needle's own docstring says "matches
+        #     nothing", which `lstrip("$")` contradicted by turning the variable that is
+        #     named after the verb INTO the verb.
+        for m2e_safe in (
+            'bash .github/scripts/auto-file-issue.sh $(printf \'hello %s\' resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%s\' "hello world") --title x',
+            'bash .github/scripts/auto-file-issue.sh "$resolve" --title x',
+            'bash .github/scripts/auto-file-issue.sh $$resolve --title x',
+            f"{_B}</dev/null file --title x",
+        ):
+            _, m2e_safe_out = _ledger_resolve_scan(script + "\n" + m2e_safe + "\n")
+            assert m2e_safe_out == [], (
+                "a line bash does NOT resolve on was read as a red-arm resolve — a false "
+                f"BLOCK: {m2e_safe!r}. Got: {m2e_safe_out!r}")
+
+        # ---- (m2f) a RESPELled CALL to a resolving helper is still a call -----------------
+        # ⛔ THE HELPER NAME WAS SEARCHED ON THE RAW LINE (#15023 review round 11, P1 —
+        # MEASURED). A backslash is removed before bash's command lookup, so
+        # `hoist_probe` spelled `hoist_prob\e` calls the helper; the definition's span was
+        # correctly inert, but the CALL was invisible and the pin read GREEN while the
+        # recording stub received `resolve --title t`. The verb needle was explicitly fixed
+        # for this spelling class (#15022 cycle 12) and the helper needle re-introduced it,
+        # so the name is now searched on the SAME flattened line the verb is.
+        for m2f in (
+            'hoist_probe() {\n  bash .github/scripts/auto-file-issue.sh resolve --title t\n}\n'
+            'hoist_prob\\e "$drift_title" "RED-ARM"',
+            'hoist_probe() {\n  bash .github/scripts/auto-file-issue.sh resolve --title t\n}\n'
+            'hoist_"probe" "$drift_title" "RED-ARM"',
+        ):
+            _, m2f_out = _ledger_resolve_scan(script + "\n" + m2f + "\n")
+            assert m2f_out, (
+                "a resolving helper was CALLED through a respelled name and went ungraded "
+                "— bash resolves the backslash/quotes out before the command lookup, so "
+                f"the red arm really resolves the ledger: {m2f!r}. Got: {m2f_out!r}")
+
         # ---- (m3) the RED arm's own `file` call is NOT an entry point ----------------
         # The needle's verb must be the FIRST argument. A `.*?resolve` shape matched
         # `bash …/auto-file-issue.sh file --title "resolve the drift" …`, so a legitimate
@@ -5342,10 +5540,14 @@ class TestARedReadingStillFailsLoudly:
             'bash .github/scripts/auto-file-issue.sh $(echo "res""olve") --title x',
             "bash .github/scripts/auto-file-issue.sh $(echo 'res''olve') --title x",
             'bash .github/scripts/auto-file-issue.sh $(printf \'%s\' "res""olve") --title x',
-            # ⛔ A MIXED FORMAT OVER-BLOCKS, declared in `_expand_bindings`' list: bash's
-            # first word is the literal prefix (`hello`), not the operand — so this row
-            # records the accepted cost of folding the operand.
-            'bash .github/scripts/auto-file-issue.sh $(printf \'hello %s\' resolve) --title x',
+            # ⛔ THE MIXED FORMAT IS NO LONGER AN OVER-BLOCK — IT WAS A FALSE BLOCK
+            # (#15023 review round 11, P1 — MEASURED). The format is a TEMPLATE: bash emits
+            # `hello resolve`, the unquoted substitution is word-split, and `$1` is `hello`,
+            # so reding the line was wrong. `_printf_template` now computes the emitted word,
+            # which ALSO closed four live false PASSes in the other direction
+            # (`$(printf 'res%s' olve)` and friends emit `resolve`). Graded as a CORRECT
+            # GREEN below, beside the other safe rows.
+            #
             # ⛔ THE ORDINARY `printf` FORMATS (#15023 review cycle 4, P2 — MEASURED).
             # Pinning the format to exactly `%s` left `$(printf '%s\n' resolve)` — the
             # spelling anyone would write — GREEN while bash handed the substrate
@@ -5928,6 +6130,19 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         # `resolve hi --title x`, i.e. `$1` is `resolve`.
         'verb_probe=resolve; '
         'bash .github/scripts/auto-file-issue.sh $(echo "$verb_probe"; echo hi) --title x',
+        # ⛔ A REDIRECTION ATTACHED TO THE PATH IS STILL A REDIRECTION (#15023 review round
+        # 11, P1 — MEASURED at `b907148`, recording stub: `resolve --title t`). No space is
+        # required before the operator, so the first cut of the skip never saw these.
+        'bash .github/scripts/auto-file-issue.sh</dev/null resolve --title t',
+        'bash .github/scripts/auto-file-issue.sh>/dev/null resolve --title t',
+        'bash .github/scripts/auto-file-issue.sh>>/tmp/l resolve --title t',
+        # ⛔ A printf FORMAT IS A TEMPLATE (#15023 review round 11, P1 — MEASURED at the same
+        # head). "The directive takes the next argument" DELETED the literal text around it,
+        # so these four emitted exactly `resolve` and read GREEN.
+        'bash .github/scripts/auto-file-issue.sh $(printf \'res%s\' olve) --title x',
+        'bash .github/scripts/auto-file-issue.sh $(printf \'%s%s\' re solve) --title x',
+        'bash .github/scripts/auto-file-issue.sh $(printf \'re%s\' solve) --title x',
+        'bash .github/scripts/auto-file-issue.sh $(printf \'resolve%s\' \'\') --title x',
     ])
     def test_the_pin_refuses_it(self, mutant, tmp_path, monkeypatch):
         body = WORKFLOW.read_text(encoding="utf-8")
