@@ -4929,6 +4929,34 @@ class TestProductRootMarkerContract:
             "routing conclusion from no observation (review round 5 measured the "
             "fixed `(the routing contract)` parenthetical doing exactly that).")
 
+        # ⛔ THE PER-ATTEMPT PROGRESS LINE IS PINNED TOO (review round 6, measured):
+        # it was the ONE poll line with no pin at all — replacing it with a fixed,
+        # false claim and dropping `$SHA_STATE` left `pytest -k poll` at 6 passed.
+        # It also carried a conclusion: "generation live but this commit is not yet
+        # served — … 'could not be read'" called the commit half the miss on a
+        # document nobody had read, the same defect the exhaustion line was fixed
+        # for one line above. Only the observed state may be printed.
+        progress_line = next(
+            (ln for ln in poll_lines_code if "commit half" in ln.strip()), None)
+        assert progress_line is not None, (
+            "the `Poll deploy completion` step no longer emits a per-attempt "
+            "progress line for the routing-live-but-commit-unproven branch — the "
+            "retry loop then prints nothing between attempts except the tail")
+        assert progress_line.strip() == (
+            'echo "attempt $i/$MAX_ATTEMPTS: routing live, commit half — '
+            '/tortoise \'$D\' $SHA_STATE"'), (
+            "the poll's per-attempt progress line is not the pinned shape "
+            f"({progress_line.strip()!r}). It must interpolate the DECIDED state "
+            "and nothing else: review round 6 measured the previous wording "
+            "(`generation live but this commit is not yet served — …`) asserting "
+            "that the commit half is the miss even on a `/tortoise` 503, where no "
+            "document was read at all.")
+        assert "not yet served" not in progress_line, (
+            "the poll's per-attempt progress line states a conclusion ('not yet "
+            "served') instead of the observed state — on a 503 or a connect "
+            "failure it then names the commit half as the miss without having "
+            "read a document (review round 6, measured)")
+
 
         # ── The DEPLOY side, and the ORDER that makes it a guard ──────────────
         deploy_run = str(

@@ -1623,12 +1623,19 @@ jobs:
           # The deploy step writes `<!-- deploy-sha: $GITHUB_SHA -->` into the
           # staged product document, and `/tortoise` serves that document
           # verbatim (measured 2026-12-03: served bytes == uploaded bytes, no
-          # transform) — so the marker's presence identifies WHICH upload
-          # production is serving. A previous deployment's document carries the
-          # PREVIOUS sha and can never satisfy this, which is exactly the hole
+          # transform) — so the marker's presence identifies WHICH COMMIT the
+          # deployment serves. A previous deployment of a DIFFERENT commit carries
+          # the previous sha and can never satisfy this, which is exactly the hole
           # this closes: before it, every deployment since #12031 answered the
           # `/docs` + `/privacy` contract identically and a slow upload was
           # certified as this commit.
+          # ⛔ THE SUBJECT IS THE COMMIT, NOT THIS RUN'S UPLOAD (review round 6): a
+          # re-deploy of a commit that is ALREADY live (a re-run of failed jobs, or
+          # a dispatch at the current `main`) finds its own sha already served and
+          # certifies at attempt 1. That is correct rather than a false pass — the
+          # staged bytes are a function of the commit (`rsync -a website/` +
+          # `functions/` + `config/wrangler-version`), so that deployment is
+          # content-identical — and no message here claims this run uploaded it.
           # `:?` and not a bare `$GITHUB_SHA`: an empty marker would make
           # `grep -qF "<!-- deploy-sha:  -->"` the test, i.e. a check that can
           # pass on the wrong artefact.
@@ -1678,7 +1685,7 @@ jobs:
                 SHA_STATE="does NOT carry THIS commit"
               fi
             else
-              SHA_STATE="answered '$D', so it could not be read"
+              SHA_STATE="could not be read ('$D')"
             fi
             # ⛔ AND THE ROUTING HALF IS READ THE SAME WAY (review round 5,
             # measured). `(the routing contract)` was a fixed parenthetical, so the
@@ -1705,10 +1712,18 @@ jobs:
                 echo "deploy complete — THIS commit's deploy-sha is live on premiselabs.co/tortoise (attempt $i), company /docs '$C' + /privacy 200; tortoise:${T:-unreachable}"
                 break
               fi
-              # Generation live, THIS commit not: say which half missed and fall
+              # Generation live, THIS commit not PROVEN: report the state and fall
               # through to the retry tail below — one sleep per attempt, never
               # two, and no `continue` (the loop has exactly one exit path).
-              echo "generation live but this commit is not yet served — /tortoise '$D' $SHA_STATE (attempt $i)"
+              # ⛔ NO CONCLUSION, ONLY THE STATE (review round 6, measured). This
+              # line used to read `generation live but this commit is not yet
+              # served — … $SHA_STATE`, so on a `/tortoise` 503 it printed
+              # "… is not yet served — /tortoise '503' could not be read": it called
+              # the commit half the miss on a document nobody had read, the same
+              # defect the exhaustion line above was fixed for, one line away. It
+              # was also the ONE poll line with no pin — replacing it with a fixed
+              # false claim left `pytest -k poll` at 6 passed.
+              echo "attempt $i/$MAX_ATTEMPTS: routing live, commit half — /tortoise '$D' $SHA_STATE"
             fi
             if [ "$i" -eq "$MAX_ATTEMPTS" ]; then
               # ⛔ BOTH HALVES ARE READ, NEITHER IS ASSERTED: `$ROUTE_STATE` and
