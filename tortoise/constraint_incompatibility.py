@@ -168,7 +168,7 @@ _FLOOR_TRAILING = re.compile(
 #: of those — measured, *"at the very outset of the year"* silently removed a certain
 #: 130 %.
 _TRUNCATED_VERY = re.compile(r"at\s+the\s+very\s*$", re.IGNORECASE)
-_CAP_CONTINUATION = re.compile(r"most\b", re.IGNORECASE)
+_CAP_CONTINUATION = re.compile(r"(?:most|outside)\b", re.IGNORECASE)
 
 
 def _possibility_frame(text: str) -> bool:
@@ -1112,6 +1112,10 @@ _RANGE_AFTER = re.compile(
 _BOUND_PHRASES = (
     r"up\s+to", r"at\s+most", r"at\s+the\s+most", r"at\s+the\s+very",
     r"at\s+best", r"at\s+worst", r"at\s+the\s+outside", r"at\s+the\s+very\s+outside",
+    # ⛔ THE SYNONYM FAMILY (#14978 review round 33, P1): *"we expect 60 % at the top end"*
+    # is the same cap as `at the outside`, and every one of these minted in BOTH positions.
+    r"at\s+the\s+top\s+end", r"at\s+the\s+upper\s+end", r"at\s+the\s+high\s+end",
+    r"at\s+the\s+ceiling", r"at\s+its\s+peak",
     r"tops", r"capped\s+at", r"not\s+exceeding", r"maximum(?:\s+of)?", r"max\.?",
     r"ceiling\s+of", r"limited\s+to",
     r"no\s+more\s+than", r"not\s+more\s+than", r"no\s+greater\s+than",
@@ -1142,7 +1146,18 @@ _APPROX_ANY = "|".join(_APPROX_PHRASES)
 #: A bound phrase in fronted adverbial position — it opens the clause segment and a comma
 #: closes it (`At best, …`). Anchored at the segment start, so a bound belonging to a
 #: LATER clause cannot reach the number.
-_FRONTED_BOUND = re.compile(rf"\s*(?:{_BOUND_ANY}|{_APPROX_ANY})\s*,", re.IGNORECASE)
+#: ⛔ DERIVED, NOT HAND-WRITTEN (#14978 review round 33, P1): the first cut matched the
+#: bare table, so a fronted phrase needs a preposition the table mostly does not spell
+#: (`At MAXIMUM, …`) and the `at the very most` continuation was blocked by the truncated
+#: `at the very` member. Both spellings minted while their postfix twins abstained.
+#: ⛔ Each member in BOTH spellings: some are bare nouns that a fronted adverbial must
+#: take a preposition for (`At maximum, …`), and some are ALREADY adverbial and must not
+#: gain one (`Up to, …` — prefixing it produced `at up to`, which matched neither).
+_FRONTED_MEMBERS = tuple(rf"(?:{p}|at\s+(?:{p}))" for p in _BOUND_PHRASES)
+_FRONTED_BOUND = re.compile(
+    rf"\s*(?:at\s+the\s+very\s+(?:most|maximum)|{'|'.join(_FRONTED_MEMBERS)}"
+    rf"|{_APPROX_ANY})\s*,",
+    re.IGNORECASE)
 
 #: ⛔ THE TRUNCATED `at the very` IS NOT PART OF THE PREFIX TABLE (#14978 review round
 #: 32): it exists in `_BOUND_TRAILING` only so `_TRUNCATED_VERY` + `_CAP_CONTINUATION` can
@@ -1267,8 +1282,22 @@ def _imprecise(text: str, match: re.Match[str]) -> bool:
     # are swallowed by the greedy pool capture were invisible in exactly that position:
     # measured, `"60% of the budget or so"` beside `"70% of the budget or so"` wrote
     # `130%` through `nand_candidates`.
-    if _BOUND_TRAILING.search(match.group(0)):
-        return True
+    # ⛔ SEARCHED ACROSS THE MATCH/TAIL BOUNDARY (#14978 review round 33, P1): `_SHARE`'s
+    # greedy pool capture stops mid-phrase (*"60 % of the budget at the top"* + `end.`), so
+    # a search of the MATCH alone never sees the phrase and a cap was summed as an exact
+    # draw. The tail is the same bounded window the other postfix tests read.
+    # ⛔ …but only the THREE WORDS the capture can have cut (#14978 review round 33): the
+    # full tail is a 256-character window, and searching all of it let a NEIGHBOURING
+    # object's own modifier (`…, and the plan allows a maximum of three tranches`) silence
+    # this quantity — the exact defect `test_a_modifier_bounding_ANOTHER_object_is_not_this_cap`
+    # pins. A phrase split by the greedy capture leaves at most its last word or two.
+    joined = match.group(0) + " " + " ".join(tail.split()[:3])
+    for phrase in _BOUND_TRAILING.finditer(joined):
+        # …and the phrase must BEGIN inside the match: a phrase that begins in the TAIL is
+        # another object's modifier (`subject at most to board review`) and is the anchored
+        # `.match(tail)` test's business, not this one's.
+        if phrase.start() < len(match.group(0)):
+            return True
     # The window must ALSO fit the longest alternative: `at the very most` is 16
     # characters, so a 16-character window could never contain it after a leading space
     # or comma — an alternative that was unreachable at every input.

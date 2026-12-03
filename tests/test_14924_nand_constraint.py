@@ -3105,6 +3105,75 @@ class TestADisjunctionWithANonShareBranchIsAStatedLimit:
                           "instead.", "Sales takes 70% of the budget.") is None
 
 
+class TestTheNinthReviewRound:
+    """#14978 round-33 review — the bound table's OWN members, in both positions.
+
+    Round 33 found two holes in the mechanism the previous round introduced: the FRONTED
+    read did not cover members spelled without a preposition, and the table lacked the
+    synonym family a forecast capture produces. Both were minted in one position and
+    abstained in the other, so the pins below are a PROPERTY over the table, not a list."""
+
+    OTHER = "Sales takes 70% of the budget."
+
+    def test_every_bound_phrase_answers_the_same_in_both_positions(self) -> None:
+        """P1 — the table's members must not depend on WHERE they are spelled.
+
+        The comment on `_BOUND_PHRASES` claims "a member cannot exist in one position and
+        not the other", and nothing graded that until this pin: for every member, the
+        postfix spelling and the fronted spelling must both abstain.
+        """
+        from tortoise.constraint_incompatibility import _APPROX_PHRASES, _BOUND_PHRASES
+
+        spellings = []
+        for phrase in tuple(_BOUND_PHRASES) + tuple(_APPROX_PHRASES):
+            words = phrase.replace(r"\s+", " ").replace("\s", " ")
+            words = words.replace("(?:", "").replace(")?", "").replace("?\.", "")
+            words = words.replace("\.", "").replace(")", "").replace("(", "")
+            if not words.strip() or any(c in words for c in "|[]{}+*?\\"):
+                continue
+            # ⛔ `at the very` is the TRUNCATED member: it delegates to `_TRUNCATED_VERY` +
+            # `_CAP_CONTINUATION`, so `… at the very.` is deliberately not a cap. Its real
+            # spellings are pinned by `test_a_cap_split_by_the_pool_capture_is_still_a_cap`.
+            if words.strip().lower() == "at the very":
+                continue
+            spellings.append(words.strip())
+        assert len(spellings) > 20, "the table shrank — this pin reads it, it does not list it"
+        for words in spellings:
+            postfix = f"Marketing takes 60% of the budget {words}."
+            fronted = f"{words.capitalize()}, marketing takes 60% of the budget."
+            assert check_pair(postfix, self.OTHER) is None, postfix
+            assert check_pair(fronted, self.OTHER) is None, fronted
+
+    def test_the_synonym_family_of_a_cap_is_a_cap(self) -> None:
+        """P1 — `at the top end` / `at the ceiling` / `at its peak` minted in every position.
+
+        These are the spellings a forecast capture actually produces ("we expect 60 % at
+        the top end"), and each wrote `130 %` in both positions while `at the outside`
+        abstained — the same class as the `give or take` fix one round earlier.
+        """
+        for words in ("at the top end", "at the upper end", "at the high end",
+                      "at the ceiling", "at its peak"):
+            assert check_pair(f"Marketing takes 60% of the budget {words}.",
+                              self.OTHER) is None, words
+            assert check_pair(f"{words.capitalize()}, marketing takes 60% of the budget.",
+                              self.OTHER) is None, words
+        assert check_pair("The licence is 20 seats.",
+                          "At the very most, 25 people need access.",
+                          constraints=[CAPACITY]) is None
+
+    def test_a_cap_split_by_the_pool_capture_is_still_a_cap(self) -> None:
+        """P1 — `_SHARE`'s greedy pool capture stops mid-phrase (`… at the top` + `end.`).
+
+        The bound search ran on the MATCH alone, so a phrase the capture had split was
+        invisible and the cap was summed as an exact draw.
+        """
+        assert check_pair("Marketing takes 60% of the budget at the top end.",
+                          self.OTHER) is None
+        # ⛔ and a FLOOR in the same split shape must still decide
+        assert check_pair("Marketing takes 60% of the budget at the very least.",
+                          self.OTHER) is not None
+
+
 class TestTheEighthReviewRound:
     """#14978 round-32 review — the tables that disagreed with each other.
 
