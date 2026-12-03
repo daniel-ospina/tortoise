@@ -905,14 +905,21 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
             "shipped": log.get("shipped", 0),
             "at": time.time(),
         }
-        # ⛔ A PASS THAT ATTEMPTED NOTHING CANNOT CLEAR A RECORDED FAILURE.
+        # ⛔ A PASS THAT FILED NOTHING CANNOT CLEAR A RECORDED FAILURE.
         #
         # The crash verdict is armed by the pass that CRASHED, and the very next
-        # pass sees every entry inside its new backoff window — `attempted == 0`,
-        # nothing filed, nothing failed — and used to overwrite the record with
+        # pass sees every entry inside its new backoff window — nothing filed,
+        # nothing failed — and used to overwrite the record with
         # `{ok: true, reason: null}`. So the failure survived at most one sweep
         # interval and the line went back to silence. Measured before this guard:
         # sweep #1 `reason: entry_failed`, sweep #2 `ok: true, reason: null`.
+        #
+        # ⛔ The predicate is `filed == 0`, NOT `attempted == 0`. "No evidence" is
+        # about whether the pass PRODUCED a filing, and a pass can attempt entries and
+        # still produce none: a transport outage defers every POST without raising
+        # (#15053), and a `--file` pass touches one session at most. Gating on
+        # `attempted` cleared a standing crash on exactly those two shapes — measured,
+        # with the crashing entries still on the spool.
         #
         # Same rule `_record_capture_status` already applies to the spool's own
         # record ("an empty spool must not erase a recorded refusal"), and the same
@@ -921,7 +928,7 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
         # repaired box clears its own record — the record is only held while there
         # is no evidence either way.
         #
-        # Narrow on purpose: only when the spool half RAN and attempted nothing
+        # Narrow on purpose: only when the spool half RAN and filed nothing
         # (`attempted` present means a real drain ran — the `declined` /
         # `no_credential` / `dry_run` arms carry no such key, and `--no-spool`
         # leaves `spool` None). A log-only cadence must keep being able to clear a
@@ -939,10 +946,10 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
         # WRITE, carrying the verdict forward, not to skip.
         #
         # So `at`/counts refresh and only the VERDICT is held; and it is held only
-        # while the spool still holds WORK THAT CAN STILL BE FILED (`attempted == 0`
-        # with work left is the backoff case that must not clear it). Once nothing
-        # is left to file, the record clears: an empty spool is not proof of health,
-        # but it is proof of nothing, and freezing a red on it would be the
+        # while the spool still holds WORK THAT CAN STILL BE FILED (`filed == 0`
+        # with work left is the backoff/deferral case that must not clear it). Once
+        # nothing is left to file, the record clears: an empty spool is not proof of
+        # health, but it is proof of nothing, and freezing a red on it would be the
         # false-block direction.
         #
         # ⛔ A PASS WITH NO EVIDENCE HOLDS THE VERDICT WHATEVER THE COUNTERS SAY.
@@ -1018,7 +1025,20 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
             spool_ran = isinstance(spool_half, dict) and "attempted" in spool_half
             no_evidence = not spool_ran
             waiting = 0
-            if spool_ran and not spool_half.get("attempted"):
+            # ⛔ KEYED ON `filed`, NOT ON `attempted`. The question is "did this pass
+            # PRODUCE EVIDENCE about the spool?" and only a FILING answers it: a pass
+            # that attempted four entries and filed none (every POST deferred by a
+            # transport outage — #15053's class, which lands in `deferred` and never
+            # raises) observed exactly as little about the crash as a pass that
+            # attempted nothing. Gating on `attempted` let it through, so the standing
+            # `entry_failed` was replaced by `ok: true` with the crashing entries still
+            # on the spool and no prior left for the next pass to hold — the false PASS
+            # this file's hold exists to close. Measured (real writer, prior crash
+            # armed, one following pass): `attempted=4, deferred=4, filed=0` →
+            # `{ok: true, reason: null}`, and a `--file` pass that tried its one due
+            # entry (`attempted=1, targeted=True`) did the same — contradicting the
+            # documented behaviour of the targeted shape.
+            if spool_ran and not spool_half.get("filed"):
                 no_evidence = any(bool(spool_half.get(key)) for key in (
                     "held_by_claim", "lost_claim", "targeted"))
                 # ...and a pass that could not READ the spool has no evidence
@@ -1027,7 +1047,12 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
                 if int(spool_half.get("spool_unreadable") or 0) > 0:
                     no_evidence = True
                 probes = int(spool_half.get("probe_refusals") or 0)
-                waiting = (int(spool_half.get("held_by_backoff") or 0)
+                # `deferred` belongs here: that entry is still on the spool and can
+                # still be filed, so it is waiting work however it failed. `terminal`
+                # and `skipped` deliberately do NOT (neither can ever be retried —
+                # counting them pinned the red for ever).
+                waiting = (int(spool_half.get("deferred") or 0)
+                           + int(spool_half.get("held_by_backoff") or 0)
                            + max(int(spool_half.get("held_back") or 0) - probes, 0))
             if no_evidence or waiting > 0:
                 prior = _prior_failure(target)

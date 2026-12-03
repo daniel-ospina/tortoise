@@ -236,7 +236,7 @@ own dependencies (`ModuleNotFoundError: No module named 'prometheus_client'`):
 | Condition | `ok` | `reason` | Where it lands |
 |---|---|---|---|
 | every attempt raised, nothing filed (`FlushSummary.filing_crashed`) | `false` | `entry_failed` | `capture: DRAINING (n queued), store-sync FAILED (entry_failed)` |
-| a pass that ATTEMPTED NOTHING over a recorded failure | holds the prior verdict (`at`/counts still refresh) | prior | the failure is not erased by silence |
+| a pass that FILED NOTHING over a recorded failure | holds the prior verdict (`at`/counts still refresh) | prior | the failure is not erased by a pass that produced no filing |
 | a pass that did NOT RUN the spool half (`--no-spool`, consent `declined`) | holds the prior verdict | prior | not running the substrate is not evidence about it |
 | a benign per-file refusal beside an actionable one | `false` | the ACTIONABLE one (a raw read/parse error included) | `no_header_id` cannot mask a crash, and one header-less file cannot demote a real error |
 
@@ -254,14 +254,22 @@ stays on the spool with a backoff (`FlushSummary.lost` excludes it) — so this
 verdict never implies data loss and never blocks a retry; it only stops the
 *report*. Two corollaries the code states in situ:
 
-- a pass that **attempted nothing** may not CLEAR a recorded failure (the next
+- a pass that **filed nothing** may not CLEAR a recorded failure (the next
   sweep after a crash sees only entries inside their backoff, and used to
   overwrite the verdict with `ok: true`). Self-healing, not sticky: the next pass
-  that attempts and succeeds writes `ok` again, and a spool with **nothing left to
-  file** clears the verdict — nothing left to file is not a failure. The hold
-  requires work still WAITING — only `held_by_backoff`, plus `held_back` MINUS its
-  `probe_refusals` — **or** a pass with no evidence either way (`held_by_claim`,
-  `lost_claim`, `targeted`). Each exclusion is one of two failures and both are
+  that files writes `ok` again, and a spool with **nothing left to
+  file** clears the verdict — nothing left to file is not a failure. ⛔ The
+  predicate is `filed == 0`, **not** `attempted == 0`: a pass can attempt entries
+  and still produce no filing — a transport outage defers every POST without
+  raising (#15053), and a `--file` pass touches one session at most — and keying
+  on `attempted` let both of those erase a standing crash (measured: real writer,
+  `attempted=4, deferred=4, filed=0` → `{ok: true, reason: null}` with the crashing
+  entries still on the spool). The hold
+  requires work still WAITING — `deferred` (that entry is still on the spool and can
+  still be filed, however it failed), plus `held_by_backoff`, plus `held_back`
+  MINUS its `probe_refusals` — **or** a pass with no evidence either way
+  (`held_by_claim`, `lost_claim`, `targeted`). Each exclusion is one of two
+  failures and both are
   measured:
 
   - **not waiting, so it would pin a red for ever:** `terminal` (never retried),
@@ -284,7 +292,7 @@ verdict never implies data loss and never blocks a retry; it only stops the
     (`--no-spool`, a consent `declined`) is the same no-evidence case and is covered
     by the same rule.
 
-  `attempted == 0` over an empty spool is permanent, and a red that nothing can
+  `filed == 0` over an empty spool is permanent, and a red that nothing can
   clear is the false-BLOCK direction. The write itself is never suppressed: the
   record must keep advancing `at` and its counts while it holds a verdict, or the
   line reports a stale backlog for ever. And the held verdict must be one THIS half
@@ -295,9 +303,13 @@ verdict never implies data loss and never blocks a retry; it only stops the
 - a **transport outage does not raise** — `_session_post` converts every transport
   failure into a `PostOutcome` with `ok=false` — so those entries land in
   `deferred` and this verdict does not fire for them. ⛔ That case is **not
-  reported anywhere**: a spool-side outage persists
+  reported anywhere** as a VERDICT of its own: a spool-side outage persists
   `{filed: 0, deferred: 2, discarded: 0}` → `ok: true`, so the spool rule must not
-  be read as covering it. It is tracked by #15053.
+  be read as covering it. It is tracked by #15053. (What a deferral DOES affect is
+  the hold: a pass that filed nothing is no evidence about a recorded crash, so an
+  outage pass carries the standing `entry_failed` forward instead of clearing it —
+  and a MIXED pass, one raising entry beside one deferred entry, IS a crash verdict
+  from the spool rule, because an entry raised.)
 
 #### REACH — which caller this verdict actually covers (measured, not assumed)
 
@@ -309,7 +321,7 @@ invoked WITHOUT `--no-spool`, and only the shapes below reach it:
 | the Pi extension's detached backstop (`tortoise-capture.ts` spawns `store-sync --no-spool`) | **off** | cannot fire here, and — because it writes the SAME `--cursor-dir` — it must not ERASE the manual record either: a non-run spool half is treated as no evidence and the recorded failure is carried |
 | a consent `declined` / `no_credential` pass | off | same: a receipt with no `attempted` key is no evidence |
 | a human/other `tortoise store-sync` (whole spool) | on | fires, persisted to `sweep-status.json` |
-| `tortoise store-sync --file <one session>` | on, TARGETED | computes a verdict for that session only; on a quiet pass it proves nothing about the rest of the spool, so the writer treats it as no evidence and does not clear a recorded failure |
+| `tortoise store-sync --file <one session>` | on, TARGETED | computes a verdict for that session only; whether or not the targeted entry was due, it proves nothing about the rest of the spool, so the writer treats it as no evidence and does not clear a recorded failure |
 
 ⛔ **The hold needs a release, or the row above is a permanent pin.** On a Pi box
 only the MANUAL invocation runs a whole-spool pass, so once a `--no-spool` sweep

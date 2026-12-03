@@ -1239,16 +1239,32 @@ def test_a_SPOOL_of_already_filed_entries_clears_the_hold(tmp_path):
 
     MUTATION THAT REDS THIS: put `"skipped"` back into the `waiting` tuple → the
     second write keeps the old red.
+
+    ⛔ AND THE PRIOR RECORD MUST BE `entry_failed`, or the row is VACUOUS: the hold
+    is gated on the prior reason being a spool token (`_SPOOL_HOLD_REASONS`,
+    `store_sync.py:628`) BEFORE `waiting` is consulted, so a `node_unavailable` prior
+    cannot hold whatever `waiting` says and the `skipped` mutant would stay GREEN
+    (measured, review round 3). The log-half case this row used to carry has its own
+    row (`test_a_LOG_half_reason_is_not_carried_forward`).
     """
     from tortoise.store_sync import write_sweep_status
 
     cursor = tmp_path / "store-sync"
+    # The LOG half is HEALTHY here on purpose: `worker_status: node_unavailable` would
+    # make the armed reason a log token, which the hold already refuses to carry
+    # (`_SPOOL_HOLD_REASONS`), so the row would pass with or without `skipped` in the
+    # `waiting` tuple (measured — it did, review round 3). The log-half case is
+    # `test_a_LOG_half_reason_is_not_carried_forward`'s job.
     write_sweep_status({"ok": False,
-                        "log": {"ok": True, "errors": [], "shipped": 0,
-                                "worker_status": "node_unavailable"},
-                        "spool": {"filed": 0, "attempted": 1}},
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 1,
+                                  "error": "entry_failed"}},
                        cursor)
-    assert json.loads((cursor / "sweep-status.json").read_text())["ok"] is False
+    armed = json.loads((cursor / "sweep-status.json").read_text())
+    assert armed["ok"] is False, armed
+    assert armed["reason"] == "entry_failed", (
+        "the row must arm a SPOOL token, or it cannot exercise the hold at all: "
+        f"{armed}")
 
     # Every entry left on the spool was already filed — nothing can ever be retried.
     retained = {"ok": True,
@@ -1260,6 +1276,71 @@ def test_a_SPOOL_of_already_filed_entries_clears_the_hold(tmp_path):
         "entries that can never be retried pinned the red for ever: "
         f"{status}")
     assert status["reason"] is None, status
+
+
+def test_a_TRANSPORT_OUTAGE_pass_cannot_erase_a_recorded_failure(tmp_path):
+    """`attempted > 0` is not evidence — only a FILING is.
+
+    A transport outage never raises: `_session_post` turns every failure into a
+    `PostOutcome(ok=False)` (#15053), so those entries land in `deferred` and the pass
+    files nothing. The hold used to be gated on `not attempted`, so this pass walked
+    past it with `attempted=4, filed=0` and replaced the standing `entry_failed` with
+    `{ok: true, reason: null}` — with the crashing entries still on the spool, and no
+    prior left for the next pass to hold. Measured with the real writer.
+
+    MUTATION THAT REDS THIS: gate the hold on `attempted` instead of `filed`
+    (`if spool_ran and not spool_half.get("attempted")`) → the outage pass clears it.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 3,
+                                  "error": "entry_failed"}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["ok"] is False
+
+    outage = {"ok": True,
+              "log": {"ok": True, "errors": [], "shipped": 0},
+              "spool": {"filed": 0, "attempted": 4, "deferred": 4,
+                        "held_by_backoff": 0, "held_back": 0}}
+    write_sweep_status(outage, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, "a nothing-filed outage pass erased the crash verdict"
+    assert status["reason"] == "entry_failed", status
+
+
+def test_a_TARGETED_pass_cannot_erase_a_recorded_failure_even_when_it_ATTEMPTED(tmp_path):
+    """The `--file` promise must hold when the targeted entry IS due.
+
+    `PI-CAPTURE-ARCHITECTURE.md` states a targeted pass "is treated as no evidence and
+    does not clear a recorded failure". Keying the hold on `attempted` made that true
+    only when the targeted entry was sitting in its backoff: as soon as it was due, the
+    pass attempted it (`attempted=1`), the gate skipped the `targeted` key, and the
+    recorded crash was replaced by `{ok: true}`.
+
+    MUTATION THAT REDS THIS: gate the hold on `attempted` instead of `filed` → the
+    targeted pass clears it.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 2,
+                                  "error": "entry_failed"}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["ok"] is False
+
+    targeted = {"ok": True,
+                "log": {"ok": True, "errors": [], "shipped": 0},
+                "spool": {"filed": 0, "attempted": 1, "deferred": 1,
+                          "targeted": True}}
+    write_sweep_status(targeted, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, "a targeted --file pass erased the crash verdict"
+    assert status["reason"] == "entry_failed", status
 
 
 def test_a_CLAIM_HELD_pass_cannot_erase_a_recorded_failure(tmp_path):

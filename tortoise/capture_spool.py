@@ -731,9 +731,17 @@ class FlushSummary:
 
         ⚠️ This is the RAISING case only. A transport outage does not raise —
         `_session_post` turns every transport failure into a ``PostOutcome`` with
-        ``ok=False`` — so those entries land in ``deferred`` and this flag stays
-        false BY DESIGN; that verdict belongs to the outcome-classification path,
-        not here. And a pass can be both a crash and a LOSS (an unlinked
+        ``ok=False`` — so a pass whose ONLY failures are deferrals has no
+        ``entry_failed`` record and this flag stays false BY DESIGN; that verdict
+        belongs to the outcome-classification path, not here. ⛔ That is a statement
+        about deferrals ALONE, not about a MIXED pass: an entry can raise before the
+        POST (turn read, digest) without incrementing ``attempted``, so a pass with
+        one such entry and one transport-deferred entry is a crash (``attempted=1,
+        deferred=1, failures=1`` satisfies ``failures >= attempted -
+        capacity_refusals``) and it SHOULD be — nothing was filed, and an entry did
+        raise. The reason token then names ``entry_failed``, which is the one grep
+        that leads to the exception text; the outage half is #15053's verdict to
+        carry, not this flag's. And a pass can be both a crash and a LOSS (an unlinked
         ``transcript_empty`` entry beside a raising one): this flag says nothing
         about losses — ``lost`` is the axis to read for that.
         """
