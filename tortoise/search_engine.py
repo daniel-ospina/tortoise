@@ -2427,8 +2427,10 @@ MECHANISM_PGVECTOR = "pgvector"
 #: (``sdk._record_vector_searcher(timeout_ms=…)`` → ``record_vector.searcher``).
 #: They are not independent: the record leg used to inherit
 #: ``record_serve.RECORD_STATEMENT_TIMEOUT_MS`` (15 s) while the graph branches
-#: got this, and the fused read JOINS its workers, so a leg on a different budget
-#: is a leg the cap cannot bound.
+#: got this, and the fused read used to JOIN its workers on the way out (#10893
+#: removed that join for the legs it abandons), so a leg on a different budget
+#: was a leg the cap could not bound — and is still a leg whose own store work
+#: outlives the read, holding a door slot the read has stopped waiting for.
 VECTOR_LEG_BUDGET_MS = 500
 
 
@@ -5639,17 +5641,17 @@ def degradation_chain(
     # returns hits for any query — the very leak being fixed). Read from the
     # per-strategy PRIVATE traces, never the caller's shared list.
     #
-    # ⛔ #10893: A LEG STILL RUNNING HERE WAS NEVER OBSERVED. Its private trace
-    # may still be empty (or half written), so reading it as "not floored" is
-    # the wrong verdict — and an absent vector leg is exactly what the search
-    # surface reads as a leg FAILURE, re-opening the TF-IDF fallback this change
-    # exists to prevent. Both failure arms now seal such a leg into ``timed_out``
-    # (see :func:`_seal_uncollected`), so this is belt-and-braces for a future
-    # that completed between the sealing and this loop, not the primary rule.
-    unseen_legs = {futures[f] for f in futures if not f.done()}
+    # ⛔ #10893: A LEG STILL RUNNING HERE WAS NEVER OBSERVED, so its private
+    # trace is not a verdict. That is why ``unseen_legs`` was briefly a guard
+    # and is now GONE: both failure arms seal every not-done future into
+    # ``timed_out`` (:func:`_seal_uncollected`), so ``unseen_legs`` was always a
+    # SUBSET of ``timed_out`` and could never change this loop — an inert guard
+    # with a comment claiming it caught something. The real guarantee is the one
+    # below: a sealed leg is skipped, so "unknown" is never read as "not floored"
+    # (which the search surface reads as a leg FAILURE — the #4028 TF-IDF leak).
     if floored_legs is not None:
         for strategy_name in ("fts", "vector", "structural"):
-            if strategy_name in timed_out or strategy_name in unseen_legs:
+            if strategy_name in timed_out:
                 # A leg the collector discarded as TIMED OUT is not a floor
                 # verdict, however its worker finished later (#4028 review P2).
                 continue

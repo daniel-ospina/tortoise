@@ -39036,7 +39036,9 @@ class TortoiseSDK:
         # #11691: ONE budget for this read — the graph branches' `timeout_ms` and
         # the RECORD leg's statement bound. The record leg is constructed HERE,
         # per call, with that budget, so it can no longer run to the record
-        # door's 15 s inside a 500 ms read (the fused read JOINS its workers).
+        # door's 15 s inside a 500 ms read (the fused read used to JOIN its
+        # workers on the way out; #10893 removed that join, so what this bound
+        # still protects is the ABANDONED leg's own door slot).
         _budget_ms = VECTOR_LEG_BUDGET_MS
         for pid, meta in pool.items():
             vec = embeddings.get(pid)

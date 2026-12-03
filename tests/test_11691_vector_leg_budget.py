@@ -813,16 +813,19 @@ def _binds_the_read_budget(
 #: The budgets a fused-read call site may fall back to when the caller gave
 #: none, and WHY that statement is allowed a number other than the read's own.
 #:
-#: `VECTOR_LEG_BUDGET_MS` is the read's: every leg the fused read JOINS runs on
-#: it, because `degradation_chain` waits on its workers' exit, so a leg on
-#: another budget is a leg the cap cannot bound.
+#: `VECTOR_LEG_BUDGET_MS` is the read's: every leg the fused read runs gets it.
+#: Pre-#10893 a leg on another budget was a leg the cap could not bound, because
+#: `degradation_chain` waited on its workers' exit; that join is gone, so the
+#: rule now has a second reason rather than less of one — a leg on another
+#: budget keeps doing store work after the read has abandoned it.
 #:
 #: ⛔ A SECOND MEMBER IS ADMITTED ONLY FOR A STATEMENT THAT IS NOT JOINED
 #: (`#13302` review F1). `tortoise/ended.py`'s `ENDED_SCAN_BUDGET_MS` bounds the
 #: family-wide `MATCH … OPTIONAL MATCH … collect() … ORDER BY … LIMIT` that
 #: `tortoise_fts_query`'s ended arm issues, and that arm RETURNS before the
 #: retrieval machinery — so the hazard the read's budget exists to prevent (the
-#: read JOINS a straggler, and the caller pays its latency) cannot reach it:
+#: read used to JOIN a straggler and make the caller pay its latency — #10893
+#: removed that join — cannot reach it either way:
 #: there is no sibling to straggle against, and the scan is bounded on its own
 #: (`GRAPH.QUERY … TIMEOUT <ms>` terminates the statement). What 500 ms DID do
 #: there is degrade the population the arm exists for to an empty answer
@@ -845,7 +848,7 @@ def _binds_the_read_budget(
 #: the admission is keyed on the STATEMENT, not on the name.
 #:
 #: The first version of this register keyed on the name alone, and that was
-#: measured as a hole: retargeting the bm25 arm — a leg the fused read JOINS,
+#: measured as a hole: retargeting the bm25 arm — a leg the fused read runs,
 #: whose latency the caller pays — from the read's 500 ms budget to
 #: `ENDED_SCAN_BUDGET_MS` (10 000 ms) left the whole suite green. A name-scoped
 #: admission in a site-scoped guard protects only the site that already has its
@@ -853,7 +856,7 @@ def _binds_the_read_budget(
 DECLARED_LEG_BUDGETS: dict[str, tuple[str, str, tuple[str, str] | None]] = {
     "VECTOR_LEG_BUDGET_MS": (
         "tortoise.search_engine",
-        "the fused read's own budget — every leg it JOINS runs on it",
+        "the fused read's own budget — every leg it runs gets it",
         None),
     "ENDED_SCAN_BUDGET_MS": (
         "tortoise.ended",
@@ -1066,8 +1069,10 @@ def test_no_leg_in_the_fused_read_carries_its_own_budget_literal():
     bm25 arm is an offender while the same name at `tortoise_fts_query`'s
     `_ended_bound` is the fix. Before that, the name alone bought any site off.
 
-    `search_engine.py` states the rule this protects: "the fused read JOINS its
-    workers, so a leg on a different budget is a leg the cap cannot bound." The
+    `search_engine.py` states the rule this protects: "the fused read used to
+    JOIN its workers on the way out …, so a leg on a different budget was a leg
+    the cap could not bound". (Quoted at #10893, which removed that join — the
+    rule stands on the abandoned leg's own store work now.) The
     per-site pins above cannot see the rest of them — measured at this head, the
     two site-specific pins left FOUR copies of the same expression in the same
     method (the bm25 leg, the structural leg, the readiness probe and the

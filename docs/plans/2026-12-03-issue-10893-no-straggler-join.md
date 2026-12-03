@@ -21,7 +21,7 @@ ownedBy: epistemic-team
 declaration is **not** a remedy, and hybrid retrieval must stay. The same ruling names the
 `degradation_chain` cancellation join as the prime suspect and calls it *"a latency bug that buys no
 retrieval"*.
-**Tier:** task / standard. One function, one seam, TWO new pins (a causal pin and its `wait=True` control).
+**Tier:** task / standard. One function, one seam, THREE new pins (a causal pin, its `wait=True` control, and the sealing pin for the collector-failure arm).
 
 ## Confirmed problem
 
@@ -71,7 +71,7 @@ and no `Threat classes` sub-block.
 
 | surface | why it is reachable | test layer |
 |---|---|---|
-| `degradation_chain` (all retrieval) | the executor seam | unit/bench — `tests/bench/test_degradation_chain.py` (5 pins: 3 pre-existing + 2 new) |
+| `degradation_chain` (all retrieval) | the executor seam | unit/bench — `tests/bench/test_degradation_chain.py` (6 pins: 3 pre-existing + 3 new) |
 | `run_vector_query` / `run_fts_query` / `run_structural_query` | run on the workers; a worker outliving the call is the new condition | unit — the leg suites (`#11691`, `#8450`, `#13108`) |
 | `graph` handle lifetime | a worker using a handle after the caller returns | reasoned + **DECLARED**: the hosted search route builds a FRESH SDK per call (`hosted_api.py:17362`) and closes it in a `finally` (`:17414` `sdk.close()`), so an abandoned worker's handle CAN be closed under it — inert, because its rows are discarded either way and its outcome is consumed |
 | `leg_trace` merge | unchanged — the merge still runs inside the block, before the executor is shut down | `test_post_deadline_rescan_collects_a_late_leg` |
@@ -88,9 +88,9 @@ abandoned worker can touch (a per-call SDK closed in a `finally`).
 | symbol | call site / consumer | what it does there |
 |---|---|---|
 | `search_engine._leg_executor` | `degradation_chain` (the ONLY caller) | supplies the 3-worker pool for the fused read and decides the join |
-| `search_engine.degradation_chain` | `sdk.py:46853` (`recall_state`, i.e. every search/read) and `benchmarks/run_report.py:295` | unchanged signature, unchanged results, unchanged trace |
+| `search_engine.degradation_chain` | `sdk.py:48041` (inside `_tortoise_fts_query`, i.e. every search/read) and `benchmarks/run_report.py:295` | unchanged signature, unchanged results, unchanged trace |
 | `ThreadPoolExecutor.shutdown` | `_leg_executor`'s `finally` | `wait=True` when every future is done, `wait=False` when one is still running |
-| `tests/bench/test_degradation_chain.py` | CI bench lane | 3 pre-existing pins unchanged + 2 new (the causal pin and its `wait=True` control) |
+| `tests/bench/test_degradation_chain.py` | CI bench lane | 3 pre-existing pins unchanged + 3 new (the causal pin, its `wait=True` control, and the collector-failure sealing pin) |
 | `#11691`'s AST budget register (`tests/test_11691_vector_leg_budget.py`) | scans the module for budget names | no budget name added or moved → unaffected |
 
 ## Implementation steps
@@ -98,9 +98,12 @@ abandoned worker can touch (a per-call SDK closed in a `finally`).
 1. Add `_leg_executor` and use it in `degradation_chain`; correct the two comments to what the code now
    does. Tests: `test_the_censored_read_does_not_wait_out_a_straggler` (causal, red before the change)
    and its `wait=True` control `test_a_read_that_abandoned_nothing_still_joins_its_workers`.
-2. Keep #6851's collection semantics. Test: `test_post_deadline_rescan_collects_a_late_leg` (unchanged, green).
-3. Keep the ordinary path byte-identical. Test: `test_elevated_timeout_is_default_off` (unchanged, green).
-4. Mutation proof: restore `shutdown(wait=True)` → ONLY the new pin reds.
+2. Extract the post-deadline rescan into `_seal_uncollected` and call it from BOTH failure arms, so a leg
+   the collector never saw is never absent from the trace. Test:
+   `test_a_leg_the_collector_never_saw_is_sealed_not_absent`.
+3. Keep #6851's collection semantics. Test: `test_post_deadline_rescan_collects_a_late_leg` (unchanged, green).
+4. Keep the ordinary path byte-identical. Test: `test_elevated_timeout_is_default_off` (unchanged, green).
+5. Mutation proof, in both directions plus the sealing arm.
 5. Measure before/after on a real FalkorDB at production corpus size and under constant contention.
 
 **Rounds:** 2 (verifiers: 2, class: code)
@@ -109,11 +112,11 @@ abandoned worker can touch (a per-call SDK closed in a `finally`).
 
 **Class:** code
 **Risk surface** — what this change can break, each with the check that would catch it:
-- R1 A worker still running after the caller returns (dangling thread / use-after-close on the graph) → **the handle is NOT process-lifetime, and this contract says so**: the hosted search route builds a FRESH SDK per call (`hosted_api.py:17362` `_data_sdk_offloaded(org, attach_projection=True)`) and closes it in a `finally` (`:17414` `sdk.close()` → `self._proj.close()`), so an abandoned worker's remaining round trip CAN be cut short by the caller's own teardown. That is INERT: its rows are discarded either way (this path exists because the read declined them), a failed query there cannot reach the caller's result, and its outcome is consumed by `search_engine._discard_abandoned_leg_outcome` — **defensive, not a live hazard**: on CPython ≥3.12 a `concurrent.futures` future has no `__del__` and cannot log an unretrieved exception, so the callback exists to make an abandoned leg OBSERVABLE and to release its traceback early; it is pinned so it cannot rot. Caught by `test_the_censored_read_does_not_wait_out_a_straggler`, which also pins that the released worker's thread EXITS — abandoning the join must not become a leak.
+- R1 A worker still running after the caller returns (dangling thread / use-after-close on the graph) → **the handle is NOT process-lifetime, and this contract says so**: the hosted search route builds a FRESH SDK per call (`hosted_api.py:17362` `_data_sdk_offloaded(org, attach_projection=True)`) and closes it in a `finally` (`:17414` `sdk.close()` → `self._proj.close()`), so an abandoned worker's remaining round trip CAN be cut short by the caller's own teardown. That is INERT: its rows are discarded either way (this path exists because the read declined them), a failed query there cannot reach the caller's result, and its outcome is RETRIEVED by `search_engine._discard_abandoned_leg_outcome` — **defensive, not load-bearing**: on CPython ≥3.12 a `concurrent.futures` future has no `__del__`, the stdlib has no "never retrieved" path (that one is asyncio's) and `Future.exception()` clears no traceback, so the callback exists only to make an abandoned leg OBSERVABLE (a debug line); it is pinned so it cannot rot. Caught by `test_the_censored_read_does_not_wait_out_a_straggler`, which also pins that the released worker's thread EXITS — abandoning the join must not become a leak.
 - R2 A leg that finished by the rescan is wrongly discarded → `test_post_deadline_rescan_collects_a_late_leg` (unchanged, green; the trace merge happens inside the block, before the shutdown).
 - R3 The join decision drifts in EITHER direction → two boolean pins on `ThreadPoolExecutor.shutdown(wait=…)`: `test_the_censored_read_does_not_wait_out_a_straggler` requires `wait=False` for a read that abandoned a leg, and `test_a_read_that_abandoned_nothing_still_joins_its_workers` requires `wait=True` for one that abandoned nothing. Mutation-verified in both directions.
 - R4 A leaked thread per abandoned leg grows unboundedly under load → each abandoned worker exits when its own round trip returns, PINNED by the worker-exit assertion in the same test (not inferred from a timing run). **Declared residual:** these are non-daemon `ThreadPoolExecutor` threads and `concurrent.futures` joins them at interpreter exit, so a graceful shutdown may now wait out **one straggler per leg still running at the deadline — up to three** (the pool is `max_workers=3` and all three legs are submitted together); pre-change the request thread had already waited them out. `hosted_api.py` records the same class for the offload pools: *"ThreadPoolExecutor workers can delay interpreter exit by up to ~85 s"*. **Second declared residual:** an abandoned leg's remaining store reads still run, and the `graph_ops` metering counter is a mutable object shared by reference, so a straggler's increments can land AFTER `degradation_chain` returns — a graph-op total captured around the read is not exactly reproducible (pre-change the join made it deterministic as a side effect of paying the latency).
-- R6 A leg still running after the block is read as "not floored" → the `floored_legs` loop now skips `unseen_legs` (futures not `done()`), because an absent vector leg is what the search surface reads as a leg FAILURE and would re-open the #4028 TF-IDF fallback. Reachable only through the collector-failure arm; declared rather than left as "the ordinary path is unchanged".
+- R6 A leg still running after the block is read as "not floored" (which the search surface reads as a leg FAILURE and would re-open the #4028 TF-IDF fallback) → **`_seal_uncollected` now runs in BOTH failure arms**, so a leg the collector never saw is sealed into `timed_out` and skipped by the `floored_legs` loop. Pre-change the `__exit__` join made every leg finished by that point, so the collector-failure arm's silence was harmless; without it, absence was reachable. Pinned by `test_a_leg_the_collector_never_saw_is_sealed_not_absent` (red if the seeding is removed) and `test_the_censored_read_does_not_wait_out_a_straggler` (pins the deadline arm's half).
 - R5 The `leg_trace` verdict changes → the new pin asserts the abandoned leg is still recorded `reason="timeout"` (not absent) and its rows are still absent from the fused result.
 
 **Out of scope — must NOT be raised** (note, file, do not chase):
