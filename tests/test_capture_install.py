@@ -7642,21 +7642,24 @@ _GENERATION_DIGESTS = {
     # recording `cli_missing` forever. Behaviour moved on shipped bytes and 34 has
     # SHIPPED, so a generation-34 copy must read STALE ("reinstall"), never
     # `modified-artifact` ("local edit").
-    # Re-cut IN PLACE, and the reason is measured rather than assumed: generation 35
-    # has never shipped ON MAIN (`origin/main` carries marker 34 and digest 90af077e…),
-    # so no install MADE FROM MAIN can be carrying "marker 35, different bytes" and no
-    # `modified-artifact` grading can be tripped by re-cutting it. The scope matters:
-    # a copy installed from an earlier head of this branch DOES carry them
-    # (`c623458ade`, capture digest b4854c9f…) and reads `modified-artifact` until it
-    # is reinstalled — which is this file's grading doing its job, not a defect. The byte change is
+    # Re-cut IN PLACE — while 35 was UNSHIPPED. At the time, `origin/main` carried
+    # marker 34 and digest 90af077e…, so no install made from main could be carrying
+    # "marker 35, different bytes" and no `modified-artifact` grading could be tripped
+    # by re-cutting it. ⛔ THAT WINDOW IS CLOSED: 35 SHIPPED on main with #15026
+    # (`dea739e1ec`, digest cc698302…), so the entry below is FROZEN and re-cutting it
+    # now grades every install made from main as a blocking `modified-artifact` —
+    # a "local edit" the operator never made. A further byte edit MOVES the
+    # generation (that is what 36 is). A copy installed from an earlier head of this
+    # branch (`c623458ade`, capture digest b4854c9f…) reads `modified-artifact` while
+    # 35 is current and `stale-artifact` now that 36 is — either way it is
+    # reinstalled, which is this file's grading doing its job, not a defect. The byte change is
     # the #15026 review's comment corrections — the inverted `takeOverStdout` causal
     # claim (it runs only when `appMode != "interactive"`, so an interactive session
     # is polluted because NOTHING redirects `console.log`), the `hook-src-dir`
     # record's real owner (a shell-hook install; a Pi install writes none, #4680), and
     # the sweep's "nothing resolved" warning now naming `$TORTOISE_SRC_DIR`, the one
-    # route a Pi-only box can act on. Behaviour otherwise untouched. If generation 35
-    # ever ships, this entry is frozen and a further comment edit must move the
-    # generation.
+    # route a Pi-only box can act on. Behaviour otherwise untouched. 35 has since
+    # SHIPPED, so its entry is frozen and this narrative is history.
     #
     # SECOND re-cut of the same generation (same #15026 review, after the three
     # corrections above): the byte change is the `_liveSweepChildren` tracker plus
