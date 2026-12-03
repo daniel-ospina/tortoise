@@ -15940,11 +15940,12 @@ def _fullscreen_rule_members(text: str, pseudo: str,
     All three were false PASSes in the form this reader first shipped, each
     measured at #15049 review cycle 2 (F1a/F1b/F1c): `.modal:fullscreen`,
     `#video:not(:fullscreen)`, and a `@supports` wrapper all scored as `contain`
-    coverage for both spellings while the 35.2%-height crop stayed live.
+    coverage for both spellings while 64.8% of its height stayed cropped.
 
-    The specificity is the STRONGEST member naming this spelling: when two
-    members of one rule both apply, the more specific one is the one whose value
-    a browser uses.
+    The specificity is the STRONGEST member that APPLIES IN THE FULLSCREEN STATE
+    — one that names this spelling positively, or one that names neither
+    spelling and so applies in every state. When two members of one rule both
+    apply, the more specific one is the one whose value a browser uses.
 
     ⛔ A RULE THAT NAMES NO SPELLING STILL APPLIES IN FULLSCREEN (#15049 review
     cycle 4, finding 1, measured). The question is not "does a fullscreen rule
@@ -16008,6 +16009,22 @@ def _fullscreen_rule_members(text: str, pseudo: str,
     return out
 
 
+def _last_decl_index(body: str, prop: str) -> int | None:
+    """Position of the LAST `prop` declaration inside one rule body, or `None`.
+
+    The tiebreak between two declarations in the SAME rule. `_effective_decl`
+    already returns the last one for a given property; this says WHERE it sits,
+    so a shorthand and a longhand from one block can be ordered against each
+    other the way a browser orders them.
+    """
+    found: int | None = None
+    for i, decl in enumerate(_css_blanked(body).split(";")):
+        name, sep, _value = decl.partition(":")
+        if sep and name.strip().lower() == prop.lower():
+            found = i
+    return found
+
+
 def _winning_fullscreen_decl_ranked(
         text: str, pseudo: str, prop: str,
 ) -> tuple[tuple[int, tuple[int, int, int], int], str, str | None] | None:
@@ -16019,7 +16036,9 @@ def _winning_fullscreen_decl_ranked(
     5 §3, "Shorthand Properties"), so they must be ranked TOGETHER rather than
     short-circuited in a fixed order.
     """
-    winner: tuple[tuple[int, tuple[int, int, int], int], str, str | None] | None = None
+    winner: (
+        tuple[tuple[int, tuple[int, int, int], int, int], str, str | None] | None
+    ) = None
     for index, specificity, body, blocked_by in _fullscreen_rule_members(
             text, pseudo):
         raw = _effective_decl(body, prop)
@@ -16027,7 +16046,14 @@ def _winning_fullscreen_decl_ranked(
             continue
         important = bool(re.search(r"!\s*important\s*$", raw, re.IGNORECASE))
         value = re.sub(r"\s*!\s*important\s*$", "", raw, flags=re.IGNORECASE).strip()
-        rank = (1 if important else 0, specificity, index)
+        # ⛔ THE DECLARATION INDEX IS PART OF THE RANK (#15049 review cycle 5,
+        # finding 1, both directions measured). Two declarations in ONE rule
+        # tie on rule index, and CSS then orders them by their position in the
+        # block: `background: #000; background-color: #060b14` paints the
+        # smudge while a rule-indexed rank kept the shorthand. Same walk and
+        # same ordering `_css_block_end_cascade` documents.
+        rank = (1 if important else 0, specificity, index,
+                _last_decl_index(body, prop) or 0)
         if winner is None or rank > winner[0]:
             winner = (rank, value, blocked_by)
     return winner
@@ -16042,7 +16068,7 @@ def _winning_fullscreen_decl(text: str, pseudo: str, prop: str,
     `LAST one in document order` reader went green on
     `.video .frame #video:fullscreen { object-fit: cover }` placed ABOVE the two
     `contain` rules, while a browser applies that rule — specificity
-    `(1,3,0) > (1,1,0)` (CSS Cascade 5 §6.1) — and the 35.2%-height crop the
+    `(1,3,0) > (1,1,0)` (CSS Cascade 5 §6.1) — and the 64.8%-height crop the
     whole guard exists to prevent comes straight back, invisibly.
 
     The rank is the author-origin cascade this module already uses for
@@ -16092,7 +16118,11 @@ def _is_black_colour(value: str | None) -> bool:
         return False
     return bool(re.search(
         # hex: 3/4/6/8 digits, the alpha digits opaque only
-        r"(?<![\w#-])(?:#000f{0,2}|#000000f{0,2})(?![\w-])"
+        # exactly the four legal LENGTHS — 5 and 7 digits are not colours, and
+        # a UA DROPS such a declaration, leaving the inline `#060b14` smudge
+        # while a loose `f{0,2}` read it as black (#15049 review cycle 5,
+        # finding 4, measured)
+        r"(?<![\w#-])(?:#000|#000f|#000000|#000000ff)(?![\w-])"
         # keywords
         r"|(?<![\w-])black(?![\w-])"
         # rgb()/rgba(), comma or space syntax, integer or percentage channels
@@ -16100,7 +16130,12 @@ def _is_black_colour(value: str | None) -> bool:
         r"(?:0|0%)(?:\s*[,/]\s*(?:1|1\.0|100%))?\s*\)"
         # hsl()/hsla(): zero hue, saturation and lightness at 0%
         r"|hsla?\(\s*0(?:deg)?(?:\s*,\s*|\s+)(?:0|0%)(?:\s*,\s*|\s+)"
-        r"(?:0|0%)(?:\s*[,/]\s*(?:1|1\.0|100%))?\s*\)",
+        r"(?:0|0%)(?:\s*[,/]\s*(?:1|1\.0|100%))?\s*\)"
+        # the modern black functions — opaque, and already listed as colours by
+        # `_COLOUR_TOKEN_RE` four lines down, so rejecting them was the
+        # inconsistency, not the spelling
+        r"|(?:hwb|lab|lch|oklab|oklch)\(\s*0(?:\s*,\s*|\s+)(?:0|0%)(?:\s*,\s*|\s+)"
+        r"(?:0|0%|0deg|none)(?:\s*[,/]\s*(?:1|1\.0|100%))?\s*\)",
         value, re.IGNORECASE))
 
 #: Any colour-looking token, used to tell a `background` shorthand that SETS a
@@ -16369,7 +16404,7 @@ class TestHeroVideoFullscreenLetterboxes:
             stronger_cover)[":fullscreen"] == ("cover", None), (
             "a more specific earlier rule that says `cover` out-ranks a later "
             "`contain` (specificity (1,3,0) > (1,1,0), CSS Cascade 5 §6.1), "
-            "and a browser applies it — the 35.2%-height crop comes back. "
+            "and a browser applies it — the 64.8%-height crop comes back. "
             "Ranking by document order read this as green.")
         hardened = (
             "#video:fullscreen { object-fit: contain !important }\n"
@@ -16408,6 +16443,21 @@ class TestHeroVideoFullscreenLetterboxes:
             "a bar colour scoped to a media query was read as coverage for "
             "every viewport; the `blocked_by` half of the pair has to be "
             "consumed by the caller.")
+        # ⛔ TWO DECLARATIONS IN ONE RULE ARE ORDERED BY POSITION, NOT BY RULE
+        # (#15049 review cycle 5, finding 1, both directions measured): a
+        # shorthand and a longhand tie on rule index, and CSS then takes the
+        # LAST one written.
+        assert _winning_fullscreen_bar_colour(
+            "#video:fullscreen { object-fit: contain; background: #000; "
+            "background-color: #060b14 }", ":fullscreen") == ("#060b14", None), (
+            "`background: #000` followed by `background-color: #060b14` in ONE "
+            "rule paints the smudge; a rule-indexed rank kept the shorthand and "
+            "read green over the wrong bar colour.")
+        assert _winning_fullscreen_bar_colour(
+            "#video:fullscreen { object-fit: contain; background-color: #060b14; "
+            "background: #000 }", ":fullscreen") == ("#000", None), (
+            "the same two declarations in the other order paint black — the "
+            "rank must order them by position in the block.")
         # ⛔ AND THE COLOUR IS A COLOUR, NOT A STRING (finding 2): every one of
         # these leaves the bars exactly as black as the shipped `#000`.
         for spelling in ("#000", "#000000", "#000f", "#000000ff", "black",
@@ -16417,6 +16467,19 @@ class TestHeroVideoFullscreenLetterboxes:
             assert _is_black_colour(spelling), (
                 f"`{spelling}` sets a black bar and was graded as not-black — "
                 "grading the literal `#000` false-REDs a correct page.")
+        # ⛔ A 5- OR 7-DIGIT HEX IS NOT A COLOUR (#15049 review cycle 5, finding
+        # 4, measured): a UA drops the declaration, so the inline `#060b14`
+        # smudge survives while a loose `f{0,2}` read it as black.
+        for illegal in ("#000ff", "#000000f"):
+            assert not _is_black_colour(illegal), (
+                f"`{illegal}` is not a CSS colour — the UA drops it and the "
+                "inline `#060b14` smudge is what paints.")
+        # …and the modern black functions ARE black, opaque.
+        for modern in ("hwb(0 0% 0%)", "lab(0 0 0)", "lch(0 0 0)",
+                       "oklab(0 0 0)", "oklch(0 0 0)"):
+            assert _is_black_colour(modern), (
+                f"`{modern}` is opaque black and was graded as not-black.")
+
         # Semi-transparent black is NOT an opaque bar — the page behind shows
         # through — and a near-miss token is how the smudge slips back in.
         for not_black in ("#00000080", "#0008", "blacklist", "#fff",
@@ -16430,8 +16493,9 @@ class TestHeroVideoFullscreenLetterboxes:
         """Three ways a rule can READ as coverage while cropping in a browser.
 
         The reader this PR first shipped keyed on the pseudo-class ALONE, so all
-        three mutants below left BOTH page rows green while the 35.2%-height
-        crop stayed live — measured at #15049 review cycle 2 (F1a/F1b/F1c).
+        three mutants below left BOTH page rows green while 64.8% of the
+        frame's height stayed cropped — measured at #15049 review cycle 2
+        (F1a/F1b/F1c).
         Each is pinned here on the reader's inputs, with no page edit needed.
 
         They are three DIFFERENT questions, which is why one assertion cannot
@@ -16687,7 +16751,7 @@ class TestHeroVideoFullscreenLetterboxes:
                 "with 467px bars each side).")
             for pseudo in FULLSCREEN_PSEUDO_CLASSES:
                 value, blocked_by = found[pseudo]
-                assert value == "contain", (
+                assert value.strip().lower() == "contain", (
                     f"{name}: the fullscreen rule for `{pseudo}` ends its "
                     f"`object-fit` at {value!r}, not `contain`. `cover` is the "
                     "crop this override exists to undo; the fullscreen box is "
@@ -16773,7 +16837,7 @@ class TestHeroVideoFullscreenLetterboxes:
                 "or was renamed, so this gate's subject is gone.")
             inline, blocked_by = declaring[-1]
             value = _effective_decl(inline, "object-fit")
-            assert value == "cover", (
+            assert value.strip().lower() == "cover", (
                 f"{name}: `.video .frame video` ends its `object-fit` at "
                 f"{value!r}, not `cover`. The 224px-wide 9/16 inline frame is "
                 "what `cover` is right for, and the owner ruled on 2026-11-26 "
