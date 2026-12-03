@@ -185,17 +185,26 @@ lane reads before wiring a new door. What it says, and why:
    carrier — a per-page epistemic read on that path, i.e. a cost decision.
 2. **`_suggest_entry_points`.** It builds `{id, name, kind, confidence}` rows, dropping the carrier
    at construction.
-3. **`entity_type="object"` rows.** Their carrier is the successor's NAME string
-   (`supersede_knowledge` refuses an id-shaped successor for an Object), and the constraint requires
-   a dict `id` — so it is inert there until a name→row resolution exists.
+3. **`entity_type="object"` rows.** Their carrier is the successor's NAME string — the supersede
+   door takes an ID as its argument but **stores the successor's name** (`_supersede_entity`,
+   `sdk.py:26034-26036`) — and the constraint requires a dict `id`, so it is inert there until a
+   name→row resolution exists.
 4. **`search_knowledge(mode="full_text")` and `mode="tag"`.** Raw `properties(p)` rows — no
    carrier dict at all, so those pages serve a `status: superseded` row with no superseded label
    (the labelling half of `#14721`'s scope item 3 is unanswered there).
+5. **The `ended_scope` and `_commitment_scope` served pages inside `_tortoise_fts_query`**
+   (`sdk.py:47618`, `sdk.py:47677` — the `#13557` routing arms). Inert on today's data for the same
+   reason as (1): the ended page's carrier is `successorId`/`allSuccessorIds`/`successorName`
+   (`ended.py:267-269`), not a `superseded_by` dict, and `commitments.py` carries none. But the
+   ended page orders `ORDER BY <ended_at coalesce> DESC` (`ended.py:205`), and under DESC the
+   largest-key row is served FIRST — so an importer-written chain whose replaced record ended AFTER
+   its successor serves the replaced row above the successor. (Replaced ended BEFORE its successor
+   is already served correctly.) Live only for that chain; it needs the carrier, not a call.
 
 `GraphRanker.rerank` as reached **through this door** is covered — the graph branch (and the
 `order_by="confidence"` tail) apply the constraint to the page they return. Its other caller is (2).
 
-All four remain tracked on `#14853`; this PR closes the door `#14721` was measured on and states its
+All five remain tracked on `#14853`; this PR closes the door `#14721` was measured on and states its
 inventory, so "every replaced claim sits below its successor" cannot be read as a door-independent
 guarantee — which is what the previous wording invited.
 

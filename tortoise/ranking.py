@@ -855,8 +855,9 @@ def _superseded_below_successor(ann: list[dict], *,
       * ``_suggest_entry_points`` — it returns ``{id, name, kind, confidence}``
         rows and drops the carrier at construction.
       * ``entity_type="object"`` rows — their carrier is the successor's NAME
-        string (``supersede_knowledge`` refuses an id-shaped successor for an
-        Object), and this function requires a dict ``id``. Making that arm
+        string (``_supersede_entity``: the ARGUMENT is an id, the STORED value is
+        the successor's name — ``sdk.py:26034-26036``), and this function
+        requires a dict ``id``. Making that arm
         live needs a name→row resolution, not a call site.
       * ``search_knowledge(mode="full_text")`` and ``mode="tag"`` — raw
         ``properties(p)`` rows, no carrier dict at all.
@@ -868,11 +869,15 @@ def _superseded_below_successor(ann: list[dict], *,
         page's carrier is ``ended.py:267-269``'s ``successorId`` /
         ``allSuccessorIds`` / ``successorName`` (not a ``superseded_by`` dict),
         and the commitments page carries none (``commitments.py``). It is not
-        only vocabulary that keeps them inert: the ended page sorts
-        ``ended_at DESC`` (``ended.py:200``), so a chain an importer wrote out of
-        order — a record that ENDED before its successor ended — would serve the
-        replaced row above the successor, and nothing here declares that. Live
-        only for an out-of-order chain, and it needs the carrier, not a call.
+        only vocabulary that keeps them inert: the ended page orders
+        ``ORDER BY <ended_at coalesce> DESC`` (``ended.py:205``), and under DESC
+        the LARGER key is served FIRST — so a chain an importer wrote with the
+        replaced record ending AFTER its successor (the successor's ``ended_at``
+        the earlier one) serves the replaced row above the successor. (The
+        opposite case — replaced ended BEFORE its successor — is already served
+        in the right order. Getting the direction right matters: it is the same
+        inversion as reading the interval as the fix.) Live only for such a
+        chain, and it needs the carrier, not a call.
     The above stay tracked on ``#14853``. Stated here rather than left to be
     re-derived: the failure this list prevents is a lane reading "the search
     door is covered" and not checking which ARM of it.
