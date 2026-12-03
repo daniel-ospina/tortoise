@@ -29348,8 +29348,11 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
           * a bound on `actions/checkout@v4` is GRADED (it was invisible: `8 passed` at every value);
           * a bound on a cache-saving `actions/setup-node` below the margin REDS (the 15 withdrawn);
           * the margin does NOT apply to a setup action that saves no cache (false RED guard);
-          * a non-int, a value below the class FLOOR (0 and 1 both), and an UNCLASSIFIED action each
-            RED (closure);
+          * a non-int and an UNCLASSIFIED action each RED (closure), and so does a value below the
+            class FLOOR — `0` and `1` both, with a `0` row so the claim rests on an artifact and not
+            only on the branch (#15106 review, P3);
+          * a bound on a job OUTSIDE `TIMED_JOBS` is GRADED, and a third job with no bound is GREEN
+            — the two rows that keep `_grade_step_bounds` walking `jobs.items()` (#15106 review).
         """
 
         def jobs_with(*steps: dict) -> dict:
@@ -29373,6 +29376,13 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         # A `run:` step has NO post phase: bounding one is a tightening, and the remedy must not be a
         # classification the step has no action to satisfy (#15069 review round 2).
         self._grade_step_bounds(jobs_with({**run_step, "timeout-minutes": 20}))
+        # ⛔ AND THE SCOPE IS EVERY JOB, not just the two timed ones (#15106 review, P2). A third job
+        # carrying no bound is GREEN, which is the direction that must not over-block. Without the
+        # row below, the mutant "restore `if job_name not in cls.TIMED_JOBS: continue`" — the very
+        # code the PREVIOUS round's P2 asked to remove — left every pin GREEN: the real workflow
+        # declares no step-level bound at all, and every fixture here was `TIMED_JOBS`-only.
+        self._grade_step_bounds(
+            {**jobs_with(checkout), "verify-legal": {"steps": [python_uncached]}})
 
         # AND the REAL workflow passes the same closure. Deliberately duplicated in this test: the
         # structural test above is one line of delegation, so its body alone cannot prove the real
@@ -29382,9 +29392,9 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         self._grade_step_bounds(_deploy_workflow().get("jobs"))
 
         # BOUNDS THAT MUST RED — one class each.
-        def reds(steps: dict, needle: str) -> None:
+        def reds(jobs: dict, needle: str) -> None:
             try:
-                self._grade_step_bounds(steps)
+                self._grade_step_bounds(jobs)
             except AssertionError as exc:
                 assert needle in str(exc), f"red for the WRONG reason: {exc}"
                 return
@@ -29396,8 +29406,15 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         # ⛔ THE FLOOR, on a step whose post phase is trivial: `1` on `actions/checkout` passed all 10
         # pins before it existed, while the checkout takes 3m12s on a healthy run.
         reds(jobs_with({**checkout, "timeout-minutes": 1}), "3m12s")
+        reds(jobs_with({**checkout, "timeout-minutes": 0}), "3m12s")
         reds(jobs_with({**run_step, "timeout-minutes": 1}), "3m12s")
         reds(jobs_with({"uses": "actions/cache@v4", "timeout-minutes": 5}), "does not know")
+        # ⛔ THE SCOPE MUTANT (#15106 review, P2): these two jobs are NOT in `TIMED_JOBS`, and a bound
+        # on their steps must still be graded. Re-adding `if job_name not in cls.TIMED_JOBS: continue`
+        # reds the first row ("expected a RED carrying '3m12s', got GREEN") and re-opens the hole this
+        # helper's docstring says was measured and closed.
+        reds({"verify-legal": {"steps": [{**checkout, "timeout-minutes": 1}]}}, "3m12s")
+        reds({"verify-blog": {"steps": [{**node_cached, "timeout-minutes": 15}]}}, "house margin")
 
     #: A `sleep` on a line carrying this is skipped on its loop's FINAL attempt ("No sleep after the
     #: FINAL attempt" — the convention this workflow states at its retry tails). Deliberately narrow:
@@ -29468,9 +29485,10 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         ⛔ IT NORMALISES THE CODE FIRST, and it belongs HERE rather than in the caller, because this
         is the function that scans per LINE (#15069 POST-MERGE review, measured false REDs):
           * a trailing-BACKSLASH CONTINUATION is shell-identical, and this workflow wraps long
-            commands with one (`deploy-pages.yml:981-982`, `:1650`), so wrapping a guard onto its own
-            line moved that `sleep` from the GUARDED bucket to BARE and reported `deploy`'s 555s as
-            565s;
+            commands with one (`deploy-pages.yml:519-521` — a `curl` whose `-w` and whose
+            `|| curl_rc=$?` both sit on continuation lines — and `:984-985`), so wrapping a guard
+            onto its own line moved that `sleep` from the GUARDED bucket to BARE and reported
+            `deploy`'s 555s as 565s;
           * an UNQUOTED TRAILING `#` comment — `sleep 30  # was sleep 45` charged 45 and reported
             `deploy-dashboard`'s 1370s as 1655s. Recording a retracted figure in a trailing comment
             is this repo's normal style (the round-6b disposition table on #15069 is exactly that),
@@ -29739,16 +29757,6 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
         assert isinstance(jobs, dict), (
             ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
         timed = self._timeouts()
-        assert set(self.POST_STEP_TERM_JOBS) <= set(self.TIMED_JOBS), (
-            f"POST_STEP_TERM_JOBS is {self.POST_STEP_TERM_JOBS}, which is not a subset of the timed "
-            f"jobs {self.TIMED_JOBS} — a tuple that no longer names a real job makes the composition "
-            "assertion below INERT for every job, which is the one-line-revert vector this class "
-            "documents and closes elsewhere with a paired literal (#15106 review: setting it to () "
-            "left all 10 pins GREEN)")
-        assert "deploy" in self.POST_STEP_TERM_JOBS, (
-            "`deploy` carries the four post-deploy gates and is the job whose 25-minute cap this "
-            "class's whole measurement is about, so it must be in POST_STEP_TERM_JOBS; removing it "
-            "silently drops the post-step term from the one job it was derived from")
         assert self.MEASURED_REAL_WORK_SECONDS == self.MEASURED_REAL_WORK_PINNED, (
             f"MEASURED_REAL_WORK_SECONDS is {self.MEASURED_REAL_WORK_SECONDS} but this pin grades "
             f"{self.MEASURED_REAL_WORK_PINNED}. These are the figures the joint assertion SUBTRACTS "
@@ -29761,6 +29769,22 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
             "assertion ADDS to the real work, so lowering it is how that assertion stops being able "
             "to fail at all — measured: 0 left all 10 pins GREEN (#15069 review round 2). Change "
             "both sites together, with a measurement, or not at all")
+        # ⛔ THE GATE ITSELF IS GRADED, not only the numbers it compares: this assertion is what makes
+        # `POST_STEP_TERM_JOBS` a decision instead of a one-line revert (#15106 review, P2 — measured
+        # twice, in two lanes: setting it to `()` left all 10 pins GREEN and turned the `deploy: 24`
+        # mutant back to GREEN). EQUALITY covers all three edits at once, which is why it is one
+        # assertion and not a subset-plus-membership pair: emptying the tuple (the composition block
+        # below becomes inert), dropping `deploy` (the only job the 1463s measurement was derived
+        # from), and ADDING a job (which must be stated here with its reason).
+        assert set(self.POST_STEP_TERM_JOBS) == {"deploy"}, (
+            f"POST_STEP_TERM_JOBS is {self.POST_STEP_TERM_JOBS!r}, but this pin grades "
+            f"{{'deploy'}}. The tuple is the NAMED place that decides which timed job's cap must "
+            "cover the longest healthy cache save, and the composition assertion below runs ONLY "
+            "for a job it names — so emptying it, or dropping `deploy` from it, silently removes "
+            "the one constraint that reds `deploy: 24` and leaves all 10 pins GREEN (measured, "
+            "#15106 review). Adding a job is a decision to state here WITH its reason: on "
+            "`deploy-dashboard` the waiting term dominates (1370s against 92s of real work), so "
+            "its post term can never be the binding one")
         assert set(self.MEASURED_REAL_WORK_SECONDS) == set(timed), (
             f"MEASURED_REAL_WORK_SECONDS covers {sorted(self.MEASURED_REAL_WORK_SECONDS)} but the "
             f"timed jobs are {sorted(timed)} — a job with no measured real-work figure would skip "
@@ -29804,7 +29828,11 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
             # against 92s of real work), so 92 + 768 = 860s against 1800s is strictly weaker than the
             # constraint above and this term can never be the binding one there. ⚠️ A third job added
             # to `TIMED_JOBS` would inherit no post-step term (#15106 review) — so the guard is the
-            # named tuple below, one place to edit, instead of a literal a reader could miss.
+            # named tuple below, one place to edit, instead of a literal a reader could miss. AND THE
+            # TUPLE IS ITSELF GRADED, at the top of this test: `set(POST_STEP_TERM_JOBS) ==
+            # {"deploy"}` is what makes emptying it a RED instead of a silent one-line disable of
+            # this whole block (#15106 review, P2 — measured: `POST_STEP_TERM_JOBS = ()` left all 10
+            # pins GREEN and turned the `deploy: 24` mutant back to GREEN).
             if job_name in self.POST_STEP_TERM_JOBS:
                 worst_case = real_work + self.MEASURED_MAX_POST_SAVE_SECONDS
                 assert timeout * 60 >= worst_case, (
