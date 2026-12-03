@@ -2595,7 +2595,7 @@ class TestTheVerbMustOwnTheNumber:
         assert ci._TAIL_LOOKAHEAD <= 1024, (
             "the tail is no longer a window — an unbounded `text[match.end():]` per "
             "quantity restores the quadratic scan")
-        assert ci._RANGE_LOOKBEHIND <= 1024, (
+        assert ci._RANGE_LOOKBEHIND <= 512, (
             "the look-behind is no longer a window — an unbounded `text[:start]` per "
             "quantity restores the quadratic scan")
 
@@ -6945,22 +6945,72 @@ class TestASingleValuedSlotIsNotATwoValueStore:
             assert len(kept) == 2 and drops == [], (
                 f"a disagreeing catalog dropped an edge in order {[d.cardinality for d in order]}")
 
-    def test_a_second_owner_drops_under_a_shuffled_catalog(self, monkeypatch) -> None:
-        """The rule must not depend on the order the registry happens to emit."""
+    def test_the_verdict_survives_a_shuffled_catalog(self, monkeypatch) -> None:
+        """The rule must not depend on the order the registry happens to emit.
+
+        ⛔ DRIVEN THROUGH `addresses`, not `ownedBy`: the real catalog declares `ownedBy`
+        ONCE, so shuffling it could never change an `ownedBy` verdict and the first
+        version of this pin was green-only. `addresses` is the predicate the packs
+        declare TWICE with different cardinalities, which is the shape that made the
+        original per-predicate collapse order-dependent.
+        """
         import random
 
         from tortoise import declared_relations as dr
         from tortoise.relation_write import _single_valued_violations
 
         catalog = list(dr.declared_relations() or ())
-        assert catalog, "the pack catalog could not be read"
+        # ⛔ the subject-guard must check the SHAPE the pin depends on — two declarations
+        # for `addresses` with DIFFERENT cardinalities — not merely that the verb exists
+        # (`addresses` appears 8 times, 6 of them with no cardinality at all).
+        pairs = {(r.from_kind, r.to_kind, r.cardinality) for r in catalog
+                 if r.predicate == "addresses" and r.cardinality}
+        assert ("dev:epic", "core:goal", "many_to_many") in pairs, (
+            f"the catalog no longer declares `addresses` many_to_many for dev:epic -> "
+            f"core:goal — this pin's subject is gone: {sorted(pairs)}")
+        index = {"Epic": [("e1", "dev:epic")],
+                 "Goal One": [("g1", "core:goal")], "Goal Two": [("g2", "core:goal")]}
+        # ⛔ TWO DIFFERENT TARGETS. The first version of this pin used the SAME edge
+        # twice, so no single-valued rule could drop one and the pin was green under
+        # every mutation, including a constant `return "many_to_one"`.
+        edges = [self._address_edge("e1", "g1"), self._address_edge("e1", "g2")]
         rng = random.Random(14924)
+        verdicts = set()
         for _ in range(20):
             rng.shuffle(catalog)
-            monkeypatch.setattr(dr, "declared_relations", lambda *a, **k: list(catalog))
-            kept, drops = _single_valued_violations(
-                [self._edge("priya", "Priya"), self._edge("marcus", "Marcus")], [])
-            assert len(kept) == 1 and len(drops) == 1, "order changed the verdict"
+            monkeypatch.setattr(dr, "declared_relations", lambda *a, _c=catalog, **k: list(_c))
+            kept, drops = _single_valued_violations(list(edges), [], index)
+            verdicts.add((len(kept), len(drops)))
+        assert verdicts == {(2, 0)}, f"order changed the verdict: {verdicts}"
+
+    @staticmethod
+    def _address_edge(src_id: str, dst_id: str):
+        from tortoise.relation_write import RELATION_STRUCTURAL, RelationEdge
+
+        return RelationEdge(src_id=src_id, dst_id=dst_id, predicate="addresses",
+                            write_path=RELATION_STRUCTURAL, declared_by=None,
+                            stated_predicate="addresses", src_name=src_id,
+                            dst_name=dst_id)
+
+    def test_the_REAL_entry_point_refuses_a_second_value(self) -> None:
+        """⛔ THROUGH `plan_relation_edges`, not the helper. Deleting the guard's call
+        from `plan_relation_edges` — i.e. restoring the pre-fix state where nothing read
+        the declared cardinality — left the whole suite green, because every other pin
+        calls `_single_valued_violations` by hand."""
+        from tortoise.relation_write import plan_relation_edges
+
+        entity_index = {"Acme account": [("acc", "core:goal")],
+                        "Priya": [("priya", "Subject")],
+                        "Marcus": [("marcus", "Subject")]}
+        relations = [
+            {"src": "Acme account", "dst": "Priya", "predicate": "ownedBy"},
+            {"src": "Acme account", "dst": "Marcus", "predicate": "ownedBy"},
+        ]
+        edges, drops = plan_relation_edges(relations, entity_index)
+        owned = [e for e in edges if e.predicate == "ownedBy"]
+        assert len(owned) == 1, [e.predicate for e in edges]
+        assert any("DISAGREEMENT" in d.reason and "many_to_one" in d.reason for d in drops), (
+            [d.reason for d in drops])
 
     def test_one_to_one_guards_the_TARGET_end_too(self, monkeypatch) -> None:
         """⛔ An `elif` chain that claimed `one_to_one` in the source branch left the
