@@ -116,8 +116,16 @@ _BASH_FN_DEF_RE = re.compile(
 #: ⛔ Without this the respell raised a bare `StopIteration` from the span helper: four
 #: pins failed on a cosmetics-only edit, the exact "traceback blames the test rather than
 #: the cosmetic edit" shape `_bash_fn_line_span` exists to remove.
+#:
+#: ⛔ `function NAME()` IS A SPELLING TOO, AND A HEADER MAY CARRY A TRAILING COMMENT
+#: (#15023 review, P2 — MEASURED). Requiring `\s*$` missed both `function f()` ⏎ `{` and
+#: `f()  # <args>` ⏎ `{`, which are ordinary bash, so either respell of the SHIPPED
+#: `resolve_ledger` failed four pins with "the step defines no `resolve_ledger` shell
+#: function in any spelling bash accepts" — a false block whose message claimed the
+#: opposite of what the matcher did.
 _BASH_FN_BRACE_NEXT_RE = re.compile(
-    r"^(?:function\s+([A-Za-z_]\w*)|([A-Za-z_]\w*)\s*\(\s*\))\s*$")
+    r"^(?:function\s+([A-Za-z_]\w*)\s*(?:\(\s*\))?|([A-Za-z_]\w*)\s*\(\s*\))"
+    r"\s*(?:#.*)?$")
 
 
 def _bash_fn_def_name(line: str) -> str | None:
@@ -152,6 +160,64 @@ def _bash_fn_open_indent(lines: list[str], header: int, opened: int) -> int:
     return len(lines[anchor]) - len(lines[anchor].lstrip())
 
 
+def _bash_fn_closes_here(line: str) -> bool:
+    """True when `line` is a closing `}` for a definition — alone, or with `;`/a comment.
+
+    Bash attaches NO meaning to a brace's indentation and allows `};` and `} # why`, so
+    the close is read from the TOKEN, not from an exact-column match.
+    """
+    s = line.strip()
+    if not s.startswith("}"):
+        return False
+    rest = s[1:].strip()
+    return rest == "" or rest.startswith(";") or rest.startswith("#")
+
+
+def _bash_fn_close_index(lines: list[str], opened: int, indent: int) -> int | None:
+    """The LINE index of the `}` closing a definition opened at `lines[opened]`.
+
+    ⛔ INDENT IS THE FIRST DISCRIMINATOR, AND THAT IS DELIBERATE (#15023 review, P3 —
+    MEASURED). The strict arm — a `}` at the SAME indent as the opening brace — is what a
+    uniform re-indent preserves, and what stops a body's own nested `}`-only line being
+    taken for the definition's end. But bash does not require it: `    }` (one level
+    deeper) and `  } # end` are ordinary spellings, and the strict-only cut false-RED both
+    on the hoist-above-guard artifact this pin exists to PERMIT. So a tolerant arm follows
+    the strict one, accepting any `_bash_fn_closes_here` line.
+
+    ONE implementation for every caller — the span helpers and the red-arm pin's
+    def-span collection — because two copies of this scan is how the `
+  }`-vs-indent
+    divergence arose in the first place.
+    """
+    for j in range(opened + 1, len(lines)):
+        if (_bash_fn_closes_here(lines[j])
+                and len(lines[j]) - len(lines[j].lstrip()) == indent):
+            return j
+    for j in range(opened + 1, len(lines)):
+        if _bash_fn_closes_here(lines[j]):
+            return j
+    return None
+
+
+def _bash_fn_closes_on_its_own_line(line: str) -> bool:
+    """True when `line` opens AND closes a definition, with no CODE after the `}`.
+
+    ⛔ THE EXEMPTION FOR A ONE-LINE DEFINITION RESTS ON THIS TEST, AND `"}" in line` WAS
+    A FALSE PASS (#15023 review, P1 — MEASURED). Bash allows code after a definition on
+    the same line, so this line on the RED arm really resolves the ledger:
+
+        noop() { :; }; resolve_ledger "$drift_title" "closing on a red reading" || true
+
+    A `}`-is-present test exempted the WHOLE line as a "definition body", so all 48 pins
+    certified GREEN a red reading that closes the ledger — while `origin/main`'s own pin
+    FAILED the same mutant (measured both ways). The exemption therefore requires the `}`
+    to be the last significant token; a trailing `;` and a trailing comment are still the
+    definition, and ANYTHING else is re-graded as code (fail closed).
+    """
+    code = line.split("#", 1)[0].rstrip().rstrip(";").rstrip()
+    return code.endswith("}")
+
+
 def _bash_fn_line_span(lines: list[str], name: str) -> tuple[int, int]:
     """The [first, last] LINE indices of a `name…` shell function in the step.
 
@@ -160,8 +226,9 @@ def _bash_fn_line_span(lines: list[str], name: str) -> tuple[int, int]:
     `text.index("\\n  }\\n", start)`, which assumed the closing brace sits at exactly two
     spaces of the YAML-parsed script. A semantics-free re-indent of the green arm then
     raised `ValueError: substring not found` — a false BLOCK whose traceback blamed the
-    test rather than the cosmetic edit. The closing brace is the first `}` at the SAME
-    indent as the definition, which survives any uniform re-indent.
+    test rather than the cosmetic edit. The closing brace is located by
+    `_bash_fn_close_index` (strict indent first, then a tolerant arm), which survives any
+    uniform re-indent AND the semantics-free `    }` / `} # end` spellings.
 
     ⛔ THE HEADER IS MATCHED IN EVERY SPELLING BASH ACCEPTS (`_BASH_FN_DEF_RE`, plus the
     `{`-on-the-next-line form), and an unreadable definition raises an ASSERTION naming
@@ -172,9 +239,7 @@ def _bash_fn_line_span(lines: list[str], name: str) -> tuple[int, int]:
         if hit is None or hit[0] != name:
             continue
         indent = _bash_fn_open_indent(lines, i, hit[1])
-        end = next((j for j in range(hit[1] + 1, len(lines))
-                    if lines[j].strip() == "}"
-                    and len(lines[j]) - len(lines[j].lstrip()) == indent), None)
+        end = _bash_fn_close_index(lines, hit[1], indent)
         assert end is not None, (
             f"the `{name}` definition at line {i + 1} has no closing `}}` at the indent of "
             f"its opening brace (line {hit[1] + 1}) — the span this helper derives is "
@@ -205,6 +270,33 @@ def _bash_fn_char_start(text: str, name: str) -> int:
     lines = text.splitlines(keepends=True)
     first, _last = _bash_fn_line_span(lines, name)
     return sum(len(ln) for ln in lines[:first])
+
+
+def _mentions_a_ledger_resolve(text: str) -> bool:
+    """True when `text` carries an ENTRY POINT that resolves the consent ledger.
+
+    ONE token set for BOTH readers — the red-arm pin's line scan and the taint scan that
+    decides whether a helper's body reaches a resolve. Two copies of this predicate is how
+    the `af_resolve` gap survived one round of review (#15023 review, P2).
+
+    ⛔ `af_resolve` IS A THIRD TOKEN, NOT AN EXTRA (#15023 review, P2 — MEASURED). The
+    substrate supports library-only sourcing (`if [ "${AUTO_FILE_LIB_ONLY:-0}" != "1" ]`
+    at `.github/scripts/auto-file-issue.sh:452`), so this is a SUPPORTED route that needs
+    no obfuscation:
+
+        AUTO_FILE_LIB_ONLY=1 source .github/scripts/auto-file-issue.sh
+        af_resolve "$drift_title" "closing on a red reading" || true
+
+    Neither `resolve_ledger` nor `auto-file-issue.sh` + `resolve` appears, so the pin read
+    it as nothing and certified GREEN (MEASURED: 48 passed on that exact RED-arm mutant).
+    The step's own prose names `af_resolve` (:199, :201), so this is the spelling a future
+    edit is most likely to reach for. Parameterised wrappers (`f "$@"` called with
+    `resolve`) remain DISCLOSED residual — see the pin's docstring.
+    """
+    return ("resolve_ledger" in text
+            or "af_resolve" in text
+            or ("auto-file-issue.sh" in text
+                and re.search(r"\bresolve\b", text) is not None))
 
 
 def _bash(script: str, *, env: dict, cwd: Path) -> subprocess.CompletedProcess:
@@ -2552,15 +2644,23 @@ class TestARedReadingStillFailsLoudly:
 
         BOUNDARY OF THIS PIN, STATED SO IT IS NOT READ AS COMPLETE: it is a lexical
         reading of the step, not a bash interpreter. It does not evaluate quoting, `$var`
-        indirection or multi-line bindings. Two classes are therefore NOT covered, and
-        both need the same deliberate obfuscation rather than an accidental edit:
+        indirection or multi-line bindings. Three classes are therefore NOT covered, and
+        each needs deliberate obfuscation rather than an accidental edit:
           · a resolve whose script path is bound on an EARLIER line
             (`s=…auto-file-issue.sh` ⏎ `bash "$s" resolve …`) — disclosed residual;
-          · a verb with no literal `resolve` token at all (`"${v}olve"`) — disclosed
-            residual.
+          · a verb with no literal `resolve`/`af_resolve` token at all (`"${v}olve"`) —
+            disclosed residual;
+          · a PARAMETRISED wrapper above the guard whose verb arrives as an argument
+            (`f() { bash …/auto-file-issue.sh "$1" …; }` ⏎ `f resolve` on the red arm) —
+            disclosed residual. The TAINT covers the wrapper that names the resolve in its
+            own body; it cannot see one that receives the verb.
         A full answer for those is an EXECUTION-based pin (run the red arm against a
         logging stub and assert the ledger titles are never searched), which this diff
-        does NOT attempt; every readable single-line spelling is measured RED.
+        does NOT attempt; the lexical alternative in Python is an AST read of the step
+        (`bashlex`, a port of bash's own parser, or `tree-sitter-bash`), which would
+        close the first two at the cost of a new dependency. Every readable single-line
+        spelling is measured RED, and the substrate's own library route (`af_resolve`, see
+        `_mentions_a_ledger_resolve`) is now covered rather than residual.
         """
         lines = _script().splitlines()
 
@@ -2644,11 +2744,10 @@ class TestARedReadingStillFailsLoudly:
                 # ⛔ NO INLINE-COMMENT STRIP (#14969 follow-up review, cycle 2, P2 —
                 # MEASURED): cutting at the first ` #` also cut inside quoted strings and
                 # hid a resolve the step really ran. See the docstring's trade note.
-                calls_ledger = ("resolve_ledger" in norm
-                                and not norm.startswith("resolve_ledger()"))
-                calls_substrate = ("auto-file-issue.sh" in norm
-                                   and re.search(r"\bresolve\b", norm) is not None)
-                if calls_ledger or calls_substrate:
+                # ONE token set (module level): `af_resolve` is a route too — see
+                # `_mentions_a_ledger_resolve`.
+                if (_mentions_a_ledger_resolve(norm)
+                        and not norm.startswith("resolve_ledger()")):
                     found.append((i, norm))
             return found
 
@@ -2672,18 +2771,21 @@ class TestARedReadingStillFailsLoudly:
                 continue
             _name, _opened = hit
             _indent = _bash_fn_open_indent(lines, i, _opened)
-            _end = next((j for j in range(_opened + 1, len(lines))
-                         if lines[j].strip() == "}"
-                         and len(lines[j]) - len(lines[j].lstrip()) == _indent), None)
+            _end = _bash_fn_close_index(lines, _opened, _indent)
             if _end is None:
-                # ⛔ AN UNCLOSED DEFINITION IS NOT AN EXEMPTION. A fallback that collapsed
-                # the span onto the header line would exempt a body that never closed —
-                # fail OPEN. A genuine ONE-LINE definition closes on its own line, so only
-                # that shape is exempted; anything else stays counted (fail closed).
-                if "}" not in lines[_opened]:
+                # ⛔ AN UNCLOSED DEFINITION IS NOT AN EXEMPTION (#15023 review, P1 —
+                # MEASURED). `"}" in lines[_opened]` was the test for "a genuine ONE-LINE
+                # definition", and bash allows CODE AFTER a definition on the same line:
+                #     noop() { :; }; resolve_ledger "$drift_title" …   ← the RED arm
+                # That line really resolves the ledger, and the old test exempted all of
+                # it as a "body": 48 passed HERE while origin/main's own pin FAILED the
+                # same mutant. So the test is now "the definition ENDS this line" — a
+                # trailing `;` or comment is still the definition, anything else is code
+                # and the line is graded (fail closed).
+                if not _bash_fn_closes_on_its_own_line(lines[_opened]):
                     i += 1
                     continue
-                _end = i
+                _end = _opened
             defs.append((_name, i, _end))
             i = _end + 1
 
@@ -2700,9 +2802,7 @@ class TestARedReadingStillFailsLoudly:
                              if not ln.strip().startswith("#"))
 
         def _mentions_resolve(txt: str) -> bool:
-            return ("resolve_ledger" in txt
-                    or ("auto-file-issue.sh" in txt
-                        and re.search(r"\bresolve\b", txt) is not None))
+            return _mentions_a_ledger_resolve(txt)
 
         # A body is tainted when it reaches a resolve, directly or through another tainted
         # helper — one fixpoint, so a two-level wrapper is graded the same as a one-level one.
@@ -2799,6 +2899,68 @@ class TestAFunctionDefinitionIsReadInEverySpellingBashAccepts:
         for header in ("resolve_ledger()", "function resolve_ledger"):
             assert _bash_fn_def_at([header, "{ # why", "}"], 0) == ("resolve_ledger", 1)
             assert _bash_fn_def_at([header, "", "{", "}"], 0) == ("resolve_ledger", 2)
+
+    #: ⛔ A HEADER MAY CARRY A TRAILING COMMENT, AND `function NAME()` IS A SPELLING
+    #: (#15023 review, P2 — MEASURED). Both rows below failed on the pre-fix
+    #: `_BASH_FN_BRACE_NEXT_RE` (it anchored `\s*$`), and applying either to the SHIPPED
+    #: `resolve_ledger` header FAILED 15 pins with a message asserting the step "defines
+    #: no `resolve_ledger` shell function in any spelling bash accepts" — a false block
+    #: whose text claimed the opposite of what the matcher did.
+    @pytest.mark.parametrize("header", [
+        "resolve_ledger()  # <stable-title> <why-it-resolved>",
+        "function resolve_ledger()",
+        "function resolve_ledger  # why",
+    ])
+    def test_a_header_comment_or_function_parens_still_opens_on_the_next_line(self, header):
+        assert _bash_fn_def_at([header, "{"], 0) == ("resolve_ledger", 1)
+
+    #: ⛔ BASH IGNORES A BRACE'S INDENTATION AND ALLOWS `};` / `} # why` (#15023 review, P3
+    #: — MEASURED). The strict-indent-only read false-RED both spellings on the
+    #: hoist-above-guard artifact this pin exists to PERMIT.
+    def test_the_closing_brace_tolerates_indent_and_a_trailing_comment(self):
+        for close in ("  }", "    }", "  }  # end", "  };"):
+            assert _bash_fn_line_span(
+                ["  resolve_ledger() {", "    echo hi", close], "resolve_ledger") == (0, 2)
+
+    #: ⛔ THE ONE-LINE EXEMPTION REQUIRES THE `}` TO END THE LINE (#15023 review, P1 —
+    #: MEASURED). `"}" in line` exempted the whole line, so this RED-arm line certified
+    #: GREEN while it really resolved the ledger — and `origin/main`'s own pin FAILED it:
+    #:     noop() { :; }; resolve_ledger "$drift_title" "…" || true
+    def test_code_after_a_one_line_definition_is_not_the_definition(self):
+        assert _bash_fn_closes_on_its_own_line("noop() { :; }")
+        assert _bash_fn_closes_on_its_own_line("noop() { :; };")
+        assert _bash_fn_closes_on_its_own_line("noop() { :; }  # helper")
+        assert not _bash_fn_closes_on_its_own_line(
+            'noop() { :; }; resolve_ledger "$drift_title" "closing" || true')
+        assert not _bash_fn_closes_on_its_own_line(
+            "noop() { :; }; bash .github/scripts/auto-file-issue.sh resolve \\\n")
+
+    #: ⛔ `af_resolve` IS A SUPPORTED ROUTE, NOT AN OBFUSCATION (#15023 review, P2 —
+    #: MEASURED): the substrate takes library-only sourcing, so this needs no trickery —
+    #:     AUTO_FILE_LIB_ONLY=1 source …/auto-file-issue.sh   ⏎   af_resolve …
+    #: Neither prior token appears, so the pin certified GREEN (48 passed) while the red
+    #: arm really closed the ledger.
+    @pytest.mark.parametrize("line", [
+        'resolve_ledger "$t" "$w"',
+        'af_resolve "$t" "$w"',
+        'bash .github/scripts/auto-file-issue.sh resolve --title "$t"',
+    ])
+    def test_every_entry_point_token_is_recognised(self, line):
+        assert _mentions_a_ledger_resolve(line) is True
+
+    #: ⛔ THE PREDICATE IS TOKEN-ONLY ON PURPOSE — COMMENT SKIPPING IS THE CALLER'S JOB
+    #: (#15023 review). A `#` line naming `resolve_ledger` is a comment bash never runs, so
+    #: it must NOT count as an entry point — but both callers already drop it before the
+    #: predicate (`_resolve_lines`' `norm.startswith("#")` and `_body`'s line filter),
+    #: which is what the red-arm-comment control measures end to end. Keeping the skip out
+    #: of this function is what stops the two readers diverging again.
+    @pytest.mark.parametrize("line", [
+        "af_have_gh || true",
+        'echo "nothing to resolve"',
+        "af_note 'a resolve was not needed'",
+    ])
+    def test_a_non_entry_point_line_is_not_recognised(self, line):
+        assert _mentions_a_ledger_resolve(line) is False
 
     #: An unreadable definition must raise an ASSERTION that names what it looked for,
     #: never a bare `StopIteration` — the traceback-blames-the-test shape this helper
