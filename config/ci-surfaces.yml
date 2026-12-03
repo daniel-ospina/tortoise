@@ -116,10 +116,10 @@ version: 1
 # the second no row at all, so each takes the header default) — ⛔ EVERY ONE OF THOSE IS `main`'s,
 # measured by the set difference below, not this PR's — beside
 # `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
-# packs six shards at 791.7 s (a, d, f, i, j, l) and six at 791.8 s (b, c, e, g, h, k), so
-# `ceil(791.8/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs ten shards at 791.9 s (a, d, e, f, g, h, i, j, k, l) and two at 792.0 s (b, c), so
+# `ceil(792.0/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 791.8 = 2.0460) on every one of the twelve shards, so the two agree by construction
+# (1620 / 792.0 = 2.0455) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
@@ -129,8 +129,12 @@ version: 1
 # that the pre-`#14916` tree did not). ⛔ THOSE ARE `main`'S, NOT THIS LANE'S — an earlier cut of
 # this clause called them "this PR's delta", which is false and is the same possessive
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
-# `set(fast_pool(head)) - set(fast_pool(main))`, THIS lane's delta is ONE added `core` row and
-# nothing retired (see the fold paragraph below). Because `main`'s rows and this lane's one row are
+# `set(fast_pool(head)) - set(fast_pool(main))`, when that clause was written THIS lane's delta was
+# ONE added `core` row and nothing retired (see the fold paragraph below) — and `#10893` has since
+# added a SECOND, `tests/test_10893_graph_lane_backlog_inside_wait_budget.py` (dual `core`+`api`),
+# the addition the emission above includes; both figures were re-emitted on the head that carries
+# it, where the previous cut stated `six at 791.7 / six at 791.8`. Because `main`'s rows and this
+# lane's rows are
 # both on this tree, no parent's last emission describes it — `main`'s clause measured a tree still
 # carrying those four suites, and this branch's measured one without `main`'s newest rows. The four
 # retirements free weight that the greedy packer redistributes, which is why the bins differ from
@@ -1661,9 +1665,12 @@ surfaces:
   # row exists for the other half — the capacity refusal that now carries
   # `Retry-After` is emitted by `_graph_unavailable()` in tortoise/hosted_api.py,
   # an EXACT `api` SOURCE_PATTERN that REPLACES the `core` fallback, so an
-  # api-only edit that dropped the header (or a `tests/`-only diff) would
-  # otherwise run no guard for it. Same dual registration, same reason, as
-  # test_control_plane_offload_3498.py above.
+  # api-only edit that dropped the header would otherwise run no guard for it
+  # (a `tests/`-only diff is covered by the `core` row, not by this one —
+  # measured: with this `api` row removed, `select(['tests/test_10893_…'])`
+  # still names the file, while `select(['tortoise/hosted_api.py'])` does not).
+  # Same dual registration, same reason, as test_control_plane_offload_3498.py
+  # above.
   - test_10893_graph_lane_backlog_inside_wait_budget.py
   # #8920 (review P3): the harness-pointer integrity guard. `tortoise/hosted_api.py`
   # is the file that RECORDS `tests/_http_fixtures.quiesce_testclient_background_work`
