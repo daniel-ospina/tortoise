@@ -19225,8 +19225,12 @@ _REACH_PUNCTUATION_PAIRS = {";;", "&&", "||"}
 # unconditional disarm, so a step that writes usage text mentioning `exit 0`
 # would have a maintainer told to delete a correct line. A heredoc BODY cannot
 # end the step, so excluding it is the false-PASS-safe direction as well.
-def _heredoc_delimiter(line: str) -> list[str]:
+def _heredoc_delimiter(line: str) -> list[tuple[str, bool]]:
     r"""Every `<<DELIM` / `<<-DELIM` delimiter on `line`, in the order bash reads them.
+
+    Each entry is `(delimiter, tabs_only)` — `tabs_only` records the `<<-` form,
+    whose terminator line is compared with leading TABS stripped (bash §3.6.6)
+    while the plain form needs the line exactly.
 
     A LIST, not one slot: bash reads one heredoc body per `<<` on the line, in
     order — `cat <<A <<B` / `exit 0` / `A` / `exit 0` / `B` feeds both bodies to
@@ -19244,7 +19248,7 @@ def _heredoc_delimiter(line: str) -> list[str]:
     """
     quote: str | None = None
     closers: list[str] = []
-    delimiters: list[str] = []
+    delimiters: list[tuple[str, bool]] = []
     i = 0
     while i < len(line):
         char = line[i]
@@ -19283,7 +19287,9 @@ def _heredoc_delimiter(line: str) -> list[str]:
             continue
         if line.startswith("<<", i):
             j = i + 2
+            tabs_only = False
             if j < len(line) and line[j] == "-":
+                tabs_only = True
                 j += 1
             while j < len(line) and line[j] in " \t":
                 j += 1
@@ -19307,7 +19313,7 @@ def _heredoc_delimiter(line: str) -> list[str]:
             # exists to remove, one spelling further out.
             for group in match.groupdict().values():
                 if group is not None:
-                    delimiters.append(group)
+                    delimiters.append((group, tabs_only))
                     break
             i = j + match.end()
             continue
@@ -19749,6 +19755,14 @@ def _reach_statement_disarms(tokens: list[str]) -> bool:
         if token in {"{", "}", "!", "$"}:
             i += 1
             continue
+        # A redirection's `&` reaches the statement as its own token (`2>&1`
+        # arrives as `2>`, `&`, `1`), and an `&`-FIRST redirection arrives as
+        # `&`, `>/dev/null`. bash drops the whole redirection before the command
+        # word, so `2>&1 exit 0` runs the exit (measured) — skipping the `&` and
+        # its fd target is what lets the walk see the command after it.
+        if token == "&":
+            i += 2
+            continue
         if _REACH_ASSIGNMENT.fullmatch(token):
             i += 1
             continue
@@ -19807,17 +19821,24 @@ def _run_code_lines(body: str) -> list[tuple[int, str]]:
     skipped. Measured before this rule: `cat <<'EOF'` / `exit 0` / `EOF` above an
     anchor was graded as a disarm — a FALSE RED that would have a maintainer
     delete a correct line.
+    The delimiter line is compared the way bash compares it: `<<DELIM` needs the
+    line EXACTLY, `<<-` strips leading TABS only (bash manual §3.6.6). Comparing
+    `ln.strip()` ended the skip on a line of SPACES plus the delimiter, so the
+    rest of the body — still stdin text — was parsed as statements (`cat <<EOF` /
+    `  EOF` / `exit 0` / `EOF` reported a disarm from inside the body while bash
+    never ran that line).
     """
     out: list[tuple[int, str]] = []
     pending: tuple[int, str] | None = None
-    heredoc: list[str] = []
+    heredoc: list[tuple[str, bool]] = []
     for i, ln in enumerate(body.splitlines()):
         if heredoc:
             # Inside a heredoc body every line is stdin text, not a statement —
             # not even one that happens to spell `exit 0`. Bodies are consumed in
             # the order their `<<` appears, one delimiter per body, because bash
             # queues them (`cat <<A <<B` reads A's body then B's).
-            if ln.strip() == heredoc[0]:
+            delimiter, tabs_only = heredoc[0]
+            if (ln.lstrip("\t") if tabs_only else ln) == delimiter:
                 heredoc.pop(0)
             continue
         if pending is None:
@@ -19953,11 +19974,13 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
       as a comment: bash's word-start rule is applied outside those spans only.
       `exit 0` in such a span cannot end the step anyway (it runs in a
       subshell/expansion), so the direction is the harmless one;
-    - a `then`/`else` arm whose condition is not a CONSTANT: the arm runs only
-      when its condition holds, so `if false; then …; else exit 0; fi` is green
-      (declared, not claimed). A constant reached through a wrapper IS constant —
-      `if (( 1 ))`, `if ! false`, `if time true` and `if command true` all run
-      the arm unconditionally (measured), because bash reads the wrapper away and
+    - a `then` arm whose condition is not a CONSTANT, and the matching `else`
+      arm: an arm runs only when its condition holds (or fails), so
+      `if [ -z "$X" ]; then exit 1; fi` is green (declared, not claimed). A
+      CONSTANT condition decides BOTH arms — `if (( 1 ))`, `if ! false`,
+      `if time true`, `if command true` run the `then` body (measured), and
+      `if false; then …; else exit 0; fi` runs the `else` body (measured, rc 0
+      with the anchor never printed) because bash reads the wrapper away and
       `_reach_operand_constant` normalises it the same way the short-circuit rule
       does;
     - `case` arms: the `case … in` / `esac` pair is one ungraded body, so
@@ -20049,8 +20072,24 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
         return None
 
     for line_idx in range(k):
-        for token in _reach_tokens(lines[line_idx][1]):
-            if token in _REACH_SEGMENT_SEPARATORS:
+        line_tokens = _reach_tokens(lines[line_idx][1])
+        for pos, token in enumerate(line_tokens):
+            prev_token = line_tokens[pos - 1] if pos else ""
+            next_token = (line_tokens[pos + 1]
+                          if pos + 1 < len(line_tokens) else "")
+            # A `&` inside a REDIRECTION is not a background operator: shlex breaks
+            # `2>&1` and `&>/dev/null` at the `&`, so `exit 0 2>&1` arrived here as
+            # `2>` / `&` / `1` and the `&` was read as backgrounding the statement —
+            # measured NO disarm on the canonical silencing idiom
+            # (`bash -ec 'exit 0 2>&1'` exits, the next line never runs), the most
+            # ordinary kill-the-step spelling there is. `>&`/`<&` glue to the token
+            # before it (`2>`), `&>` and `&>>` to the one after; such a `&` is an
+            # ORDINARY token of this statement, so it falls through to the append
+            # below rather than ending the statement.
+            redirection_amp = (token == "&"
+                               and (prev_token.endswith((">", "<"))
+                                    or next_token.startswith(">")))
+            if token in _REACH_SEGMENT_SEPARATORS and not redirection_amp:
                 previous = list(stmt)
                 # `cmd &` runs cmd in a BACKGROUND child, so an `exit` there cannot
                 # end the step — `bash -ec 'exit 0 &'` returns 0 and the next line
@@ -20085,7 +20124,17 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                 reached = arm.reached if arm is not None else _reach_graded_here(stack)
                 if token == "else":
                     pending = None
-                    stack.append(_ReachBlock("else", False, reached))
+                    # The `else` arm runs exactly when the condition does NOT hold,
+                    # so a condition the walk RESOLVED decides it too: `if false;
+                    # then :; else exit 0; fi` kills the step (measured) and was
+                    # hard-coded ungraded — a fail-open whose docstring built
+                    # `if false; then …; else exit 0; fi` green INTO the declared
+                    # scope, with a control locking it in. `cond_constant is None`
+                    # (a real guard) stays ungraded, which is the fail-closed arm.
+                    cond_constant = (arm.body_graded if arm is not None
+                                     else None)
+                    stack.append(_ReachBlock("else", cond_constant is False,
+                                             reached))
                 else:
                     pending = {"graded": reached, "cond": [], "case": False}
                 continue
@@ -20443,7 +20492,11 @@ class TestGatedStepsAreReachable:
         # A REDIRECTION before the command word does not stop bash from running
         # it — `>/dev/null exit 0` exits (measured).
         for before in ("</dev/null exit 0", "2>/dev/null exit 0",
-                       "&>/dev/null exit 0", "{ >/dev/null exit 0; }"):
+                       "&>/dev/null exit 0", "{ >/dev/null exit 0; }",
+                       # The canonical silencing idiom, whose `&` shlex hands
+                       # back as its own token: bash drops it and runs the exit.
+                       "exit 0 2>&1", "exit 0 >/dev/null 2>&1",
+                       "exit 0 &>/dev/null", "2>&1 exit 0"):
             assert self._reach_disarms(before) == [(0, before)], (
                 f"{before!r} runs `exit 0` unconditionally (bash drops the "
                 "redirection and runs the command), but the helper reported no "
@@ -20869,6 +20922,35 @@ class TestGatedStepsAreReachable:
                 f"{self._reach_disarms(before)!r}. A leading close token must "
                 "not be subtracted twice; the enclosing arm's depth survives it.")
 
+    def test_a_resolved_condition_decides_the_else_arm_too(self):
+        """`else` runs exactly when the condition FAILS, so a constant decides it.
+
+        Measured: `if false; then :; else exit 0; fi` is rc 0 with the anchor
+        never reached — it kills the step on every deploy. The walk hard-coded
+        the `else` body ungraded and the docstring justified it with the reason
+        backwards ("the arm runs only when its condition holds"), so the
+        declared scope itself contained an ordinary kill-the-step line. The arm
+        now takes the `then` arm's resolved constant, negated.
+        """
+        for before in (
+                "if false; then :; else exit 0; fi",
+                "if false; then :; else\n  exit 0\nfi",
+                "if false; then :; else if true; then exit 0; fi; fi",
+                "if (( 0 )); then :; else exit 0; fi",
+                "if ! true; then :; else exit 0; fi",
+        ):
+            assert self._reach_disarms(before), (
+                f"{before!r} runs `exit 0` on every deploy — a RESOLVED "
+                "condition decides both arms, and `else` runs when it fails — "
+                "but the helper reported no disarm.")
+        # …while an arm the resolved condition never enters stays green, which is
+        # what keeps a real if/else guard from reding the suite.
+        for before in ("if true; then :; else exit 0; fi",
+                       "if false; then exit 0; else :; fi"):
+            assert not self._reach_disarms(before), (
+                f"{before!r} never runs its `exit 0`, so grading it is the "
+                "false-RED direction.")
+
     def test_the_declared_residuals_stay_green(self):
         """Declared, not claimed: the shapes the docstring puts out of scope.
 
@@ -20883,7 +20965,7 @@ class TestGatedStepsAreReachable:
                 "x=$(exit 0)",                       # cannot end the step
                 "( exit 0 )",                        # subshell
                 'case "$JUNK" in *) exit 0 ;; esac',  # case arms not tracked
-                "if false; then :; else exit 0; fi",  # else arm is conditional
+                "if [ -z \"$JUNK\" ]; then :; else exit 0; fi",  # unknown cond
                 # A DEFINITION is not an execution: `die()` is idiomatic at the
                 # top of these steps and harmless while nothing calls it — it was
                 # graded until a review measured the false RED.
@@ -20929,6 +21011,12 @@ class TestGatedStepsAreReachable:
                 "cat <<\\EOF\nexit 0\nEOF",
                 "cat <<\"EOF\"\nexit 0\nEOF",
                 "cat <<'E O F'\nexit 0\nE O F",
+                # The delimiter line is compared the way bash compares it: the
+                # plain form needs the line EXACTLY, so a line of spaces plus the
+                # delimiter does NOT end the body — the `exit 0` after it is
+                # still stdin text (measured: `ln.strip()` ended the skip and
+                # graded a line bash never ran).
+                "cat <<EOF\n  EOF\nexit 0\nEOF",
                 # A heredoc opened INSIDE an expansion: the body is still stdin
                 # text (`x=$(cat <<EOF` / `exit 0` / `EOF` / `)` runs nothing).
                 "x=$(cat <<EOF\nexit 0\nEOF\n)",
