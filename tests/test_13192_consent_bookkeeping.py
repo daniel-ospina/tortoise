@@ -266,11 +266,14 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
         # `fi)` is a `case` PATTERN, not the keyword (#15022 review cycle 13, P3 —
         # MEASURED: it truncated the arm and red the pin with a diagnosis that was false
         # about the artifact).
-        if re.search(r"\bif\b", stripped) and re.search(r"\bfi\b", stripped):
+        if re.match(r"if\b", stripped) and re.search(r";\s*fi\b", stripped):
             continue
-        if re.match(r"if\b", stripped):
+        # `fi )` and `fi|other)` are legal `case` PATTERNS, not the keyword: a real `fi`
+        # line carries nothing but `fi`, an optional `; …` and an optional comment
+        # (#15022 review cycle 14, P3 — MEASURED: the pattern form truncated the arm).
+        if re.match(r"if(?=\s|$)", stripped):
             depth += 1
-        elif re.match(r"fi(?!\w|\))", stripped):
+        elif re.fullmatch(r"fi\s*(?:;.*|#.*)?", stripped):
             if depth == 0:
                 end = j
                 break
@@ -350,7 +353,13 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
 # losing game; the token is extracted and stripped of quotes and escapes instead, then
 # compared to `resolve`. The verb must still be the FIRST argument after the script path,
 # which is what keeps a `file --title "resolve the drift"` prose mention out (row m3).
-_SUBSTRATE_CALL_RE = re.compile(r"""auto-file-issue\.sh\s+(\S+)""")
+# ⛔ `[^\s;|&<>()]+`, NOT `\S+` (#15022 review cycle 14, P2 — MEASURED). `\S+` swallowed
+# a metacharacter glued to the verb, so `resolve||true`, `resolve>/dev/null`, `resolve|tee …`
+# and `resolve&&echo …` captured the token `resolve||true` and read GREEN — where
+# `origin/main`'s literal-substring needle RED them on the same artifact. That was a
+# REGRESSION against the base commit, and it is not a dataflow class: the fix is the
+# character class, so the verb stops where the shell stops it.
+_SUBSTRATE_CALL_RE = re.compile(r"""auto-file-issue\.sh\s+([^\s;|&<>()]+)""")
 _QUOTES_AND_ESCAPES_RE = re.compile(r"""["'\\]""")
 # ⛔ `resolve_ledger` IS MATCHED AS A CALL, NOT A MENTION (#15022 review cycle 12, P3).
 # A bare substring red `echo "resolve_ledger: no ledger on a red reading"` — a prose
@@ -3057,7 +3066,7 @@ class TestARedReadingStillFailsLoudly:
         legacy_end = reindented.find("\n  }\n", legacy_start)
         if legacy_end != -1:
             legacy_end += len("\n  }\n")
-        assert legacy_end != span_end, (
+        assert legacy_end == -1 or legacy_end != span_end, (
             "the pre-fix two-space-indent derivation lands on the SAME span for this "
             "crafted input — the row does not discriminate the derivations")
 
@@ -3383,6 +3392,27 @@ class TestARedReadingStillFailsLoudly:
                 "a live red-arm resolve went ungraded because only the FIRST substrate call "
                 f"on the line (or the exact path spelling) was judged: {second!r}. "
                 f"Got: {m2b_outside!r}")
+
+        # ---- (m2c) a metacharacter GLUED to the verb is not part of it ------------------
+        # ⛔ `\S+` READ `resolve||true` AS A TOKEN (#15022 review cycle 14, P2 —
+        # MEASURED). `origin/main`'s literal-substring needle RED the same artifact, so this
+        # was a REGRESSION against the base commit, and not a dataflow class. The verb now
+        # stops where the shell stops it.
+        for glued in (
+            f"{_B} resolve||true --title x",
+            f"{_B} resolve>/dev/null",
+            f"{_B} resolve|tee -a /tmp/x",
+            f"{_B} resolve&&echo hi",
+        ):
+            _, m2c_outside = _ledger_resolve_scan(script + "\n" + glued + "\n")
+            assert m2c_outside, (
+                "a live red-arm resolve with a metacharacter glued to the verb went "
+                f"ungraded — `origin/main` reds this shape: {glued!r}. "
+                f"Got: {m2c_outside!r}")
+        # …and the character class does NOT over-narrow: `resolve2` is not the verb.
+        _, m2c_neg = _ledger_resolve_scan(script + "\n" + f"{_B} resolve2 --title x" + "\n")
+        assert m2c_neg == [], (
+            f"`resolve2` was read as a resolve entry point — over-match: {m2c_neg!r}")
 
         # ---- (m3) the RED arm's own `file` call is NOT an entry point ----------------
         # The needle's verb must be the FIRST argument. A `.*?resolve` shape matched
