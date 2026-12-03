@@ -4886,7 +4886,16 @@ class TestARedReadingStillFailsLoudly:
             for _ln in _ls:
                 _off.append(_acc)
                 _acc += len(_ln)
-            _i = next((k for k, _ln in enumerate(_ls) if "resolve_ledger() {" in _ln), None)
+            # ⛔ THE ANCHOR IS SPELLING-AGNOSTIC, LIKE THE SHIPPED READER (#15023 review
+            # round 15, P2 — MEASURED). A literal `"resolve_ledger() {"` search made this
+            # PRECONDITION red the suite on every semantics-free respelling — `resolve_ledger
+            # () {`, `resolve_ledger(){`, `function resolve_ledger {` — while `_fn_opener`
+            # two columns up documents those exact spellings as the false BLOCK this file
+            # closes. The row's own doctrine is "a false BLOCK on a semantics-free edit is
+            # unacceptable one level up", so the legacy emulation is located the same way
+            # the shipped one is and only its CLOSE rule stays pre-fix.
+            _i = next((k for k, _ln in enumerate(_ls)
+                       if _fn_opener("resolve_ledger").search(_ln)), None)
             if _i is None:
                 return None, "anchor"           # a respelled definition is not found at all
             _j = next((k for k in range(_i + 1, len(_ls))
@@ -4894,7 +4903,14 @@ class TestARedReadingStillFailsLoudly:
                        and len(_ls[k]) - len(_ls[k].lstrip()) == 2), None)
             if _j is None:
                 return None, "close"            # no `}` left at the two spaces it hard-codes
-            return text[_off[_i]:_off[_j] + len(_ls[_j])], "span"
+            # ⛔ THE SPAN ENDS ON THE BRACE, NOT ON THE LINE (#15023 review round 15, P2 —
+            # MEASURED). Returning the whole close LINE swallowed a trailing comment
+            # (`}  # end resolve_ledger`), which `_bash_fn_char_span` does not include — so
+            # the faithfulness precondition below failed on an INERT comment while the
+            # scan-level assertion in the same method passed. Both halves must be compared
+            # at the same edge.
+            _end_col = _ls[_j].index("}") + 1
+            return text[_off[_i]:_off[_j] + _end_col], "span"
 
         _pristine_fn = _resolve_ledger_fn_text(script)
         _pristine_legacy, _pristine_how = _legacy_two_space_span(script)
