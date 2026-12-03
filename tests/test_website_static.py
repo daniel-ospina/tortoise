@@ -16587,12 +16587,92 @@ _INERT_CONTENT_SPAN_RE = re.compile(
 _NON_CSS_SPACE_RE = re.compile(r"[^\S \t\n\r\f]|[\x00-\x08\x0b\x0e-\x1f]")
 
 
-def _hero_video_rules(text: str) -> list[tuple[str, str, str | None]]:
+#: The head of a CSS DECLARATION (`object-fit: cover`, `--x: 1px`), as opposed
+#: to a selector (`a:hover`, `::before`) or a group rule (`@media (…)`). Used only
+#: to tell a CSS-nesting artefact that STARTS with a declaration apart from the
+#: ordinary prelude text a flat `[^{}]+{` walk produces — the page's own HTML
+#: before the first rule is a prelude too, and it is not a declaration.
+_DECLARATION_HEAD_RE = re.compile(
+    r"^[-\t\n\r\f ]*-{0,2}[A-Za-z_][\w-]*[-\t\n\r\f ]*:")
+
+
+def _carries_a_stray_declaration(prelude: str) -> bool:
+    r"""`True` when `prelude` STARTS with a declaration and holds a `;` outside a
+    quoted string — i.e. it spans a block's declarations and then a nested rule.
+
+    The `;` `_hero_video_rules` skips on is quote-BLIND, and that is a declared
+    over-block (`[data-x="a;b"]:fullscreen` is a valid selector). This test is the
+    quote-AWARE half, used only to decide whether the skip was a CSS NESTING
+    artefact — a block whose text spans its own declarations and then a nested
+    rule — which is a different, and unsafe, thing (see
+    `_unmodelled_nesting_preludes`).
+
+    ⛔ THE DECLARATION HEAD IS PART OF THE TEST, NOT JUST THE `;` (#15068 fix
+    lane, MEASURED). `[^{}]+{` begins at the start of the document, so the FIRST
+    prelude a page yields is all of its HTML up to the first `{` — that text
+    carries `;` (inline JSON-LD, an inline `style=`) and is not nesting. Flagging
+    it refused every real page: measured, all three hero pages RED with their own
+    `<!DOCTYPE html>` echoed back as the "nesting artefact".
+    """
+    if not _DECLARATION_HEAD_RE.match(prelude):
+        return False
+    quote: str | None = None
+    for char in prelude:
+        if quote is not None:
+            if char == quote:
+                quote = None
+            continue
+        if char in "\"'":
+            quote = char
+        elif char == ";":
+            return True
+    return False
+
+
+def _unmodelled_nesting_preludes(text: str) -> list[str]:
+    """Preludes that are CSS-nesting artefacts — a block's declarations plus a
+    nested rule — which this flat reader cannot compose.
+
+    ⛔ SKIPPING ONE OF THESE IS NOT SAFE, AND THE DECLARED LIMIT SAID IT WAS
+    (#15068 fix lane, MEASURED). `_hero_video_rules` drops such a rule rather
+    than crediting it, and the reasoning recorded there was "skipping cannot
+    invent coverage". That holds only when the nested rule is the page's ONLY
+    spelling. When a base-scope rule is present TOO, the skipped rule is a LATER
+    COMPETITOR at the same specificity, so dropping it makes the EARLIER rule's
+    value the answer — and the browser answers the other way. Measured on
+    ```
+    #video:fullscreen { object-fit: contain; background: #000 }
+    #video { object-fit: cover;
+      &:fullscreen { object-fit: cover } }
+    ```
+    this reader answered `contain` and the ROW PASSED, while Chrome compiles the
+    nested rule to `#video:fullscreen` (equal specificity, later source order) and
+    paints `cover` — a live crop certified as the letterbox. So the caller REFUSES
+    the page instead: an unmodelled construct is a refusal, never a credential.
+
+    `[data-x="a;b"]` is not a nesting artefact: its `;` is inside a quoted
+    selector, so it stays a silent skip (the declared over-block), not a refusal.
+    """
+    artefacts: list[str] = []
+    _hero_video_rules(text, nesting_artefacts=artefacts)
+    return [prelude for prelude in artefacts
+            if _carries_a_stray_declaration(prelude)]
+
+
+def _hero_video_rules(
+        text: str,
+        nesting_artefacts: list[str] | None = None,
+) -> list[tuple[str, str, str | None]]:
     """Every style rule as `(prelude, body, blocked_by)`.
 
     `blocked_by` names the conditional group rule the style rule is nested in
     (`'@supports'`, `'@media'`, …), or `None` at base scope — the third element
     the guard needs and `_css_all_rules` cannot supply.
+
+    `nesting_artefacts` is an optional OUT-parameter: a prelude skipped because it
+    carries a declaration (the CSS-nesting artefact) is appended to it, so a
+    caller can REFUSE the page rather than read a value the skipped rule would
+    have beaten — see `_unmodelled_nesting_preludes`.
 
     The walk is REPEATED here rather than widened there on purpose:
     `_css_all_rules` has exactly TWO call sites in this module, and it returns
@@ -16665,6 +16745,8 @@ def _hero_video_rules(text: str) -> list[tuple[str, str, str | None]]:
         # measurement pass against a real engine, and this direction cannot
         # ship a crop. No page carries it; the doctrine is fails-closed.
         if ";" in prelude:
+            if nesting_artefacts is not None:
+                nesting_artefacts.append(prelude)
             continue
         if not prelude or prelude.startswith("@"):
             continue
@@ -18301,18 +18383,21 @@ class TestHeroVideoFullscreenLetterboxes:
     route to the ruling; closing the script route needs the page's script
     evaluated against the hero element, which is not a static-CSS question.
 
-    ⛔ SECOND DECLARED LIMIT — CSS NESTING IS NOT FLATTENED (#15049 review 24,
-    finding 4, measured). `_hero_video_rules` is a FLAT `[^{}]+{` walk, so a
-    nested spelling — the inline block rewritten with `&:fullscreen { … }`
-    inside it — is not composed into a `#video:fullscreen` rule. A rule whose
-    prelude carries a declaration (the nesting artefact) is SKIPPED rather than
-    credited, which is why a phantom member can no longer shadow a real rule in
-    the ranking; what remains is that a nested override is not READ, so a page
-    that spells its override only that way REDs with this message rather than
-    being certified. That is the safe direction — a refusal, never a false PASS,
-    the same trade as the `media` conditionality test above — and the remedy for
-    the author is to keep the override at base scope, which is how all three
-    pages ship it.
+    ⛔ CSS NESTING IS NOT FLATTENED, AND A PAGE THAT USES IT IS REFUSED (#15049
+    review 24, finding 4, measured; the refusal is #15068's fix-lane close).
+    `_hero_video_rules` is a FLAT `[^{}]+{` walk, so a nested spelling — the
+    inline block rewritten with `&:fullscreen { … }` inside it — is not composed
+    into a `#video:fullscreen` rule. Skipping such a rule is NOT the safe
+    direction it was recorded as: when the page ALSO ships a base-scope rule, the
+    skipped rule is a later competitor at the same specificity, so the earlier
+    rule's value is credited while the browser applies the nested one. Measured:
+    a page with `#video:fullscreen { object-fit: contain }` followed by
+    `#video { object-fit: cover; &:fullscreen { object-fit: cover } }` PASSED
+    this row while Chrome resolved `cover` — a live crop certified as the
+    letterbox. So the row REFUSES a page carrying a nesting artefact
+    (`_unmodelled_nesting_preludes`), which is a refusal and never a credential.
+    The remedy for the author is to keep the override at base scope, which is how
+    all three pages ship it (measured: 0 nesting artefacts across the three).
     """
 
     def test_a_shared_prelude_is_not_one_rule_per_spelling(self):
@@ -19462,6 +19547,87 @@ class TestHeroVideoFullscreenLetterboxes:
                 "`@media (min-width: 900px)` — a conditional override leaves "
                 "the crop live wherever the condition fails.")
 
+    def test_a_nested_override_is_refused_not_credited(self, tmp_path,
+                                                     monkeypatch):
+        r"""A CSS-nesting artefact must REFUSE the page, never be skipped past.
+
+        ⛔ THIS WAS A FALSE PASS IN THE CERTIFYING ROW (#15068 fix lane,
+        MEASURED). `_hero_video_rules` skips a prelude that spans a declaration
+        (the nesting artefact), and the declared limit reasoned that "skipping
+        cannot invent coverage". It can: when the page ALSO ships a base-scope
+        rule, the skipped nested rule is a LATER competitor at the SAME
+        specificity, so the earlier rule's value is credited while the browser
+        applies the nested one. Measured on the page below, BEFORE the refusal
+        was added: the row PASSED, this reader answered
+        `{':fullscreen': ('contain', None)}`, and Chrome compiles the nested
+        `&:fullscreen { object-fit: cover }` to `#video:fullscreen` (equal
+        specificity, later source order) and paints `cover` — the live crop
+        certified as the letterbox.
+
+        Both directions are pinned: the nested page REDs naming nesting (not
+        "declares no `object-fit` rule", which is the wrong diagnosis), and the
+        SAME page with the nested override flattened away stays GREEN — so this
+        is a refusal of an unmodelled construct, not a blanket red.
+        """
+        module = sys.modules[__name__]
+        monkeypatch.setattr(module, "_relative", lambda path: str(path))
+        pair = (
+            "#video:fullscreen { object-fit: contain; background: #000 }\n"
+            "#video:-webkit-full-screen { object-fit: contain; "
+            "background: #000 }\n")
+
+        def page_with(extra: str) -> str:
+            return ("<!DOCTYPE html><html lang=\"en\"><head><style>"
+                    + pair + extra + "</style></head>"
+                    "<body><video id=\"video\" src=\"x.mp4\"></video>"
+                    "</body></html>")
+
+        nested = page_with(
+            "#video { object-fit: cover;\n"
+            "  &:fullscreen { object-fit: cover } }\n")
+        assert _unmodelled_nesting_preludes(nested), (
+            "the nesting artefact was not detected at all, so the row below "
+            "would not reach the refusal it grades.")
+        nested_path = tmp_path / "nested-override.html"
+        nested_path.write_text(nested, encoding="utf-8")
+        monkeypatch.setattr(module, "HERO_VIDEO_PAGES", [nested_path])
+        try:
+            self.test_every_hero_video_page_letterboxes_for_both_pseudo_classes()
+        except AssertionError as exc:
+            message = str(exc)
+            assert "CSS NESTING" in message, (
+                "the row refused the page for the wrong reason: a nested "
+                "override is an UNMODELLED CONSTRUCT, and the message must say "
+                f"so rather than blame a missing rule — got: {message}")
+        else:
+            raise AssertionError(
+                "the row PASSED over a page whose later nested "
+                "`&:fullscreen { object-fit: cover }` beats the base-scope "
+                "`contain` in every engine — the skipped artefact was credited "
+                "as if the crop were letterboxed.")
+
+        flat = page_with("")
+        assert flat != nested
+        assert not _unmodelled_nesting_preludes(flat), (
+            "the flattened page carries no nesting artefact, so refusing it "
+            "would be the blanket false BLOCK this row exists to prevent.")
+        flat_path = tmp_path / "flattened.html"
+        flat_path.write_text(flat, encoding="utf-8")
+        monkeypatch.setattr(module, "HERO_VIDEO_PAGES", [flat_path])
+        self.test_every_hero_video_page_letterboxes_for_both_pseudo_classes()
+        # ⛔ AND A `;` INSIDE A QUOTED SELECTOR IS NOT NESTING — it stays the
+        # declared silent skip (`_hero_video_rules` is quote-blind on purpose),
+        # because refusing a valid CSS selector would be a false BLOCK.
+        assert not _unmodelled_nesting_preludes(
+            "<style>[data-x=\"a;b\"]:fullscreen { object-fit: contain }</style>")
+        # ⛔ THE PAGE'S OWN HTML BEFORE THE FIRST RULE IS A PRELUDE TOO, and it
+        # carries `;` — a `;`-only detector refused all three real pages with
+        # their own `<!DOCTYPE html>` echoed back (measured). The DECLARATION
+        # HEAD is what separates the two, and this pins it without depending on
+        # the row: nothing here is a declaration, so nothing is flagged.
+        assert not _unmodelled_nesting_preludes(
+            '<meta a;b><style>#video { object-fit: cover }</style>')
+
     def test_every_hero_video_page_letterboxes_for_both_pseudo_classes(self):
         """Both spellings must resolve `object-fit` to `contain` at base scope.
 
@@ -19521,6 +19687,27 @@ class TestHeroVideoFullscreenLetterboxes:
                 "fullscreen override matches nothing and the 9/16 clip keeps "
                 "the inline `cover` — centre-cropped on a landscape screen, "
                 "with every other row still green.")
+            # ⛔ AN UNMODELLED CONSTRUCT IS A REFUSAL, NOT A CREDENTIAL (#15068
+            # fix lane, MEASURED). A CSS-nesting artefact is SKIPPED by the rule
+            # reader, and a skipped rule that the browser applies is exactly how
+            # this row certified a live crop: `#video:fullscreen { object-fit:
+            # contain }` + a later nested `#video { &:fullscreen { object-fit:
+            # cover } }` read `contain` and PASSED while Chrome painted `cover`.
+            # Ask this BEFORE the rule questions, because "declares no `object-fit`
+            # rule" is the wrong diagnosis for a page that spells its override by
+            # nesting — the defect is the unmodelled construct, not a missing
+            # rule. `[data-x="a;b"]` is not flagged: its `;` is inside a quoted
+            # selector and stays the declared silent skip.
+            nested = _unmodelled_nesting_preludes(css)
+            assert not nested, (
+                f"{name} uses CSS NESTING, which this guard cannot flatten: a "
+                f"rule whose prelude spans a declaration ({nested[0]!r}) is "
+                "skipped, so a value read from another rule can be the OPPOSITE "
+                "of what the browser applies — a nested `&:fullscreen { "
+                "object-fit: cover }` after a base-scope `contain` paints the "
+                "crop while this row credits the letterbox. Flatten the override "
+                "to base scope (`#video:fullscreen { … }`) so the guard can read "
+                "it; refusing rather than guessing is the whole doctrine here.")
             found = _fullscreen_object_fit_declarations(css)
             missing = [p for p in FULLSCREEN_PSEUDO_CLASSES if p not in found]
             assert not missing, (
