@@ -2088,6 +2088,45 @@ def test_the_marker_lands_inside_a_SINGLE_LINE_document(tmp_path) -> None:
         f"than on the mechanism (round 6): {document!r}")
 
 
+def test_the_deploy_refuses_a_marker_anchor_after_the_document_close(
+    tmp_path,
+) -> None:
+    """⛔ ROUND 8, DRIVEN: a prose `</body>` after `</html>` must not be silent.
+
+    The anchor is located by its LAST `</body>`, which is correct for a
+    well-formed document. The comment beside it USED to claim that a document
+    mentioning the literal in prose after the real close made "every deploy red —
+    that direction is loud, not silent". Measured: neither. With one prose
+    `</body>` after `</html>` the marker landed past the closing `</html>`, the
+    step's own `grep -qF` found it, the poll found it, and the deploy was GREEN —
+    with the marker in exactly the position a re-serialising or
+    trailing-content-trimming transform drops first, i.e. the silent permanent red
+    the round-5 fix exists to prevent.
+
+    The step now asserts that the LAST `</body>` precedes the LAST `</html>` and
+    refuses otherwise. This row drives that refusal; deleting the guard puts the
+    marker back outside the document and reds here.
+    """
+    prose_body_after_close = (
+        '<!doctype html><html><body data-page="product"><p>x</p></body></html>'
+        "\n</body>\n"
+    )
+    rc, out, stage, _site = _run_deploy(
+        tmp_path, product_document=prose_body_after_close)
+    assert rc != 0, (
+        "the shipped deploy step certified a document whose last `</body>` sits "
+        "AFTER `</html>` — the marker then lands outside the document, where a "
+        "transform drops it and every deploy reds LATER with no clue why: "
+        f"\n{out}")
+    assert "OUTSIDE" in out and "after the last </html>" in out, (
+        "the refusal did not say the marker would land outside the document, so "
+        f"an operator cannot act on it: {out[-600:]!r}")
+    document = (stage / "product.html").read_text(encoding="utf-8")
+    assert "<!-- deploy-sha:" not in document, (
+        "the marker was written into a document the step then refused — the "
+        f"staged tree is not the one the guard rejected: {document!r}")
+
+
 def test_the_deploy_refuses_to_upload_without_a_commit_sha(tmp_path) -> None:
     """A missing `GITHUB_SHA` must fail the DEPLOY, not the poll 10 minutes later.
 

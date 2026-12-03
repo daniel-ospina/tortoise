@@ -271,9 +271,8 @@ jobs:
           # by its LAST occurrence — correct for a document whose only `</body>` is
           # the real one, which `website/product.html` is (measured: exactly one).
           # It is NOT correct for a document that mentions the literal in prose
-          # AFTER the real close: the marker then lands outside the body (measured
-          # round 7) and every deploy reds. That direction is loud, not silent, and
-          # the `grep -b`/`tail -n 1` pins hold the behaviour still.
+          # AFTER the real close, so the anchor is CHECKED against the document's
+          # own end rather than trusted — see the `HTML_AT` guard below.
           # ⛔ BYTE-OFFSET, NOT LINE-GRANULAR (review round 6, measured). This
           # used to be an `awk` line table that emitted the marker at the START
           # of the `</body>` line, so a SINGLE-LINE document put the marker at
@@ -286,6 +285,20 @@ jobs:
           BODY_AT=$(grep -bo '</body>' "$STAGE/product.html" | tail -n 1 | cut -d: -f1 || true)
           if [ -z "$BODY_AT" ]; then
             echo "::error::the #14965 deploy-sha marker could not be inserted — $STAGE/product.html has no readable </body>, so the marker would land outside the document, where a transform drops it and the poll waits for a marker no upload carries"; exit 1
+          fi
+          # ⛔ AND THE ANCHOR MUST BE INSIDE THE DOCUMENT (review round 8, measured).
+          # The block above used to say a prose `</body>` AFTER the real close made
+          # "every deploy red, that direction is loud, not silent". Measured: it is
+          # neither. With one prose `</body>` after `</html>` the marker landed at
+          # byte 96, past the closing `</html>` at byte 78, the check below found it,
+          # the poll found it, and the deploy was GREEN — with the marker in exactly
+          # the position a re-serialising or trailing-content-trimming transform
+          # drops first. Locating the anchor by its LAST occurrence is still right
+          # for a well-formed document; what was missing is the assertion that the
+          # LAST `</body>` precedes the LAST `</html>`. Refuse rather than trust.
+          HTML_AT=$(grep -bo '</html>' "$STAGE/product.html" | tail -n 1 | cut -d: -f1 || true)
+          if [ -n "$HTML_AT" ] && [ "$BODY_AT" -gt "$HTML_AT" ]; then
+            echo "::error::the #14965 deploy-sha marker would land OUTSIDE $STAGE/product.html — its last </body> is at byte $BODY_AT, after the last </html> at byte $HTML_AT, so the marker would sit past the document close where a transform drops it; fix the document or its anchor"; exit 1
           fi
           {
             head -c "$BODY_AT" "$STAGE/product.html"

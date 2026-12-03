@@ -3335,12 +3335,22 @@ def _poll_echo_lines(body: str) -> list[str]:
     captured and therefore still has to be declared in the pinned set — the fix
     removes the blind spot, not the discipline.
 
-    Out of scope, declared rather than overlooked: a `printf` line is a different
-    construct and is not enumerated here; no step in this workflow uses one.
+    ⛔ THE KEY IS THE VERB AND THE QUOTING CANNOT HIDE A LINE EITHER (#15046
+    review round 8, measured). Keying on `'echo "'` meant a concluding line written
+    as `echo '…'` was invisible to the set equality AND to the forbidden-string
+    scans beside it: measured, appending
+    `echo 'generation live but this commit is not yet served'` left the static pin
+    and all six driven poll rows green. A spelling nobody uses TODAY is exactly the
+    blind spot a CLOSED-SET pin exists to remove.
+
+    `printf` stays OUT of the set on purpose (round 9: no step here uses one, and
+    enumerating a construct the step does not contain weakens nothing), which is
+    safe ONLY because the scans that matter now read `poll_code` rather than this
+    filtered list — a `printf '…not yet served…'` reds there.
     """
     return [
         line.strip() for line in body.splitlines()
-        if " ".join(line.split()).startswith('echo "')
+        if re.match(r'echo\b', " ".join(line.split()))
     ]
 
 
@@ -5057,6 +5067,16 @@ class TestProductRootMarkerContract:
         # $SHA_STATE"` below the progress line left `pytest -k poll` at 6 passed.
         # Enumerating the set is what makes "only observed state is printed" a
         # property of the STEP rather than of the lines someone remembered to pin.
+        # ⛔ THE KEY IS THE VERB, AND THE SCANS READ `poll_code` (review round 8,
+        # measured). `_poll_echo_lines` normalised SPACING but still required a
+        # double quote (`'echo "'` in its key, and `printf` explicitly out of
+        # scope), so a concluding line written in another SPELLING —
+        # `echo '…'`, `printf '…'`, `echo $MSG` — was invisible to this set equality
+        # AND to the two scans below it: measured, adding
+        # `echo 'generation live but this commit is not yet served'` left the static
+        # pin and all six driven poll rows GREEN. The helper now keys on the COMMAND
+        # (`echo`/`printf`), and the two scans read `poll_code` itself rather than the
+        # filtered list, so no quoting choice evades either.
         echoes = _poll_echo_lines(poll_code)
         assert sorted(echoes) == sorted([
             'echo "::warning::company hop live, but the tortoise host answered '
@@ -5080,7 +5100,7 @@ class TestProductRootMarkerContract:
             "be added here deliberately, with what it observes named. Round 7 "
             "measured a second concluding `echo` appended after the pinned progress "
             "line staying green — a line-level pin cannot see a new line.")
-        assert not any("not yet served" in ln for ln in echoes), (
+        assert "not yet served" not in poll_code, (
             "a line in the poll states the conclusion 'not yet served' instead of "
             "the observed state — on a `/tortoise` 503 or a connect failure it then "
             "names the commit half the miss without having read a document "
@@ -5089,7 +5109,7 @@ class TestProductRootMarkerContract:
         # retry tail labelled it `deploy-sha:'$D'`, so `grep deploy-sha` on a run's
         # log yields `deploy-sha:'503'` — a wrong name for the one value an
         # operator greps for when the wait fails.
-        assert not any("deploy-sha:'$D'" in ln for ln in echoes), (
+        assert "deploy-sha:'$D'" not in poll_code, (
             "the poll's retry tail labels `$D` (an HTTP status) as `deploy-sha` — "
             "an operator grepping the run for the deploy sha then gets "
             "`deploy-sha:'503'` (review round 7, measured). Name it for what it is.")
