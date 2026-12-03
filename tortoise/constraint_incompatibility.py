@@ -1654,14 +1654,22 @@ _SHARE = re.compile(
     #         base -> FIRES (99.4 + 5 = 104.4 > 100, a REAL over-allocation)
     #         this branch -> None            # the real conflict recorded NOWHERE
     #
-    # `(?<!\.)` is the fix and it is deliberately NARROW — the stop run only. A dot that is
-    # itself the END of a stop run cannot be a decimal point; every other position is left
-    # exactly as this PR decided it. ⛔ THAT INCLUDES A DOT ATTACHED TO A WORD: `takes.50%`
-    # reads as **0.50 %**, which is a RECORDED DECISION of this change (an #14978 test pinned
-    # the opposite and was corrected, see the PR body) and is pinned by
-    # `test_a_punctuation_neighbour_does_not_hide_a_share`. Widening this lookbehind to
-    # `[\w.]` reverses that decision, and the full suite catches it — measured, that is how
-    # this arm was cut back.
+    # `(?<!\.)` is the fix and it is deliberately NARROW: it refuses a leading dot only where
+    # the character before it is another dot, i.e. the LAST dot of a stop run. `_is_boundary`
+    # states the same rule in its own words — "An ELLIPSIS is one mark, not three boundaries" —
+    # and an ellipsis is certainly not a decimal point.
+    # ⛔ THE GUARD IS NOT WIDENED TO `[\w.]`, AND THAT IS A RECORDED DECISION OF THIS CHANGE,
+    # NOT AN OVERSIGHT. `takes.50%` reads **0.50 %**, because this PR deliberately CORRECTED an
+    # #14978 test that had pinned 50 % (see the PR body). Measured: widening the lookbehind to
+    # `[\w.]` reverses that and reddens the full suite; that is how this arm was cut back once.
+    # ⚠️ STATED RESIDUAL, in the wrong-number direction, recorded so the next lane does not
+    # re-derive it: a WORD-ATTACHED dot is read as a decimal point, so a sentence stop whose
+    # space was lost after a bare noun types the following whole number as a fraction —
+    #   "…30% of the budget.20% of the budget is unallocated."   base `de39a8bba55` -> 20
+    #                                                           this branch        -> 1/5
+    # That spelling and `takes.50%` are the SAME question, and it is settled in one place: the
+    # recorded decision above. Reversing it is a REOPEN of that decision, not a bug fix, and it
+    # must be argued in its own home rather than done here by widening a lookbehind.
     r"(?<!\d)(?<!\d[.,])(?P<leaddot>(?<!\.)\.(?=\d))?(?P<num>\d{1,19}(?:[.,]\d{1,19})?)\s*"
     r"(?:%|percent\b|per\s?cent\b)"
     r"(?:\s+of\s+(?:the\s+|our\s+|this\s+|that\s+)?"
