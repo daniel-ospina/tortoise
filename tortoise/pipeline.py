@@ -488,7 +488,7 @@ def apply_stage_fold(cur: dict, pipeline_key: str, decl: dict | None,
     cur_id = cur.get("stageId")
     cur_key = cur.get("pipelineKey")
     if cur_id:
-        if cur_key and cur_key != pipeline_key:
+        if cur_key and not _same_kind(cur_key, pipeline_key):
             # A stage id from ANOTHER pipeline must not be read as this one's
             # current stage: silently skipping the guards is the resurrection
             # vector `advance_stage` refuses as a cross-pipeline move.
@@ -1032,6 +1032,75 @@ def _binds_core_work_item(cur: dict, pipeline_key: str) -> bool:
             and cur.get("pipelineKey") == CORE_WORK_ITEM_PIPELINE_KEY)
 
 
+def _same_kind(a: object, b: object) -> bool:
+    """Are ``a`` and ``b`` the SAME kind under the engine's own alias rule?
+
+    A core kind is stored BARE (``goal``) and the engine also spells it
+    ``core:goal`` — ``pack_registry.expand_kind`` declares the two forms ONE
+    kind (``CORE_ALIASED_KINDS``, #11000), which is why the extraction gate and
+    the write doors accept either. The kind BINDING must agree, or a pipeline
+    declared for a core kind is unreachable by the verb that can reopen it:
+    ``advance_stage(<goal>, 'core:goal', …, reopen=True)`` would compare
+    ``'goal' != 'core:goal'`` and raise, leaving a terminal stage on a core kind
+    with no documented way back — the same class of defect
+    :func:`_binds_core_work_item` documents for the built-in folds (#11824 S0
+    review P2, #11927).
+
+    ⛔ THE ALIAS IS ONLY ``core:``, and stripping it on BOTH sides is safe: a
+    pack kind keeps its namespace (``acme:widget`` vs ``core:widget`` strip to
+    ``acme:widget`` vs ``widget`` — still different), so this can never let one
+    pack's pipeline bind another's kind. It is deliberately local rather than an
+    import of ``pack_registry.expand_kind``: ``status_folds`` imports THIS
+    module, and this module must stay free of that direction.
+    """
+    if not isinstance(a, str) or not isinstance(b, str):
+        return False
+    if a == b:
+        return True
+    # Only ONE side may carry the prefix, and the other must be BARE — a pack
+    # kind is namespaced (`acme:widget`), so it can never match a core spelling
+    # of the same bare name. (`core:widget` for a bare pack kind resolves no
+    # declaration and is refused a step later by "no pipeline is configured",
+    # but the alias itself does not admit it.)
+    prefix = "core:"
+    for prefixed, bare in ((a, b), (b, a)):
+        if prefixed.startswith(prefix) and bare and ":" not in bare:
+            return prefixed[len(prefix):] == bare
+    return False
+
+
+def _core_declared_pipeline(pipeline_key: str) -> dict | None:
+    """The CORE-OWNED pipeline declared for ``pipeline_key``, or ``None``.
+
+    #11927 makes a core kind able to declare a state surface, and a ``pipeline``
+    on that surface has no pack to resolve it through —
+    ``declared_pipeline_for`` reads ``registry.packs`` and would answer ``None``
+    for every core kind. Without this lookup a core-declared pipeline would be
+    writable by a fold (which passes the declaration explicitly from the index)
+    and UNREACHABLE by ``advance_stage``, i.e. exactly the no-route-back shape
+    :func:`_binds_core_work_item` was written to close.
+
+    The import is function-local because ``status_folds`` imports this module at
+    module level (it re-exports ``CORE_WORK_ITEM_PIPELINE``); a module-level
+    import here would close the cycle. ``pipeline_key`` is either
+    ``core:<kind>`` or the bare ``<kind>`` — both spellings resolve to the one
+    declaration, and the bare form is the one a caller is most likely to type.
+    """
+    if not isinstance(pipeline_key, str) or not pipeline_key:
+        return None
+    try:
+        from tortoise.status_folds import CORE_KIND_STATE_DECLS
+    except Exception:  # pragma: no cover - import-cycle guard, never expected
+        return None
+    kind = pipeline_key[len("core:"):] if pipeline_key.startswith("core:") \
+        else pipeline_key
+    spec = CORE_KIND_STATE_DECLS.get(kind)
+    if not isinstance(spec, dict):
+        return None
+    decl = spec.get("pipeline")
+    return decl if isinstance(decl, dict) else None
+
+
 def advance_stage(sdk, object_ref: str, pipeline_key: str, stage_ref: str, *,
 
                   at: str | None = None, source: str = "", reopen: bool = False,
@@ -1099,7 +1168,8 @@ def advance_stage(sdk, object_ref: str, pipeline_key: str, stage_ref: str, *,
         raise ValueError(
             f"{object_ref!r} carries no namespaced objectKind, so no pipeline "
             f"can be bound to it (refusing {pipeline_key!r})")
-    if kind != pipeline_key and not _binds_core_work_item(cur, pipeline_key):
+    if not _same_kind(kind, pipeline_key) and not _binds_core_work_item(
+            cur, pipeline_key):
         raise ValueError(
             f"pipeline {pipeline_key!r} does not apply to {object_ref!r}: its "
             f"kind is {kind!r} (a pipeline keys on the namespaced kind)")
@@ -1114,6 +1184,12 @@ def advance_stage(sdk, object_ref: str, pipeline_key: str, stage_ref: str, *,
     # on write, or renamed its stages, keeps that declaration.
     if declared is None and pipeline_key == CORE_WORK_ITEM_PIPELINE_KEY:
         declared = CORE_WORK_ITEM_PIPELINE
+    # #11927: a CORE-OWNED declaration is the one case no registry can answer —
+    # `declared_pipeline_for` reads `registry.packs`, and a core kind has no
+    # pack. Read AFTER the built-in default so the connector pipeline keeps
+    # winning for `core:workitem` (it is not in the core table).
+    if declared is None:
+        declared = _core_declared_pipeline(pipeline_key)
 
     pipe = effective_pipeline(graph, pipeline_key, declared=declared)
     if not pipe.stages:
@@ -1142,7 +1218,7 @@ def advance_stage(sdk, object_ref: str, pipeline_key: str, stage_ref: str, *,
         return StageMove(applied=False, reason="unknown-stage", pending=raw)
 
     cur_key = cur.get("pipelineKey")
-    if cur.get("stageId") and cur_key and cur_key != pipeline_key:
+    if cur.get("stageId") and cur_key and not _same_kind(cur_key, pipeline_key):
         # Reached only for an Object whose kind could not bind it: a stage id
         # from another pipeline must not be read as this one's current stage,
         # and silently skipping the guards is the resurrection vector.
@@ -1151,7 +1227,7 @@ def advance_stage(sdk, object_ref: str, pipeline_key: str, stage_ref: str, *,
             f"{pipeline_key!r}; a cross-pipeline move cannot be guarded")
     cur_stage = None
     if cur.get("stageId"):
-        if cur_key == pipeline_key:
+        if _same_kind(cur_key, pipeline_key):
             cur_stage = pipe.by_id(cur["stageId"])
         if cur_stage is None:
             # FAIL CLOSED. An unresolvable current stage (declaration drift:

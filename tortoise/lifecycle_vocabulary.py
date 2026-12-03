@@ -97,6 +97,56 @@ LIFECYCLE_STATUS_SYNONYMS: dict[str, str] = {
     "retracted": "deprecated",
 }
 
+#: THE TWO ENDINGS, and the only two words in the closed set that ``status``
+#: cannot come back from. Design §3's table says so for both: ``deprecated`` —
+#: *"Final"*, and ``superseded`` — *"Final, with one measured exception: an
+#: Object/Subject un-supersede is admitted when the write clears every
+#: lifecycle carrier (``sdk.py:49564-49591``, #12786)"*, and that exception is
+#: a property of a **verb** that writes the carriers. Anything that writes the
+#: word WITHOUT a verb — a pack-declared ``folds[]`` target writing raw Cypher
+#: (``projection/entities.py``'s ``SET o.status = $status``) — can therefore
+#: never clear it.
+#:
+#: This constant exists so the ending question has ONE home. The fold validator
+#: (``status_folds.validate_status_decl``, #11927) is its first consumer; a
+#: second caller that re-spelled ``{"deprecated", "superseded"}`` would be a
+#: second answer free to disagree with this one, which is the class of drift
+#: ``docs/ONTOLOGY.md`` §4.7's window discussion keeps re-recording.
+LIFECYCLE_ENDING_WORDS: frozenset[str] = frozenset({"deprecated", "superseded"})
+
+#: The retired word that named an ENDING without saying which one. It is not a
+#: word a writer may mint (``read_caller_status`` refuses it — design §3.2), but
+#: a stored row may still carry it and every reader treats it as ended, so
+#: anything that MINTS a status word has to treat it as an ending too.
+RETIRED_STATUS_WORD: str = "outdated"
+
+
+def is_lifecycle_ending(word: object) -> bool:
+    """Is ``word`` an ENDING — under any spelling the write door maps to one?
+
+    Three shapes, and each is already a decision elsewhere, so this function is
+    a *reader* of them rather than a fourth list:
+
+    * the two words of :data:`LIFECYCLE_ENDING_WORDS`;
+    * a DECLARED SYNONYM of one (:data:`LIFECYCLE_STATUS_SYNONYMS` —
+      ``archived`` / ``retracted`` both mean ``deprecated``), because a raw write
+      of a synonym lands on a row every reader treats as ended;
+    * :data:`RETIRED_STATUS_WORD` (``outdated``), which names one of the two
+      endings and is refused at the write door for exactly that reason — a row
+      carrying it is read as ended, so minting it is minting an ending.
+
+    Case and surrounding whitespace are normalised, the same way the write door
+    normalises them: ``' Deprecated '`` is the word, not a different one.
+    """
+    if not isinstance(word, str):
+        return False
+    normalised = word.strip().lower()
+    if normalised in LIFECYCLE_ENDING_WORDS:
+        return True
+    if normalised in LIFECYCLE_STATUS_SYNONYMS:
+        return True
+    return normalised == RETIRED_STATUS_WORD
+
 #: A **position** word is a stage, not a lifecycle state (design §3.2). Each
 #: carries its OWN repair, because each names a different place in the pipeline:
 #: the refusal is only performable if it says which place (§4.1 — the slot is
@@ -143,7 +193,8 @@ _POSITION_WORD_REPAIRS: dict[str, str] = {
 #: between two of the four (design §3.2: *"the past name of the Point 'no longer
 #: counts' mechanism"*). Refused, never normalised — see ``read_caller_status``.
 _OUTDATED_REPAIR = (
-    "`outdated` is retired and names TWO different lifecycle words — it says "
+    f"`{RETIRED_STATUS_WORD}` is retired and names TWO different lifecycle "
+    "words — it says "
     "the record ENDED without saying whether anything replaced it. Resubmit as "
     "`deprecated` (nothing replaced it — `archived` is its synonym) or "
     "`superseded` (name the successor in `supersededBy`; a Point names it with "

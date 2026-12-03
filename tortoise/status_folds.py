@@ -68,6 +68,7 @@ from __future__ import annotations
 import logging
 from typing import NamedTuple
 
+from .lifecycle_vocabulary import is_lifecycle_ending
 from .pipeline import (
     CORE_WORK_ITEM_PIPELINE as _CORE_WORK_ITEM_PIPELINE,
 )
@@ -205,6 +206,96 @@ class FoldTarget(NamedTuple):
         return self.target if self.axis == FOLD_AXIS_STAGE else None
 
 
+#: #11927 — the namespace a CORE-OWNED declaration compiles under.
+#:
+#: A pack kind is stored as ``ns:kind`` and a core kind is stored BARE
+#: (``goal``, ``WorkItem``). ``core:`` is the spelling the rest of the engine
+#: already declares to be the SAME kind as the bare one —
+#: ``pack_registry.expand_kind`` (*"the bare and `core:` forms of a core kind
+#: are ONE kind"*), and ``PackRegistry._CORE_ANY_FORM`` unions
+#: ``{f"core:{k}"} | CORE_KINDS`` for exactly that reason. Declaring a core
+#: kind's state surface under ``core:<kind>`` therefore needs no new dispatch
+#: rule: :meth:`StatusFoldIndex.kind_forms_for` already returns BOTH spellings,
+#: so a fold target of ``core:goal`` binds a ``goal`` Object and
+#: ``owns_state("goal")`` answers from the bare form.
+CORE_STATE_NAMESPACE = "core"
+
+#: #11927 — CORE-OWNED state declarations: ``{core kind: kindDef spec}``.
+#:
+#: WHY THIS EXISTS. A pack may not declare a core kind (``pack_registry``:
+#: ``objectKinds`` refuses a canonical kind, *"core owns it"*), so the pack
+#: ``kindDefs`` route cannot give ``goal`` / ``target`` / ``indicator`` a state
+#: surface at all: :func:`validate_status_decl` refuses one, correctly, because
+#: the fold would dispatch on ``acme:goal`` — a kind that does not exist. The
+#: consequence was that **a core kind could not declare a change→state effect**
+#: by construction (#11927), which is the gap this table closes: the declaration
+#: is owned by whatever owns the kind, and for a core kind that is CORE.
+#:
+#: The spec is the SAME shape a pack's ``kindDefs[<kind>]`` carries —
+#: ``statuses`` (the legacy/compat lifecycle axis), ``pipeline`` (the position
+#: axis, the migrated one), and ``folds`` targeting a stage or a status. One
+#: compile path serves both (``_compile_state_surface``), so a core declaration
+#: and a pack declaration cannot drift in what they mean.
+#:
+#: ⚠️ EMPTY IS THE SHIPPED STATE, and not an oversight: *which* stages a core
+#: kind's default pipeline ships with is, by design, *"a declaration to fill
+#: in, not a design question"* (``docs/plans/2026-11-15-state-lifecycle-and-
+#: pipelines.md`` §9), and the kind that needs one first (``indicator``) is
+#: epic #11934's step 1 — it is not a core kind yet. So this slice lands the
+#: SURFACE and proves it end to end; adding a declaration is one dict entry,
+#: and the tests drive it through this table rather than a private seam.
+#:
+#: ⛔ A fold in this table moves POSITION or promotes (``draft``/``live``). It
+#: may never target a lifecycle ENDING — see :func:`validate_status_decl`.
+CORE_KIND_STATE_DECLS: dict[str, dict] = {}
+
+
+def _spec_statuses(spec) -> list:
+    """A kind spec's ``statuses`` list, or ``[]`` when absent/ill-typed."""
+    if not isinstance(spec, dict):
+        return []
+    value = spec.get("statuses")
+    return list(value) if isinstance(value, list) else []
+
+
+def _spec_pipeline(spec) -> dict | None:
+    """A kind spec's ``pipeline`` declaration, or ``None``.
+
+    Shape is validated by ``pipeline.validate_pipeline_decl`` (the ONE home of
+    the stage model); this reader degrades to ``None`` so a half-loaded registry
+    can never raise on the projection hot path.
+    """
+    if not isinstance(spec, dict):
+        return None
+    decl = spec.get("pipeline")
+    return decl if isinstance(decl, dict) else None
+
+
+def _spec_folds(spec) -> list:
+    """A kind spec's ``folds`` list, or ``[]`` when absent/ill-typed."""
+    if not isinstance(spec, dict):
+        return []
+    value = spec.get("folds")
+    return list(value) if isinstance(value, list) else []
+
+
+def _spec_declares_state(spec) -> bool:
+    """Does this kind spec declare a state surface of its OWN (either axis)?
+
+    The one question contract 2 asks (*"a kind that declares a lifecycle OWNS
+    its state"*), answered from a SPEC rather than a pack so the CORE-owned
+    table (#11927) and a pack kindDef cannot disagree about what "declares a
+    state surface" means.
+    """
+    return bool(_spec_statuses(spec)) or _spec_pipeline(spec) is not None
+
+
+def _kind_spec(pack, kind: str):
+    """The pack's raw ``kindDefs[<kind>]`` mapping, or ``None``."""
+    kd = pack.kind_defs.get(kind)
+    return kd if isinstance(kd, dict) else None
+
+
 def _declared_statuses(pack, kind: str) -> list:
     """The kind's declared ``statuses`` list, or ``[]`` when absent/ill-typed.
 
@@ -219,25 +310,12 @@ def _declared_statuses(pack, kind: str) -> list:
     migrated kind fall back to the connector fold, which is the collision
     contract 2 exists to prevent.
     """
-    kd = pack.kind_defs.get(kind)
-    if not isinstance(kd, dict):
-        return []
-    value = kd.get("statuses")
-    return list(value) if isinstance(value, list) else []
+    return _spec_statuses(_kind_spec(pack, kind))
 
 
 def _declared_pipeline(pack, kind: str) -> dict | None:
-    """The kind's declared ``pipeline`` (``kindDefs[<kind>].pipeline``), else None.
-
-    Shape is validated by ``pipeline.validate_pipeline_decl`` (the ONE home of
-    the stage model); this reader degrades to ``None`` so a half-loaded registry
-    can never raise on the projection hot path.
-    """
-    kd = pack.kind_defs.get(kind)
-    if not isinstance(kd, dict):
-        return None
-    decl = kd.get("pipeline")
-    return decl if isinstance(decl, dict) else None
+    """The kind's declared ``pipeline`` (``kindDefs[<kind>].pipeline``), else None."""
+    return _spec_pipeline(_kind_spec(pack, kind))
 
 
 def _declares_state(pack, kind: str) -> bool:
@@ -248,16 +326,12 @@ def _declares_state(pack, kind: str) -> bool:
     one that keeps the built-in connector fold away from it. #11824 S0 moved a
     pack's words from the first axis to the second without changing the answer.
     """
-    return bool(_declared_statuses(pack, kind)) or \
-        _declared_pipeline(pack, kind) is not None
+    return _spec_declares_state(_kind_spec(pack, kind))
 
 
 def _declared_folds(pack, kind: str) -> list:
-    kd = pack.kind_defs.get(kind)
-    if not isinstance(kd, dict):
-        return []
-    value = kd.get("folds")
-    return list(value) if isinstance(value, list) else []
+    """The kind's declared ``folds`` list, or ``[]`` when absent/ill-typed."""
+    return _spec_folds(_kind_spec(pack, kind))
 
 
 def validate_status_decl(
@@ -525,6 +599,54 @@ def validate_status_decl(
                         f"kindDefs '{kind}': folds[{i}] 'status' must be a "
                         f"non-empty string"
                     )
+                elif is_lifecycle_ending(status):
+                    # ── #11927: A FOLD MAY NEVER WRITE A LIFECYCLE ENDING ──
+                    #
+                    # The ending words are FINAL. `deprecated` has no successor
+                    # to clear, and `superseded` comes back only through a verb
+                    # that clears every lifecycle carrier (an Object/Subject
+                    # carve-out, #12786) — a fold supplies neither: the live
+                    # arm writes `SET o.status = $status` in raw Cypher
+                    # (`projection/entities.py::_fold_object_status`) and the
+                    # replay arm never asks the write door, so a folded ending
+                    # is an ending NO VERB CAN LIFT. The same reasoning is
+                    # already recorded for the two built-in closing folds
+                    # (`BUILTIN_CONNECTOR_FOLDS`: *"the two CLOSING folds target
+                    # a **terminal stage** and never a lifecycle ending"*,
+                    # design §8) — but it was enforced only by the built-ins
+                    # having been written that way, not by the validator. A pack
+                    # could declare `folds: [{event: x, status: deprecated}]`,
+                    # validate clean, and permanently retire every Object of
+                    # that kind on the first such event.
+                    #
+                    # ⛔ THE REPAIR IS WRITABLE (AX §5), and that is what makes
+                    # this a refusal rather than a dead end: fold the ending as
+                    # the kind's TERMINAL STAGE, which `advance_stage(...,
+                    # reopen=True)` clears — the door `github.issue.reopened`
+                    # already uses.
+                    if pipeline_present:
+                        repair = (
+                            "fold the ending as a TERMINAL STAGE instead — '"
+                            f"stage': {{...}} naming one of "
+                            f"({', '.join(declared_stage_ids) or 'none declared'})"
+                            ", which `advance_stage(..., reopen=True)` clears"
+                        )
+                    else:
+                        repair = (
+                            "declare a 'pipeline:' on the kind with a "
+                            "`terminal`-slot stage and fold THAT ('stage': "
+                            "<id>) — a terminal stage is reversible "
+                            "(`advance_stage(..., reopen=True)`), a "
+                            "lifecycle ending is not"
+                        )
+                    errors.append(
+                        f"kindDefs '{kind}': folds[{i}] 'status' {status!r} is "
+                        f"a LIFECYCLE ENDING (deprecated / superseded, the "
+                        f"retired spelling 'outdated', or a synonym of one) — "
+                        f"an ending is final, so a fold cannot write it: no "
+                        f"verb clears a folded ending, while a fold is an "
+                        f"automatic write nothing has to agree to. {repair}"
+                    )
                 elif not (isinstance(statuses, list) and all(
                         isinstance(v, str) for v in statuses)):
                     # ── #11824 S0, and this arm is the whole reason it exists ──
@@ -570,6 +692,64 @@ def validate_status_decl(
                         f"not in the kind's declared statuses "
                         f"({', '.join(statuses)})"
                     )
+    return errors, warnings
+
+
+def validate_core_state_decls(
+    decls,
+    *,
+    declared_object_kinds: set[str],
+    declared_event_kinds: set[str],
+    namespace: str = CORE_STATE_NAMESPACE,
+) -> tuple[list[str], list[str]]:
+    """Validate the CORE-OWNED declaration table (#11927).
+
+    Returns ``(errors, warnings)`` over every entry, each message naming the
+    kind — the caller decides where to route them (the shipped caller is
+    ``pack_registry.validate_core_kind_state_decls``, whose empty-error answer
+    is the gate a test asserts).
+
+    The validation itself is :func:`validate_status_decl` — the SAME one home a
+    pack's kindDef goes through, with the two vocabularies swapped for the
+    core-owned ones. That is not a convenience: "a fold target must be declared
+    where the kind declares it" and "a fold never writes a lifecycle ending"
+    are properties of the DECLARATION, not of who owns it, and a second
+    validator is exactly how the two would come to disagree.
+
+    ``declared_object_kinds`` is the CORE object-kind vocabulary (the caller
+    passes ``pack_registry.CANONICAL_OBJECT_KINDS``, which this module cannot
+    import — ``pack_registry`` imports IT). Passing it makes
+    :func:`validate_status_decl`'s ownership rule the RIGHT question for this
+    table: *does core own this kind?* A core declaration naming a pack kind
+    (``tranche``) is refused, exactly as a pack declaration naming a core kind
+    is.
+
+    ``declared_event_kinds`` is the core event vocabulary. A core declaration
+    therefore resolves against CORE events (``review``, ``deployment``,
+    ``humanApproval``, …); the connector vocabulary (``github.issue.closed``,
+    ``pm:cardCompleted``) is not core-owned and is reached through the built-in
+    compatibility folds instead — a deliberate bound, stated rather than
+    discovered.
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+    if not isinstance(decls, dict):
+        return ([f"core state declarations must be a map of kind -> spec "
+                 f"(got {type(decls).__name__})"], warnings)
+    for kind, spec in decls.items():
+        if not isinstance(spec, dict):
+            errors.append(
+                f"core state declaration '{kind}' must be a map with "
+                f"'statuses' / 'pipeline' / 'folds'")
+            continue
+        kind_errors, kind_warnings = validate_status_decl(
+            kind if isinstance(kind, str) else str(kind), spec,
+            namespace=namespace,
+            declared_event_kinds=declared_event_kinds,
+            declared_object_kinds=declared_object_kinds,
+        )
+        errors.extend(f"core: {m}" for m in kind_errors)
+        warnings.extend(f"core: {m}" for m in kind_warnings)
     return errors, warnings
 
 
@@ -685,8 +865,58 @@ class StatusFoldIndex:
         return forms
 
 
-def build_status_fold_index(packs) -> StatusFoldIndex:
-    """Compile the fold index from ``{namespace: PackManifest}``.
+def _compile_state_surface(
+    *, namespaced: str, bare: str, spec, ns_for_events: str,
+    statuses_by_kind: dict, pipelines_by_kind: dict,
+    by_event: dict, kind_forms: set,
+) -> None:
+    """Compile ONE kind's declared state surface into the index parts.
+
+    THE ONE compile path. A pack kindDef and a CORE-owned declaration (#11927)
+    differ only in WHERE the spec came from and WHAT the namespace is; the
+    meaning of ``statuses`` / ``pipeline`` / ``folds`` must not be able to
+    differ between them, so this is a function rather than a loop body copied
+    into two loops.
+
+    ``namespaced`` is the dispatch key the fold targets are bound to
+    (``venture:tranche`` / ``core:goal``), ``bare`` is the spelling a stored
+    ``objectKind`` may carry (``tranche`` / ``goal``), and ``ns_for_events`` is
+    the namespace a fold's event must belong to — the declaring pack's own, or
+    ``core``.
+    """
+    statuses = _spec_statuses(spec)
+    if statuses:
+        statuses_by_kind[namespaced] = tuple(statuses)
+    pipeline_decl = _spec_pipeline(spec)
+    if pipeline_decl is not None:
+        pipelines_by_kind[namespaced] = pipeline_decl
+    # The built-in fold's `$declared` guard reads these, and the write
+    # gate stores the kind verbatim — so BOTH the namespaced and the
+    # bare spelling are registered, case-folded, or a bare-spelled
+    # Object inherits the connector fold it declared away (the
+    # #2729 review P2).
+    kind_forms.add(namespaced.lower())
+    kind_forms.add(str(bare).lower())
+    for fold in _spec_folds(spec):
+        if not isinstance(fold, dict):
+            continue
+        event = fold.get("event")
+        if not isinstance(event, str):
+            continue
+        target = _fold_target(namespaced, fold)
+        if target is None:
+            continue
+        local = event.partition(":")[2] or event
+        # Index under the namespaced AND the bare spellings — the two
+        # forms the write gate admits (`extractor_v2._event_kind_forms`)
+        # and the form the extraction commit actually writes
+        # (`sdk.py::_extract_session_v2` strips the namespace).
+        for key in {f"{ns_for_events}:{local}".lower(), local.lower()}:
+            by_event.setdefault(key, []).append(target)
+
+
+def build_status_fold_index(packs, core_decls=None) -> StatusFoldIndex:
+    """Compile the fold index from ``{namespace: PackManifest}`` (+ core).
 
     A kind that declares a STATE SURFACE of its own becomes a state kind, EVEN
     WHEN it declares no folds: owning the vocabulary is what suppresses the
@@ -707,6 +937,21 @@ def build_status_fold_index(packs) -> StatusFoldIndex:
     describes the kind's lifecycle and `Object.status` is a cache over the
     events that name the Object, so stranding existing state would be a data
     bug. `:PackInstall` still gates EXTRACTION (which kinds may be minted).
+
+    ``core_decls`` (#11927) is the CORE-OWNED declaration table —
+    :data:`CORE_KIND_STATE_DECLS` by default, so the registry's own call site
+    needs no change and a graph with NO packs still gets the core effects. It
+    compiles through the same :func:`_compile_state_surface` a pack does, under
+    :data:`CORE_STATE_NAMESPACE`, because a core kind is stored BARE and
+    ``core:<kind>`` is the engine's own alias for that same kind. A caller may
+    pass ``{}`` to compile packs alone.
+
+    ⚠️ This function does not VALIDATE ``core_decls`` — it cannot, because the
+    core vocabularies live in ``pack_registry``, which imports this module.
+    Validation is :func:`validate_core_state_decls`, called by
+    ``pack_registry.validate_core_kind_state_decls`` and asserted clean by the
+    suite; a declaration lands only through a code change in this module, so a
+    test at that boundary is the same gate a manifest gets at load time.
     """
     index = StatusFoldIndex()
     statuses_by_kind: dict[str, tuple[str, ...]] = {}
@@ -717,36 +962,24 @@ def build_status_fold_index(packs) -> StatusFoldIndex:
         for kind in getattr(pack, "object_kinds", ()) or ():
             if not _declares_state(pack, kind):
                 continue
-            namespaced = f"{ns}:{kind}"
-            statuses = _declared_statuses(pack, kind)
-            if statuses:
-                statuses_by_kind[namespaced] = tuple(statuses)
-            pipeline_decl = _declared_pipeline(pack, kind)
-            if pipeline_decl is not None:
-                pipelines_by_kind[namespaced] = pipeline_decl
-            # The built-in fold's `$declared` guard reads these, and the write
-            # gate stores the kind verbatim — so BOTH the namespaced and the
-            # bare spelling are registered, case-folded, or a bare-spelled
-            # Object inherits the connector fold it declared away (the
-            # #2729 review P2).
-            kind_forms.add(namespaced.lower())
-            kind_forms.add(str(kind).lower())
-            for fold in _declared_folds(pack, kind):
-                if not isinstance(fold, dict):
-                    continue
-                event = fold.get("event")
-                if not isinstance(event, str):
-                    continue
-                target = _fold_target(namespaced, fold)
-                if target is None:
-                    continue
-                local = event.partition(":")[2] or event
-                # Index under the namespaced AND the bare spellings — the two
-                # forms the write gate admits (`extractor_v2._event_kind_forms`)
-                # and the form the extraction commit actually writes
-                # (`sdk.py::_extract_session_v2` strips the namespace).
-                for key in {f"{ns}:{local}".lower(), local.lower()}:
-                    by_event.setdefault(key, []).append(target)
+            _compile_state_surface(
+                namespaced=f"{ns}:{kind}", bare=str(kind),
+                spec=_kind_spec(pack, kind), ns_for_events=ns,
+                statuses_by_kind=statuses_by_kind,
+                pipelines_by_kind=pipelines_by_kind,
+                by_event=by_event, kind_forms=kind_forms)
+    decls = CORE_KIND_STATE_DECLS if core_decls is None else core_decls
+    for kind, spec in (decls or {}).items():
+        if not isinstance(kind, str) or not kind or not isinstance(spec, dict):
+            continue
+        if not _spec_declares_state(spec):
+            continue
+        _compile_state_surface(
+            namespaced=f"{CORE_STATE_NAMESPACE}:{kind}", bare=kind,
+            spec=spec, ns_for_events=CORE_STATE_NAMESPACE,
+            statuses_by_kind=statuses_by_kind,
+            pipelines_by_kind=pipelines_by_kind,
+            by_event=by_event, kind_forms=kind_forms)
     index.statuses_by_kind = statuses_by_kind
     index.pipelines_by_kind = pipelines_by_kind
     index.lifecycle_kinds = frozenset(statuses_by_kind) | frozenset(
