@@ -4657,6 +4657,24 @@ class TestACapacityNounDecidesFromEitherSide:
                 f"{sentence!r} states a ceiling of 20 seats against a demand of 25 — a "
                 "modifier is not a clause boundary, so this must fire")
 
+    def test_a_stated_FLOOR_is_never_the_ceiling(self) -> None:
+        """`quota's floor` asserts `>= 12`, so a demand of 15 is satisfiable against it.
+
+        Measured at the head that lacked the noun: `"Twelve seats is the quota's floor."`
+        wrote `15 person of demand against a capacity of 12 seat` on a `15 <= 20` declared
+        licence, and so did the fronted twin — the fabrication was reachable from BOTH
+        positions, because the lower-bound table named the phrase `at least` and not the
+        noun `floor` the same sentence uses.
+        """
+        for sentence in ("Twelve seats is the quota's floor.",
+                         "The quota's floor is 12 seats.",
+                         "Twelve seats is the licence's floor.",
+                         "Twelve seats is the lower bound."):
+            assert check_pair(sentence, "Fifteen people need access to the tool.",
+                              constraints=[self.CAP]) is None, (
+                f"{sentence!r} states a FLOOR (`>= 12`), which a demand of 15 satisfies — "
+                "reading it as the pool's ceiling is a fabricated contradiction")
+
     def test_a_noun_in_a_LATER_clause_never_lends_the_ceiling_role(self) -> None:
         """The bridge is a COPULA, not "a few words" — the over-detection mirror.
 
