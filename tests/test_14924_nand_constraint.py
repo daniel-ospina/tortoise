@@ -6192,10 +6192,14 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
     #: pair abstained and even the declared bound was dropped. Every row below is
     #: **FIRES on base `de39a8bba55` / SILENT at head** without this arm, and each keeps its
     #: 20-seat declared bound, so the demand is compared against the STATED figure.
-    #: ⛔ THE FABRICATION SIDE IS THE MUTANT: delete `_CEILING_MARKER_REFERENCE` from the scoped
-    #: value test and every row in `SUBORDINATED` that states a value (`which was set at 20`,
-    #: `sets it at 20`, `the actual cap is 20`) mints `12 > 8` again — so the arm is measured in
-    #: BOTH directions by this class, not just the recall one.
+    #: ⛔ THE FABRICATION SIDE IS THE MUTANT, AND IT IS `VALUE_WITHOUT_ANAPHOR` BELOW: replace the
+    #: scoped value test with `if False:` and every row that states a value — with an anaphor
+    #: (`which was set at 20`, `sets it at 20`, `the actual cap is 20`) AND without one
+    #: (`as amended to 20 seats`, `the board approved 20 more seats`) — mints `12 > 8` again.
+    #: ⛔ THE MUTANT PROVES NECESSITY, NOT SUFFICIENCY. This class reddening says the arm is
+    #: load-bearing; it does NOT say the arm refuses every value-bearing continuation, and the
+    #: first cut of the arm passed a mutant while fabricating on the no-anaphor rows. Those rows
+    #: are pinned explicitly below for that reason.
     MARKET = (
         # no numeral at all in the following clause — the marker closes its phrase.
         "The Acme licence has 8 seats reserved as the ceiling; the schedule confirms this.",
@@ -6223,6 +6227,24 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         "The Acme licence has 8 seats reserved as the ceiling, the fee is 5000.",
     )
 
+    #: ⛔ A CONTINUATION THAT STATES THE MARKER'S VALUE WITHOUT AN ANAPHOR (#15045 review, P2).
+    #: This is the class the FIRST cut of the arm missed, and it is the most dangerous one: a
+    #: stated value needs no pronoun, so an arm that refused only anaphor-carrying clauses
+    #: fabricated `12 > 8` on all of these while its own mutant stayed green. Held separately
+    #: from `SUBORDINATED` so the two shapes cannot be confused again — `SUBORDINATED` is
+    #: "the clause talks about the marker", this is "the clause states a number, full stop".
+    VALUE_WITHOUT_ANAPHOR = (
+        "The Acme licence has 8 seats reserved as the ceiling, as amended to 20 seats.",
+        "The Acme licence has 8 seats reserved as the ceiling, as varied to 20 seats.",
+        "The Acme licence has 8 seats reserved as the ceiling, the board approved 20 more seats.",
+        "The Acme licence has 8 seats reserved as the ceiling, the supplier allows 20 people.",
+        "The Acme licence has 8 seats reserved as the ceiling, and the amendment states 20 seats.",
+        "The Acme licence has 8 seats reserved as the ceiling; the contract sets a 20-seat allowance.",
+        # the closing bracket does NOT reach the terminator shortcut, so this one exercises the
+        # empty-tail/postmodifier path instead — kept as the bracket spelling of the same class.
+        "The Acme licence has 8 seats reserved as the ceiling), as amended to 20 seats.",
+    )
+
     def test_a_value_for_another_subject_does_not_refuse_a_stated_ceiling(self) -> None:
         demand = "Twelve people need access to the Acme licence."
         for ceiling in self.MARKET:
@@ -6233,13 +6255,28 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
             assert verdict.bound == 8, (
                 f"the STATED ceiling of 8 must decide, not the declared 20: {ceiling!r}")
 
+    def test_a_value_stated_without_an_anaphor_still_refuses(self) -> None:
+        """The class the first cut of the arm missed (#15045 review, P2).
+
+        `SUBORDINATED` covers a clause that TALKS ABOUT the marker; this covers a clause that
+        simply STATES a number. The arm must refuse both, because a stated value does not need a
+        pronoun — and an arm that refused only the first fabricated `12 > 8` on every row here
+        while the mutant for the *other* shape stayed green.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for ceiling in self.VALUE_WITHOUT_ANAPHOR:
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                "a stated ceiling of 20 was replaced by the smaller figure 8: "
+                f"{ceiling!r}")
+
     def test_a_numeral_for_another_subject_still_refuses_and_is_the_recorded_residual(self) -> None:
         """The fail-closed side: a numeral the arm cannot attribute is REFUSED, not granted.
 
-        This test is what makes the mutant honest. Delete `_CEILING_NONVALUE_NUMERAL` from the
-        value test and every row here (plus the `SUBORDINATED` spellings) mints `12 > 8` on a
-        sentence stating 20 — so the arm is measured in BOTH directions, and the recall cost is
-        pinned where the next lane reads it instead of being asserted away in prose.
+        Delete `_CEILING_NONVALUE_NUMERAL` from the value test and every row here (plus the
+        `SUBORDINATED` and `VALUE_WITHOUT_ANAPHOR` spellings) mints `12 > 8` on a sentence stating
+        20 — which pins the recall COST where the next lane reads it instead of asserting it away
+        in prose. ⛔ It pins necessity only: the other two tuples are what prove the arm refuses
+        the value-bearing spellings themselves.
         """
         demand = "Twelve people need access to the Acme licence."
         for ceiling in self.RESIDUAL_SILENT:
