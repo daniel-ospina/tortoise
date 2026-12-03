@@ -19392,7 +19392,7 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         markerless = dict(self.PREFLIGHT_CONTRACT)
         markerless["https://premiselabs.co/tortoise"] = ("200", "-", "plain")
         (tmp_path / "markerless").mkdir()
-        rc, out, env_text, probes = self._run_step(
+        rc, out, env_text, _probes = self._run_step(
             body, markerless, tmp_path / "markerless")
         # ⛔ WHICH BRANCH REFUSED — never the WORDING of the message that reports
         # it. The arm was pinned on `"root-marker" in out or "marker" in out`
