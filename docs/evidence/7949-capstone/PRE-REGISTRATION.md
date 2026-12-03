@@ -3556,7 +3556,7 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
 
 ### 10.46 — `#14924`'s cross-arm NAND veto inserts two hunks in `extractor_v2.py` (`+59`, `+11`) and moves every cite at or above them (2026-12-03, `#14924`)
 
-> ⛔ **Superseded for the merged tree by §10.47.** The numbers above are the head §10.46 names.
+> ⛔ **Superseded for the merged tree by §10.47.** The numbers below are the head §10.46 names.
 > `#15075` then inserted `+49`/`+5`/`+5`/`+10` into the SAME file later that day, and its hunks
 > straddle the region this entry re-derived, so every cite it moved forward moved again — including
 > the claim below that `_collect_classify_items` sits below both insertions: that one sits AFTER
@@ -3603,13 +3603,13 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   (`:13320-13342`) sit BELOW both insertions and are unchanged.
 - **`document_sha256` is re-cut in this same commit**, per §8's rule for *any* edit to this file.
 
-### 10.47 — `#15075`'s cardinality write path inserts four hunks in `extractor_v2.py` (`+49`, `+5`, `+5`, `+10`) and moves every cite at or above them (2026-12-03, `#14924`)
+### 10.47 — `#15075`'s cardinality write path inserts four hunks in `extractor_v2.py` (`+49`, `+5`, `+5`, `+10`) and moves every cite at or above them (2026-12-03, `#15075`)
 
-> ⛔ **Superseded for the merged tree by §10.48.** The numbers above are the head §10.47 names.
-> `#15119` then inserted `+6` into the SAME file at `:703`–`:708` — above every live cite — so the
-> whole derivation this entry made moved once more. §10.48 carries the merged tree's numbers; do
-> not read this entry's as live, and do not treat its `+49`/`+54`/`+59`/`+69` bands as a delta you
-> can re-apply (they describe `#15075`'s hunks, not `#15119`'s).
+> ⛔ **Superseded for the merged tree by §10.48.** The numbers below are the head §10.47 names.
+> `#15118` then inserted `+6` into the SAME file at `:703`–`:708` — above every cite §10.47
+> re-derived — so the whole derivation this entry made moved once more. §10.48 carries the merged
+> tree's numbers; do not read this entry's as live, and do not treat its `+49`/`+54`/`+59`/`+69`
+> bands as a delta you can re-apply (they describe `#15075`'s hunks, not `#15118`'s).
 
 - **Why it exists.** `#15075` is the second half of `#14924`: the structural write path now READS the
   packs' declared `cardinality`, so a second value for a single-valued relation is a NAMED
@@ -3654,23 +3654,33 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   denominator are the ones this record froze.
 - **`document_sha256` is re-cut in this same commit**, per §8's rule for *any* edit to this file.
 
-### 10.48 — `#15119`'s core-kind insert in `extractor_v2.py` (`+6`, one hunk at `:703`–`:708`) moves every cite at or above it, and this bundle's `+69` derivation is re-cut `+6` against the tree it merges onto (2026-12-03, `#15119`)
+### 10.48 — `#15118`'s core-kind insert in `extractor_v2.py` (`+6`, one hunk at `:703`–`:708`) moves every cite at or above it, and this bundle's `+69` derivation is re-cut `+6` against the tree it merges onto (2026-12-03, `#15118`)
 
 > This is the NEWEST entry: the bundle's live-cite pins read it against the shipped tree, and no
 > entry supersedes it.
 
 - **Why it exists.** §10.47 re-derived every live cite against this BRANCH's tree, cut from
-  `b65ea7c06d18` — and `#15119` (`5ab9f09aece3`, merged 2026-12-03T20:52Z, 52 minutes BEFORE this
-  branch's head commit) inserted SIX lines into `tortoise/extractor_v2.py` at `:703`–`:708`:
+  `b65ea7c06d18` — and `#15118` (`ddc0a4d351`, committed 2026-12-03T20:51:58Z, BEFORE this
+  branch's first commit `e584de5606` at 21:44Z and its head `a1aa6873` at 22:28Z) inserted SIX
+  lines into `tortoise/extractor_v2.py` at `:703`–`:708`:
   `#7860 step 1`'s comment and `"core:indicator",`, inside `CORE_OBJECT_KEYS`. So §10.47's numbers
   were correct at the head it named and are SIX TOO LOW for the tree this branch merges onto.
   Same class as §10.47 itself, one layer up, and the reason it survived two reviewed rounds: an
   insert moves a live-cited file, and the cites were re-derived against the AUTHORING head rather
   than the BASE they will be read at. Found by round 3 of this PR's review, by content on both
-  trees.
-- **The measured shift.** `git diff --stat b65ea7c06d18..5ab9f09aece3 -- tortoise/extractor_v2.py`
-  → `1 file changed, 6 insertions(+)`, ONE hunk, at `:703`–`:708`. It sits above the lowest live
-  cite this bundle writes (`:11512`), and no other hunk in the file changes a line count, so the
+  trees; **round 4 corrected the attribution** — the `+6` is `#15118`'s (`ddc0a4d351`), not
+  `#15119`'s (`5ab9f09aec`). The range this entry measures spans three PRs (`#15117`, `#15118`,
+  `#15119`) and only `#15118` touches this file. The NUMBERS below were and remain correct at the
+  head; only the named cause was wrong.
+- **The measured shift.** `git log --oneline b65ea7c06d18..5ab9f09aece3 -- tortoise/extractor_v2.py`
+  → exactly ONE commit, `ddc0a4d351` (`#15118`); `#15119` touches six files and none of them is
+  this one. `git diff --stat b65ea7c06d18..5ab9f09aece3 -- tortoise/extractor_v2.py`
+  → `1 file changed, 6 insertions(+)`, ONE hunk, at `:703`–`:708`. It sits above the lowest cite
+  §10.47 re-derived (`:11512`). ⛔ It is NOT above the lowest head-relative cite this bundle
+  writes: §3.3 cites `tortoise/extractor_v2.py:340-356` (the `STATE_VALUE_CARVE_OUT` extent,
+  pinned by `test_the_pre_registration_cites_the_state_value_carve_out_extent`), the `+6` sits
+  BELOW it, and that cite does not move. `:11512` is the lowest cite §10.47 re-derived, which is
+  the set this shift re-cuts. No other hunk in the file changes a line count, so the
   shift is UNIFORM `+6` — unlike §10.47's four-hunk `+49`/`+54`/`+59`/`+69`, which is why the two
   entries cannot share a derivation. Measured per cite:
   `:11512`→`:11518` and `:11518`–`:11521`→`:11524`–`:11527` (the write gate's statement repair),
@@ -3699,8 +3709,8 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   `:16716` is `result["vet"] = {`; `:19248` and `:16002` are the two `_run_vet_pass(` calls;
   `:13385` is `def _collect_classify_items(`; `:11524` is `elif pkind.lower() not in {…}`;
   `:11613` is `_value_fidelity_judged = _state_value_verbatim_enforced()`. The `+6` is uniform
-  HERE only because ONE hunk sits above every cite — it was not assumed, it was checked against
-  each line.
+  HERE only because ONE hunk sits above every cite this entry re-derived — it was not assumed, it
+  was checked against each line.
 - **What moved: cites and nothing that is a protocol value.** No metric, denominator, threshold,
   class set, corpus pin, split or salience pin is touched — §1–§9's criterion values and the E4
   denominator are the ones this record froze. The live carriers re-pointed in this commit are this
