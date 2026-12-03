@@ -9252,12 +9252,17 @@ test("#15002 (defect 2): a WIN32 box resolves `tortoise.exe`, where no file has 
   const { dir, bin } = cliFixture();
   const exe = join(bin, "tortoise.exe");
   writeFileSync(exe, "MZ\x00", { mode: 0o644 });   // a real Windows file has no exec bit
-  // POSIX semantics on the same fixture MUST NOT find it: that is the assertion
+  // A batch shim WITH the exec bit: on POSIX the exec test alone would accept it,
+  // so this is what pins the NAME LIST (not just the executable predicate) to the
+  // platform — otherwise a platform-blind `_cliNames` would have POSIX probing
+  // `tortoise.exe`/`.cmd` and nothing would notice.
+  writeFileSync(join(bin, "tortoise.cmd"), "@echo off\r\n", { mode: 0o755 });
+  // POSIX semantics on the same fixture MUST NOT find either: that is the assertion
   // that makes the win32 arm the thing under test, not an accident of the host.
   assert.equal(
     resolveTortoiseCli({ PATH: bin }, { home: join(dir, "home") }),
     null,
-    "on POSIX the exec bit still decides — `tortoise.exe` is not a console script",
+    "on POSIX the name list is the bare name — no `.exe`, no `.cmd`",
   );
   const cli = resolveTortoiseCli(
     { PATH: bin },
@@ -9265,6 +9270,18 @@ test("#15002 (defect 2): a WIN32 box resolves `tortoise.exe`, where no file has 
   );
   assert.equal(cli?.argv[0], exe, "the win32 lookup finds the .exe libuv would have found");
   assert.equal(cli?.source, `PATH:${exe}`);
+  // An extension-less console script is still probed on win32 (a wrapper, a
+  // dev install): the bare name is rung 1 there, not dropped for `.exe` only.
+  // MUTATION THAT REDS THIS: win32 names → `[`${name}.exe`]`.
+  const bareOnly = join(dir, "bare-only");
+  mkdirSync(bareOnly, { recursive: true });
+  const bare = join(bareOnly, "tortoise");
+  writeFileSync(bare, "MZ\x00", { mode: 0o644 });
+  const fromBare = resolveTortoiseCli(
+    { PATH: bareOnly },
+    { home: join(dir, "home"), platform: "win32" },
+  );
+  assert.equal(fromBare?.argv[0], bare, "the bare name is still a candidate on win32");
   // And a checkout's venv script, which lives in `Scripts/` with an extension.
   const checkout = join(dir, "checkout");
   mkdirSync(join(checkout, "tortoise"), { recursive: true });
@@ -9278,6 +9295,42 @@ test("#15002 (defect 2): a WIN32 box resolves `tortoise.exe`, where no file has 
   );
   assert.equal(fromCheckout?.argv[0], venvExe,
     "a Windows checkout's console script is under Scripts/ with .exe");
+
+  // ⛔ AND THE PATH IS SPLIT ON `;` THERE. With `:` (node's POSIX delimiter) a real
+  // win32 `PATH` is ONE bogus directory, nothing resolves, and the backstop records
+  // `cli_missing` forever — the symptom this whole commit exists to remove. A
+  // single-directory fixture cannot catch that, so this one has TWO.
+  // MUTATION THAT REDS THE LAST ASSERTION: `seams.delimiter ?? delimiter`.
+  const second = join(dir, "second-bin");
+  mkdirSync(second, { recursive: true });
+  const secondExe = join(second, "tortoise.exe");
+  writeFileSync(secondExe, "MZ\x00", { mode: 0o644 });
+  const joined = resolveTortoiseCli(
+    { PATH: [join(dir, "first-empty"), second].join(";") },
+    { home: join(dir, "home"), platform: "win32" },
+  );
+  assert.equal(joined?.argv[0], secondExe,
+    "a win32 PATH is `;`-separated: the second directory must be reachable");
+
+  // A batch shim is real (`npm` installs these) but `spawn` REFUSES to run one
+  // (UV_EINVAL, `IsWindowsBatchFile`), so it must go through ComSpec — resolving it
+  // and then spawning it directly would record `cli_unrunnable` and stay inert,
+  // which is worse than not finding it.
+  // MUTATION THAT REDS THESE: drop the ComSpec wrap (return `[file]`).
+  const cmdOnly = join(dir, "cmd-only");
+  mkdirSync(cmdOnly, { recursive: true });
+  const shim = join(cmdOnly, "tortoise.cmd");
+  writeFileSync(shim, "@echo off\r\n", { mode: 0o644 });
+  const wrapped = resolveTortoiseCli(
+    { PATH: cmdOnly, ComSpec: "C:\\Windows\\system32\\cmd.exe" },
+    { home: join(dir, "home"), platform: "win32" },
+  );
+  assert.equal(wrapped?.source, `PATH:${shim}`, "the shim itself is what was found");
+  assert.deepEqual(wrapped?.argv.slice(0, 4),
+    ["C:\\Windows\\system32\\cmd.exe", "/d", "/s", "/c"],
+    "a batch shim is run through ComSpec, never handed to spawn directly");
+  assert.equal(wrapped?.argv[4], shim);
+  assert.equal(wrapped?.argv.length, 5, "and the shim is the LAST argv element");
 });
 
 test("#15002 (defect 2): the console script on PATH is found (pre-existing behaviour kept)", () => {

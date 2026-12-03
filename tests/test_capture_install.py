@@ -7415,7 +7415,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
 #: local edit after this merged. A byte change at a shipped generation therefore moves
 #: the generation, which is what this file's own doctrine says one line below.
 _PINNED_PI_SEAM_INSTALL_CONTRACT = (
-    35, "93d005a706dc31988920299522473cb5ec370cd29fa08736183bd92ef93c0a7c")
+    35, "48a60e4f075e466d883e3271cc296693f0b2054917d0bfdcbcb2d1e5faddb0bb")
 
 #: One digest per generation from generation 3 forward, so "bytes changed,
 #: generation left alone" cannot be certified by editing the pair above by itself:
@@ -7676,7 +7676,15 @@ _GENERATION_DIGESTS = {
     # script is (`_cliNames`, `.venv/Scripts/`, existence instead of an exec bit),
     # with `platform`/`delimiter` seams so the Windows shape is testable on POSIX.
     # Still never shipped on main, so still a re-cut and not a bump.
-    35: "93d005a706dc31988920299522473cb5ec370cd29fa08736183bd92ef93c0a7c",
+    #
+    # FOURTH re-cut (same #15026 review, on the win32 fix itself): probing `.cmd`/
+    # `.bat` while spawning them DIRECTLY is not a fix — Node's `process_wrap.cc`
+    # returns `UV_EINVAL` for an `IsWindowsBatchFile` target, so a `tortoise.cmd`
+    # would be found, refused, and recorded `cli_unrunnable` (inert, and worse than
+    # not finding it). The batch names are now a SECOND rung, run through `ComSpec`
+    # (`/d /s /c`), and the `;` PATH split plus the "bare name is still a candidate"
+    # arm are pinned by the same row.
+    35: "48a60e4f075e466d883e3271cc296693f0b2054917d0bfdcbcb2d1e5faddb0bb",
     3: "1f653d9b93775149c93838e6c9fbf70b44702341ac94e12f67ddb6480a8f0580",
     4: "cc8e496c03449d28f229cb1474e68c789f81d4d473c3f3a25156e1981ddaf498",
     5: "5b8e434f69f03127ff49787a5584e0c595343dad4a75533ebd3b845d4149aa8e",

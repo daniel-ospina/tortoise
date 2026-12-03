@@ -685,13 +685,17 @@ anything (#4680). On such a box the record is simply absent and
 `tortoise` on `PATH`.
 
 On **Windows** every rung follows the platform's shape instead of the POSIX one:
-`tortoise.exe` / `.cmd` / `.bat` are probed (a `pip` console script carries the
+`tortoise` and `tortoise.exe` are probed (a `pip` console script carries the
 extension), "executable" means the file **exists** — libuv reports `0o666`/`0o444`
 for a runnable `tortoise.exe`, so an exec-bit test would reject every candidate and
-recreate `cli_missing` — and a checkout's venv script is `.venv\Scripts\tortoise.exe`
-with `.venv\Scripts\python.exe` as the interpreter. (This resolver replaced a bare
-`spawn("tortoise")`, which let libuv resolve through `PATHEXT`; keeping that working
-is why the platform, not the host, decides what a console script is.)
+recreate `cli_missing` — `PATH` is split on `;`, and a checkout's venv script is
+`.venv\Scripts\tortoise.exe` with `.venv\Scripts\python.exe` as the interpreter.
+An `npm`-style `tortoise.cmd`/`.bat` is a **second** rung, run through `ComSpec`
+(`/d /s /c`), because `spawn` refuses a batch target outright (`UV_EINVAL`) —
+finding one and then handing it to `spawn` would record `cli_unrunnable` and leave
+the backstop inert. (This resolver replaced a bare `spawn("tortoise")`, which let
+libuv resolve through `PATHEXT`; keeping that working is why the platform, not the
+host, decides what a console script is and how it must be started.)
 
 The resolution it chose is recorded in `~/.tortoise/capture-status.log`. Only
 when **none** of those resolve is the backstop **inert** — the SIGKILL/crash

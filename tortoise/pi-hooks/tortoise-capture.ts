@@ -710,7 +710,26 @@ function _defaultExecutable(p: string, platform: NodeJS.Platform = process.platf
  *  resolver REPLACED — let libuv resolve those through `PATHEXT`. Probing them
  *  is what keeps a Windows box working. */
 function _cliNames(name: string, platform: NodeJS.Platform): string[] {
-  return platform === "win32" ? [name, `${name}.exe`, `${name}.cmd`, `${name}.bat`] : [name];
+  return platform === "win32" ? [name, `${name}.exe`] : [name];
+}
+
+/** Names a win32 console script can ALSO have, and that `spawn` refuses to run
+ *  directly: Node's `process_wrap.cc` returns `UV_EINVAL` for any `IsWindowsBatchFile`
+ *  target (`IsWindowsBatchFile` matches an `.cmd`/`.bat` extension) — it requires a
+ *  shell, deliberately, because CreateProcess would otherwise run a batch file it
+ *  was handed. `npm`-installed shims are exactly these, and the bare `spawn("tortoise")`
+ *  this resolver replaced let CreateProcess resolve them, so probing them is only
+ *  honest if we also run them the way Windows requires. */
+function _batchNames(name: string, platform: NodeJS.Platform): string[] {
+  return platform === "win32" ? [`${name}.cmd`, `${name}.bat`] : [];
+}
+
+/** Run a batch shim through `ComSpec`, which is what `spawn` demands — never
+ *  `shell: true`, which would re-quote the argv we control. */
+function _wrapBatch(file: string, platform: NodeJS.Platform, env: Env): string[] {
+  if (platform !== "win32" || !/\.(cmd|bat)$/i.test(file)) return [file];
+  const comspec = String(env.ComSpec ?? env.COMSPEC ?? process.env.ComSpec ?? "cmd.exe");
+  return [comspec, "/d", "/s", "/c", file];
 }
 
 function _which(
@@ -719,8 +738,8 @@ function _which(
   isExecutable: (p: string) => boolean,
   platform: NodeJS.Platform = process.platform,
   sep: string = delimiter,
+  names: string[] = _cliNames(name, platform),
 ): string | null {
-  const names = _cliNames(name, platform);
   for (const dir of pathVar.split(sep)) {
     if (!dir) continue;
     for (const candidateName of names) {
@@ -776,9 +795,15 @@ export function resolveTortoiseCli(
   }
 
   // 2. The console script on PATH — the pre-existing behaviour, unchanged.
+  //    `.exe` first (spawnable directly); a batch shim only when no exe exists,
+  //    and then run through ComSpec, because `spawn` refuses a batch target.
   for (const name of CANDIDATE_CLIS) {
     const found = _which(name, pathVar, isExecutable, platform, sep);
-    if (found) return { argv: [found], kind: "path", source: `PATH:${found}` };
+    if (found) return { argv: _wrapBatch(found, platform, env), kind: "path", source: `PATH:${found}` };
+  }
+  for (const name of CANDIDATE_CLIS) {
+    const found = _which(name, pathVar, isExecutable, platform, sep, _batchNames(name, platform));
+    if (found) return { argv: _wrapBatch(found, platform, env), kind: "path", source: `PATH:${found}` };
   }
 
   // 3. The checkout the installer recorded, then `$TORTOISE_SRC_DIR` LAST —
@@ -801,10 +826,10 @@ export function resolveTortoiseCli(
     //     the PATH rung uses, or a Windows checkout resolves to nothing.
     const venvDirs = platform === "win32" ? ["Scripts"] : ["bin"];
     for (const sub of venvDirs) {
-      for (const candidateName of _cliNames("tortoise", platform)) {
+      for (const candidateName of [..._cliNames("tortoise", platform), ..._batchNames("tortoise", platform)]) {
         const venvBin = join(dir, ".venv", sub, candidateName);
         if (isExecutable(venvBin)) {
-          return { argv: [venvBin], kind: "path", source: `module-dir:${venvBin}` };
+          return { argv: _wrapBatch(venvBin, platform, env), kind: "path", source: `module-dir:${venvBin}` };
         }
       }
     }
