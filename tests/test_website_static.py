@@ -19974,6 +19974,31 @@ def _reach_graded_here(stack: list[_ReachBlock]) -> bool:
     return top.all_statements or not top.consumed_first
 
 
+def _reach_skip_expansion(tokens: list[str], index: int) -> int:
+    """Index just past `tokens[index]` and any `$(…)`/`$((…))` span it opens.
+
+    shlex splits an assignment from the expansion it OPENS: `X=$(( 0 ))` arrives
+    as `X=$`, `(`, `(`, `0`, `)`, `)` — so an assignment-only scan stops on `(`
+    and leaves the rest of the statement to be read as the command
+    (`X=$(( 0 )) exit 0` was reported as NO disarm while bash exits — measured
+    fail-open, and the single root behind every mismatch in a 7,700-body
+    differential sweep). One implementation, two callers: the operand
+    normaliser below and `_reach_disarm_index`.
+    """
+    if not (tokens[index].endswith("$") and index + 1 < len(tokens)
+            and tokens[index + 1] == "("):
+        return index + 1
+    depth = 0
+    for j in range(index + 1, len(tokens)):
+        if tokens[j] == "(":
+            depth += 1
+        elif tokens[j] == ")":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    return len(tokens)
+
+
 def _reach_operand_constant(tokens: list[str]) -> bool | None:
     """The FIXED outcome of this short-circuit operand: True, False, or None.
 
@@ -20035,16 +20060,7 @@ def _reach_operand_constant(tokens: list[str]) -> bool | None:
             # whole, and remember only whether it was a COMMAND substitution.
             if token.endswith("$") and i + 1 < len(tokens) and tokens[i + 1] == "(":
                 arithmetic = i + 2 < len(tokens) and tokens[i + 2] == "("
-                depth = 0
-                while i < len(tokens):
-                    if tokens[i] == "(":
-                        depth += 1
-                    elif tokens[i] == ")":
-                        depth -= 1
-                        if depth == 0:
-                            i += 1
-                            break
-                    i += 1
+                i = _reach_skip_expansion(tokens, i)
                 if not arithmetic:
                     substitution = True
                 continue
@@ -20402,12 +20418,31 @@ def _reach_disarm_index(tokens: list[str]) -> int | None:
         # statement has no disarm — `None`, not `False`: the callers test
         # `is None`, and `False is not None` would read as "found one at index
         # False" (i.e. `tokens[0]`).
+        # ⛔ BELT AND BRACES, and the measurement says so: deleting this branch
+        # leaves every verdict identical (0 differences over 616 shapes and the
+        # whole class), because a `(`-led statement already falls out of the
+        # prefix loop below and `(` is not a disarm word, so the tail returns
+        # `None` anyway. It is kept because that equivalence depends on two
+        # unrelated rules staying as they are, and because the `None`-not-`False`
+        # contract above is worth stating where the reader looks for it — NOT
+        # because it is what makes `( exit 0 )` green. The gate on that spelling
+        # is the docstring's out-of-scope row and
+        # `test_a_pipeline_left_side_is_a_declared_false_red`.
         return None
     i = 0
     saw_prefix = False
     while i < len(tokens):
         token = tokens[i]
         if token in {"{", "}", "!", "$"}:
+            # `!` is load-bearing (it NEGATES the pipeline's status, and `exit`
+            # still ends the shell) and `$` is a broken command word that `-e`
+            # turns fatal — both pinned by
+            # `test_a_base_level_early_exit_is_still_graded`. ⛔ `{` and `}` are
+            # NOT: measured, removing them flips no verdict on any shape, because
+            # `{ exit 0; }` is graded by the outer walk's GROUP block and never
+            # reaches this set. They are listed for symmetry with the operand
+            # normaliser, and this comment says so rather than letting the set
+            # read as the reason the braces are safe.
             i += 1
             continue
         # A redirection reaches the statement in ONE of three shapes — GLUED
@@ -20422,8 +20457,15 @@ def _reach_disarm_index(tokens: list[str]) -> int | None:
             i = span
             continue
         if _REACH_ASSIGNMENT.fullmatch(token):
-            # bash drops a leading `NAME=value` before the command word.
-            i += 1
+            # ⛔ NOT `i += 1`: shlex splits `X=$(( 0 ))` / `X=$(…)` into the
+            # assignment plus its expansion, and stopping on the `(` left the
+            # rest of the statement unread — `X=$(( 0 )) exit 0`, `X=$(echo hi)
+            # exit 0` and `X=$(( 1 + 1 )) exit 0` all die under `bash -e` while
+            # this scan reported NO disarm (measured fail-open, pre-existing and
+            # inherited: green at the merge base too). The operand normaliser
+            # already solved exactly this; the span consumption is now shared
+            # with it (`_reach_skip_expansion`) so the two cannot drift.
+            i = _reach_skip_expansion(tokens, i)
             continue
         if token in _REACH_PREFIX_WORDS:
             saw_prefix = True
@@ -20615,6 +20657,13 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
       preserved region;
     - `x=$(exit 0)` and `( exit 0 )`, which cannot end the step (both measured
       green, deliberately);
+    - a QUOTED operator used as a command word (`"|" exit 0`): shlex emits the
+      `||` as an operator token, so the statement is read as the right-hand side
+      of an OR-list with an unknown left and is not graded, while bash answers
+      `|: command not found` (rc 127) and the step's `-e` ends it. A false PASS,
+      declared rather than modelled: the step is broken shell whatever the pin
+      says, and the remedy (treating a QUOTED operator word as a command) is a
+      tokenizer model this walk deliberately does not have;
     - the same SUBSHELL written across lines (`(` ⏎ `exit 0` ⏎ `)`), and an
       `exit`/`break` that is one element of a PIPELINE's LEFT side
       (`exit 0 | cat`). Both run the exit in a CHILD process, so the step carries
@@ -21304,6 +21353,30 @@ class TestGatedStepsAreReachable:
         # "only meaningful in a loop" error and runs AFTER). Pinned separately so
         # the docstring's "both `continue` and `break`" cannot become false.
         assert self._reach_disarms("MAX_ATTEMPTS=3\nbreak") == [(1, "break")]
+        # `!` and `$` are members of the prefix SKIP SET in `_reach_disarm_index`,
+        # and both were UNPINNED: reverting the set to `{"{", "}", "$"}` left the
+        # file at 285 passed while `! exit 0` / `! exit 1` flipped to GREEN with
+        # bash exiting (measured, rc 0 / rc 1, the anchor never printed — the `!`
+        # NEGATES the pipeline's status, it does not prevent `exit` from ending
+        # the shell), and reverting it to `{"{", "}", "!"}` left the class green
+        # while `$ exit 0` flipped (bash: `$: command not found`, rc 127, `-e`
+        # ends the step). One row each so the members cannot be deleted silently.
+        assert self._reach_disarms("MAX_ATTEMPTS=3\n! exit 0") == [(1, "! exit 0")]
+        assert self._reach_disarms("MAX_ATTEMPTS=3\n! exit 1") == [(1, "! exit 1")]
+        assert self._reach_disarms("MAX_ATTEMPTS=3\n$ exit 0") == [(1, "$ exit 0")]
+        # ⛔ AN ASSIGNMENT THAT OPENS AN EXPANSION IS STILL A PREFIX. shlex splits
+        # `X=$(( 0 ))` into `X=$` + `(`, so the assignment-only scan stopped on
+        # the `(` and read the rest as the command — `X=$(( 0 )) exit 0`,
+        # `X=$(echo hi) exit 0` and `X=$(( 1 + 1 )) exit 0` all die under `bash
+        # -e` while the walk reported NO disarm (measured). Pre-existing, and the
+        # single root behind every mismatch in a 7,700-body differential sweep;
+        # the span consumption is now shared with `_reach_operand_constant`.
+        assert self._reach_disarms("MAX_ATTEMPTS=3\nX=$(( 0 )) exit 0") == [
+            (1, "X=$(( 0 )) exit 0")]
+        assert self._reach_disarms("MAX_ATTEMPTS=3\nX=$(echo hi) exit 0") == [
+            (1, "X=$(echo hi) exit 0")]
+        assert self._reach_disarms("MAX_ATTEMPTS=3\nX=$(( 0 )) > /dev/null exit 0") == [
+            (1, "X=$(( 0 )) > /dev/null exit 0")]
         # ⛔ AN ASSIGNMENT'S STATUS IS 0, NOT ITS VALUE — the one P1 a review round
         # found in this helper (measured). `x=1` and `MAX=$(( 0 + 0 ))` both return
         # 0, so a following `&&` ALWAYS fires and the exit runs; reading the value
@@ -21780,10 +21853,22 @@ class TestGatedStepsAreReachable:
         same fail-open as the braces, one wrapper further out. `(( n > 2 ))` is
         a COMPUTED condition and stays ungraded (declared).
         """
+        # ⛔ An OPTION-BEARING prefix (`time -p`, `env -i`, `command --`) is the
+        # same normalisation one token further out, and it needs its own rows:
+        # the rows below are option-FREE, so the option skip in
+        # `_reach_operand_constant` was UNPINNED — reverting it to `if False:`
+        # left the whole file at 285 passed while all three of these flipped to
+        # GREEN with bash running the exit (measured, anchor never printed). The
+        # twin rule in `_reach_disarm_index` IS pinned by
+        # `MAX_ATTEMPTS=3\ntime -p exit 0`, which is exactly the asymmetry that
+        # hid it.
         for before in (
                 "time true && exit 0",
                 "command true && exit 0",
                 "builtin true && exit 0",
+                "time -p true && exit 0",
+                "env -i true && exit 0",
+                "command -- true && exit 0",
                 "X=1 true && exit 0",
                 "! false && exit 0",
                 "(( 1 )) && exit 0",
@@ -22388,7 +22473,21 @@ class TestGatedStepsAreReachable:
                 f"itself, got {disarms!r}.")
         # The sibling spellings bash also runs in a subshell are already green
         # here — the asymmetry is the group opener's flag, nothing else.
-        for before in ("( exit 0 ) | cat", "x=$(exit 0) | cat"):
+        # ⛔ And a REDIRECTION on the `exit` is not an ARGUMENT, in every
+        # spelling: the last four reach the anchor under `bash -e` (measured,
+        # rc 0, `AFTER` printed). `_reach_redirection_span` is the one walk that
+        # consumes a redirection operator WITH its target, for the command-word
+        # skip and for this argument list alike — two copies drifted apart here
+        # once, and an operator-only filter leaves `/dev/null`, `&` and `1`
+        # behind, so `exit 0 2>&1` reads as the rejected `exit 0 0` and this
+        # file's own rule reds it. Pinned because that false RED prescribes
+        # deleting a correct line, and the ROOT is the duplicate walk, not the
+        # missing row.
+        for before in ("( exit 0 ) | cat", "x=$(exit 0) | cat",
+                       "echo hi | exit 0 2>&1",
+                       "echo hi | exit 0 > /dev/null",
+                       "echo hi | exit 0 &>/dev/null",
+                       "echo hi | exit 0"):
             assert not self._reach_disarms(before), (
                 f"{before!r} runs in a SUBSHELL and cannot end the step, so "
                 "grading it is a false RED — the pipeline's left side is "
