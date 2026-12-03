@@ -1326,6 +1326,18 @@ def test_no_redirect_stems_registry_exact():
         # config/ci-surfaces.yml `carve_out:`, TEST_NO_REDIRECT_STEMS and this
         # declaration.
         "test_13528_read_never_blocks_on_embedder",
+        # #14721/#14853: the SEARCH door's supersede-order pins. Every case builds a
+        # `TortoiseSDK(<tmpdir>/test.db)` path store and reads the served page off it,
+        # and the module carries module-level `embedded_only`, so the exemption is
+        # load-bearing for BOTH reasons — a URI-set lane would skip every case AND
+        # rewrite the path, so the served order would come from a graph this file
+        # never seeded. Registered in all THREE homes — config/ci-surfaces.yml
+        # `carve_out:`, TEST_NO_REDIRECT_STEMS and this declaration. ⛔ It was in
+        # NONE of the three until now: the file is registered on `core`, so a full
+        # selection collected it, and `test_module_level_embedded_only_modules_are_carve_out`
+        # red'd on `test-slow (a)` (1 failed, 667 passed) while the file's own 14
+        # tests had only ever run in the embedded carve-out command by hand.
+        "test_14853_search_door",
     })
     assert frozenset(TEST_NO_REDIRECT_STEMS) == expected, (
         "TEST_NO_REDIRECT_STEMS drifted from the pinned carve-out stems "

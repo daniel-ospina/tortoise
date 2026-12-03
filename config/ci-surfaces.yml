@@ -116,10 +116,10 @@ version: 1
 # the second no row at all, so each takes the header default) — ⛔ EVERY ONE OF THOSE IS `main`'s,
 # measured by the set difference below, not this PR's — beside
 # `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
-# packs ten shards at 791.9 s (a, d, e, f, g, h, i, j, k, l) and two at 792.0 s (b, c), so
-# `ceil(792.0/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs six shards at 791.7 s (a, d, f, i, j, l) and six at 791.8 s (b, c, e, g, h, k), so
+# `ceil(791.8/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 792.0 = 2.0455) on every one of the twelve shards, so the two agree by construction
+# (1620 / 791.8 = 2.0460) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
@@ -13981,6 +13981,17 @@ carve_out:
 # DECLARED in ``tests/test_markers.py::test_no_redirect_stems_registry_exact``
 # (the pin is ``test_ci_selection.py::test_carve_out_mirrors_test_no_redirect_stems``).
 - test_why_snapshot_8099.py
+# #14721/#14853: the SEARCH door's supersede-order pins. Every test builds a
+# PATH-built store (``TortoiseSDK(<tmpdir>/test.db)``) and reads the served page
+# off it, and the module carries module-level ``embedded_only``, so a URI-set lane
+# would both SKIP every case and REDIRECT the construction to the shared server
+# (an explicit ``db_path`` alone does NOT win — the #9209 finding): the served
+# order would come from a graph this file never seeded. Absent from this list
+# and from the stem registry it reads GREEN on a full selection while executing
+# nothing, which is how it was caught (``test_markers.py`` red at 2026-12-03).
+# Registered with the stem in ``tests._embedded.TEST_NO_REDIRECT_STEMS`` and
+# DECLARED in ``tests/test_markers.py::test_no_redirect_stems_registry_exact``.
+- test_14853_search_door.py
 # #6884: modules that REQUIRE the docker lane — each one module-skips at import
 # when `TORTOISE_DB_URI` is not a usable URI — in the tier-2 PR legs that means
 # present and EMPTY (`URI=""`), not absent (`if not _is_db_uri(...): pytest.skip(...)`

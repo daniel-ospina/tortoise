@@ -769,6 +769,15 @@ TEST_NO_REDIRECT_STEMS: tuple[str, ...] = (
     # `carve_out:`, TEST_NO_REDIRECT_STEMS and
     # tests/test_markers.py::test_no_redirect_stems_registry_exact.
     "test_13528_read_never_blocks_on_embedder",
+    # #14721/#14853: the SEARCH door's supersede-order pins. Every case builds a
+    # PATH store (`TortoiseSDK(<tmpdir>/test.db)`) and reads the served page off
+    # it, so the load-bearing reason is the REDIRECT: a URI-set lane would skip
+    # every case (module-level `embedded_only`) AND rewrite the path, so the
+    # served order would come from a graph this file never seeded (an explicit
+    # `db_path` alone does NOT win — the #9209 finding). Registered in all THREE
+    # homes — config/ci-surfaces.yml `carve_out:`, TEST_NO_REDIRECT_STEMS and
+    # tests/test_markers.py::test_no_redirect_stems_registry_exact.
+    "test_14853_search_door",
 )
 
 _HAS_FALKOR: bool | None = None
