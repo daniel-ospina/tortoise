@@ -1192,7 +1192,14 @@ surface and stayed open forever (the live case was #2821).
      transition it keys on). The #8040 collapse form is LEVEL-triggered against the persisted
      `census_peak` high-water mark, so it re-emits every run until the population recovers or
      an operator accepts the smaller one — a conclusive run that does not emit it is therefore
-     genuine recovery evidence, not an artefact of a transition already recorded.
+     genuine recovery evidence, not an artefact of a transition already recorded. ⛔ **Unless the
+     run's own result says it did not JUDGE the census**: `census_baseline_unparsable` (corrupt
+     object), `census_baseline_unusable` (a present-but-unreadable `census_peak`) or
+     `census_definition_reseeded` (the mark came from another population definition) make the
+     resolver skip `ENUM_DELTA` while still clearing the global guards that run DID judge — with
+     the 2-run window, one blind hour plus one healthy run would otherwise close a live
+     half-or-more-gone alarm. A run with only an unusable `last_team_count` is **not** blind: the
+     peak still governs.
      (A **lock-busy** run is excluded for the same reason — its team results carry
      `error` and no graph map.)
    * **`P0_GUARD_FAIL`** clears only for a graph whose dump demonstrably **ran and
@@ -1201,6 +1208,9 @@ surface and stayed open forever (the live case was #2821).
      guard and carry no flag, so their incident stays open; a **post-guard**
      mirror failure returns `error` *with* the flag, and that one is cleared.
    * a **blind** run (`enum_failed`/`error`/`already_running`) clears nothing; a
+     **census-blind** one (`census_baseline_unparsable`, `census_baseline_unusable`,
+     `census_definition_reseeded`) clears `ENUM_DELTA` only — it did judge the other
+     global guards, so those still resolve; a
      **`degraded`** run *did* look, so it clears the global guards it did not
      re-emit while leaving the P0 incidents of its failed graphs open.
    * the endpoint resolves only incidents that are **actually open** (one R2 LIST

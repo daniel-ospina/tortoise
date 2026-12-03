@@ -212,8 +212,10 @@ _ENUM_COLLAPSE_MIN_PEAK = 10
 #:   `enumerate_eligible_orgs` (Builder-only) or `enumerate_orgs` (all), so
 #:   enabling the Builder filter on the production fleet (112 all-orgs -> 28
 #:   eligible) would read as a 75% "collapse" on the first run after the toggle;
-#: * the DIALECT — both enumerators are dialect-branched (`:1028` the Supabase
-#:   `organizations` query, `:1030` the graph `MATCH (t:Team)`), and a
+#: * the DIALECT — both enumerators are dialect-branched (`enumerate_orgs`
+#:   reads the `organizations` table through a Supabase source, or
+#:   `MATCH (t:Team) RETURN t.id` through the graph — ⛔ no line numbers on
+#:   purpose: a reference with one drifted inside this very PR), and a
 #:   wrong-dialect read is already a first-class hazard here
 #:   (`_refuse_wrong_dialect`, the #2823 class that hid for 31 days), so a flip
 #:   that enumerates a subset must not read as a collapse.
@@ -349,8 +351,9 @@ def _census_source(config: BackupConfig, source: str = "") -> str:
 
     ⛔ THE DIALECT IS PART OF THE DEFINITION, not decoration. Both enumerators
     are dialect-branched (`enumerate_orgs` reads `organizations` through a
-    Supabase source at `:1028` and `MATCH (t:Team)` through the graph at
-    `:1030`), so a dialect flip reads a DIFFERENT population from the same
+    `organizations` table through a Supabase source, or `MATCH (t:Team)` through
+    the graph — no line numbers, they drift), so a dialect flip reads a DIFFERENT
+    population from the same
     predicate — and this module already treats that as a first-class hazard
     (`_refuse_wrong_dialect`: a wrong-dialect read is otherwise
     indistinguishable from an empty deployment, the #2823 class that hid for 31
@@ -2892,15 +2895,29 @@ def run_backup_sweep(
     # unparsable, and it was the silent one: the object parses, so no flag fired,
     # yet the coercion below re-seeds the mark from today's population. See
     # `_int_field_usable`.
-    peak_unusable = any(not _int_field_usable(ops_state.get(k))
-                        for k in ("last_team_count", _CENSUS_PEAK_KEY))
+    # ⛔ ONLY the PEAK decides blindness. An unusable `last_team_count` beside a
+    # usable peak does not re-seed anything (`census_peak = max(_census_peak(...),
+    # prev_team_count)` keeps the peak; only the floor degrades), so flagging the
+    # run blind there would suppress `ENUM_DELTA` resolution for a run that DID
+    # judge the census — fail-closed, but with a warning naming a re-seed that
+    # never happened.
+    peak_unusable = not _int_field_usable(ops_state.get(_CENSUS_PEAK_KEY))
     if peak_unusable:
         logger.warning(
-            "ops state %s carries a non-numeric count (last_team_count=%r, %s=%r) "
-            "— the census high-water mark is re-seeded from this run's "
-            "population, so a collapse that happened while the field was unusable "
-            "cannot be reported and the mark is not comparable to the one it "
-            "replaces",
+            "ops state %s carries a non-numeric %s=%r — the census high-water "
+            "mark is re-seeded from this run's population, so a collapse that "
+            "happened while the field was unusable cannot be reported and the "
+            "mark is not comparable to the one it replaces",
+            OPS_STATE_KEY, _CENSUS_PEAK_KEY, ops_state.get(_CENSUS_PEAK_KEY))
+    elif not _int_field_usable(ops_state.get("last_team_count")):
+        # Same field class, different consequence: nothing is re-seeded, but the
+        # zero-form edge test and the `last_run_count`/`basis` detail read 0, so
+        # the operator is told what actually degraded — and the run is NOT marked
+        # blind, because it did compare the peak.
+        logger.warning(
+            "ops state %s carries a non-numeric last_team_count=%r — it reads as "
+            "0 for this run's baseline floor and for the incident detail's "
+            "last_run_count, while %s=%r still governs the collapse guard",
             OPS_STATE_KEY, ops_state.get("last_team_count"),
             _CENSUS_PEAK_KEY, ops_state.get(_CENSUS_PEAK_KEY))
     # The blind-run flags, attached to EVERY return path: each names a different

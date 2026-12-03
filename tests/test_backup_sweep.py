@@ -904,6 +904,40 @@ def test_sweep_non_numeric_last_team_count_does_not_raise(shared_proj):
     assert "census_baseline_unparsable" not in res, res
 
 
+def test_a_bad_count_beside_a_good_peak_is_not_census_blind(shared_proj):
+    """#8040 R7-P3: blindness is about the PEAK, not about any numeric field.
+
+    `census_peak = max(_census_peak(state), prev_team_count)` means an unusable
+    `last_team_count` beside a usable peak re-seeds NOTHING: the peak still
+    governs the guard, so this run DID judge the census. Flagging it blind would
+    suppress `ENUM_DELTA` resolution for a run that measured the population — and
+    the warning would name a re-seed that never happened. Only the peak's own
+    usability sets the flag; the count gets its own warning naming what actually
+    degrades (`last_run_count`/`basis` read 0).
+    """
+    proj = shared_proj
+    if proj is None:
+        return
+    wipe(proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    store = MemoryStorage()
+    store.upload(OPS_STATE_KEY, json.dumps({
+        "last_team_count": "112abc", "census_peak": 112,
+        "census_peak_source": _stamp(reg, eligible=True),
+    }).encode())
+    res = run_backup_sweep(
+        db=proj.db, registry=reg, storage=store,
+        config=_config(org_sweep_enabled=True), org_ids=["team_a"],
+    )
+    assert res["status"] != "error", res
+    # The peak still governs: 112 -> 1 is a collapse, filed off the real peak.
+    enum = [i for i in res["incidents"] if i["kind"] == "ENUM_DELTA"]
+    assert enum and enum[0]["detail"]["previous"] == 112, res["incidents"]
+    # …and the run is NOT blind, because it read the peak it compared.
+    assert "census_baseline_unusable" not in res, res
+    assert read_ops_state(store)["census_peak"] == 112, read_ops_state(store)
+
+
 def test_sweep_backs_up_team_and_writes_state(shared_proj):
     with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
         if shared_proj is None:
