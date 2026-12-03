@@ -1849,8 +1849,8 @@ def test_the_RAISE_marker_is_WIRED_to_a_REAL_raising_spool(monkeypatch, tmp_path
     """The `raised` marker the whole hold depends on has a PRODUCER, and it is pinned.
 
     One row hand-builds the receipt (`"raised": True` as a literal) and so pins the
-    WRITER's branch and not the WIRING — the row BELOW this one,
-    `test_a_SPOOL_half_RAISE_survives_the_next_pass` (:2098) — exactly the gap
+    WRITER's branch and not the WIRING — the row FURTHER DOWN,
+    `test_a_SPOOL_half_RAISE_survives_the_next_pass` (defined at :2076) — exactly the gap
     `test_the_hold_is_WIRED_to_a_REAL_receipt` closes for `attempted`, and
     `test_the_PRODUCTION_spool_call_site_is_wired` for the call site. Measured, two
     separate runs: on the PRE-FIX tree (this row absent, so the four-file battery collects
