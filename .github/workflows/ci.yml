@@ -803,6 +803,16 @@ jobs:
         # and it is classified transient like a read timeout.
         # `tests/test_e2e_wrangler_prewarm.py` executes this script against a stub
         # `pip`, asserts every one of these behaviours, and grades this arithmetic.
+        #
+        # ⛔ `log` IS ONE FILE, NEVER ROTATED, AND EVERY ATTEMPT TRUNCATES IT — a
+        # DECISION, not an oversight (#15106 second-lane note 2). The file lives only as
+        # long as this step, on an ephemeral runner, so there is nothing to leak and
+        # nothing to clean up; the accepted cost is that the final `cat "$log"` shows
+        # only the LAST attempt, and the earlier ones survive as their one-line
+        # `::warning::` summaries above. That is enough because those attempts failed the
+        # same read of the same index — a second copy of an identical timeout is not the
+        # diagnosis, and the failure that is NOT a repeat (a corrupt prefix, a foreign
+        # SIGKILL) has its own arm and its own `cat` before any retry.
         run: |
           attempt_budget=150
           # The escalation window is part of the deadline: one attempt can take

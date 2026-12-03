@@ -77,6 +77,16 @@ invocation arms refuse that in every workflow file, every composite action and t
 command docs, the executed harnesses in `tests/test_pages_bindings.py` prove the
 deploy step's assertion, and the arms below EXECUTE the manual deploy script
 rather than grepping its path.
+
+Since #15106 this file also carries two arms its NAME does not advertise, said here
+because a reader looking for either will not think to look in a file called "wrangler
+prewarm" (#15106 second-lane note 1). Both are `run:`-block EXECUTION, which is what this
+file already does: the `pricing-artifact` step's pip retry and corrupt-prefix healer
+(`test_a_transient_index_failure_is_retried_and_never_called_a_corrupt_distribution`,
+`test_a_real_install_failure_is_surfaced_once_and_not_retried`), and a repo-wide sweep of
+workflow annotations for an unescaped backtick in a
+`::warning::`/`::error::`/`::notice::` message, where bash would run the span as a command
+and print the hole it left (`test_no_workflow_echo_executes_its_own_annotation_text`).
 """
 
 from __future__ import annotations
