@@ -81,10 +81,11 @@ rather than grepping its path.
 Since #15106 this file also carries two arms its NAME does not advertise, said here
 because a reader looking for either will not think to look in a file called "wrangler
 prewarm" (#15106 second-lane note 1). Both are `run:`-block EXECUTION, which is what this
-file already does: the `pricing-artifact` step's pip retry and corrupt-prefix healer
+file already does: the `pricing-artifact` job's pip install step — its retry and its
+corrupt-prefix healer
 (`test_a_transient_index_failure_is_retried_and_never_called_a_corrupt_distribution`,
-`test_a_real_install_failure_is_surfaced_once_and_not_retried`), and a repo-wide sweep of
-workflow annotations for an unescaped backtick in a
+`test_a_real_install_failure_is_surfaced_once_and_not_retried`), and a sweep over every
+workflow AND every composite action for an unescaped backtick in a
 `::warning::`/`::error::`/`::notice::` message, where bash would run the span as a command
 and print the hole it left (`test_no_workflow_echo_executes_its_own_annotation_text`).
 """
