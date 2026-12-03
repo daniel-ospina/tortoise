@@ -1,0 +1,205 @@
+"""#13989 — what stands between the eviction seam and ARMING it (measured, pinned).
+
+PR #15087 landed the policy and the seam and left the production default inert:
+*"Arming it is `#13103`'s decision and must be measured first — not a lane's
+call."* The measurement lives in `docs/evidence/13989-eviction-arming/` and on
+`#13989`; these tests pin the four facts that measurement produced, so a later
+change cannot quietly make one of them untrue while the verdict still stands.
+
+Each test fails for a REASON that matters, and each carries that reason:
+
+1. `shed_target_mb` — the unit bridge. A per-ORG budget cannot be handed to a
+   per-GRAPH pass; the arithmetic has a refusal case (this graph cannot reach it)
+   and that case is the production shape.
+2. The HANDLE CONTRACT — `make_room(proj)` resolves nothing on a real projection
+   (`FalkorProjection.query` is `(cypher, **params)`, the executor issues
+   `(statement, params)`), while `make_room(proj.g)` works. This is the
+   "#15087 P1-2" class again: fakes accept a signature the real object refuses.
+3. A DEFAULT DEPLOYMENT has no usage signal at all (`TORTOISE_READ_LEDGER` and
+   `TORTOISE_USAGE_SIGNAL` are both off), so arming today frees nothing.
+
+⚠️ What is NOT here: no threshold, no budget number, no production flag, and no
+assertion that arming is safe. These are the blockers, not a green light.
+"""
+from __future__ import annotations
+
+import os
+import tempfile
+
+import pytest
+
+from tortoise.graph_storage import GraphStorageReading
+from tortoise.projection_eviction import (
+    ProjectionPolicyError,
+    make_room,
+    rank,
+    shed_target_mb,
+)
+from tortoise.read_ledger import LedgerFold, StockRow
+
+# ── 1. the unit bridge: per-ORG budget → per-GRAPH target ──────────────────
+
+
+def test_the_graph_sheds_only_the_orgs_excess():
+    """The graph's target is its own size MINUS the org's excess over the cap.
+
+    ⛔ Not the cap itself, and not the hard stop: the gate's figure is a SUM
+    across every graph of the org, so the amount THIS graph has to give up is the
+    org's excess — never a target the graph is compared against on its own.
+    """
+    # org 68 MB against a 50 MB cap → 18 MB over; this graph is 23 MB of it.
+    assert shed_target_mb(23.0, 68.0, 50.0) == pytest.approx(5.0)
+    # A bigger graph in the same org absorbs the same excess and keeps more.
+    assert shed_target_mb(60.0, 68.0, 50.0) == pytest.approx(42.0)
+
+
+def test_a_graph_that_cannot_reach_the_target_alone_is_REFUSED():
+    """⛔ THE PRODUCTION SHAPE (#13989: live graph + a retired graph's bytes).
+
+    The org is 48 MB over a 20 MB cap and this graph holds only 23 MB. No amount
+    of eviction on THIS graph reaches the cap, so the pass would delete
+    everything the executor allows and still refuse — the cost of the policy with
+    none of its benefit, on a write door. `None` is the refusal, and it is the
+    measurement `#13989` carries (48 MB excess against a 23 MB graph).
+    """
+    assert shed_target_mb(23.0, 68.0, 20.0) is None
+    # …and exactly at the boundary: an excess EQUAL to the graph also cannot
+    # leave anything resident, so it is the same refusal.
+    assert shed_target_mb(48.0, 68.0, 20.0) is None
+
+
+def test_an_under_budget_org_sheds_nothing():
+    """A caller that evicts here is evicting for a budget nobody exceeded."""
+    assert shed_target_mb(23.0, 18.0, 20.0) == pytest.approx(23.0)
+
+
+def test_an_unmeasured_graph_is_not_zero():
+    """`None` in, `None` out — a 0.0 would invent the measurement."""
+    assert shed_target_mb(None, 68.0, 20.0) is None
+
+
+@pytest.mark.parametrize("graph,used,target", [
+    (23.0, None, 20.0),
+    (23.0, 68.0, None),
+    (-1.0, 68.0, 20.0),
+    (23.0, -68.0, 20.0),
+])
+def test_bad_figures_raise_rather_than_guess(graph, used, target):
+    with pytest.raises(ProjectionPolicyError):
+        shed_target_mb(graph, used, target)
+
+
+# ── 2. the handle contract, on a REAL projection ────────────────────────────
+
+
+def _has_falkor() -> bool:
+    try:
+        from redislite.falkordb_client import FalkorDB  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def _tmp(name: str) -> str:
+    return os.path.join(tempfile.mkdtemp(prefix="tortoise_13989_"), name)
+
+
+def _proj_with(nodes: int):
+    from tortoise.projection import FalkorProjection
+
+    proj = FalkorProjection(_tmp("handle.db"), graph_name="evict_handle")
+    for i in range(nodes):
+        proj.g.query(f"CREATE (:Point {{id:'k{i}', content:'x'}})")
+    return proj
+
+
+def _by_node_count(proj, per_node_mb: float):
+    """A measure derived from the node COUNT.
+
+    The embedded engine reports `GRAPH.MEMORY USAGE` as 0 MB, so the meter is
+    injected (which `make_room` is designed for) — this test is about the HANDLE
+    contract, not about the meter.
+    """
+
+    def measure() -> GraphStorageReading:
+        rows = proj.g.query("MATCH (n) RETURN count(n)").result_set
+        count = int(rows[0][0]) if rows else 0
+        total = count * per_node_mb
+        return GraphStorageReading(
+            graph_name=proj.graph_name, total_mb=total, indices_mb=0.0,
+            samples=1, repeats=1, readings_mb=(total,), min_mb=total,
+            max_mb=total, spread_mb=0.0, measured_at="2026-12-03T00:00:00Z",
+            ok=True, error=None)
+
+    return measure
+
+
+def _fold(keys: list[str]) -> LedgerFold:
+    folded = LedgerFold()
+    for key in keys:
+        # Every key NEVER read → exactly 0.0 heat → the policy's first choice.
+        folded.rows[(None, "Point", key)] = StockRow(label="Point", key=key)
+    return folded
+
+
+@pytest.mark.skipif(not _has_falkor(), reason="redislite falkordb unavailable")
+def test_the_projection_handle_resolves_NOTHING_so_the_pass_is_a_no_op():
+    """⛔ The shape a caller would naturally pass, on a REAL projection.
+
+    `make_room`'s own docstring suggests `measure=lambda:
+    measure_projection_storage(proj)`, i.e. pass the projection. The executor's
+    statements are written against a graph handle (`query(statement, params)`),
+    and `FalkorProjection.query` is `(cypher, **params)` — so every candidate
+    comes back UNRESOLVABLE and the pass deletes nothing, reporting a pass-bound
+    blame instead. Measured: 2,000 nodes at 40 MB each, 0 removed.
+    """
+    proj = _proj_with(3)
+    try:
+        report = make_room(
+            proj, target_mb=40.0, measure=_by_node_count(proj, 40.0),
+            record_probe=lambda c: True, folded=_fold(["k0", "k1", "k2"]),
+            batch=10, max_passes=2, dry_run=False)
+        assert report.removed == 0, report.as_dict()
+        assert report.ok is False
+        # The diagnosis is the executor's, and it names the cause:
+        joined = " ".join(report.errors)
+        assert "unresolvable" in joined, report.errors
+    finally:
+        proj.close()
+
+
+@pytest.mark.skipif(not _has_falkor(), reason="redislite falkordb unavailable")
+def test_the_guarded_graph_handle_evicts_on_a_real_projection():
+    """The same pass through `proj.g` works — so the seam is real, and the
+    handle is what was wrong in the test above."""
+    proj = _proj_with(3)
+    try:
+        report = make_room(
+            proj.g, target_mb=40.0, measure=_by_node_count(proj, 40.0),
+            record_probe=lambda c: True, folded=_fold(["k0", "k1", "k2"]),
+            batch=10, max_passes=3, dry_run=False)
+        assert report.removed == 3, report.as_dict()
+        assert report.ok is True, report.as_dict()
+        # `:Point` only: the projection also holds its own `:Meta` node.
+        left = proj.g.query("MATCH (n:Point) RETURN count(n)").result_set
+        assert int(left[0][0]) == 0
+    finally:
+        proj.close()
+
+
+# ── 3. a default deployment has no usage signal at all ─────────────────────
+
+
+def test_a_default_deployment_ranks_NOTHING_so_arming_frees_nothing(monkeypatch):
+    """⛔ BOTH signals are off by default (`read_ledger` and `usage_signal`).
+
+    The policy ranks from `read_ledger.fold`, whose writer only runs when
+    `TORTOISE_READ_LEDGER` is set; `usage_signal` — the artifact a recorded
+    decision names as the sanctioned input — is off behind its own flag. So on a
+    deployment with the defaults there is no candidate pool at all, and arming
+    the seam would free nothing while still honouring none of the recorded
+    decision's intent.
+    """
+    monkeypatch.delenv("TORTOISE_READ_LEDGER", raising=False)
+    monkeypatch.delenv("TORTOISE_USAGE_SIGNAL", raising=False)
+    assert rank(LedgerFold()) == []
