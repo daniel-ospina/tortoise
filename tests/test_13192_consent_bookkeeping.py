@@ -297,8 +297,17 @@ _RETRY_DENIAL_BENIGN = re.compile(
 
 
 def _denies_the_retry(segment: str) -> bool:
-    """A denial of the RETRY, not merely a negator in the same sentence."""
-    return bool(_RETRY_DENIAL.search(_RETRY_DENIAL_BENIGN.sub("", segment)))
+    """A denial of the RETRY, not merely a negator in the same sentence.
+
+    ⛔ IT NORMALISES FIRST, LIKE EVERY OTHER READER (#14969 review round 28, P2).
+    This function matched the RAW segment while `_promises_a_retry`, `unnegated_state_terms`
+    and `_is_true_sub_case` all went through `_plain()`, so the U+2019 fold the docstring
+    above calls "the single normalisation point" did not reach here: `won’t be retried by
+    the next green tick` was NOT a denial (measured, `_denies_the_retry` → `False`, against
+    `True` for the ASCII form, while `_plain()` of both is the identical string). The two
+    shipped call sites hand it already-`_plain`ed text, which is why nothing red — which is
+    exactly why the gap needed closing by the code and a pin, not by the call sites."""
+    return bool(_RETRY_DENIAL.search(_RETRY_DENIAL_BENIGN.sub("", _plain(segment))))
 #: ⛔ PARENTHESES ARE CLAUSE BOUNDARIES TOO. Without them a negator in the PARENT clause
 #: governs a claim inside a nested one: `… did not confirm it leaves the state UNVERIFIED
 #: (if the issue stays OPEN, no tick will retry)` read `did not confirm` as the denial for
@@ -2119,6 +2128,32 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "closed"], (
             "a denial after a dash was mis-graded as a claim — the boundary change "
             "must widen only what ENDS a denial's reach, never what starts one")
+
+    def test_the_normalisation_reaches_what_it_claims_to_close(self):
+        r"""Each normalisation `_plain()` performs is graded, not merely described.
+
+        ⛔ A CLAIM IN A COMMENT WITH NOTHING THAT CAN FAIL (#14969 review round 28, P2).
+        `_plain()`'s docstring states two rules as MEASURED bypasses it closed — the `_`
+        strip (`_` is a word character, so `\b(?:open|…)\b` cannot match `_OPEN_`) and the
+        U+2019 fold (`won’t` was not a denial at all). MEASURED: deleting EITHER from that
+        one return line left all 37 pins green, so the file graded its dash class with a
+        pin and left these two unpinned — a false PASS exactly one level under the case
+        this file exists to police for artifacts. And the fold was genuinely not reaching
+        `_denies_the_retry`, which matched the raw segment.
+
+        MUTANT that reverts this pin: delete `.replace("_", "")` from `_plain()` (the first
+        assertion fails on `_OPEN_`), or delete `.replace("\u2019", "'")` (both apostrophe
+        assertions fail). """
+        assert unnegated_state_terms("the state is _OPEN_") == ["open"], (
+            "`_OPEN_` went ungraded — the `_` strip is not applied, and `_` being a word "
+            "character means the state-term pattern cannot see it")
+        assert unnegated_state_terms("the state is **OPEN**") == ["open"]
+        assert _denies_the_retry(
+            "a transient search fault won\u2019t be retried by the next green tick"), (
+            "a typographic apostrophe is not a denial — the U+2019 fold does not reach "
+            "_denies_the_retry")
+        assert _denies_the_retry(
+            "a transient search fault isn\u2019t retried by the next green tick")
 
     def test_a_CR_before_an_error_prefix_is_still_neutralised(self, tmp_path):
         r"""A bare CR must not smuggle a fresh `::` line past the `[ledger]` marker.
