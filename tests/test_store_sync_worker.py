@@ -1848,8 +1848,9 @@ def test_a_TARGETED_pass_that_FILED_its_target_still_cannot_erase(tmp_path):
 def test_the_RAISE_marker_is_WIRED_to_a_REAL_raising_spool(monkeypatch, tmp_path):
     """The `raised` marker the whole hold depends on has a PRODUCER, and it is pinned.
 
-    Every row above hand-builds the receipt (`"raised": True` as a literal), so they
-    pin the WRITER's branch and not the WIRING — exactly the gap
+    One row hand-builds the receipt (`"raised": True` as a literal) and so pins the
+    WRITER's branch and not the WIRING — the row BELOW this one,
+    `test_a_SPOOL_half_RAISE_survives_the_next_pass` (:2098) — exactly the gap
     `test_the_hold_is_WIRED_to_a_REAL_receipt` closes for `attempted`, and
     `test_the_PRODUCTION_spool_call_site_is_wired` for the call site. Measured on the
     pre-fix tree: deleting `, "raised": True` from `run_sweep`'s `except Exception`
@@ -2082,12 +2083,14 @@ def test_a_SPOOL_half_RAISE_survives_the_next_pass(tmp_path):
     held_by_backoff: 1}` -> `{ok: true, reason: null}`, while the `entry_failed`
     control was held.
 
-    MUTATION THAT REDS THIS: drop the `spool_raised` marker — the payload key, or the
-    hold's `or prior.get("spool_raised")` — and the second write clears it. ⛔ It does
-    NOT cover the PRODUCER (`"raised": True` on `run_sweep`'s arm): this row hand-builds
-    the receipt, so dropping the producer leaves it green (measured). That link is pinned
-    by `test_the_RAISE_marker_is_WIRED_to_a_REAL_raising_spool`, which is the only row
-    that runs a real `run_sweep` over a raising `flush_spool`.
+    MUTATION THAT REDS THIS: drop the `spool_raised` marker — the payload literal
+    (`"spool_raised": bool(...)`) or the held branch's carry
+    (`payload["spool_raised"] = bool(payload["spool_raised"] or held.get("spool_raised"))`)
+    — and the second write clears it. ⛔ It does NOT cover the PRODUCER (`"raised": True`
+    on `run_sweep`'s arm): this row hand-builds the receipt, so dropping the producer
+    leaves it green (measured). That link is pinned by the row ABOVE,
+    `test_the_RAISE_marker_is_WIRED_to_a_REAL_raising_spool`, which is the only row that
+    runs a real `run_sweep` over a raising `flush_spool`.
     """
     from tortoise.store_sync import write_sweep_status
 
