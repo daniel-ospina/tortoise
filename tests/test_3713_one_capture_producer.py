@@ -3160,3 +3160,130 @@ def test_restore_and_verify_agree_when_nothing_is_pending(tmp_path):
     day.unlink()
     _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
     assert dedupe.main(["--root", str(root), "--restore", "S"]) == dedupe.EXIT_OK
+
+
+def test_verify_refuses_a_destination_the_restore_cannot_write_to(tmp_path):
+    """Review cycle 5, P2 — readability is not writability, and the gap is a
+    green that authorises destroying the only copy.
+
+    The destination arm graded `S_ISREG`, and the restore-side probe opened via
+    `open_regular` — both `O_RDONLY`. A REGULAR destination with no write
+    permission therefore passed both while the append failed `EACCES`:
+
+        chmod 0400 <purged day>  --verify --stamp S -> rc 0, "all 1 dropped
+        capture(s) still resolve";  --restore S -> rc 2 EACCES
+
+    That rc 0 is what an operator reads before deleting `.dedupe/S` — the tool's
+    only copy of the dropped records — so the disagreement destroys them. The two
+    sides now ask the APPEND's question (`O_WRONLY | O_APPEND`, no write) through
+    one shared `probe_restore_destination`, so they agree by construction.
+
+    Mutation: make `probe_restore_destination` open `O_RDONLY` and this reds on
+    the verify assertion; delete the verifier's call and it reds the same way
+    while `restore` still refuses.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    day = _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="S")
+    assert target is not None and any(target.glob("*.dropped.gz"))
+
+    day.chmod(0o400)
+    try:
+        assert dedupe.main(["--root", str(root), "--verify", "--stamp", "S"]) == (
+            dedupe.EXIT_VERIFY_FAILED), (
+            "verify certified a purge as reversible over a destination the undo "
+            "cannot write — the green an operator reads before deleting the "
+            "quarantine those records exist nowhere else in")
+        assert dedupe.main(["--root", str(root), "--restore", "S"]) == dedupe.EXIT_ERROR
+    finally:
+        day.chmod(0o600)
+
+    # Control: restoring the permission restores agreement the other way, so this
+    # is not a blanket refusal of the destination axis.
+    assert dedupe.main(["--root", str(root), "--verify", "--stamp", "S"]) == dedupe.EXIT_OK
+    assert dedupe.main(["--root", str(root), "--restore", "S"]) == dedupe.EXIT_OK
+
+
+def test_verify_refuses_a_stamp_whose_day_file_cannot_be_created(tmp_path):
+    """Review cycle 6, P3 — the CREATION axis, one arm over from the write axis.
+
+    `probe_restore_destination` answers "can I append into this EXISTING file", and
+    the absent destination was answered "fine" on the grounds that `restore`
+    creates it. It creates it through `O_CREAT`, whose failure mode is the PARENT
+    directory, so the two sides disagreed again:
+
+        destination removed, root 0755 -> --verify --stamp S rc 0, --restore S rc 0
+        destination removed, root 0500 -> --verify --stamp S rc 0, --restore S rc 2
+                                          cannot open …: [Errno 13] Permission denied
+
+    It needs two independent drifts (the day file gone since the purge, and the
+    root not writable by whoever runs `--verify`), which is why it is a P3 — but
+    the rc 0 is still the licence to delete the quarantine. The absent case now
+    asks `O_TMPFILE` in the parent (an unnamed inode, no name left behind), falling
+    back to `os.access(parent, W_OK|X_OK)` only on a filesystem that cannot answer.
+
+    Mutation: `except FileNotFoundError: return None` again and the verify
+    assertion below reds (rc 0 where it must be rc 3) while `restore` still
+    refuses.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    day = _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="S")
+    assert target is not None and any(target.glob("*.dropped.gz"))
+
+    day.unlink()
+    root.chmod(0o500)
+    try:
+        assert dedupe.main(["--root", str(root), "--verify", "--stamp", "S"]) == (
+            dedupe.EXIT_VERIFY_FAILED), (
+            "verify certified a purge as reversible while the destination does "
+            "not exist and cannot be created — `restore` then cannot put a single "
+            "record back into it")
+        assert dedupe.main(["--root", str(root), "--restore", "S"]) == dedupe.EXIT_ERROR
+    finally:
+        root.chmod(0o700)
+
+    # Control: a writable parent restores agreement — verify greens, and the undo
+    # creates the day file and puts the record back.
+    assert dedupe.main(["--root", str(root), "--verify", "--stamp", "S"]) == dedupe.EXIT_OK
+    assert dedupe.main(["--root", str(root), "--restore", "S"]) == dedupe.EXIT_OK
+    assert day.exists()
+
+
+def test_the_creation_probe_does_not_need_a_linux_only_constant(tmp_path, monkeypatch):
+    """Review cycle 2, P2 — `os.O_TMPFILE` is Linux-only, and an unguarded lookup
+    is a CRASH read as a data finding.
+
+    `O_TMPFILE` is not defined by CPython outside Linux (the docs list it as
+    Linux-3.11+ only). On darwin the attribute lookup raises `AttributeError`
+    BEFORE `os.open` runs, so the `except OSError` arm cannot catch it, it escapes
+    `main`'s handler tuple, and the interpreter exits **1** — this tool's
+    `EXIT_REDUNDANT`, "a session was written twice". Measured on the head that
+    introduced it: with `os.O_TMPFILE` absent, a stamp whose purged day file had
+    been removed produced a traceback and exit 1 on BOTH the writable and the
+    unwritable root, i.e. the answer was never computed at all.
+
+    Mutation: replace `getattr(os, "O_TMPFILE", 0)` with `os.O_TMPFILE` and this
+    test raises `AttributeError` instead of asserting the two verdicts.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    day = _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="S")
+    assert target is not None and any(target.glob("*.dropped.gz"))
+    day.unlink()
+
+    monkeypatch.delattr(os, "O_TMPFILE", raising=False)
+    assert not hasattr(os, "O_TMPFILE"), "the simulation did not remove the constant"
+
+    # Writable parent: the platform-agnostic answer is "fine", not a crash.
+    assert dedupe.main(["--root", str(root), "--verify", "--stamp", "S"]) == dedupe.EXIT_OK
+    # Unwritable parent: the same refusal the O_TMPFILE arm gives, never exit 1.
+    root.chmod(0o500)
+    try:
+        assert dedupe.main(["--root", str(root), "--verify", "--stamp", "S"]) == (
+            dedupe.EXIT_VERIFY_FAILED)
+    finally:
+        root.chmod(0o700)

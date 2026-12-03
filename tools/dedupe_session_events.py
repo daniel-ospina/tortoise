@@ -928,6 +928,103 @@ def open_regular(path: Path, *, follow_symlinks: bool = False):
         yield raw
 
 
+def probe_restore_destination(destination: Path) -> str | None:
+    """Refuse, or return ``None`` when ``restore`` could append into ``destination``.
+
+    ⛔ READABILITY IS NOT WRITABILITY (review cycle 5, P2), and the difference is
+    an operator-facing false green: `--verify` rc 0 is the signal that authorises
+    deleting the quarantine — the tool's documented only copy of the dropped
+    records — so a green over a destination the undo cannot write is a licence to
+    destroy them. The probe this replaces opened `O_RDONLY` (the same
+    `open_regular` the readers use), so a REGULAR but unwritable day file passed
+    both arms while the append failed. Measured: `chmod 0400` on the purged day
+    file -> `--verify --stamp S` rc 0 printing "all 1 dropped capture(s) still
+    resolve", `--restore S` rc 2 `[Errno 13] Permission denied`.
+
+    This asks the question the APPEND asks, without writing a byte: `O_WRONLY |
+    O_APPEND` opens for writing and `O_APPEND` alone writes nothing, so the fd is
+    opened and closed unused. `O_NOFOLLOW` keeps the symlink refusal (`ELOOP`) and
+    `O_NONBLOCK` is what stops a FIFO destination from BLOCKING here — with no
+    reader it fails `ENXIO` at once instead of waiting, which is why the flag is
+    not optional (the same lesson as `open_regular`). A MISSING destination is not
+    a refusal — `restore` CREATES it — but that is not the same as "fine": the
+    creation can still fail, so the absent case falls through to
+    `_refuse_if_parent_unwritable` rather than answering None outright.
+    """
+    try:
+        fd = os.open(destination,
+                     os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return _refuse_if_parent_unwritable(destination)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return (f"{destination} is a symlink — refusing to append through it; "
+                    f"a restore must not publish captured records to a path this "
+                    f"substrate does not own")
+        return f"cannot write into {destination}: {exc}"
+    os.close(fd)
+    return None
+
+
+def _refuse_if_parent_unwritable(destination: Path) -> str | None:
+    """Refuse when a MISSING destination could not be created, else ``None``.
+
+    ⛔ THE CREATION AXIS IS A SEPARATE QUESTION (review cycle 6, P3). The probe
+    above answers "can I append into this existing file"; an absent day file is
+    created by the append through `O_CREAT`, and the one component that can fail
+    there is the PARENT directory. Answering "fine" for every absent destination
+    left the same restore/verify disagreement this module keeps closing, one arm
+    over: measured on a real stamp with the purged day file removed,
+
+      root 0755  --verify --stamp S rc 0   --restore S rc 0
+      root 0500  --verify --stamp S rc 0   --restore S rc 2  EACCES
+
+    — and that rc 0 is still the operator's licence to delete the quarantine.
+
+    The question is asked the way the creation asks it: `O_TMPFILE` creates an
+    UNNAMED inode in the parent and nothing else, so a writable directory answers
+    yes and no name is ever left behind. A filesystem that cannot do `O_TMPFILE`
+    (`EOPNOTSUPP`/`EINVAL`) is asked the weaker question instead —
+    `os.access(parent, W_OK|X_OK)` — rather than being passed silently; the
+    residual is stated rather than hidden: `os.access` does not detect a
+    read-only MOUNT (`EROFS`), which `O_TMPFILE` does.
+    """
+    parent = destination.parent
+    # ⛔ `os.O_TMPFILE` IS LINUX-ONLY (review cycle 2, P2), and an unguarded
+    # attribute lookup is a CRASH, not a fallback: on darwin it raises
+    # `AttributeError` BEFORE `os.open` is called, so the `except OSError` below
+    # cannot see it, it escapes `main`'s handler tuple, and the interpreter leaves
+    # at exit **1** — this tool's `EXIT_REDUNDANT`, "a session was written twice".
+    # Measured on the head that introduced it (CPython on darwin has no
+    # `os.O_TMPFILE`): a stamp whose day file was removed reported a machine crash
+    # as a data finding, on the platforms this repo's main box actually runs.
+    tmpfile = getattr(os, "O_TMPFILE", 0)
+    if not tmpfile:
+        return _parent_unwritable_or_none(destination, parent)
+    try:
+        fd = os.open(parent, tmpfile | os.O_WRONLY, PRIVATE_FILE_MODE)
+    except OSError as exc:
+        if exc.errno in (errno.EOPNOTSUPP, errno.EINVAL):
+            return _parent_unwritable_or_none(destination, parent)
+        return (f"cannot create {destination}: {exc}")
+    os.close(fd)
+    return None
+
+
+def _parent_unwritable_or_none(destination: Path, parent: Path) -> str | None:
+    """The fallback the two "cannot answer" paths share: ask `os.access`.
+
+    Weaker than `O_TMPFILE` — it does not detect a read-only MOUNT (`EROFS`),
+    which `O_TMPFILE` does — but it is the answer the platform can give, and on
+    this head it agreed with real `O_CREAT` on both arms (`0500` refuse, `0700`
+    allow). Stated as a residual rather than passed silently.
+    """
+    if os.access(parent, os.W_OK | os.X_OK, effective_ids=True):
+        return None
+    return (f"cannot create {destination}: {parent} is not writable, so "
+            f"a restore could not put this row's records back")
+
+
 @contextlib.contextmanager
 def open_quarantine_member(path: Path):
     """Open a quarantined ``.dropped.gz`` for reading — through `open_regular`,
@@ -1608,6 +1705,15 @@ def restore(root: Path, stamp: str) -> str | None:
             except OSError as exc:
                 return (f"cannot write into {destination}: {exc} — "
                         f"{restored} record(s) from earlier rows were restored")
+            # ⛔ AND THE WRITE ITSELF (review cycle 5, P2): the read above proves
+            # the destination is readable, never that it is writable, and a
+            # regular-but-unwritable day file passed it while the append below
+            # failed `EACCES`. Same probe the verifier uses, so the two answer the
+            # same question and cannot disagree again.
+            refusal = probe_restore_destination(destination)
+            if refusal is not None:
+                return (f"{refusal} — {restored} record(s) from earlier rows "
+                        f"were restored")
         if not pending:
             continue
         # ⛔ AN UNTERMINATED TAIL IS A MERGE HAZARD, and it is the common case
@@ -2034,6 +2140,22 @@ def quarantine_problems(root: Path, stamp: str | None = None) -> list[str]:
                         f"{destination} is not a regular file, so `--restore` "
                         f"cannot put this row's records back into it — the purge "
                         f"is not proven reversible")
+                else:
+                    # ⛔ AND IT MUST BE WRITABLE (review cycle 5, P2). The arm
+                    # above closes the NON-REGULAR axis; a regular destination
+                    # with no write permission on it stayed green here while the
+                    # undo failed `EACCES`, which is the same restore/verify
+                    # disagreement one axis over — and the worse half of it,
+                    # because this rc 0 is what authorises discarding the
+                    # quarantine those records can no longer be restored from.
+                    # ⛔ NOT GATED ON `dst is not None` (review cycle 6, P3): an
+                    # ABSENT destination is created by the append, and creation
+                    # can fail on an unwritable parent, so the missing case is
+                    # asked too — the probe answers both.
+                    refusal = probe_restore_destination(destination)
+                    if refusal is not None:
+                        problems.append(
+                            f"{refusal} — the purge is not proven reversible")
             try:
                 with open_quarantine_member(path) as fh:
                     body = fh.read()
