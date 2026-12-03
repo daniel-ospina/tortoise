@@ -218,7 +218,7 @@ table. It is below the table now, and the new test pins one row from each half.
    bundle measured (`d4fc8fe51ee5`) was ONE-SIDED — `MATCH (s:Subject) WHERE s.id = $sid WITH s
    MATCH (s)<-[:ownedBy]-(e)` — the **declared**
    orientation and nothing else. (In THIS tree that method spans
-   `tortoise/sdk.py:63246-63342` and reads BOTH orientations, because #14852 is the change that
+   `tortoise/sdk.py:63324-63501` and reads BOTH orientations, because #14852 is the change that
    made it so: the live range is the change's, not the measured head's.) Asked about all four owners the corpus names, it returns **`[]` for every one**
    (`out/readback.json` → `link_witness.*.governance_owned_by`), on a graph holding six `ownedBy`
    rows. So the inversion is not a convention violation a reader could notice — **at the head this
@@ -361,11 +361,11 @@ Every one of these was measured through MCP; none was worked around.
 
 | id | question | answer over MCP | evidence |
 |---|---|---|---|
-| **D1** | is this structural edge oriented `src → dst`? | **NO — the edge and its type are visible, its direction is not.** | `explore_connections` UNIONs `(n)-[r]->(m)` with `(n)<-[r]-(m)` and keeps `type(r)` only (`tortoise/navigation.py:204-222` in this tree; the UNION this bundle measured kept `type(r)` only, and #14852 has since added the traversed edge's endpoints to it — so the range here is the change's, not the measured head's). The read that states direction RELATIVE TO THE ENTITY A REQUEST NAMES is `entity_reads.entity_relations`, behind `GET /v1/entities/{id}/relations` and with **no MCP/SDK door** (`tortoise/entity_reads.py:533-559`) — also a fact about the measured head: since #14852 the governance arm of `tortoise_get_entity` states a subject's `ownedBy` orientation too. |
-| **D4** | does `expand_relationships` report the STRUCTURAL edges of an entity, the way it reports the epistemic ones? | **NO — it returns `[]` for a node that has edges, so a structurally-connected entity reads as isolated.** | Lumen Core: 1 row (its `IMPL` to `control-room customers`), 19 real neighbours. Amara Osei / Platform team / event-bus: **0 rows** each, while `explore_connections` sees 6 / 10 / 10. The read covers `IMPL\|NAND\|hasPart` only (`entity_reads.py:551-559`) — and `hasPart` only where it is an operator/point edge. |
+| **D1** | is this structural edge oriented `src → dst`? | **NO — the edge and its type are visible, its direction is not.** | `explore_connections` UNIONs `(n)-[r]->(m)` with `(n)<-[r]-(m)` and keeps `type(r)` only (`tortoise/navigation.py:272-297` in this tree; the UNION this bundle measured kept `type(r)` only, and #14852 has since added the traversed edge's endpoints to it — so the range here is the change's, not the measured head's). The read that states direction RELATIVE TO THE ENTITY A REQUEST NAMES is `entity_reads.entity_relations`, behind `GET /v1/entities/{id}/relations` and with **no MCP/SDK door** (`tortoise/entity_reads.py:533-559`) — also a fact about the measured head: since #14852 the governance arm of `tortoise_get_entity` states a subject's `ownedBy` orientation too. |
+| **D4** | does `expand_relationships` report the STRUCTURAL edges of an entity, the way it reports the epistemic ones? | **NO — it returns `[]` for a node that has edges, so a structurally-connected entity reads as isolated.** | Lumen Core: 1 row (its `IMPL` to `control-room customers`), 19 real neighbours. Amara Osei / Platform team / event-bus: **0 rows** each, while `explore_connections` sees 6 / 10 / 10. The read covers `IMPL\|NAND\|hasPart` only (`entity_reads.py:551-559`) — and `hasPart` only where it is an operator/point edge. ⛔ **CLOSED BY #15097**: the expand arm now walks the structural edges too (provenance, containment, entity links), so this row is the PRE-FIX measurement at this bundle's head, not a statement about the tree after that fix — the bundle itself is frozen and is not re-measured. |
 | **D3** | does the full-scan door accept the **bare** kind the packs declare? | **NO — a bare kind returns an EMPTY list with no error while the namespaced spelling returns rows.** | `search_knowledge(kind="product", entity_type="object")` → `[]`; `kind="product-strategy:product"` → 2 rows. Same for `team`/`core:team`. A caller who reads `objectKinds: [product]` in a manifest and asks for it is told *"there is nothing"* — an answer, not a refusal (AX: a surface must not answer where it cannot know). |
 | **D5** | does `graph_overview(section='topics', entity_id=…)` resolve an entity that `get_entity` and `explore_connections` both resolve? | **NO — it answers 'Entity … not found' for 7 of the 7 nodes asked about, including nodes those two doors return.** | Lumen Core, Amara Osei, Platform team, event-bus — all four resolve through `get_entity` and walk through `explore_connections`. |
-| **D6** | does the product's OWNERSHIP door — `tortoise_get_entity(id, type='governance')` — return what each person owns? | **NO — it returns `[]` for all 4 owners asked, on a graph holding 6 `ownedBy` rows.** | `tortoise_get_entity(id, type="governance")` → `_get_owned_entities` read ONE-SIDED at the head this bundle measured (`d4fc8fe51ee5`) — `MATCH (s:Subject) WHERE s.id = $sid WITH s MATCH (s)<-[:ownedBy]-(e)` — the declared orientation and nothing else; the written rows point the other way, so nothing pointed *into* a Subject. (The `sdk.py:63246-63342` range in this tree is #14852's — that read answers BOTH orientations, which is why it is not the code this measurement ran against.) |
+| **D6** | does the product's OWNERSHIP door — `tortoise_get_entity(id, type='governance')` — return what each person owns? | **NO — it returns `[]` for all 4 owners asked, on a graph holding 6 `ownedBy` rows.** | `tortoise_get_entity(id, type="governance")` → `_get_owned_entities` read ONE-SIDED at the head this bundle measured (`d4fc8fe51ee5`) — `MATCH (s:Subject) WHERE s.id = $sid WITH s MATCH (s)<-[:ownedBy]-(e)` — the declared orientation and nothing else; the written rows point the other way, so nothing pointed *into* a Subject. (The `sdk.py:63324-63501` range in this tree is #14852's — that read answers BOTH orientations, which is why it is not the code this measurement ran against.) |
 | **D2** | can a declared structure element be resolved by NAME through the MCP doors? | **NO for 2 of 32** | `out/readback.json` → `unresolved_elements` (2 rows) and `elements` (32 walks, `root_kind`); the *retrieval* half is a different artifact — `out/t6-score.json` → `A5_retrieval.probes[].walk_root_is_entity`, false on 5/5. ⚠️ The **walked** population is 32, **not** the 28 declared elements §1 names: `run_readback.ALL_ELEMENTS` is the 28 declared names plus every `ownedThing` in `_declared_structure.ownership`, and the 32 rows carry `Lumen Core` and `ingest-gateway` a second time each. Of those 32, 2 do not resolve — `explore_connections(query=…)` resolves names to **Points**, and `ingest-gateway`'s stored name is `ingest-gateway component` (from the sentence *"owns the ingest-gateway component"*). ⚠️ An earlier revision wrote `elements[].walk_root_kind`, a field that exists in neither file. Re-derived by `score_t6._door_findings`, so the artifact cannot state a count its own rows deny. |
 
 ⛔ **THE IDs ABOVE ARE THE ARTIFACT'S OWN** (`out/t6-score.json` → `door_findings`,
@@ -386,7 +386,9 @@ either "no edges" or "not found". That is precisely how #14606's inversion survi
 read-back: the graph was wrong and the reads said "nothing to see". ⛔ The past tense is the
 measured head's, not this tree's: #14852 is the change that made D1's and D6's halves answer —
 `explore_connections` publishes each hop's edge endpoints, and the governance arm reports the
-inverted row as `direction:"out"` (D4's expand door is unchanged).
+inverted row as `direction:"out"`. D4's expand door was closed separately, by **#15097**: the
+`include_content=True` arm now reads the structural edges (provenance, containment, entity links)
+as well as the epistemic ones, so a structurally-connected entity no longer reads as isolated.
 
 ---
 
@@ -460,7 +462,7 @@ pairs — **13** — is the number this report's A2 line derives independently.
 
 **Its strongest finding was not in my first cut, and I re-measured it before adopting it**: the
 `type="governance"` ownership door returns `[]` for every owner (§3/A2, D6). That claim cited
-`sdk.py:63246` and I read the source, then asked the door in this bundle's own readback — four owners,
+`sdk.py:63324` and I read the source, then asked the door in this bundle's own readback — four owners,
 four empty answers — rather than take the finding on trust.
 
 ⚠️ **Two lanes were writing into one evidence directory and one git branch at the same time.** Its
@@ -499,7 +501,7 @@ measurement. It is also the process fact worth carrying back: the pre-dispatch c
 `bfd73143d0f9c1a8a56239dc060135075e7c7013f0c64516ff2284183acedda1` at the last head before this
 re-point, and it hashes
 `a7be2e2fe003c5acb94ae218d3421f0842475102c74168236cdd94cf9accabf4` after the D1
-citation's live range was re-pointed to `:204-222` (byte-neutral — 7 characters either way — so the
+citation's live range was re-pointed to `:272-297` (byte-neutral — 7 characters either way — so the
 artifact's 810,008 bytes do not move); seven edits landed after it: a later commit renamed
 one unused loop variable (`element_kind` → `_element_kind`) to clear a `B007` finding on the
 `agent-infra-ci / lint` leg — **not a required context** (`main`'s protection, the active
@@ -997,7 +999,7 @@ and three of the P2s, and states the residual rather than implying it away.
   grep for, and both arms are now scoped to the owning cell.
 - **P2 — the report's COPIES of the door citations were free.** `readback.json`'s copies are
   pinned to code content, but the report repeats them: the `navigation.py` D1 range (that round's
-  `:172-179`; the live citation is `:204-222`) shifted to `166-173`
+  `:172-179`; the live citation is `:272-297`) shifted to `166-173`
   (the round-10 mutant, applied to the prose) and the `sdk.py` range (that round's `:62762-62782`;
   live `:63246-63342`) replaced by `61000-61019` both
   left `97 passed`. `test_every_CODE_citation_in_the_documents_is_one_an_artifact_carries`

@@ -211,7 +211,18 @@ class TestDevManifest:
             "epic": "Project", "issue": "WorkItem",
             "pullRequest": "WorkItem", "bug": "Problem",
             "incident": "Problem",
+            # #7860 step 1: `indicator` is a CORE Object kind, so the pack keeps
+            # its DORA/DRIVE scoping as a SUBCLASS rather than a declaration — a
+            # manifest that declared the core-owned name is refused and DROPPED
+            # with the whole pack (the #2786 canonical-collision guard).
+            "doraMetric": "indicator",
         }
+        assert "doraMetric" in dev.object_kinds
+        assert "indicator" not in dev.object_kinds, (
+            "the pack re-declared a core-owned Object kind — that is the shape the "
+            "canonical-collision guard refuses, which isolates `dev` and takes "
+            "`product-strategy`'s `depends_on: dev` with it")
+        assert "dev:doraMetric" in registry.expand_kind("indicator")
         # consumer-facing contract: the Problem root expands to the family
         for kind in ("dev:bug", "dev:incident", "product-strategy:customerProblem"):
             assert kind in registry.expand_kind("Problem"), kind

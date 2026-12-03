@@ -22,12 +22,15 @@ where the two doors are compared, the comparison is DERIVED from both sides:
 which is the property the issue asks for ("the two doors report the same
 orientation"), not a restatement of one door's implementation.
 
-⛔ MEASURED, and deliberately NOT closed here: `explore_connections`'
-`include_content=True` arm returns `[]` for a node whose only edges are
-structural (`#14691`'s D4), because the read behind it
-(`search_engine.get_relationships`) promises the EPISTEMIC predicates only. That
-is a different question — *which relations does the expand arm carry* — and
-widening that promise is not this issue's.
+⛔ MEASURED, and CLOSED by #15097 — recorded here as the pre-fix state this suite's
+arms were written against: `explore_connections`' `include_content=True` arm used to
+return `[]` for a node whose only edges are structural (`#14691`'s D4), because the
+read behind it (`search_engine.get_relationships`) promises the EPISTEMIC predicates
+only. #15097 widened the ARM (not that accessor): `sdk._expand_relationships` now
+unions the epistemic leg with a STRUCTURAL leg over the same `navigation.walk`, so
+provenance, containment and entity edges are reported too — pinned by
+`tests/test_15097_one_walk.py`. The arms below assert the profile arm's orientation
+and are unaffected.
 """
 from __future__ import annotations
 

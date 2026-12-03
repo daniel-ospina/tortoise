@@ -343,7 +343,7 @@ class TestTheShippedPacks:
     _KIN2_PAIRS = (
         ("core:goal", "ownedBy", "Subject"),
         ("dev:epic", "addresses", "core:goal"),
-        ("dev:indicator", "addresses", "core:goal"),
+        ("dev:doraMetric", "addresses", "core:goal"),
     )
 
     def test_the_kin2_goal_connections_are_declared_and_writable(self):
