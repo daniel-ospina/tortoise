@@ -569,8 +569,24 @@ _REDIRECTION = (r"""(?:[0-9]*(?:&>>|&>|<<<|<<|<>|>>|>&|<&|>|<)\s*"""
 #:     errf=$(mktemp); bash …/auto-file-issue.sh 2>"$errf" resolve  ->  STUB GOT: resolve
 #:
 #: This is the STEP's OWN idiom (`errf="$(mktemp)" … 2>"$errf"`), i.e. reachable by an
-#: ordinary edit, which is why it is category A rather than a residual. Declared, not closed:
-#: a target with a SUFFIX after the substitution (`2>$(mktemp)x`) still reads GREEN.
+#: ordinary edit, which is why it is category A rather than a residual. ⛔ DECLARED AT ITS
+#: REAL WIDTH, MEASURED (round 14 — the first declaration named only the suffix form and
+#: was therefore narrower than the hole): a target the token class cannot read as ONE word
+#: still reads GREEN, and bash really passes `resolve` on every one of these
+#:
+#:     bash …/auto-file-issue.sh 2>$(mktemp)x     resolve --title t   (suffix after the sub)
+#:     bash …/auto-file-issue.sh 2>$((1+2))       resolve --title t   (arithmetic expansion)
+#:     bash …/auto-file-issue.sh 2>"/tmp/a b"     resolve --title t   (a quoted target w/ a space)
+#:     logf="/tmp/a b"; bash … 2>"$logf"         resolve --title t
+#:
+#: The mechanism is the same in each: the target is not one token this class can match, so
+#: the verb capture either fails outright (`$((1+2))` — `\$\([^)]*\)` stops at the first `)`,
+#: leaving `)` in the way) or lands on the WRONG word (a quoted target loses its quotes by
+#: the time this regex runs, so the capture stops at the space and takes the remainder as
+#: the verb). Closing it needs a quote-AWARE target skip on the pre-`_flatten` text, which is
+#: a second lexer, not a regex tweak — declared rather than fabricated.
+#: The shapes that DO work are measured too: `2>/dev/null`, `2>&1`, `2>&-`,
+#: `2>"$(mktemp)"` (`mktemp` takes no argument), and `2>$(mktemp)` bare.
 #: ⛔ AN OPERATOR ATTACHED TO THE PATH IS STILL A REDIRECTION (#15023 review round 11, P1 —
 #: MEASURED). The first cut of the skip required `\s+` right after `.sh`, so
 #: `…/auto-file-issue.sh</dev/null resolve` produced NO match at all — the capture never
@@ -1599,7 +1615,7 @@ decides whether a backslash is decoded, this lexical reader does not model it �
 
     ⛔ THE OVER-BLOCKS THIS CREATES ARE DELIBERATE AND LISTED (#15023 review, P3 —
     RE-MEASURED at this head, because the list itself went stale and two earlier cuts
-    disagreed on its LENGTH). TEN channels, each MEASURED RED while bash resolves nothing
+    disagreed on its LENGTH). ELEVEN channels, each MEASURED RED while bash resolves nothing
     on that line:
 
         verb_probe=resolve; … \\$verb_probe …            # an ESCAPED reference is literal
@@ -1658,15 +1674,29 @@ decides whether a backslash is decoded, this lexical reader does not model it �
                                                        # argument twin of the emitter channel
                                                        # above, through a different code path
                                                        # (#15023 review round 13, P3/B)
+        v_probe="resolve extra"; … "$v_probe"        # a QUOTED binding value with an INTERIOR
+                                                       # SPACE: bash passes ONE word,
+                                                       # `resolve extra`, so the substrate's
+                                                       # `$1` is not `resolve` and nothing is
+                                                       # closed — but the fold keeps the
+                                                       # interior space inside the token and
+                                                       # reds. MEASURED: `ARG1=[resolve extra]`
+                                                       # quoted vs `ARG1=[resolve]` UNQUOTED
+                                                       # (`$v_probe`, which is correctly RED).
+                                                       # The comment at `_collect_bindings`
+                                                       # justifies keeping interior spaces for
+                                                       # the UNQUOTED spelling only; this is its
+                                                       # quoted twin (#15023 review round 14,
+                                                       # P3/B — declared, not implied covered)
 
-    The count moved EIGHT → NINE when the double-quoted `$'…'` channel above was added, and it
-    had moved NINE → EIGHT in the commit before that, when a `printf` FORMAT became a TEMPLATE
-    rather than a choice — `$(printf 'hello %s' resolve)` resolves to `hello resolve` and is no
-    longer an over-block. Both moves are recorded rather than re-counted silently: the list is
-    the authority, and every item in it is measured RED while bash resolves nothing on that
-    line.
+    The count moved EIGHT → ELEVEN as channels were added (the double-quoted `$'…'` one,
+    the single-quoted verb one, the quoted-binding-value one), and it had moved NINE → EIGHT
+    earlier, when a `printf` FORMAT became a TEMPLATE rather than a choice —
+    `$(printf 'hello %s' resolve)` resolves to `hello resolve` and is no longer an over-block.
+    Every move is recorded rather than re-counted silently: the list is the authority, and
+    every item in it is measured RED while bash resolves nothing on that line.
 
-    All ten are category B and all are accepted rather than left unstated — the
+    All eleven are category B and all are accepted rather than left unstated — the
     alternative is full quote-state tracking, and a false BLOCK costs a re-read while a
     false PASS ships a monitor that closes its own alert.
     """
