@@ -4527,27 +4527,53 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: because its own bound (``CONTROL_PLANE_READ_TIMEOUT_S`` = 8 s) is already
 #: below the transport budget and fires first.
 #:
-#: Measured (#10893, 2026-12-03, deployed build e298af6a1c, 68,183-point graph):
-#: the lane drains ~3-5 submissions/s at its production ceiling, so the previous
-#: 128 admitted a queue wait of ~26-43 s — four times the caller's budget. The
-#: documented intent ("fail fast ... instead of buffering without bound", see
-#: ``CONTROL_PLANE_BACKLOG``) therefore could not fire before the caller had
-#: already lost: a 40-way ``limit=100`` burst showed p95 10.18 s with 2-8
-#: transport 504s, and the tail of it was pure queue.
+#: Measured (#10893, 2026-12-03, deployed build e298af6a1c, 68,183-point graph).
+#: The lane's THROUGHPUT at its ceiling is what has to be divided out, and the
+#: number below is a deliberate derating of what the bursts implied rather than
+#: a fitted value: 30 simultaneous ``limit=100`` searches answered 30/30 in p50
+#: 5.27 s (implied ~5.7/s), and the 40-way arms implied ~5.2-5.4/s. Cross-window
+#: drift is real on a shared box — an at-rest ``limit=3`` read measured 0.60-0.78 s
+#: in one window and 1.28-1.57 s in another — so the backlog is sized against a
+#: 40 %-derated 3/s floor, not against the best implied rate.
 #:
-#: 16 = 2 x workers, and the arithmetic is the point: at the measured drain floor
-#: of 3 submissions/s, 16 deep is <= 5.3 s of queue, leaving the rest of the
-#: 10 s budget to the callable itself (a hot read answers in <= 0.8 s at rest,
-#: and the cold-open allowance is NOT charged to the queue — it is untouched by
-#: this constant). It is deliberately not smaller: one submission per worker (8)
-#: must never be refused, and the second rank absorbs an ordinary dashboard
-#: burst.
+#: At that floor the previous 128 admitted a queue of ~43 s plus service, i.e.
+#: four times the caller's budget: the documented intent ("fail fast ... instead
+#: of buffering without bound", see ``CONTROL_PLANE_BACKLOG``) could not fire
+#: before the caller had already lost. Both 40-way ``limit=100`` arms breached
+#: (p95 10.18 s with 2 `504` + 6 `429`, and p95 10.71 s with 8 `504`) and the
+#: tail of each was pure queue — ``pre_handler`` 8.6-10.2 s of a 10.3 s call
+#: against retrieval <= 0.92 s.
+#:
+#: 16 = 2 x workers, and the arithmetic is the point. At the 3/s floor an
+#: admitted submission waits ``backlog / 3`` for its turn and is then SERVED by a
+#: worker, so its own service must be charged at the SATURATION service time —
+#: ``workers / 3`` = 2.67 s, not the 0.8 s a hot read costs at rest (two
+#: different regimes; charging the rest figure understates the wait).
+#: ``(16 + 8) / 3`` = 8.0 s, two seconds inside the budget for variance. The
+#: arithmetic maximum is ``3 * (10 - 2.67)`` = 22, so this is deliberately NOT
+#: the largest admissible value: a budget spent to its last millisecond is exactly
+#: the #10893 failure, and the pin asserts the headroom, not just the ceiling.
+#: It is deliberately not smaller either: one submission per worker (8) must
+#: never be refused, and the second rank absorbs an ordinary dashboard burst.
+#:
+#: ⛔ THE RESIDUAL, stated because it is NOT covered: this bounds ONE submission,
+#: which is a read request's declared occupancy (#10602 pins exactly one graph
+#: submission per read). The WRITE doors submit 2-3 times per request —
+#: ``POST /v1/objects`` does ``_data_sdk_offloaded`` then
+#: ``_check_org_limit_off_loop`` then ``_graph_offload(op="...kind_gate")`` — so a
+#: write's queue cost is ``N x backlog/drain``, i.e. up to ~24 s, and the
+#: transport 504 can still fire mid-request for those doors. That is not fixed
+#: here (it would need a per-request budget across submissions, a different
+#: design) and must not be read as fixed by this constant.
 #:
 #: The cost is stated rather than hidden: past this depth the lane answers the
-#: graph 503 (``graph_unavailable``, retryable) instead of queueing the caller
-#: into a transport 504 that mis-describes its own work. Refusing at admission
-#: is the same choice the READ lane already makes at its 8 s bound, for the same
-#: reason. Pinned by
+#: graph 503 (``graph_unavailable``, retryable, and it now carries a
+#: ``Retry-After`` so the excess does not re-enter at once). At the measured
+#: 40-way arm, 24 of 40 are admitted and 16 are refused fast; of those 16, about
+#: 8 would have ended in the transport 504 anyway and about 8 would have
+#: completed at 8-10 s — so ~8 slow successes become a fast retryable refusal.
+#: Refusing at admission is the same choice the READ lane already makes at its
+#: 8 s bound, for the same reason. Pinned by
 #: ``tests/test_10893_graph_lane_backlog_inside_wait_budget.py``.
 CONTROL_PLANE_GRAPH_BACKLOG = 16
 
