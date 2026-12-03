@@ -577,6 +577,40 @@ def _fi_closes(code: str, m: re.Match[str]) -> bool:
 
 
 
+def _at_command_position(line: str, k: int, start: int) -> bool:
+    r"""Is `line[k]` the first character of a COMMAND, inside the substitution body `start`?
+
+    ⛔ `case` IS A RESERVED WORD ONLY IN COMMAND POSITION (#15067 review round 39 follow-up,
+    P2 — MEASURED against bash as the primary source). Inside `$(…)` the word `case` opens a
+    case statement ONLY where a command may begin; everywhere else it is an ordinary word:
+
+        $(echo case)                          bash -n rc=0, `case` is an ARGUMENT
+        $(printf '%s' case)                   bash -n rc=0, an argument
+        $(case x in case) : ;; esac)          bash -n rc=0, the second `case` is a PATTERN
+        $(case q in x) echo ;; esac)          bash -n rc=0, the first `case` IS reserved
+
+    Matching `case` on "a space precedes it" (the first spelling of this rule) made the three
+    argument/pattern shapes above UNREADABLE, and an unreadable arm line raises a false
+    "UNMATCHED QUOTE" diagnosis about a `bash -n`-clean line. Command position is decided by
+    the preceding significant token: the body's start, a control operator, or a reserved
+    word that opens a command list (`then`/`do`/`else`/`elif`/`if`/`while`/`until`).
+    """
+    i = k - 1
+    while i >= start and line[i] in " \t":
+        i -= 1
+    if i < start:
+        return True                     # the substitution body's first word
+    if line[i] in ";|&({!":
+        return True                     # after a control operator, a subshell or a group
+    if line[i].isalnum() or line[i] == "_":
+        w = i
+        while w >= start and (line[w].isalnum() or line[w] == "_"):
+            w -= 1
+        return line[w + 1:i + 1] in ("then", "do", "else", "elif", "if", "while",
+                                     "until", "time", "coproc")
+    return False
+
+
 def _parameter_expansion_end(line: str, i: int) -> int | None:
     r"""Index one past the `}` that ENDS the `${…}` starting at `line[i]`, or `None`.
 
@@ -666,17 +700,18 @@ def _parameter_expansion_end(line: str, i: int) -> int | None:
                 # ⛔ `)` INSIDE A `case` PATTERN DOES NOT CLOSE THE SUBSTITUTION (#15067
                 # review round 39 — `$(case q in x) echo ;; esac)` is `bash -n` clean, and a
                 # flat paren count ends the region at that `)`, computing an extent shorter
-                # than bash's). `case`/`esac` are matched as WORDS.
+                # than bash's). `case`/`esac` are matched as WORDS, and — because a word is
+                # only the RESERVED word in command position — only where a command can
+                # begin (`_at_command_position`). `$(echo case)` is an argument to `echo`.
                 if c.isalpha() or c == "_":
                     _w = k
                     while _w < n and (line[_w].isalnum() or line[_w] == "_"):
                         _w += 1
                     _word = line[k:_w]
-                    _pre = line[k - 1] if k else " "
-                    if _pre in " \t;(&|":
+                    if _word in ("case", "esac") and _at_command_position(line, k, j + 2):
                         if _word == "case":
                             _case += 1
-                        elif _word == "esac" and _case:
+                        elif _case:
                             _case -= 1
                     k = _w
                     continue
@@ -731,7 +766,9 @@ def _bash_code_text(line: str) -> str | None:
             # closer bash never tokenizes (`${x:-$(echo }); fi; : }`). Both were demonstrated
             # end-to-end with a stub receiving `resolve` and `164 passed`. The extent is now
             # computed by `_parameter_expansion_end`, which follows the shapes bash's own
-            # parser honours (quotes, escapes, `$(…)` with `case`, nested `${…}`, backticks).
+            # parser honours (quotes, escapes, `$(…)` with `case` IN COMMAND POSITION — a
+            # `case` that is an argument or a pattern is an ordinary word — nested `${…}`,
+            # backticks).
             # ⛔ AND THAT IS A NARROWER CLAIM THAN "NEVER WRONG", on purpose (#15067 review
             # round 39, P2/B — a wider claim here WAS measurably false): a shape this does not
             # model can still yield an extent that is not bash's — in EITHER direction — and an
@@ -9455,7 +9492,7 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             "an expansion that never closes is UNREADABLE — refusing is the fail-closed "
             "direction, and the caller raises rather than guessing an extent")
 
-    def test_a_bare_paren_in_an_expansion_does_not_widen_the_arm(self):
+    def test_a_bare_paren_in_an_expansion_does_not_widen_the_arm(self, tmp_path):
         r"""⛔ A BARE `(` IS A LITERAL, AND COUNTING IT AS NESTING HIDES THE GUARD'S `else`
         (#15067 review round 39, P0/A — MEASURED, end-to-end).
 
@@ -9463,13 +9500,21 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         right after `b`. Treating `(` as a nesting construct made the extent run on to a
         LATER `)`, blanking real code — and when that code was the guard's `else`,
         `_guard_else_start` found no branch, every arm line read INSIDE, and a red-arm
-        resolve was certified GREEN. Measured mutant:
+        resolve was certified GREEN. Measured mutant, inserted AFTER the guard line:
 
             : ${x:-a(b} ; else case q in x) echo } ;; esac
             bash .github/scripts/auto-file-issue.sh resolve --title t --why ELSE-BRANCH
 
         gave span (48, 204), `outside == []`, the RC=1 run's stub receiving
         `resolve --title t --why ELSE-BRANCH`, and the whole suite `165 passed`.
+
+        ⛔ THE INSERTION POINT IS THE MEASUREMENT, NOT A DETAIL (#15067 review round 39
+        follow-up, P1/A — MEASURED). Inserted BEFORE the guard line instead, the mutant
+        `else` sits on a line that no `if` opens, so bash itself rejects it — `bash -n`
+        rc **2**, `syntax error near unexpected token 'else'` — and the resolve lands
+        BEFORE `guard_start`, where `_inside()` returns `False` by construction, so the
+        end-to-end half passes with the bug still in the code (verified: fix neutered,
+        micro-assert bypassed, `1 passed`). A red-arm `else` belongs INSIDE the `if`.
         """
         assert _bash_code_text("  : ${x:-a(b}") == "  :          ", (
             "a bare `(` inside `${…}` does not nest — bash ends the expansion at the first "
@@ -9478,12 +9523,19 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         lines = script.splitlines()
         _start, _end = _green_arm_line_span(lines)
         mutant = list(lines)
-        mutant.insert(_start, "          : ${x:-a(b} ; else case q in x) echo } ;; esac")
+        mutant.insert(_start + 1, "          : ${x:-a(b} ; else case q in x) echo } ;; esac")
         mutant.insert(
-            _start + 1,
+            _start + 2,
             "          bash .github/scripts/auto-file-issue.sh resolve --title t --why "
             "ELSE-BRANCH || true")
-        _, outside = _ledger_resolve_scan("\n".join(mutant))
+        _mutant_text = "\n".join(mutant)
+        _syntax = tmp_path / "arm-mutant.sh"
+        _syntax.write_text(_mutant_text + "\n")
+        _check = subprocess.run(["bash", "-n", str(_syntax)], capture_output=True, text=True)
+        assert _check.returncode == 0, (
+            "the mutant must be a script bash ACCEPTS, or the pin grades a shape bash never "
+            f"runs: bash -n rc {_check.returncode}: {_check.stderr.strip()[:200]}")
+        _, outside = _ledger_resolve_scan(_mutant_text)
         assert outside, (
             "the expansion's extent over-ran bash's (a bare `(` counted as nesting), "
             f"swallowing the guard's `else`: {outside!r}")
@@ -9540,6 +9592,27 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             "blanking preserves length so a message can name the physical line")
         assert _out.startswith("  :") and _out.endswith(" ; :") and not _out[3:-4].strip(), (
             f"the whole expansion must be blanked, including a brace in the case body: {_out!r}")
+
+        # ⛔ `case` IS RESERVED ONLY IN COMMAND POSITION, AND MATCHING IT AS A BARE WORD
+        # MADE THREE `bash -n`-CLEAN SHAPES UNREADABLE (#15067 review round 39 follow-up, P2/A
+        # — MEASURED): `$(echo case)` returned `None`, and an unreadable arm line raises a
+        # false "UNMATCHED QUOTE" diagnosis on a line carrying no quote. All three are
+        # arguments or a PATTERN here, and bash runs every one of them.
+        for _arg in ('  : ${x:-$(echo case)}',
+                     "  : ${x:-$(printf '%s' case)}",
+                     "  : ${x:-$(case x in case) : ;; esac)}",
+                     '  : ${x:-$(echo esac)}',
+                     '  : ${x:-$(if :; then case q in x) echo } ;; esac; fi)}'):
+            assert _bash_code_text(_arg) is not None, (
+                f"`case`/`esac` as an ARGUMENT or a PATTERN is an ordinary word, not a "
+                f"reserved one — this line is `bash -n`-clean and must stay readable: {_arg!r}")
+        assert _parameter_expansion_end('  : ${x:-$(case x in case) : ;; esac)}', 4) == 38, (
+            "the `case` PATTERN must not open a second case block, or the closing `)` is "
+            "never honoured and the line becomes unreadable")
+        _then_case = _bash_code_text('  : ${x:-$(if :; then case q in x) echo } ;; esac; fi)}')
+        assert _then_case is not None and _then_case.startswith('  : ') and not _then_case[4:].strip(), (
+            "`case` after `then` IS in command position, so the `)` in its pattern must not "
+            f"close the substitution: {_then_case!r}")
 
     def test_a_parameter_expansion_pattern_is_not_a_keyword(self):
         r"""⛔ `${…}` IS A NAME AND A PATTERN, NOT CODE, AND BASH TOKENIZES NEITHER `if` NOR
