@@ -70,7 +70,7 @@ CANONICAL_OBJECT_KINDS = frozenset({
     # objects commitments produce (lifecycle + derived confidence). Lowercase,
     # like the rest of the §5 object vocabulary. #2727 aligned this set with
     # ONTOLOGY §5 and extractor_v2.CORE_OBJECT_KEYS — the three-way diff is now
-    # empty (16 kinds each). `tag` was the other silent omission; both were
+    # empty (17 kinds each). `tag` was the other silent omission; both were
     # missing while the §5 doc + extractor already carried them, which is why a
     # pack could not declare `subclassOf: target`.
     # `document` was removed from all three by D10 (#5013, ONTOLOGY v3.15, #5022):
@@ -81,7 +81,16 @@ CANONICAL_OBJECT_KINDS = frozenset({
     # valid `subclassOf` parent (this set is the parent allowlist). Kinds the
     # ontology does NOT declare (e.g. `aggregate`/`cluster`) are deliberately
     # absent — the canonical set mirrors §5, it does not invent.
-    "strategy", "plan", "goal", "target",
+    # `indicator` (17th): promoted to core by #7860 step 1 (epic #11934) under the
+    # owner ruling "promote `indicator` to a core Object kind" (2026-10-13, D1).
+    # Before this, the kind existed ONLY as a `packs/dev` objectKind scoped to
+    # DORA/DRIVE metrics, so a product-strategy goal could not reach a
+    # measurement surface at all without installing the engineering pack — the
+    # inversion #7860 exists to remove. `dev` keeps its scoping as a SUBCLASS
+    # (`doraMetric: indicator`), because a pack that *declares* a core-owned name
+    # is refused by the #2786 collision guard below and would take the whole pack
+    # with it. Owner also ruled `metric` ≡ `indicator`, so no `metric` kind exists.
+    "strategy", "plan", "goal", "target", "indicator",
 })
 
 CANONICAL_EVENT_KINDS = frozenset({
