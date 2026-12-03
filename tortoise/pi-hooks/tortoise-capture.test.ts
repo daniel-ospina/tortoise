@@ -9440,12 +9440,26 @@ test("#15026 (review finding 1): a batch shim is spawned as ONE pre-quoted line 
   assert.ok(inner.startsWith('"'), `the shim path is quoted as one token: ${inner}`);
   assert.ok(inner.includes(`"${spacedStore}"`),
     `and so is the store path, or the reader and the writer disagree: ${inner}`);
-  // `/s` removes the leading quote and the LAST quote on the line, so an ODD
-  // number of inner quotes means one token's opener and another's closer are
-  // what get eaten — the mechanism the defect is made of.
-  const innerQuotes = (inner.match(/"/g) ?? []).length;
-  assert.equal(innerQuotes % 2, 0,
-    `inner quotes must pair up, or cmd /s eats a quote that closed something else: ${inner}`);
+  // ⛔ THE WHOLE LINE, ASSERTED EXACTLY (agent-infra#3442 rule 3). A quote-COUNT
+  // parity check was here first and it is invariant under every mutation of this
+  // diff: `_verbatimCmdLine` emits exactly one matched pair per quoted token and
+  // `_batchTokensRepresentable` has already refused any token carrying `"`, so
+  // the count is even BY CONSTRUCTION and no edit can red it. Pinning the built
+  // string is the assertion that actually varies — it reds whichever half breaks,
+  // the token quoting or the single enclosing pair `/s` strips.
+  //
+  // MUTATION THAT REDS THIS: `_cmdQuote` returns the token bare → the two expected
+  // quotes around each spaced token are gone. Drop the outer wrapper in
+  // `_verbatimCmdLine` → the leading and trailing quote are gone. Quote only the
+  // shim → the store's pair is gone. Join with a comma → the separators differ.
+  const expectedLine =
+    '"'                     // the ONE pair cmd /s strips, opener
+    + '"' + spacedShim + '"'  // the shim, as one quoted token
+    + ' store-sync --no-spool --cursor-dir '
+    + '"' + spacedStore + '"' // the store, as one quoted token
+    + '"';                  // the ONE pair cmd /s strips, closer
+  assert.equal(line, expectedLine,
+    "the line cmd will parse must be exactly one quoted command line, every spaced token quoted");
 
   // The control: a NON-batch resolution is untouched — no wrap, no verbatim line.
   const plain = resolveTortoiseCli(
