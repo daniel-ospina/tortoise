@@ -477,8 +477,16 @@ def test_sweep_collapse_guard_uses_the_previous_count_on_a_pre_8040_state(shared
         db=proj.db, registry=reg, storage=store, config=_config(),
         org_ids=[],
     )
-    assert [i for i in res0["incidents"] if i["kind"] == "ENUM_DELTA"] and len(
-        [i for i in res0["incidents"] if i["kind"] == "ENUM_DELTA"]) == 1, res0["incidents"]
+    delta0 = [i for i in res0["incidents"] if i["kind"] == "ENUM_DELTA"]
+    assert len(delta0) == 1, res0["incidents"]
+    # ⛔ Pin the EXACT zero-arm detail, not only the count. The collapse arm sits
+    # inside `if org_ids:` above, so a 0-org run cannot reach it, and a bare
+    # `len(...) == 1` is reddened by no mutant of this diff (forward-looking
+    # prose, agent-infra#3442 rule 3) — the reachable behaviour here is what the
+    # zero arm itself publishes. It is exactly `{"previous", "now"}`, while the
+    # collapse arm's detail also carries `last_run_count` and `basis`, so a drift
+    # in either shape reds this line (verified: adding `basis` here fails it).
+    assert delta0[0]["detail"] == {"previous": 112, "now": 0}, delta0[0]["detail"]
 
 
 def test_sweep_collapse_guard_is_level_triggered_not_edge(shared_proj):

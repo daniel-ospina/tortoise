@@ -362,9 +362,11 @@ def _read_ops_state_probed(storage) -> tuple[dict[str, Any], bool]:
     self-erasing shape the probe was added to prevent, so a fault is NOT
     corruption and NOT absence: it stays the pre-existing `503 Sweep failed`
     path, where nothing is written. The asymmetry proves the old fold was wrong —
-    `_noop_ops_state_write` (:307) re-reads this object under the lock, so on a
-    0-org hour the same fault already RAISED while the probed read had returned
-    `{}`.
+    `_noop_ops_state_write` re-reads this object under the lock, so on a 0-org
+    hour the same fault already RAISED while the probed read had returned `{}`.
+    ⛔ No line number on purpose: this reference said `(:307)`, which had drifted
+    to an unrelated `def` (the repo has paid for line-ref drift more than once),
+    and the symbol name is what a reader greps.
     """
     try:
         raw = storage.download(OPS_STATE_KEY)
