@@ -1212,8 +1212,9 @@ surface and stayed open forever (the live case was #2821).
      mirror failure returns `error` *with* the flag, and that one is cleared.
    * a **blind** run (`enum_failed`/`error`/`already_running`) clears nothing; a
      **census-blind** one (`census_baseline_unparsable`, `census_baseline_unusable`,
-     `census_definition_reseeded`) clears `ENUM_DELTA` only — it did judge the other
-     global guards, so those still resolve; a
+     `census_definition_reseeded`) clears **everything EXCEPT `ENUM_DELTA`** — it did
+     judge the other global guards, so those still resolve, but the census itself was
+     not judged, and `ENUM_DELTA` is the one kind it must never clear; a
      **`degraded`** run *did* look, so it clears the global guards it did not
      re-emit while leaving the P0 incidents of its failed graphs open.
    * the endpoint resolves only incidents that are **actually open** (one R2 LIST
