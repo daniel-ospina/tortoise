@@ -21300,6 +21300,53 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "did not render the format's literal text, so the document was glued "
             f"to the status: out={out[-400:]!r}")
 
+    def test_the_stub_parses_every_fused_short_form_curl_accepts(
+        self, tmp_path: Path,
+    ) -> None:
+        """⛔ THE CLUSTER WALK'S GLUED-VALUE BRANCHES ARE LOAD-BEARING, so they are driven.
+
+        curl accepts the value GLUED to the flag: `-o"$FILE"`, `-w'%{http_code}'`,
+        and clustered as in `-so"$FILE"`. These are ordinary rewrites of a correct
+        body, and the branches that parse them (`[ -n "$rest" ]` -> `out="$rest"`
+        / `fmt="$rest"` in the `-?*` walk) are the ONLY thing that keeps such a
+        body from a false RED: a body spelled either way must take the healthy
+        path, not be redded because the stub could not see its marker file.
+
+        ⛔ WHY THIS IS A PIN AND NOT A NIT (measured, review round 21). No
+        committed body and no other drive in this class uses a fused spelling, so
+        mutating ONLY those two branches (`out="$rest"` -> `out=""`, likewise
+        `fmt`) left the class `11 passed` and the whole file `299 passed`. The
+        fused leg was therefore unpinned: exactly the kind of tidy-up that would
+        delete them — the `-o?*`/`-w?*` arms below them were deleted as dead code
+        for the same reason — would silently restore the false RED this class
+        exists to remove, with the suite green. Deleting the WHOLE `-?*` walk reds
+        six tests; only the fused leg was unguarded.
+        """
+        body = _deploy_step("Host preflight").get("run") or ""
+        spaced_o = '-o "$ROOT_MARKER_FILE"'
+        spaced_w = "-w '%{http_code}'"
+        assert spaced_o in body, (
+            "the witness is void: the committed read no longer spells the output "
+            f"flag as {spaced_o!r}, so this drive rewrites nothing")
+        assert spaced_w in body, (
+            "the witness is void: the committed read no longer spells the "
+            f"write-out flag as {spaced_w!r}, so this drive rewrites nothing")
+        for label, spelling in (
+                ("fused-o", body.replace(spaced_o, '-o"$ROOT_MARKER_FILE"', 1)),
+                ("clustered-so", body.replace(spaced_o, '-so"$ROOT_MARKER_FILE"', 1)),
+                ("fused-w", body.replace(spaced_w, "-w'%{http_code}'", 1))):
+            assert spelling != body, (
+                f"the witness is void: the `{label}` rewrite changed nothing")
+            (tmp_path / label).mkdir()
+            rc, out, env_text, _probes = self._run_step(
+                spelling, self.PREFLIGHT_CONTRACT, tmp_path / label)
+            assert (rc, "TORTISE_HOST_CHECK=1" in env_text) == (0, True), (
+                f"a CORRECT body spelling the read as `{label}` did not take the "
+                f"healthy path (rc={rc}, "
+                f"export={'TORTISE_HOST_CHECK=1' in env_text}) — the stub did not "
+                "parse the value GLUED to the flag, so the marker file or the "
+                f"status was never read: out={out[-400:]!r}")
+
     def test_the_stub_refuses_the_long_option_spellings_real_curl_rejects(
         self, tmp_path: Path,
     ) -> None:
