@@ -7415,7 +7415,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
 #: local edit after this merged. A byte change at a shipped generation therefore moves
 #: the generation, which is what this file's own doctrine says one line below.
 _PINNED_PI_SEAM_INSTALL_CONTRACT = (
-    35, "a33e53a08a397cecc1bffdddb8bc700d7e85b87cbdb549af9ab3779f821fb8e1")
+    35, "0ad13dde05e964132549c5f514d3b34c8b24cf5266544b5fefc9fc67779bae10")
 
 #: One digest per generation from generation 3 forward, so "bytes changed,
 #: generation left alone" cannot be certified by editing the pair above by itself:
@@ -7716,7 +7716,15 @@ _GENERATION_DIGESTS = {
     # `python store-sync …`, inert forever on the checkout-only box #15002 was filed
     # about. Fixed and pinned by a MODULE-rung row (the end-to-end row cannot see it:
     # a console script's prefix is empty).
-    35: "a33e53a08a397cecc1bffdddb8bc700d7e85b87cbdb549af9ab3779f821fb8e1",
+    # Re-cut again (#15026): `_cmdQuote` "escaped" `"` with a backslash, which cmd
+    # does not honour — it toggles on `"`, so a quote-bearing token ended the quoted
+    # run and every following `&`/`|` became a command separator (an injection inside
+    # the owner's process). A quoted cmd token CANNOT carry a `"` at all, so the seam
+    # now refuses such a token (`unsafe_batch_arg`, no spawn) instead of building a
+    # line whose parse differs from its intent. And rung 2 now scans DIRECTORY-major
+    # like `cmd.exe`/libuv: previously a stale `Python\Scripts\tortoise.exe` later on
+    # PATH could beat a fresh `%APPDATA%\npm\tortoise.cmd` earlier on it.
+    35: "0ad13dde05e964132549c5f514d3b34c8b24cf5266544b5fefc9fc67779bae10",
     3: "1f653d9b93775149c93838e6c9fbf70b44702341ac94e12f67ddb6480a8f0580",
     4: "cc8e496c03449d28f229cb1474e68c789f81d4d473c3f3a25156e1981ddaf498",
     5: "5b8e434f69f03127ff49787a5584e0c595343dad4a75533ebd3b845d4149aa8e",

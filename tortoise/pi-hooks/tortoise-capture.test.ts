@@ -9455,6 +9455,59 @@ test("#15026 (review finding 1): a batch shim is spawned as ONE pre-quoted line 
   assert.equal(plain?.batch, undefined, "a plain executable carries no batch flag");
   assert.deepEqual(sweepSpawnArgs(plain!, tail), tail,
     "a non-batch CLI gets its arguments verbatim, unwrapped");
+
+  // ⛔ A `"` CANNOT BE REPRESENTED in a quoted cmd token — `cmd` has no backslash
+  // escape, it toggles on `"` — so a token carrying one would end the quoted run and
+  // turn every following `&`/`|` into a command separator: an injection inside the
+  // owner's process, not an argument. The seam REFUSES (empty argv ⇒ no spawn)
+  // instead of building a line whose parse differs from its intent.
+  // MUTATION THAT REDS THIS: re-add `.replace(/"/g, '\\"')` and drop the refusal.
+  assert.deepEqual(
+    sweepSpawnArgs(cli!, ["store-sync", "--exclude-session-id", 'x" & calc.exe & "y']),
+    [],
+    "an unrepresentable token fails CLOSED — no command line is built at all",
+  );
+  assert.deepEqual(
+    sweepSpawnArgs(cli!, ["store-sync", "--exclude-session-id", "line\nbreak"]),
+    [],
+    "and neither does one carrying a newline",
+  );
+});
+
+test("#15026: PATH resolves DIRECTORY-major, like cmd.exe and libuv", () => {
+  // Scanning every directory for `.exe` before trying `.cmd` anywhere lets a stale
+  // `…\Python\Scripts\tortoise.exe` LATER on PATH beat a freshly installed
+  // `%APPDATA%\npm\tortoise.cmd` EARLIER on it, so the sweep runs a CLI the operator
+  // does not have first — and a pre-`store-sync` one leaves the backstop inert while
+  // a working CLI sits on PATH. `cmd.exe` (and libuv, which the old
+  // `spawn("tortoise")` used) resolve directory-major, extension-minor.
+  // MUTATION THAT REDS THIS: scan all dirs for `_cliNames` first, then all dirs for
+  // `_batchNames`.
+  const dir = mkdtempSync(join(tmpdir(), "captnoise-order-"));
+  const npm = join(dir, "AppData", "npm");
+  const scripts = join(dir, "Python", "Scripts");
+  mkdirSync(npm, { recursive: true });
+  mkdirSync(scripts, { recursive: true });
+  const shim = join(npm, "tortoise.cmd");
+  writeFileSync(shim, "@echo off\r\n", { mode: 0o644 });
+  const staleExe = join(scripts, "tortoise.exe");
+  writeFileSync(staleExe, "MZ\x00", { mode: 0o644 });
+  const cli = resolveTortoiseCli(
+    { PATH: [npm, scripts].join(";") },
+    { home: join(dir, "home"), platform: "win32" },
+  );
+  assert.equal(cli?.source, `PATH:${shim}`,
+    "the FIRST directory wins, whatever the extension — as cmd itself resolves it");
+  // ...while within one directory the exe still beats the batch shim of the same name.
+  const both = join(dir, "both");
+  mkdirSync(both, { recursive: true });
+  writeFileSync(join(both, "tortoise.cmd"), "@echo off\r\n", { mode: 0o644 });
+  writeFileSync(join(both, "tortoise.exe"), "MZ\x00", { mode: 0o644 });
+  assert.equal(
+    resolveTortoiseCli({ PATH: both }, { home: join(dir, "home"), platform: "win32" })?.source,
+    `PATH:${join(both, "tortoise.exe")}`,
+    "extension order only breaks a tie INSIDE a directory",
+  );
 });
 
 test("#15002 (defect 2): the console script on PATH is found (pre-existing behaviour kept)", () => {

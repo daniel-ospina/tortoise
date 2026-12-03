@@ -781,13 +781,30 @@ function _resolved(
  *
  *  `cmd.exe` treats `&|<>^()` as operators OUTSIDE quotes and literally INSIDE
  *  them, so quoting is what makes an ordinary path (`C:\Program Files\…`, a
- *  store under `C:\Users\John Smith\…`) safe. `"` cannot appear in a Windows
- *  path at all; it is escaped anyway so a hostile value cannot break out.
+ *  store under `C:\Users\John Smith\…`) safe.
+ *
+ *  ⛔ THERE IS NO WAY TO PUT A LITERAL `"` IN A QUOTED CMD TOKEN. `cmd.exe` has no
+ *  backslash escape — it toggles on `"` — so `\"` would END the quoted run and
+ *  every `&`/`|` after it would become a command separator: a session id carrying a
+ *  quote would be a shell injection inside the owner's process, not an argument.
+ *  The caller therefore REFUSES such a token (`_batchTokensRepresentable`) rather
+ *  than pretending to escape it. A Windows path cannot contain one, so this is
+ *  about the one token that is not a path.
  *  ⚠️ `%` and `!` are still expanded inside quotes — pre-existing behaviour for
  *  every token here, and unchanged by this seam. */
 function _cmdQuote(token: string): string {
-  if (!/[\s"&|<>^()]/.test(token)) return token;
-  return `"${token.replace(/"/g, '\\"')}"`;
+  if (!/[\s&|<>^()]/.test(token)) return token;
+  return `"${token}"`;
+}
+
+/** Can every token be represented in a `cmd.exe` command line at all?
+ *
+ *  A token containing `"` cannot (see `_cmdQuote`), and NEITHER can one containing
+ *  a newline (the command line ends there). The sweep refuses the batch path in that
+ *  case and records why, instead of building a line whose parse differs from what we
+ *  intended — the fail-open shape every other seam in this file refuses. */
+function _batchTokensRepresentable(tokens: string[]): boolean {
+  return tokens.every((t) => !/["\r\n]/.test(t));
 }
 
 /** The batch shim's full command line, wrapped in the ONE pair of quotes that
@@ -825,7 +842,14 @@ export function sweepSpawnArgs(cli: TortoiseCli, tail: string[]): string[] {
   // is `[]`.
   if (!cli.batch) return [...cli.argv.slice(1), ...tail];
   const shim = cli.argv[cli.argv.length - 1];
-  return [...cli.argv.slice(1, -1), _verbatimCmdLine([shim, ...tail])];
+  const tokens = [shim, ...tail];
+  if (!_batchTokensRepresentable(tokens)) {
+    // Fail CLOSED and say so: a token we cannot represent would produce a command
+    // line whose parse differs from our intent (a quote ends the quoted run and the
+    // next `&` becomes a separator). Callers treat a `null` as "do not spawn".
+    return [];
+  }
+  return [...cli.argv.slice(1, -1), _verbatimCmdLine(tokens)];
 }
 
 function _which(
@@ -897,14 +921,17 @@ export function resolveTortoiseCli(
   }
 
   // 2. The console script on PATH — the pre-existing behaviour, unchanged.
-  //    `.exe` first (spawnable directly); a batch shim only when no exe exists,
-  //    and then run through ComSpec, because `spawn` refuses a batch target.
+  //
+  //    ⛔ DIRECTORY-MAJOR, like `cmd.exe` and libuv: every name is tried in the
+  //    FIRST directory before the second directory is looked at. Scanning all
+  //    directories for `.exe` and only then all directories for `.cmd` would let a
+  //    stale `…\Python\Scripts\tortoise.exe` later on `PATH` beat a freshly
+  //    installed `%APPDATA%\npm\tortoise.cmd` earlier on it — the sweep would run a
+  //    CLI the operator does not have first, and a pre-`store-sync` one leaves the
+  //    backstop inert while a working CLI sits on `PATH`.
   for (const name of CANDIDATE_CLIS) {
-    const found = _which(name, pathVar, isExecutable, platform, sep);
-    if (found) return _resolved(found, platform, env, `PATH:${found}`);
-  }
-  for (const name of CANDIDATE_CLIS) {
-    const found = _which(name, pathVar, isExecutable, platform, sep, _batchNames(name, platform));
+    const names = [..._cliNames(name, platform), ..._batchNames(name, platform)];
+    const found = _which(name, pathVar, isExecutable, platform, sep, names);
     if (found) return _resolved(found, platform, env, `PATH:${found}`);
   }
 
@@ -7918,6 +7945,19 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
       // `_verbatimCmdLine`). `sweepSpawnArgs` is the ONE place that decides, so
       // the string asserted by the suite is the string spawned here.
       const spawnArgs = sweepSpawnArgs(cli, tail);
+      if (spawnArgs.length === 0) {
+        // A batch token we cannot represent (a `"` or a newline). Fail CLOSED with a
+        // reason the operator can act on, instead of spawning a line `cmd` would
+        // parse differently — the injection shape this seam refuses everywhere else.
+        noteFailure("unsafe_batch_arg");
+        if (!_SWEEP_UNAVAILABLE_WARNED) {
+          _SWEEP_UNAVAILABLE_WARNED = true;
+          warn("store-sync sweep: the resolved CLI is a batch shim and an argument "
+            + "cannot be passed through `cmd` safely — killed/crashed sessions are not "
+            + "being recovered (install the console script, or clear the session id)");
+        }
+        return;
+      }
       const child = spawn(cli.argv[0], spawnArgs, {
         detached: true,
         stdio: "ignore",
