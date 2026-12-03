@@ -809,6 +809,95 @@ class TestCandidatesAreAnchoredOnIdentity:
                           "Twenty-five people need access to the licence.")) in paired, (
             f"a capacity and its demand about ONE entity must still pair: {paired}")
 
+    # ── a shared COMPANY is not evidence the demand is against the ceiling ──
+
+    def _capacity_writes(self, first: str, e_first: tuple[str, ...],
+                         second: str, e_second: tuple[str, ...],
+                         kinds: tuple[str, str]) -> list[dict]:
+        """Write through the SHIPPED path — `nand_candidates` → `triage_pairs`.
+
+        Never `check_pair` directly: the fabrication this arm pins was reachable
+        through the product path, and `subjects` is what that path supplies.
+        """
+        batch = _batch(first, second, entities=(e_first, e_second))
+        ents = [{"name": name, "kind": kind}
+                for names, kind in zip((e_first, e_second), kinds) for name in names]
+        verdicts, _stats = triage_pairs(
+            nand_candidates(batch, ents, constraints=[CAPACITY]),
+            constraints=[CAPACITY])
+        return [v for v in verdicts if writes_nand(v)]
+
+    def test_a_shared_company_is_not_evidence_the_demand_is_against_the_ceiling(self) -> None:
+        """⛔ THE PAIRING EVIDENCE WAS THE COMPANY, WHICH IS ON EVERY ROW (#14978 review,
+        P1 — measured).
+
+        The demand-unit half of `capacity` is deliberately not kind-gated (a demand
+        states its number in another unit — the `capacityByUnit` shape), so the only
+        remaining evidence that the two statements were about one thing was
+        `nand_candidates`' generator 3: ANY one shared entity. In a real capture that
+        entity is the organisation, so a licence ceiling and an unrelated headcount were
+        "about one thing".
+
+        Measured at the head that shipped this arm, through the shipped path:
+        *"The Acme Licence permits 20 seats."* beside *"Acme hired 25 people in 2025."*
+        wrote `incompatible_under_constraint` — `25 person of demand against a capacity
+        of 20 seat — 25 > 20`, `writes_nand: True` — which is audit class (a), the
+        fabricated conflict this module exists to remove. The `constraints=[]`
+        counterfactual below writes nothing, so the declared capacity leg is the cause.
+
+        ⛔ Without the fix in `_declared_verdict`, this arm fails with 1 NAND: it is the
+        DISCRIMINATING assertion, not a description of the existing behaviour.
+        """
+        assert self._capacity_writes(
+            "The Acme Licence permits 20 seats.", ("Acme Licence", "Acme"),
+            "Acme hired 25 people in 2025.", ("Acme",),
+            ("dev:licence", "organization")) == [], (
+            "an unrelated headcount sharing only the COMPANY must not be read as demand "
+            "against a licence ceiling — that mints a NAND between statements that do "
+            "not conflict")
+
+        # The counterfactual: same rows, no declared constraint → nothing to fabricate.
+        batch = _batch("The Acme Licence permits 20 seats.",
+                       "Acme hired 25 people in 2025.",
+                       entities=(("Acme Licence", "Acme"), ("Acme",)))
+        ents = [{"name": "Acme Licence", "kind": "dev:licence"},
+                {"name": "Acme", "kind": "organization"}]
+        verdicts, _ = triage_pairs(nand_candidates(batch, ents, constraints=[]),
+                                   constraints=[])
+        assert [v for v in verdicts if writes_nand(v)] == [], (
+            "the counterfactual must attribute the fabrication to the DECLARED leg")
+
+    def test_the_demand_is_still_found_when_the_licence_is_a_shared_entity(self) -> None:
+        """⛔ THE ANTI-OVER-CORRECTION ARM — the shutoff must not become a recall gap.
+
+        The demand row here NEVER repeats the noun; the licence is carried by the
+        RESOLVED ENTITY. A gate that matched words in the demand SENTENCE alone would
+        lose this — and losing it is the silent recall-loss class this module fought
+        harder than the fabrication. The shared-identity term keeps it.
+        """
+        written = self._capacity_writes(
+            "The Acme Licence permits 20 seats.", ("Acme Licence", "Acme"),
+            "Twenty-five people need access.", ("Acme Licence",),
+            ("dev:licence", "metric"))
+        assert len(written) == 1, (
+            "25 people against a 20-seat licence IS the declared conflict even when the "
+            f"demand sentence never says `licence`; got {[v.get('verdict') for v in written]}")
+
+    def test_the_demand_is_still_found_when_the_sentence_names_the_licence(self) -> None:
+        """The last-resort term: shared evidence silent, the demand SENTENCE says it.
+
+        This is the round-21 shape — the demand side names the licence while the shared
+        entity is the company — and the sentence term is what keeps it firing rather
+        than being swept up with the unrelated headcount above.
+        """
+        written = self._capacity_writes(
+            "The auditorium at Acme has 200 seats.", ("Acme Auditorium", "Acme"),
+            "The Acme Licence permits 250 people on site.", ("Acme Licence", "Acme"),
+            ("venue", "dev:licence"))
+        assert len(written) == 1, (
+            "a demand row that names the licence must still be decided against a "
+            f"ceiling stated beside it; got {[v.get('verdict') for v in written]}")
+
     def test_a_capacity_rows_unit_anchors_a_scope(self) -> None:
         """`capacity` is one of the two kinds this engine COMPUTES, so its unit must
         anchor generator 1 (#14978 review round 18, finding 2). It was omitted, so a pack
@@ -3318,7 +3407,7 @@ class TestTheThirteenthReviewRound:
     DEMAND = "The team needs 25 people."
 
     def test_a_distributive_word_under_across_is_still_a_rate(self) -> None:
-        """P1 — `across|among \w+` matched ANY word, licensing `2 seats across each auditor`."""
+        r"""P1 — `across|among \w+` matched ANY word, licensing `2 seats across each auditor`."""
         for rate in ("The vendor licence allows 2 seats across each auditor.",
                      "The vendor licence allows 2 seats across every auditor.",
                      "The vendor licence allows 2 seats among each auditor."):
@@ -3572,9 +3661,9 @@ class TestTheNinthReviewRound:
 
         spellings = []
         for phrase in tuple(_BOUND_PHRASES) + tuple(_APPROX_PHRASES):
-            words = phrase.replace(r"\s+", " ").replace("\s", " ")
-            words = words.replace("(?:", "").replace(")?", "").replace("?\.", "")
-            words = words.replace("\.", "").replace(")", "").replace("(", "")
+            words = phrase.replace(r"\s+", " ").replace("\\s", " ")
+            words = words.replace("(?:", "").replace(")?", "").replace("?\\.", "")
+            words = words.replace("\\.", "").replace(")", "").replace("(", "")
             if not words.strip() or any(c in words for c in "|[]{}+*?\\"):
                 continue
             # ⛔ `at the very` is the TRUNCATED member: it delegates to `_TRUNCATED_VERY` +
@@ -3716,7 +3805,7 @@ class TestTheSeventhReviewRound:
     OTHER = "Sales takes 70% of the budget."
 
     def test_a_cap_is_a_cap_in_every_position(self) -> None:
-        """P1 — `(?=\s|$)` made `at the most`/`tops` a cap only before whitespace.
+        r"""P1 — `(?=\s|$)` made `at the most`/`tops` a cap only before whitespace.
 
         `…, at the most.` (sentence-final, comma-attached) and `… (at the most) …`
         minted 130 % while `… at the most` abstained: the same two caps, summed because
@@ -4656,7 +4745,7 @@ class TestACapacityNounDecidesFromEitherSide:
 
     @staticmethod
     def _spelled(pattern: str) -> str:
-        """A pattern's own text as a sentence would spell it — expanded GENERALLY, so a
+        r"""A pattern's own text as a sentence would spell it — expanded GENERALLY, so a
         member added later needs no edit here: an optional separator class disappears, a
         required class takes its first member, `\s+` becomes a space and `\.` a period."""
         spelled = re.sub(r"\[([^\]]*)\]\?", "", pattern, flags=0)

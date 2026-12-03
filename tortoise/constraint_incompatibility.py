@@ -2530,6 +2530,45 @@ def _declared_verdict(spec: Any, a: str, b: str,
             stating_kinds = tuple(kinds_a or ()) + tuple(kinds_b or ())
         if not _on_matches(on, stating_kinds):
             return None
+        # ⛔ A SHARED ENTITY IS NOT EVIDENCE THE DEMAND IS AGAINST THIS CEILING (#14978
+        # review, P1). The stating side's kinds gate `on` above, and the demand side's
+        # KINDS are deliberately not gated (it states demand in another unit, which is
+        # the `capacityByUnit` shape). What was missing is a requirement that the pair's
+        # OWN identity place both statements in the constrained pool: `nand_candidates`'
+        # generator 3 pairs any two rows sharing ONE entity, and in a real capture that
+        # entity is the COMPANY, which is on nearly every row.
+        #
+        # Measured through the shipped path (`nand_candidates` -> `triage_pairs` ->
+        # `writes_nand`) with the template's own rule (`capacity` on `dev:licence`, bound
+        # 20 `seat`, `capacityByUnit {seat: person}`): *"The Acme Licence permits 20
+        # seats."* beside *"Acme hired 25 people in 2025."* — sharing `Acme` and nothing
+        # else — minted `incompatible_under_constraint` with
+        # `25 person of demand against a capacity of 20 seat — 25 > 20`,
+        # `writes_nand: True`; the `constraints=[]` counterfactual wrote none. That is
+        # audit class (a), the fabricated conflict this module exists to remove.
+        #
+        # ⛔ THE GATE IS ON THE PAIR'S SHARED EVIDENCE, NEVER ON THE DEMAND SIDE'S KIND.
+        # A capacity and its demand are "two statements about one thing", so the thing
+        # must show up in what the pair SHARES — as an entity NAME (`subjects`) or as a
+        # KIND both sides carry. A licence whose name never spells `licence` is still
+        # gated by its shared kind, which is exactly the arm
+        # `test_a_capacity_rule_fires_when_both_statements_share_one_entity` pins.
+        #
+        # ⛔ THE SENTENCE IS THE LAST RESORT, not the first test: when the shared
+        # evidence is silent, the demand row must at least SAY the pool ("The acme
+        # licence permits 250 people on site" does; "Acme hired 25 people" does not).
+        # This is why an entity-resolved demand that never repeats the noun still fires —
+        # the name term above has already matched it — so the shutoff is a pair that
+        # shares nothing but the company, not the recall-gap shape this module fought.
+        #
+        # ⛔ AN EMPTY `subjects` IS NO EVIDENCE, NOT A NO: the direct/eval path
+        # (`check_pair(..., subjects=set())`) supplies no identity and keeps its
+        # existing contract, including `test_a_capacity_reads_the_stating_sides_kind`.
+        demanded = b if a_states_cap and not b_states_cap else a
+        if subjects is not None and tuple(subjects):
+            shared = tuple(subjects) + tuple(set(kinds_a or ()) & set(kinds_b or ()))
+            if not _on_matches(on, shared) and not _on_matches(on, (demanded,)):
+                return None
     else:
         # `sumBound`: the terms of `on`, so BOTH sides must be instances of it.
         # ⛔ COMPARED THROUGH `_on_matches`, NEVER a raw set intersection (#14978 review
