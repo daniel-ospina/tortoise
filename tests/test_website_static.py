@@ -20128,6 +20128,16 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
             last_head = list(stmt)
         stmt = []
 
+    def mark_first_done() -> None:
+        """Consume the enclosing body's FIRST-statement slot.
+
+        Called when a statement has ENDED (a `;`/newline, i.e. a separator that
+        also ends the AND/OR list) — never at a statement's first token, and never
+        at `&&`/`||`, which continue the SAME statement.
+        """
+        if stack:
+            stack[-1].consumed_first = True
+
     def pop_arm() -> _ReachBlock | None:
         if stack and stack[-1].kind in ("then", "else"):
             return stack.pop()
@@ -20176,6 +20186,8 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                     # `;`, `;;` and `&` END the AND/OR list.
                     pending_op = None
                     list_value = None
+                    if previous:
+                        mark_first_done()
                 continue
             # A keyword is STRUCTURE only at the head of a statement. As an
             # argument it is an ordinary word, and `_reach_tokens` has already
@@ -20281,9 +20293,19 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                 finish()
                 reached = (pending["graded"] if pending is not None
                            else _reach_graded_here(stack))
-                stack.append(_ReachBlock("do",
-                                         _reach_loop_body_runs(header, cond),
-                                         reached))
+                runs = _reach_loop_body_runs(header, cond)
+                # A loop's condition can be an AND/OR LIST too, and its value is
+                # what decides entry: `while true && false` never enters its body
+                # (measured — bash prints a following line), so grading the body
+                # told a maintainer to delete a correct loop. `cond_list` is the
+                # same accumulated value the `then` arm consults.
+                cond_list = pending.get("cond_list") if pending is not None else None
+                if cond_list is not None:
+                    if header.startswith("while") and cond_list is False:
+                        runs = False
+                    elif header.startswith("until") and cond_list is True:
+                        runs = False
+                stack.append(_ReachBlock("do", runs, reached))
                 pending = None
                 continue
             if token == "{":
@@ -20316,14 +20338,17 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                 # SECOND statement (measured: bash reaches an anchor after `done`),
                 # so the declared "only a do body's first statement is graded"
                 # bound has to see the group as that first statement. Marked on the
-                # PARENT — the group pushes itself below.
-                if stack:
+                # PARENT — and the group's own verdict is computed BEFORE the mark,
+                # because marking first made the group inherit `reached=False` and
+                # left its whole body ungraded: `for i in 1; do { exit 0; }` then
+                # killed the step with both pins green (measured).
+                group_graded = (_reach_graded_here(stack) and not function_head
+                                and stmt_unconditional)
+                if stack and not function_head:
                     stack[-1].consumed_first = True
                 stack.append(_ReachBlock("definition" if function_head else "group",
                                          not function_head,
-                                         _reach_graded_here(stack)
-                                         and not function_head
-                                         and stmt_unconditional,
+                                         group_graded,
                                          all_statements=not function_head))
                 continue
             if token == "in" and pending is not None and pending["case"]:
@@ -20348,14 +20373,21 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                 stmt_line = line_idx
                 stmt_graded = (pending["graded"] if pending is not None
                                else _reach_graded_here(stack))
-                if stack:
-                    stack[-1].consumed_first = True
+                # The parent's FIRST slot is consumed when its first STATEMENT
+                # ENDS, not when it starts (see `mark_first_done`): an AND/OR list
+                # is ONE statement, so marking at the first token put the list's
+                # later operands in the "second statement" bucket and
+                # `for i in 1; do` ⏎ `true && exit 0` ⏎ `done` killed the step
+                # while both pins stayed green (measured).
             stmt.append(token)
             if pending is not None:
                 pending["cond"].append(token)
         # A newline ends a statement in bash too, so a line's last statement is
         # finished here rather than merging into the next line's first one.
+        ended = bool(stmt)
         finish()
+        if ended and pending_op is None:
+            mark_first_done()
         # …and a newline ends the AND/OR list too — UNLESS the line ended ON an
         # operator, which is a continuation (`false &&` ⏎ `true || exit 0` is
         # one list). Resetting unconditionally dropped that chain.
