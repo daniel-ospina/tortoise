@@ -3515,6 +3515,7 @@ surfaces:
   core:
   - test_13192_consent_bookkeeping.py
   - test_13094_graphevent_record_home.py
+  - test_13989_projection_eviction.py
   - test_14853_search_door.py
   # #14858: the e2e org teardown. DUAL-REGISTERED with `api` below, and BOTH rows
   # are needed — the subject is `tortoise/hosted_api.py`'s org doors (`/v1/register`'s
