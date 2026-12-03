@@ -2852,6 +2852,17 @@ def run_backup_sweep(
     if org_ids:
         collapse = _enumeration_collapse(census_peak, len(org_ids))
         if collapse is not None:
+            # ⛔ `previous` is the HIGH-WATER MARK, not the previous run's count
+            # (`_enumeration_collapse`'s docstring) — while the sibling zero arm
+            # fills that same key from `prev_team_count`. So a triager reading
+            # "previous: 112, now: 50" reads a 62-org one-run loss that may in
+            # fact be months of attrition. Both baselines are carried here and
+            # `basis` names which one `previous` is, so the reading cannot be
+            # the wrong one.
+            collapse["last_run_count"] = prev_team_count
+            collapse["basis"] = (
+                "previous is census_peak (the monotone high-water mark), not "
+                "the previous run's count — see last_run_count for that")
             incidents.append(
                 {"kind": KIND_ENUM_DELTA, "org_id": "", "detail": collapse})
         census_peak = max(census_peak, len(org_ids))
