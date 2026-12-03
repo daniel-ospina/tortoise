@@ -247,11 +247,11 @@ stays on the spool with a backoff (`FlushSummary.lost` excludes it) — so this
 verdict never implies data loss and never blocks a retry; it only stops the
 *report*. Two corollaries the code states in situ:
 
-* a pass that **attempted nothing** may not CLEAR a recorded failure (the next
+- a pass that **attempted nothing** may not CLEAR a recorded failure (the next
   sweep after a crash sees only entries inside their backoff, and used to
   overwrite the verdict with `ok: true`). Self-healing, not sticky: the next pass
   that attempts and succeeds writes `ok` again.
-* a **transport outage does not raise** — `_session_post` converts every transport
+- a **transport outage does not raise** — `_session_post` converts every transport
   failure into a `PostOutcome` with `ok=false` — so those entries land in
   `deferred` and this verdict does not fire for them. That case has its own
   verdict on the log half (see the table above); it is named here so the spool
