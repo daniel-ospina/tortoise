@@ -8,6 +8,7 @@ pack can extend with no code change.
 """
 from __future__ import annotations
 
+import re
 from fractions import Fraction
 from types import SimpleNamespace
 
@@ -26,6 +27,8 @@ from tortoise.connection_dispatch import (
     writes_nand,
 )
 from tortoise.constraint_incompatibility import (
+    _CAPACITY_NOUN_PHRASES,
+    _VERY_CAP_HEADS,
     SHARE_OF_ONE_WHOLE,
     check_pair,
     extract_quantities,
@@ -4338,3 +4341,144 @@ class TestTheSpanAndTheDeclaredBound:
             "`< 60` makes a single 60% share impossible, so the longer side is not a "
             "restatement — the guard must read the comparator, not only the ceiling")
         assert str(strict.bound) == "60" and "<" in strict.expression
+
+
+class TestTheIntensifiedCapIsOneConstruction:
+    """#14978 round-35 review — the intensified cap was ONE construction with TWO sources.
+
+    `at the very <head>` had a hand-written fronted list (`most|maximum`) and a hand-written
+    postfix list (`most|outside`), so the two positions disagreed member by member and four
+    of them minted a NAND on a pair that is satisfiable by construction. MEASURED at
+    `4570f6112d8c`:
+
+        "Marketing takes 60% of the budget at the very maximum." + "Sales takes 70% …"
+          -> "60% + 70% = 130% of one budget — more than there is"
+        "At the very maximum, marketing takes 60% of the budget." + the same
+          -> None
+
+    Two caps are COMPATIBLE (60 at most and 70 at most can both hold at 70), so that is a
+    fabricated contradiction and it moves EP. `top end`, `upper end`, `high end` and
+    `ceiling` minted in BOTH positions.
+
+    The pin is DERIVED over the table the code derives from, so a head added later is
+    graded in both positions automatically — the property under test is the SYMMETRY, not a
+    list of the spellings measured today.
+    """
+
+    POSTFIX = "Marketing takes 60% of the budget at the very {head}."
+    FRONTED = "At the very {head}, marketing takes 60% of the budget."
+    OTHER = "Sales takes 70% of the budget."
+
+    @staticmethod
+    def _spelled(pattern: str) -> str:
+        """The pattern's own text as a sentence would spell it (`top\\s+end` -> `top end`)."""
+        return pattern.replace(r"\s+", " ").replace(r"\.", ".").replace("?", "")
+
+    def test_the_table_has_more_than_one_head(self) -> None:
+        # NON-VACUITY: a table that emptied would make the sweep below decoration.
+        assert len(_VERY_CAP_HEADS) > 1
+
+    @pytest.mark.parametrize("head", _VERY_CAP_HEADS)
+    def test_every_cap_head_abstains_in_BOTH_positions(self, head: str) -> None:
+        """A cap is not an exact draw, in either position — and the two must agree."""
+        spelled = self._spelled(head)
+        postfix = check_pair(self.POSTFIX.format(head=spelled), self.OTHER)
+        assert postfix is None, (
+            f"`{spelled}` in POSTFIX position was summed as an exact draw: "
+            f"{postfix.expression} — two caps are compatible, so this is a fabricated "
+            "contradiction that moves EP")
+        fronted = check_pair(self.FRONTED.format(head=spelled), self.OTHER)
+        assert fronted is None, (
+            f"`{spelled}` in FRONTED position was summed as an exact draw: "
+            f"{fronted.expression} — and the postfix arm above passed, so the two positions "
+            "DISAGREE, which is the defect this class exists for")
+
+    def test_a_floored_at_the_very_is_still_a_floor(self) -> None:
+        """The one continuation that must NOT become a cap: `at the very least`.
+
+        A floor's total is `>= 130 %`, which IS impossible — so this pair must still fire.
+        Making the truncated `at the very` a cap unconditionally would silence it.
+        """
+        verdict = check_pair("Marketing takes 60% of the budget at the very least.",
+                             self.OTHER)
+        assert verdict is not None, (
+            "`at the very least` is a FLOOR (>= 60 + 70 = >= 130 %), so the pair is "
+            "certainly impossible and must fire; a cap-only reading silences it")
+
+    def test_a_non_bound_continuation_leaves_the_quantity_alone(self) -> None:
+        """`at the very outset of the year` bounds a PERIOD, not this number."""
+        verdict = check_pair(
+            "Marketing takes 60% of the budget at the very outset of the year.", self.OTHER)
+        assert verdict is not None, (
+            "`at the very outset` is not a bound on the share at all, so the 60 % is a draw "
+            "and the pair is impossible — treating every continuation as a cap is what "
+            "dropped a certain 130 % in round 20")
+
+    def test_a_truncated_at_the_very_is_not_summed(self) -> None:
+        """The sentence-end arm the code's comment claims — it was unreachable.
+
+        `tail.strip()` retains the terminating `.`, so `not tail.strip()` never held and the
+        truncated form fell through to the cap-head test as `"."`, failed it, and minted.
+        """
+        assert check_pair("Marketing takes 60% of the budget at the very.",
+                          self.OTHER) is None
+
+    def test_an_exact_pair_over_one_whole_still_mints(self) -> None:
+        """The sweep above must not have bought symmetry by silencing the real rule."""
+        for a, b in (("Marketing takes 60% of the budget.", "Sales takes 70% of the budget."),
+                     ("Marketing takes 55% of the budget.", "Sales takes 60% of the budget.")):
+            assert check_pair(a, b) is not None, f"{a!r} + {b!r} IS impossible and must fire"
+
+
+class TestACapacityNounDecidesFromEitherSide:
+    """#14978 round-35 review, P2 — the trailing-noun arm was DEAD code.
+
+    `_quantity_is_capacity` tested the noun that FOLLOWS the number with
+    `_CAPACITY_NOUN.match(after[:64])`, and `after` always begins with a separator, where a
+    pattern starting `\\b` cannot match: `_CAPACITY_NOUN.match(" seats maximum")` -> False
+    (measured). So the role depended on which side of the number the noun sat, and a real
+    `25 > 20` conflict was lost to word order:
+
+        "The ceiling on the Acme licence is 20 seats."   + "25 people need access" -> MINT
+        "20 seats is the ceiling on the Acme licence."   + the same               -> abstain
+
+    The arm is now anchored the way `_CAPACITY_AFTER` already is — leading separators, up to
+    three words, no comma crossing — and derived from the same tuple as `_CAPACITY_NOUN`, so
+    one vocabulary decides both sides. The sweep is DERIVED, so a noun added later is graded
+    in both positions automatically.
+    """
+
+    CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                         bound=20, unit="seat", capacity_by_unit={"seat": "person"})
+    DEMAND = "Twenty-five people need access to the tool."
+
+    @staticmethod
+    def _spelled(pattern: str) -> str:
+        """A pattern's own text as a sentence would spell it — expanded GENERALLY, so a
+        member added later needs no edit here: an optional separator class disappears, a
+        required class takes its first member, `\s+` becomes a space and `\.` a period."""
+        spelled = re.sub(r"\[([^\]]*)\]\?", "", pattern, flags=0)
+        if spelled == pattern:
+            spelled = re.sub(r"\[([^\]]*)\]", lambda m: m.group(1)[0], pattern)
+        return spelled.replace(r"\s+", " ").replace(r"\.", ".").replace("?", "")
+
+    def test_the_table_has_more_than_one_noun(self) -> None:
+        assert len(_CAPACITY_NOUN_PHRASES) > 1
+
+    @pytest.mark.parametrize("noun", _CAPACITY_NOUN_PHRASES)
+    def test_the_noun_settles_the_role_in_BOTH_positions(self, noun: str) -> None:
+        """25 > 20 is a real conflict, whichever side of the number the noun sits on."""
+        spelled = self._spelled(noun)
+        fronted = f"The {spelled} on the Acme licence is 20 seats."
+        trailing = f"20 seats is the {spelled} on the Acme licence."
+        for sentence in (fronted, trailing):
+            assert check_pair(sentence, self.DEMAND, constraints=[self.CAP]) is not None, (
+                f"{sentence!r} states a ceiling of 20 seats against a demand of 25, so the "
+                "conflict is real and must fire — an abstention here is the recall loss the "
+                "round-35 P2 records")
+
+    def test_a_beneficiary_noun_does_not_lend_the_role_across_a_comma(self) -> None:
+        """The anchor must not reach a noun in a LATER clause — the over-detection mirror."""
+        assert check_pair("8 seats have been reserved per the ceiling policy.",
+                          "Eight people need access to the tool.",
+                          constraints=[self.CAP]) is None
