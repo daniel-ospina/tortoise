@@ -633,9 +633,18 @@ def _parameter_expansion_end(line: str, i: int) -> int | None:
                 return None
             j = _inner
             continue
-        if line.startswith("$(", j) or ch == "(":
-            k = j + 2 if ch == "$" else j + 1
-            _depth = 1
+        if line.startswith("$(", j):
+            # ⛔ A BARE `(` IS A LITERAL CHARACTER INSIDE `${…}`, NOT NESTING (#15067 review
+            # round 39, P0/A — MEASURED, end-to-end). `bash -c 'x=; echo "[${x:-a(b}]"'`
+            # prints `[a(b]`: bash ends the expansion at the `}` right after `b`. Counting a
+            # bare `(` as nesting made the extent run on to a LATER `)`, blanking real code —
+            # including the guard's `else`, which `_guard_else_start` returns None for, so
+            # every arm line read INSIDE and a red-arm `resolve` was certified GREEN. The
+            # measured mutant (`: ${x:-a(b} ; else case q in x) echo } ;; esac` + a red-arm
+            # resolve) gave span (48, 204), `outside == []`, the RC=1 stub receiving
+            # `resolve --title t --why ELSE-BRANCH`, and the whole suite `165 passed`.
+            k = j + 2
+            _depth, _case = 1, 0
             while k < n and _depth:
                 c = line[k]
                 if c == "\\":
@@ -654,9 +663,26 @@ def _parameter_expansion_end(line: str, i: int) -> int | None:
                         return None
                     k = m + 1
                     continue
+                # ⛔ `)` INSIDE A `case` PATTERN DOES NOT CLOSE THE SUBSTITUTION (#15067
+                # review round 39 — `$(case q in x) echo ;; esac)` is `bash -n` clean, and a
+                # flat paren count ends the region at that `)`, computing an extent shorter
+                # than bash's). `case`/`esac` are matched as WORDS.
+                if c.isalpha() or c == "_":
+                    _w = k
+                    while _w < n and (line[_w].isalnum() or line[_w] == "_"):
+                        _w += 1
+                    _word = line[k:_w]
+                    _pre = line[k - 1] if k else " "
+                    if _pre in " \t;(&|":
+                        if _word == "case":
+                            _case += 1
+                        elif _word == "esac" and _case:
+                            _case -= 1
+                    k = _w
+                    continue
                 if c == "(":
                     _depth += 1
-                elif c == ")":
+                elif c == ")" and not _case:
                     _depth -= 1
                 k += 1
             if _depth:
@@ -704,8 +730,14 @@ def _bash_code_text(line: str) -> str | None:
             # `fi` closes a block) and one that ends at a `}` inside `$(…)` synthesised a
             # closer bash never tokenizes (`${x:-$(echo }); fi; : }`). Both were demonstrated
             # end-to-end with a stub receiving `resolve` and `164 passed`. The extent is now
-            # computed by `_parameter_expansion_end`, which follows the same shapes bash does;
-            # an expansion it cannot resolve returns None (refuse), never a guess.
+            # computed by `_parameter_expansion_end`, which follows the shapes bash's own
+            # parser honours (quotes, escapes, `$(…)` with `case`, nested `${…}`, backticks).
+            # ⛔ AND THAT IS A NARROWER CLAIM THAN "NEVER WRONG", on purpose (#15067 review
+            # round 39, P2/B — a wider claim here WAS measurably false): a shape this does not
+            # model can still yield an extent that is not bash's — in EITHER direction — and an
+            # OVER-long extent is not fail-closed, because it can swallow the guard's `else`.
+            # That is exactly what a bare `(` did (round 39, P0/A). What it refuses — an
+            # expansion it cannot segment — is a genuine fail-closed `None`.
             _exp_end = _parameter_expansion_end(line, i)
             if _exp_end is None:
                 return None                 # unreadable: the expansion never closes
@@ -1100,6 +1132,19 @@ def _strip_trailing_comment(ln: str) -> str:
                     break
                 _j += 1
             _i = _j + 1
+            continue
+        # ⛔ A `#` INSIDE `${…}` IS NOT A COMMENT, AND THE TWO LEXERS MUST AGREE (#15067
+        # review round 39, P1/A — MEASURED, end-to-end). `bash -c 'x=; echo "[${x:- # hi}]"'`
+        # prints `[ # hi]`. This function cut at that `#` anyway, and it runs BEFORE
+        # `_bash_code_text` on the enumeration path, so
+        # `: ${x:- # } ; bash .github/scripts/auto-file-issue.sh resolve --title t --why REDARM`
+        # reached `_ledger_resolve_scan` with the resolve GONE: `outside == []` GREEN while the
+        # RC=1 stub received `resolve --title t --why REDARM`.
+        if _ch == "$" and ln.startswith("${", _i):
+            _exp = _parameter_expansion_end(ln, _i)
+            if _exp is None:
+                return ln                   # cannot segment it: hand the line over whole
+            _i = _exp
             continue
         if _ch == "#" and (_i == 0 or ln[_i - 1] in " \t;&|()"):
             return ln[:_i]
@@ -9410,6 +9455,92 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             "an expansion that never closes is UNREADABLE — refusing is the fail-closed "
             "direction, and the caller raises rather than guessing an extent")
 
+    def test_a_bare_paren_in_an_expansion_does_not_widen_the_arm(self):
+        r"""⛔ A BARE `(` IS A LITERAL, AND COUNTING IT AS NESTING HIDES THE GUARD'S `else`
+        (#15067 review round 39, P0/A — MEASURED, end-to-end).
+
+        `bash -c 'x=; echo "[${x:-a(b}]"'` prints `[a(b]`: bash ends the expansion at the `}`
+        right after `b`. Treating `(` as a nesting construct made the extent run on to a
+        LATER `)`, blanking real code — and when that code was the guard's `else`,
+        `_guard_else_start` found no branch, every arm line read INSIDE, and a red-arm
+        resolve was certified GREEN. Measured mutant:
+
+            : ${x:-a(b} ; else case q in x) echo } ;; esac
+            bash .github/scripts/auto-file-issue.sh resolve --title t --why ELSE-BRANCH
+
+        gave span (48, 204), `outside == []`, the RC=1 run's stub receiving
+        `resolve --title t --why ELSE-BRANCH`, and the whole suite `165 passed`.
+        """
+        assert _bash_code_text("  : ${x:-a(b}") == "  :          ", (
+            "a bare `(` inside `${…}` does not nest — bash ends the expansion at the first "
+            "unquoted `}`, so the text after it is CODE")
+        script = _script()
+        lines = script.splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        mutant = list(lines)
+        mutant.insert(_start, "          : ${x:-a(b} ; else case q in x) echo } ;; esac")
+        mutant.insert(
+            _start + 1,
+            "          bash .github/scripts/auto-file-issue.sh resolve --title t --why "
+            "ELSE-BRANCH || true")
+        _, outside = _ledger_resolve_scan("\n".join(mutant))
+        assert outside, (
+            "the expansion's extent over-ran bash's (a bare `(` counted as nesting), "
+            f"swallowing the guard's `else`: {outside!r}")
+
+    def test_a_hash_inside_a_parameter_expansion_is_not_a_comment(self):
+        r"""⛔ THE TWO LEXERS MUST AGREE ABOUT `${…}`, AND THEY DID NOT (#15067 review round
+        39, P1/A — MEASURED, end-to-end).
+
+        `bash -c 'x=; echo "[${x:- # hi}]"'` prints `[ # hi]` — a `#` inside `${…}` does not
+        begin a comment. `_strip_trailing_comment` cut at it anyway, and it runs BEFORE
+        `_bash_code_text` on the enumeration path, so this one red-arm line lost the resolve
+        before the scan ever saw it:
+
+            : ${x:- # } ; bash .github/scripts/auto-file-issue.sh resolve --title t --why REDARM
+
+        Measured: `outside == []` GREEN, the RC=1 stub receiving
+        `resolve --title t --why REDARM`, and `test_no_ledger_resolve_is_reachable_from_a_red_
+        reading` PASSING on that artifact (the only red was an unrelated row).
+        """
+        _line = "  : ${x:- # } ; resolve --title t"
+        assert _strip_trailing_comment(_line) == _line, (
+            "a `#` inside `${…}` is not a comment — cutting there DELETES the code after it")
+        assert _strip_trailing_comment("  : ${x:- # } ; fi") == "  : ${x:- # } ; fi"
+        assert _strip_trailing_comment("# } ;resolve") == "", (
+            "a `#` at a word start is still a comment")
+        assert _strip_trailing_comment("  echo a # b } ; resolve") == "  echo a ", (
+            "an UNQUOTED `#` after a word is still a comment, `}` or not")
+        script = _script()
+        lines = script.splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        mutant = list(lines)
+        mutant.insert(
+            _end + 1,
+            "          : ${x:- # } ; bash .github/scripts/auto-file-issue.sh resolve "
+            "--title t --why REDARM")
+        _, outside = _ledger_resolve_scan("\n".join(mutant))
+        assert outside, (
+            f"a red-arm resolve hidden behind a `#` inside `${{…}}`: {outside!r}")
+
+    def test_a_case_pattern_inside_a_substitution_keeps_the_extent(self):
+        r"""⛔ `)` IN A `case` PATTERN DOES NOT CLOSE `$( … )` (#15067 review round 39).
+
+        `$(case q in x) echo ;; esac)` is accepted by `bash -n`. A flat paren count ends the
+        substitution at that `)`, so the computed extent is SHORTER than bash's and the tail
+        of the expansion is read as code — the direction that can synthesise a closer. The
+        expectation below is the whole expansion blanked.
+        """
+        _line = "  : ${x:-$(case q in x) echo } ;; esac)} ; :"
+        assert _parameter_expansion_end(_line, 4) == _line.rindex("}") + 1, (
+            "the `)` inside the `case` pattern ended the substitution early, so the `}` in "
+            "the case BODY was taken as the expansion's closer")
+        _out = _bash_code_text(_line)
+        assert _out is not None and len(_out) == len(_line), (
+            "blanking preserves length so a message can name the physical line")
+        assert _out.startswith("  :") and _out.endswith(" ; :") and not _out[3:-4].strip(), (
+            f"the whole expansion must be blanked, including a brace in the case body: {_out!r}")
+
     def test_a_parameter_expansion_pattern_is_not_a_keyword(self):
         r"""⛔ `${…}` IS A NAME AND A PATTERN, NOT CODE, AND BASH TOKENIZES NEITHER `if` NOR
         `fi` THERE (#15067 review round 37, P1/A — MEASURED, end-to-end).
@@ -9427,9 +9558,13 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         `163 passed`. The inflation half needs no heredoc and no `case`, so #15070's declared
         fix would not have closed it.
 
-        ⚠️ The blanking is TOTAL inside the braces, which is the fail-closed direction: a
-        `$( … )` nested in an expansion is real code this scan then cannot see, so it
-        UNDER-counts and the arm can only truncate or refuse — never widen.
+        ⛔ "UNDER-counts, so it can only truncate — never widen" WAS MEASURED FALSE (#15067
+        review round 39, P2/B): over-blanking an expansion can swallow the guard's `else`,
+        which makes EVERY arm line read INSIDE — a widening, and a measured false PASS (the
+        bare-`(` P0/A of the same round). The honest statement is the narrower one: the
+        content of a `${…}` is not code, so blanking it cannot invent an `if`/`fi`; the
+        EXTENT is where the risk lives, and the extent is bash's for the shapes
+        `_parameter_expansion_end` models. A shape it does not model is the #15070 class.
         """
         script = _script()
         lines = script.splitlines()
