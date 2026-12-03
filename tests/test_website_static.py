@@ -19798,6 +19798,11 @@ _REACH_STRUCTURAL = (_REACH_HEADER_KEYWORDS
 _REACH_BLOCK_CLOSERS = {"fi", "done", "}", "esac"}
 # Command-prefix words that run the exit they prefix (`time exit 0` exits).
 _REACH_PREFIX_WORDS = {"time", "command", "builtin", "exec", "env", "nohup", "setsid"}
+# Words whose RESOLUTION cannot depend on `$PATH`, because bash implements them:
+# `command -v true` / `command -v false` / `command -v :` each print the word and
+# return 0. A lookup of anything else depends on the environment and is UNKNOWN
+# to this walk (see `_reach_operand_constant`).
+_REACH_KNOWN_BUILTINS = {"true", "false", ":"}
 # A redirection operator (with its optional fd prefix) glued to its target:
 # `>/dev/null`, `2>/dev/null`, `&>/dev/null`, `</dev/null`, `>>log`. bash drops it
 # before the command word, so `>/dev/null exit 0` still runs the exit.
@@ -19888,7 +19893,11 @@ def _heredoc_delimiter(line: str) -> list[tuple[str, bool]]:
     quote: str | None = None
     closers: list[str] = []
     delimiters: list[tuple[str, bool]] = []
-    arith: list[str] = []
+    # Open parens inside an ARITHMETIC span (0 = not in one), and whether an
+    # arithmetic `$[ … ]` is open. Both are scanned BEFORE the `<<` branch below,
+    # because in arithmetic `<<` is a LEFT SHIFT and opens no heredoc.
+    arith_parens = 0
+    arith_bracket = False
     i = 0
     while i < len(line):
         char = line[i]
@@ -19912,37 +19921,45 @@ def _heredoc_delimiter(line: str) -> list[tuple[str, bool]]:
             quote = char
             i += 1
             continue
-        # Checked BEFORE the `<<` arms below, because inside an arithmetic span
-        # `<<` is a LEFT SHIFT, never a redirection (review finding 3, #15034):
-        # `(( flags << shift ))`, `$[1 << shift]` and a `for (( i=0; i << 2; i++ ))`
-        # header all run normally (`bash -c '(( flags << shift )); echo AFTER'`
-        # prints AFTER, rc 0), yet the delimiter `shift` opened a bogus skip:
-        # with no later line equal to it the ANCHOR was swallowed (fails closed,
-        # but the message blames a statement that never moved), and with one, an
-        # intervening `exit 0` was silently ungraded — a false PASS in the
-        # mechanism that exists to catch exactly that. Measured on main's version
-        # before this rule: `_heredoc_delimiter("(( flags << shift ))")` returned
-        # `[("shift", False)]` and the walk reported `[]` where `bash -e` dies.
-        # ⛔ A BARE `(` IS DELIBERATELY NOT TRACKED: a subshell really does open
-        # heredocs (`( cat <<'EOF' … )` feeds stdin), so treating `(` as text
-        # would be the fail-OPEN direction. `((` adjacent is arithmetic;
-        # `( ( … ) )` with a space is a subshell and keeps its heredoc.
-        if arith:
-            if line.startswith(arith[-1], i):
-                i += len(arith.pop())
-                continue
+        # ⛔ ARITHMETIC IS A THIRD NON-REDIRECTION CONTEXT, and it used to reach the
+        # `<<` branch: `(( flags << shift ))` is a LEFT SHIFT, not a heredoc, and
+        # neither is `$[1 << shift]` or a `for (( i=0; i << 2; i++ ))` header
+        # (`bash -c '(( flags << shift )); echo AFTER'` prints AFTER, rc 0). Both
+        # were read as `<<WORD`, which opened a bogus skip: with no later line
+        # equal to `WORD` the ANCHOR itself is swallowed (fails closed, but blames
+        # a statement that never moved), and with one, an intervening `exit 0` is
+        # silently ungraded — a false PASS in the mechanism that exists to catch
+        # it. Measured on `origin/main` before this rule: `(( width = 1 << level ))`
+        # / `exit 0` / `level` returned `[]` while `bash -e` died at the exit.
+        # ⛔ A BARE `(` is deliberately NOT an arithmetic span: a subshell
+        # `( cat <<'EOF' … )` really does open a heredoc, so treating `(` as
+        # arithmetic would be the fail-OPEN direction. `((` adjacent is
+        # arithmetic — `( ( … ) )` with a space is a subshell and keeps its
+        # heredoc. Scanned per line, like the `closers` stack: a span still open
+        # at the newline simply stops consuming, so a `<<` on a later line is read
+        # normally — the direction that cannot hide an `exit`.
+        if arith_bracket:
+            if char == "]":
+                arith_bracket = False
+            i += 1
+            continue
+        if arith_parens:
+            if char == "(":
+                arith_parens += 1
+            elif char == ")":
+                arith_parens -= 1
             i += 1
             continue
         if line.startswith("$((", i):
-            arith.append("))")
+            arith_parens = 2
             i += 3
             continue
-        if char == "$" and i + 1 < len(line) and line[i + 1] == "[":
-            arith.append("]")
+        if line.startswith("((", i):
+            arith_parens = 2
             i += 2
             continue
-        if line.startswith("((", i):
-            arith.append("))")
+        if line.startswith("$[", i):
+            arith_bracket = True
             i += 2
             continue
         # Checked BEFORE the `closers` span so a redirection inside an expansion is
@@ -20203,13 +20220,13 @@ def _reach_operand_constant(tokens: list[str]) -> bool | None:
     """The FIXED outcome of this short-circuit operand: True, False, or None.
 
     `A && exit 0` runs the exit only if `A` SUCCEEDS and `A || exit 0` only if it
-    FAILS, so the right-hand side is unconditional only when `A`'s outcome is
-    fixed by a literal: `true && exit 0` and `false || exit 0` always reach the
-    exit, while `false && exit 0` and `[ -z "$X" ] || exit 1` never do so on a
-    correct run. None means "this walk cannot know", which is what protects the
-    `cmd || exit 1` fail-closed guard this file's own steps write — grading the
-    non-constant forms was a measured false RED that told a maintainer to delete
-    a correct guard, the same boundary the walk already draws for a `then` arm.
+    FAILS, so the two operators are NOT symmetric and the right-hand side's
+    conditionality differs per arm (`_reach_next_statement_unconditional` decides
+    it): a literal fixes the outcome, so `false && exit 0` never runs the exit.
+    None means "this walk cannot know", and it is NOT a licence to leave an `&&`
+    ungraded (`echo hi && exit 0` dies before the poll; measured), while grading
+    the non-constant `||` form was a measured false RED that told a maintainer to
+    delete a correct guard.
 
     The operand is NORMALISED the way bash reads it before the comparison,
     because a literal reached through a wrapper is still a literal — measured
@@ -20242,6 +20259,8 @@ def _reach_operand_constant(tokens: list[str]) -> bool | None:
     i = 0
     negate = False
     saw_prefix = False
+    prefix = ""
+    lookup = False
     saw_assignment = False
     substitution = False
     while i < len(tokens):
@@ -20279,14 +20298,67 @@ def _reach_operand_constant(tokens: list[str]) -> bool | None:
             continue
         if token in _REACH_PREFIX_WORDS:
             saw_prefix = True
+            prefix = token
             i += 1
             continue
         if saw_prefix and token.startswith("-"):
+            # ⛔ A prefix's OPTION can change what the trailing word MEANS, and
+            # two of them do, measured against bash 5:
+            #
+            #   `command -v false`   → LOOKUP: prints `false`, rc 0, the word is
+            #                          never run. `command -pv false` and
+            #                          `command -p -v false` are the same (the
+            #                          synopsis is `command [-pVv]`), so the flag
+            #                          may sit in a CLUSTER and need not be first.
+            #   `builtin -v false`   → INVALID OPTION: rc 2, prints usage, the
+            #                          word is never run either — so it is a
+            #                          constant FAILURE, not a constant `false`.
+            #                          It accepts NO options (`builtin [name
+            #                          [args]]`); `builtin -- false` DOES run
+            #                          `false`, so a bare `--` stays skipped.
+            #
+            # Reading the trailing word as the operand made
+            # `command -v false && exit 0` GREEN while bash ran the exit (a
+            # fail-open) and `command -v false || exit 1` RED while bash's rc 0
+            # never ran it (a false RED that prescribed deleting a correct
+            # guard) — both measured on `origin/main` before this rule.
+            if token == "--" and prefix in ("command", "builtin"):
+                i += 1
+                continue
+            if prefix == "command":
+                if "v" in token or "V" in token:
+                    lookup = True
+                i += 1
+                continue
+            if prefix == "builtin":
+                # `False` is the CONSTANT, `!` still inverts it — returning here
+                # used to skip the shared tail, so `! builtin -v false` (rc 0 in
+                # bash, so `&&` fires) was read as an unknown left operand and
+                # stayed green: measured, a fail-open one token wide, in the very
+                # function that documents the inversion.
+                return negate
             i += 1
             continue
         break
     rest = tokens[i:]
     value: bool | None
+    if lookup:
+        # `command -v W` / `command -V W` LOOKS W UP: it prints W and returns 0
+        # when W resolves, 1 when it does not. The word is never run, so the
+        # trailing literal is NOT the operand — reading it as one made
+        # `command -v false && exit 0` green (fail-OPEN: the lookup returns 0, so
+        # the exit runs) and `command -v false || exit 1` red (a false RED that
+        # prescribed deleting a correct guard). For a word bash itself provides
+        # the outcome is FIXED (`_REACH_KNOWN_BUILTINS`); for anything else it
+        # depends on `$PATH` and stays None, whose verdict is each arm's policy:
+        # `&&` grades it, `||` does not. Measured: `! command -v true || exit 0`
+        # and `! command -v false || exit 0` BOTH run the exit and are RED —
+        # `true` and `false` are both builtins, so both lookups return 0 and the
+        # `!` turns either into a failure that fires the `||`; while
+        # `! command -v false && exit 0` reaches the anchor and is GREEN.
+        if len(rest) == 1 and rest[0] in _REACH_KNOWN_BUILTINS:
+            return not negate
+        return None
     if not rest:
         # Assignment-ONLY statement: bash's status is 0 unless the value ran a
         # command substitution (measured: `X=1 && exit 0` is rc 0 and the next
@@ -20394,14 +20466,33 @@ def _reach_next_statement_unconditional(
 
     `;`, `;;` and `&` run the next statement whatever the previous one did. The
     short-circuit operators do not: they run it for ONE outcome of the list so
-    far, which is unconditional only when that outcome is fixed by literals.
-    This is the boundary the walk already draws for a `then` arm, applied to
-    `&&`/`||`: it keeps both shapes the controls pin (`false || exit 0`,
-    `true && exit 0`) while un-grading the fail-closed guards
-    (`[ -z "$X" ] || exit 1`).
+    far, and which outcome that is differs per operator.
+
+    ⛔ `&&` and `||` are NOT mirrors, and treating them as one was a measured
+    FAIL-OPEN: `A && exit 0` runs the exit whenever `A` SUCCEEDS, so the step can
+    die before the poll and the shape must grade. The mirror rule — grade only a
+    literal-TRUE left side — let `echo hi && exit 0` and `curl -s x && exit 0`
+    through with the pin GREEN while bash exited before the poll (measured on the
+    merged walk; the driven class reds them, this class did not). So:
+
+    - `&&` grades UNLESS the left side is a constant FALSE (`false && exit 0` can
+      never run the exit);
+    - `||` grades ONLY when the left side is a constant FALSE — a succeeding `A`
+      continues, which is exactly the `[ -z "$X" ] || exit 1` guard that grading
+      every right-hand side would tell a maintainer to delete (measured false
+      RED).
+
+    ⚠️ `&&` over an UNKNOWN operand is graded, and that is the over-catch
+    direction on purpose: where the operand can succeed, bash runs the exit.
+
+    It is NOT justified by `set -e`: bash EXEMPTS every operand of an `&&`/`||`
+    list except the one after the final operator, so `set -e; false && exit 0;
+    echo AFTER` still prints `AFTER`. The reason `A && exit 0` grades is the
+    SUCCESS path, and the reason it is not a fail-closed guard is that shell code
+    guards failures with `||`, never with `&&`.
     """
     if separator == "&&":
-        return list_value is True
+        return list_value is not False
     if separator == "||":
         return list_value is False
     return True
@@ -20810,15 +20901,32 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
        0; fi` and `while true; do exit 0; done` as a step's first statement left
        the pin GREEN (the `if`/`while` prefix made the segment not start at
        `exit`), so a one-line edit still killed the step.
-    5. **A `&&`/`||` operand only when the LIST SO FAR fixes the outcome**, i.e.
-       is a constant: `true && exit 0` and `false || exit 0` always reach the exit
-       and are graded, while `false && exit 0` and `[ -z "$X" ] || exit 1` never
-       do on a correct run and are NOT. Grading every right-hand side was a
-       measured false RED — it flagged the `cmd || exit 1` fail-closed guard this
-       file's own steps write, and prescribed deleting it. This is the same rule
-       already applied to a `then` arm (item 2), extended to the short-circuit
-       operators; `;`, `;;` and `&` keep grading the next statement
-       unconditionally, which is what bash does.
+    5. **A `&&`/`||` operand by the LIST'S value and the OPERATOR, which are not
+       symmetric.** `&&` grades UNLESS the list so far is a constant FALSE
+       (`false && exit 0` can never run the exit, so it is not a disarm); `||`
+       grades ONLY when it is a constant FALSE (`false || exit 0` always reaches
+       the exit; a SUCCEEDING left side continues, which is the
+       `[ -z "$X" ] || exit 1` fail-closed guard this file's own steps write).
+       Grading every right-hand side was a measured false RED — it flagged that
+       guard and prescribed deleting it. ⛔ Ungrading every NON-constant `&&` was
+       the mirror error and it was a measured FAIL-OPEN:
+       `echo hi && exit 0` and `curl -s x && exit 0` kill the step before the
+       poll while the pin stayed GREEN (`bash -e` never reaches the anchor;
+       measured at this head before the rule changed). The reason is the SUCCESS
+       path, and it is NOT `set -e`: bash exempts every operand of an `&&`/`||`
+       list except the one after the final operator, so
+       `set -e; false && exit 0; echo AFTER` still prints `AFTER`.
+       ⚠️ The cost of the `&&` arm is a consequence a maintainer should know: a
+       guard spelled `[ -n "$X" ] && exit 0` is graded, and with `$X` unset bash
+       does reach the anchor (`bash -e` on `[ -n "$X" ] && exit 0; echo POLL`
+       prints POLL — measured). That is the over-catch direction, accepted
+       deliberately: distinguishing the two outcomes needs the test EVALUATED,
+       which a token walk does not do, and the alternative rule let a plain
+       `echo hi && exit 0` kill the step unnoticed. A failure guard belongs on
+       `||`, where it is ungraded and correct.
+       This is the same boundary already applied to a `then` arm (item 2),
+       extended to the short-circuit operators; `;`, `;;` and `&` keep grading
+       the next statement unconditionally, which is what bash does.
        ⛔ A `|`/`|&` is NEITHER: its right-hand side always runs, in a subshell,
        and what decides whether it can END the step is the STATUS it leaves
        (`_reach_pipe_rhs_ends_step`: `| exit 1` ends the step, `| exit 0`,
@@ -20901,10 +21009,17 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
       COMMAND SUBSTITUTION (`HOP=$(curl … || true) && exit 0`, which is the poll
       preflight's own line plus a suffix). The operand's status is its body's — or
       the substitution's — last command, and this token walk does not evaluate
-      shell, so the right-hand side stays ungated (all measured `[]`). Declared,
-      not claimed — the realistic live shape is backstopped by `#14999`'s driven
-      class, which reds it. A BARE assignment (`X=1 && exit 0`) IS resolved,
-      because its status is 0 by definition;
+      shell, so the operand stays UNRESOLVED. ⛔ What that means is per arm, and
+      it is NOT "ungated": the `&&` arm GRADES an unresolved operand, which is
+      why every row above is now graded — and CORRECTLY, because a body that
+      succeeds (`{ true; }`, `if true; then true; fi`, `X=$(cmd || true)`) does
+      run the exit (`bash -e` never reaches the anchor — measured, per row, in
+      `test_an_unresolved_and_arm_grades_and_that_is_the_over_catch`). The `||`
+      arm does not grade it, which is the residual that remains: an unresolved
+      operand that FAILS still reaches the exit through `||`, so that spelling
+      stays a declared fail-open (backstopped by `#14999`'s driven class). A BARE
+      assignment (`X=1 && exit 0`) IS resolved, because its status is 0 by
+      definition;
     - a command substitution holding MORE THAN ONE command (`x=$(echo a; exit
       0)`) is GRADED, although the `exit` runs in the substitution's child and
       cannot end the step — the `;` inside `$(` splits the statement for this
@@ -21838,10 +21953,12 @@ class TestGatedStepsAreReachable:
                 'command -v jq >/dev/null || exit 1',
                 'false && { exit 0; }',
                 '[ -z "$CANONICAL_PRODUCT_URL" ] || { exit 1; }',
-                # A compound command after a non-constant short-circuit never
+                # A compound command after a CONSTANT-FALSE short-circuit never
                 # runs, so its body must not be graded — measured: bash reaches
-                # the anchor for both of these.
-                "unknown-cmd && if true; then exit 0; fi",
+                # the anchor. `unknown-cmd && if true; then exit 0; fi` moved to
+                # `test_an_unresolved_and_arm_grades_and_that_is_the_over_catch`:
+                # its left side is NOT a constant, and the `&&` arm now grades it
+                # (over-catch — measured, `bash -e` reaches the anchor).
                 "false && for i in 1; do exit 0; done",
                 # `cmd &` runs cmd in a BACKGROUND child, so the exit cannot end
                 # the step: `bash -ec 'exit 0 &'` returns 0 and the next line
@@ -21960,7 +22077,6 @@ class TestGatedStepsAreReachable:
         # the next line part of the SAME logical statement, so its right-hand side
         # is conditional and grading it would be a false RED on correct bash.
         for before in (
-                '[ -n "$X" ] &&\nexit 0',
                 '[ -z "$X" ] ||\nexit 1',
                 # A pipeline's right-hand side is a SUBSHELL, so it cannot end the
                 # step whether or not the newline falls before it. `|&` is the
@@ -21981,10 +22097,11 @@ class TestGatedStepsAreReachable:
                 'cat /dev/null | exit +0',
                 'cat /dev/null | exit -0',
                 'for i in 1; do\n  echo hi | exit 0\ndone',
+                # `[ -n "$X" ] &&` continued across the newline moved to
+                # `test_an_unresolved_and_arm_grades_and_that_is_the_over_catch`:
+                # the `&&` arm grades an unresolved left side, on the next line
+                # exactly as on this one.
                 '[ -n "$X" ] &&\ncat /dev/null |\nexit 0',
-                # The continuation exemption survives a BLANK line between the
-                # operator and the statement: bash still reads one statement.
-                '[ -n "$X" ] &&\n\nexit 0',
         ):
             assert not self._reach_disarms(before), (
                 f"{before!r} is ONE logical statement continued across the "
@@ -22116,7 +22233,11 @@ class TestGatedStepsAreReachable:
                 '(( 0 )) && true\n[ -z "$X" ] || exit 1',
                 'false && true\ncommand -v jq >/dev/null || exit 1',
                 'true || false\nif [ -n "$X" ]; then exit 0; fi',
-                'true || false\n[ -n "$X" ] && exit 1',
+                # `true || false` ⏎ `[ -n "$X" ] && exit 1` moved to
+                # `test_an_unresolved_and_arm_grades_and_that_is_the_over_catch`:
+                # the newline reset still holds (the `[ -n "$X" ]` is the first
+                # operand), but that operand is UNRESOLVED, so the `&&` arm
+                # grades it by policy rather than by a stale list value.
         ):
             assert not self._reach_disarms(before), (
                 f"{before!r} does NOT run `exit 0` on a correct deploy, but the "
@@ -22297,65 +22418,6 @@ class TestGatedStepsAreReachable:
                 f"{before!r} runs `exit 0` (an assignment's status is 0, so "
                 "`&&` fires), but the helper reported no disarm.")
 
-    def test_arithmetic_shift_does_not_open_a_heredoc_skip(self):
-        """`<<` inside arithmetic is a SHIFT, not a heredoc opener.
-
-        Measured on this head before the rule (review finding 3, #15034):
-        `_heredoc_delimiter("(( flags << shift ))")` returned `[("shift", False)]`
-        and the same for `$[1 << shift]`, so `_run_code_lines` skipped every line
-        until one equal to `shift` — swallowing the `exit 0` in between (a false
-        PASS: the walk then said the anchor was reachable while `bash -e` died at
-        that exit — measured `[]`) or the anchor itself (fail closed, but the
-        message blames a statement that never moved). bash runs both bodies
-        normally: `bash -c '(( flags << shift )); echo AFTER'` prints AFTER, rc 0.
-        """
-        for line in (
-                "(( flags << shift ))",
-                "if (( n << bit )); then",
-                "for (( i=0; i << 2; i++ )); do",
-                "echo $[1 << shift]",
-                "(( (a + b) << level ))",
-        ):
-            assert _heredoc_delimiter(line) == [], (
-                f"{line!r} is ARITHMETIC — `<<` is a left shift there, not a "
-                "heredoc. Reading it as one skips code the shell runs: "
-                f"got {_heredoc_delimiter(line)!r}")
-        # ⭐ NON-VACUITY, both directions: a real heredoc after a CLOSED
-        # arithmetic span is still a heredoc, and a SUBSHELL keeps its heredoc
-        # (`(` is deliberately not an arithmetic span — tracking it would be the
-        # fail-open direction, since `( cat <<'EOF' … )` really does feed stdin).
-        assert _heredoc_delimiter("(( flags << 1 )) || cat <<EOF") == [
-            ("EOF", False)]
-        assert _heredoc_delimiter("n=$(( 1 << 2 )); cat <<EOF") == [("EOF", False)]
-        assert _heredoc_delimiter("( cat <<'EOF'") == [("EOF", False)]
-        # …and end-to-end: the `exit 0` below an arithmetic shift is graded. The
-        # pre-fix walk returned `[]` here (the bogus skip ended at the `level`
-        # line), so this row reds on the code this rule replaces.
-        assert self._reach_disarms(
-            "(( width = 1 << level ))\nexit 0\nlevel") == [(1, "exit 0")], (
-            "the arithmetic `<<` opened a heredoc skip whose delimiter line "
-            "(`level`) was the next-but-one line, so the `exit 0` between them "
-            "was never graded — the step dies and the pin stays green")
-
-    def test_a_here_string_does_not_open_a_heredoc_skip(self):
-        """`cmd <<<foo` feeds stdin; it is not a heredoc, so the next line is CODE.
-
-        Measured before this rule: `<<<` matched as `<<`, the skip swallowed the
-        following lines up to one equal to `foo`, and a real `exit 0` between
-        them vanished with the pin GREEN — the same fail-open shape as reading
-        `<<` anywhere on a line. ⛔ The unit-level rows here are DELIBERATE: the
-        walk-level rows for the same spellings exist elsewhere in
-        `TestGatedStepsAreReachable` (inside other tests), so without these the
-        delimiter helper itself could regress while the walk's integration
-        happened to absorb it.
-        """
-        assert _heredoc_delimiter("cat <<<foo") == []
-        assert _heredoc_delimiter('read -r x <<<"$v"') == []
-        assert _heredoc_delimiter("cat <<'EOF'") == [("EOF", False)]
-        assert _heredoc_delimiter("cat <<-EOF") == [("EOF", True)]
-        assert self._reach_disarms("MAX_ATTEMPTS=3\ncat <<<foo\nexit 0") == [
-            (2, "exit 0")]
-
     def test_the_declared_residuals_stay_green(self):
         """Declared, not claimed: the shapes the docstring puts out of scope.
 
@@ -22414,17 +22476,17 @@ class TestGatedStepsAreReachable:
                 # decidable — grading its body was a measured false RED.
                 "for i in ; do exit 0; done",
                 # A COMMAND substitution in an assignment makes the statement's
-                # status the substitution's, which a token walk cannot resolve.
-                # Declared (never claimed): `X=$(cmd || true) && exit 0` really
-                # runs the exit under bash, and this walk stays green.
-                "X=$(cmd || true) && exit 0",
+                # status the substitution's — and when the substitution ENDS in
+                # `|| true` its status is 0, so `&&` fires. This walk does not
+                # resolve the substitution, but the `&&` arm grades an UNRESOLVED
+                # operand, so these rows are GRADED here (they used to be
+                # declared green under the mirror rule — see
+                # `test_an_unresolved_and_arm_grades_and_that_is_the_over_catch`,
+                # which measures every one of them against `bash -e`).
                 # A COMPOUND operand with a constant status is not modelled: the
                 # block is closed before the `&&` is reached, so the operand list
-                # is empty. All three really run the exit (measured) and all
-                # three are declared rather than modelled.
-                "{ true; } && exit 0",
-                "(true) && exit 0",
-                "if true; then true; fi && exit 0",
+                # is empty — again resolved by the `&&`-arm rule, not by a
+                # compound model. Same control as the rows above.
                 # `eval` and `return` are declared fail-opens, and the class
                 # docstring calls them GREEN here — so they are pinned like their
                 # siblings rather than held green by prose alone.
@@ -22447,17 +22509,15 @@ class TestGatedStepsAreReachable:
                 # still stdin text (measured: `ln.strip()` ended the skip and
                 # graded a line bash never ran).
                 "cat <<EOF\n  EOF\nexit 0\nEOF",
-                # An operand whose status needs EVALUATION: a subshell and an
-                # assignment from a command substitution (`HOP=$(curl … || true)
-                # && exit 0` is the poll preflight's own line plus a suffix).
-                # Backstopped by `#14999`'s driven class; declared in the docstring.
-                "( true ) && exit 0",
-                "HOP=$(curl -s x || true) && exit 0",
-                # `{ true; } && exit 0` is pinned ONCE, in the declared
-                # compound-operand group above; a second row for the same
-                # predicate adds no coverage.
-                "if true; then :; fi && exit 0",
-                "for i in 1; do :; done && exit 0",
+                # An operand whose status needs EVALUATION — and whose outcome is
+                # therefore NOT fixed. DECLARED OVER-CATCH, pinned in
+                # `test_an_unresolved_and_arm_grades_and_that_is_the_over_catch`,
+                # which carries the `bash -e` measurement for each row; a second
+                # copy here would be the same predicate twice.
+                # `{ true; } && exit 0` and the other compound/substitution rows
+                # are GRADED now and pinned in
+                # `test_an_unresolved_and_arm_grades_and_that_is_the_over_catch`;
+                # a second row for the same predicate adds no coverage.
                 # A heredoc opened INSIDE an expansion: the body is still stdin
                 # text (`x=$(cat <<EOF` / `exit 0` / `EOF` / `)` runs nothing).
                 "x=$(cat <<EOF\nexit 0\nEOF\n)",
@@ -22472,6 +22532,200 @@ class TestGatedStepsAreReachable:
                 "control and the docstring) rather than by accident — an arm "
                 "that only runs under a condition must never red a correct "
                 "workflow.")
+
+    def test_an_unresolved_and_arm_grades_and_that_is_the_over_catch(self):
+        r"""`&&` grades unless the left side is a constant FALSE — and that costs.
+
+        `A && exit 0` runs the exit whenever `A` SUCCEEDS, so the step can die
+        before the poll: the shape must grade. The mirror rule — grade only a
+        literal-TRUE left side — was a measured FAIL-OPEN: `echo hi && exit 0`
+        and `curl -s x && exit 0` killed the step while this class stayed green
+        (the driven class redded them; measured on `origin/main` @
+        `de39a8bba55`). It also left every COMPOUND and command-substitution
+        operand ungraded although those really do run the exit.
+
+        ⛔ The two halves are asserted separately, because they are different
+        claims and conflating them is how a false RED gets written off as a
+        policy:
+
+        (1) GRADED, and bash DIES — the walk is right. Each body below was run
+            under `bash -e` with an `echo POLL` after it and the anchor is NOT
+            printed (`{ true; } && exit 0`, `(true) && exit 0`,
+            `if true; then true; fi && exit 0`, `for i in 1; do :; done &&
+            exit 0`, `X=$(cmd || true) && exit 0`,
+            `HOP=$(curl -s x || true) && exit 0` — the last two end in `|| true`,
+            so the substitution's status is 0 and `&&` fires).
+
+        (2) GRADED, and bash REACHES the anchor — a DECLARED OVER-CATCH, kept
+            deliberately because telling the two apart needs the test EVALUATED:
+            `[ -n "$X" ] && exit 0` with `$X` unset, an unknown command
+            (`unknown-cmd && if true; then exit 0; fi`), and `X=$(false) &&
+            exit 0` (status 1, so `&&` never fires). Same rows after a completed
+            previous line, and after a newline continuation, so the verdict does
+            not depend on where the operator sits. A maintainer reading a red on
+            one of these should spell a failure guard on `||`, not delete it.
+            Pinned so a future widening has to update this control on purpose.
+        """
+        for before in (
+                # (1) the walk is RIGHT: bash dies at the exit.
+                "{ true; } && exit 0",
+                "(true) && exit 0",
+                "( true ) && exit 0",
+                "if true; then true; fi && exit 0",
+                "if true; then :; fi && exit 0",
+                "for i in 1; do :; done && exit 0",
+                "X=$(cmd || true) && exit 0",
+                "HOP=$(curl -s x || true) && exit 0",
+                # the plain shapes the mirror rule let through
+                "echo hi && exit 0",
+                "curl -s x && exit 0",
+        ):
+            assert self._reach_disarms(before), (
+                f"{before!r} runs `exit 0` on every deploy (measured under "
+                "`bash -e`: the anchor after it is never printed), so an "
+                "ungraded verdict is the fail-OPEN direction this arm closes.")
+        for before in (
+                # (2) DECLARED over-catch: an operand whose outcome is not fixed.
+                '[ -n "$X" ] && exit 0',
+                '[ -n "$X" ] &&\nexit 0',
+                '[ -n "$X" ] &&\n\nexit 0',
+                "unknown-cmd && if true; then exit 0; fi",
+                "X=$(false) && exit 0",
+                'true || false\n[ -n "$X" ] && exit 1',
+        ):
+            assert self._reach_disarms(before), (
+                f"{before!r} reaches the anchor under `bash -e` (measured) but "
+                "this walk grades it. That is the DECLARED over-catch of the "
+                "`&&` arm: if it stops grading, the fail-OPEN shapes in the "
+                "first half of this test come back, so the change must be "
+                "deliberate and measured in both directions.")
+        # …and the arm must NOT swallow a constant-FALSE left side, which can
+        # never run the exit (measured: the anchor is printed).
+        for before in ("false && exit 0", "false &&\nexit 0",
+                       "false && { exit 0; }", "false &&\n\nexit 0"):
+            assert not self._reach_disarms(before), (
+                f"{before!r} can never run `exit 0` — a constant-FALSE left side "
+                "short-circuits — so grading it is a false RED on correct shell.")
+
+    def test_a_prefix_option_decides_the_operand(self):
+        r"""`command -v W` is a LOOKUP; `builtin -v W` is an INVALID OPTION.
+
+        The word after a prefix's option is not always the command. Measured
+        against bash 5, with the anchor after each:
+
+        | shape | bash | verdict |
+        |---|---|---|
+        | `command -v false && exit 0` | lookup, rc 0, exit runs | RED |
+        | `command -v false || exit 1` | rc 0, exit does NOT run | green |
+        | `command -pv false && exit 0` / `-p -v` | same lookup (flag may cluster) | RED |
+        | `builtin -v false || exit 1` | rc 2, `||` fires | RED |
+        | `builtin -v false && exit 0` | rc 2, `&&` does not fire | green |
+        | `builtin -- false && exit 0` | `--` IS accepted, `false` runs | green |
+        | `! command -v false && exit 0` | rc 0 → `!` → 1, `&&` silent | green |
+        | `! command -v true \|\| exit 0` | rc 0 → `!` → 1, `||` fires | RED |
+
+        Reading the trailing word as the operand got the first two pairs exactly
+        backwards on `origin/main` @ `de39a8bba55`: `command -v false && exit 0`
+        was GREEN (the fail-open direction) and `command -v false || exit 1` was
+        RED (a false RED that prescribes deleting a correct guard).
+
+        ⚠️ A lookup of a word bash does NOT provide depends on `$PATH`, so it
+        stays UNKNOWN and each arm's policy decides it: `&&` grades (over-catch),
+        `||` does not. Both are pinned below so the boundary is a control.
+        """
+        for before in (
+                "command -v false && exit 0",
+                "command -pv false && exit 0",
+                "command -p -v false && exit 0",
+                "command -V false && exit 0",
+                "builtin -v false || exit 1",
+                # `--` IS accepted by `builtin`, so `false` really runs and the
+                # `||` arm fires (measured: `bash -e` on
+                # `builtin -- false || exit 1; echo POLL` prints nothing, rc 1).
+                "builtin -- false || exit 1",
+                "! builtin -v false && exit 0",
+                "! command -v true || exit 0",
+                "! command -v false || exit 0",
+                # an unknown word under `&&`: UNRESOLVED, so it grades
+                "! command -v zzz-not-a-command && exit 0",
+        ):
+            assert self._reach_disarms(before), (
+                f"{before!r} runs `exit 0` under bash (measured: the anchor "
+                "after it is not printed), so an ungraded verdict is the "
+                "fail-OPEN direction.")
+        for before in (
+                "command -v false || exit 1",
+                "command -pv false || exit 1",
+                "command -v jq >/dev/null || exit 1",
+                "builtin -v false && exit 0",
+                "builtin -- false && exit 0",
+                "! command -v false && exit 0",
+                "! builtin -v false || exit 1",
+                # an unknown word under `||`: UNRESOLVED, and `||` does not grade
+                "! command -v zzz-not-a-command || exit 0",
+        ):
+            assert not self._reach_disarms(before), (
+                f"{before!r} reaches the anchor under bash (measured), so "
+                "grading it is a false RED on a correct fail-closed guard.")
+
+    def test_an_arithmetic_shift_is_not_a_heredoc(self):
+        r"""`<<` inside arithmetic is a LEFT SHIFT, so it opens no heredoc skip.
+
+        Measured on `origin/main` @ `de39a8bba55`: `_heredoc_delimiter` returned
+        `[('shift', False)]` for `(( flags << shift ))` — and every line after it
+        was then treated as stdin up to a line equal to `shift`. End to end,
+        `(( width = 1 << level ))` / `exit 0` / `level` returned `[]`: the
+        `exit 0` between was never graded, so a step that dies at it stayed
+        GREEN (`bash -e` never reaches the anchor — measured). The other
+        direction is the same defect: with no matching line the ANCHOR is
+        swallowed and the message blames a statement that never moved.
+        """
+        for line in (
+                "(( flags << shift ))",
+                "if (( n << bit )); then",
+                "for (( i=0; i << 2; i++ )); do",
+                "echo $[1 << shift]",
+                "(( (a + b) << level ))",
+                "x=$(( 1 << n ))",
+        ):
+            assert _heredoc_delimiter(line) == [], (
+                f"{line!r} is ARITHMETIC — `<<` is a left shift there, not a "
+                "heredoc. Reading it as one skips code the shell runs.")
+        # ⭐ NON-VACUITY, both directions: a real heredoc after a CLOSED
+        # arithmetic span is still a heredoc, a heredoc inside a `$(` expansion is
+        # still seen, and a SUBSHELL keeps its heredoc (`(` alone is not
+        # arithmetic — tracking it would be the fail-open direction, since
+        # `( cat <<'EOF' … )` really does feed stdin).
+        assert _heredoc_delimiter("(( flags << 1 )) || cat <<EOF") == [
+            ("EOF", False)]
+        assert _heredoc_delimiter("x=$(cat <<EOF") == [("EOF", False)]
+        assert _heredoc_delimiter("( cat <<'EOF'") == [("EOF", False)]
+        # …and end to end: the `exit 0` under an arithmetic shift is graded.
+        assert self._reach_disarms(
+            "(( width = 1 << level ))\nexit 0\nlevel") == [(1, "exit 0")], (
+                "the arithmetic `<<` opened a heredoc skip whose delimiter line "
+                "(`level`) was the last line, so the `exit 0` between them was "
+                "never graded — the step dies and the pin stays green")
+
+    def test_a_here_string_is_not_a_heredoc(self):
+        r"""`cmd <<<foo` feeds stdin; it is not a heredoc, so the next line is CODE.
+
+        Measured before this rule: `<<<` matched as `<<`, the skip swallowed the
+        following lines up to one equal to `foo`, and a real `exit 0` between them
+        vanished with the pin GREEN — the same fail-open shape as reading `<<`
+        anywhere on a line. Pinned end to end, not just on the scanner, because
+        the scanner's `[]` is only useful if the walk then grades the exit.
+        """
+        assert _heredoc_delimiter("cat <<<foo") == []
+        assert _heredoc_delimiter('read -r x <<<"$v"') == []
+        assert _heredoc_delimiter("cat <<'EOF'") == [("EOF", False)]
+        assert _heredoc_delimiter("cat <<-EOF") == [("EOF", True)]
+        # a here-string AFTER a real heredoc does not cancel it
+        assert _heredoc_delimiter("cat <<EOF <<< x") == [("EOF", False)]
+        assert self._reach_disarms(
+            "MAX_ATTEMPTS=3\ncat <<<foo\nexit 0") == [(2, "exit 0")], (
+                "the here-string opened a heredoc skip that swallowed the "
+                "`exit 0`, so a step that dies there stayed GREEN")
 
     def test_a_group_as_a_loop_body_first_statement_is_graded(self):
         """A `{ … }` in a `do` body's first slot is that slot AND is graded.
