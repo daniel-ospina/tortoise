@@ -27257,14 +27257,16 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         revision of this docstring said a post step "CANNOT CARRY A STEP BOUND AT ALL" and that
         "the only bound is the JOB's" — false, and load-bearing false: it is the reason a
         gate-deleting JOB cap was taken to be the only instrument (#15069 review, P1). The
-        instrument IS available and is still NOT used here, for two measured reasons — a safe value
-        must clear this step's HEALTHY 12m48s save (run 37348573400, run and job both `success`),
-        and at the repo's 1.5x house margin (20m) it would fire at 1914s on the measured park, i.e.
-        AFTER `deploy`'s 1500s cap, so it cannot end a park earlier; while its polarity is RED where
-        the job cap's is non-red `cancelled`. An earlier draft of THIS change did set it at 15 — a
-        value within 1.17x of a healthy save, i.e. a false red — and it was withdrawn.
-        `test_no_step_level_bound_is_set_on_the_cache_saving_action` pins the withdrawal so
-        re-adding it must redo that arithmetic rather than rediscover the 15-minute mistake.
+        instrument IS available and is still NOT used here, for two measured reasons — a value safe
+        for this step's HEALTHY 12m48s save (run 37348573400, run and job both `success`) is the
+        repo's 1.5x house margin (20m), which on a MEDIAN run would fire ~4 minutes before
+        `deploy`'s 1500s cap and on the measured 714s-offset park would fire AFTER it; and its
+        polarity is RED where the job cap's is non-red `cancelled`. So a step bound buys minutes, not
+        a different outcome. An earlier draft of THIS change did set it at 15 — 1.17x a healthy save
+        — and it was withdrawn. `test_any_step_level_bound_clears_the_house_margin` pins that: a
+        value below the margin reds, and the arithmetic has to be redone rather than rediscovered.
+        (An earlier revision of this class ALSO claimed the bound "cannot end a park earlier" — false
+        for the median shape; deleted, #15069 review round 6, second reviewer.)
         This repo's own measurement (`python-ci.yml:1151`) — "`actions/cache` saves in a POST step
         charged against this job's `timeout-minutes` … with no timeout of its own" — is the
         JOB-clock half, and its tail is true of a `uses:` step that declares none, which is what
@@ -27480,8 +27482,12 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     #: the same treatment, and an assertion is how a dict gets it in one place.
     MEASURED_REAL_WORK_PINNED: ClassVar[dict[str, int]] = {"deploy": 695, "deploy-dashboard": 92}
 
-    def test_no_step_level_bound_is_set_on_the_cache_saving_action(self) -> None:
-        """The narrow instrument is available and DELIBERATELY unused — pinned as a DECISION.
+    def test_any_step_level_bound_clears_the_house_margin(self) -> None:
+        """No step bound is shipped, and any that is added later must clear the house margin.
+
+        ⛔ The NAME says what this asserts (#15069 review round 6, second reviewer): an earlier
+        version forbade every value, and a later one was renamed to admit `>= 20` while still being
+        called "no bound is set" — which would have misstated its own guarantee.
 
         A `timeout-minutes` on the `uses: actions/setup-node@v4` step does bound that action's POST
         phase (the npm-cache save), so the obvious move is to bound the step instead of the job.

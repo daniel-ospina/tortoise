@@ -67,20 +67,24 @@ jobs:
     #     cache-save caps (`docs/ops/ci-wall-clock.md:488` — the ratio and the round-up are what
     #     transfer here, not that rule's own 3.6 GB-archive predicate, which would size this job at
     #     40 min). 768s x 1.5 → 1152s → **20 min**.
-    #  2. AT 20 MINUTES IT CANNOT FIRE FIRST. On the measured park the post step does not START until
-    #     714s into the job (job 14:24:58Z → post step 14:36:52Z), so a 20-minute step bound would have
-    #     had to fire at 714 + 1200 = 1914s — AFTER this job's 1500s (25m) cap. It beats the cap only
-    #     on runs whose post step begins within the first 5 minutes (1500 − 1200 = 300s), i.e. the
-    #     runs least likely to park. (The ~10-minute figure belongs to `deploy-dashboard`, whose 30m
-    #     cap leaves 1800 − 1200 = 600s — stated there, not here.) And the polarity differs: a killed
-    #     STEP concludes the job `failure` (RED), while the
-    #     job cap concludes `cancelled` (non-red) — the semantic this repo reads as "bounded, not
-    #     broken" (#11063's own root issue is the opposite: a silence, never a red).
+    #  2. AND WHAT IT WOULD BUY IS A POLARITY FLIP, NOT AN EARLIER DEADLINE ON EVERY RUN. A 20-minute
+    #     step bound beats this job's 1500s (25m) cap whenever the post step starts before
+    #     1500 − 1200 = **300s**. The MEDIAN `deploy` execution is **45s** (quoted below), so on the
+    #     typical run the post step starts inside the first minute and a 20-minute bound WOULD fire
+    #     at ≈1260s — about 4 minutes before the cap. ⛔ An earlier draft of this comment claimed it
+    #     "cannot fire first", generalising from the one 714s sample (the measured park, which is the
+    #     outlier the bound exists for); that claim was false and is deleted (#15069 review round 6,
+    #     second reviewer). What does NOT transfer is the polarity: a killed STEP concludes the job
+    #     `failure` (**RED**), the job cap concludes `cancelled` (non-red) — the semantic this repo
+    #     reads as "bounded, not broken" (#11063's own root issue is the opposite: a silence, never a
+    #     red). And the value is pinned by risk, not by reach: 768s healthy × 1.5 = 20m, against a
+    #     1.56× margin.
     #
-    # So the JOB bound stays the instrument. A step bound here would add a false-red risk on the
-    # 12m48s class of healthy save in exchange for a deadline that cannot fire first. If this job's
-    # cap ever rises past ~35 minutes that reasoning inverts and the step bound becomes the better
-    # instrument — recorded here so that change is a decision rather than a rediscovery.
+    # So the judgement is: the JOB cap already bounds the silence for every shape, and a step bound
+    # would buy ~4 minutes on a typical run in exchange for a new RED surface and a 1.56× margin on a
+    # healthy save. Not worth it HERE — but that is a judgement, not an impossibility, and it inverts
+    # if this job's cap rises past ~32 minutes (714 + 1200 = 1914s, the break-even on the measured
+    # park) — an earlier revision said ~35, which is the same arithmetic done loosely. Recorded so the next lane inherits the arithmetic rather than the conclusion.
     #
     # Measured on this workflow 2026-12-03 (run 47126056579, sha b1a861a30ad4): the job started
     # 14:24:58Z and had every real step green by 14:36:33Z (11m35s of JOB clock, 3m12s of it the
@@ -1183,8 +1187,9 @@ jobs:
     # the IndexNow proxy gate (`Post-deploy — the app-origin IndexNow proxy answers its session gate`;
     # the last even carries `if: always()`). A cap that fires DELETES all four and concludes
     # `cancelled`, which this repo's polarity rules read as non-red. Measured on #11063 (job
-    # `143684239820` — a `python-ci` job, quoted as the CLASS of failure rather than as a dashboard
-    # run, so a reader who looks the id up is not misled — `timeout-minutes: 20`: started 18:46:01Z,
+    # `143684239820` — a `cypher-diff` job (name `differential`, in `.github/workflows/cypher-diff.yml`;
+    # an earlier revision called it a `python-ci` job, which a reader looking the id up would find
+    # false), quoted as the CLASS of failure rather than as a dashboard run — `timeout-minutes: 20`: started 18:46:01Z,
     # cancelled 19:07:22Z, its gating step `cancelled` and its successor `skipped`): a gate that did
     # not run reads exactly like a gate that passed.
     #
