@@ -548,15 +548,19 @@ def entity_relations(
       reports each hop's edge endpoints in the edge's own order — but as a HOP
       pair, relative to the walked node (a depth>=2 hop leaves the root), deduped
       by ``visited``: a profile, not a paginated list of one entity's edges.
-    * ``search_engine.get_relationships`` (behind ``sdk._expand_relationships``)
-      DOES carry direction, but only for the EPISTEMIC predicates
-      (``IMPL|NAND|hasPart``, direct or operator-mediated). An extracted
-      entity↔entity relation — the ``relations[]`` an extraction states, written
-      through ``create_edge`` — is a STRUCTURAL edge (``causes``, ``addresses``,
-      ``ownedBy`` …) and does not appear in it at all. Answering this route from
-      that read would report an entity with a full structural neighbourhood as
-      isolated, which is the "read as-isolated" defect #6976 records one layer
-      down.
+    * ``search_engine.get_relationships`` (one of the two legs behind
+      ``sdk._expand_relationships``) carries direction, but only for the
+      EPISTEMIC predicates (``IMPL|NAND|hasPart``, direct or operator-mediated).
+      ⚠️ SINCE #15097 the expand arm itself is WIDER than this accessor: it also
+      walks every structural edge (provenance, containment, entity links) through
+      ``navigation.walk(..., structural_only=True)``. It still answers a
+      DIFFERENT question than this route — a walk from one root (``hops`` deep,
+      deduped by ``visited``, one entry per traversed edge with
+      ``from``/``to`` and ``depth``) rather than a paginated list of ONE entity's
+      directly-touching edges across both orientations, each with its
+      ``declaredBy`` packs and a ``candidates`` probe. Answering this route from
+      a walk would lose the paging contract and the declaration, which is why it
+      is not consolidated here.
 
     Direction, predicate and mechanism are kept as three separate facts rather
     than folded into one string, because they are three: ``mechanism`` is the

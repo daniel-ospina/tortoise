@@ -33,6 +33,46 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 
 ---
 
+> **Changelog v3.39 (2026-12-03 — `indicator` joins the core Object vocabulary; the goal-measurement spine is declared):**
+>
+> **Owner approval of the exact changes:** §5's Object-kind block is the **exact diff the owner approved** on
+> **#7860** — the comment `6150950606` titled *"DECISION (owner, 2026-10-13): promote `indicator` to a core
+> Object kind — option (a)"* carries the §5 hunk verbatim, and the owner's own rule relayed as comment
+> `6155086973` is that an **approved diff is the lane's to apply** (*"i alreayd aprpvoed that … what's the
+> blocked?"*). The `dev` migration to `doraMetric: indicator` and the `measuredBy` / `hasTarget` predicates
+> are **RULED as D1 and D7** in that issue's decision record, comment `6805995089`. Cite the comments: the
+> approval is resolvable there, not in this text.
+>
+> **What the model now says.** `indicator` is a core Object kind (§5) and a core `Object` subclass (§6). It is
+> the **definition** — what is measured, its unit, source, cadence and owner — and it carries **no pass/fail**:
+> the reading is a separate append-only `:Event`, and the verdict belongs to the derived state. `metric` is
+> **not** a kind (metric ≡ indicator). A domain pack's metric family is a **subclass** of it
+> (`dev:doraMetric`), never a second kind for the same concept. `measuredBy` (goal → indicator) and
+> `hasTarget` (goal → target, indicator → target) are **declared** predicates in §8.
+>
+> **What was wrong.** The kind existed **only** as a `packs/dev` objectKind scoped to DORA/DRIVE engineering
+> metrics — it appeared **zero** times in `ONTOLOGY.md` (`grep -c -i '\bindicator\b'` → 0). A goal outside
+> engineering therefore had no measurement surface at all without installing the engineering vocabulary, and
+> `target` was a core kind that **no declared relation in any pack named as an endpoint** (the #11083 census's
+> `dangling` list). Both are closed: a lane reading `ONTOLOGY.md` alone can now discover the kind, and the
+> census's `dangling` list no longer carries `indicator` or `target`.
+>
+> **Why the doc edit alone is not the change.** `tests/test_pack_kinds.py::test_three_way_diff_empty` asserts
+> `ontology == runtime == extractor`, so §5 cannot move before `pack_registry.CANONICAL_OBJECT_KINDS` and
+> `extractor_v2.CORE_OBJECT_KEYS` follow; and a `dev` pack that **declared** the now-core name would be refused
+> and DROPPED with the whole pack (the #2786 canonical-collision guard), taking `product-strategy`'s declared
+> `depends_on: dev` with it. That is why the promotion, the two code sets and the `dev` subclass landed as one
+> change rather than four.
+>
+> **What did NOT change, deliberately.** `direction of good` is still **not** stated on the indicator: the
+> design of record's D2 (*"what is measured, its unit, direction of good, source, cadence"*) sits in tension
+> with the same issue's Layer-1 prose (*"No evaluative orientation, no pass/fail … metric polarity belongs to
+> the target"*) and its Layer 2 (`direction` a **target** field). Reconciling those is an owner call that this
+> change does not pre-empt. The **`measurement`** Event kind — D9's ruling for the reading's `eventKind` — is
+> also **not** added here: it belongs with the reading write door, and the comparator already finds readings
+> through `(Event)-[:aboutObject]->(Object)` without it. And no stored confidence moves onto the indicator or
+> target (#9063 untouched): a kind-space promotion is not a belief-model change.
+>
 > **Changelog v3.38 (2026-11-18 — `confidence` is EP's output, not an input; "Facts = confidence 1.0" withdrawn):**
 >
 > **Owner approval of the exact changes:** the owner ruled on **2026-11-18, in-session**, on the

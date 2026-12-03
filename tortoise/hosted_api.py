@@ -16715,9 +16715,12 @@ async def get_entity_relations(
     Delegates to
     :func:`tortoise.entity_reads.entity_relations` — see its docstring for why
     the two nearest existing reads (``navigation.entityProfile``, which follows
-    every edge but drops direction, and ``sdk._expand_relationships``, which
-    keeps direction but only for the epistemic predicates) cannot answer this,
-    and for the shared identity table it resolves the anchor through.
+    every edge but reports a HOP pair rather than a paginated edge list, and
+    ``sdk._expand_relationships``, which since #15097 walks provenance,
+    containment and entity links too but is still a walk from one root rather
+    than a page of this entity's own edges with their declaring packs) cannot
+    answer this, and for the shared identity table it resolves the anchor
+    through.
     """
     from tortoise import entity_reads
 
