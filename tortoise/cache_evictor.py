@@ -1812,6 +1812,31 @@ def evict_selected(
             dry_run=True,
         )
 
+    # ⛔ THE LEASE IS RE-READ IMMEDIATELY BEFORE THE STATEMENT, not only during
+    # planning. A read that STARTS between the probe and the delete is exactly the
+    # reader `#10976`'s registry exists for, and `evict` closes that window at the
+    # last hop for the same reason ("a lease taken DURING the probe must still
+    # win"). Without this, a batch planned over an unleased set deletes a node a
+    # reader is now holding.
+    holds = held_leased.held()
+    if holds:
+        still_planned = [c for c in planned if c.node_id not in holds]
+        newly_held = [c for c in planned if c.node_id in holds]
+        if newly_held:
+            held_leased_out.extend(newly_held)
+            planned = still_planned
+    if not planned:
+        return EvictionReport(
+            verdict="HELD",
+            reason=("every candidate is held (a reader leased it between the probe "
+                    "and the delete) — nothing was removed"),
+            planned=tuple(),
+            skipped_record_cannot_serve=tuple(held_record),
+            skipped_leased=tuple(held_leased_out),
+            skipped_pinned=tuple(held_pinned),
+            skipped_pin_unanswerable=tuple(held_pin_unanswerable),
+            dry_run=False,
+        )
     removed, survivors, invalidated = _delete_nodes(
         graph, planned, key_prop,
         # ⛔ BOTH spellings of the handle's name, because the projection exposes
@@ -1823,7 +1848,14 @@ def evict_selected(
         # keys on.
         snapshot_graph=(getattr(graph, "name", None)
                         or getattr(graph, "graph_name", None)))
-    deleted = [c for c in planned if c.node_id not in survivors]
+    # ⛔ CAPPED AT THE STATEMENT'S OWN COUNT, exactly as `evict` does
+    # (`actually_deleted = [...] [:removed]`). `survivors` is a complement query, so
+    # a node a PEER removed inside the probe→delete window is ABSENT from it and
+    # would otherwise be counted as ours; the statement's own `count(n)` is the only
+    # figure that cannot over-report. ⚠️ WHICH of the planned nodes went is then not
+    # known (the engine returns a count, not a set), so a diverging batch keeps
+    # `delete_unverified` True and the report claims only the COUNT.
+    deleted = [c for c in planned if c.node_id not in survivors][:removed]
     unverified = removed != len(planned) or bool(survivors)
     reason = f"{removed} node(s) removed"
     if held_record:

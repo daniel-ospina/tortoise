@@ -594,3 +594,106 @@ def test_the_class_booster_has_traction_on_the_NEVER_READ_mass():
         "the never-read POINT leaves before the never-read HUB")
     assert by_key["fresh"].score > by_key["hub"].score, (
         "a Point read today must still beat a hub nothing has ever read")
+
+
+# ── 7. the review round's P0/P1s ───────────────────────────────────────────
+
+
+def test_a_FAILED_re_read_is_never_reported_as_ok():
+    """P0 — a broken instrument must not become a PASS.
+
+    `graph_storage._failed_reading` reports `total_mb=0.0` with `ok=False`, so a
+    tail that compares `after_mb` against the target would compute "freed
+    everything" from a measurement that never happened, and a door keyed on
+    `report.ok` would admit the write.
+    """
+    from tortoise.graph_storage import GraphStorageReading
+
+    graph = FakeGraph(["cold", "colder"])
+    folded = LedgerFold()
+    for key in ("cold", "colder"):
+        folded.rows[(None, "Point", key)] = StockRow(label="Point", key=key)
+
+    readings = iter([
+        graph.reading(),
+        GraphStorageReading(
+            graph_name=graph.name, total_mb=0.0, indices_mb=0.0, samples=0,
+            repeats=0, readings_mb=(), min_mb=0.0, max_mb=0.0, spread_mb=0.0,
+            measured_at="", ok=False, error="graph query failed"),
+    ])
+
+    report = make_room(graph, target_mb=0.0, measure=lambda: next(readings),
+                       record_probe=_probe_servable({"cold", "colder"}),
+                       folded=folded, now=NOW, batch=1, max_passes=1,
+                       dry_run=False)
+    assert report.ok is False, report.as_dict()
+    assert report.after_mb is None, "a failed reading must not publish a figure"
+    assert "re-measurement failed" in (report.reason or "")
+
+
+def test_rank_ignores_another_tenants_rows():
+    """P1 — one tenant's coldness must not decide another tenant's eviction."""
+    folded = LedgerFold()
+    folded.rows[("acme", "Point", "acme-key")] = StockRow(label="Point", key="acme-key")
+    folded.rows[("globex", "Point", "globex-key")] = StockRow(
+        label="Point", key="globex-key", read_count=1, last_read_at=_ago(0.0))
+
+    acme = [c.key for c in rank(folded, now=NOW, tenant="acme")]
+    assert acme == ["acme-key"], "globex's row must not enter acme's ranking"
+
+
+def test_a_hook_whose_re_read_is_UNMEASURABLE_still_serves_the_write():
+    """P1 — an exception path may not turn a served write into a refusal.
+
+    Without the hook this write is served via the `#13829` fold denial. With the
+    hook, the post-eviction re-read can come back unusable (here: NaN) — and that
+    must leave the ORIGINAL reading in force, not raise `QuotaCheckError` about a
+    figure nobody had before the hook ran.
+    """
+    figures = iter([244.0, float("nan")])
+
+    def read(org: str) -> MeterReading:
+        return MeterReading(used=next(figures, 244.0),
+                            measured_at=datetime.now(UTC).isoformat(),
+                            estimated=True)
+
+    # Declared truth-carried: today's behaviour is SERVED with a fold denial.
+    from tortoise.allowance_gate import cache_fold_denial, clear_cache_fold_denial
+    clear_cache_fold_denial()
+    enforce_allowances(_limits(max_graph_storage_mb=77), resource="points",
+                       meters={"graph_storage": read}, truth_carried=True,
+                       make_room=lambda dim, org, allowance, stop: True)
+    denial = cache_fold_denial()
+    assert denial is not None, (
+        "the write must still be served on the #13829 arm — the failed re-read "
+        "keeps the original reading")
+    assert denial.dimension == "graph_storage"
+
+
+def test_a_peer_delete_inside_the_window_is_not_counted_as_ours():
+    """P1 — `nodes_evicted` must be the STATEMENT's count, not the complement's."""
+    from tortoise.cache_evictor import evict_selected
+
+    class _PeerRacingGraph(FakeGraph):
+        """Removes another planned node just before our DELETE runs."""
+
+        def query(self, statement: str, params: dict):
+            if "DETACH DELETE" in statement and not getattr(self, "_raced", False):
+                self._raced = True
+                victim = self.resident.pop(1, None)  # a peer got there first
+                assert victim == "a"
+            return super().query(statement, params)
+
+    graph = _PeerRacingGraph(["a", "b"])
+    outcome = evict_selected(
+        graph,
+        [Candidate(node_id=1, key="a", population="Point"),
+         Candidate(node_id=2, key="b", population="Point")],
+        record_probe=_probe_servable({"a", "b"}),
+        dry_run=False,
+    )
+    assert len(outcome.deleted) == 1, (
+        f"our statement removed one node, so one node is ours: {outcome.as_dict()}")
+    # ⚠️ WHICH node is not knowable — the engine returns a count, not a set — so the
+    # report names the count it can prove and flags the batch as unverified.
+    assert outcome.delete_unverified is True

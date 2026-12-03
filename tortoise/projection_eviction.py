@@ -259,15 +259,28 @@ class ScoredKey:
 
 
 def rank(folded: LedgerFold, *, now: datetime | None = None,
-         half_life_days: float = HALF_LIFE_DAYS) -> list[ScoredKey]:
-    """Rank every live stock key, coldest first. PURE — no I/O, no mutation.
+         half_life_days: float = HALF_LIFE_DAYS,
+         tenant: str | None = None) -> list[ScoredKey]:
+    """Rank ONE tenant's live stock keys, coldest first. PURE — no I/O.
 
     The input is a `read_ledger` fold, which is the only per-key usage signal the
     system has (`#13989`'s table: *"no per-node usage signal exists today — only
     `APIKey.last_used_at` + the append-only read ledger"*).
+
+    ⛔ ``tenant`` IS PART OF THE SCORING, not a filter bolted on afterwards. A
+    fold is keyed by ``(tenant, label, key)`` because one ledger FILE can hold
+    several tenants (`read_ledger.tenant()`: *"a fold that unions tenants answers
+    a question nobody asked"*). Ranking across them lets tenant B's never-read
+    row make tenant A's live node look coldest — while ``protected`` and
+    ``pinned`` are built from A's declarations alone, so the one guard that would
+    have held the node back is looking at a different tenant. ``tenant=None``
+    ranks only the ledger's own single-namespace rows (the self-hosted case); a
+    hosted caller passes its org.
     """
     scored: list[ScoredKey] = []
-    for (_tenant, label, key), row in folded.rows.items():
+    for (row_tenant, label, key), row in folded.rows.items():
+        if row_tenant != tenant:
+            continue
         family = _family(label)
         if not family:
             # A row with no label is not addressable in the graph; it can be
@@ -309,12 +322,16 @@ def select(ranked: Sequence[ScoredKey], *, batch: int,
     """The next ``batch`` candidates from a ranked list — cold-first.
 
     ⛔ ``hot_floor`` IS THE "NEVER EVICT WHAT THE WORKING SET NEEDS" GATE, and it
-    is the reason this function is not a slice. A key whose heat is at or above
-    the floor is still being searched, so it is not a candidate no matter how the
-    ranking came out; it stays resident and the loop takes the next one. The
-    default ``0.0`` protects only the never-read tail, which is the honest
-    default: any hotter floor is a claim about the working set that only a
-    measurement (`#13103`) can make.
+    is the reason this function is not a slice. A key whose heat is GREATER than
+    the floor is still being searched, so it is not a candidate however the
+    ranking came out; it stays resident and the loop takes the next one.
+
+    ⚠️ ``0.0`` — the default — means what it says and it is worth spelling out,
+    because the natural reading is the opposite: every key that has EVER been
+    read has ``heat > 0``, so at the default **only never-read keys are
+    evictable**. That is maximally conservative, not aggressive. A door that wants
+    read-but-cold keys to leave passes a floor derived from a MEASUREMENT
+    (`#13103`); this module does not choose one for it.
     """
     if batch < 1:
         raise ProjectionPolicyError(f"batch must be >= 1, got {batch!r}")
@@ -399,6 +416,7 @@ def make_room(
     pinned: Callable[[Candidate], bool] | None = None,
     folded: LedgerFold | None = None,
     now: datetime | None = None,
+    tenant: str | None = None,
     batch: int = DEFAULT_BATCH,
     max_passes: int = DEFAULT_PASSES,
     hot_floor: float = 0.0,
@@ -423,6 +441,11 @@ def make_room(
     is the shape this repo refuses everywhere else.
     """
     report = MakeRoomReport(target_mb=float(target_mb))
+    #: ⛔ THE FINAL READING'S OWN HEALTH, carried out of the loop. A failed
+    #: measurement reports ``total_mb=0.0`` (``graph_storage._failed_reading``), so
+    #: comparing that 0.0 against the target would turn a BROKEN INSTRUMENT into a
+    #: PASS — "freed 120 MB" — and admit a write on a projection nobody measured.
+    after_ok = False
     if record_probe is None:  # type: ignore[comparison-overlap]
         report.reason = "no record probe — refusing to evict anything"
         return report
@@ -437,15 +460,19 @@ def make_room(
         report.reason = f"unmeasurable: {getattr(first, 'error', None) or 'no reading'}"
         return report
     current = first
+    after_ok = True
     if report.before_mb is not None and report.before_mb <= target_mb:
         report.after_mb = report.before_mb
         return report
 
     ledger = folded if folded is not None else fold()
-    ranked = rank(ledger, now=now)
+    ranked = rank(ledger, now=now, tenant=tenant)
     report.considered = len(ranked)
+    #: Keys the selector will not offer because their shape is unclassified — the
+    #: count is of the ones ABOVE the floor (i.e. the ones actually being held
+    #: back by that rule), which is what the field claims to report.
     report.skipped_unclassified = sum(
-        1 for c in ranked if not c.classified and c.heat <= hot_floor)
+        1 for c in ranked if not c.classified and c.heat > hot_floor)
 
     attempted: set[tuple[str, str]] = set()
     for pass_no in range(1, max_passes + 1):
@@ -479,16 +506,23 @@ def make_room(
                 dry_run=dry_run,
             )
             report.removed += len(getattr(outcome, "deleted", ()) or ())
-            # ⛔ No `report.errors.extend(...)` here: `EvictionReport` carries no
-            # `errors` field, so the read was permanently `[]` — a dead fact in a
-            # report whose whole purpose is honest facts (review P3-12).
+            # ⛔ THE EXECUTOR'S OWN DIAGNOSIS IS CARRIED, not dropped. "held (the
+            # record cannot serve it)" and "N unresolvable" need OPPOSITE operator
+            # responses, and a bare "no candidates left" would send them to a
+            # third. The verdict word and the reason travel together.
+            verdict = getattr(outcome, "verdict", None)
+            if verdict:
+                report.errors.append(
+                    f"pass {pass_no} [{prop}]: {verdict} — "
+                    f"{(getattr(outcome, 'reason', '') or '').strip()}")
         for item in chosen:
             attempted.add((item.label, item.key))
         if dry_run:
             report.reason = "dry run: candidates selected, nothing deleted"
             break
         current = measure()
-        if not getattr(current, "ok", False):
+        after_ok = bool(getattr(current, "ok", False))
+        if not after_ok:
             report.reason = (
                 f"re-measurement failed after pass {pass_no}: "
                 f"{getattr(current, 'error', None) or 'no reading'}"
@@ -497,12 +531,14 @@ def make_room(
         if current.total_mb is not None and current.total_mb <= target_mb:
             break
 
-    report.after_mb = getattr(current, "total_mb", None)
+    #: ⛔ A FAILED RE-READ YIELDS NO FIGURE (see ``after_ok``): a broken instrument
+    #: must not be able to report "freed N MB" and have a door act on it.
+    report.after_mb = getattr(current, "total_mb", None) if after_ok else None
     # ⛔ THE MEASUREMENT DECIDES `ok`, not the route the loop took to get here: a
     # loop that ran out of CANDIDATES while already under the target succeeded,
     # and reporting that as a failure would send an operator to look for a
     # problem that does not exist.
-    if report.after_mb is not None and report.after_mb <= target_mb:
+    if after_ok and report.after_mb is not None and report.after_mb <= target_mb:
         report.reason = None
     elif report.reason is None:
         report.reason = (

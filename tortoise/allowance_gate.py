@@ -2294,10 +2294,29 @@ def _enforce_each_dimension(
                 dim=dim, org_id=org_id, allowance=allowance,
                 refuse_at=refuse_at, used=used, make_room=make_room)
             if moved_note is not None:
-                refreshed = _reading(dim, org_id, meters, observed_only=False)
-                if refreshed is not None:
-                    new_used = _finite_used(refreshed, dim, org_id)
-                    new_stop = _hard_stop(dim, allowance, refreshed)
+                # ⛔ THE RE-READ IS CONTAINED, like the hook itself. It can raise
+                # (a non-finite/stale/absent figure becomes ``QuotaCheckError`` in
+                # ``_reading``/``_finite_used``), and an exception path must never
+                # turn a write that is SERVED today into a hard refusal: a door
+                # that passes this hook to make room must not thereby make a
+                # booked tenant's write unsendable when the meter wobbles. On any
+                # fault the ORIGINAL reading stands and enforcement proceeds
+                # exactly as it does today.
+                try:
+                    refreshed = _reading(dim, org_id, meters, observed_only=False)
+                    if refreshed is not None:
+                        new_used = _finite_used(refreshed, dim, org_id)
+                        new_stop = _hard_stop(dim, allowance, refreshed)
+                    else:
+                        new_used = new_stop = None
+                except Exception:  # noqa: BLE001 — a re-read fault may not decide
+                    _logger.warning(
+                        "%s; the post-make-room RE-READ failed — keeping the "
+                        "original reading (used=%s stop=%s) so the decision is "
+                        "the one the door already had", moved_note, used, refuse_at,
+                        exc_info=True)
+                    refreshed = None
+                if refreshed is not None and new_used is not None:
                     _logger.warning(
                         "%s; re-read used=%s stop=%s — %s", moved_note,
                         new_used, new_stop,
