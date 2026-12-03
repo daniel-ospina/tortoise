@@ -389,7 +389,11 @@ _IF_OPENER_RE = re.compile(r"\bif(?=\s|$)")
 #: (GREEN), while the RC=1 run's stub received `resolve --title … --why RED-ARM`. That mutant
 #: DOES red two adjacent rows, so it is not an end-to-end false PASS — but the sentence that
 #: told a reader undercounting can never be fail-open is what stops anyone looking for the
-#: conjunction, and it was false. Round 29's `time if …` truncation measurement
+#: conjunction, and it was false. (⛔ AND THE EARLIER "DOES red two adjacent rows" WAS
+#: ITSELF WRONG — round 34 measured ONE failing row,
+#: `test_a_nested_one_line_else_INSIDE_the_arm_is_not_the_guards`, and it reds because the
+#: derived `_end` MOVED, not because the hazard was seen: the red-arm pin passed.) Round 29's
+#: `time if …` truncation measurement
 #: (`(49, 51)` against a real 203) still reproduces, and round 28's "REFUSES loudly" was
 #: false too. Overcounting is the fail-open direction and is what every member above is
 #: measured against.
@@ -738,8 +742,16 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
     # closes nothing.
     depth = 1                       # the guard's OWN `if`; see `_arm_depth_through`
     end = None
-    for j in range(start + 1, len(lines)):
-        code = _bash_code_text(lines[j])
+    # ⛔ LOGICAL LINES, NOT PHYSICAL ONES (#15067 review round 34, P1/A — MEASURED). See
+    # `_step_logical_spans`: bash deletes the `\`+newline pair before tokenizing, so a
+    # keyword SPLIT across a continuation (`els\` + `e`, `f\` + `i`, `i\` + `f`) is the
+    # real keyword and neither fragment alone is. Walking physical lines made all three
+    # invisible.
+    for _first, _last, _joined, _segs in _step_logical_spans(lines):
+        if _last < start + 1:
+            continue
+        j = _first
+        code = _bash_code_text(_joined)
         assert code is not None, (
             f"the green arm's line {j + 1} carries an UNMATCHED QUOTE "
             f"({lines[j].strip()!r}) — this scan blanks quoted spans before it reads a "
@@ -809,13 +821,23 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
         # ends the arm AT the token that closes the guard, which is both what bash does and
         # what the pre-round-31 `fi`-line rule got by other means.
         if _tokens:
+            _before = depth
             depth, _closed = _arm_depth_through(code, depth)
             if _closed:
-                end = j
+                # …and report the PHYSICAL line the closing token sits on, so the message
+                # and the arm's end name a real line even when the token was joined.
+                _close_pos = 0
+                _walk = _before
+                for _pos, _kind in _tokens:
+                    _walk += 1 if _kind == _ARM_OPEN else -1
+                    if _walk <= 0:
+                        _close_pos = _pos
+                        break
+                end = _phys_of(_segs, _close_pos)
                 break
     assert end is not None, (
         f"the green arm's `{_GREEN_ARM_GUARD}` at line {start + 1} has no closing `fi` "
-        f"THIS SCAN CAN READ (depth was {depth} at the end of the step, where 1 is the ",
+        f"THIS SCAN CAN READ (depth was {depth} at the end of the step, where 1 is the "
         "guard's own unclosed `if`). The line may close "
         "the block in bash and still be unreadable here: this scan reads only `fi`, "
         "optionally followed by `; …`, so a legal closer such as `fi && …` or `fi "
@@ -871,6 +893,53 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
     if start is not None:
         out.append((start, buf))
     return out
+
+
+def _step_logical_spans(lines: list[str]) -> list[tuple[int, int, str, list[tuple[int, int, int]]]]:
+    """`(first_phys, last_phys, joined_text, segments)` per LOGICAL line.
+
+    ⛔ THE ARM AND ELSE READERS MUST WALK LOGICAL LINES, NOT PHYSICAL ONES (#15067 review
+    round 34, P1/A — MEASURED, end-to-end). Bash deletes the `\\`+newline pair BEFORE it
+    tokenizes, so `els\\` + `e` on two lines IS the reserved word `else`, and `f\\` + `i` is
+    the closer — while `_bash_code_text` sees two fragments that are neither. Measured on the
+    checked-in step, `bash -n` rc 0 throughout:
+
+        guard closer spelled `els\\` + `e`, substrate `resolve` in the branch, RC=1 run
+            -> the stub received `resolve --title t --why w`
+            -> `_green_arm_line_span` (48, 204); `_ledger_resolve_scan` outside == [] GREEN
+            -> the whole suite `159 passed` and `test_no_ledger_resolve_is_reachable_from_a_
+               red_reading` PASSED
+
+    That is the #2140 hazard reached by a spelling no reader could see. `segments` carries
+    `(start_offset, end_offset, phys_index)` per contributed fragment so a token found in the
+    joined text maps back to a REAL physical line for the failure message and for the span's
+    end, which is what keeps a rejection diagnosable.
+    """
+    out: list[tuple[int, int, str, list[tuple[int, int, int]]]] = []
+    buf, segs, first, last = "", [], None, None
+    for i, ln in enumerate(lines):
+        if first is None:
+            first = i
+        last = i
+        if ln.rstrip().endswith("\\") and not ln.lstrip().startswith("#"):
+            piece = ln.rstrip()[:-1]
+            segs.append((len(buf), len(buf) + len(piece), i))
+            buf += piece
+            continue
+        segs.append((len(buf), len(buf) + len(ln), i))
+        out.append((first, last, buf + ln, segs))
+        buf, segs, first, last = "", [], None, None
+    if first is not None:
+        out.append((first, last, buf, segs))
+    return out
+
+
+def _phys_of(segments: list[tuple[int, int, int]], pos: int) -> int:
+    """The physical line index a character offset in the joined text came from."""
+    for start, end, i in segments:
+        if start <= pos < end:
+            return i
+    return segments[-1][2] if segments else 0
 
 
 # The spellings of a ledger-resolve entry point. `resolve_ledger` is the helper; the other is
@@ -3282,11 +3351,20 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         # `else)` is a pattern and not the guard's branch (that shape was MEASURED as a false
         # BLOCK under the column-0 rule).
         _depth = 0
-        for _i in range(guard_start, guard_end + 1):
-            _code = _bash_code_text(lines[_i])
+        # ⛔ LOGICAL LINES HERE TOO (#15067 review round 34, P1/A — MEASURED). The span reader
+        # was moved onto `_step_logical_spans` and this walk was left reading PHYSICAL lines,
+        # so `els\` + `e` — which bash tokenizes as the reserved word `else` — was invisible to
+        # exactly the rule that looks for the guard's branch: measured on the checked-in step,
+        # `_ledger_resolve_scan` returned `outside == []` (GREEN) while the RC=1 run's stub
+        # received `resolve --title t --why w` and the whole suite passed at 159.
+        for _lfirst, _llast, _ltext, _lsegs in _step_logical_spans(lines):
+            if _llast < guard_start or _lfirst > guard_end:
+                continue
+            _i = _lfirst
+            _code = _bash_code_text(_ltext)
             if _code is None:
                 return None                     # unmatched quote: unreadable, do not guess
-            if _i == guard_start:
+            if _lfirst <= guard_start <= _llast:
                 _depth = 1                      # the guard line opens the arm's own `if`
                 continue
             # ⛔ DEPTH IS EVALUATED AT THE TOKEN'S POSITION, NOT AT THE LINE'S START
@@ -3307,7 +3385,17 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
             # looked at the GUARD's `else` later on the same line, so
             # `… ; fi; else resolve_ledger …` left the guard's branch INSIDE and the pin
             # certified GREEN while bash ran it on a RED reading (parent refused it).
-            for _else_m in re.finditer(r"(?<![\w.])e(?:lse|lif)(?=[\s;]|$)", _code):
+            # ⛔ AND A `case` PATTERN SPELLED `else )` IS NOT THE GUARD'S BRANCH (#15067
+            # review round 34, P2/B — MEASURED). The word matcher accepted `else ` before a
+            # pattern's `)`, so a semantics-neutral
+            #     case "${VERDICT:-x}" in / else ) : ;; / esac
+            # inside the arm made the walk return that line as `_else_start`, the three REAL
+            # green-arm resolves fell outside it, and the pin reddened with "NO ledger-resolve
+            # entry point sits inside the green arm" — a false BLOCK whose diagnosis is false
+            # about the artifact (`bash -n` rc 0; the edit is a runtime no-op). A reserved
+            # `else` can never be followed by `)`, so the negative lookahead is sound.
+            for _else_m in re.finditer(
+                    r"(?<![\w.])e(?:lse|lif)(?=[\s;]|$)(?!\s*\))", _code):
                 _pre = _code[:_else_m.start()]
                 # ⛔ THE PREFIX COUNT USES THE SAME PREDICATE **AND THE SAME ORDERED WALK**
                 # (#15067 review finding 1, P2 — MEASURED). Two count-sums here were a
@@ -3322,7 +3410,8 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
                     # arm has already closed and nothing here is its branch.
                     break
                 if _d_pre == 1:
-                    return _i
+                    # the PHYSICAL line the `else` token sits on, so the message names a line
+                    return _phys_of(_lsegs, _else_m.start())
             # ⛔ THE END-OF-LINE ACCOUNTING IS THE SPAN READER'S GRAMMAR, AND IT IS NOW THE
             # SAME CODE — ONE WALK, CALLED BY BOTH READERS (#15067 review findings 1-2, P2 —
             # MEASURED). This block has drifted from the span reader TWICE, and each time the
@@ -3369,8 +3458,8 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
                 # weaker token predicate on one side). Kept because that is exactly how this
                 # rule broke twice, and it costs one line — a backstop, like
                 # `assert end is not None`, not a guarantee.
-                assert _i >= guard_end, (
-                    f"the else-branch walk closed the green arm at line {_i + 1}, before "
+                assert _llast >= guard_end, (
+                    f"the else-branch walk closed the green arm at line {_llast + 1}, before "
                     f"the span reader's `fi` at line {guard_end + 1} — the two readers "
                     "disagree about the arm's extent, so the guard's negative branch "
                     "cannot be located and no verdict resting on it is evidence")
@@ -8843,6 +8932,81 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
                 assert _private not in _src, (
                     f"{_name} still keeps a PRIVATE end-of-line rule ({_private!r}) next to "
                     "the shared walk — two grammars again, and the disagreement is silent")
+
+    def test_a_keyword_split_across_a_continuation_is_still_read(self):
+        r"""⛔ BASH DELETES THE `\`-NEWLINE PAIR BEFORE IT TOKENIZES, SO A KEYWORD SPLIT ACROSS
+        A CONTINUATION IS THE KEYWORD (#15067 review round 34, P1/A — MEASURED, both halves).
+
+        The arm readers walked PHYSICAL lines, so `els\` + `e` was two fragments, neither of
+        which is the reserved word — and a substrate `resolve` in the guard's NEGATIVE branch
+        (the branch that runs on the RED reading) read INSIDE. Measured on the checked-in
+        step, `bash -n` rc 0, the RC=1 run's stub receiving `resolve --title t --why w`,
+        `_ledger_resolve_scan` returning `outside == []` (GREEN) and the whole suite passing
+        at 159. The same root hid a split `f\` + `i` closer and a split `i\` + `f` opener.
+
+        `printf 'if false; then :; els\<newline>e echo RED; fi' | bash` prints `RED`: the
+        joined word really is the reserved `else`. Both readers now walk
+        `_step_logical_spans`, and these two artifacts red if either goes back to physical
+        lines.
+        """
+        script = _script()
+        lines = script.splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        _resolve = ("  bash .github/scripts/auto-file-issue.sh resolve --title t "
+                    "--why w || true")
+        # (1) the guard's branch spelled with the keyword split across a continuation
+        split_else = [*lines[:_end], "els\\", "e", _resolve, "fi", *lines[_end + 1:]]
+        _, outside = _ledger_resolve_scan("\n".join(split_else))
+        assert outside, (
+            "a substrate resolve in the guard's NEGATIVE branch was classified INSIDE when "
+            "the branch keyword was split across a `\\`-continuation (`els\\` + `e`) — bash "
+            "joins the pair and runs it, so that resolve runs on a RED reading")
+        # (2) the same root on the OTHER two keywords: a split closer and a split opener.
+        # Measured on the shipped step (`f\` + `i` for the guard's closer, `i\` + `f` for a
+        # red-arm opener): the arm's derived end ran to the red arm's own `fi`, and the
+        # `resolve` there read INSIDE. Graded here as the ARM EXTENT, which is the part the
+        # reader owns — the red-arm pin itself is graded elsewhere.
+        split_both = [*lines[:_end], "f\\", "i", *lines[_end + 1:]]
+        _s2, _e2 = _green_arm_line_span(split_both)
+        assert _e2 == _end, (
+            "a guard closer split across a continuation (`f\\` + `i`, which bash deletes "
+            f"into `fi`) was not read: derived end {_e2}, bash's closer sits on physical line "
+            f"{_end}. One missed closer moves the arm's end onto whatever the red arm holds")
+
+    def test_a_case_pattern_spelled_else_is_not_the_guards_branch(self):
+        r"""⛔ A `case` PATTERN CAN BE THE WORD `else`, AND THE GUARD'S BRANCH CANNOT
+        (#15067 review round 34, P2/B — MEASURED, and UNGRADED until this row).
+
+        The `else`/`elif` matcher accepted the word before a pattern's `)`, so a
+        semantics-neutral block inside the green arm
+
+            case "${VERDICT:-x}" in
+              else ) : ;;
+            esac
+
+        made the walk return that line as `_else_start`, the three REAL green-arm resolves
+        fell outside it, and the pin reddened with "NO ledger-resolve entry point sits inside
+        the green arm" — a false BLOCK whose diagnosis is false about the artifact (`bash -n`
+        rc 0, and the edit is a runtime no-op). A reserved `else` can never be followed by
+        `)`, so `(?!\s*\))` is sound; deleting it makes this row red.
+        """
+        script = _script()
+        lines = script.splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        _inside = next(
+            (j for j in range(_start + 1, _end) if "resolve_ledger" in lines[j]),
+            None)
+        assert _inside is not None, "the shipped arm has no `resolve_ledger` call to observe"
+        mutant = [*lines[:_inside],
+                  '  case "${VERDICT:-x}" in',
+                  "    else ) : ;;",
+                  "  esac",
+                  *lines[_inside:]]
+        inside, outside = _ledger_resolve_scan("\n".join(mutant))
+        assert inside, (
+            "a `case` pattern spelled `else )` inside the arm was read as the guard's "
+            "NEGATIVE branch, so the arm's real resolves were classified OUTSIDE it: a false "
+            f"BLOCK on an artifact `bash -n` accepts (inside={inside!r}, outside={outside!r})")
 
     def test_the_bare_word_eli_is_not_a_branch(self):
         """⛔ `e(?:lse|li(?:f)?)` SPELLED `elif` AS `e`+`lif`, SO `li` ALONE MATCHED (#15023
