@@ -206,9 +206,13 @@ def _bash_fn_close_index(lines: list[str], opened: int, indent: int) -> int | No
     a code-carrying close returns `None`: the caller must treat it as a fail-closed
     no-exemption, exactly like an unclosed body.
 
-    ⛔ DISCLOSED BOUNDARY: heredocs are not modelled. Everything else that can hide a
-    brace is handled — quotes and `#` notes are tracked, so a brace in text moves NO
-    depth. Direction check, both ways: an unclosed quote or an unbalanced `{` leaves the
+    ⛔ DISCLOSED BOUNDARY, MEASURED AND NAMED RATHER THAN GLOSSED (#15023 review, P2 —
+    MEASURED): heredocs are not modelled, and neither is `$'…'` — where `\'` is an ESCAPED
+    quote, so this walk closes the string at the `\'` and (in the worst case) ends the span
+    early or returns `None`. Both directions of that miss are fail-CLOSED for the
+    exemption: an early close can only make a later `}` look like code (no span, the body
+    graded), never free a line. Quotes and `#` notes ARE tracked, so a brace in text moves
+    NO depth. Direction check, both ways: an unclosed quote or an unbalanced `{` leaves the
     walk unsettled, which returns `None` (no span, the body graded — a possible false
     block); a span can only be FREED by a walk that ends early, and every early end here
     returns `None` rather than a line. `{` was the inflating direction in the first cut —
@@ -737,33 +741,103 @@ def _bash_fn_def_spans(lines: list[str]) -> list[tuple[str, int, int]]:
 
 
 def _unquoted_mask(text: str) -> list[bool]:
-    r"""Per-index: True when that character sits OUTSIDE every quote (lexical).
+    r"""Per-index: True when that character is CODE bash can run (lexical).
 
-    The same quote register `_quote_state_after` keeps, exposed positionally so a token
-    search can ask WHERE a match sat rather than only whether one exists.
+    ⛔ `$( … )` INSIDE DOUBLE QUOTES IS EXECUTED CODE, NOT PROSE (#15023 review, P1 —
+    MEASURED, and a REGRESSION against the position rule this cut replaced). A FLAT quote
+    register calls everything between the outer `"` prose — including a substitution bash
+    runs. Verified in a real shell:
+
+        bash -e -c 'af_resolve(){ echo "LEDGER-CALLED:$1"; }; echo "$(af_resolve d w)"'
+        -> LEDGER-CALLED:d
+
+    Four spellings of that shape were certified GREEN on the RED arm at the commit this
+    fixes (`echo "$(af_resolve …)"`, `x="$(af_close_issue 5)"`,
+    `echo "$(bash …/auto-file-issue.sh resolve …)"`), where the position rule it replaced
+    had red them. A BACKTICK inside `"` executes the same way (`echo "`af_resolve …`"`),
+    so it opens a body too.
+
+    The register is therefore a STACK, not a single `quote` variable: a `$(`, a `$((`, or a
+    backtick pushes a CODE body that is graded until its own close, and the enclosing quote
+    resumes after it. `$'…'` (ANSI-C) is its own frame where `\` escapes — `$'a\'b'` does
+    NOT close at the `\'` (the mirror of that desync is a false BLOCK, which is why the
+    frame is modelled rather than left to the single-quote rule).
+
+    DISCLOSED boundary, with its direction: a `case … in PATTERN)` inside `$( )` (a bare
+    `)` that is not a paren close) and a heredoc body are not modelled. The stray `)`
+    closes the body early, so the remainder of the outer string is read as PROSE until its
+    closing quote — the fail-OPEN direction, and stated rather than left to be discovered.
+    MEASURED as inert at this head rather than assumed so: the graded step's own
+    substitutions are `"$(mktemp)"` (green and red arms alike), which contain no `case`
+    pattern, and a `case` at TOP level is unaffected — its pattern `)` is not inside a
+    substitution, so the body stack is never open when it is read.
     """
     mask: list[bool] = []
-    quote: str | None = None
+    #: One frame per open context, `[kind, paren_depth]` where `kind` is
+    #: `code` (top level OR a substitution body — something bash RUNS), `backtick`
+    #: (a backtick body — also code), `squote`, `ansic` ($'…') or `dquote`.
+    stack: list[list] = [["code", 0]]
     escaped = False
-    for ch in text:
-        mask.append(quote is None and not escaped)
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        kind = stack[-1][0]
+        mask.append(kind in ("code", "backtick") and not escaped)
         if escaped:
             escaped = False
+            i += 1
             continue
-        if quote == "'":
+        if kind == "squote":
             if ch == "'":
-                quote = None
+                stack.pop()
+            i += 1
             continue
-        if quote == '"':
+        if kind == "ansic":
+            if ch == "\\":
+                escaped = True      # `$'a\'b'` — bash does NOT close at the `\'`
+            elif ch == "'":
+                stack.pop()
+            i += 1
+            continue
+        if kind == "dquote":
             if ch == "\\":
                 escaped = True
             elif ch == '"':
-                quote = None
+                stack.pop()
+            elif ch == "`":
+                stack.append(["backtick", 0])       # `echo "`af_resolve …`"` RUNS
+            elif ch == "$" and i + 1 < n and text[i + 1] == "(":
+                mask.append(False)                  # the `(` itself is still quoted text
+                stack.append(["code", 0])
+                i += 2
+                continue
+            i += 1
             continue
+        # kind is "code" or "backtick": an executable body.
         if ch == "\\":
             escaped = True
-        elif ch in "'\"":
-            quote = ch
+        elif ch == "'":
+            stack.append(["squote", 0])
+        elif ch == '"':
+            stack.append(["dquote", 0])
+        elif ch == "$" and i + 1 < n and text[i + 1] in "'\"":
+            mask.append(False)                      # the quote character itself
+            stack.append(["ansic" if text[i + 1] == "'" else "dquote", 0])
+            i += 2
+            continue
+        elif ch == "`":
+            if kind == "backtick":
+                stack.pop()                         # this backtick CLOSES the body
+            else:
+                stack.append(["backtick", 0])
+        elif ch == "(":
+            stack[-1][1] += 1                       # a nested paren inside the body
+        elif ch == ")" and kind == "code":
+            if stack[-1][1] > 0:
+                stack[-1][1] -= 1
+            elif len(stack) > 1:
+                stack.pop()                         # the body closes; the quote resumes
+        i += 1
     return mask
 
 
@@ -771,9 +845,21 @@ def _unquoted_mask(text: str) -> list[bool]:
 #: MEASURED). `eval 'af_resolve "$t" "$w"'` and `bash -c 'af_resolve …'` run the quoted
 #: text, so a quote-only rule certified GREEN while the ledger was really closed. When one
 #: of these constructs appears UNQUOTED on the line, the whole line is graded quote-blind.
+#:
+#: ⛔ AND THE EXECUTOR IS RECOGNISED BY ITS OWN SHAPE, NOT BY A COMMAND POSITION
+#: (#15023 review, P1 — MEASURED at the head this fixes: SIX more spellings certified GREEN
+#: while bash really ran the ledger close). Two needless restrictions made that gap:
+#:   · `-c` had to come IMMEDIATELY after the shell word, so a BUNDLED flag cluster
+#:     (`bash -ec '…'`) and any prefix word (`env bash -c '…'`, `X=1 bash -c '…'`) were
+#:     invisible. The flag is matched as `-[A-Za-z]*c[A-Za-z]*`, which is bash's own
+#:     bundling (`-ec`, `-lc`, `-xc` are all `-c` plus another single-letter flag).
+#:   · the shell word had to sit at a CHARACTER command position (`^`, `;`, `&`, `|`, `(`,
+#:     newline) — the same subset error that `then`/`do`/`!`/`env X=1` exploited one cut
+#:     earlier. It is now matched ANYWHERE untquoted, and the PATH form (`/bin/bash`) is
+#:     accepted, because `bash` is judged by what it IS, not by what precedes it.
 _EXEC_STRING_RE = (
-    r"(?:^|[;&|(\n]|\bthen\b|\bdo\b|\belse\b)\s*"
-    r"(?:eval|(?:ba|z|k|da)?sh\s+-c)\b")
+    r"(?<![\w./-])(?:eval\b"
+    r"|(?:[\w./-]*/)?(?:ba|z|k|da)?sh\b[^;|&\n]*?\s+-[A-Za-z]*c[A-Za-z]*\b)")
 
 
 def _code_mask(text: str) -> list[bool]:
@@ -784,6 +870,12 @@ def _code_mask(text: str) -> list[bool]:
     `bash -c 'af_resolve "$1" "$2"' _ "$t" "$w"` were both MEASURED GREEN (the ledger
     really closed) under a quote-only rule, so a line carrying an unquoted executor is
     graded quote-blind.
+
+    ⛔ THE EXECUTOR'S TEXT IS GRADED QUOTE-BLIND, WHICH IS WHY THE PATH-OR-VERB FIX IS
+    SAFE (#15023 review, P1). The widening below is what makes
+    `bash ".github/scripts/auto-file-issue.sh" resolve …` (the shellcheck/lint edit that
+    quotes the path) reachable at all; the token rules that consume it live in
+    `_mentions_a_ledger_resolve`, where the asymmetry is argued.
 
     DISCLOSED residual: a string executed some OTHER way (a here-doc into `bash`, `xargs`,
     `find -exec`, `at`) is still read as prose. Each needs the same deliberate
@@ -838,7 +930,12 @@ def _mentions_a_ledger_resolve(text: str) -> bool:
     it as nothing and certified GREEN (MEASURED: 48 passed on that exact RED-arm mutant).
     The step's own prose names `af_resolve` (:199, :201), so this is the spelling a future
     edit is most likely to reach for. Parameterised wrappers (`f "$@"` called with
-    `resolve`) remain DISCLOSED residual — see the pin's docstring.
+    `resolve`) remain DISCLOSED residual — see the pin's docstring. So does an executor's
+    script argument with BOTH the path and the verb in the SAME quote styles
+    (`bash "…/auto-file-issue.sh" "resolve"`): bash runs it, but no lint/shellcheck edit
+    produces it (the measured spelling — a quoted PATH, an unquoted verb — is covered
+    below), so it belongs to the deliberate-obfuscation class the pin already lists rather
+    than to this cut's scope.
 
     ⛔ AND THE SAME LIBRARY EXPOSES TWO MORE CLOSE ROUTES (#15023 review, P2 — MEASURED,
     both certified GREEN before these tokens existed):
@@ -873,13 +970,21 @@ def _mentions_a_ledger_resolve(text: str) -> bool:
         or _matches_unquoted(r"\baf_close_issue\b", text)
         # `resolve` must be af_main's OWN argument, not merely somewhere on the line.
         or _matches_unquoted(r"af_main\s+resolve\b", text)
-        # ⛔ THE SCRIPT PATH IS THE QUALIFIER, THE VERB IS NOT — and that asymmetry is
-        # DELIBERATE. `auto-file-issue.sh "resolve" …` quotes the verb and is a measured
-        # false PASS the pin must still see; an `echo` naming both has the PATH inside
-        # the echo's quotes, which is what disqualifies it. Requiring the verb to be
-        # unquoted too would re-open the quoted-verb hole.
-        or (_matches_unquoted(r"auto-file-issue\.sh", text)
-            and re.search(r"\bresolve\b", text) is not None))
+        # ⛔ EITHER HALF UNQUOTED IS A CALL, AND THE VERB MUST STILL BE THERE (#15023
+        # review, P1 — MEASURED). The PATH must not be the only qualifier:
+        # `bash ".github/scripts/auto-file-issue.sh" resolve …` (the shellcheck/lint edit
+        # that quotes the path) certified GREEN while bash really resolved the ledger. Nor
+        # may the VERB be required unquoted — `auto-file-issue.sh "resolve" …` is a
+        # measured false PASS. So: the line must CARRY `resolve`, and PATH-or-VERB must be
+        # unquoted. Keeping the token search as a PRECONDITION is load-bearing: without it
+        # the substrate's SAFE arm (`bash …/auto-file-issue.sh file --title …`, line 299 of
+        # the step) meets "path unquoted" and reds — a false block the reviewer's sketch
+        # would have introduced.
+        or ("auto-file-issue.sh" in text
+            and re.search(r"\bresolve\b", text) is not None
+            and (_matches_unquoted(r"auto-file-issue\.sh", text)
+                 or _matches_unquoted(r"\bresolve\b", text)))
+    )
 
 
 def _bash(script: str, *, env: dict, cwd: Path) -> subprocess.CompletedProcess:
@@ -3225,10 +3330,23 @@ class TestARedReadingStillFailsLoudly:
         resolve reds the pin (fail-closed, diagnosable — the message quotes the line), and
         the note belongs on its own `#` line above the call.
 
+        ⛔ THE TRADE IS RECORDED, NOT RE-OPENED (#15023 review at `29cf6577`, P2 —
+        MEASURED: `echo hi # af_resolve is only called on the green arm` is RED here and
+        passed before the quote rule). Direction is over-block, so this is friction
+        (category B), never a freed line (category A) — the reviewer's own classification.
+        The mechanically correct strip exists now (a `#` that BEGINS A WORD and is
+        UNQUOTED starts a comment — bash's own rule, and exactly what `_unquoted_mask`
+        answers), so a future cycle CAN close the friction without the false PASS — but
+        reversing a recorded decision is a reopen, argued in its own home, not a drive-by
+        edit in the lane that is closing false PASSes.
+
         BOUNDARY OF THIS PIN, STATED SO IT IS NOT READ AS COMPLETE: it is a lexical
-        reading of the step, not a bash interpreter. It does not evaluate quoting, `$var`
-        indirection or multi-line bindings. Three classes are therefore NOT covered, and
-        each needs deliberate obfuscation rather than an accidental edit:
+        reading of the step, not a bash interpreter. It DOES track quoting, including a
+        `$( … )`/backtick substitution's body as CODE and `$'…'`'s escaped quote (see
+        `_unquoted_mask`) — that is what closed the `"$(af_resolve …)"` class rather than
+        the position rule it replaced. It does NOT evaluate `$var` indirection or
+        multi-line bindings. Five classes are therefore NOT covered, and each needs
+        deliberate obfuscation rather than an accidental edit:
           · a resolve whose script path is bound on an EARLIER line
             (`s=…auto-file-issue.sh` ⏎ `bash "$s" resolve …`) — disclosed residual;
           · a verb with no literal `resolve`/`af_resolve` token at all (`"${v}olve"`) —
@@ -3236,7 +3354,15 @@ class TestARedReadingStillFailsLoudly:
           · a PARAMETRISED wrapper above the guard whose verb arrives as an argument
             (`f() { bash …/auto-file-issue.sh "$1" …; }` ⏎ `f resolve` on the red arm) —
             disclosed residual. The TAINT covers the wrapper that names the resolve in its
-            own body; it cannot see one that receives the verb.
+            own body; it cannot see one that receives the verb;
+          · an executor's script argument with BOTH the path and the verb inside the same
+            quotes (`bash "…/auto-file-issue.sh" "resolve" …`) — disclosed residual. The
+            measured spelling (a quoted PATH, an unquoted verb — what a lint edit
+            produces) IS covered;
+          · a `case … in PATTERN)` inside `$( )`: the bare `)` closes the substitution
+            body early, so the rest of the outer string reads as prose. Fail-OPEN, stated
+            rather than hidden — inert at this head, where every substitution in the step
+            is `"$(mktemp)"`.
         A full answer for those is an EXECUTION-based pin (run the red arm against a
         logging stub and assert the ledger titles are never searched), which this diff
         does NOT attempt; the lexical alternative in Python is an AST read of the step
@@ -3368,6 +3494,59 @@ class TestARedReadingStillFailsLoudly:
             "bookkeeping OUTSIDE it runs while a MISMATCH is live, so the monitor would "
             "close the ledger issue on the very reading that says the drift is real "
             "(#2140, #13192). The fix lives on the GREEN arm only")
+
+
+class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
+    """END TO END: each mutant the review MEASURED on the RED arm must red the pin.
+
+    ⛔ WHY THIS EXISTS, AND WHY IT IS NOT A UNIT ROW (#15023 review, P1 — MEASURED).
+    Every spelling below was inserted on the shipped step's RED arm (between the green
+    arm's `fi` and `body="$(mktemp)"`) and MEASURED GREEN at `29cf6577` — a category-A
+    FALSE PASS: the ledger really closed on the reading that says the drift is real,
+    while the pin reported the class closed. A unit row on `_mentions_a_ledger_resolve`
+    would be a weaker instrument: the earlier `}; <command>` defect proved that a correct
+    predicate can still be unreachable from the exemption that consumes it, and a pin's
+    own claim is what merges.
+
+    So each row runs the REAL pin against a mutated copy of the step. Non-vacuity is the
+    row's subject: on the pre-fix code the pin RETURNS (GREEN) and this test FAILS with
+    "DID NOT RAISE"; here it raises the red-arm assertion. The green-arm non-vacuity leg
+    is untouched — the mutants are inserted OUTSIDE the guard.
+    """
+
+    #: The RED arm begins at the first line FOLLOWING the green arm's closing `fi`.
+    ARM_MARKER = '\n          body="$(mktemp)"\n'
+
+    @pytest.mark.parametrize("mutant", [
+        # 1. `$( … )` inside double quotes is EXECUTED — read as prose by a flat register.
+        'echo "$(af_resolve "$drift_title" "red")"',
+        'x="$(af_close_issue 5)"',
+        'echo "$(bash .github/scripts/auto-file-issue.sh resolve --title "$drift_title")"',
+        'echo "`af_resolve "$drift_title" "red"`"',
+        # 2. the executor's FLAG CLUSTER and any PREFIX word.
+        "bash -ec 'af_resolve \"$drift_title\" \"red\"'",
+        "env bash -c 'af_resolve \"$drift_title\" \"red\"'",
+        "X=1 bash -c 'af_resolve \"$drift_title\" \"red\"'",
+        # 3. a QUOTED script path with an unquoted verb — what a lint edit produces.
+        'bash ".github/scripts/auto-file-issue.sh" resolve --title t --why w',
+        "bash '$PWD/.github/scripts/auto-file-issue.sh' resolve --title t --why w",
+        # …and the executor spellings that put a word BEFORE the shell.
+        "/bin/bash -c 'auto-file-issue.sh resolve --title t --why w'",
+        "command eval 'af_resolve \"$t\" \"$w\"'",
+        "exec bash -c 'af_resolve \"$t\" \"$w\"'",
+    ])
+    def test_the_pin_refuses_it(self, mutant, tmp_path, monkeypatch):
+        body = WORKFLOW.read_text(encoding="utf-8")
+        assert body.count(self.ARM_MARKER) == 1, (
+            "the RED arm's start line is not identifiable, so this row cannot say where "
+            "it inserted the mutant — the evidence would be about a different line")
+        mutated = tmp_path / "consent-key-drift.yml"
+        mutated.write_text(
+            body.replace(self.ARM_MARKER, f"\n          {mutant}" + self.ARM_MARKER),
+            encoding="utf-8")
+        monkeypatch.setitem(globals(), "WORKFLOW", mutated)
+        with pytest.raises(AssertionError, match="reachable from a RED reading"):
+            TestARedReadingStillFailsLoudly().test_no_ledger_resolve_is_reachable_from_a_red_reading()
 
 
 class TestAFunctionDefinitionIsReadInEverySpellingBashAccepts:
@@ -3624,6 +3803,88 @@ class TestAFunctionDefinitionIsReadInEverySpellingBashAccepts:
     ])
     def test_every_command_position_is_still_an_entry_point(self, line):
         assert _mentions_a_ledger_resolve(line) is True
+
+    #: ⛔ `$( … )` INSIDE DOUBLE QUOTES IS EXECUTED CODE (#15023 review, P1 — MEASURED,
+    #: and a REGRESSION this branch's own quote-only rule introduced). A FLAT quote
+    #: register calls everything between the outer `"` prose, so bash really ran the
+    #: ledger close while the pin certified GREEN. Differential, not opinion: on
+    #: `f22162d1` (the position rule) all four were RED; on `29cf6577` all four GREEN.
+    #:   `bash -e -c 'af_resolve(){ echo "LEDGER-CALLED:$1"; }; echo "$(af_resolve d w)"'
+    #:   -> LEDGER-CALLED:d`
+    @pytest.mark.parametrize("line", [
+        'echo "$(af_resolve "$drift_title" "red")"',
+        'x="$(af_close_issue 5)"',
+        'echo "$(bash .github/scripts/auto-file-issue.sh resolve --title "$drift_title")"',
+        'echo "`af_resolve "$t" "$w"`"',
+        'echo "done $(af_close_issue "$n")"',
+    ])
+    def test_a_substitution_inside_double_quotes_is_still_an_entry_point(self, line):
+        assert _mentions_a_ledger_resolve(line) is True
+
+    #: …AND THE BODY IS GRADED ONLY UNTIL IT CLOSES (#15023 review, P1). The precision is
+    #: the point: prose AFTER the substitution is still inside the SAME quote, so a
+    #: line-wide quote-blind widening would false-block every one of these rows. They
+    #: FAIL on a `"$( … )" ⇒ grade the whole line` shortcut, which is the cheap fix the
+    #: nesting model rejects.
+    @pytest.mark.parametrize("line", [
+        'echo "$(date): run af_main resolve by hand"',
+        'echo "$(date) — af_close_issue is described in the substrate"',
+        'msg="ledger checked at $(date); af_resolve was NOT needed"',
+    ])
+    def test_prose_after_a_substitution_inside_the_same_quote_stays_prose(self, line):
+        assert _mentions_a_ledger_resolve(line) is False
+
+    #: ⛔ AN EXECUTOR IS JUDGED BY ITS SHAPE, NOT BY ITS POSITION OR ITS FLAG COUNT
+    #: (#15023 review, P1 — MEASURED: SIX spellings certified GREEN at `29cf6577` while
+    #: bash really ran the close). `bash -ec` is bash's own flag bundling; `env`/`X=1` and
+    #: `/bin/bash` are ordinary prefixes; `command eval`/`exec bash -c` put a WORD where
+    #: the old character-class command position expected a punctuation character.
+    @pytest.mark.parametrize("line", [
+        "bash -ec 'af_resolve $t $w'",
+        "bash -lc 'af_resolve $t $w'",
+        "env bash -c 'af_resolve $t $w'",
+        "X=1 bash -c 'af_resolve $t $w'",
+        "/bin/bash -c 'auto-file-issue.sh resolve --title t --why w'",
+        "/usr/local/bin/zsh -c 'af_close_issue 5'",
+        "dash -c 'af_close_issue 5'",
+        "command eval 'af_resolve $t $w'",
+        "exec bash -c 'af_resolve $t $w'",
+    ])
+    def test_an_executor_is_recognised_by_its_shape(self, line):
+        assert _mentions_a_ledger_resolve(line) is True
+
+    #: ⛔ A QUOTED SCRIPT PATH DOES NOT HIDE THE VERB (#15023 review, P1 — MEASURED: RED
+    #: on `f22162d1`, GREEN on `29cf6577`). Quoting a path is what a shellcheck/vale edit
+    #: produces, and bash runs the close either way. The PATH stayed the only qualifier
+    #: while the VERB was deliberately quote-blind, so the mirror spelling was invisible.
+    @pytest.mark.parametrize("line", [
+        'bash ".github/scripts/auto-file-issue.sh" resolve --title t --why w',
+        "bash '$PWD/.github/scripts/auto-file-issue.sh' resolve --title t --why w",
+    ])
+    def test_a_quoted_script_path_does_not_hide_the_verb(self, line):
+        assert _mentions_a_ledger_resolve(line) is True
+
+    #: ⛔ AND THE SUBSTRATE'S SAFE ARM MUST NOT BE REDDED BY IT (#15023 review, P1 — the
+    #: FALSE BLOCK the first cut of the PATH-or-VERB rule introduced, MEASURED: line 299 of
+    #: the shipped step, `bash …/auto-file-issue.sh file --title … --body-file …`, met
+    #: "path unquoted" and red the whole pin). The token search is a PRECONDITION, not a
+    #: replacement: no `resolve` on the line means no call to resolve.
+    @pytest.mark.parametrize("line", [
+        'bash .github/scripts/auto-file-issue.sh file --title "$title" --body-file "$b"',
+        'bash ".github/scripts/auto-file-issue.sh" file --title "$title"',
+        'echo "auto-file-issue.sh: the resolve path is documented"',
+    ])
+    def test_the_safe_arm_and_its_prose_are_not_entry_points(self, line):
+        assert _mentions_a_ledger_resolve(line) is False
+
+    #: ⛔ `$'…'` IS ITS OWN FRAME AND `\'` IS ESCAPED INSIDE IT (#15023 review, P2 —
+    #: MEASURED direction stated). Under the single-quote rule the `\'` CLOSED the string,
+    #: so a resolve after it was read as prose (a FALSE PASS); the mirror spelling — a
+    #: genuine comment after `` x=$'it\'s' `` — was joined and red (a false block).
+    def test_an_ansi_c_string_does_not_leak_its_escaped_quote(self):
+        assert _mentions_a_ledger_resolve(
+            "x=$'a\\'b' ; af_resolve \"$t\" \"$w\"") is True
+        assert _mentions_a_ledger_resolve("echo $'run af_resolve later'") is False
 
     #: ⛔ A REJECTED CLOSE MUST STOP THE SCAN (#15023 review, P1 — MEASURED).
     #: `_bash_fn_closes_here` refuses `}; <command>`, but the tolerant closer search kept
