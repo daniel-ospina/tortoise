@@ -987,6 +987,25 @@ _LIBRARY_ROUTE_RE = re.compile(
 #: captured whole, so the value is what bash would actually store.
 _VALUE = r'''(?:"[^"]*"|'[^']*'|\$\([^)]*\)|[^\s;|&)])*'''
 _ASSIGNMENT_RE = re.compile(
+    # ⛔ A NAMEREF IS NOT AN ASSIGNMENT TO ITS OWN NAME (#15023 review round 23, P2/A —
+    # MEASURED). `declare -n ref=v` fell through to the PLAIN-assignment alternative, which
+    # bound `ref` to the literal text `v`, so `$ref` expanded to `v` (not `resolve`) — a
+    # DECIDED WRONG VALUE, worse than an undecided one: the scan produced a confident GREEN
+    # while bash dereferenced the nameref and passed `resolve`:
+    #
+    #     v=resolve; declare -n ref=v
+    #     bash …/auto-file-issue.sh "$ref" --title t     ->  GREEN, bash ARG1=[resolve]
+    #     book() { local -n r=v; bash … "$r" --title t; }; v=resolve; book
+    #                                                   ->  GREEN, bash ARG1=[resolve]
+    #
+    # The alternative below must stay FIRST so it wins over the plain-assignment arm, and it
+    # binds the name to the TARGET's value as it stands when the declaration runs — which is
+    # what bash does for a scalar at the call. An unbound target keeps a `$target` token that
+    # matches nothing (still GREEN, still the declared unresolved-reference class).
+    r"(?:^|(?<=[;|&(\s]))(?:local|declare|typeset)\s+-n\s+"
+    r"(?P<nref>[A-Za-z_][A-Za-z0-9_]*)="
+    r"(?P<nref_target>[A-Za-z_][A-Za-z0-9_]*)"
+    r"|"
     r"(?:^|(?<=[;|&(\s]))(?:local|export|declare|readonly)\s+"
     r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?P<append>\+)?="
     r"(?!=)(?P<value>" + _VALUE + r")"
@@ -1302,6 +1321,14 @@ def _decided_word(tok: str, env: dict[str, str] | None) -> str | None:
         view = _expand_bindings(view, env)
     # A `$` left after the expansion is a reference this scan could not resolve — bash may
     # pass anything there, so it is not decidable (conservative by construction).
+    # ⛔ THIS GUARD IS GRADED (#15023 review round 23, P3/B — MEASURED: removing it left the
+    # whole suite green). It is NOT cosmetic — it is what keeps the TWO DECLARED OVER-BLOCK
+    # CHANNELS red. Without it an unresolved reference in the emitter's OPTION position
+    # (`$(echo "$ambient_opt" resolve)`) and in its FORMAT position (`$(printf
+    # "$ambient_fmt" resolve)`) both fold to `resolve` and go GREEN — so a future
+    # "simplification" would silently delete two declared over-blocks with nothing to fail.
+    # The row is
+    # `test_the_undecidable_reference_guard_keeps_the_two_emitter_over_blocks_red`.
     return None if "$" in view else view
 
 
@@ -2072,6 +2099,16 @@ def _collect_bindings(norm: str, env: dict[str, str]) -> None:
     # value width was the other half of the same bug). Both halves are closed.
     norm = _fold_substitutions(norm, env)
     for m in _ASSIGNMENT_RE.finditer(norm):
+        # ⛔ THE NAMEREF ARM (#15023 review round 23, P2/A — MEASURED). `declare -n ref=v`
+        # is not a binding of `ref` to the text `v`: bash binds the NAME and dereferences it
+        # at expansion, so `"$ref"` passes `$v`'s value. Binding the target's CURRENT value
+        # is what the fold would have produced, and it is the only decidable reading — the
+        # alternative (leaving `$v` as literal text) is exactly the wrong value that shipped
+        # a false PASS. An unbound target stays a `$target` token, which matches nothing.
+        if m.group("nref"):
+            _target = m.group("nref_target")
+            env[m.group("nref")] = env.get(_target, f"${{{_target}}}")
+            continue
         name = m.group("name") or m.group("name2")
         value = m.group("value") if m.group("name") else m.group("value2")
         append = (m.group("append") if m.group("name") else m.group("append2"))
@@ -2419,6 +2456,20 @@ decides whether a backslash is decoded, this lexical reader does not model it �
                                                        # (`v: unbound variable`, rc=1).
                                                        # MEASURED (#15023 review round 22,
                                                        # P3/B)
+        "$(echo resolve | cat -n|-b|-E|-A|-e)"         # a `cat` OPTION makes the tail TRANSFORM
+                                                       # its input instead of passing it, so
+                                                       # bash's `$1` is `1` (for `-n`/`-b`) or
+                                                       # `resolve$` (for `-E`/`-A`/`-e`) — NOT
+                                                       # `resolve`. The scan assumes an
+                                                       # unmodelled tail FORWARDS, so it falls
+                                                       # back to `echo resolve`'s word and reds.
+                                                       # MEASURED both faces (#15023 review
+                                                       # round 23, P3/B): `od -An -c` on
+                                                       # `$(echo resolve | cat -n)` gives
+                                                       # `1 \t resolve`, while the pin reads RED.
+                                                       # Declared here because round 22's
+                                                       # `-`-cluster rule introduced it
+                                                       # without naming it.
 
     Channels were added one review round at a time (the double-quoted
     `$'…'` one, the single-quoted verb one, the quoted-binding-value one, and the `echo`-arm one
@@ -2693,7 +2744,11 @@ def _is_ledger_resolve(norm: str, env: dict[str, str] | None = None) -> bool:
     if _RESOLVE_HELPER_RE.search(flat) or _LIBRARY_ROUTE_RE.search(flat):
         return True
     for m in _SUBSTRATE_CALL_RE.finditer(flat):
-        token = m.group(1).rstrip(";|&)")
+        # ⛔ `rstrip(";|&)")` WAS DEAD CODE AND READ AS PROTECTION (#15023 review round 23,
+        # P3/B — MEASURED): the pattern's verb class is `[^\s;|&<>()]+`, so none of those
+        # characters can be in the capture. Removing it changes no verdict, and a strip that
+        # can never fire is a claim with nothing behind it. Left as the bare comparison.
+        token = m.group(1)
         if token == "resolve":
             return True
     return False
@@ -2933,8 +2988,36 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
             _opens = len(_IF_OPENER_RE.findall(_code))
             _closers = sum(1 for _m in re.finditer(r"\bfi\b", _code)
                            if _FI_CLOSER_TAIL_RE.match(_code, _m.end()))
-            _depth += _opens - _closers
+            # ⛔ THE END-OF-LINE ACCOUNTING IS THE SPAN READER'S GRAMMAR VERBATIM (#15023
+            # review round 23, P1/A — MEASURED, and this comment's own predecessor claimed
+            # exactly this while the code did something else). Applying `_opens -
+            # _closers` to EVERY line made an ordinary arm line whose last word is `fi`
+            # (`echo fi`, `x=fi`, `printf '%s\n' fi`, `echo done fi`) drive the depth to 0,
+            # return `None` silently, and leave the guard's `else` — where a resolve runs on
+            # a RED reading — classified INSIDE. The whole suite stayed green while bash
+            # closed the ledger (`ARG1=[resolve]`, rc=0). That is an INERT ENFORCER: the
+            # branch exists to catch the #2140 hazard and one innocent line switched it off.
+            # `_green_arm_line_span` (`:503-524`) attributes a line's `fi` ONLY when the
+            # line starts with `if` (then the whole line's deltas) or IS a bare `fi` line —
+            # a stray `fi` WORD on an ordinary line closes nothing there, so it must close
+            # nothing here. One grammar, or the two readers disagree and the disagreement is
+            # silent.
+            _stripped_line = _code.strip()
+            if re.match(r"if(?=\s|$)", _stripped_line):
+                _depth += _opens - _closers
+            elif re.fullmatch(r"fi\s*(?:;.*)?", _stripped_line):
+                _depth -= 1
             if _depth <= 0:
+                # ⛔ AND A DIVERGENCE IS NOW LOUD, NOT A SILENT `None` (#15023 review round
+                # 23, P1/A). With one grammar the depth can only reach 0 at the guard's own
+                # `fi`, which is `guard_end` — the span reader already found it there. An
+                # earlier close means the two readers disagree, and a silent `None` would
+                # classify the guard's negative branch INSIDE: the fail-open direction.
+                assert _i >= guard_end, (
+                    f"the else-branch walk closed the green arm at line {_i + 1}, before "
+                    f"the span reader's `fi` at line {guard_end + 1} — the two readers "
+                    "disagree about the arm's extent, so the guard's negative branch "
+                    "cannot be located and no verdict resting on it is evidence")
                 return None                     # the arm already closed — no branch
         return None
 
@@ -3114,9 +3197,18 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         _head, _sep, _tail = text.partition("then")
         if not _sep:
             return False
-        # The resolve must be ENTIRELY after the `then`; a resolve in the condition runs
-        # unconditionally, so it stays OUTSIDE (fail-closed on a line carrying both).
-        return _is_ledger_resolve(_tail) and not _is_ledger_resolve(_head)
+        # ⛔ THE `not _is_ledger_resolve(_head)` CONJUNCT WAS UNREACHABLE AND READ AS
+        # PROTECTION (#15023 review round 23, P3/B — MEASURED: replacing this return with
+        # `_is_ledger_resolve(text)` changes no verdict, suite green either way). `_head` can
+        # only be non-empty when the guard line carries text BEFORE `then` — and
+        # `_is_green_arm_guard` refuses every such spelling, so `guard_start` is always a
+        # clean guard whose head is `if [ "${RC:-}" = "0" ];` and never a resolve. A
+        # conjunction that can never be false is not a safety property, it is a claim with
+        # nothing behind it; it is removed rather than kept as decoration. The RULE it was
+        # trying to state is real and stays in the prose above: a resolve in the CONDITION
+        # runs unconditionally and is OUTSIDE — which is why a guard line carrying one is not
+        # the guard at all, and the arm is then unreadable rather than silently wider.
+        return _is_ledger_resolve(_tail)
 
     inside = [i for i, t in calls if _inside(i, t)]
     outside = [(i, t) for i, t in calls if not _inside(i, t)]
@@ -7108,6 +7200,19 @@ class TestARedReadingStillFailsLoudly:
             # GREEN while bash passed `resolve`; the sweep is 0x7FFFFFFF → 6 bytes,
             # 0x80000000…0xFFFFFFFF → 0 bytes.
             "bash .github/scripts/auto-file-issue.sh $'resolve\\Uffffffff' --title x",
+            # ⛔ AND THE THREE BYTE-SEMANTICS RULES OF `_decode_ansi_c` WERE GRADED BY
+            # NOTHING (#15023 review round 23, P2/B — MEASURED: reverting any of them left
+            # the whole suite green, and TWO of the three reopen a live false PASS). Ground
+            # truth from `bash -c 'printf %s "$'\''…'\''" | od -An -c'`:
+            #
+            #     $'\562esolve'  ->  r e s o l v e   (0o562 = 370; 370 & 0xFF = 'r')
+            #     $'resolve\0x'  ->  r e s o l v e   (NUL truncates the C string)
+            #     $'\c2esolve'   ->  022 e s o l v e  (TOCTRL, NOT '^ 0x40')
+            #
+            # The existing rows above grade `\x72`/`\162`/`\U`; `\162` needs no mod-256,
+            # so the mod-256 rule was unexercised by any of them.
+            "bash .github/scripts/auto-file-issue.sh $'\\562esolve' --title x",
+            "bash .github/scripts/auto-file-issue.sh $'resolve\\0x' --title x",
         ):
             _, v_outside = _ledger_resolve_scan(script + "\n" + var_mutant + "\n")
             assert v_outside, (
@@ -7144,6 +7249,12 @@ class TestARedReadingStillFailsLoudly:
         for benign in (
             'benign_probe=file\n'
             'bash .github/scripts/auto-file-issue.sh "$benign_probe" --title x',
+            # ⛔ THE TOCTRL RULE'S NEGATIVE CONTROL (#15023 review round 23, P2/B —
+            # MEASURED). `TOCTRL(x)` is `TOUPPER(x) & 0x1f`, so `$'\c2esolve'` is
+            # `0x12 esolve` — NOT `resolve`, and GREEN is the correct verdict. Reverting the
+            # rule to `& 0x40` yields `0x72` = `r`, i.e. `resolve`, and the pin reads RED on
+            # a line bash never resolves: a manufactured false BLOCK, which this row kills.
+            "bash .github/scripts/auto-file-issue.sh $'\\c2esolve' --title x",
             'prose_probe=resolve\n'
             'bash .github/scripts/auto-file-issue.sh file --title "$prose_probe"',
             '# verb_probe=resolve\n'
@@ -8064,6 +8175,166 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             f"one-liner at {_oneline_at}, else at {_else_at}")
         with pytest.raises(AssertionError, match="RED reading"):
             TestARedReadingStillFailsLoudly().test_no_ledger_resolve_is_reachable_from_a_red_reading()
+
+    def test_an_arm_line_ending_in_the_word_fi_does_not_hide_the_guards_branch(
+            self, tmp_path, monkeypatch):
+        r"""⛔ THE TWO READERS MUST USE ONE GRAMMAR, AND NOTHING GRADED THAT THEY DID.
+        (#15023 review round 23, P1/A — MEASURED, and the shape is an INERT ENFORCER.)
+
+        `_guard_else_start`'s comment claimed "THE SAME GRAMMAR `_green_arm_line_span` READS,
+        NOT A SECOND ONE" — while its END-OF-LINE accounting applied `opens - closers` to
+        EVERY line. `_green_arm_line_span` attributes a line's `fi` only when the line STARTS
+        with `if` or IS a bare `fi` line, so a stray `fi` WORD on an ordinary line closes
+        nothing there. One innocent arm line was therefore enough to drive the else walk's
+        depth to 0, return `None` SILENTLY, and leave the guard's NEGATIVE branch classified
+        INSIDE — the exact #2140 hazard the rule exists to refuse, switched off by an edit
+        that changes no argv. Measured triggers, each with the suite fully green:
+
+            echo fi   ·   x=fi   ·   printf '%s\n' fi   ·   echo done fi
+
+        MEASURED both directions at the shipped head: with the shared grammar the scan names
+        the guard's branch for all four; with the per-line revert the scan returns
+        `outside == []` and the pin PASSES while bash closes the ledger (`ARG1=[resolve]`,
+        rc=0).
+
+        The probe line is inserted at `_start + 1` (INSIDE the arm) and the branch before the
+        arm's closing `fi`, both located by the span — an insert at the END of the step lands
+        outside the arm and grades nothing.
+        """
+        body = WORKFLOW.read_text(encoding="utf-8")
+        lines = body.splitlines(keepends=True)
+        _start, _end = _green_arm_line_span(lines)
+        _ind = lines[_end][: len(lines[_end]) - len(lines[_end].lstrip())]
+        lines[_start + 1:_start + 1] = [f"{_ind}  echo fi\n"]
+        _end += 1                       # the arm's closing `fi` moved down with the insert
+        lines[_end:_end] = [
+            f"{_ind}else\n",
+            f"{_ind}  bash .github/scripts/auto-file-issue.sh resolve --title t || true\n",
+        ]
+        mutated = tmp_path / "consent-key-drift.yml"
+        mutated.write_text("".join(lines), encoding="utf-8")
+        monkeypatch.setitem(globals(), "WORKFLOW", mutated)
+        # NON-VACUITY BY POSITION, not by presence: both inserts must sit INSIDE the arm's
+        # `if … fi` span, or this row grades a resolve that is merely outside the block.
+        _lines = mutated.read_text(encoding="utf-8").splitlines()
+        _s, _e = _green_arm_line_span(_lines)
+        _fiword_at = next(_i for _i in range(_s, _e + 1)
+                          if _lines[_i].strip() == "echo fi")
+        _else_at = next(_i for _i in range(_s, _e + 1) if _lines[_i].strip() == "else")
+        assert _s < _fiword_at < _else_at < _e, (
+            "the crafted `echo fi` arm line and the guard `else` are not both INSIDE the "
+            f"green arm's span, so this row grades something else: span=({_s}, {_e}), "
+            f"`echo fi` at {_fiword_at}, else at {_else_at}")
+        # …and the two readers must AGREE on this artifact, which is the property the revert
+        # broke: the else walk finding the branch is exactly the span reader's `fi`.
+        with pytest.raises(AssertionError, match="RED reading"):
+            TestARedReadingStillFailsLoudly().test_no_ledger_resolve_is_reachable_from_a_red_reading()
+
+    def test_the_undecidable_reference_guard_keeps_the_two_emitter_over_blocks_red(self):
+        r"""⛔ A GUARD THAT KEEPS TWO DECLARED OVER-BLOCKS RED, GRADED BY NOTHING.
+        (#15023 review round 23, P3/B — MEASURED: removing `_decided_word`'s
+        `return None if "$" in view` guard left the whole suite green.)
+
+        The guard is not cosmetic. It is what makes the two declared emitter over-block
+        channels RED: an UNRESOLVED reference in the `echo`/`printf` OPTION position and in
+        the `printf` FORMAT position must stay undecidable, because treating it as the folded
+        word DELETES the operand bash really passes. Without the guard both channels fold to
+        `resolve` and go GREEN — two declared over-blocks deleted by a "simplification" with
+        nothing to fail.
+
+        MEASURED both directions: shipped → both spellings are entry points (RED, the declared
+        over-block); guard removed → both read GREEN with the suite still passing.
+        """
+        script = _script()
+        # `ambient_opt` / `ambient_fmt` are BOUND here so the row isolates the guard: with an
+        # unbound name the `set -u` abort is what stops bash, not the guard.
+        for spell in (
+            'ambient_opt=-n\n'
+            'bash .github/scripts/auto-file-issue.sh $(echo "$ambient_opt" resolve) --title x',
+            'ambient_fmt=%s\n'
+            'bash .github/scripts/auto-file-issue.sh $(printf "$ambient_fmt" resolve) --title x',
+            # …and the UNBOUND spelling, which is the form the declared list names verbatim.
+            'bash .github/scripts/auto-file-issue.sh $(echo "$ambient_opt_u" resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(printf "$ambient_fmt_u" resolve) --title x',
+        ):
+            _, outside = _ledger_resolve_scan(script + "\n" + spell + "\n")
+            assert outside, (
+                "an unresolved reference in an emitter's OPTION/FORMAT position is now "
+                "DECIDED — the undecidable-reference guard no longer holds, so a declared "
+                f"over-block channel was deleted with nothing to fail: {spell!r}. "
+                f"Got: {outside!r}")
+
+    def test_every_legal_function_definition_spelling_is_read_the_same(self):
+        r"""⛔ `_fn_opener`'s `(?:function\s+)?` ARM WAS UNGRADED (#15023 review round 23, P3/B
+        — MEASURED: reverting it left the suite green).
+
+        Bash accepts `name() {`, `name () {`, `name(){`, `function name {` and
+        `function name() {`. `_bash_fn_char_span`/`_bash_fn_line_span` locate the step's
+        helper through this one pattern, so a respelling the pattern refuses raises "the step
+        defines no `resolve_ledger() {`" — a loud but measurably FALSE diagnosis, and a false
+        BLOCK on a semantics-free edit. Graded here so the tolerance cannot regress silently.
+        """
+        for opener in ("resolve_ledger() {", "resolve_ledger () {", "resolve_ledger(){",
+                       "function resolve_ledger {", "function resolve_ledger() {"):
+            text = f"{opener}\n  bash .github/scripts/auto-file-issue.sh resolve --title t\n}}\n"
+            _s, _e = _bash_fn_char_span(text, "resolve_ledger")
+            assert 0 <= _s < _e <= len(text), (
+                f"a legal function-definition spelling was not located: {opener!r} -> "
+                f"({_s}, {_e}) of {len(text)}")
+            assert text[_s:_e].rstrip().endswith("}"), (
+                f"the derived definition span does not reach the closing brace: {opener!r} "
+                f"-> {text[_s:_e]!r}")
+        # …the negative control: a bare mention that only LOOKS like a definition is not one.
+        for bare in ("resolve_ledger value", "echo resolve_ledger()", "if resolve_ledger"):
+            with pytest.raises((AssertionError, StopIteration, ValueError, KeyError)):
+                _bash_fn_char_span(bare, "resolve_ledger")
+
+    def test_a_nameref_is_dereferenced_not_bound_to_the_literal_target_name(self):
+        r"""⛔ A NAMEREF BOUND TO THE WRONG VALUE IS WORSE THAN AN UNDECIDED ONE.
+        (#15023 review round 23, P2/A — MEASURED.)
+
+        `declare -n ref=v` fell through `_ASSIGNMENT_RE`'s PLAIN-assignment alternative,
+        which bound `ref` to the literal text `v` — so `$ref` folded to `v` (not `resolve`)
+        and the scan produced a CONFIDENT GREEN while bash dereferenced the nameref and
+        handed the substrate `resolve`. The `local -n` spelling inside a helper was live the
+        same way:
+
+            v=resolve; declare -n ref=v
+            bash .github/scripts/auto-file-issue.sh "$ref" --title t     -> GREEN / bash: resolve
+
+            book() {{ local -n r=v; bash … "$r" --title t; }}
+            v=resolve; book || true                                      -> GREEN / bash: resolve
+
+        MEASURED both directions: name2/`value2` (the pre-fix arm) → `outside == []`; the
+        nameref arm → the call is an entry point. The negative control below keeps the fix
+        from manufacturing a false BLOCK: a nameref to a NON-resolve value must stay GREEN.
+        """
+        script = _script()
+        for decl in ("declare -n ref_p=v", "local -n ref_p=v", "typeset -n ref_p=v"):
+            mutant = (script + "\n" + "v=resolve; " + decl + "\n"
+                      + 'bash .github/scripts/auto-file-issue.sh "$ref_p" --title t\n')
+            _, outside = _ledger_resolve_scan(mutant)
+            assert outside, (
+                "a NAMEREF to a `resolve` value was read as the literal target NAME, so "
+                "the scan produced a decided WRONG value and certified GREEN while bash "
+                f"dereferenced it: {decl!r}. Got: {outside!r}")
+        # …and the fix does not over-block: a nameref to a value that is NOT `resolve` is
+        # still an ordinary `file` call, which is not a ledger resolve.
+        for safe in ("file", "fileresolve"):
+            mutant = (script + "\n" + f"w={safe}; declare -n ref_s=w\n"
+                      + 'bash .github/scripts/auto-file-issue.sh "$ref_s" --title t\n')
+            _, outside = _ledger_resolve_scan(mutant)
+            assert outside == [], (
+                "a nameref to a NON-resolve value was red — the nameref arm is "
+                f"manufacturing a false BLOCK: {safe!r} -> {outside!r}")
+        # …and a nameref whose TARGET is unbound stays undecided (GREEN), not a wrong value:
+        # bash aborts under the step's `set -u`, so there is nothing to red.
+        mutant = (script + "\ndeclare -n ref_u=v_unset_xyz\n"
+                  + 'bash .github/scripts/auto-file-issue.sh "$ref_u" --title t\n')
+        _, outside = _ledger_resolve_scan(mutant)
+        assert outside == [], (
+            "a nameref to an UNBOUND target was red — bash never reaches the call under "
+            f"`set -u`, so this is a false BLOCK: {outside!r}")
 
     def test_a_hoisted_helper_that_resolves_THROUGH_A_BINDING_is_refused(self):
         """⛔ `_any_ledger_resolve_in_order` IS THE ONE DECIDER WHOSE OWN BODY WAS UNGRADED
