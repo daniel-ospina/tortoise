@@ -821,7 +821,8 @@ class TestCandidatesAreAnchoredOnIdentity:
         """
         batch = _batch(first, second, entities=(e_first, e_second))
         ents = [{"name": name, "kind": kind}
-                for names, kind in zip((e_first, e_second), kinds) for name in names]
+                for names, kind in zip((e_first, e_second), kinds, strict=True)
+                for name in names]
         verdicts, _stats = triage_pairs(
             nand_candidates(batch, ents, constraints=[CAPACITY]),
             constraints=[CAPACITY])
@@ -947,6 +948,66 @@ class TestCandidatesAreAnchoredOnIdentity:
             assert verdict is not None and verdict.kind == "capacity", (
                 f"a genuine capacity conflict must not depend on how the kind is spelled: "
                 f"kinds_b={{{spelling!r}}} gave {verdict.kind if verdict else None}")
+
+    def test_only_the_demand_the_arithmetic_consumes_must_name_the_pool(self) -> None:
+        """⛔ REQUIRING EVERY DEMAND-CARRYING SIDE SILENCED A REAL CONFLICT (#14978 review
+        cycle 3, P2 — MEASURED).
+
+        When one side states the ceiling AND carries its own demand, the arithmetic
+        consumes only the OTHER side's demand (`cap_a and not cap_b` reads `dem_b`
+        alone). An `all(...)` over every demand-carrying side therefore demanded pool
+        evidence from a side whose demand is never read:
+
+          "Our enterprise plan holds 20 seats and serves 25 people."
+          + "The Acme licence period starts in 2026 and 30 people are covered."
+
+        decided `30 > 20` before the gate and went `held` after the `all(...)` cut — a
+        genuine conflict recorded nowhere, feeding `held_pairs` and the cross-arm veto.
+        The gate now reads the SAME `cap_a`/`cap_b`/`dem_a`/`dem_b` the arithmetic does,
+        so it cannot drift from it. The fabrication below must stay refused: narrowing to
+        `any` instead re-opens it (measured: `30 > 20` written under `any`).
+        """
+        genuine = self._capacity_writes(
+            "Our enterprise plan holds 20 seats and serves 25 people.",
+            ("Acme Enterprise Plan", "Acme"),
+            "The Acme licence period starts in 2026 and 30 people are covered.",
+            ("Acme",), ("dev:licence", "organization"))
+        assert len(genuine) == 1, (
+            "30 people against a 20-seat ceiling IS the declared conflict, even though "
+            "the ceiling side also carries a demand the arithmetic never reads; got "
+            f"{[v.get('verdict') for v in genuine]}")
+
+        fabrication = self._capacity_writes(
+            "The Acme licence permits 20 seats and we hired 25 people.",
+            ("Acme Licence", "Acme"),
+            "Acme hired 30 people.", ("Acme",), ("dev:licence", "organization"))
+        assert fabrication == [], (
+            "the unconsumed-demand narrowing must not become an `any`: an unrelated "
+            "headcount must still be refused")
+
+    def test_a_generator_of_subjects_is_not_consumed_by_the_first_constraint(self) -> None:
+        """⛔ `Iterable[str]` LETS A CALLER PASS A GENERATOR, AND IT WAS CONSUMED ONCE
+        (#14978 review cycle 3, P2 — MEASURED).
+
+        Each declared spec re-read the SAME iterable, so the second constraint's gate saw
+        a spent generator — read as "no shared evidence" — and decided against a pair the
+        first had refused. Measured: `subjects=(s for s in ("acme",))` with two capacity
+        specs returned `incompatible_under_constraint` where `subjects=["acme"]` returned
+        `None`. `check_pair` materialises it once now, so both forms must agree.
+        """
+        loose = ConstraintSpec(id="loose", kind="capacity", on="dev:licence",
+                               bound=1000, unit="seat",
+                               capacity_by_unit={"seat": "person"})
+        rows = dict(a="The Acme licence permits 20 seats.",
+                    b="Acme hired 25 people in 2025.",
+                    constraints=[loose, CAPACITY], kinds_a={"dev:licence"},
+                    kinds_b={"organization"})
+        as_generator = check_pair(subjects=(s for s in ("acme",)), **rows)
+        as_list = check_pair(subjects=["acme"], **rows)
+        assert as_generator is None and as_list is None, (
+            "a spent generator must not change the verdict: the pair shares only the "
+            f"company, so both forms must abstain; got generator={as_generator} "
+            f"list={as_list}")
 
     def test_a_capacity_rows_unit_anchors_a_scope(self) -> None:
         """`capacity` is one of the two kinds this engine COMPUTES, so its unit must
