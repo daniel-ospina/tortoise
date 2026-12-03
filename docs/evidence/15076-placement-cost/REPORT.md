@@ -107,8 +107,8 @@ first design got wrong.
 | **hoist-only variant** (synced id list, positional moves kept) | **4 red at the pre-review head:** positional count **1 393** ≠ 0 (the intended discriminator), 30 000-chain timing **24.2 s**, plus the two helper-dependent pins that shape does not have. ⛔ **Not re-executed since**, and the arithmetic has moved: the round-2 round added a THIRD helper-dependent pin (`_relabel_tags` list-order), which this shape also lacks, so this row would be **5 red** — stated as the row's own arithmetic, not as a measurement. ⛔ The `_row_id` count pin is **GREEN** on it (100 ≤ 300) — measured, and exactly why the c_call bound was added. |
 | **array-order relabel** (`for i in range(len(tag))`, not `nxt` from `head`) | **2 red** after the code-review round: the new `_relabel_tags` list-order unit pin and the fan-in key-uniqueness pin (the relabel leaves duplicate keys once `head` has moved). Before that round it red **none** — see §5. |
 | **truncation** (`int(page_limit) - 1` instead of `ceil`) | **1 red:** the real-valued `page_limit` pin (`2.5` serves positions 0..2, so the edge is 2, not 1). |
-| **`±inf` normalised instead of answered** (`ceil` applied to every real — what this branch's round-2 head shipped) | **1 red:** the infinite-`page_limit` pin. The exact regression the round-3 review measured against `origin/main`: the shipped guard served the whole page for `inf` and nothing for `-inf`, while `math.ceil(inf)` raises `OverflowError`. |
-| **tail branch deleted, successor LAST** | reds the fan-in key pin — this arm did not exist before the code-review round (the mid-page fixture never reached the tail branch at all: 0 of 101 `_tag_between` calls). |
+| **`±inf` normalised instead of answered** (`ceil` applied to every real — what this branch's round-2 head shipped) | **1 red:** the non-finite-`page_limit` pin. The exact regression the round-3 review measured against `origin/main`: the shipped guard served the whole page for `inf` and nothing for `-inf`, while `math.ceil(inf)` raises `OverflowError`. |
+| **tail branch deleted, successor LAST** | reds the fan-in fixture, but by **CRASH** (the exhausted retry trips the fail-closed `RuntimeError: tag gap exhausted after relabel`), **not** by the key-uniqueness assertion beside it — and the literal `tag[-1]` mutant is caught by the PRE-EXISTING unit pin alone (measured: 1 failed / 24 passed, the failure being the unit pin; the fan-in test passes on it). This arm did not exist before the code-review round (the mid-page fixture never reached the tail branch at all: 0 of 101 `_tag_between` calls), so what it adds is the reachability proof, stated in #15109 review P2. |
 
 ## 5. What the code-review round found (all applied, all re-measured)
 
@@ -125,11 +125,14 @@ first design got wrong.
    tail branch WAS entered — measured: the tail mutant now reds it.
 3. **P2 — a real-valued `page_limit` raised** `TypeError: list indices must be integers or slices, not
    float` where the shipped loop answered: `edge = page_limit - 1` was used as an index, while the
-   shipped guard compared a POSITION against it (`there >= page_limit`) and accepted any real. The route
-   is the IN-PROCESS one, not JSON-RPC — `tortoise_recall` annotates `limit: int | None` and
-   `FunctionTool.from_function` validates with pydantic, which coerces `2.0` to `2` and refuses `2.5`
-   (`int_from_float`); it is `_recall_state(limit=…)`, whose only gate is the `1 … 10000` range check
-   (that admits `2.5`), or a direct `StateRanker.rerank(page_limit=…)` caller. Fixed with
+   shipped guard compared a POSITION against it (`there >= page_limit`) and accepted any real.
+   ⚠️ **The reachability this bullet first claimed was WRONG, and #15109's review caught it:** the MCP
+   door does NOT pass a real through — `tortoise_recall` declares `limit: int | None` and pydantic
+   coerces `2.0 → 2` while REJECTING `2.5`/`inf`/`nan` (measured, pydantic 2.13.4). The in-process
+   door is not a working end-to-end route for a real either: `_recall_state(limit=2.5)` now REFUSES a
+   non-integral limit in `_whole_limit` (item 4 — before that it cut the page with a float slice ~30
+   lines later). So the real that reached here was a DIRECT Python call to `rerank(page_limit=2.0)`.
+   Fixed with
    `last_served = math.ceil(page_limit) - 1`, and the
    "whole page served" arm now compares the CEILING against `n` (leaving `edge` at `n - 1` lets the
    pop-step walk it to `-1` and alias `tag[-1]`). Pinned against the shipped body for
@@ -145,16 +148,25 @@ first design got wrong.
    is refused rather than truncated (`limit=2.5` asks for two-and-a-half rows and no rounding of it is
    that page). Pinned by `tests/test_recall_state.py::test_a_float_limit_serves_its_page_at_the_recall_state_door`
    — measured to red with the door normalisation removed.
-5. **P2 — that fix then narrowed `±inf`, a real the shipped guard ANSWERED** (round 3). `math.ceil(inf)`
-   raises `OverflowError` where `main` served all of `inf` (`inf >= n` → no page cut) and none of
-   `-inf` (`-inf <= 0` → nothing served), so the hunk that exists to accept any real regressed two of
-   them. `isinf` is now answered explicitly before the ceiling, and
-   `test_an_infinite_page_limit_is_served_like_the_shipped_guard` pins both arms against the shipped
-   body — measured **1 red** when the arm is removed. `nan` is unordered and is REFUSED before and
-   after: `origin/main` raised `TypeError` (`tag[nan]`), this branch raises `ValueError`. That is a
-   deliberate deviation from the pre-#15076 shipped body (the test file's reference), whose SINGLE
-   `there >= page_limit` guard falls through for `nan` and serves the whole page, identically to
-   `page_limit=None` (measured) — an accident of an unordered comparison, not a meaning anyone pinned.
+5. **Correction (#15109 review F1) — the non-finite claim was half wrong, and `±inf` is now FIXED,
+   not merely recorded.** The earlier text said `main` *"already raises `TypeError` for those inputs,
+   so this PR changes no behaviour there"*. That is true for `NaN` and **false for `±inf`**: on
+   `main`, `page_limit >= n` is `True` for `+inf`, so `edge = None` and the whole page was served; after
+   the `ceil` change `math.ceil(inf)` raises `OverflowError` — a REGRESSION, not a wash. It is not
+   reachable through a product door (`inf > 10000` fails the `limit` gate, so no door sends it) and
+   `StateRanker` is not on the approved surface, but the placement is a cheap place to keep `main`'s
+   answer, so it is fixed rather than deferred:
+   `elif not math.isfinite(page_limit): edge = -2 if page_limit < 0 else None` — one expression
+   that reproduces the shipped guard for all three (`nan < 0` is False, so `nan` serves the whole
+   page, which is what `there >= nan` did). Pinned by
+   `test_a_non_finite_page_limit_answers_where_ceil_would_raise`, measured to red when the branch is
+   removed. `NaN` also fails the new `is_integer` test at the door, so it is refused there with a
+   `ValueError` naming the door — not the `TypeError` from the old index use.
+   ⚠️ An earlier revision of this section REFUSED `nan` and called that a deliberate deviation from
+   the reference body, which serves the whole page for it (measured: `_reference_placement(page_limit=nan)`
+   returns the same order as `page_limit=None`). That deviation is withdrawn rather than kept: the
+   answer `main` and the reference both give is pinned instead, so no behaviour here is asserted that
+   `main` did not have.
 
 Two false-PASS shapes were found and closed **during** PROVE, not assumed:
 

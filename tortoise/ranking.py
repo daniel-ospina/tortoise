@@ -970,43 +970,39 @@ def _superseded_below_successor(ann: list[dict], *,
     tag = [i * _TAG_SPACE for i in range(n)]
     if page_limit is None:
         edge = None          # no page is being cut: the guard never fires
+    elif not math.isfinite(page_limit):
+        # ⛔ NON-FINITE FIRST — `math.ceil` RAISES on both infinities, and main
+        # ANSWERED for them: the shipped guard is `there >= page_limit` against an
+        # int position, so `inf` never skips (whole page served ⇒ `None`) and
+        # `-inf` always skips (nothing served ⇒ `-2`). For `nan` every comparison
+        # is False, so the shipped guard skipped nothing either ⇒ `None`. Raising
+        # here instead would be a REGRESSION against main for `±inf`, which the
+        # #15109 review MEASURED (P2). `nan < 0` is False, which is what lets one
+        # expression cover all three.
+        edge = -2 if page_limit < 0 else None
     else:
-        # ⛔ ``ceil``, and the comparison is on the CEILING: ``page_limit`` may
-        # be a FLOAT. Not from the MCP door — ``tortoise_recall`` annotates
+        # ⛔ ``ceil``, and the comparison is on the CEILING: ``page_limit`` may be a
+        # FLOAT. ⚠️ REACHABILITY, no wider than measured: the MCP door CANNOT
+        # deliver a fractional one — ``tortoise_recall`` declares
         # ``limit: int | None`` and ``FunctionTool.from_function`` validates with
-        # pydantic, which coerces ``2.0`` to ``2`` and REFUSES ``2.5``
-        # (``int_from_float``). It is an IN-PROCESS caller: ``_recall_state``
-        # annotates ``limit: int`` but its only gate is the ``1 … 10000`` range
-        # check (``sdk.py``), which admits ``2.5``, and ``StateRanker.rerank``
-        # takes ``page_limit`` from it. The shipped guard compared a POSITION
-        # against the limit, so for ``2.5`` the last SERVED position is 2 — not 1
-        # (truncation) and not the row at 2.5 (an index). And when the ceiling
-        # reaches ``n`` the whole page is served, which is ``None``: leaving
-        # ``edge`` at ``n - 1`` there lets the pop-step advance it to ``-1`` and
-        # silently alias ``tag[-1]``.
-        # ⛔ ``±inf`` IS a real the shipped guard answered, so it must not raise
-        # here: ``inf >= n`` served the whole page and ``-inf <= 0`` served none.
-        # ``math.ceil(inf)`` raises ``OverflowError``, a same-hunk regression the
-        # round-2 review measured against ``origin/main``; it is pinned by
-        # ``test_an_infinite_page_limit_is_served_like_the_shipped_guard``.
-        # ``nan`` is NOT ordered against ``n``. On ``origin/main`` (post-#15076) it
-        # fell through both arms and was used as an index (``TypeError`` from
-        # ``tag[nan]``); here ``math.ceil(nan)`` raises ``ValueError`` — so it is
-        # refused either way. ⚠️ That is a DEVIATION from the pre-#15076 shipped
-        # body (this repo's test reference), whose SINGLE ``there >= page_limit``
-        # guard falls through for ``nan`` and therefore serves the whole page — an
-        # accident of an unordered comparison, not an answer. Deliberately not
-        # reproduced: an unordered limit is refused, not given a meaning.
-        if math.isinf(page_limit):
-            edge = None if page_limit > 0 else -2
+        # pydantic, which coerces ``2.0 → 2`` and REFUSES ``2.5``/``inf``/``nan``
+        # (``int_from_float``) — so the real that reaches here is an IN-PROCESS
+        # caller: a DIRECT ``StateRanker.rerank(page_limit=2.0)``, or
+        # ``_recall_state(limit=…)``, whose own gate is the ``1 … 10000`` range
+        # check (``sdk.py``) and which admits ``2.5``. ``main`` raised a
+        # ``TypeError`` (float list index) from that call until this change. The
+        # shipped guard compared a POSITION against the limit, so for ``2.5`` the
+        # last SERVED position is 2 — not 1 (truncation) and not the row at 2.5 (an
+        # index). And when the ceiling reaches ``n`` the whole page is served,
+        # which is ``None``: leaving ``edge`` at ``n - 1`` there lets the pop-step
+        # advance it to ``-1`` and silently alias ``tag[-1]``.
+        last_served = math.ceil(page_limit) - 1
+        if last_served < 0:
+            edge = -2        # nothing served: the guard always fires
+        elif last_served >= n - 1:
+            edge = None      # the last row is served: no page is being cut
         else:
-            last_served = math.ceil(page_limit) - 1
-            if last_served < 0:
-                edge = -2    # nothing served: the guard always fires
-            elif last_served >= n - 1:
-                edge = None  # the last row is served: no page is being cut
-            else:
-                edge = last_served
+            edge = last_served
     for depth in sorted(by_depth):
         for k in by_depth[depth]:
             s = where[succ_of[k]]
