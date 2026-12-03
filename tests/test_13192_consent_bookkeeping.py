@@ -376,7 +376,22 @@ _FI_CLOSER_TAIL_RE = re.compile(r"\s*(?:;.*)?$")
 #: by the span reader AND the else-branch walk — that is the whole point: round 23 aligned
 #: their END-OF-LINE accounting and both still counted ARGUMENT `fi`s, which is what round 24
 #: measured.
-_CMD_POSITION_RE = re.compile(r"(?:^|[;|&({]|\bthen\b|\bdo\b|\belse\b)\s*$")
+#: ⛔ `then` AND `do` ARE **NOT** IN THIS SET, AND `else` IS (#15023 review round 25, P1/A —
+#: MEASURED). An opener immediately followed by a real closer is UNGRAMMATICAL bash, so those
+#: two members could only ever match an ARGUMENT:
+#:
+#:     bash -c 'if true; then fi; fi'   -> rc 2, syntax error near unexpected token `fi'
+#:     bash -c 'if true; do fi; fi'     -> rc 2, likewise
+#:
+#: Accepting them made `echo then fi; else …` read its ARGUMENT `fi` as a closer, which gave
+#: `_d_pre = 0` instead of 1, so the guard's `else` was never located and a resolve in the
+#: guard's NEGATIVE branch was classified INSIDE — the #2140 hazard, on a line `bash -n`
+#: accepts (rc 0) and which really closes the ledger (`STUB GOT: resolve --title t`). Same for
+#: `echo do fi; else` and `printf '%s' then fi; else`.
+#:
+#: `else` stays because `else fi` IS grammatical (an empty `else` branch) — MEASURED. Dropping
+#: `then`/`do` leaves the suite green and turns all three arguments RED.
+_CMD_POSITION_RE = re.compile(r"(?:^|[;|&({]|\belse\b)\s*$")
 
 
 def _fi_closes(code: str, m: re.Match[str]) -> bool:
@@ -1018,8 +1033,19 @@ _ASSIGNMENT_RE = re.compile(
     #
     #     v=resolve; declare -n ref=v
     #     bash …/auto-file-issue.sh "$ref" --title t     ->  GREEN, bash ARG1=[resolve]
+    #
+    # ⛔ THE **IN-A-HELPER** SPELLING IS **NOT** CLOSED BY THIS ARM, and an earlier cut of this
+    # comment said it was (#15023 review round 25, P1/A — MEASURED):
+    #
     #     book() { local -n r=v; bash … "$r" --title t; }; v=resolve; book
-    #                                                   ->  GREEN, bash ARG1=[resolve]
+    #         ->  still GREEN, bash ARG1=[resolve]
+    #
+    # `_any_ledger_resolve_in_order` builds a FRESH EMPTY `env` for a definition's body, so a
+    # helper whose `local -n` target is bound at the CALL SITE is the already-declared
+    # "a helper that … reads a step-level binding" residual — closing it means threading the
+    # caller's arguments and environment into the body, a scope increase this lexical scan
+    # declines. Declared, not implied covered; the row below grades the TOP-LEVEL spellings
+    # only, and must not be read as covering this one.
     #
     # ⛔ THE ARM'S POSITION HAS NO EFFECT, AND ROUND 23 CLAIMED IT DID (#15023 review round 24,
     # P3/B — MEASURED: BOTH orderings of `nref`/`name2` capture `{'nref': 'ref_p',
@@ -2994,8 +3020,10 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         # INSIDE again (MEASURED: real pin PASSED, `bash -n` rc=0 on the mutant).
         #
         # So: blank `#` comments and quoted spans with `_bash_code_text`, count `if`/`fi` PER
-        # LINE with the same `_IF_OPENER_RE`/`_FI_CLOSER_TAIL_RE` the span reader uses (a
-        # balanced one-liner is therefore neutral), and match `else`/`elif` as a RESERVED
+        # LINE with the same `_IF_OPENER_RE` and the same `_fi_closes` CLOSER PREDICATE the
+        # span reader uses (a balanced one-liner is therefore neutral, and an ARGUMENT `fi`
+        # closes nothing in either reader — #15023 review rounds 24 and 25), and match
+        # `else`/`elif` as a RESERVED
         # WORD at ANY column — requiring whitespace or `;` after it, so a `case` arm spelled
         # `else)` is a pattern and not the guard's branch (that shape was MEASURED as a false
         # BLOCK under the column-0 rule).
@@ -8122,6 +8150,17 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         # reds if either site regresses.
         ["  : fi; else"],
         ["  : fx; else"],
+        # ⛔ AND THE SAME ARGUMENT-`fi` HOLES ONCE MORE, THROUGH THE `then`/`do` MEMBERS OF
+        # THE COMMAND-POSITION SET (#15023 review round 25, P1/A — MEASURED). An opener
+        # immediately before a real closer is UNGRAMMATICAL (`bash -c 'if true; then fi; fi'`
+        # -> rc 2), so accepting `then`/`do` as separators could only ever match an ARGUMENT:
+        # `echo then fi; else …` and `echo do fi; else …` read the argument `fi` as a closer,
+        # `_d_pre` came back 0 instead of 1, the guard's `else` was never located, and the
+        # pin certified GREEN while bash closed the ledger (`STUB GOT: resolve --title t`).
+        # These rows red if either member is put back.
+        ["  echo then fi; else"],
+        ["  echo do fi; else"],
+        ["  printf '%s' then fi; else"],
     ])
     def test_every_spelling_of_the_guards_OWN_branch_is_refused(
             self, branch, tmp_path, monkeypatch):
@@ -8189,6 +8228,37 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             assert outside == [], (
                 "a legal `if …; then <cmd> fi; fi` arm line made the scan red a correct "
                 f"artifact — a false BLOCK with a false diagnosis: {harmless!r} -> {outside!r}")
+
+    def test_a_case_pattern_fi_is_not_a_closer_so_the_tail_half_is_graded(self):
+        r"""⛔ THE **TAIL** HALF OF `_fi_closes` WAS UNGRADED, AND IT IS LOAD-BEARING FOR THE
+        A DIRECTION (#15023 review round 25, P2/A — MEASURED).
+
+        `_fi_closes` is a conjunction: the token must be in COMMAND POSITION **and** carry an
+        attributably empty tail (`_FI_CLOSER_TAIL_RE`). Round 24 graded the command-position
+        half at all three sites and never the tail half — neutering the tail conjunct left the
+        suite at `147 passed`, and under that mutated predicate this artifact reads GREEN:
+
+            case x in a|fi) :;; esac; else bash …/auto-file-issue.sh resolve --title t
+
+        `bash -n` accepts it (rc 0) and it really closes the ledger (`STUB GOT: resolve
+        --title t` on the RED path). `fi)` here is a `case` PATTERN, not a closer — the file's
+        own comment at `_FI_CLOSER_TAIL_RE` says so, and nothing graded it.
+
+        MEASURED both directions: shipped → the line is OUTSIDE the arm (RED); tail conjunct
+        removed → `outside == []` and the pin certifies GREEN.
+        """
+        lines = _script().splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        for pattern in ("case x in a|fi) :;; esac", "case x in fi) :;; esac",
+                        "case x in *fi) :;; esac"):
+            arm_line = (f"{pattern}; else "
+                        "bash .github/scripts/auto-file-issue.sh resolve --title t")
+            mutant = [*lines[:_end], "  " + arm_line, *lines[_end:]]
+            _, outside = _ledger_resolve_scan("\n".join(mutant))
+            assert outside, (
+                "a `case` PATTERN spelled `fi` was read as a closer, so the guard's `else` "
+                "sharing its line was classified INSIDE and a resolve that runs on a RED "
+                f"reading was certified GREEN: {arm_line!r}. Got: {outside!r}")
 
     def test_the_bare_word_eli_is_not_a_branch(self):
         """⛔ `e(?:lse|li(?:f)?)` SPELLED `elif` AS `e`+`lif`, SO `li` ALONE MATCHED (#15023
@@ -8390,18 +8460,20 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         `declare -n ref=v` fell through `_ASSIGNMENT_RE`'s PLAIN-assignment alternative,
         which bound `ref` to the literal text `v` — so `$ref` folded to `v` (not `resolve`)
         and the scan produced a CONFIDENT GREEN while bash dereferenced the nameref and
-        handed the substrate `resolve`. The `local -n` spelling inside a helper was live the
-        same way:
+        handed the substrate `resolve`:
 
             v=resolve; declare -n ref=v
             bash .github/scripts/auto-file-issue.sh "$ref" --title t     -> GREEN / bash: resolve
 
-            book() {{ local -n r=v; bash … "$r" --title t; }}
-            v=resolve; book || true                                      -> GREEN / bash: resolve
-
         MEASURED both directions: name2/`value2` (the pre-fix arm) → `outside == []`; the
         nameref arm → the call is an entry point. The negative control below keeps the fix
         from manufacturing a false BLOCK: a nameref to a NON-resolve value must stay GREEN.
+
+        ⛔ THIS ROW GRADES THE **TOP-LEVEL** SPELLINGS ONLY. The in-a-helper form
+        (`book() {{ local -n r=v; … }}; v=resolve; book`) is STILL GREEN and is the declared
+        "a helper that … reads a step-level binding" residual — an earlier cut of this
+        docstring printed that shape as one of the two measurements this fix addresses, which
+        asserted a closure the arm does not provide (#15023 review round 25, P1/A — MEASURED).
         """
         script = _script()
         for decl in ("declare -n ref_p=v", "local -n ref_p=v", "typeset -n ref_p=v"):
@@ -8442,6 +8514,22 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             assert outside == [], (
                 "a nameref to a NON-resolve value was red — the nameref arm is "
                 f"manufacturing a false BLOCK: {safe!r} -> {outside!r}")
+        # ⛔ THE DECLARED HOLE, PINNED GREEN ON PURPOSE (#15023 review round 25, P1/A —
+        # MEASURED). A helper whose `local -n` target is bound at the CALL SITE is the
+        # already-declared "a helper that … reads a step-level binding" residual, because
+        # `_any_ledger_resolve_in_order` builds a FRESH EMPTY env for a definition's body.
+        # It is pinned GREEN so the declaration is honest in BOTH directions: if a later
+        # round closes it, THIS row reds and the declaration moves with the code — which is
+        # the only way a declared gap stops being a claim with nothing behind it.
+        _helper_nameref = (
+            'book() { local -n r=v; '
+            'bash .github/scripts/auto-file-issue.sh "$r" --title t; }\n'
+            'v=resolve; book')
+        _, _hn_outside = _ledger_resolve_scan(script + "\n" + _helper_nameref + "\n")
+        assert _hn_outside == [], (
+            "the IN-A-HELPER nameref shape is declared OPEN (a helper reading a step-level "
+            "binding) and was pinned GREEN — it is now caught, so DELETE that declaration "
+            f"rather than leaving a gap the code no longer has: {_hn_outside!r}")
         # …and a nameref whose TARGET is unbound stays undecided (GREEN), not a wrong value:
         # bash aborts under the step's `set -u`, so there is nothing to red.
         mutant = (script + "\ndeclare -n ref_u=v_unset_xyz\n"
