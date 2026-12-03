@@ -15909,6 +15909,19 @@ def _fullscreen_rule_members(text: str, pseudo: str,
     The specificity is the STRONGEST member naming this spelling: when two
     members of one rule both apply, the more specific one is the one whose value
     a browser uses.
+
+    ⛔ A RULE THAT NAMES NO SPELLING STILL APPLIES IN FULLSCREEN (#15049 review
+    cycle 4, finding 1, measured). The question is not "does a fullscreen rule
+    say `contain`?" but "what does the video resolve to IN the fullscreen
+    state", and `.video .frame video { object-fit: cover }` is a candidate
+    there too. Leaving state-inert rules out made the guard blind to a
+    fullscreen rule that LOSES the cascade: rewriting the shipped rule as
+    `video:fullscreen` — `(0,1,1)`, which the class then blessed as a green
+    control — loses to `.video .frame video` `(0,2,1)`, so a browser keeps
+    `cover` and centre-crops 64.8% of the frame while all four rows passed.
+
+    A member that names a spelling ONLY inside `:not(…)` is not state-inert
+    either: `#video:not(:fullscreen)` does not apply in fullscreen at all.
     """
     out: list[tuple[int, tuple[int, int, int], str, str | None]] = []
     for index, (prelude, body, blocked_by) in enumerate(_hero_video_rules(text)):
@@ -15919,7 +15932,14 @@ def _fullscreen_rule_members(text: str, pseudo: str,
                   if pseudo.lower() in _negations_blanked(m).lower()]
         # ...and only on a member that selects the hero video.
         naming = [m for m in naming if _targets_hero_video(m)]
-        if not naming:
+        # State-inert: names NEITHER spelling, so it applies in fullscreen too
+        # and must be ranked against the fullscreen-scoped rules.
+        inert = [m for m in members
+                 if not any(p.lower() in m.lower()
+                            for p in FULLSCREEN_PSEUDO_CLASSES)
+                 and _targets_hero_video(m)]
+        candidates = naming + inert
+        if not candidates:
             continue
         parseable = [_forgiving_selectors_blanked(m).lower() for m in members]
         if any(
@@ -15931,9 +15951,34 @@ def _fullscreen_rule_members(text: str, pseudo: str,
             continue
         specificity = max(
             (_fullscreen_specificity(member) or _MOST_SPECIFIC)
-            for member in naming)
+            for member in candidates)
         out.append((index, specificity, body, blocked_by))
     return out
+
+
+def _winning_fullscreen_decl_ranked(
+        text: str, pseudo: str, prop: str,
+) -> tuple[tuple[int, tuple[int, int, int], int], str, str | None] | None:
+    """`(rank, value, blocked_by)` for the winning `prop`, `!important` stripped.
+
+    The rank is exposed so a caller can compare two DECLARATIONS of the same
+    CSS longhand against each other — `background` and `background-color` are
+    not two independent properties, they both set the bar's colour (CSS Cascade
+    5 §3, "Shorthand Properties"), so they must be ranked TOGETHER rather than
+    short-circuited in a fixed order.
+    """
+    winner: tuple[tuple[int, tuple[int, int, int], int], str, str | None] | None = None
+    for index, specificity, body, blocked_by in _fullscreen_rule_members(
+            text, pseudo):
+        raw = _effective_decl(body, prop)
+        if raw is None:
+            continue
+        important = bool(re.search(r"!\s*important\s*$", raw, re.IGNORECASE))
+        value = re.sub(r"\s*!\s*important\s*$", "", raw, flags=re.IGNORECASE).strip()
+        rank = (1 if important else 0, specificity, index)
+        if winner is None or rank > winner[0]:
+            winner = (rank, value, blocked_by)
+    return winner
 
 
 def _winning_fullscreen_decl(text: str, pseudo: str, prop: str,
@@ -15963,17 +16008,7 @@ def _winning_fullscreen_decl(text: str, pseudo: str, prop: str,
     is REPORTED (`blocked_by`) rather than resolved — the caller asserts it is
     base scope, because the crop is not viewport- or support-conditional.
     """
-    winner: tuple[tuple[int, tuple[int, int, int], int], str, str | None] | None = None
-    for index, specificity, body, blocked_by in _fullscreen_rule_members(
-            text, pseudo):
-        raw = _effective_decl(body, prop)
-        if raw is None:
-            continue
-        important = bool(re.search(r"!\s*important\s*$", raw, re.IGNORECASE))
-        value = re.sub(r"\s*!\s*important\s*$", "", raw, flags=re.IGNORECASE).strip()
-        rank = (1 if important else 0, specificity, index)
-        if winner is None or rank > winner[0]:
-            winner = (rank, value, blocked_by)
+    winner = _winning_fullscreen_decl_ranked(text, pseudo, prop)
     return None if winner is None else (winner[1], winner[2])
 
 
@@ -15991,30 +16026,72 @@ def _is_black_colour(value: str | None) -> bool:
     A longer value may carry the colour among shorthand components
     (`background: #000 url(…) no-repeat`), so the colour token is searched for
     with boundaries rather than compared as the whole value. `#000000` must not
-    match inside `#000000ff`, and `black` must not match inside `blacklist`.
+    match inside `#00000080`, and `black` must not match inside `blacklist`.
+
+    ⛔ OPAQUE IS THE QUESTION, NOT THE SPELLING (#15049 review cycle 4, finding
+    3, measured). `#000000ff`, `#000f` (the 4-digit form), `rgb(0% 0% 0%)` and
+    `hsl(0 0% 0%)` are each exactly `#000` (CSS Color 4 §5.2 for the 8-digit
+    alpha pair, §4.1.1 for percentage components), and the first draft rejected
+    all four — false-RED with a message asserting the colour "is not black".
+    The SEMI-transparent forms (`#00000080`, `#0008`) are NOT black bars: they
+    let the page behind through, so they stay rejected.
     """
     if not value:
         return False
     return bool(re.search(
-        r"(?<![\w#-])(?:#000|#000000|black"
-        r"|rgba?\(\s*0(?:\s*,\s*0){2}(?:\s*,\s*(?:1|1\.0|100%))?\s*\)"
-        r"|rgba?\(\s*0\s+0\s+0(?:\s*/\s*(?:1|1\.0|100%))?\s*\))(?![\w-])",
+        # hex: 3/4/6/8 digits, the alpha digits opaque only
+        r"(?<![\w#-])(?:#000f{0,2}|#000000f{0,2})(?![\w-])"
+        # keywords
+        r"|(?<![\w-])black(?![\w-])"
+        # rgb()/rgba(), comma or space syntax, integer or percentage channels
+        r"|rgba?\(\s*(?:0|0%)(?:\s*,\s*|\s+)(?:0|0%)(?:\s*,\s*|\s+)"
+        r"(?:0|0%)(?:\s*[,/]\s*(?:1|1\.0|100%))?\s*\)"
+        # hsl()/hsla(): zero hue, saturation and lightness at 0%
+        r"|hsla?\(\s*0(?:deg)?(?:\s*,\s*|\s+)(?:0|0%)(?:\s*,\s*|\s+)"
+        r"(?:0|0%)(?:\s*[,/]\s*(?:1|1\.0|100%))?\s*\)",
         value, re.IGNORECASE))
+
+#: Any colour-looking token, used to tell a `background` shorthand that SETS a
+#: colour from one that only clears it (`background: url(v.mp4)` sets
+#: `background-color` to its initial value).
+_COLOUR_TOKEN_RE = re.compile(
+    r"#[0-9a-f]{3,8}(?![\w-])|\b(?:black|white|transparent|currentcolor)\b"
+    r"|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^()]*\)",
+    re.IGNORECASE)
 
 
 def _winning_fullscreen_bar_colour(
         text: str, pseudo: str) -> tuple[str, str | None] | None:
     """The letterbox bar's colour for an engine knowing ONLY `pseudo`.
 
-    `background` first — that is the shipped spelling and the shorthand — then
-    the `background-color` longhand, which sets the same bars. Reading only the
-    shorthand reported `None` for a correct `background-color: #000` page.
+    `background` and `background-color` are RANKED AGAINST EACH OTHER, not tried
+    in a fixed order (#15049 review cycle 4, finding 2, both directions
+    measured). `background` is a shorthand that sets `background-color` (CSS
+    Cascade 5 §3), so the two are declarations of the same longhand and the
+    later/stronger one wins:
+
+    * shorthand `background: #000` followed by a plain
+      `background-color: #060b14` paints the smudge, while a first-match reader
+      returned `#000` and stayed green — the false pass this row exists for;
+    * `background: url(v.mp4)` followed by `background-color: #000` paints black
+      bars, while a first-match reader returned `url(v.mp4)` and false-RED the
+      page.
+
+    A `background` shorthand carrying no colour sets the longhand to its initial
+    value, so it is reported as `transparent`; a `background-color` value is its
+    own colour. The caller asserts the winning colour is black.
     """
+    winner: tuple[tuple[int, tuple[int, int, int], int], str, str | None] | None = None
     for prop in ("background", "background-color"):
-        winner = _winning_fullscreen_decl(text, pseudo, prop)
-        if winner is not None:
-            return winner
-    return None
+        found = _winning_fullscreen_decl_ranked(text, pseudo, prop)
+        if found is None:
+            continue
+        rank, value, blocked_by = found
+        colour = value if prop == "background-color" else (
+            value if _COLOUR_TOKEN_RE.search(value) else "transparent")
+        if winner is None or rank > winner[0]:
+            winner = (rank, colour, blocked_by)
+    return None if winner is None else (winner[1], winner[2])
 
 
 def _fullscreen_object_fit_declarations(text: str) -> dict[str, tuple[str, str | None]]:
@@ -16195,16 +16272,21 @@ class TestHeroVideoFullscreenLetterboxes:
             "consumed by the caller.")
         # ⛔ AND THE COLOUR IS A COLOUR, NOT A STRING (finding 2): every one of
         # these leaves the bars exactly as black as the shipped `#000`.
-        for spelling in ("#000", "#000000", "black", "rgb(0 0 0)",
-                         "rgb(0, 0, 0)", "rgba(0 0 0 / 1)",
+        for spelling in ("#000", "#000000", "#000f", "#000000ff", "black",
+                         "rgb(0 0 0)", "rgb(0, 0, 0)", "rgb(0% 0% 0%)",
+                         "rgba(0 0 0 / 1)", "hsl(0 0% 0%)",
                          "#000 url(v.mp4) no-repeat"):
             assert _is_black_colour(spelling), (
                 f"`{spelling}` sets a black bar and was graded as not-black — "
                 "grading the literal `#000` false-REDs a correct page.")
-        for not_black in ("#000000ff", "blacklist", "#fff", "#060b14", None):
+        # Semi-transparent black is NOT an opaque bar — the page behind shows
+        # through — and a near-miss token is how the smudge slips back in.
+        for not_black in ("#00000080", "#0008", "blacklist", "#fff",
+                          "#060b14", "transparent", None):
             assert not _is_black_colour(not_black), (
-                f"`{not_black!r}` is not a black bar colour and was graded as "
-                "one — a near-miss token is how the smudge slips back in.")
+                f"`{not_black!r}` is not an opaque black bar and was graded as "
+                "one — a semi-transparent or near-miss token is how the smudge "
+                "slips back in.")
 
     def test_the_reader_only_credits_rules_that_apply_to_the_hero_video(self):
         """Three ways a rule can READ as coverage while cropping in a browser.
@@ -16305,13 +16387,35 @@ class TestHeroVideoFullscreenLetterboxes:
         assert set(_fullscreen_object_fit_declarations(split)) == set(
             FULLSCREEN_PSEUDO_CLASSES), (
             "two separate `#video` rules are the shipped fix and must be green.")
+        # ⛔ `video:fullscreen` REACHES the video but LOSES the cascade, so on
+        # these pages it is NOT a correct fix (#15049 review cycle 4, finding
+        # 1, measured). `video:fullscreen` is (0,1,1) and the inline
+        # `.video .frame video { object-fit: cover }` is (0,2,1), so `cover`
+        # wins in the fullscreen state and the 64.8%-height crop is live. This
+        # row used to bless the type-selector form as GREEN — it now REDS, and
+        # the specificity is why. `.video .frame video:fullscreen` (0,3,1) is
+        # the type-selector spelling that actually wins, and stays green.
+        # The inline rule is part of the sheet on purpose: it is the competitor
+        # a fullscreen rule has to beat, and it is what the bare type selector
+        # loses to.
+        inline_rule = ".video .frame video { object-fit: cover }\n"
+        assert _fullscreen_object_fit_declarations(
+            inline_rule
+            + "video:fullscreen { object-fit: contain }\n"
+            + "video:-webkit-full-screen { object-fit: contain }"
+        )[":fullscreen"] == ("cover", None), (
+            "a bare type selector loses to the inline `.video .frame video` "
+            "rule on specificity ((0,1,1) < (0,2,1)) — in fullscreen the "
+            "browser keeps `cover` and centre-crops 64.8% of the frame. The "
+            "rule WORKS, so reading it as coverage hides the crop; qualify it "
+            "(`.video .frame video:fullscreen`) so it out-ranks the inline rule.")
         assert set(_fullscreen_object_fit_declarations(
-            "video:fullscreen { object-fit: contain }\n"
-            "video:-webkit-full-screen { object-fit: contain }")) == set(
-            FULLSCREEN_PSEUDO_CLASSES), (
-            "a TYPE selector (`video:fullscreen`) reaches the one `<video>` on "
-            "the page — it is not the wrong-element bypass, and rejecting it "
-            "would false-RED a correct page.")
+            inline_rule
+            + ".video .frame video:fullscreen { object-fit: contain }\n"
+            + ".video .frame video:-webkit-full-screen "
+            "{ object-fit: contain }")) == set(FULLSCREEN_PSEUDO_CLASSES), (
+            "a TYPE selector qualified enough to out-rank the inline rule "
+            "((0,3,1) > (0,2,1)) is the correct spelling of that fix.")
         assert set(_fullscreen_object_fit_declarations(
             "#video:is(:fullscreen, :-webkit-full-screen) "
             "{ object-fit: contain }")) == set(FULLSCREEN_PSEUDO_CLASSES), (
@@ -16373,8 +16477,16 @@ class TestHeroVideoFullscreenLetterboxes:
                     "(object-fit: nonsense)` and `@container (min-width: "
                     "5000px)` never hold at all, so the rule is dead while "
                     "reading as the fix.")
-                background, background_blocked_by = _winning_fullscreen_bar_colour(
-                    css, pseudo)
+                colour = _winning_fullscreen_bar_colour(css, pseudo)
+                assert colour is not None, (
+                    f"{name}: no fullscreen rule declares a `background` or "
+                    f"`background-color` for `{pseudo}`. The pillar bars ARE "
+                    "the element's own background, so without this declaration "
+                    "the letterbox falls back to the inline `#060b14` near-navy "
+                    "smudge while `object-fit: contain` still crops nothing — "
+                    "the rows above stay green and the fix stops being "
+                    "visible.")
+                background, background_blocked_by = colour
                 assert _is_black_colour(background), (
                     f"{name}: the fullscreen rule for `{pseudo}` sets its "
                     f"`background` to {background!r}, which is not black. That "
