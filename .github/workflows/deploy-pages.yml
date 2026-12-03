@@ -272,20 +272,24 @@ jobs:
           # or a template still gets the marker in the right place, and a document
           # with no `</body>` at all fails HERE instead of uploading something no
           # poll can certify.
-          if ! awk -v marker="$DEPLOY_SHA_MARKER" '
-            { line[NR] = $0 }
-            /<\/body>/ { last = NR }
-            END {
-              if (last == "") exit 3
-              for (i = 1; i <= NR; i++) {
-                if (i == last) print marker
-                print line[i]
-              }
-            }
-          ' "$STAGE/product.html" > "$STAGE/product.html.tmp"; then
-            rm -f "$STAGE/product.html.tmp"
-            echo "::error::the #14965 deploy-sha marker could not be inserted before </body> in $STAGE/product.html — the document is served to the poll, so a marker outside it would be the first thing a transform drops and every deploy would time out"; exit 1
+          # ⛔ BYTE-OFFSET, NOT LINE-GRANULAR (review round 6, measured). This
+          # used to be an `awk` line table that emitted the marker at the START
+          # of the `</body>` line, so a SINGLE-LINE document put the marker at
+          # offset 0 — before `<!doctype html>`, i.e. outside the document, while
+          # every pin stayed green. The offset now comes from `grep -b` on the
+          # LAST `</body>`, and the file is split at that byte, so the marker's
+          # position is exact whatever the document's formatting is. A document
+          # with no `</body>` fails HERE rather than uploading something no poll
+          # can certify.
+          BODY_AT=$(grep -bo '</body>' "$STAGE/product.html" | tail -n 1 | cut -d: -f1 || true)
+          if [ -z "$BODY_AT" ]; then
+            echo "::error::the #14965 deploy-sha marker could not be inserted — $STAGE/product.html has no </body>, so the marker would land outside the document, where a transform drops it and the poll waits for a marker no upload carries"; exit 1
           fi
+          {
+            head -c "$BODY_AT" "$STAGE/product.html"
+            printf '%s' "$DEPLOY_SHA_MARKER"
+            tail -c "+$((BODY_AT + 1))" "$STAGE/product.html"
+          } > "$STAGE/product.html.tmp"
           mv "$STAGE/product.html.tmp" "$STAGE/product.html"
           grep -qF "$DEPLOY_SHA_MARKER" "$STAGE/product.html" \
             || { echo "::error::the #14965 deploy-sha marker did not land in $STAGE/product.html — the poll below waits for it, so this upload would never be certified and every deploy would time out"; exit 1; }

@@ -1709,17 +1709,27 @@ _PRODUCT_FIXTURE_DOCUMENT = (
 )
 
 
-def _write_website_fixture(root: Path, omit: str | None = None) -> Path:
-    """Build a synthetic `website/` tree; `omit` drops one entry (or dir)."""
+def _write_website_fixture(
+    root: Path, omit: str | None = None,
+    product_document: str | None = None,
+) -> Path:
+    """Build a synthetic `website/` tree; `omit` drops one entry (or dir).
+
+    `product_document` overrides the one fixture file whose SHAPE the deploy
+    step reads (see `_PRODUCT_FIXTURE_DOCUMENT`), so a row can drive the shipped
+    step against a document that is not pretty-printed.
+    """
     site = root / "website"
     for rel in _WEBSITE_FIXTURE:
         if omit and (rel == omit or rel.startswith(f"{omit}/")):
             continue
         f = site / rel
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(
-            _PRODUCT_FIXTURE_DOCUMENT if rel == "product.html" else "x\n",
-            encoding="utf-8")
+        if rel == "product.html":
+            f.write_text(
+                product_document or _PRODUCT_FIXTURE_DOCUMENT, encoding="utf-8")
+            continue
+        f.write_text("x\n", encoding="utf-8")
     return site
 
 
@@ -1738,6 +1748,7 @@ def _run_deploy(
     set_runner_temp: bool = True,
     extra_env: dict[str, str] | None = None,
     version_file: str | None = None,
+    product_document: str | None = None,
 ) -> tuple[int, str, Path, Path]:
     """Execute the shipped Deploy step with the shell exactly as CI runs it.
 
@@ -1747,7 +1758,7 @@ def _run_deploy(
     without them proves the CODE carries the behaviour, not the prose.
     """
     bin_dir = _stub_bin(tmp_path, "npx", STUB_NPX)
-    site = _write_website_fixture(tmp_path, omit)
+    site = _write_website_fixture(tmp_path, omit, product_document)
     # #8816: the shipped step reads the wrangler version from the workspace, so
     # the harness tree carries the same tracked file CI would.
     cfg = tmp_path / "config"
@@ -1928,19 +1939,58 @@ def test_the_staged_product_document_carries_THIS_commits_sha(tmp_path) -> None:
     # drops, and dropping it reds EVERY deploy — so the pin held the risk it named.
     marker_text = "<!-- deploy-sha: " + DEPLOY_SHA + " -->"
     marker_at = document.find(marker_text)
+    body_open_at = document.find("<body")
     body_close_at = document.rfind("</body>")
     html_close_at = document.rfind("</html>")
-    assert body_close_at != -1 and html_close_at != -1, (
-        "the staged product document lost its `</body>`/`</html>` — the deploy "
-        f"step locates `</body>` to place the marker: {document[-200:]!r}")
-    assert 0 <= marker_at < body_close_at < html_close_at, (
+    assert body_open_at != -1 and body_close_at != -1 and html_close_at != -1, (
+        "the staged product document lost its `<body`/`</body>`/`</html>` — the "
+        f"deploy step locates `</body>` to place the marker: {document[-200:]!r}")
+    # ⛔ `body_open_at <` IS THE ROUND-6 CORRECTION (measured): `0 <= marker_at`
+    # accepts the marker at offset 0, which is where a LINE-granular insertion
+    # puts it on a single-line document — before `<!doctype html>`, outside the
+    # document, the very placement this pin exists to forbid. Anchoring the lower
+    # bound at `<body` is what makes "inside the document" mean it.
+    assert body_open_at < marker_at < body_close_at < html_close_at, (
         "the deploy-sha marker is not INSIDE the document (marker at "
-        f"{marker_at}, `</body>` at {body_close_at}, `</html>` at "
-        f"{html_close_at}). Anything outside the document — in particular a "
-        "marker APPENDED after `</html>`, which is what an earlier version of "
-        "this pin demanded — is the first thing a re-serialising or "
+        f"{marker_at}, `<body` at {body_open_at}, `</body>` at {body_close_at}, "
+        f"`</html>` at {html_close_at}). Anything outside the document — a "
+        "marker APPENDED after `</html>`, or one emitted at offset 0 by a "
+        "line-granular insertion — is the first thing a re-serialising or "
         "trailing-content-trimming transform drops, and losing the marker reds "
         "every deploy instead of passing silently (#14965)")
+
+
+def test_the_marker_lands_inside_a_SINGLE_LINE_document(tmp_path) -> None:
+    """⛔ ROUND 6, DRIVEN: the insertion must not depend on PRETTY-PRINTING.
+
+    The first version of the fix used an `awk` line table and emitted the marker
+    at the START of the `</body>` line. Today's `website/product.html` puts
+    `</body>` alone on its own line, so that worked — and a single-line document
+    put the marker at offset 0, i.e. BEFORE `<!doctype html>` and OUTSIDE the
+    document, which is the placement the fix exists to forbid. Every pin stayed
+    green because the only lower bound was `0 <= marker_at`.
+
+    So the guarantee rested on the page's formatting. This row drives the
+    shipped step against a minified-shaped document and asserts the marker still
+    lands between `<body` and `</body>`.
+    """
+    single_line = (
+        '<!doctype html><html lang="en"><body data-page="product">'
+        "<p>product</p></body></html>"
+    )
+    rc, out, stage, _site = _run_deploy(tmp_path, product_document=single_line)
+    assert rc == 0, f"the shipped deploy step failed on a single-line document:\n{out}"
+    document = (stage / "product.html").read_text(encoding="utf-8")
+    marker_text = "<!-- deploy-sha: " + DEPLOY_SHA + " -->"
+    assert document.count(marker_text) == 1, (
+        f"the marker was written {document.count(marker_text)} times into a "
+        f"single-line document: {document!r}")
+    marker_at = document.index(marker_text)
+    assert document.index("<body") < marker_at < document.index("</body>"), (
+        "the marker did not land INSIDE a single-line document — a line-granular "
+        "insertion emits it at offset 0, before `<!doctype html>`, so the "
+        "placement guarantee would rest on the page's pretty-printing rather "
+        f"than on the mechanism (round 6): {document!r}")
 
 
 def test_the_deploy_refuses_to_upload_without_a_commit_sha(tmp_path) -> None:

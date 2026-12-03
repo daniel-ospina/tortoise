@@ -4941,18 +4941,28 @@ class TestProductRootMarkerContract:
         # AFTER the closing `</html>` — served today, but the first thing a
         # re-serialising or trailing-content-trimming transform drops, and losing
         # it reds EVERY deploy. The step now inserts before the LAST `</body>`.
-        write_at = deploy_code.find('awk -v marker="$DEPLOY_SHA_MARKER"')
+        # ⛔ AND AT A BYTE OFFSET, NOT A LINE (review round 6, measured): the
+        # first version emitted the marker at the START of the `</body>` LINE, so
+        # a single-line document put it at offset 0 — outside the document, the
+        # very placement this row exists to forbid — and no pin could see it.
+        write_at = deploy_code.find("BODY_AT=$(grep -bo '</body>'")
         verify_at = deploy_code.find('grep -qF "$DEPLOY_SHA_MARKER" "$STAGE/product.html"')
         upload_at = deploy_code.find("pages deploy")
         assert write_at != -1, (
-            "the deploy step no longer inserts the #14965 marker into the staged "
-            "product document — the poll then waits for a marker no upload "
-            "carries and reds every deploy")
-        assert '/<\\/body>/' in deploy_code and 'if (last == "") exit 3' in deploy_code, (
-            "the marker insertion no longer anchors on the document's LAST "
-            "`</body>` and no longer fails closed when there is none — an anchor "
-            "that silently inserts nothing uploads a document no poll can "
-            "certify, and the deploy then reds 10 minutes later instead of here")
+            "the deploy step no longer locates the document's LAST `</body>` by "
+            "byte offset — the poll then waits for a marker no upload carries "
+            "and reds every deploy")
+        assert "head -c \"$BODY_AT\"" in deploy_code and 'tail -c "+$((BODY_AT + 1))"' in deploy_code, (
+            "the marker is not inserted at the `$BODY_AT` BYTE — a line-granular "
+            "insertion emits it at the start of the `</body>` line, so a "
+            "single-line document gets it at offset 0, before `<!doctype html>` "
+            "and outside the document, while every other pin stays green "
+            "(round 6)")
+        assert '[ -z "$BODY_AT" ]' in deploy_code, (
+            "the insertion no longer fails closed when the document has no "
+            "`</body>` — an anchor that silently inserts nothing uploads a "
+            "document no poll can certify, and the deploy then reds 10 minutes "
+            "later instead of here")
         assert '>> "$STAGE/product.html"' not in deploy_code, (
             "the deploy step APPENDS the marker to the end of the document again — "
             "that lands it after `</html>`, outside the document, where a "
