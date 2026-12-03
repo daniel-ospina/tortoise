@@ -19107,6 +19107,16 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     if [ "$body" = "plain" ]; then
       document='<html><body><p>no marker here</p></body></html>'
     fi
+    # ⛔ WHAT THIS STUB ACTUALLY SERVED, in a record an arm can read. $PROBE_LOG
+    # is one URL per probe because arms assert its EXACT list; the ANSWER a body
+    # got belongs on its own line anyway, and it is what a driven arm must
+    # discriminate on. A body is free to retry, to break out of its loop early,
+    # or to ask for the status and the document in TWO requests — none of those
+    # changes the answer, and any probe COUNT calls some of them a failure
+    # (review rounds 9 and 10, measured: `== 1` redded a split status/body fetch;
+    # a `1 <= n < 3` band redded a loop without its early `break`, where a
+    # correct body costs three probes for a `200`).
+    printf '%s %s %s\n' "$url" "$code" "$body" >> "${STUB_SERVED:-/dev/null}"
     if [ "$loc" = "-" ] && [ -n "$out" ] && [ "$out" != "/dev/null" ]; then
       printf '%s' "$document" > "$out"
     fi
@@ -19147,6 +19157,8 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                     for url, spec in contract.items()))
         probe_log = tmp_path / "probes.txt"
         probe_log.write_text("")
+        served_log = tmp_path / "served.txt"
+        served_log.write_text("")
         env_file = tmp_path / "github_env.txt"
         env_file.write_text("")
 
@@ -19157,6 +19169,7 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
             "STUB_FILE": str(stub_file),
             "PROBE_LOG": str(probe_log),
+            "STUB_SERVED": str(served_log),
             "GITHUB_ENV": str(env_file),
             "RUNNER_TEMP": str(tmp_path),
         }
@@ -19380,24 +19393,22 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # in the fail-OPEN direction (a body that goes PAST the marker reds here
         # where the wording pin stayed green); a body that refuses EARLY for some
         # other reason is caught by the sibling healthy-path test beside this one.
-        # The retry loop (`for attempt in 1 2 3`) re-fetches ONLY when the answer
-        # is not a `200`, so ONE probe of the product URL proves the body SAW a
-        # `200` and refused anyway, and THREE is the status arm's signature (this
-        # is also how an unstubbed URL is caught: the stub exits 99, `curl … ||
-        # true` swallows it, the status compare reds three probes deep). The
-        # marker branch exits before the WARN-ONLY tortoise half, so any tortoise
-        # probe proves the body went past it.
-        # ⛔ THE BAND, NOT `== 1` (review round 9, measured): a body that fetches
-        # the STATUS and then re-fetches the document also refuses correctly, and
-        # `== 1` reddened it — the same false-red class (a benign rewrite of the
-        # committed body) that this PR exists to remove. `0` is the never-ran
-        # arm, `>= 3` is the status arm's retry, so 1..2 is the marker arm.
-        _product_probes = probes.count("https://premiselabs.co/tortoise")
-        assert 1 <= _product_probes < 3, (
-            "the product URL was fetched "
-            f"{_product_probes} time(s): a `200` on the first attempt costs one "
-            "probe and a non-`200` costs three, so this arm graded the STATUS "
-            f"branch, not the marker's: probes={probes}")
+        # The marker branch exits before the WARN-ONLY tortoise half, so any
+        # tortoise probe proves the body went past it.
+        # ⛔ AND NOT A PROBE COUNT EITHER (review rounds 9 and 10, measured). The
+        # arm's subject is the ANSWER the body got, not the REQUEST shape it used
+        # to get it: a body that fetches the status and then re-fetches the
+        # document refuses correctly, and `== 1` red it; a loop without its early
+        # `break` refuses correctly while costing three probes for a `200`, and a
+        # `1 <= n < 3` band red that. Both are benign rewrites of the committed
+        # body, i.e. the false-RED class this PR exists to remove — so the arm now
+        # reads the stub's own record of what it SERVED, and the retry shape is
+        # not pinned at all.
+        served = (tmp_path / "markerless" / "served.txt").read_text().splitlines()
+        assert "https://premiselabs.co/tortoise 200 plain" in served, (
+            "the product URL was never SERVED a `200` carrying the markerless "
+            "document, so this arm graded the status branch (or a harness "
+            f"error) rather than the marker's: served={served}")
         assert rc != 0, (
             "driving the committed `Host preflight` body against a product URL "
             "that answers 200 WITHOUT the root marker exited 0 — the marker "
