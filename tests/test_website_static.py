@@ -19547,10 +19547,16 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
     stmt_line = 0
     disarms: dict[tuple[int, str], None] = {}
 
+    last_head: list[str] = []
+
     def finish() -> None:
-        nonlocal stmt
+        nonlocal stmt, last_head
         if stmt and stmt_graded and _reach_statement_disarms(stmt):
             disarms[(lines[stmt_line][0], lines[stmt_line][1])] = None
+        if stmt:
+            # Kept so `die()` written on its own line, with its `{ … }` starting
+            # the next one, can still be recognised as a definition head.
+            last_head = list(stmt)
         stmt = []
 
     def pop_arm() -> _ReachBlock | None:
@@ -19608,7 +19614,9 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                 pending = None
                 continue
             if token == "{":
-                head = list(stmt)   # BEFORE finish() clears it
+                # BEFORE finish() clears it; an empty statement means the head
+                # was written on the previous line (`die()` / `{ … }`).
+                head = list(stmt) or list(last_head)
                 finish()
                 # The tokens of the statement being closed — NOT a rolling
                 # buffer: an unbounded buffer let `echo function now` + a `{`
@@ -19616,11 +19624,18 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                 # group. shlex groups a punctuation RUN, so `name()` arrives as
                 # ["name", "()"]; the split ["name", "(", ")"] is accepted too.
                 name_like = r"[A-Za-z_][\w-]*"
+                parens = (len(head) == 2 and head[1] == "()") or (
+                    len(head) == 3 and head[1] == "(" and head[2] == ")")
                 function_head = (
-                    (len(head) == 2 and head[1] == "()"
-                     and re.fullmatch(name_like, head[0]) is not None)
-                    or (len(head) == 3 and head[1] == "(" and head[2] == ")"
-                        and re.fullmatch(name_like, head[0]) is not None)
+                    (parens and re.fullmatch(name_like, head[0]) is not None)
+                    or (parens and len(head) == 3 and head[0] == "function"
+                        and re.fullmatch(name_like, head[1]) is not None)
+                    # `function name()` arrives as ["function", name, "()"].
+                    or (len(head) == 3 and head[0] == "function" and head[2] == "()"
+                        and re.fullmatch(name_like, head[1]) is not None)
+                    or (len(head) == 4 and head[0] == "function" and head[2] == "("
+                        and head[3] == ")"
+                        and re.fullmatch(name_like, head[1]) is not None)
                     or (len(head) == 2 and head[0] == "function"
                         and re.fullmatch(name_like, head[1]) is not None))
                 stack.append(_ReachBlock("definition" if function_head else "group",
@@ -19972,6 +19987,8 @@ class TestGatedStepsAreReachable:
                 # graded until a review measured the false RED.
                 'die() { echo "::error::boom" >&2; exit 1; }',
                 "function die { exit 1; }",
+                "function die() { exit 1; }",
+                "die()\n{ exit 1; }",
                 "w() { exit 0; }; w",                # defined AND called
                 'exit$IFS 0',                        # built by expansion
         ):
