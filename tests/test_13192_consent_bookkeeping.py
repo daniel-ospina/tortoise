@@ -269,6 +269,45 @@ def _resolve_ledger_fn_text(step_text: str) -> str:
 
 _GREEN_ARM_GUARD = 'if [ "${RC:-}" = "0" ]; then'
 
+#: Bash cannot see a SPACE, A QUOTE STYLE OR `=` vs `==` IN A `[ … ]` TEST, so the arm's start
+#: is matched on the test's MEANING and not on this constant's spelling (#15023 review round
+#: 15, P2 — MEASURED). The start used `ln.strip().startswith(_GREEN_ARM_GUARD)`, so a deleted
+#: space (`… ];then`), `[ "${RC:-}" == "0" ]`, an unquoted `0`, swapped operands, single
+#: quotes, or `then` moved to its own line each red **67 of 106 pins** with "the green arm's
+#: gate unrecognisable" — a false BLOCK on an edit `bash -n` accepts and which changes no
+#: argv. That is the identical defect `_fn_opener` was written to kill one reader over, and
+#: the docstring below already claimed "DERIVED, NEVER A CONSTANT". `_GREEN_ARM_GUARD` stays
+#: as the CANONICAL spelling for messages; detection goes through this predicate.
+_GREEN_ARM_GUARDS = (
+    "if[${RC:-}=0];then", "if[${RC:-}==0];then",
+    "if[0=${RC:-}];then", "if[0==${RC:-}];then",
+)
+
+
+#: ⛔ DECLARED LIMIT, MEASURED: `then` on its OWN line is NOT tolerated. `if [ "${RC:-}" = "0" ]`
+#: followed by a bare `then` parses identically in bash, but the arm's BODY slice
+#: (`lines[start + 1:]`) and the crafted-row reconstruction both assume the one-line form, so
+#: the derivation lands correctly and the slice is off by one — measured at `f1bca768`:
+#: 11 failed / 95 passed on that spelling, against 106 passed for each of the FIVE below.
+#: Closing it is a change to the body slice, not to this predicate, so it is named instead of
+#: implied — an implied-covered gap is the thing this file refuses.
+def _is_green_arm_guard(line: str) -> bool:
+    """Is this line the step's `RC == 0` guard, under any semantics-free spelling?
+
+    Tolerated, each MEASURED at 106 passed while the literal `startswith` red 67 pins:
+    `… ];then` (a deleted space), `[   "${RC:-}"   ==   "0"   ]` (wide spacing, `==`), an
+    UNQUOTED `0`, a SWAPPED operand order, and single quotes with a trailing comment.
+    """
+    _sq = re.sub(r"\s+", "", line.split("#", 1)[0])
+    _sq = _sq.replace('"', "").replace("'", "")
+    for _base in _GREEN_ARM_GUARDS:
+        _head = _base[: -len("then")]
+        # `then` may be written on the NEXT line (`if [ … ]; ` then `then`), which bash
+        # accepts and which moves nothing — so a bare test with or without its `;` counts.
+        if _sq in (_base, _head, _head.rstrip(";")):
+            return True
+    return False
+
 #: A bash `if` is a RESERVED WORD only when it can begin a command — unquoted and followed
 #: by whitespace or end-of-line (`bash(1)`: reserved words are recognised "in their proper
 #: grammatical position", not by textual match; a `case` pattern `if)` is therefore not the
@@ -364,8 +403,7 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
       the fail-closed direction and the message says exactly that, instead of deriving a
       span that is wrong about the artifact.
     """
-    starts = [i for i, ln in enumerate(lines)
-              if ln.strip().startswith(_GREEN_ARM_GUARD)]
+    starts = [i for i, ln in enumerate(lines) if _is_green_arm_guard(ln)]
     assert len(starts) == 1, (
         f"expected exactly ONE `{_GREEN_ARM_GUARD}` guard in the step, found "
         f"{len(starts)} at {starts!r} — with the green arm's gate unrecognisable nothing "
@@ -1620,7 +1658,7 @@ decides whether a backslash is decoded, this lexical reader does not model it �
 
     ⛔ THE OVER-BLOCKS THIS CREATES ARE DELIBERATE AND LISTED (#15023 review, P3 —
     RE-MEASURED at this head, because the list itself went stale and two earlier cuts
-    disagreed on its LENGTH). ELEVEN channels, each MEASURED RED while bash resolves nothing
+    disagreed on its LENGTH). TWELVE channels, each MEASURED RED while bash resolves nothing
     on that line:
 
         verb_probe=resolve; … \\$verb_probe …            # an ESCAPED reference is literal
@@ -1698,10 +1736,16 @@ decides whether a backslash is decoded, this lexical reader does not model it �
                                                        # quoted twin (#15023 review round 14,
                                                        # P3/B — declared, not implied covered)
 
-    The count moved EIGHT → ELEVEN as channels were added (the double-quoted `$'…'` one,
-    the single-quoted verb one, the quoted-binding-value one), and it had moved NINE → EIGHT
-    earlier, when a `printf` FORMAT became a TEMPLATE rather than a choice —
+    The count moved EIGHT → ELEVEN → TWELVE as channels were added (the double-quoted `$'…'`
+    one, the single-quoted verb one, the quoted-binding-value one, and the `echo`-arm one that
+    round 14 re-measured and had to reclassify), and it had moved NINE → EIGHT earlier, when a
+    `printf` FORMAT became a TEMPLATE rather than a choice —
     `$(printf 'hello %s' resolve)` resolves to `hello resolve` and is no longer an over-block.
+    ⛔ THE `echo`-ARM ENTRY COUNTS, AND ITS OWN HEADER SAID IT DID NOT (#15023 review round
+    15, P3 — MEASURED). It satisfies the list's admission test — RED while bash resolves
+    nothing on that line, because `set -u` ABORTS the substitution — so it is a channel like
+    the other eleven, and the header now says so. A list whose disputed item is classified two
+    ways in two adjacent sentences is how this list's length went stale three times.
     Every move is recorded rather than re-counted silently: the list is the authority, and
     every item in it is measured RED while bash resolves nothing on that line.
 
@@ -4766,7 +4810,7 @@ class TestARedReadingStillFailsLoudly:
         if guard_start < def_first < guard_end:
             hoisted_lines = lines[:def_first] + lines[def_last + 1:]
             guard_at = [i for i, ln in enumerate(hoisted_lines)
-                        if ln.strip().startswith(_GREEN_ARM_GUARD)]
+                        if _is_green_arm_guard(ln)]
             assert len(guard_at) == 1, (
                 "the crafted hoist could not locate the green arm's guard — the input "
                 "this row grades is not the shape it claims, so a pass would be vacuous")
@@ -5250,7 +5294,7 @@ class TestARedReadingStillFailsLoudly:
         def _line_anchored_depth_span(ls: list[str]):
             """The PRE-FIX arm rule, evaluated in-row: openers/closers at LINE START only."""
             _head = next(i for i, ln in enumerate(ls)
-                         if ln.strip().startswith(_GREEN_ARM_GUARD))
+                         if _is_green_arm_guard(ln))
             _d, _got = 0, None
             for _j in range(_head + 1, len(ls)):
                 _st = ls[_j].strip()
@@ -6216,6 +6260,32 @@ class TestARedReadingStillFailsLoudly:
                 "scan now reaches one of these shapes. That is an improvement, but the "
                 "declaration in `_expand_bindings` and this row are now stale and must be "
                 f"deleted together: {forwarding!r}. Got: {t_outside!r}")
+
+        # ---- (u) the ARM START is matched on the TEST'S MEANING, not on its spelling ------
+        # ⛔ A CONSTANT ANCHOR RED 67 PINS ON A DELETED SPACE (#15023 review round 15, P2 —
+        # MEASURED at `f1bca768`). The start was `ln.strip().startswith(_GREEN_ARM_GUARD)`, so
+        # `… ];then`, wide spacing, `==`, an unquoted `0`, swapped operands and single quotes
+        # each made the guard unrecognisable: `67 failed, 39 passed`, every failure "the green
+        # arm's gate unrecognisable" — while `bash -n` accepts the edit and the step's argv is
+        # byte-identical. That is the same class `_fn_opener` exists to kill for the helper
+        # name. The tolerance is GRADED here rather than assumed: reverting to the literal
+        # anchor reds THIS row, which is what makes the fix a fix rather than a comment.
+        _pristine_span = _green_arm_line_span(script.splitlines(keepends=True))
+        for respelt in (
+            'if [ "${RC:-}" = "0" ];then',
+            'if [   "${RC:-}"   ==   "0"   ]; then',
+            'if [ "${RC:-}" = 0 ]; then',
+            'if [ "0" = "${RC:-}" ]; then',
+            "if [ '${RC:-}' == '0' ]; then   # the green gate",
+        ):
+            _rl = [ln.replace(_GREEN_ARM_GUARD, respelt, 1) if _GREEN_ARM_GUARD in ln else ln
+                   for ln in script.splitlines(keepends=True)]
+            assert any(respelt in ln for ln in _rl), (
+                f"the guard respelling was not applied, so this row grades nothing: {respelt!r}")
+            assert _green_arm_line_span(_rl) == _pristine_span, (
+                "a SEMANTICS-FREE respelling of the green arm's guard moved its derived span "
+                f"— bash cannot observe this edit: {respelt!r}. Got "
+                f"{_green_arm_line_span(_rl)!r}, expected {_pristine_span!r}")
 
 
 class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
