@@ -29,7 +29,10 @@ count already in `#14295`'s `measurements.jsonl`.
 # referentiality contract armed, or on a revert-flagged S4_DELTA regenerates
 # different §1/§2 numbers and the diff reads as rot. Measured per switch (the
 # first three move 8–34 lines; `TORTOISE_REFERENTIALITY=1` moves
-# `output_contract` 951 -> 1,019 and the S1 story 2,656 -> 2,588;
+# `output_contract` 951 -> 1,019 and the S1 story (measured at the time:
+# 2,656 -> 2,588 — the story term has since moved with the `indicator` kind,
+# #15118; `decomposition.json`'s `source_transcript.story_*` pair is the derived
+# one);
 # `TORTOISE_PACKS_DIR` aimed at a valid alternative pack tree moves `master_list`
 # and `memory_granularity` (measured at the time: 3,187 -> 2,601 and 923 -> 845; the
 # in-tree `master_list` has since moved to 3,218 with the `indicator` kind, #15118).

@@ -19976,6 +19976,36 @@ class TestHeroVideoFullscreenLetterboxes:
                     f"the bar colour was read out of an unterminated "
                     f"<{container}>; that declaration is dead, so the inline "
                     "`#060b14` paints.")
+        # ⛔ THE REFUSALS ABOVE ARE NOT SELF-SUFFICIENT — THE INERT BUCKET NEEDS
+        # A MARKUP-FREE FIXTURE OF ITS OWN (#15115 review, MEASURED). Every
+        # parked fixture above spells its rule as `<noscript><style>…`, so the
+        # rule's PRELUDE carries `<` and `_MARKUP_IN_PRELUDE_RE` refuses it
+        # BEFORE the `inert` bucket is ever consulted. Measured: deleting the
+        # `brace`-in-`inert` check left this entire test GREEN, where the same
+        # deletion reds it on `main` — a mechanism presented as the live one
+        # with no assertion behind it, which is the exact class row 6 of this
+        # PR claims to have closed. The fixtures below put an EMPTY BLOCK first,
+        # so the walk's prelude for the parked rule begins after its `}`
+        # (`"\n#video:fullscreen "`, no markup, no `;`), and only the inert
+        # bucket can refuse it.
+        for container in ("noscript", "template"):
+            markup_free_parked = f"{competitor}\n<{container}>x{{}}\n{live}"
+            assert _fullscreen_object_fit_declarations(markup_free_parked)[
+                ":fullscreen"] == ("cover", None), (
+                    f"a `:fullscreen` rule whose PRELUDE carries no markup, "
+                    f"parked inside an unclosed <{container}>, was read as "
+                    "coverage. The `inert` bucket must test the rule's `{` — "
+                    "not a position that lands outside the container — or a "
+                    "page whose only sheet is the crop certifies the letterbox.")
+        markup_free_in_script = (f"{competitor}\n"
+                                "<script>x{}\n" + live)
+        assert _fullscreen_object_fit_declarations(markup_free_in_script)[
+            ":fullscreen"] == ("cover", None), (
+                "a `:fullscreen` rule whose prelude carries no markup, spelled "
+                "inside an unclosed `<script>` body, was read as coverage — the "
+                "`script` spans must sit in the SAME `inert` bucket as "
+                "`<noscript>`/`<template>`, not only be skipped by the holder "
+                "reader.")
         # ⛔ …BUT THE EOF ARM MUST NOT REACH INTO A `<script>` BODY (#15049
         # review 27, finding 3, MEASURED). With `|\Z`, a bare `<template>` /
         # `<noscript>` MENTION in JavaScript opened an inert span to
