@@ -657,6 +657,25 @@ _CEILING_CARRIES_A_VALUE = re.compile(
 #: `as the ceiling.The team is growing` both end it. No abbreviation lexicon; one rule.
 _SENTENCE_END = re.compile(r"[.!?](?=\s*[A-Z]|\s*$)")
 
+#: How many words the marker's own phrase may run to before the sentence must resolve.
+#: ⛔ A POSTMODIFIER IS A PHRASE, NOT A CLAUSE (#15045 review, P1). `_CEILING_PREDICATE` is a
+#: CLOSED verb list, so it is a filter and never a bound: every finite verb it omits
+#: (`disagrees`, `needs`, `varies`, `depends`, `exceeds`, `includes`) reads as "no predicate"
+#: and GRANTS the exemption — fail-open by construction, and measured on this branch after the
+#: sentence bound landed:
+#:
+#:     "… has 8 seats reserved as the ceiling for contractors, and the vendor disagrees."
+#:     "… has 8 seats reserved as the ceiling in the contract needs the vendor's signature."
+#:     (both silent on base `de39a8bba55`, both wrote `12 > 8` at `935c299f48`)
+#:
+#: Growing the verb list is the failure mode this module's own docstrings name, so EXTENT is the
+#: structural test instead: a marker still naming words five tokens on is introducing a clause
+#: about something else, and that is true whatever verb the clause happens to use.
+#: ⚠️ RESIDUAL, fail-closed: a legitimate postmodifier longer than five tokens
+#: (`as the ceiling on the total number of named users`) is refused and that ceiling is not
+#: read. Silence, not a wrong answer — the module's stated preference.
+_CEILING_TAIL_MAX_TOKENS = 5
+
 #: ⛔ NOTHING BUT WHITESPACE AND COMMAS MAY SIT BETWEEN THE GRANT AND THE MARKER (#15045
 #: review, P1). See `_ceiling_marker_governs` — this is the LEFT bound the first cut lacked,
 #: and it is the same contiguity rule `_PASSIVE_GRANT_AFTER` already states.
@@ -763,6 +782,13 @@ def _ceiling_marker_governs(after: str) -> bool:
     if not _CEILING_POSTMODIFIER.match(tail):
         # A bare noun (`as the ceiling figure`), a conjunction, a relative pronoun, a finite
         # verb — none of them a postmodifier of the figure.
+        return False
+    if len(re.findall(r"[\w'’]+", tail)) > _CEILING_TAIL_MAX_TOKENS:
+        # ⛔ THE PHRASE MUST RESOLVE (#15045 review, P1). `_CEILING_PREDICATE` is a closed verb
+        # list, so it filters the verbs somebody thought of and bounds nothing: `and the vendor
+        # disagrees` / `needs the vendor's signature` have no verb in the list and granted the
+        # exemption on this branch. Extent needs no lexicon — five tokens past the marker the
+        # words are a CLAUSE about something else, not a postmodifier of this figure.
         return False
     return _CEILING_PREDICATE.search(tail) is None
 #: ⛔ A DENIED DEMAND IS NOT A DEMAND (#14978 review round 42, P1). The demand role had
