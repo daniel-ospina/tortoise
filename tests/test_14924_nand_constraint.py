@@ -4933,3 +4933,145 @@ class TestACapacityNounDecidesFromEitherSide:
                               constraints=[self.CAP]) is None, (
                 f"{sentence!r} is satisfiable against a declared 20-seat licence — the noun "
                 "governs a later clause, so it must not make 12 the pool's ceiling")
+
+
+class TestAnAllocationIsNeverTheCeilingAndADeniedDemandIsNeverADemand:
+    """Two fabricated-NAND classes the shipped path wrote, closed on BOTH sides of the figure.
+
+    ⛔ BOTH ARE THE SAME DEFECT FAMILY the module has already closed three times one arm
+    over — a role read on ONE side of the number only:
+
+    * rounds 36/37 gave the capacity role a veto for an ALLOCATION written *"…are allocated
+      8 seats"*, reading only the text BEFORE the figure. The mirror word order
+      *"8 seats have been reserved"* was not vetoed, so an amount RESERVED was promoted to
+      the pool's CEILING and the pack's declared `bound` of 20 was silently discarded.
+    * rounds 4–7 gave the SHARE role a negation test. The DEMAND role never got one, so a
+      pair whose second statement asserts that NO demand exists was summed as demand.
+
+    Measured through the shipped path (`nand_candidates` -> `triage_pairs` -> `writes_nand`)
+    with the pack template's own rule (`capacity` on `dev:licence`, `bound` 20 `seat`,
+    `capacityByUnit {seat: person}`), on the pre-fix head: all five rows below wrote a NAND,
+    every one on a satisfiable pair (`8 + 12 = 20 <= 20`, and `25 <= 20` never asserted).
+    ⛔ Every assertion here names the mutant that reddens it: reverting
+    `_PASSIVE_GRANT_AFTER`, the `grant is None and _quantity_is_allocation(...)` refusal, or
+    `_demand_is_asserted` puts the corresponding row back on the writing list.
+    """
+
+    CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                         bound=20, unit="seat", capacity_by_unit={"seat": "person"})
+
+    def _nands(self, a: str, b: str) -> list[dict]:
+        """The NAND rows the shipped path emits for this pair, with `on` reachable.
+
+        The entity is spelled `acme licence` so `_on_matches` resolves the declaration's
+        `dev:licence` — without it the `on` gate refuses the pair for a reason that has
+        nothing to do with the defect under test, and every row would pass vacuously.
+        """
+        import tortoise.connection_dispatch as dispatch
+        import tortoise.declared_constraints as dc
+
+        original = dc.declared_constraints
+        try:
+            dc.declared_constraints = lambda *_a, **_k: [self.CAP]
+            entities = (("acme licence",), ("acme licence",))
+            result = dispatch.dispatch_connections(_batch(a, b, entities=entities))
+        finally:
+            dc.declared_constraints = original
+        return [op for op in result.get("operators", []) if op.get("op_type") == "NAND"]
+
+    def test_a_reservation_after_the_figure_is_an_allocation_not_the_ceiling(self) -> None:
+        """⛔ MUTANT: delete `_PASSIVE_GRANT_AFTER`'s guard in `_quantity_is_capacity`.
+
+        Eight seats RESERVED out of a twenty-seat licence, plus twelve people who need
+        access, is exactly the bound — `8 + 12 = 20 <= 20` — so no NAND may exist.
+        """
+        for sentence in ("The Acme licence has 8 seats reserved.",
+                         "For the vendor licence, 8 seats have been reserved.",
+                         "The Acme licence has 8 seats allocated.",
+                         "The Acme licence has 8 seats assigned."):
+            assert self._nands(sentence,
+                               "Twelve people need access to the Acme licence.") == [], (
+                f"{sentence!r} states an ALLOCATION of 8 of the licence's 20 seats; reading "
+                "it as the ceiling turns a satisfiable pair into `12 > 8`")
+
+    def test_an_active_grant_verb_is_not_the_ceiling_either(self) -> None:
+        """⛔ MUTANT: delete the `grant is None and _quantity_is_allocation(...)` refusal.
+
+        `allocation=True capacity=True` for ONE figure is the module contradicting its own
+        docstring, and 8 was summed as the ceiling of a licence that had merely granted 8.
+        """
+        assert self._nands("The Acme licence allocates 8 seats.",
+                           "Twelve people need access to the Acme licence.") == [], (
+            "the same figure cannot be both an allocation and the pool's ceiling")
+
+    def test_a_denied_demand_is_not_a_demand(self) -> None:
+        """⛔ MUTANT: drop `_demand_is_asserted`'s filter from `dem_a`/`dem_b`.
+
+        The PREFIX spelling was already silent (`_quantity_is_asserted`, shared with the
+        share role); this arm covers the PREDICATE that follows the figure, which is the
+        mirror the round-41 capacity fix had to close and the demand side never got.
+        """
+        for sentence in ("Twenty-five people are not required for the Acme licence.",
+                         "Twenty-five people are no longer needed for the Acme licence.",
+                         "Twenty-five people are never required for the Acme licence.",
+                         "Twenty-five people are not needed for the Acme licence."):
+            assert self._nands("The Acme licence permits 20 seats.", sentence) == [], (
+                f"{sentence!r} asserts that NO demand exists; counting it as demand writes "
+                "`25 > 20` on a pair where 25 people need nothing")
+
+    def test_the_two_true_positives_still_fire(self) -> None:
+        """The controls, because a filter that closes a fabrication by abstaining on
+        everything is not a fix — this is the arm that reds if either guard overreaches."""
+        assert self._nands("The Acme licence permits 20 seats.",
+                          "Twenty-five people are required for the Acme licence."), (
+            "25 people against a 20-seat licence IS the conflict this leg exists to find")
+        assert self._nands("The licence capacity is 20 seats.",
+                          "Twenty-five people need access to the Acme licence."), (
+            "25 people against a 20-seat licence is the conflict this leg exists to find, "
+            "and it is the arm that reds if `_PASSIVE_GRANT_AFTER` over-demotes a genuine "
+            "ceiling")
+
+
+class TestTheArithmeticLegCannotBeDisarmedByItsOwnFormatting:
+    """`_fmt` and the digit-run bounds: two ways UNTRUSTED capture text escaped the leg.
+
+    ⛔ Both are the "a cost bound must not decide the answer" class the module keeps
+    re-learning — except here the bound decided whether the leg RAN at all.
+    """
+
+    def test_fmt_never_raises_on_a_magnitude_the_double_cannot_hold(self) -> None:
+        """⛔ MUTANT: restore `f"{float(value):g}"`.
+
+        `OverflowError` out of `check_pair` is caught by `dispatch_connections` around the
+        WHOLE NAND stage, so one long decimal in one row did not merely skip that row: it
+        set `nand_verdicts = []`, leaving `held_pairs([])` empty and the extraction arm's
+        model-declared NANDs UNVETTED — a formatting helper disarming a gate.
+        """
+        from tortoise.constraint_incompatibility import _fmt
+
+        huge = Fraction(10 ** 400 + 1, 2)
+        rendered = _fmt(huge)
+        assert rendered.startswith("5" + "0" * 300), rendered[:40]
+        assert rendered.endswith(".5"), rendered[-8:]
+        assert _fmt(Fraction(130)) == "130"
+        assert _fmt(Fraction(25, 2)) == "12.5"
+
+    def test_a_long_digit_run_costs_linear_time_not_quadratic(self) -> None:
+        """⛔ MUTANT: un-bound `_SHARE`'s and `_PERCENT_TOKEN`'s `\\d+`.
+
+        Measured pre-fix: `_SHARE.finditer` alone took 2.35 s on 8 KB of digits (nothing can
+        match without a `%` to close it, and the engine retried at every offset), and
+        `extract_quantities` took 261.4 s at 50 KB. `dispatch_connections` is documented
+        never to block a capture, and the greedy packer re-packs on every push.
+        """
+        import time
+
+        from tortoise.constraint_incompatibility import _SHARE, extract_quantities
+
+        started = time.monotonic()
+        assert _SHARE.findall("9" * 8000 + " seats") == []
+        extract_quantities("9" * 25000 + " seats")
+        elapsed = time.monotonic() - started
+        assert elapsed < 5.0, (
+            f"two scans of a 25 KB digit run took {elapsed:.1f}s; the pre-fix shape was "
+            "quadratic, so this bound is the guard against a capture-path stall")

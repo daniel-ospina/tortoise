@@ -462,6 +462,33 @@ _PASSIVE_GRANT_BEFORE = re.compile(
     r"\b(?:is|are|was|were|has|have|had)\s+(?:been\s+)?(?:allocated|assigned|granted|issued"
     r"|given|provided|supplied|awarded|reserved|booked)\s+(?:\w+\s+){0,3}$",
     re.IGNORECASE)
+#: ⛔ A GRANT PARTICIPLE *AFTER* THE NUMBER IS ALSO AN ALLOCATION (#14978 review round 42,
+#: P1). `_PASSIVE_GRANT_BEFORE` reads only the text before the figure, so the mirror word
+#: order was not vetoed: *"The Acme licence has 8 seats reserved."* and *"For the vendor
+#: licence, 8 seats have been reserved."* were promoted to the pool's CEILING by
+#: `_CAPACITY_NOUN`, discarding the pack's declared `bound` of 20 because 8 is the pool
+#: noun's own unit. Measured through the shipped path against *"Twelve people need access
+#: to the Acme licence."*: `8 allocated + 12 needed = 20 <= 20`, yet BOTH minted
+#: `NAND` with `12 person of demand against a capacity of 8 seat — 12 > 8`. The amount a
+#: sentence RESERVES is an allocation of the pool, never its ceiling, whichever side of
+#: the figure the participle sits on.
+_PASSIVE_GRANT_AFTER = re.compile(
+    r"^\s*(?:\w+\s+){0,2}(?:have|has|are|is|were|was|will\s+be)?\s*(?:been\s+)?"
+    r"(?:reserved|allocated|assigned|granted|issued|committed|charged|booked)\b",
+    re.IGNORECASE)
+#: ⛔ A DENIED DEMAND IS NOT A DEMAND (#14978 review round 42, P1). The demand role had
+#: no negation test at all, while the share role has had one since round 4 — so a pair
+#: whose second statement asserts that NO demand exists was summed as demand. Measured
+#: through the shipped path against a `capacity` of 20 `seat`: *"The Acme licence permits
+#: 20 seats."* beside *"Twenty-five people are not required for the Acme licence."*
+#: minted `25 > 20`. The PREFIX spelling (*"the licence does not require 25 people"*) was
+#: already silent; this reads the PREDICATE that follows the figure, which is the same
+#: mirror the round-41 capacity fix had to close.
+_DEMAND_DENIED_AFTER = re.compile(
+    r"^\s*(?:\w+\s+){0,2}(?:are|is|were|was|have|has|had|will\s+be|would\s+be)?\s*"
+    r"(?:not|never|no\s+longer)\s+(?:\w+\s+){0,2}"
+    r"(?:required|needed|requested|demanded|consumed|used|necessary)\b",
+    re.IGNORECASE)
 #: ⛔ A CAPACITY NOUN SETTLES THE ROLE WHATEVER THE VERB (#14978 review round 35, P2).
 #: `caps at 20 seats` / `capacity: 20 seats` / `licence (20 seats)` were DEMOTED to demand
 #: by the round-34 evidence rule and the real `25 > 20` conflict was silently lost, while
@@ -631,6 +658,10 @@ def _quantity_is_capacity(text: str, quantity: Quantity, *, index: int | None = 
         return False
     if _DEMAND_BEFORE.search(before[-96:]) or _DEMAND_AFTER.match(after[:64]):
         return False
+    # ⛔ A RESERVATION IS NOT A CEILING (#14978 review round 42, P1) — the postfix mirror
+    # of the round-36/37 veto. See `_PASSIVE_GRANT_AFTER`.
+    if _PASSIVE_GRANT_AFTER.match(after[:64]):
+        return False
     # ⛔ THE POOL NOUN MUST BE THE PRE-COPULA SUBJECT (#14978 review round 38, P1). A
     # plain `search` over 96 characters found a pool noun in an UNRELATED clause —
     # *"The licence terms say the auditors are allocated 8 seats."* — and skipped this veto,
@@ -669,11 +700,54 @@ def _quantity_is_capacity(text: str, quantity: Quantity, *, index: int | None = 
     for boundary in _CLAUSE_CONNECTIVE.finditer(governed):
         cut = boundary.end()
     governed = governed[cut:]
+    # ⛔ ONE QUANTITY CANNOT BE BOTH AN ALLOCATION AND THE POOL'S CEILING (#14978 review
+    # round 42, P1). `_quantity_is_allocation` already answers the allocation question for
+    # this exact figure, and this function answered the capacity question for it too:
+    # *"The Acme licence allocates 8 seats."* came out `allocation=True capacity=True`, so
+    # 8 was summed as the CEILING of a 20-seat licence that had merely granted 8 of its
+    # seats — `8 + 12 = 20 <= 20` written as a NAND.
+    # ⛔ EXCEPT THE POOL-SUBJECT PASSIVE GRANT, which rounds 36/37 measured to be a
+    # CEILING: *"The vendor licence is allocated 20 seats."* means the licence HOLDS 20,
+    # so `grant` (a pre-copula pool subject) stays a capacity decision.
+    if grant is None and _quantity_is_allocation(haystack, quantity):
+        return False
     return bool(_CAPACITY_BEFORE.search(governed)
                 or _CAPACITY_AFTER.match(after[:64])
                 or _CAPACITY_NOUN.search(governed)
                 or _CAPACITY_NOUN_AFTER.match(after[:64])
                 or _SUBJECT_BEFORE.search(before[-96:]))
+
+
+def _demand_is_asserted(text: str, quantity: Quantity, *, index: int | None = None) -> bool:
+    """Whether this quantity states a demand that is actually MADE.
+
+    ⛔ THE DEMAND ROLE HAD NO NEGATION TEST AT ALL (#14978 review round 42, P1), while the
+    SHARE role has had one since review cycle 4 — so a pair whose second statement asserts
+    that no demand exists was summed as demand and wrote a fabricated NAND. Measured through
+    the shipped path against a `capacity` of 20 `seat` (bound 20, `{seat: person}`):
+    *"The Acme licence permits 20 seats."* beside *"Twenty-five people are not required for
+    the Acme licence."* minted `25 > 20`; the same held for *"are no longer needed"*,
+    *"are not needed"*, *"are not really required"* and *"have never been required"*.
+
+    Two windows, because the two spellings put the negation on opposite sides of the figure:
+
+    * BEFORE — delegated to `_quantity_is_asserted`, which the share role already uses, so
+      *"The licence does not require 25 people."* stays silent (it was already silent, and
+      this must not regress it);
+    * AFTER — `_DEMAND_DENIED_AFTER`, which is the mirror the round-41 capacity fix needed
+      and this side never got: *"25 people are not required"* negates the predicate that
+      FOLLOWS the number.
+    """
+    if not _quantity_is_asserted(text, quantity, index=index):
+        return False
+    needle = (quantity.verbatim or "").strip()
+    haystack = _digitise(text or "")
+    start = index if index is not None and index >= 0 else (
+        haystack.find(needle) if needle else -1)
+    if start < 0:
+        return True
+    after = haystack[start + len(needle):]
+    return _DEMAND_DENIED_AFTER.match(after[:64]) is None
 
 
 def _quantity_is_allocation(text: str, quantity: Quantity) -> bool:
@@ -974,7 +1048,16 @@ _NEGATION_WORD = re.compile(
 #: captured because two shares are only comparable when they are shares of the
 #: SAME thing — "60 % of the budget" and "70 % of the headcount" never add up.
 _SHARE = re.compile(
-    r"(?P<num>\d+(?:[.,]\d+)?)\s*(?:%|percent\b|per\s?cent\b)"
+    # ⛔ THE DIGIT RUN IS BOUNDED, FOR THE REASON `_COUNT` ALREADY CARRIES (#14978 review
+    # round 42, P2). `\d+` here is retried at EVERY start offset of a long digit run and
+    # nothing can match without `%|percent` to close it, so `_SHARE.finditer` — called twice
+    # per row by `extract_quantities` — was QUADRATIC in the row length on text this module
+    # does not own: measured 2.35 s for `_SHARE.finditer` alone on 8 KB of digits, and
+    # 261.4 s at 50 KB through `extract_quantities` (0.021 s at 500 digits, 5.14 s at 8 000 —
+    # ~n^2). A percentage with more than 19 digits before or after the separator is not a
+    # quantity this module should type anyway, so the cap costs no recall and makes the scan
+    # linear — the same trade `_COUNT`'s own bound records.
+    r"(?P<num>\d{1,19}(?:[.,]\d{1,19})?)\s*(?:%|percent\b|per\s?cent\b)"
     r"(?:\s+of\s+(?:the\s+|our\s+|this\s+|that\s+)?"
     # ⛔ UP TO FOUR WORDS (#14978 review round 8, finding 4): at three, *"the sales and
     # marketing budget"* was captured as `sales and marketing` and the HEAD NOUN — the
@@ -2138,8 +2221,13 @@ _DISJUNCTIVE = re.compile(r"\b(?:or|either)\b", re.IGNORECASE)
 #: A percentage SHARE, as a token, whether or not the arithmetic leg would accept the
 #: number (a cap or a range is refused by `_imprecise`, but it is still a share in a
 #: disjunction). Used only by `_alternatives_joined`.
-_PERCENT_TOKEN = re.compile(r"\d+(?:[.,]\d+)?\s*(?:%|percent\b|per\s?cent\b)",
-                            re.IGNORECASE)
+_PERCENT_TOKEN = re.compile(
+    # ⛔ BOUNDED FOR THE SAME REASON AS `_SHARE` (#14978 review round 42, P2): this pattern
+    # is run by `_mentions_share` over every candidate row too, so an unbounded `\d+` gave
+    # the quadratic scan a second door into `extract_quantities` that closing only one of
+    # them would have left open.
+    r"\d{1,19}(?:[.,]\d{1,19})?\s*(?:%|percent\b|per\s?cent\b)",
+    re.IGNORECASE)
 
 
 def _mentions_share(text: str) -> bool:
@@ -2680,8 +2768,12 @@ def _declared_verdict(spec: Any, a: str, b: str,
         cap_b = [q for q, at in zip(qb, spans_b, strict=True)
                  if q.unit == unit and _quantity_is_capacity(b, q, index=at)]
         cap_ids = {id(q) for q in cap_a} | {id(q) for q in cap_b}
-        dem_a = [q for q in qa if id(q) not in cap_ids and q.unit in demand_units]
-        dem_b = [q for q in qb if id(q) not in cap_ids and q.unit in demand_units]
+        dem_a = [q for q, at in zip(qa, spans_a, strict=True)
+                 if id(q) not in cap_ids and q.unit in demand_units
+                 and _demand_is_asserted(a, q, index=at)]
+        dem_b = [q for q, at in zip(qb, spans_b, strict=True)
+                 if id(q) not in cap_ids and q.unit in demand_units
+                 and _demand_is_asserted(b, q, index=at)]
         # ⛔ THE PAIR'S OWN IDENTITY MUST PLACE BOTH STATEMENTS IN THE CONSTRAINED POOL
         # (#14978 review, P1 — then re-review, P1 and P2; MEASURED). `nand_candidates`'
         # generator 3 pairs any two rows sharing ONE entity, and in a real capture that
@@ -2964,7 +3056,27 @@ def _declared_verdict(spec: Any, a: str, b: str,
 
 
 def _fmt(value: Fraction) -> str:
-    """Exact, human-checkable: ``130`` not ``130.0``, ``12.5`` not ``25/2``."""
+    """Exact, human-checkable: ``130`` not ``130.0``, ``12.5`` not ``25/2``.
+
+    ⛔ TOTAL, AND NEVER VIA ``float()`` (#14978 review round 42, P2 — FAIL-OPEN).
+    ``f"{float(value):g}"`` raises ``OverflowError`` for a decimal whose magnitude the
+    double cannot hold, so ONE capture row carrying a long decimal share
+    (*"Marketing takes 999…9.5% of the budget"*, 400 digits) propagated out of
+    ``check_pair``; ``dispatch_connections`` catches it around the whole NAND stage and
+    sets ``nand_verdicts = []``, which leaves (a) every pair in that capture undecided and
+    (b) ``held_pairs([])`` empty, so ``veto_held_operators`` leaves the extraction arm's
+    model-declared NANDs UNVETTED. A formatting helper must not be able to disarm a gate.
+    The rendering is exact integer arithmetic, so it cannot raise on any ``Fraction``.
+    """
     if value.denominator == 1:
         return str(value.numerator)
-    return f"{float(value):g}"
+    sign = "-" if value < 0 else ""
+    whole, remainder = divmod(abs(value.numerator), value.denominator)
+    digits: list[str] = []
+    for _ in range(6):
+        remainder *= 10
+        digit, remainder = divmod(remainder, value.denominator)
+        digits.append(str(digit))
+        if remainder == 0:
+            break
+    return f"{sign}{whole}.{''.join(digits)}"
