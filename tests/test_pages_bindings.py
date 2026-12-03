@@ -2036,6 +2036,13 @@ def test_the_deploy_refuses_an_empty_wrangler_declaration(tmp_path) -> None:
         ("functions/_middleware.ts", "host routing and the /admin"),
         ("_redirects", "the redirect contract is gone"),
         ("_headers", "the security-header contract is gone"),
+        # #14965 review round 5 (measured): the commit marker is APPENDED to this
+        # document, so without its `test -s` guard a missing product page does not
+        # fail the deploy — the marker CREATES the file it then greps, the stage
+        # ships a 60-byte "document", `/tortoise` serves it carrying THIS commit's
+        # sha, and the new poll certifies it. Measured: guard deleted -> rc=0,
+        # `pages deploy` invoked. This needle is that guard's own diagnostic.
+        ("product.html", "product.html is missing"),
     ],
 )
 def test_the_deploy_refuses_to_upload_when_a_load_bearing_entry_is_missing(

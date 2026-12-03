@@ -4737,14 +4737,16 @@ class TestProductRootMarkerContract:
             "makes the test `grep -qF '<!-- deploy-sha:  -->'`, which certifies "
             "nothing on every deployment (#14965).")
 
-        assert ('[ "$D" = "200" ] && grep -qF "$DEPLOY_SHA_MARKER" "$SHA_BODY"'
-                in poll_flat), (
-            "the `Poll deploy completion` step no longer requires the served "
-            "document to carry THIS commit's marker (`[ \"$D\" = \"200\" ] && "
-            "grep -qF \"$DEPLOY_SHA_MARKER\" \"$SHA_BODY\"`). Without it the "
-            "poll accepts the generation contract alone — the pre-#14965 poll, "
-            "which certifies whatever deployment happens to be live while the "
-            "new one uploads.")
+        # The acceptance READS the decision: `$SHA_STATE` is the single source, so
+        # the marker comparison lives in the state chain below and this line only
+        # tests its result. Pinning the old `[ "$D" = "200" ] && grep …` shape here
+        # would pin the SECOND author this change removed.
+        assert ('if [ "$SHA_STATE" = "carries THIS commit" ]; then' in poll_flat), (
+            "the `Poll deploy completion` step's acceptance no longer tests "
+            "`$SHA_STATE` — it re-derives 'this commit is served' from a second "
+            "place, which is free to disagree with the exhaustion message and is "
+            "the shape review round 2 measured (`/docs` 301 + `/privacy` 200 on a "
+            "line that called the routing contract the miss).")
 
         # ⛔ ONE DECISION, ONE PLACE — and the pin is on the SINGLE SOURCE, not on
         # two messages that could disagree. Review round 2 measured the two-state
@@ -4779,21 +4781,31 @@ class TestProductRootMarkerContract:
         # replacement for the `/docs` + `/privacy` assertions. The ACCEPTANCE is
         # the state test, and the state's own inputs are decided BEFORE the
         # condition so the condition reads a value rather than re-probing.
+        # ⛔ The condition is located by WHAT ITS BODY OPENS WITH, not by its own
+        # text: the routing half now has its own `if` (the ROUTE_STATE chain) and
+        # the acceptance gate reads `$ROUTE_STATE`, so a source-text match on
+        # `if [ "$C" = "301` finds the ROUTE_STATE chain instead. The generation
+        # gate is the one whose body opens with the `$SHA_STATE` acceptance.
+        poll_lines_code = poll_code.splitlines()
         cond_at = next(
-            (i for i, ln in enumerate(poll_code.splitlines())
-             if ln.strip().startswith('if [ "$C" = "301')), None)
+            (i for i in range(len(poll_lines_code) - 1)
+             if poll_lines_code[i].strip().startswith('if [ "$ROUTE_STATE" = ')
+             and poll_lines_code[i + 1].strip().startswith(
+                 'if [ "$SHA_STATE" = ')), None)
         state_at = next(
-            (i for i, ln in enumerate(poll_code.splitlines())
+            (i for i, ln in enumerate(poll_lines_code)
              if ln.strip().startswith("SHA_STATE=")), None)
         acceptance_at = next(
-            (i for i, ln in enumerate(poll_code.splitlines())
+            (i for i, ln in enumerate(poll_lines_code)
              if ln.strip() == 'if [ "$SHA_STATE" = "carries THIS commit" ]; then'), None)
         break_at = next(
-            (i for i, ln in enumerate(poll_code.splitlines())
+            (i for i, ln in enumerate(poll_lines_code)
              if ln.strip() == "break"), None)
         assert None not in (state_at, cond_at, acceptance_at, break_at), (
             "the `Poll deploy completion` step lost its commit-state chain, its "
-            "generation condition, its acceptance test or its success `break`")
+            "generation gate (an `if [ \"$ROUTE_STATE\" = … ]` whose body opens "
+            "with the `$SHA_STATE` acceptance), its acceptance test or its success "
+            "`break`")
         assert state_at < cond_at < acceptance_at < break_at, (
             f"the commit decision does not precede the acceptance that reads it "
             f"(state at {state_at}, condition at {cond_at}, acceptance at "
@@ -4864,12 +4876,58 @@ class TestProductRootMarkerContract:
         # `$SHA_STATE` and then APPENDING a claim ("— so the miss is the routing
         # contract") reproduces round 2's defect while every pin above stays
         # green, because the appended text is neither a `grep` nor a missing
-        # variable. The line must END at the observed state.
-        assert re.search(r'\$SHA_STATE"\s*$', exhaustion_line), (
-            "the poll's exhaustion message carries text AFTER `$SHA_STATE` "
-            f"({exhaustion_line!r}). Anything appended there is a claim about "
-            "which half missed that the message did not observe — the exact shape "
-            "review round 2 measured and round 3 showed this pin still allowed.")
+        # variable. That pin was ONE-SIDED — it only forbade text AFTER the last
+        # variable, so review round 5 measured the same clause moved BEFORE it
+        # (`… company:/privacy '$P', so the miss is the routing contract above,
+        # /tortoise '$D' $SHA_STATE`) staying green across the whole file. The
+        # line's ENTIRE shape is therefore pinned: the raw observations, then the
+        # two decided states and nothing else.
+        assert exhaustion_line.strip() == (
+            'echo "::error::deploy did not complete after $MAX_ATTEMPTS attempts '
+            '(~$((MAX_ATTEMPTS * 30 / 60)) min) — company:/docs \'$C\', '
+            'company:/privacy \'$P\' $ROUTE_STATE, /tortoise \'$D\' $SHA_STATE"'), (
+            "the poll's exhaustion message is not the pinned shape "
+            f"({exhaustion_line!r}). It interpolates exactly two DECIDED states "
+            "(`$ROUTE_STATE`, `$SHA_STATE`) beside the raw observations — any "
+            "other named half is a claim about evidence the message did not "
+            "observe (review rounds 2, 3 and 5 each measured a different spelling "
+            "of it: after the state, before it, and as a fixed parenthetical).")
+        assert "(the routing contract)" not in exhaustion_line, (
+            "the poll's exhaustion message still carries the fixed "
+            "`(the routing contract)` parenthetical — review round 5 measured it "
+            "being printed on a line whose OWN `/docs` was 301 and `/privacy` "
+            "200, i.e. naming the routing half as the miss while observing the "
+            "routing half satisfied. It must read `$ROUTE_STATE` instead.")
+        # …and the routing half is decided ONCE, from what was observed, for the
+        # same reason the commit half is (`SHA_STATE=` × 3 above).
+        route_states = [
+            ln.strip() for ln in poll_code.splitlines()
+            if ln.strip().startswith("ROUTE_STATE=")]
+        assert len(route_states) == 2, (
+            "the `Poll deploy completion` step must decide the ROUTING half in "
+            f"exactly one two-branch chain (`ROUTE_STATE=` × 2, live / missed); "
+            f"found {route_states!r}. A message with a fixed parenthetical for "
+            "that half states a conclusion it never observed (review round 5).")
+        assert any("ROUTING contract is the half that missed" in ln
+                   for ln in route_states), (
+            "the routing-state chain has no `ROUTING contract is the half that "
+            "missed` branch, so the message can only ever blame the other half")
+        # ⛔ And the two arms are the two arms of ONE if, keyed on what `$C`/`$P`
+        # OBSERVED — the exact block, so a mutation of either arm's condition reds.
+        # (A "does a ROUTE_STATE line mention $C or $P" check was written here
+        # first and is DELETED: it passed on `or True`, i.e. a pin that cannot
+        # fail, which is the class this whole test exists to rule out.)
+        assert re.search(
+            r'if \[ "\$C" = "301 https://premiselabs\.co/tortoise/docs" \] '
+            r'&& \[ "\$P" = "200" \]; then\s+'
+            r'ROUTE_STATE="so the routing contract is live"\s+'
+            r'else\s+'
+            r'ROUTE_STATE="so the ROUTING contract is the half that missed"\s+'
+            r'fi', poll_flat), (
+            "the routing half is not decided by ONE two-arm `if` keyed on the "
+            "observed `$C` and `$P` — the exhaustion message then states a "
+            "routing conclusion from no observation (review round 5 measured the "
+            "fixed `(the routing contract)` parenthetical doing exactly that).")
 
 
         # ── The DEPLOY side, and the ORDER that makes it a guard ──────────────
@@ -19857,6 +19915,19 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         assert "deploy complete" not in out, (
             "the stale-commit poll printed 'deploy complete' before it red: "
             f"out={out[-400:]!r}")
+        # ⛔ THE ROUTING HALF IS REPORTED AS OBSERVED (review round 5, measured).
+        # This row is generation-live-and-this-commit-not, so `/docs` was 301 and
+        # `/privacy` 200 on the very line that used to end `(the routing contract)`
+        # — the message blamed the half it had just seen satisfied. Both halves are
+        # now interpolated decisions.
+        assert "the routing contract is live" in out, (
+            "the stale-commit exhaustion did not report the routing half as LIVE "
+            "even though `/docs` was 301 and `/privacy` 200 on the same line — the "
+            f"message asserted a half it did not observe: out={out[-400:]!r}")
+        assert "(the routing contract)" not in out, (
+            "the stale-commit exhaustion still prints the fixed `(the routing "
+            "contract)` parenthetical, which names the routing half as the miss "
+            f"on this exact row (review round 5): out={out[-400:]!r}")
 
     def test_the_poll_reds_when_the_product_document_is_unreadable(
         self, tmp_path: Path,
@@ -19934,6 +20005,18 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         assert "deploy complete" not in out, (
             f"the poll printed 'deploy complete' from a document it never read: "
             f"out={out[-400:]!r}")
+        # ⛔ AND IT SAYS IT COULD NOT READ IT (review round 5, measured): with the
+        # file removed, a chain keyed on the STATUS alone reported `does NOT carry
+        # THIS commit` about a document that never existed — a claim about an
+        # artifact nobody read, in the branch that exists to avoid exactly that.
+        assert "could not be read" in out, (
+            "the header-only-200 exhaustion reported a document that was never "
+            "read as one of the two 'which half' claims instead of 'could not be "
+            f"read' (review round 5, measured): out={out[-400:]!r}")
+        assert "does NOT carry THIS commit" not in out, (
+            "the header-only-200 exhaustion asserted the served document 'does NOT "
+            "carry THIS commit' — but no document was ever received, so that "
+            f"sentence is a claim about an artifact nobody read: out={out[-400:]!r}")
 
 
 # Bash is tokenised, not searched: `ex"it" 0`, `e\xit 0`, `{ exit 0; }` and

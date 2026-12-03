@@ -226,6 +226,19 @@ jobs:
           # wait COMMIT-scoped: it carries this commit's sha inside the uploaded
           # product document, so the live page states WHICH upload is being
           # served and a previous deployment cannot carry it.
+          # ⛔ THE BYTE-EQUALITY MEASUREMENT BELOW PREDATES THIS MARKER (stated,
+          # not claimed away): it was taken on a document that ENDED at `</html>`,
+          # i.e. before any inserted content existed. In-repo evidence still covers
+          # the transform that made `privacy.html` unusable (Cloudflare email
+          # obfuscation needs a `mailto:`, and this file has none) and the rewrite
+          # returns `res.body` untransformed (`functions/_middleware.ts`); what is
+          # NOT measurable from here is a zone-level transform that strips comments
+          # or re-serialises the body. Such a transform is a PERMANENT RED on every
+          # deploy (the poll never finds its marker), never a silent pass, and the
+          # first post-merge run's `re-deploy` verification is what confirms it.
+          # The marker sits INSIDE `</body>` precisely so the cheapest such
+          # transform cannot drop it — if one still does, move the marker, never
+          # weaken the poll.
           # ⛔ `/tortoise` is served from THIS file by the rewrite in
           # `functions/_middleware.ts:630`, and the SERVED bytes are this file
           # VERBATIM — measured 2026-12-03 BEFORE this marker existed (43,517
@@ -1621,10 +1634,15 @@ jobs:
             C=$(curl -s --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' https://premiselabs.co/docs || true)
             P=$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' https://premiselabs.co/privacy || true)
             T=$(curl -s --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' https://tortoise.premiselabs.co/privacy || true)
-            # The product document, read into a FILE and grepped there: grep over a
-            # pipe exits at its first match, `echo`/`curl` then takes SIGPIPE and
-            # `pipefail` makes the pipeline's status 141 — the file race the
-            # preflight step documents at its own marker check.
+            # The product document is read into a FILE and grepped there, and NOT
+            # piped straight into `grep`: the file is the SUBJECT of the decision
+            # below, so it is something `rm -f` can invalidate between attempts.
+            # ⛔ NOT because of a SIGPIPE/`pipefail` status — this job runs
+            # `/usr/bin/bash -e` with NO `pipefail` (measured, `shell: /usr/bin/bash
+            # -e {0}` on this job's own steps), so a `grep -q` over a pipe exits at
+            # its first match and the pipeline reports 0. Review round 5 measured
+            # this comment citing a 141 that cannot occur here; the reason the file
+            # exists is the one two lines down.
             # ⛔ REMOVE THE FILE FIRST (review round 3, measured): a response whose
             # HEADERS arrive and whose body never does makes curl exit 18 while
             # `%{http_code}` is `200`, and curl leaves an `-o` file it never wrote
@@ -1642,14 +1660,40 @@ jobs:
             # nor "the routing contract is wrong", and the two-state form printed
             # exactly that contradiction (`/docs` 301 + `/privacy` 200 on the same
             # line, `carries THIS commit, so the miss is the routing contract`).
-            if [ "$D" = "200" ] && grep -qF "$DEPLOY_SHA_MARKER" "$SHA_BODY" 2>/dev/null; then
-              SHA_STATE="carries THIS commit"
-            elif [ "$D" = "200" ]; then
-              SHA_STATE="does NOT carry THIS commit"
+            # ⛔ `[ -s "$SHA_BODY" ]` IS PART OF THE DECISION (review round 5,
+            # measured): the `rm -f` above makes the header-only-200 state leave NO
+            # file at all, and a chain keyed on the status alone then reported
+            # `does NOT carry THIS commit` about a document that was never read —
+            # the same "names a half it did not observe" defect this issue is about,
+            # in the third branch. A document that is absent or empty could not be
+            # read, and says so.
+            if [ "$D" = "200" ] && [ -s "$SHA_BODY" ]; then
+              if grep -qF "$DEPLOY_SHA_MARKER" "$SHA_BODY"; then
+                SHA_STATE="carries THIS commit"
+              else
+                SHA_STATE="does NOT carry THIS commit"
+              fi
             else
               SHA_STATE="answered '$D', so it could not be read"
             fi
+            # ⛔ AND THE ROUTING HALF IS READ THE SAME WAY (review round 5,
+            # measured). `(the routing contract)` was a fixed parenthetical, so the
+            # exhaustion line below called the routing half out on a line whose own
+            # `/docs` was 301 and `/privacy` 200 — exactly round 2's inversion,
+            # re-spelled on the other half. One decision, one place, for BOTH halves:
+            # the message interpolates a state, it never states a conclusion.
             if [ "$C" = "301 https://premiselabs.co/tortoise/docs" ] && [ "$P" = "200" ]; then
+              ROUTE_STATE="so the routing contract is live"
+            else
+              ROUTE_STATE="so the ROUTING contract is the half that missed"
+            fi
+            # ⛔ The acceptance READS `$ROUTE_STATE` rather than re-comparing `$C`
+            # and `$P`: one decision, one place, so the gate and the message above
+            # cannot disagree — and the raw compare appears EXACTLY ONCE, which is
+            # what keeps the reachability pin's anchor unambiguous
+            # (`test_the_poll_cannot_be_exited_before_it_polls`: "expected exactly
+            # one code line anchored by …", measured round 5 — a second copy red it).
+            if [ "$ROUTE_STATE" = "so the routing contract is live" ]; then
               if [ "$SHA_STATE" = "carries THIS commit" ]; then
                 if [ "$T" != "301 https://premiselabs.co/privacy" ]; then
                   echo "::warning::company hop live, but the tortoise host answered '$T' (expected '301 https://premiselabs.co/privacy'; stale DNS?) — deploy considered complete, verify manually"
@@ -1663,11 +1707,13 @@ jobs:
               echo "generation live but this commit is not yet served — /tortoise '$D' $SHA_STATE (attempt $i)"
             fi
             if [ "$i" -eq "$MAX_ATTEMPTS" ]; then
-              # ⛔ THE HALF IS READ, NOT ASSERTED: `$SHA_STATE` is decided above
-              # from the observed status AND marker, and this line only reports
-              # it beside the routing values, so the message cannot contradict
-              # its own evidence and the direction has one source.
-              echo "::error::deploy did not complete after $MAX_ATTEMPTS attempts (~$((MAX_ATTEMPTS * 30 / 60)) min) — company:/docs '$C', company:/privacy '$P' (the routing contract), /tortoise '$D' $SHA_STATE"
+              # ⛔ BOTH HALVES ARE READ, NEITHER IS ASSERTED: `$ROUTE_STATE` and
+              # `$SHA_STATE` are decided above from the observed values only, and
+              # this line interpolates them beside the raw evidence, so the message
+              # cannot contradict its own line and each direction has ONE source.
+              # Its exact shape is pinned (`test_the_poll_waits_on_THIS_commits_marker_not_the_generation`):
+              # any named half other than these two variables reds.
+              echo "::error::deploy did not complete after $MAX_ATTEMPTS attempts (~$((MAX_ATTEMPTS * 30 / 60)) min) — company:/docs '$C', company:/privacy '$P' $ROUTE_STATE, /tortoise '$D' $SHA_STATE"
               exit 1
             fi
             echo "attempt $i/$MAX_ATTEMPTS: company:/docs '$C' company:/privacy '$P' tortoise:'$T' deploy-sha:'$D', retrying in 30s..."
