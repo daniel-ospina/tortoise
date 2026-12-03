@@ -16,7 +16,7 @@ uv run python docs/evidence/15097-one-walk/measure.py
 
 ## BEFORE — base `f46378b20d`
 
-```
+```text
 ── include_content=False (the profile arm) ──
   connected.points: ['1a23d3bec14-ad3c176fb2cc', 'doc://15097-customer-evidence.md',
                      'sess-15097-customer', '1a23d3beba0-be1dc11f01bf']
@@ -50,7 +50,7 @@ start reporting operators as peers.
 
 ## AFTER — this branch
 
-```
+```text
 ── include_content=False (the profile arm) ──
   connected.points:    ['1a23d3bbfff-20681c426ab4']          # the peer CLAIM
   connected.operators: ['1a23d3bc01e-614da9cd5e6e']          # the NAND operator

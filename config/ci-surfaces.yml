@@ -116,11 +116,14 @@ version: 1
 # the second no row at all, so each takes the header default) — ⛔ EVERY ONE OF THOSE IS `main`'s,
 # measured by the set difference below, not this PR's — beside
 # `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
-# packs ten shards at 791.9 s (a, d, e, f, g, h, i, j, k, l) and two at 792.0 s (b, c), so
-# `ceil(792.0/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs ten shards at 792.1 s (b, c, d, e, f, g, h, j, k, l) and two at 792.0 s (a, i), so
+# `ceil(792.1/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 792.0 = 2.0455) on every one of the twelve shards, so the two agree by construction
-# rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
+# (1620 / 792.1 = 2.0452) on every one of the twelve shards, so the two agree by construction
+# rather than by a hand re-read. ⛔ THESE BINS ARE THIS PR'S OWN: registering
+# `tests/test_15097_one_walk.py` (`core`, with its own flat `durations` row) puts one more row in
+# the pool, and the greedy packer redistributes around it — the retirements described below are
+# NOT what moved them here. Re-derived with `--emit-push-matrix` on this head, never carried. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
 # `tests/test_12455_text_filters_dropped.py`, `tests/test_12500_query_args_dropped.py`,
@@ -3542,6 +3545,13 @@ surfaces:
   - test_14910_pipeline_stages34.py
   - test_14911_layered_eval.py
   - test_14924_nand_constraint.py
+  # #15097: `explore_connections`' expand arm and the profile arm read ONE walk
+  # (`navigation.py`), so this file pins the superset invariant between the two
+  # views, the bucket taxonomy, `hops`, and the `#3998` disclosure rule on the
+  # wider arm. `navigation.py` matches no `SOURCE_PATTERNS` row and resolves
+  # through the `tortoise/` fallback to `core` (this row), which is why the suite
+  # must be registered here rather than left to `--integrity` drift.
+  - test_15097_one_walk.py
   - test_own_site_fragment_targets.py  # DUAL-REGISTERED with `onboarding` below, and BOTH rows
   # are needed: a named-surface match REPLACES the `core` fallback (`.github/workflows`/this map's
   # own `tools/ci_selection.py:1620` `#2938` note, restated at `tests/test_ci_selection.py:1545`),
@@ -15668,6 +15678,7 @@ durations:
   test_model_adapters_taxonomy.py: 0.1  # ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 0.3
   test_models.py: 0.1
   test_navigation.py: 0.1
+  test_15097_one_walk.py: 2.0  # new in #15097 — the #3400/#4348 trap: a file a PR ADDS can never carry a CI junit reading yet, so it takes the header's flat `DEFAULT_FAST_WEIGHT`. Each of its eight arms opens its own embedded SDK and builds the customer's Point (:Source, :Session, :Object, NAND peer) before driving the door, so the wall clock is SDK SETUP, not assertions. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file.
   test_14852_edge_direction.py: 2.0  # new in #14852 — the #3400/#4348 trap: a file a PR ADDS can never carry a CI junit reading yet, so it takes the header's flat `DEFAULT_FAST_WEIGHT`. It opens one embedded SDK per case (an `sdk_factory` graph, a subject, an object and one or two edges, then the door), which is why the flat weight is right rather than a 0.1 reading: the wall clock is SDK SETUP, not assertions. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file.
   test_no_tests_imports_in_production.py: 0.3  # ci-timing junit-census+top-15 2026-11-09 (run 42546828652); was 0.2 — ci-timing junit-census+top-15 2026-11-23 (run 45071394329): a single-test file cannot prove full coverage from a partial reading; the reading (0.2s) is a LOWER bound; kept 0.3
   test_onboard_prompt_ref.py: 0.1

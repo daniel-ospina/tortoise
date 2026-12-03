@@ -15,7 +15,7 @@ _logger = logging.getLogger(__name__)
 # #11702: the ONE Python belief reader — `belief_value`, which applies the
 # shared presence predicate AND the #2206 precedence — so this surface cannot
 # re-decide either for itself.
-from .search_engine import belief_value
+from .search_engine import belief_value  # noqa: E402, I001
 
 
 #: Root-lookup branches for _resolve_root (issue #327). Every branch is a
