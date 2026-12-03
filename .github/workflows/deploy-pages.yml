@@ -39,17 +39,21 @@ jobs:
     # #11063: BOUND the job, because an ACTION'S POST STEP cannot carry a step bound at all — it is
     # not declarable in the workflow, it belongs to the `uses:` step — so the only bound is the JOB's,
     # and without one the only automatic limit is GitHub's 360-minute default. This repo already
-    # records the semantic with its own measurement (`python-ci.yml:1151`, #10182): "`actions/cache`
+    # records the semantic with its own measurement (`python-ci.yml:1151`): "`actions/cache`
     # saves in a POST step charged against this job's `timeout-minutes` … with no timeout of its own."
     #
     # Measured on this workflow 2026-12-03 (run 47126056579, sha b1a861a30ad4): the job started
     # 14:24:58Z and had every real step green by 14:36:33Z (11m35s of JOB clock, 3m12s of it the
     # checkout; the four `Post-deploy — …` gates are inside that, the post steps are not), then
     # `Post Run actions/setup-node@v4` — the npm-cache save — ran 14:36:52Z → 14:50:34Z, **13m42s
-    # inside one post step**, in a job whose median completion is **45s** (p90 67s, n=58 successful
-    # runs; min 34s, max 365s). The job only concluded at 14:51:26Z (14m34s after that post step
-    # began) because a manual `gh run cancel` was the only thing that ended it. The SAME step in run
-    # 47125547296 — created 2m40s earlier, identical `cache: npm` config — took **2 seconds**.
+    # inside one post step**, in a job whose median completion is **45s** over n=58 successful runs
+    # (min 34s, max 365s — method-free figures that three independent reviewers reproduced exactly).
+    # No percentile is quoted, here or below: this sample's 90th percentile is 67s or 71s depending
+    # on the index convention, and a figure two readers compute differently is the defect class this
+    # comment has been reviewed for twice. The job only concluded at 14:51:26Z (14m34s after that
+    # post step began) because a manual `gh run cancel` was the only thing that ended it. The SAME
+    # step in run 47125547296 — created 2m40s earlier, identical `cache: npm` config — took
+    # **2 seconds**.
     #
     # WHY IT MATTERS BEYOND "slower": this workflow's `concurrency` group is `deploy-pages` with
     # `cancel-in-progress: false`, so a parked run holds the group and the next website push's
@@ -66,13 +70,15 @@ jobs:
     # for a reason a band alone cannot see (its own comment below).
     # ⛔ NOTE THE CLOCK, because getting it backwards is how this comment contradicted itself in
     # review: `timeout-minutes` measures the JOB — the mandatory post steps are INSIDE it, which is
-    # exactly why it can end a park (see `python-ci.yml:1151` / #10182 above). Only the 11m35s
+    # exactly why it can end a park (see `python-ci.yml:1151` above, and the measured instance in
+    # `docs/ops/ci-wall-clock.md`: a pip cache POST step cancelled a job at 10m15s against a 10m
+    # cap). Only the 11m35s
     # REAL-WORK figure ABOVE excludes them: that window is job start → the last real step, so it
     # contains `Set up job`, a 3m12s checkout and the four `Post-deploy — …` gates, and it ends
     # where the post steps begin (11m54s in). A 10-minute bound expires one second after `Deploy to
     # Cloudflare Pages` ends and BEFORE those four gates run, leaving the run `cancelled` (non-red).
     # 12-14 would not have cut THIS run's work, but they leave a margin smaller than the 3m12s
-    # checkout variance measured in the same sample — 15 is that measurement plus margin, and <= 30
+    # checkout measured in the same sample — 15 is that measurement plus margin, and <= 30
     # stops a park holding the group for hours.
     # Removing `cache: npm` instead would not be a fix: the deploy step's `npx --yes wrangler@…`
     # populates `~/.npm/_npx` — the same tree this cache saves — so the save is doing real work
@@ -1145,11 +1151,12 @@ jobs:
     # also ends `cancelled`. A deadline that can fire on a pathological run is strictly better than
     # an unbounded park that always does.
     #
-    # Measured: median 69s, p90 92s nearest-rank over n=58 successful runs (min 52s, max 932s —
-    # that max is a real SUCCESS, run 45856593110 at 15m32s), 15 steps, `cache: npm` at its
-    # setup-node — the same shape that stalled in `deploy` on run 47126056579 (#11063). Named
-    # `nearest-rank` because the same sample gives 94s under linear interpolation, and a reviewer
-    # who computes the default way should not read that 2s gap as an error.
+    # Measured: median 69s over n=58 successful runs (min 52s, max 932s — that max is a real
+    # SUCCESS, run 45856593110 at 15m32s, and 50 of the 58 runs exceed a minute), 15 steps,
+    # `cache: npm` at its setup-node — the same shape that stalled in `deploy` on run 47126056579
+    # (#11063). No percentile is quoted: this sample's 90th percentile is 92s at index 51 of 58 or
+    # 97s under strict nearest-rank, and a figure that moves with the convention is the defect class
+    # this comment keeps being reviewed for.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4

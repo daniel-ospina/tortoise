@@ -27231,8 +27231,11 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     JOB clock, 3m12s of which was the checkout, with the four `Post-deploy — …` gates inside that
     figure and the post steps after it. Then `Post Run actions/setup-node@v4` — the npm-cache save —
     began at 14:36:52Z and ran to 14:50:34Z: **13m42s inside one post step**, in a job whose median
-    completion is **45s** (p90 67s nearest-rank, n=58 successful runs; min 34s, max 365s). The job
-    itself only
+    completion is **45s** over n=58 successful runs (min 34s, max 365s — method-free figures, and
+    three independent reviewers reproduced all four exactly). No percentile is quoted here or in the
+    workflow comment: the sample's 90th percentile is 67s or 71s depending on which index convention
+    is used, and a figure two readers compute differently is the defect class this docstring has now
+    been reviewed for twice. The job itself only
     concluded at 14:51:26Z (14m34s after that post step began) because a manual `gh run cancel` was
     the only thing that ended it. The SAME step in run 47125547296 — created 2m40s earlier with the
     identical `cache: npm` config — took **2 seconds**.
@@ -27243,7 +27246,7 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
       * AN ACTION'S POST STEP CANNOT CARRY A STEP BOUND AT ALL. It is not declarable in the
         workflow — it belongs to the `uses:` step — so `timeout-minutes` can never be attached to
         it and the only bound is the JOB's. This repo already records that semantic with its own
-        measurement (`python-ci.yml:1151`, #10182): "`actions/cache` saves in a POST step charged
+        measurement (`python-ci.yml:1151`): "`actions/cache` saves in a POST step charged
         against this job's `timeout-minutes` … with no timeout of its own." The sibling pin for
         that half of the class is
         `test_ci_selection.py::test_the_test_job_carries_no_unbounded_cache_post_step`; it could
@@ -27417,8 +27420,9 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
                 f"`jobs.{job_name}.timeout-minutes` is {timeout}, below the 15 minute floor — a "
                 "bound TIGHTER than the job's real work is a false RED on a deploy that is "
                 "progressing, and it fails SILENTLY: the four `Post-deploy — …` gates are simply "
-                "not run. On the JOB clock (which `timeout-minutes` measures, `Set up job` and the "
-                "mandatory post steps included) the stalled run's real work took 11m35s, and a "
+                "not run. The stalled run needed 11m35s OF the job clock (which `timeout-minutes` "
+                "measures — `Set up job`, a 3m12s checkout and the four gates are inside it; only "
+                "the post steps come after that figure) and a "
                 "10-minute bound would have expired one second after `Deploy to Cloudflare Pages` "
                 "ended. Bound the SILENCE, do not race the deploy")
 
@@ -27426,8 +27430,11 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     #: waiting is subtracted. A cap that the healthy path's retry budgets nearly consume is not a
     #: bound on a stall — it is a deadline for the deploy, and on the job whose gates are steps inside
     #: it (and which nothing `needs:`) firing it DELETES those gates while concluding `cancelled`,
-    #: which reads non-red. 5 minutes is >= 2x the slowest p90 of the two jobs' measured samples (92s)
-    #: and covers the checkout, two `npm ci`, two vite builds and the `npx wrangler` download/upload.
+    #: which reads non-red. 5 minutes clears twice the slowest measured sample of either job under
+    #: EITHER index convention for the 90th percentile (92s vs 97s — 194s is still under 300s), so the
+    #: margin does not rest on which one a reader computes; neither figure is quoted as THE p90, for
+    #: the reason in the workflow comment. It
+    #: covers the checkout, two `npm ci`, two vite builds and the `npx wrangler` download/upload.
     #: It is a JUDGEMENT, not a measurement of a saturated run — no such run of `deploy-dashboard` is
     #: available on this box, recorded as residual 2 on #15069 rather than papered over here.
     #: ⛔ It is the SLEEP budget, not the worst case: every poll attempt also spends up to 20s per
@@ -27436,8 +27443,10 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
 
     #: The measured REAL work each job does on top of the waiting its steps declare, in seconds, used
     #: by the joint pin. `deploy` 695s = 11m35s of JOB clock on run 47126056579 (the run this bound is
-    #: derived from, `deploy-pages.yml` `deploy:` comment). `deploy-dashboard` 92s = p90 nearest-rank
-    #: over n=58 successful runs (its own comment; median 69s). Neither is the slowest sample — the
+    #: derived from, `deploy-pages.yml` `deploy:` comment). `deploy-dashboard` 92s = the sample at
+    #: index 51 of 58 (`round((n-1)*0.9)`, the nearest observation to the 90th percentile; strict
+    #: nearest-rank is 97s and changes no verdict below) over n=58 successful runs (its own comment;
+    #: median 69s). Neither is the slowest sample — the
     #: dashboard's slowest SUCCESS was 932s, and a pin on that would demand a 38-minute cap, i.e. it
     #: would grade the outlier instead of the work.
     MEASURED_REAL_WORK_SECONDS: ClassVar[dict[str, int]] = {"deploy": 695, "deploy-dashboard": 92}
