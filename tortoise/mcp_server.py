@@ -3175,8 +3175,16 @@ def _dispatch_graph_name() -> str:
     # `tortoise_session_capture`'s code object (its own local import of the
     # same name compiles differently), which re-stamps an owner-reviewed
     # `served_from` row for a handler this change does not touch.
-    return (_mcp_auth._current_graph_namespace.get()
+    name = (_mcp_auth._current_graph_namespace.get()
             or f"org_{_current_org_id.get()}")
+    # #15138: the fourth open seam, and the one that names its graph ITSELF for a
+    # handler (`tortoise_entity_profile` / `tortoise_traverse` hand this straight
+    # to `navigation`'s `db.select_graph`). Same guard as `_get_org_sdk` and
+    # `hosted_api._data_graph_name`, so a handler cannot address a graph the SDK
+    # would refuse — a name shaped like a graph ID is never a graph.
+    from tortoise.graph_identity import assert_openable_graph_name
+
+    return assert_openable_graph_name(name, where="mcp_server._dispatch_graph_name")
 
 
 async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None, *,
