@@ -15631,7 +15631,18 @@ class TestProductTeamsIdentity:
 #: the prefixed form for years, and a browser that recognises neither
 #: pseudo-class drops the whole rule and keeps the inline `cover` — the
 #: pre-fix behaviour, which is why an absent rule is a crop, not a crash.
+#: ⛔ "A browser that knows neither" is NOT the case this list has to survive:
+#: an engine that knows ONE of the two (Firefox: `:fullscreen` since 64, never
+#: `:-webkit-full-screen`) drops the whole list too, and that engine is where
+#: the crop is live and nothing else in the page re-asserts `contain`. Read
+#: `_fullscreen_object_fit_declarations` for the consequence (#15049 F1/F2).
 FULLSCREEN_PSEUDO_CLASSES = (":fullscreen", ":-webkit-full-screen")
+
+#: The two FORGIVING selector lists in Selectors 4 §18.1. An unknown member
+#: inside one is dropped on its own and the rest still match, which is the
+#: opposite of a plain comma list — the distinction the coverage reader below
+#: has to make, or it would false-red the `:is()` form of a correct fix.
+_FORGIVING_SELECTOR_FN_RE = re.compile(r":(?:is|where)\(", re.IGNORECASE)
 
 #: Every page carrying the `.video .frame video` component, which is ONE
 #: component copied verbatim (the product-teams page's own comment says so).
@@ -15645,32 +15656,112 @@ HERO_VIDEO_PAGES = (
 )
 
 
+def _selector_list_members(prelude: str) -> list[str]:
+    """`prelude` split on the commas that separate TOP-LEVEL selectors.
+
+    Parenthesised content is not a separator site: `:is(a, b)` is ONE selector
+    whose comma lists its alternatives, and an engine that cannot parse one
+    alternative still matches through the others. Splitting there would read a
+    single forgiving selector as two members, which is the shape the coverage
+    reader must not confuse with a prelude that names two spellings in two
+    separate members.
+    """
+    members: list[str] = []
+    depth, start = 0, 0
+    for i, ch in enumerate(prelude):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            members.append(prelude[start:i])
+            start = i + 1
+    members.append(prelude[start:])
+    return [m for m in (m.strip() for m in members) if m]
+
+
+def _forgiving_selectors_blanked(selector: str) -> str:
+    """`selector` with the CONTENTS of every `:is(…)` / `:where(…)` blanked.
+
+    What survives is the part an engine must be able to parse for the rule to
+    apply at all. Inside a forgiving list an unknown pseudo-class costs its own
+    alternative and nothing else, so a spelling named only there cannot make the
+    rule unparseable — the opposite of the same spelling in a plain member.
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(selector):
+        m = _FORGIVING_SELECTOR_FN_RE.match(selector, i)
+        if not m:
+            out.append(selector[i])
+            i += 1
+            continue
+        open_paren = m.end() - 1
+        depth, j = 0, open_paren
+        while j < len(selector):
+            if selector[j] == "(":
+                depth += 1
+            elif selector[j] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        out.append(selector[i:open_paren + 1])
+        out.append(" " * max(0, j - open_paren - 1))
+        out.append(")" if j < len(selector) else "")
+        i = j + 1
+    return "".join(out)
+
+
 def _fullscreen_object_fit_declarations(text: str) -> dict[str, tuple[str, bool]]:
-    """For each fullscreen pseudo-class, the LAST `object-fit` a rule gives it.
+    """Per spelling, the LAST `object-fit` an engine knowing ONLY it will apply.
 
     Keyed on the PSEUDO-CLASS, not on the whole selector, so the behaviourally
     identical spellings all count: `#video:fullscreen`, `video:fullscreen`,
-    `.video .frame video:fullscreen`, one shared prelude or two separate rules.
-    Grading the exact selector text would false-red every one of those — the
-    lesson `_beats_addressed` records for the short-viewport hatch (#14683).
+    `.video .frame video:fullscreen`, two separate rules, or one forgiving
+    `:is(…)` rule. Grading the exact selector text would false-red every one of
+    those — the lesson `_beats_addressed` records for the short-viewport hatch
+    (#14683).
 
-    Returns `{pseudo: (value, inside_media)}` for the pseudo-classes that have
-    a declaring rule at all; a missing key is the failure the caller reports.
+    ⛔ ONE PLAIN PRELUDE NAMING BOTH SPELLINGS IS NOT COVERAGE (#15049 F1/F2).
+    `#video:fullscreen, #video:-webkit-full-screen { … }` is ONE selector list,
+    and a list is all-or-nothing: an engine that cannot parse one member drops
+    the WHOLE rule (Selectors 4 §3; MDN *Selector list*). Firefox parses
+    `:fullscreen` (since 64) and has never accepted `:-webkit-full-screen`, so
+    that shipped form is discarded by Firefox entirely — the largest non-Chromium
+    engine, and the only place where `cover` would otherwise have survived. A
+    reader keyed on "the pseudo-class appears somewhere in the prelude" reported
+    `contain` for BOTH spellings over exactly that rule, so the one mutation
+    that changes what a user sees could not redden anything.
+
+    So the question asked per spelling is the engine's: does EVERY top-level
+    member parse in an engine that knows only this spelling? A member naming
+    the OTHER spelling outside a forgiving function is that unparseable member.
+
+    Returns `{pseudo: (value, inside_media)}`; a missing key is the failure the
+    caller reports, and a mutation that merges the spellings back into one plain
+    prelude empties BOTH keys — the fail-closed direction, because that form
+    letterboxes in Chromium only.
     """
-    blanked = _css_blanked(text)
-    media = _media_block_spans(text)
     found: dict[str, tuple[str, bool]] = {}
-    for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", blanked):
-        prelude, body = m.group(1), m.group(2)
-        if prelude.strip().startswith("@"):
+    for prelude, body, inside_media in _css_all_rules(text):
+        value = _effective_decl(body, "object-fit")
+        if value is None:
             continue
+        members = _selector_list_members(prelude)
+        parseable_part = [
+            _forgiving_selectors_blanked(member).lower() for member in members
+        ]
         for pseudo in FULLSCREEN_PSEUDO_CLASSES:
-            if pseudo.lower() not in prelude.lower():
+            if not any(pseudo.lower() in member.lower() for member in members):
                 continue
-            value = _effective_decl(body, "object-fit")
-            if value is None:
+            if any(
+                other.lower() in part
+                for other in FULLSCREEN_PSEUDO_CLASSES
+                if other.lower() != pseudo.lower()
+                for part in parseable_part
+            ):
                 continue
-            inside_media = any(start <= m.start() < end for start, end in media)
             found[pseudo] = (value, inside_media)
     return found
 
@@ -15710,24 +15801,78 @@ class TestHeroVideoFullscreenLetterboxes:
     appearance the owner ruled on.
     """
 
+    def test_a_shared_prelude_is_not_one_rule_per_spelling(self):
+        """The combined prelude must not read as coverage — it is the bug.
+
+        This is the row the review added (#15049 F2). The shipped form was
+        `#video:fullscreen, #video:-webkit-full-screen { object-fit: contain }`,
+        one selector LIST. A list is all-or-nothing: Firefox parses
+        `:fullscreen` and has never accepted the prefixed spelling, so it drops
+        the whole rule and keeps the inline `cover` — the crop, live, on the one
+        engine the Chromium measurement could not see (F1). A reader keyed on
+        "the pseudo-class occurs in the prelude" reported `contain` for both
+        spellings over exactly that rule, so merging the spellings back into one
+        prelude — the mutation that changes what a user sees — could not redden
+        anything. These three facts pin the reader itself, without needing a page
+        to be edited: a synthetic sheet in, the coverage map out.
+
+        The `:is()` row is NOT decorative: it is the documented equally-correct
+        alternative (its list IS forgiving, so an unknown member costs only its
+        own alternative), and a guard that false-REDs a correct rewrite is a
+        guard a maintainer deletes.
+        """
+        combined = (
+            "#video:fullscreen, #video:-webkit-full-screen "
+            "{ object-fit: contain; background: #000 }")
+        split = ("#video:fullscreen { object-fit: contain; background: #000 }\n"
+                 "#video:-webkit-full-screen "
+                 "{ object-fit: contain; background: #000 }")
+        forgiving = (
+            "#video:is(:fullscreen, :-webkit-full-screen) "
+            "{ object-fit: contain; background: #000 }")
+
+        assert _fullscreen_object_fit_declarations(combined) == {}, (
+            "a prelude naming both spellings in ONE comma list was read as "
+            "coverage for them. It is not: one unparseable member drops the "
+            "whole rule, so Firefox keeps the inline `cover` and centre-crops "
+            "the 9/16 clip. This is #15049 F1's shipped form.")
+        assert set(_fullscreen_object_fit_declarations(split)) == set(
+            FULLSCREEN_PSEUDO_CLASSES), (
+            "two separate rules must cover both spellings — that is the fix "
+            "shape, and reddening it would make the correct page unshippable.")
+        assert set(_fullscreen_object_fit_declarations(forgiving)) == set(
+            FULLSCREEN_PSEUDO_CLASSES), (
+            "`:is()`/`:where()` are FORGIVING selector lists (Selectors 4 "
+            "§18.1): each spelling still resolves through the alternatives "
+            "the engine can parse, so this form is not the defect and must "
+            "not be graded as one.")
+
     def test_every_hero_video_page_letterboxes_for_both_pseudo_classes(self):
         """Both spellings must resolve `object-fit` to `contain` at base scope.
 
         Both, not either: dropping `:-webkit-full-screen` leaves the crop live
         on the prefixed-only engines while every Chromium-based check stays
         green, and that is the shape a well-meaning simplification produces.
+        And each under a rule of ITS OWN — a prelude naming both is read as
+        coverage for neither, because an engine that knows one spelling drops
+        the whole list (#15049 F1, pinned by
+        `test_a_shared_prelude_is_not_one_rule_per_spelling`).
         """
         for page in HERO_VIDEO_PAGES:
             name = _relative(page)
             found = _fullscreen_object_fit_declarations(page.read_text(encoding="utf-8"))
             missing = [p for p in FULLSCREEN_PSEUDO_CLASSES if p not in found]
             assert not missing, (
-                f"{name} declares no `object-fit` rule for the fullscreen "
-                f"pseudo-class(es) {missing} — found {sorted(found)}. Without "
-                "it the 9/16 clip keeps the inline `cover` while the element "
-                "fills a landscape screen, which centre-crops 64.8% of its "
-                "height (measured 1440x900: footage reached x 0..1439 with 0px "
-                "bars; `contain` gives 506.2px wide with 467px bars each side).")
+                f"{name} declares no `object-fit` rule an engine that knows "
+                f"ONLY {missing} will apply — found {sorted(found)}. Either the "
+                "rule is absent, or its prelude names BOTH spellings in one "
+                "comma list, which one unparseable member removes whole "
+                "(Firefox knows `:fullscreen`, never `:-webkit-full-screen`). "
+                "Without a rule of its own the 9/16 clip keeps the inline "
+                "`cover` while the element fills a landscape screen, which "
+                "centre-crops 64.8% of its height (measured 1440x900: footage "
+                "reached x 0..1439 with 0px bars; `contain` gives 506.2px wide "
+                "with 467px bars each side).")
             for pseudo in FULLSCREEN_PSEUDO_CLASSES:
                 value, inside_media = found[pseudo]
                 assert value == "contain", (
@@ -15756,13 +15901,25 @@ class TestHeroVideoFullscreenLetterboxes:
         """
         for page in HERO_VIDEO_PAGES:
             name = _relative(page)
-            bodies = _css_rules_with_scope(page.read_text(encoding="utf-8"),
-                                           ".video .frame video")
-            assert bodies, (
-                f"{name} has no `.video .frame video` rule — the hero video's "
-                "own declaration block moved or was renamed, so this gate's "
-                "subject is gone.")
-            inline, inside_media = bodies[-1]
+            # ⛔ `_css_rules_with_scope(...)[-1]` would be the LAST rule whose
+            # prelude names the selector, whether or not it declares
+            # `object-fit` — the hazard `_css_last_declaring_body` documents at
+            # :5636 and :17866 (#14406 round 13), which false-REDs the moment a
+            # later `.video .frame video { … }` rule is added for another
+            # property. Read the last body that DECLARES the property.
+            declaring = [
+                (body, inside_media)
+                for prelude, body, inside_media in _css_all_rules(
+                    page.read_text(encoding="utf-8"))
+                if ".video .frame video" in {
+                    part.strip() for part in prelude.split(",")}
+                and _effective_decl(body, "object-fit") is not None
+            ]
+            assert declaring, (
+                f"{name} has no `.video .frame video` rule declaring "
+                "`object-fit` — the hero video's own declaration block moved "
+                "or was renamed, so this gate's subject is gone.")
+            inline, inside_media = declaring[-1]
             value = _effective_decl(inline, "object-fit")
             assert value == "cover", (
                 f"{name}: `.video .frame video` ends its `object-fit` at "

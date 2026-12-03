@@ -459,17 +459,24 @@
        ⛔ SCOPED TO FULLSCREEN ON PURPOSE — `cover` and the `.frame` box are
        untouched, because the owner ruled the inline appearance correct and it
        must not change (measured identical before/after at both 1440 and 390).
-       Both pseudo-classes are declared: Chromium/Safari expose `:fullscreen`,
-       and older WebKit still matches only the prefixed form. A browser that
-       knows neither drops BOTH declarations and keeps `cover` — the pre-fix
+       ⛔ ONE RULE PER SPELLING, NEVER A COMMA LIST (#15049 F1).
+       `#video:fullscreen, #video:-webkit-full-screen { … }` looks like "both
+       spellings" and is a trap: a selector LIST is all-or-nothing, so an
+       engine that cannot parse ONE member drops the WHOLE rule. Firefox has
+       parsed `:fullscreen` since 64 and has never accepted the prefixed form,
+       so the combined prelude would be discarded there — `cover` survives and
+       the crop above stays live on the largest non-Chromium engine, invisible
+       to any Chromium measurement. An unknown member can only kill its own
+       rule if each spelling gets its own. (`:is(:fullscreen,
+       :-webkit-full-screen)` is the other correct form — its list is
+       forgiving — but two plain rules need no support argument.) An engine
+       that knows NEITHER drops both rules and keeps `cover`: the pre-fix
        behaviour, never something worse.
        `background: #000` is the letterbox itself: the pillar bars are the
        element's own background showing through, and #060b14 (the inline
        near-navy) reads as a smudge rather than as a bar. */
-    #video:fullscreen, #video:-webkit-full-screen {
-      object-fit: contain;
-      background: #000;
-    }
+    #video:fullscreen { object-fit: contain; background: #000; }
+    #video:-webkit-full-screen { object-fit: contain; background: #000; }
     /* The overlay is a real <button>: keyboard-focusable, and the video file
        itself is not fetched until it is activated. */
     .overlay {
