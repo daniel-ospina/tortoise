@@ -182,16 +182,21 @@ def test_g1c_the_written_column_distinguishes_a_bridge_from_an_edge():
     """The whole reason the column is three-valued.
 
     `create_operator` writes `(o1)-[:INPUT]->(op)-[:IMPL]->(o2)`, never
-    `(o1)-[:p]->(o2)`. A census asking only "written?" reports 44/45 and hides
-    that the direct Object→Object class is 9 of 45 — 3 relations (`dev:hasPart`,
+    `(o1)-[:p]->(o2)`. A census asking only "written?" reports 47/48 and hides
+    that the direct Object→Object class is 9 of 48 — 3 relations (`dev:hasPart`,
     `dev:dependsOn`, `dev:ownedBy` — the last one this lane added, Object→Subject)
     and 6 hierarchies (the `pm` rows that keep their Domain words ride the
     operator path, so they read `mediated`, not `direct`).
+
+    ⚠️ The three `#7860` rows (`measuredBy`, `hasTarget` ×2) are Object↔Object
+    and still read `mediated`, because the operator path is the one their
+    declaration binds (`relation_write_paths` ⇒ `("operator",)`). That is the
+    point of the column: the SHAPE of the pair does not decide the carriage.
     """
     committed = json.loads(ARTIFACT.read_text())
     counts = committed["written_counts"]
     assert counts["direct"] == 9, counts
-    assert counts["mediated"] == 35, counts
+    assert counts["mediated"] == 38, counts
     assert counts["none"] == 1, counts
     assert sum(v for k, v in counts.items() if not k.startswith("UNMEASURED")) == \
         committed["population"]["declared"], (
