@@ -2747,3 +2747,55 @@ class TestARedReadingStillFailsLoudly:
             "bookkeeping OUTSIDE it runs while a MISMATCH is live, so the monitor would "
             "close the ledger issue on the very reading that says the drift is real "
             "(#2140, #13192). The fix lives on the GREEN arm only")
+
+
+class TestAFunctionDefinitionIsReadInEverySpellingBashAccepts:
+    """The pin's DEFINITION MATCHER, pinned directly — non-vacuity for its P1 fix.
+
+    ⛔ WHY THIS IS A UNIT TEST AND NOT ONLY A MUTANT MEASUREMENT (#14969 cycle 3 P1).
+    The false PASS it guards was INVISIBLE to every pin in this file: with the two
+    markers loosened back to optional, the whole suite still passes, because the shipped
+    step contains no bare-brace GROUP. A gate defect no pin can see must be caught where
+    it is made — the matcher — or the next edit that "simplifies" that regex puts the
+    ceiling back, and nothing reds.
+
+    MEASURED against the pre-fix matcher, c4362e942c:
+    `^(?:function\\s+)?([A-Za-z_]\\w*)\\s*(?:\\(\\s*\\))?\\s*\\{` returned `coproc` /
+    `time` / `then` as a function NAME for every brace-group row below, which is exactly
+    the exemption that certified a live `coproc { resolve_ledger …; }` as GREEN — so
+    those rows FAIL there and pass here.
+    """
+
+    #: A brace GROUP starts with a KEYWORD and EXECUTES — it is not a definition, and
+    #: exempting its body hides a resolve that really ran on the red arm.
+    @pytest.mark.parametrize("header", ["coproc {", "time {", "then {"])
+    def test_a_bare_word_brace_group_is_not_a_definition(self, header):
+        assert _bash_fn_def_name(header) is None, (
+            f"{header!r} is a brace GROUP bash EXECUTES, not a function definition — "
+            "reading it as one exempts a body that really runs (a FALSE PASS in this pin)")
+        assert _bash_fn_def_at([header, "  resolve_ledger x", "}"], 0) is None
+
+    #: Every header spelling bash accepts, all naming the SAME function.
+    @pytest.mark.parametrize("header", [
+        "resolve_ledger() {",
+        "resolve_ledger () {",
+        "function resolve_ledger {",
+        "function resolve_ledger() {",
+    ])
+    def test_every_spelling_bash_accepts_names_the_function(self, header):
+        assert _bash_fn_def_name(header) == "resolve_ledger"
+        assert _bash_fn_def_at([header, "  echo hi", "}"], 0) == ("resolve_ledger", 0)
+
+    def test_the_opening_brace_may_sit_on_the_next_line(self):
+        for header in ("resolve_ledger()", "function resolve_ledger"):
+            assert _bash_fn_def_at([header, "{ # why", "}"], 0) == ("resolve_ledger", 1)
+            assert _bash_fn_def_at([header, "", "{", "}"], 0) == ("resolve_ledger", 2)
+
+    #: An unreadable definition must raise an ASSERTION that names what it looked for,
+    #: never a bare `StopIteration` — the traceback-blames-the-test shape this helper
+    #: exists to remove.
+    def test_an_unreadable_definition_raises_a_named_assertion(self):
+        with pytest.raises(AssertionError, match="no closing"):
+            _bash_fn_line_span(["resolve_ledger() {", "  echo hi"], "resolve_ledger")
+        with pytest.raises(AssertionError, match="no `nope`"):
+            _bash_fn_line_span(["resolve_ledger() {", "}"], "nope")
