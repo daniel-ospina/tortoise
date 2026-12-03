@@ -13978,6 +13978,21 @@ def _graph_unavailable(_exc: object | None = None) -> HTTPException:
     ``get_session_detail``). Retrying is safe for every one of them: the
     off-loaded unit is a CONSTRUCTION, and a submission that never ran did no
     work.
+
+    ``Retry-After`` (#10893, fresh-review finding): before this header the body
+    shipped a retryable error with NO advertised delay, while the transport 504
+    it substitutes for carries one (``_jsonrpc_error`` /
+    ``headers={"Retry-After": ...}``, from ``_mcp_auth``). That asymmetry was
+    latent while this body fired rarely — the graph pool needed 128 queued
+    submissions — but #10893 sizes that backlog to the caller's budget, which
+    makes THIS body the lane's PRIMARY saturation refusal. Returning it with no
+    delay would hand sixteen refusals per drain window to a population whose
+    documented behaviour is "treat any 5xx as retryable", i.e. immediate
+    re-entry into a lane that is by construction already at its ceiling. The
+    delay is the transport bound's own (``_TRANSPORT_WAIT_RETRY_AFTER_S``) for
+    the same one-source reason the 504 uses it: a capacity refusal says "this
+    lane is saturated NOW", and the caller's next attempt is worth making after
+    about the same patience budget, not in a tight loop.
     """
     return HTTPException(
         status_code=503,
@@ -13985,6 +14000,7 @@ def _graph_unavailable(_exc: object | None = None) -> HTTPException:
             "error_code": "graph_unavailable",
             "message": "The graph service is temporarily unavailable — try again in a moment.",
         },
+        headers={"Retry-After": str(_mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)},
     )
 
 
