@@ -17091,6 +17091,27 @@ def _fullscreen_rule_members(text: str, pseudo: str,
     return out
 
 
+#: Quoted CSS strings, blanked before a STRUCTURAL scan so a `{` inside a
+#: `content: "…"` value cannot be mistaken for a nested rule.
+_CSS_STRING_RE = re.compile(r'"[^"\n]*"|\'[^\'\n]*\'')
+
+
+#: A NESTED rule block inside a declaration body (`& { … }`, `&:hover { … }`).
+#: The bodies this reader is handed come from a flat `[^{}]+{` walk, so a
+#: `{…}` INSIDE a body can only be a nested block (#15049 review 25, finding 2).
+_CSS_NESTED_BLOCK_RE = re.compile(r"\{([^{}]*)\}")
+
+
+def _css_strings_blanked(css: str) -> str:
+    """`css` with every quoted string replaced by spaces, SAME length.
+
+    Same length for the same reason as `_css_blanked`: a reader may brace-scan
+    this text and still describe the real sheet. Only the structural scans use
+    it — a value is graded from the unblanked text.
+    """
+    return _CSS_STRING_RE.sub(lambda m: " " * len(m.group(0)), css)
+
+
 def _effective_decl_ranked(body: str, prop: str) -> tuple[bool, str] | None:
     """`(important, value)` for the winning `prop` INSIDE one declaration block.
 
@@ -17107,11 +17128,46 @@ def _effective_decl_ranked(body: str, prop: str) -> tuple[bool, str] | None:
     Ranked by `(important, source order)`. Importance is STRIPPED from the
     value, so `contain !important` is the same fix rather than a different
     string.
+
+    ⛔ TWO WAYS A DECLARATION THIS READER CREDITED IS NOT APPLIED BY THE ENGINE,
+    both found by review 25 and both FALSE PASSes — the direction this guard
+    must not fail in:
+
+    1. **A NON-CSS SPACE IN THE VALUE INVALIDATES THE DECLARATION, so it is
+       REJECTED, not trimmed** — the same lesson the hero PRELUDE needed
+       (`_NON_CSS_SPACE_RE`, review 24). `str.strip()` removes U+00A0 (and
+       U+2007, U+202F …) because Python calls it whitespace, but CSS Syntax 3
+       §4.3.4 makes U+00A0 a NAME code point: `object-fit: contain\u00a0`
+       tokenises as one ident `contain\u00a0`, which is not an `object-fit`
+       keyword, so the declaration is dropped at computed-value time and the
+       `cover` crop is back. Measured before this arm: the reader answered
+       `(False, 'contain')` for that value, and the real page row stayed GREEN
+       with both fullscreen declarations dropped by the engine.
+    2. **A NESTED BLOCK THAT REDECLARES `prop` WINS, and it is not invisible**
+       (see `_CSS_NESTED_BLOCK_RE`). `#video:fullscreen { object-fit: contain;
+       & { object-fit: cover } }` — the nested `&` has the parent's specificity
+       and comes later, so an engine applies `cover`; the flat reader split the
+       nested text into the phantom property name `& { object-fit`, matched
+       nothing, and credited the outer `contain`. Measured: the map said
+       `{':fullscreen': ('contain', None)}` over a sheet whose fullscreen state
+       crops. The body is REFUSED (`None`) rather than credited, which is the
+       refusal direction the class docstring already claims for nesting.
+
+    `_effective_decl` (the generic last-wins helper) still `strip()`s, because
+    it grades OTHER guards' properties (#14020, #14406), none of which read the
+    hero fullscreen sheet; do not read this arm as fixing it. Every hero-video
+    read goes through THIS function.
     """
+    blanked = _css_blanked(body)
+    for nested in _CSS_NESTED_BLOCK_RE.findall(_css_strings_blanked(blanked)):
+        if _effective_decl_ranked(nested, prop) is not None:
+            return None
     best: tuple[bool, int, str] | None = None
-    for order, declaration in enumerate(_css_blanked(body).split(";")):
+    for order, declaration in enumerate(blanked.split(";")):
         name, sep, value = declaration.partition(":")
         if not sep or name.strip().lower() != prop.lower():
+            continue
+        if _NON_CSS_SPACE_RE.search(value):
             continue
         important = bool(re.search(r"!\s*important\s*$", value, re.IGNORECASE))
         cleaned = re.sub(r"\s*!\s*important\s*$", "", value,
@@ -18313,6 +18369,20 @@ class TestHeroVideoFullscreenLetterboxes:
     the same trade as the `media` conditionality test above — and the remedy for
     the author is to keep the override at base scope, which is how all three
     pages ship it.
+
+    ⛔ **AND THE REFUSAL NEEDED AN ARM OF ITS OWN (#15049 review 25, finding 2,
+    measured).** The sentence above was FALSE as shipped: a nested block that
+    redeclares the graded property is not invisible, it WINS — `&` carries the
+    parent's specificity and comes later, so an engine applies
+    `#video:fullscreen { object-fit: contain; & { object-fit: cover } }` as
+    `cover`. The flat reader split that text into the phantom property name
+    `& { object-fit`, matched nothing, and credited the outer `contain`: a FALSE
+    PASS over a sheet whose fullscreen state crops. `_effective_decl_ranked`
+    now REFUSES a body carrying a nested block that redeclares the property it
+    is grading (`_CSS_NESTED_BLOCK_RE`), which restores the direction claimed
+    above; a nested block that declares something else is still credited, so
+    the arm cannot false-RED a page that nests an unrelated rule (measured, both
+    directions).
     """
 
     def test_a_shared_prelude_is_not_one_rule_per_spelling(self):
@@ -19394,6 +19464,158 @@ class TestHeroVideoFullscreenLetterboxes:
                     f"BLOCK a presence-check predicate reintroduces: {exc}") from exc
             finally:
                 monkeypatch.setattr(module, "HERO_VIDEO_PAGES", [benign])
+
+    def test_a_non_css_space_in_the_declaration_value_is_not_coverage(
+            self, tmp_path, monkeypatch):
+        r"""A value the ENGINE DROPS is not the fix — reject it, do not trim it.
+
+        ⛔ THE PRELUDE'S LESSON, ONE FIELD OVER (#15049 review 25, finding 1,
+        MEASURED). The prelude arm (review 24) rejected a `#video:fullscreen\u00a0`
+        selector because a non-CSS space invalidates the selector and an engine
+        drops the whole rule. The declaration VALUE had the same hole on the
+        other side of the colon: `_effective_decl_ranked` normalised with
+        `str.strip()`, which removes U+00A0 because Python calls it whitespace,
+        while CSS Syntax 3 §4.3.4 makes it a NAME code point — `object-fit:
+        contain\u00a0` tokenises as the single ident `contain\u00a0`, which is not
+        an `object-fit` keyword, so the declaration is dropped and the `cover`
+        crop is back. Measured before the fix: the reader answered
+        `(False, 'contain')` and the real page row stayed GREEN with both
+        fullscreen declarations dropped by the engine.
+
+        Both directions are pinned: the NBSP spelling must NOT be credited, and
+        the same sheet with a CSS space must still be.
+        """
+        nbsp_sheet = (
+            "#video:fullscreen { object-fit: contain\u00a0; background: #000 }\n"
+            "#video:-webkit-full-screen { object-fit: contain\u00a0; "
+            "background: #000 }")
+        assert _fullscreen_object_fit_declarations(nbsp_sheet) == {}, (
+            "a declaration the engine DROPS (`object-fit: contain` + U+00A0 is "
+            "one ident, not the keyword) was credited as the letterbox fix. "
+            "The inline `cover` applies. `str.strip()` is not a CSS trim here "
+            "— the character invalidates the declaration, exactly as it "
+            "invalidates the prelude.")
+        control_sheet = nbsp_sheet.replace("\u00a0", " ")
+        assert set(_fullscreen_object_fit_declarations(control_sheet)) == set(
+            FULLSCREEN_PSEUDO_CLASSES), (
+                "the accept side broke: the same sheet with a CSS space must "
+                "still read as coverage for both spellings, or the rejection "
+                "is a blanket refusal rather than a non-CSS-space one.")
+
+        module = sys.modules[__name__]
+        original = HERO_VIDEO_PAGES[0].read_text(encoding="utf-8")
+        monkeypatch.setattr(module, "_relative", lambda path: str(path))
+        mutated = original.replace("object-fit: contain",
+                                   "object-fit: contain\u00a0")
+        assert mutated.count("contain\u00a0") == 2, (
+            "the NBSP mutation did not apply to both fullscreen rules — a "
+            "page edited in one place only would still carry the fix in the "
+            "other, so this row would be vacuous.")
+        page = tmp_path / "nbsp-declaration-value.html"
+        page.write_text(mutated, encoding="utf-8")
+        monkeypatch.setattr(module, "HERO_VIDEO_PAGES", [page])
+        try:
+            self.test_every_hero_video_page_letterboxes_for_both_pseudo_classes()
+        except AssertionError as exc:
+            # ⛔ EITHER MESSAGE IS THE RIGHT RED, and the second is the common
+            # one: dropping the declared value lets the rule fall THROUGH to
+            # the base `.video .frame video { object-fit: cover }` member, so
+            # the row normally reds naming `cover` rather than naming an absent
+            # rule. Grade that it reds on the `object-fit` question, not which
+            # of the two wordings it reached.
+            message = str(exc)
+            assert "object-fit" in message and (
+                "declares no `object-fit` rule" in message
+                or "not `contain`" in message), (
+                "the row red for the wrong reason over a page whose "
+                f"`object-fit` values the engine drops: {exc}")
+        else:
+            raise AssertionError(
+                "the row PASSED over a page whose two fullscreen `object-fit` "
+                "values end in U+00A0 — the engine drops both declarations, "
+                "the inline `cover` applies and 64.8% of the clip's height is "
+                "cropped. A non-CSS space must be REJECTED in the value, as "
+                "it already is in the prelude.")
+
+    def test_a_nested_override_inside_the_credited_rule_is_not_coverage(
+            self, tmp_path, monkeypatch):
+        """A nested redeclaration WINS in an engine, so it cannot be invisible.
+
+        ⛔ THE DOCSTRING'S "NEVER A FALSE PASS" CLAIM WAS FALSE (#15049 review
+        25, finding 2, MEASURED). The class docstring declares CSS nesting a
+        residual in the SAFE direction — "the safe direction — a refusal, never
+        a false PASS". That held for a nested PRELUDE (skipped, review 24) but
+        not for a nested BLOCK that redeclares the graded property: `&` carries
+        the parent selector's specificity and the block comes LATER, so
+        `#video:fullscreen { object-fit: contain; & { object-fit: cover } }`
+        applies `cover`. The flat reader split the nested text into the phantom
+        property `& { object-fit`, matched nothing, and credited the outer
+        `contain` — GREEN over a sheet whose fullscreen state crops.
+
+        Both directions are pinned here too: a nested block that redeclares the
+        property refuses the body, and a nested block that declares something
+        else does NOT — a blanket "any nested block refuses" would false-RED a
+        page that nests an unrelated rule, which is the other failure this
+        guard must not make.
+        """
+        nested_override = (
+            "#video:fullscreen { object-fit: contain; background: #000; "
+            "& { object-fit: cover } }\n"
+            "#video:-webkit-full-screen { object-fit: contain; "
+            "background: #000; & { object-fit: cover } }")
+        assert _fullscreen_object_fit_declarations(nested_override) == {}, (
+            "a nested `& { object-fit: cover }` was credited as coverage for "
+            "`contain`. It is not: the nested block has the parent's "
+            "specificity and comes later, so the browser applies `cover` in "
+            "the fullscreen state while this reader reported the letterbox — "
+            "the false PASS the class docstring says nesting cannot produce.")
+        unrelated_nested = (
+            "#video:fullscreen { object-fit: contain; background: #000; "
+            "& .beats { color: red } }\n"
+            "#video:-webkit-full-screen { object-fit: contain; "
+            "background: #000; & .beats { color: red } }")
+        assert set(_fullscreen_object_fit_declarations(unrelated_nested)) == set(
+            FULLSCREEN_PSEUDO_CLASSES), (
+                "the accept side broke: a nested block that does NOT redeclare "
+                "`object-fit` must leave the rule credited, or the nesting arm "
+                "false-REDs a correct page.")
+
+        module = sys.modules[__name__]
+        original = HERO_VIDEO_PAGES[0].read_text(encoding="utf-8")
+        monkeypatch.setattr(module, "_relative", lambda path: str(path))
+        spans = _base_scope_hero_fullscreen_rule_spans(original)
+        assert len(spans) == 2, (
+            f"expected the two base-scope fullscreen rules to mutate, found "
+            f"{len(spans)} — the mutation below cannot apply and this row "
+            "would be vacuous.")
+        mutated = original
+        for _start, end in reversed(spans):
+            mutated = (mutated[:end - 1] + " & { object-fit: cover } "
+                       + mutated[end - 1:])
+        assert mutated.count("& { object-fit: cover }") == 2, (
+            "the nested-override mutation did not land in both fullscreen "
+            "rules.")
+        page = tmp_path / "nested-override.html"
+        page.write_text(mutated, encoding="utf-8")
+        monkeypatch.setattr(module, "HERO_VIDEO_PAGES", [page])
+        try:
+            self.test_every_hero_video_page_letterboxes_for_both_pseudo_classes()
+        except AssertionError as exc:
+            # The refused body lets the read fall through to the base
+            # `.video .frame video { object-fit: cover }` member, so the row
+            # reds naming `cover`; either wording is the right RED.
+            message = str(exc)
+            assert "object-fit" in message and (
+                "declares no `object-fit` rule" in message
+                or "not `contain`" in message), (
+                "the row red for the wrong reason over a page whose credited "
+                f"rule carries a nested `cover` override: {exc}")
+        else:
+            raise AssertionError(
+                "the row PASSED over a page whose fullscreen rules nest "
+                "`& { object-fit: cover }` inside the `contain` rule — the "
+                "nested block wins in every engine that parses it, so the "
+                "crop is live with the guard green.")
 
     def test_the_row_names_the_condition_not_the_missing_holder(
             self, tmp_path, monkeypatch):
