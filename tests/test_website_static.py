@@ -19189,6 +19189,15 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
 # statement separator again. Both were measured GREEN before they were fixed.
 _REACH_SEGMENT_SEPARATORS = {";", ";;", "&&", "||", "&"}
 _REACH_HEADER_KEYWORDS = {"if", "elif", "while", "until", "for", "select"}
+# Every token that means STRUCTURE at the head of a statement — and nothing when
+# it appears as an argument (`grep -q "then"`). Used to keep a keyword-looking
+# WORD from opening or popping a block.
+_REACH_STRUCTURAL = (_REACH_HEADER_KEYWORDS
+                     # `{`, `}` and `in` are NOT here: a `{` after a word is a
+                     # function/group head (`die() { … }`) and `in` after a case
+                     # subject belongs to the `case`, so their existing branches
+                     # already decide them from context.
+                     | {"then", "do", "else", "fi", "done", "esac", "case"})
 _REACH_BLOCK_CLOSERS = {"fi", "done", "}", "esac"}
 # Command-prefix words that run the exit they prefix (`time exit 0` exits).
 _REACH_PREFIX_WORDS = {"time", "command", "builtin", "exec", "env", "nohup", "setsid"}
@@ -19997,16 +20006,23 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
       (`exit 0 &`, `cmd &`) are handled, and this one is declared instead of
       modelled because threading "this whole compound is backgrounded" through the
       block stack would widen the walk for a spelling no deploy step uses;
-    - an `&&`/`||` whose LEFT operand is a SUBSHELL (`( true ) && exit 0`) or an
-      ASSIGNMENT FROM A COMMAND SUBSTITUTION (`HOP=$(curl … || true) && exit 0`,
-      which is the poll preflight's own line plus a suffix). The operand's status
-      is the substitution's last command, and this token walk does not evaluate
-      shell, so the right-hand side stays ungated (both measured `[]`). Declared,
+    - an `&&`/`||` whose LEFT operand is a SUBSHELL (`( true ) && exit 0`), a
+      COMPOUND that closes on the line (`{ true; } && exit 0`, `if true; then :;
+      fi && exit 0`, `for i in 1; do :; done && exit 0`), or an ASSIGNMENT FROM A
+      COMMAND SUBSTITUTION (`HOP=$(curl … || true) && exit 0`, which is the poll
+      preflight's own line plus a suffix). The operand's status is its body's — or
+      the substitution's — last command, and this token walk does not evaluate
+      shell, so the right-hand side stays ungated (all measured `[]`). Declared,
       not claimed — the realistic live shape is backstopped by `#14999`'s driven
       class, which reds it. A BARE assignment (`X=1 && exit 0`) IS resolved,
-      because its status is 0 by definition, and a compound operand that CLOSES
-      on this line (`{ true; } && exit 0`, `if true; then :; fi && exit 0`,
-      `for i in 1; do :; done && exit 0`) is graded;
+      because its status is 0 by definition;
+    - a command substitution holding MORE THAN ONE command (`x=$(echo a; exit
+      0)`) is GRADED, although the `exit` runs in the substitution's child and
+      cannot end the step — the `;` inside `$(` splits the statement for this
+      walk exactly as it would outside. The one-command form (`x=$(exit 0)`) is
+      green; the multi-command form is a DECLARED over-catch, because suppressing
+      it means tracking the expansion span across statements, and no deploy step
+      writes it;
     - a `#` inside a `$( … )` or `${ … }` span is kept as TEXT rather than read
       as a comment: bash's word-start rule is applied outside those spans only.
       `exit 0` in such a span cannot end the step anyway (it runs in a
@@ -20153,6 +20169,20 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                     pending_op = None
                     list_value = None
                 continue
+            # A keyword is STRUCTURE only at the head of a statement. As an
+            # argument it is an ordinary word, and `_reach_tokens` has already
+            # dropped the quoting that told bash so: `grep -q "then"` and
+            # `echo "do"` arrive as bare keywords, which used to open a phantom
+            # arm and leave EVERY following statement ungraded — an inserted
+            # `exit 0` after `echo "then"` killed the step while the pin stayed
+            # green (measured). A quoted `esac`/`fi` was worse: it POPPED the
+            # enclosing arm, so a real fail-closed `exit 1` graded as
+            # unconditional (`if [ -n "$X" ]; then echo "esac"; exit 1; fi`).
+            if stmt and token in _REACH_STRUCTURAL:
+                stmt.append(token)
+                if pending is not None:
+                    pending["cond"].append(token)
+                continue
             if token == "elif" or token == "else":
                 # Same depth as the `if` it belongs to, so replace its arm
                 # rather than nesting under it.
@@ -20273,6 +20303,14 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                         and re.fullmatch(name_like, head[1]) is not None)
                     or (len(head) == 2 and head[0] == "function"
                         and re.fullmatch(name_like, head[1]) is not None))
+                # A `{` group occupies its parent's FIRST slot: `while :; do { :; };
+                # break; done` is a single-iteration loop whose `break` is the body's
+                # SECOND statement (measured: bash reaches an anchor after `done`),
+                # so the declared "only a do body's first statement is graded"
+                # bound has to see the group as that first statement. Marked on the
+                # PARENT — the group pushes itself below.
+                if stack:
+                    stack[-1].consumed_first = True
                 stack.append(_ReachBlock("definition" if function_head else "group",
                                          not function_head,
                                          _reach_graded_here(stack)
@@ -20916,6 +20954,10 @@ class TestGatedStepsAreReachable:
                 # the body's statement was already finished at the inner `;`.
                 "{ exit 0; } &",
                 "if true; then exit 0; fi &",
+                # A command substitution holding MORE THAN ONE command: the exit
+                # runs in the substitution's child, but the `;` splits the
+                # statement and the walk grades it. Declared over-catch.
+                "x=$(echo a; exit 0)",
         ):
             assert self._reach_disarms(before), (
                 f"{before!r} is a DECLARED over-catch (the exit runs in a child "
@@ -21058,6 +21100,24 @@ class TestGatedStepsAreReachable:
         widening is a deliberate change with this control updated, never a
         silent extra false RED on a correct workflow.
         """
+        # (a keyword used as an ARGUMENT is not structure — `grep -q "then"` and
+        # `echo "do"` used to open a phantom arm and ungrade everything after it,
+        # and a quoted `esac`/`fi` POPPED the enclosing arm so a real fail-closed
+        # `exit 1` graded as unconditional; all measured)
+        for body in ('echo "then"\nexit 0', 'echo "do"\nexit 0',
+                     'grep -q "then" "$f" || true\nexit 0'):
+            assert self._reach_disarms(body), (
+                f"{body!r} runs `exit 0` after the keyword-shaped ARGUMENT, but "
+                "the walk reported no disarm — a quoted keyword must not be read "
+                "as block structure.")
+        for body in ('if [ -n "$X" ]; then\n  echo "esac"\n  exit 1\nfi',
+                     'if [ -n "$X" ]; then\n  echo "fi"\n  exit 1\nfi'):
+            assert not self._reach_disarms(body), (
+                f"{body!r} is a fail-closed guard whose body merely PRINTS a "
+                "keyword; grading it tells a maintainer to delete a correct arm.")
+        # …and a `{` group is its parent's FIRST statement, so a `break` after it
+        # is the loop body's second — the declared residual, not a disarm.
+        assert not self._reach_disarms("while :; do\n  { :; }\n  break\ndone")
         for before in (
                 "for junk in 1; do\n  echo start\n  exit 0\ndone",  # 2nd do stmt
                 "x=$(exit 0)",                       # cannot end the step
@@ -21121,6 +21181,9 @@ class TestGatedStepsAreReachable:
                 # Backstopped by `#14999`'s driven class; declared in the docstring.
                 "( true ) && exit 0",
                 "HOP=$(curl -s x || true) && exit 0",
+                "{ true; } && exit 0",
+                "if true; then :; fi && exit 0",
+                "for i in 1; do :; done && exit 0",
                 # A heredoc opened INSIDE an expansion: the body is still stdin
                 # text (`x=$(cat <<EOF` / `exit 0` / `EOF` / `)` runs nothing).
                 "x=$(cat <<EOF\nexit 0\nEOF\n)",
