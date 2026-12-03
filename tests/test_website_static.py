@@ -17223,18 +17223,113 @@ def _style_elements_holding_hero_fullscreen(page: str) -> list[str]:
     HOLDING the hero rules can apply", so it reads the holders and no others.
 
     The match runs on the COMMENT-BLANKED page (`_css_blanked`, same length, so
-    indices stay valid) and the pairing is an INTERVAL OVERLAP, not a containment
-    test: a rule's span starts at its prelude, which can begin on the whitespace
-    that precedes the `<style>` element itself.
+    indices stay valid).
+
+    ⛔ THE PAIRING IS THE RULE'S **CLOSING BRACE**, NOT ITS PRELUDE START
+    (#15049 review 19, finding 1, measured). `_base_scope_hero_fullscreen_rule_spans`
+    reports each rule from its PRELUDE, which begins on the character after the
+    PREVIOUS `}` in the document — so when a sheet's first rule is the hero rule
+    and another `<style>` precedes it, the prelude start falls INSIDE that
+    earlier sheet. An interval-overlap test therefore reported the previous
+    sheet as a holder: measured, `'<style media="print">\n .beats{}\n</style>\n
+    <style>#video:fullscreen{…}</style>'` → `[' media="print"', '']`, reding a
+    correct page. This is the same off-by-whitespace anchor the `inert` bucket
+    had, so it takes the same lesson: the brace cannot precede its own block.
+
+    ⛔ AND AN INERT `<style>` IS NOT A HOLDER (#15049 review 19, finding 3,
+    measured). `_base_scope_hero_fullscreen_rule_spans` never consults the
+    `inert` bucket, so `<noscript><style>#video:fullscreen{…}</style></noscript>`
+    was reported as a holder — which made the row's "no holder" message claim a
+    coverage it did not have. The `<style>` ELEMENT is skipped when its own
+    opening tag sits inside an inert container.
     """
     blanked = _css_blanked(page)
-    rules = _base_scope_hero_fullscreen_rule_spans(page)
+    inert = [_m.span() for _m in _INERT_CONTENT_SPAN_RE.finditer(blanked)]
+    braces = [end - 1 for _start, end in
+              _base_scope_hero_fullscreen_rule_spans(page)]
     holders: list[str] = []
     for match in _STYLE_ELEMENT_RE.finditer(blanked):
+        if any(start <= match.start() < end for start, end in inert):
+            continue
         block_start, block_end = match.start(2), match.end(2)
-        if any(start < block_end and block_start < end for start, end in rules):
+        if any(block_start <= brace < block_end for brace in braces):
             holders.append(match.group(1))
     return holders
+
+
+#: A `media` attribute's VALUE on an element — quoted or bare.
+_MEDIA_ATTR_RE = re.compile(
+    r"\bmedia\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.IGNORECASE)
+
+#: Media types under which a sheet CAN style what a screen shows. The `media`
+#: attribute's INITIAL VALUE is `all`, and a feature-only query
+#: (`(min-width: 900px)`) implies `all` — hence the empty string.
+_SCREEN_MEDIA_TYPES = frozenset({"", "all", "screen"})
+
+
+def _media_attribute_applies_on_screen(attrs: str) -> bool:
+    """Can `<style …attrs>` apply on a screen?
+
+    ⛔ DENY ON THE VALUE, NOT ON THE ATTRIBUTE'S PRESENCE (#15049 review 19,
+    finding 2, measured). `media="screen"` and `media="all"` are legitimate —
+    `all` is the attribute's initial value — and refusing the attribute outright
+    RED a correct page while the message named `media="print"` as the problem.
+    A media-query LIST applies when ANY member applies, so `not print` does and
+    `not screen` does not.
+
+    Fails CLOSED: a media type this function does not know (`tv`, `speech`) is
+    not a screen medium, so the row reds and NAMES the attribute rather than
+    assuming it applies.
+    """
+    found = _MEDIA_ATTR_RE.search(attrs)
+    if found is None:
+        return True                      # no attribute: initial value `all`
+    value = found.group(1).strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1]
+    if not value.strip():
+        # ⛔ AN EMPTY LIST EVALUATES TO TRUE — Media Queries 4 §3.1, verbatim:
+        # "An empty media query list evaluates to true." `<style media="">`
+        # therefore applies, and a guard that reds it reds a correct page.
+        return True
+    for query in value.split(","):
+        words = query.strip().lower()
+        if not words:
+            continue                     # an empty list member is not a match
+        negated = words.startswith("not ")
+        if negated:
+            words = words[4:]
+        elif words.startswith("only "):
+            words = words[5:]
+        kind = re.split(r"[\s(]", words, maxsplit=1)[0]
+        rest = words[len(kind):].strip()
+        if rest and "(" not in rest:
+            # e.g. `screen and print`: `and` must introduce a media FEATURE, so
+            # this is not a valid query. MQ4 makes an invalid query `not all`
+            # — false — and it must not be read as its leading media type.
+            continue
+        applies = kind in _SCREEN_MEDIA_TYPES
+        if negated:
+            applies = not applies
+        if applies:
+            return True
+    return False
+
+
+def _conditional_hero_style_holder(page: str) -> str | None:
+    """The opening attributes of a hero-fullscreen `<style>` holder that cannot
+    apply on screen, or `None` when every holder applies.
+
+    The row DELEGATES to this rather than inlining the predicate, so the pin in
+    `test_the_page_row_accepts_an_unrelated_media_sheet` can drive the row
+    itself: a predicate the row no longer calls is a predicate no row enforces
+    (#15049 review 19, finding 4, measured — reverting the call site to the
+    page-global regex left every row green).
+    """
+    for attrs in _style_elements_holding_hero_fullscreen(page):
+        if not _media_attribute_applies_on_screen(attrs):
+            return attrs
+    return None
 
 
 def _relative(path) -> str:
@@ -17924,6 +18019,19 @@ class TestHeroVideoFullscreenLetterboxes:
         4, measured): `<style media="print">.beats { display: none }</style>`
         is a print sheet with nothing to do with the hero video, and reding it
         blames the crop for an unrelated edit.
+
+        ⛔ THREE THINGS THIS ROW GOT WRONG ON ITS FIRST ATTEMPT (#15049 review
+        19, findings 1-3, all measured), each pinned below:
+
+        * the holder pairing overlapped on the rule's PRELUDE START, which
+          begins on the whitespace after the previous `}` — so an unrelated
+          print sheet preceding a `<style>` whose FIRST rule is the hero rule
+          was reported as a holder and the page false-REDed;
+        * `media="screen"` and `media="all"` were refused although both apply
+          on screen (`all` is the attribute's initial value), reding a correct
+          page with a message that blamed `media="print"`;
+        * a `<style>` parked in `<noscript>`/`<template>` was reported as a
+          holder, so the "no holder" message claimed a coverage it lacked.
         """
         fix = "#video:fullscreen { object-fit: contain; background: #000 }"
         unrelated = '<style media="print">.beats { display: none }</style>'
@@ -17933,18 +18041,116 @@ class TestHeroVideoFullscreenLetterboxes:
             "the holder of the hero rule is the PLAIN `<style>`, so an "
             f"unrelated `media` attribute elsewhere must not be reported — got "
             f"{holders}.")
+        # ⛔ THE PRELUDE-START OVERLAP, THE SHAPE THAT BROKE IT: a print sheet
+        # whose LAST `}` is followed by a newline, then a `<style>` whose FIRST
+        # rule is the hero rule. The prelude of that rule starts on the newline,
+        # which is INSIDE the print sheet's block — so an overlap on the prelude
+        # reported the print sheet as a holder.
+        gap = (f'<style media="print">\n  .beats{{display:none}}\n</style>\n'
+               f"<style>{fix}</style>")
+        assert _style_elements_holding_hero_fullscreen(gap) == [""], (
+            "an unrelated print sheet was reported as the HOLDER of the hero "
+            "rule because the rule's prelude starts on the newline inside the "
+            "print block. The pairing must use the rule's own brace — got "
+            f"{_style_elements_holding_hero_fullscreen(gap)}.")
+        # ⛔ A `media` QUERY THAT DOES APPLY ON SCREEN IS NOT A DEFECT.
+        for benign in (' media="screen"', ' media="all"', ' media=""',
+                       ' media="all, print"', ' media="not print"'):
+            assert _media_attribute_applies_on_screen(benign), (
+                f"`{benign.strip()}` applies on a screen — refusing it REDs a "
+                "correct page while naming `media=\"print\"` as the problem.")
+        for blocked in (' media="print"', ' media="speech"',
+                        ' media="screen and print"', ' media="not screen"',
+                        ' media="print, speech"', " media='print'"):
+            assert not _media_attribute_applies_on_screen(blocked), (
+                f"`{blocked.strip()}` cannot style a screen — the sheet "
+                "holding the fix is parked behind it and the crop is live.")
         # The direction that must still RED: the holder itself is conditional.
         conditional = '<style media="print">' + fix + "</style>"
         holders = _style_elements_holding_hero_fullscreen(conditional)
         assert holders == [' media="print"'], (
             "a `<style media=\"print\">` holding the hero rule must be "
             f"reported as the holder — got {holders}.")
+        assert _conditional_hero_style_holder(conditional) == ' media="print"', (
+            "the row's own predicate must name the conditional holder.")
+        assert _conditional_hero_style_holder(page) is None, (
+            "an unrelated conditional sheet must not be named as the defect.")
+        # ⛔ AN INERT `<style>` IS NOT A HOLDER, so the row's "no holder"
+        # message can honestly claim to catch the parked shape. The parked rule
+        # is still RED elsewhere (`_fullscreen_object_fit_declarations`), which
+        # `test_a_rule_parked_in_an_inert_container_is_not_coverage` pins.
+        for container in ("noscript", "template"):
+            parked = (f"<head><{container}><style>{fix}</style></{container}>"
+                      "</head>")
+            assert _style_elements_holding_hero_fullscreen(parked) == [], (
+                f"a `<style>` parked in <{container}> is inert — no engine "
+                "applies it — so it is not a holder of the hero rule. Reported "
+                f"{_style_elements_holding_hero_fullscreen(parked)}.")
         # …and a page whose rule is NOT in any `<style>` reports no holder, so
         # the row above fails closed instead of passing on an empty list.
         assert _style_elements_holding_hero_fullscreen(
             "<link rel=stylesheet href=x.css>") == [], (
             "a page with no `<style>` element holds no hero rule, so the "
             "holder list must be empty rather than defaulting to a pass.")
+
+    def test_the_page_row_accepts_an_unrelated_media_sheet(self, tmp_path,
+                                                         monkeypatch):
+        """Pin the ROW, not only the helper — the call site is the guard.
+
+        ⛔ A HELPER NO ROW CALLS ENFORCES NOTHING (#15049 review 19, finding 4,
+        measured). Reverting the row's predicate to the page-global regex it
+        replaced — the exact false BLOCK the commit removed — left every row in
+        this class GREEN, because the row-level assertions above only call the
+        helper. So this drives the REAL row (`for page in HERO_VIDEO_PAGES`) over
+        a real page, mutated twice, with `HERO_VIDEO_PAGES` pointed at the copy:
+        an unrelated print sheet must stay GREEN, the same query on the sheet
+        that HOLDS the hero rule must RED.
+        """
+        module = sys.modules[__name__]
+        original = HERO_VIDEO_PAGES[0].read_text(encoding="utf-8")
+        monkeypatch.setattr(module, "_relative", lambda path: str(path))
+
+        benign = tmp_path / "unrelated-print-sheet.html"
+        benign.write_text(
+            original.replace(
+                "</head>",
+                '<style media="print">.beats { display: none }</style>\n</head>',
+                1),
+            encoding="utf-8")
+        assert benign.read_text(encoding="utf-8") != original, (
+            "the mutation did not apply — a page with no `</head>` cannot test "
+            "anything here, and a no-op mutation reads as a green control.")
+        monkeypatch.setattr(module, "HERO_VIDEO_PAGES", [benign])
+        self.test_every_hero_video_page_letterboxes_for_both_pseudo_classes()
+
+        # The SAME query, on the sheet that holds the hero rule.
+        blanked = _css_blanked(original)
+        braces = [end - 1 for _start, end in
+                  _base_scope_hero_fullscreen_rule_spans(original)]
+        target = None
+        for match in _STYLE_ELEMENT_RE.finditer(blanked):
+            block_start, block_end = match.start(2), match.end(2)
+            if any(block_start <= brace < block_end for brace in braces):
+                target = match
+                break
+        assert target is not None, "the page has no `<style>` holding its fix."
+        conditional = (original[:target.start()] + '<style media="print"'
+                       + original[target.end(1):])
+        assert conditional != original, "the holder mutation did not apply."
+        broken = tmp_path / "conditional-holder.html"
+        broken.write_text(conditional, encoding="utf-8")
+        monkeypatch.setattr(module, "HERO_VIDEO_PAGES", [broken])
+        try:
+            self.test_every_hero_video_page_letterboxes_for_both_pseudo_classes()
+        except AssertionError as exc:
+            assert "media" in str(exc), (
+                "the row red for the wrong reason exactly when the sheet "
+                f"holding the fix cannot apply: {exc}")
+        else:
+            raise AssertionError(
+                "the row PASSED with the hero rules parked in "
+                "`<style media=\"print\">` — the sheet never applies, `cover` "
+                "is live and 64.8% of the clip's height is cropped.")
 
     def test_every_hero_video_page_letterboxes_for_both_pseudo_classes(self):
         """Both spellings must resolve `object-fit` to `contain` at base scope.
@@ -17992,17 +18198,18 @@ class TestHeroVideoFullscreenLetterboxes:
             assert _holders, (
                 f"{name}: no `<style>` element holds a base-scope fullscreen "
                 "rule for the hero video. The rule is somewhere this row "
-                "cannot see (a linked sheet, an inert container), so whether "
-                "the sheet CARRYING the fix can apply at all is unmeasured "
-                "here.")
-            for _attrs in _holders:
-                assert not re.search(r"\bmedia\s*=", _attrs, re.IGNORECASE), (
-                    f"{name}: the `<style>` element holding the hero fullscreen "
-                    f"rule carries a `media` attribute (`<style{_attrs}>`). "
-                    "Every row here reads that sheet as if it applied, so a "
-                    "non-`screen` value (`media=\"print\"`) parks the fix in a "
-                    "sheet the browser never applies while the guard reports "
-                    "the letterbox as shipped.")
+                "cannot see (a linked sheet, an inert container, a markup-logged "
+                "block), so whether the sheet CARRYING the fix can apply at all "
+                "is unmeasured here.")
+            _conditional = _conditional_hero_style_holder(css)
+            assert _conditional is None, (
+                f"{name}: the `<style>` element holding the hero fullscreen "
+                f"rule carries a `media` query that cannot match a screen "
+                f"(`<style{_conditional}>`). Every row here reads that sheet as "
+                "if it applied, so the fix is parked in a sheet the browser "
+                "never applies while the guard reports the letterbox as "
+                "shipped. (`media=\"all\"` and `media=\"screen\"` are fine — "
+                "`all` is the attribute's initial value.)")
             assert _hero_video_tag(css) is not None, (
                 f"{name} has no `<video id=\"video\">` tag. Every rule this "
                 "gate reads is keyed on that id, so without the tag the "
