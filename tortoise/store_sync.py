@@ -687,7 +687,6 @@ def _reason_token(errors: list[Any]) -> str | None:
         return None
     for error in errors:
         text = str(error)
-        benign = False
         for needle, token in _REASON_TOKENS:
             if needle in text:
                 if token in _NON_ACTIONABLE_REFUSALS:

@@ -1345,7 +1345,7 @@ def test_the_spool_hold_token_IS_the_ledger_token():
     from tortoise.capture_spool import DISCARD_ENTRY_FAILED
     from tortoise.store_sync import _SPOOL_HOLD_REASONS
 
-    assert _SPOOL_HOLD_REASONS == frozenset({DISCARD_ENTRY_FAILED}), (
+    assert frozenset({DISCARD_ENTRY_FAILED}) == _SPOOL_HOLD_REASONS, (
         f"the hold carries {sorted(_SPOOL_HOLD_REASONS)} but the ledger writes "
         f"{DISCARD_ENTRY_FAILED!r}")
 
