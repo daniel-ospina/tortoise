@@ -24398,10 +24398,14 @@ class TortoiseSDK:
 
             - absent → False: keep retrying, the abort surfaces on exhaustion
               (``ValueError('No point …')`` here would abandon the window).
-            - ``None`` / ``draft`` → False: re-issuing matches — UNLESS the
-              legacy ``outdated`` flag is set, which is terminal on its own
-              (#12586): a re-issue can never match that row either, so it takes
-              the documented ``ValueError`` instead of retrying out the window.
+            - ``None`` / ``draft`` → False: re-issuing matches — UNLESS the row
+              is ENDED, which takes the documented ``ValueError`` instead of
+              retrying out the window. The legacy ``outdated`` flag is one such
+              ending (#12586); the POSITION axis is the other (#14796 — an
+              ``isClosed`` marker, or a stage in the ``terminal`` slot), and it
+              is refused for the same reason: ``_PROMOTABLE_CLAUSE`` embeds the
+              position-aware ``_terminal_excluded``, so the re-issue genuinely
+              cannot match that row either.
             - ``live`` → the #1088 idempotent success for a STATUS-ONLY promote;
               with other props nothing was applied, so the caller gets the SAME
               documented refusal the first-attempt route raises.
@@ -28533,7 +28537,27 @@ class TortoiseSDK:
                     plan_state=(plan_position(stage_id, outcome=outcome,
                                               is_closed=bool(closed),
                                               pipeline_key=key)
-                                if is_plan_kind(kind) else None))
+                                if is_plan_kind(kind) else None),
+                    # #14796: the SAME marker, for every endpoint kind. The
+                    # column has ridden this read since #13100 but reached only
+                    # `plan_position`, and only for a plan — so a
+                    # `:Point`/`:Object` endpoint ended by `isClosed` was
+                    # promoted over, which is the pollution this gate exists to
+                    # stop, one axis over. The SLOT is deliberately not passed:
+                    # `pipelineSlot` is the cache a generic-door ending leaves
+                    # stale (the reason `plan_position` exists), and a plan's
+                    # terminal slot is that resolver's answer, not this prop's.
+                    # ⛔ NOT for a plan endpoint (#14796 review round 4, P1):
+                    # a plan settled through the real doors carries the marker
+                    # (`stage_move_props` writes `isClosed=target.is_terminal`),
+                    # and `plan_state` already answers the axis for it — passing
+                    # the marker here too would pre-empt the plan arm and REFUSE
+                    # promotion over a settled plan, inverting the bound above
+                    # ("an ENDED plan is a settled record") and reddening the
+                    # four `test_13100_planned_occurrences` pins. The marker
+                    # arm exists for the endpoint kinds `plan_position` never
+                    # sees.
+                    is_closed=(bool(closed) if not is_plan_kind(kind) else None))
                 for (_, st, od, kind, stage_id, outcome, closed,
                      key) in eps
             )

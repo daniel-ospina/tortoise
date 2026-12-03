@@ -1108,6 +1108,94 @@ def test_a_chain_whose_tail_is_terminal_names_no_live_head(sdk):
     assert "re-point onto whatever now carries the claim or delete the edge" in fix, fix
 
 
+def test_a_MARKER_ended_successor_is_named_by_that_axis_not_by_its_status(sdk):
+    """A successor ended on the POSITION axis must be named BY that axis (#14796).
+
+    ``pipeline.stage_move_props`` writes ``isClosed=target.is_terminal`` on any
+    Object moved to a terminal stage and leaves ``status`` untouched, so this is
+    an ORDINARY door, not a hand-built row. ``carrier_terminal`` reads both axes
+    since #14796 — but the four strings that EXPLAIN the verdict derived "why
+    this is not a head" from the status word alone, so the finding announced
+    ``the successor it names is ITSELF 'live'`` and *"which EP reads no input
+    through"*: self-contradictory in one sentence, and it prescribed a re-point
+    onto a node EP excludes. Every one of those strings must now name the marker
+    that ended the record.
+    """
+    p = sdk._create_point("statement", "the gateway enforces the policy")
+    v1 = _obj(sdk, "PolicyV1")
+    v2 = _obj(sdk, "PolicyV2", status="live")
+    sdk._create_operator("IMPL", p["id"], [v1["id"]])
+    _supersede_object(sdk, "PolicyV1", "PolicyV2")
+    sdk.update_knowledge(v2["id"], isClosed=True)
+    # ⛔ The fixture must be the WHOLE defect: ended on the position axis alone,
+    # so the status word is still the one that made the old string say 'live'.
+    assert _q(sdk, "MATCH (o:Object {id:$i}) "
+                   "RETURN o.status, coalesce(o.isClosed, false), "
+                   "coalesce(o.outdated, false), o.pipelineSlot",
+              {"i": v2["id"]}) == [["live", True, False, None]], \
+        "fixture drifted: the successor is not marker-ended with a live status"
+
+    issues = [i for i in _issues(sdk, "superseded_object_active_edges")
+              if i.node_id == v1["id"]]
+    assert issues
+    detail, fix = issues[0].detail, issues[0].fix
+    for text in (detail, fix):
+        assert "isClosed=true" in text, (
+            "a marker-ended successor must be described by the marker: " + text)
+        # The contradiction this pin exists for, named so the assertion cannot be
+        # satisfied by appending a marker beside the false claim.
+        assert "is ITSELF 'live'" not in text and "it is 'live'" not in text, \
+            "the string still asserts the status word for a marker ending: " + text
+    # The status word is NOT hidden: it is why the old sentence read as a
+    # contradiction, and a reader must be able to see the record ended on an
+    # axis the word does not carry.
+    assert "status='live'" in detail, detail
+    # ⛔ The §3.1 disposition lives in the FIX and is its own sentence
+    # (``_triage``), so the assertions above cannot see it: its reverted form is
+    # "the successor it names is 'live', which EP reads no input through" —
+    # neither "is ITSELF 'live'" nor "it is 'live'" — and a fixture where the
+    # carrier arm is also fixed keeps ``isClosed=true`` present from THAT site.
+    # Measured by reverting one site at a time: without this line site 4 was the
+    # only one of the five the pins did not discriminate (#14796 review, P2).
+    assert "the successor it names is ENDED on the position axis" in fix, (
+        "the §3.1 disposition still names the status word for a marker "
+        "ending: " + fix)
+    assert "the successor it names is 'live'" not in fix, fix
+
+
+def test_a_MARKER_ended_NEXT_hop_is_named_by_that_axis_too(sdk):
+    """The SAME defect one hop out, where the row carries ``next_closed`` (#14796).
+
+    ``_head_fact``'s terminal-next arm is a separate call site with its own row
+    columns (``next_status``/``next_outdated``/``next_closed``/``next_slot``), so
+    the carrier pin above cannot cover it — a fix applied to one and not the
+    other leaves the hop-2 sentence naming a status word for a marker ending.
+    """
+    p = sdk._create_point("statement", "the gateway enforces the policy")
+    v1 = _obj(sdk, "PolicyV1")
+    _obj(sdk, "PolicyV2")
+    v3 = _obj(sdk, "PolicyV3", status="live")
+    sdk._create_operator("IMPL", p["id"], [v1["id"]])
+    _supersede_object(sdk, "PolicyV1", "PolicyV2")
+    _supersede_object(sdk, "PolicyV2", "PolicyV3")
+    sdk.update_knowledge(v3["id"], isClosed=True)
+    assert _q(sdk, "MATCH (o:Object {id:$i}) RETURN o.status, o.isClosed",
+              {"i": v3["id"]}) == [["live", True]], \
+        "fixture drifted: the chain's tail is not marker-ended with a live status"
+
+    issues = [i for i in _issues(sdk, "superseded_object_active_edges")
+              if i.node_id == v1["id"]]
+    assert issues
+    detail, fix = issues[0].detail, issues[0].fix
+    expected = ("names the next link ('PolicyV3'), which is ENDED on the "
+                "position axis (isClosed=true; status='live') too, so it is not "
+                "a head either")
+    for text in (detail, fix):
+        assert expected in text, (
+            "the hop-2 sentence must name the axis that ended it: " + text)
+        assert "'live' too, so it is not a head either" not in text, text
+
+
 def test_a_chains_ambiguous_next_hop_is_not_named_as_the_target(sdk):
     """The hop after the successor is subject to the SAME ambiguity rule.
 
