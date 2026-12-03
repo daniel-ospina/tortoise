@@ -3343,14 +3343,29 @@ def _poll_echo_lines(body: str) -> list[str]:
     and all six driven poll rows green. A spelling nobody uses TODAY is exactly the
     blind spot a CLOSED-SET pin exists to remove.
 
-    `printf` stays OUT of the set on purpose (round 9: no step here uses one, and
-    enumerating a construct the step does not contain weakens nothing), which is
-    safe ONLY because the scans that matter now read `poll_code` rather than this
-    filtered list — a `printf '…not yet served…'` reds there.
+    ⛔ THE KEY IS EVERY PRINT VERB IN A COMMAND POSITION (#15046 review rounds 8
+    and 10, each MEASURED). Keying on `'echo "'`, then on `re.match(r'echo\b')`,
+    left the same hole at two different spellings: a concluding line written as
+    `echo '…'`, as `printf '…'`, or as `[ … ] && echo '…'` was invisible to the
+    set equality, which then reported itself CLOSED while a second line printed
+    (`echo 'generation live but this commit is not yet served'` → `1 passed`;
+    `printf 'the deployment is still propagating'` → `1 passed`;
+    `[ "$i" -ge 0 ] && echo 'the deployment is still propagating'` → `1 passed`).
+    A spelling nobody uses TODAY is exactly the blind spot a CLOSED-SET pin exists
+    to remove, so the key is now the print verb in ANY command position.
+
+    WHAT THIS STILL CANNOT SEE, stated rather than implied: it enumerates the
+    SHELL TEXT, so a print reached through a variable (`M=echo; $M …`) or a
+    sourced helper is out of scope. That is deliberate — the two properties this
+    pin exists for do NOT depend on the enumeration: `"not yet served"` and
+    `deploy-sha:'$D'` are scanned against the whole `poll_code`, so they are
+    caught however the text is printed, and the acceptance itself reads decided
+    state (`$SHA_STATE`/`$ROUTE_STATE`), never a message.
     """
     return [
         line.strip() for line in body.splitlines()
-        if re.match(r'echo\b', " ".join(line.split()))
+        if re.search(r'(?:^|[;&|(]|&&|\|\|)\s*(?:echo|printf)\b',
+                     " ".join(line.split()))
     ]
 
 
@@ -5209,11 +5224,14 @@ class TestProductRootMarkerContract:
             '\techo   "tab then three"',
             '# echo "commented out"',
             'printf "different construct\\n"',
+            "[ \"$i\" -ge 0 ] && echo 'forced by a guard'",
         ])
         assert _poll_echo_lines(body) == [
             'echo "one space"',
             'echo  "two spaces"',
             'echo   "tab then three"',  # `strip()` drops the tab, not the spacing
+            'printf "different construct\\n"',
+            "[ \"$i\" -ge 0 ] && echo 'forced by a guard'",
         ], (
             "the poll's `echo`-set key is whitespace-sensitive again — "
             "`echo  \"…\"` (two spaces) is invisible to a prefix test on "

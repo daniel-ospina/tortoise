@@ -296,6 +296,13 @@ jobs:
           # drops first. Locating the anchor by its LAST occurrence is still right
           # for a well-formed document; what was missing is the assertion that the
           # LAST `</body>` precedes the LAST `</html>`. Refuse rather than trust.
+          # ⛔ LIMIT, STATED (#14965 review round 10, latent): this bounds the anchor
+          # against the document's CLOSE, not against embedded script source, so a
+          # page carrying `<body>…</body><script>s="</body>"</script></html>` would
+          # get the marker inside that string. `website/product.html` has exactly
+          # one `</body>` (measured), so it is latent rather than live; the cheap
+          # text-level guard cannot tell markup from a JS literal, and pretending
+          # otherwise here is what this PR keeps having to undo.
           HTML_AT=$(grep -bo '</html>' "$STAGE/product.html" | tail -n 1 | cut -d: -f1 || true)
           if [ -n "$HTML_AT" ] && [ "$BODY_AT" -gt "$HTML_AT" ]; then
             echo "::error::the #14965 deploy-sha marker would land OUTSIDE $STAGE/product.html — its last </body> is at byte $BODY_AT, after the last </html> at byte $HTML_AT, so the marker would sit past the document close where a transform drops it; fix the document or its anchor"; exit 1
