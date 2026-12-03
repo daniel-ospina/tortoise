@@ -489,6 +489,49 @@ def test_sweep_collapse_guard_uses_the_previous_count_on_a_pre_8040_state(shared
     assert delta0[0]["detail"] == {"previous": 112, "now": 0}, delta0[0]["detail"]
 
 
+def test_sweep_noop_maintains_the_floor_for_an_unusable_census_peak(shared_proj):
+    """#8040: an UNUSABLE peak is "no peak" to every reader, so the floor must seed.
+
+    `_census_peak` coerces a non-numeric / `null` / negative value to 0, so
+    `{"census_peak": "112abc"}` reads as "no peak" everywhere — but the no-op
+    write's floor gate used to test KEY PRESENCE, which called that same value a
+    peak and preserved it verbatim while zeroing `last_team_count`. The next run
+    then computed `max(0, 0)` = 0, filed nothing, and wrote the COLLAPSED
+    population as its own watermark: the guard disarmed, silently end-to-end
+    (the object parses, so `_read_ops_state_probed` says `unparsable=False` and
+    neither the warning nor `census_baseline_unparsable` fires).
+
+    Measured before the fix: `{'census_peak': '112abc'}` survived the 0-org run
+    and read back as 0. `"112abc"` is not hypothetical — `_census_peak` catches
+    `TypeError/ValueError/OverflowError` for exactly this class, and
+    `test_sweep_non_numeric_last_team_count_does_not_raise` seeds one.
+    """
+    proj = shared_proj
+    if proj is None:
+        return
+    for bad in ("112abc", None, -5):
+        wipe(proj)
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store = MemoryStorage()
+        store.upload(OPS_STATE_KEY, json.dumps({
+            "last_team_count": 112, "census_peak": bad,
+        }).encode())
+        res0 = run_backup_sweep(
+            db=proj.db, registry=reg, storage=store, config=_config(),
+            org_ids=[],
+        )
+        assert res0["status"] == "no_teams"
+        assert read_ops_state(store)["census_peak"] == 112, (bad, read_ops_state(store))
+        # …and the next real run over the collapsed population still files.
+        res1 = run_backup_sweep(
+            db=proj.db, registry=reg, storage=store, config=_config(),
+            org_ids=["team_a"],
+        )
+        delta = [i for i in res1["incidents"] if i["kind"] == "ENUM_DELTA"]
+        assert len(delta) == 1, (bad, res1["incidents"])
+        assert delta[0]["detail"]["previous"] == 112, (bad, delta[0]["detail"])
+
+
 def test_sweep_collapse_guard_is_level_triggered_not_edge(shared_proj):
     """#8040: the guard survives the state write that records the collapse.
 
@@ -672,6 +715,22 @@ def test_sweep_census_peak_is_reseeded_on_a_population_definition_change(shared_
         )
         assert res0["status"] == want, (want, res0)
         assert res0.get("census_definition_reseeded") is True, (want, res0)
+        # ⛔ The re-seed must be PERSISTED, not only reported. The merge-preserve
+        # keeps the OLD peak and the OLD stamp unless this run overrides them, so
+        # a 0-org run that only sets the flag reports an action it did not take —
+        # and every later 0-org run re-detects the same "change", re-logs the
+        # warning, and keeps suppressing resolution. Measured before the fix: the
+        # peak stayed 112 and the source stayed the other definition's stamp.
+        st = read_ops_state(store)
+        assert st["census_peak"] == 0, (want, st)
+        assert st["census_peak_source"] == _stamp(
+            reg, eligible=bool(cfg.org_sweep_enabled)), (want, st)
+        # …so a SECOND 0-org run on the same definition sees a matching stamp and
+        # does not re-report the re-seed.
+        res0b = run_backup_sweep(
+            db=proj.db, registry=reg, storage=store, config=cfg, org_ids=[],
+        )
+        assert not res0b.get("census_definition_reseeded"), (want, res0b)
 
 
 def test_sweep_suppression_above_half_does_not_rebaseline(monkeypatch, shared_proj):
