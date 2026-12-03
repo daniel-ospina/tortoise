@@ -752,6 +752,14 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
             continue
         j = _first
         code = _bash_code_text(_joined)
+        if code is None:
+            # ⛔ NAME THE PHYSICAL LINE THAT CARRIES THE QUOTE, NOT THE CHAIN'S FIRST LINE
+            # (#15067 review round 35, P3/B — MEASURED). A joined logical line reports its
+            # FIRST physical index, so the old message named (and quoted) a line with no
+            # unmatched quote: inserting `["  echo ok \\", "  echo 'oops", "  echo closed'"]`
+            # raised "line 203 carries an UNMATCHED QUOTE ('echo ok \\')" about line 202.
+            j = next((_i for _i in range(_first, _last + 1)
+                      if _bash_code_text(lines[_i]) is None), _first)
         assert code is not None, (
             f"the green arm's line {j + 1} carries an UNMATCHED QUOTE "
             f"({lines[j].strip()!r}) — this scan blanks quoted spans before it reads a "
@@ -790,6 +798,9 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
         # PASS). A span that is silently three lines long is worse than a refusal whose
         # message is true, so this raises — and says what it cannot read.
         if _opens and not _opens_line and _opens > _closers:
+            # …and the same physical attribution for the opener refusal
+            _open_pos = next(_p for _p, _k in _tokens if _k == _ARM_OPEN)
+            j = _phys_of(_segs, _open_pos)
             raise AssertionError(
                 f"the green arm's line {j + 1} carries a MID-LINE `if` BLOCK OPENER "
                 f"({stripped!r}) that this scan cannot attribute: an `if` here opens a "
@@ -895,6 +906,67 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
     return out
 
 
+def _continuation_piece(ln: str) -> tuple[str, bool]:
+    r"""`(this line's CODE, does it continue onto the next physical line)`.
+
+    ⛔ BASH'S RULE, MEASURED, AND THE THREE SHAPES THE OLD TEST GOT WRONG (#15067 review
+    round 35, P0/A — `bash -c` as the primary source):
+
+        printf 'x=1 # note \\<newline>echo NEXT\n' | bash        -> NEXT   (comment ends at
+                                                                   the newline: NO join)
+        printf 'echo A # n \\<newline>fi\n'      | bash        -> `fi` is CODE (syntax error)
+        printf 'echo x \\ <newline>echo NEXT2\n' | bash        -> prints `x ` then NEXT2
+                                                                   (`\\<space>` escapes the
+                                                                   space: NO join)
+        printf 'echo x \\\\<newline>echo NEXT3\n'   | bash        -> prints `x \\` then NEXT3
+                                                                   (even run: NO join)
+
+    The old test was `ln.rstrip().endswith("\\") and not ln.lstrip().startswith("#")`:
+    it only recognised a comment that STARTS the line, so a trailing `# … \` joined the
+    NEXT line into the comment (making the guard's `else` invisible — a measured end-to-end
+    false PASS), and `rstrip()` made `\\<space>` look like a continuation (a measured false
+    BLOCK). So: cut the unquoted `#` comment first, then require an ODD run of backslashes
+    as the last character of what remains.
+    """
+    code = _strip_trailing_comment(ln)
+    run = len(code) - len(code.rstrip("\\"))
+    if run and run % 2 == 1:
+        return code[:-1], True
+    return code, False
+
+
+def _strip_trailing_comment(ln: str) -> str:
+    r"""`ln` with an unquoted `#` comment removed (quote- and escape-aware, one line).
+
+    `#` starts a comment only at the beginning of a WORD (`bash(1)`: "a word beginning with
+    `#` causes that word and all remaining characters on that line to be ignored"), so
+    `${V#x}`, `a#b` and a `#` inside quotes are not comments.
+    """
+    _q = ""
+    _i = 0
+    while _i < len(ln):
+        _ch = ln[_i]
+        if _q:
+            if _ch == "\\" and _q == '"':
+                _i += 2
+                continue
+            if _ch == _q:
+                _q = ""
+            _i += 1
+            continue
+        if _ch == "\\":
+            _i += 2
+            continue
+        if _ch in "\"'":
+            _q = _ch
+            _i += 1
+            continue
+        if _ch == "#" and (_i == 0 or ln[_i - 1] in " \t;&|("):
+            return ln[:_i]
+        _i += 1
+    return ln
+
+
 def _step_logical_spans(lines: list[str]) -> list[tuple[int, int, str, list[tuple[int, int, int]]]]:
     """`(first_phys, last_phys, joined_text, segments)` per LOGICAL line.
 
@@ -921,13 +993,14 @@ def _step_logical_spans(lines: list[str]) -> list[tuple[int, int, str, list[tupl
         if first is None:
             first = i
         last = i
-        if ln.rstrip().endswith("\\") and not ln.lstrip().startswith("#"):
-            piece = ln.rstrip()[:-1]
+        _code_piece, _cont = _continuation_piece(ln)
+        if _cont:
+            piece = _code_piece
             segs.append((len(buf), len(buf) + len(piece), i))
             buf += piece
             continue
-        segs.append((len(buf), len(buf) + len(ln), i))
-        out.append((first, last, buf + ln, segs))
+        segs.append((len(buf), len(buf) + len(_code_piece), i))
+        out.append((first, last, buf + _code_piece, segs))
         buf, segs, first, last = "", [], None, None
     if first is not None:
         out.append((first, last, buf, segs))
@@ -9007,6 +9080,57 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             "a `case` pattern spelled `else )` inside the arm was read as the guard's "
             "NEGATIVE branch, so the arm's real resolves were classified OUTSIDE it: a false "
             f"BLOCK on an artifact `bash -n` accepts (inside={inside!r}, outside={outside!r})")
+
+    def test_a_trailing_comment_continuation_hides_nothing(self):
+        r"""⛔ A COMMENT ENDS AT THE PHYSICAL NEWLINE, SO A `\` INSIDE IT CONTINUES NOTHING
+        (#15067 review round 35, P0/A — MEASURED, and it was a REGRESSION against main).
+
+        The joiners recognised only a comment that STARTS a line (`lstrip().startswith("#")`),
+        so a trailing `cmd # note \` joined the NEXT physical line into the comment text. Once
+        both arm readers walked logical lines, that swallowed the guard's `else`:
+
+            printf 'x=1 # note \<newline>echo NEXT\n' | bash   -> NEXT   (no join)
+            printf 'echo A # n \<newline>fi\n'      | bash   -> `fi` is CODE
+
+        Measured on the checked-in step with a 3-line insertion (`echo x # keep a note \` /
+        `else` / substrate `resolve`), `bash -n` rc 0: `_green_arm_line_span` (48, 205),
+        `_ledger_resolve_scan` `outside == []` — GREEN — while the RC=1 run's stub received
+        `resolve --title t --why w`, and the whole suite passed at 161. On the SAME artifact
+        the pre-round-34 module returned `outside = [(204, …)]` (RED), so the join LOST
+        discriminating power in the pin whose docstring promises it sees a red-arm resolve
+        whatever its spelling.
+
+        ⛔ AND THE TWO NON-CONTINUATIONS ARE GRADED TOO, because `rstrip()` made them look like
+        joins and refused a VALID artifact (a false BLOCK): `\<space>` ESCAPES the space and
+        `\\` escapes the backslash, so neither continues — `printf 'echo x \ <newline>echo
+        NEXT2\n' | bash` prints `x ` then `NEXT2`.
+        """
+        script = _script()
+        lines = script.splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        _resolve = ("  bash .github/scripts/auto-file-issue.sh resolve --title t "
+                    "--why w || true")
+        # (1) the guard's `else` must not be swallowed by a trailing-comment continuation
+        a1 = [*lines[:_end], "  echo x # keep a note \\", "  else", _resolve,
+              *lines[_end:]]
+        _, outside = _ledger_resolve_scan("\n".join(a1))
+        assert outside, (
+            "a substrate resolve in the guard's NEGATIVE branch read INSIDE because a "
+            "trailing comment ending in `\\` joined the next line into the comment — bash "
+            "ends the comment at the newline, so that `else` is real code and the resolve "
+            "runs on a RED reading")
+        # (2) an escaped backslash and a backslash-then-space are NOT continuations
+        for extra in ("  echo x \\\\", "  echo x \\   "):
+            probe = [*lines[:_end], extra, *lines[_end:]]
+            try:
+                _s2, _e2 = _green_arm_line_span(probe)
+            except AssertionError as exc:
+                raise AssertionError(
+                    f"a NON-continuation ({extra!r}: bash joins neither) was treated as one, "
+                    f"so a valid artifact was refused: {exc}") from exc
+            assert _e2 == _end + 1, (
+                f"a NON-continuation ({extra!r}) moved the arm's end: {_e2} against "
+                f"{_end + 1}")
 
     def test_the_bare_word_eli_is_not_a_branch(self):
         """⛔ `e(?:lse|li(?:f)?)` SPELLED `elif` AS `e`+`lif`, SO `li` ALONE MATCHED (#15023
