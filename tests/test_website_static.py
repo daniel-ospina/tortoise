@@ -19431,9 +19431,9 @@ def _reach_next_statement_unconditional(
         return _reach_constant_true(previous)
     if separator == "||":
         return _reach_constant_false(previous)
-    if separator in ("|", "|&"):
-        return False
-    return True
+    # `|`/`|&` run their right-hand side in a SUBSHELL (bash(1) Pipelines), so it
+    # can never end the step: never graded, in either direction.
+    return separator not in ("|", "|&")
 
 
 def _reach_trailing_continuation(code: str) -> bool:
