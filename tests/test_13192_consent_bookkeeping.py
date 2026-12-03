@@ -736,6 +736,13 @@ def _parameter_expansion_end(line: str, i: int) -> int | None:
                     # tail read as code: the fail-CLOSED direction, but a wrong diagnosis
                     # about a `bash -n`-clean line). The list is the one `_at_command_position`
                     # used before the phase walk replaced it.
+                    # ⛔ APPLIED UNCONDITIONALLY ON PURPOSE, AND THE ALTERNATIVE WAS MEASURED:
+                    # recursing (`_cmd and _word in …`, so an ARGUMENT `then` opens nothing)
+                    # is not observable on ANY `bash -n`-clean shape — the only shape it
+                    # changes (`$(echo then case q in x) …)`) is rc 2, bash rejects it — so
+                    # it would be a mechanism no assertion could falsify. This file forbids
+                    # exactly that. Revisit if a `bash -n`-clean discriminator is ever found.
+                    # `!` and `{` are read as CHARACTERS below, which is where they belong.
                     _cmd = _word in ("if", "then", "else", "elif", "do", "while",
                                      "until", "time", "coproc", "!")
                     continue
@@ -9702,10 +9709,18 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
 
         The reserved words that OPEN a command list put the next word in command position,
         which is the same list `_at_command_position` used before the phase walk replaced it.
+        `!`/`{` are read at the CHARACTER level, `time`/`coproc` in the word list, and the
+        last line above is the nested spelling the phase walk exists to survive: a `case` at
+        the START OF A CASE BODY opens a real construct (`_context_depth` cannot answer that
+        one — it sees an unpaired `case` and calls the prefix a pattern list).
         """
         for _line in ("  : ${x:-$(if :; then case q in x) echo } ;; esac; fi)}",
                       "  : ${x:-$(do case q in x) echo } ;; esac)}",
-                      "  : ${x:-$( { case q in x) echo } ;; esac; } )}"):
+                      "  : ${x:-$( { case q in x) echo } ;; esac; } )}",
+                      "  : ${v:-$(! case q in x) echo } ;; esac)}",
+                      "  : ${v:-$(time case q in x) echo } ;; esac)}",
+                      "  : ${v:-$(coproc case q in x) echo } ;; esac)}",
+                      "  : ${v:-$(case q in x) case r in y) echo ;; esac ;; esac)}"):
             assert _parameter_expansion_end(_line, 4) == len(_line), (
                 "a reserved word (`then`/`do`/`{`) did not put the next word in command "
                 f"position, so the `case` after it opened nothing: {_line!r}")
