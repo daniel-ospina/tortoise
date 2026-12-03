@@ -43,10 +43,24 @@ not flip is testing some other arm.
 """
 from __future__ import annotations
 
+import sys
+
+# #5128: refuse a <3.12 interpreter BEFORE every other import — a module-level
+# 3.12+-only construct would otherwise fail first, and it would fail with an
+# ImportError traceback instead of this message. The gate that enforces this
+# shape is `tests/test_entry_point_python_guard.py`, not a style rule. This tool
+# landed in #15047 without the guard, which reds `python-ci-gate` on every PR
+# built on that main (tortoise#15072).
+if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
+    raise SystemExit(
+        f"tools/ceiling_attachment_probe_15047.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        "`uv run python tools/ceiling_attachment_probe_15047.py`"
+    )
+
 import argparse
 import importlib.util
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
