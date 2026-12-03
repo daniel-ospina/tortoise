@@ -97,26 +97,63 @@ def _script() -> str:
     raise AssertionError(f"no run step starting with {STEP_PREFIX!r}")
 
 
-#: A bash function DEFINITION header, in every spelling bash accepts. The three
-#: spellings are interchangeable and a respelling is semantics-free, so ONE authority
-#: decides what a definition is — `_bash_fn_line_span` and the red-arm pin's def-span
-#: collection both read this, and a future spelling is added in exactly one place.
-#: ⛔ `function name {` was the missing member (MEASURED: respelling `resolve_ledger() {`
-#: as `function resolve_ledger {` raised a bare `StopIteration` in `_bash_fn_line_span`
-#: and false-RED the red-arm pin on the inert definition line — the SAME false-block
-#: class, and the same "traceback blames the test rather than the cosmetic edit" shape,
-#: that the indentation-derived span above exists to close).
-_BASH_FN_DEF_RE = re.compile(r"^(?:function\s+)?([A-Za-z_]\w*)\s*(?:\(\s*\))?\s*\{")
+#: A bash function DEFINITION header carrying its own `{`, in the spellings bash accepts:
+#: `name() {`, `function name {`, `function name() {`. ONE authority decides what a
+#: definition is — the span helper, the red-arm pin's def-span collection and the
+#: brace-depth extractor all read these, so a new spelling is added in exactly one place.
+#:
+#: ⛔ ONE OF THE TWO MARKERS IS REQUIRED — `function NAME` or `NAME()`. Making BOTH
+#: optional (an earlier cut of this constant) let a bare `WORD {` match, and that is NOT a
+#: definition: bash reads `coproc { … }`, `time { … }`, `then { … }` as a real brace GROUP
+#: that EXECUTES. The pin then exempted the whole group as a "definition body", so
+#: `coproc {` ⏎ `resolve_ledger …` ⏎ `}` on the RED arm certified GREEN while the step
+#: really resolved the ledger — a FALSE PASS, the one class that must never ship
+#: (MEASURED: that mutant passed here and FAILED on the previous cut of this file).
+_BASH_FN_DEF_RE = re.compile(
+    r"^(?:function\s+([A-Za-z_]\w*)\s*(?:\(\s*\))?|([A-Za-z_]\w*)\s*\(\s*\))\s*\{")
+
+#: The same header with the `{` on the FOLLOWING line — legal and common (`name()` ⏎ `{`).
+#: ⛔ Without this the respell raised a bare `StopIteration` from the span helper: four
+#: pins failed on a cosmetics-only edit, the exact "traceback blames the test rather than
+#: the cosmetic edit" shape `_bash_fn_line_span` exists to remove.
+_BASH_FN_BRACE_NEXT_RE = re.compile(
+    r"^(?:function\s+([A-Za-z_]\w*)|([A-Za-z_]\w*)\s*\(\s*\))\s*$")
 
 
 def _bash_fn_def_name(line: str) -> str | None:
-    """The function NAME if `line` opens a bash function definition, else None."""
+    """The function NAME if `line` alone opens a bash function definition, else None."""
     m = _BASH_FN_DEF_RE.match(line.strip())
-    return m.group(1) if m else None
+    return (m.group(1) or m.group(2)) if m else None
+
+
+def _bash_fn_def_at(lines: list[str], i: int) -> tuple[str, int] | None:
+    """`(name, index of the line carrying the opening '{')` if `lines[i]` opens one."""
+    name = _bash_fn_def_name(lines[i])
+    if name:
+        return name, i
+    m = _BASH_FN_BRACE_NEXT_RE.match(lines[i].strip())
+    if not m:
+        return None
+    j = i + 1
+    while j < len(lines) and not lines[j].strip():
+        j += 1
+    # ⛔ `startswith("{")`, not `== "{"`: `{ # <why>` is ordinary bash — the opening brace
+    # opens a group and the rest of THAT line is a comment. Requiring the bare brace made a
+    # semantics-free `resolve_ledger()` ⏎ `{ # c` respell unreadable, so the four extraction
+    # arms failed on a cosmetic edit — the false-block shape this helper exists to remove.
+    if j < len(lines) and lines[j].strip().startswith("{"):
+        return (m.group(1) or m.group(2)), j
+    return None
+
+
+def _bash_fn_open_indent(lines: list[str], header: int, opened: int) -> int:
+    """The indent of the line carrying the opening `{` — where the closing `}` must sit."""
+    anchor = opened if lines[opened].lstrip().startswith("{") else header
+    return len(lines[anchor]) - len(lines[anchor].lstrip())
 
 
 def _bash_fn_line_span(lines: list[str], name: str) -> tuple[int, int]:
-    """The [first, last] LINE indices of a `name() { … }` shell function in the step.
+    """The [first, last] LINE indices of a `name…` shell function in the step.
 
     ⛔ INDENTATION-DERIVED, LIKE THE ARM PINS (#14969 review, P2). Three arms that drive
     the EXTRACTED `resolve_ledger` located the end with a hard-coded
@@ -124,26 +161,50 @@ def _bash_fn_line_span(lines: list[str], name: str) -> tuple[int, int]:
     spaces of the YAML-parsed script. A semantics-free re-indent of the green arm then
     raised `ValueError: substring not found` — a false BLOCK whose traceback blamed the
     test rather than the cosmetic edit. The closing brace is the first `}` at the SAME
-    indent as the definition line, which survives any uniform re-indent.
+    indent as the definition, which survives any uniform re-indent.
 
-    ⛔ THE HEADER IS MATCHED IN EVERY BASH SPELLING (`_BASH_FN_DEF_RE`), not just
-    `name() {` — see that constant for the measured `function name {` false block.
+    ⛔ THE HEADER IS MATCHED IN EVERY SPELLING BASH ACCEPTS (`_BASH_FN_DEF_RE`, plus the
+    `{`-on-the-next-line form), and an unreadable definition raises an ASSERTION naming
+    what it looked for — never a bare `StopIteration`.
     """
-    start = next(i for i, ln in enumerate(lines)
-                 if _bash_fn_def_name(ln) == name)
-    indent = len(lines[start]) - len(lines[start].lstrip())
-    end = next(j for j in range(start + 1, len(lines))
-               if lines[j].strip() == "}"
-               and len(lines[j]) - len(lines[j].lstrip()) == indent)
-    return start, end
+    for i in range(len(lines)):
+        hit = _bash_fn_def_at(lines, i)
+        if hit is None or hit[0] != name:
+            continue
+        indent = _bash_fn_open_indent(lines, i, hit[1])
+        end = next((j for j in range(hit[1] + 1, len(lines))
+                    if lines[j].strip() == "}"
+                    and len(lines[j]) - len(lines[j].lstrip()) == indent), None)
+        assert end is not None, (
+            f"the `{name}` definition at line {i + 1} has no closing `}}` at the indent of "
+            f"its opening brace (line {hit[1] + 1}) — the span this helper derives is "
+            "unreadable, so no verdict resting on it is evidence")
+        return i, end
+    raise AssertionError(
+        f"the step defines no `{name}` shell function in any spelling bash accepts "
+        f"(`{name}() {{`, `function {name} {{`, or `{name}()` with the `{{` on the next "
+        "line) — the span this helper derives is unreadable, so no verdict resting on it "
+        "is evidence")
 
 
 def _bash_fn_script_span(text: str, name: str) -> tuple[int, int]:
-    """The [start, end) CHARACTER span of a `name() { … }` function in the step text."""
+    """The [start, end) CHARACTER span of a `name…` shell function in the step text."""
     lines = text.splitlines(keepends=True)
     first, last = _bash_fn_line_span(lines, name)
     return (sum(len(ln) for ln in lines[:first]),
             sum(len(ln) for ln in lines[:last + 1]))
+
+
+def _bash_fn_char_start(text: str, name: str) -> int:
+    """The CHARACTER offset of the `name` definition line in the step text.
+
+    The brace-depth extractor starts from THIS rather than a literal
+    `text.index(f"{name}() {{")`: a literal missed the `function name {` respell and
+    raised a bare `ValueError` from `.index`, the same false-block class.
+    """
+    lines = text.splitlines(keepends=True)
+    first, _last = _bash_fn_line_span(lines, name)
+    return sum(len(ln) for ln in lines[:first])
 
 
 def _bash(script: str, *, env: dict, cwd: Path) -> subprocess.CompletedProcess:
@@ -2094,7 +2155,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         second discriminating shape; the neighbour is the broader pin.
         """
         script = _script()
-        start = script.index("resolve_ledger() {")
+        start = _bash_fn_char_start(script, "resolve_ledger")
         depth, i = 0, script.index("{", start)
         while True:
             if script[i] == "{":
@@ -2594,14 +2655,40 @@ class TestARedReadingStillFailsLoudly:
         # keeps the non-vacuity leg alive for the refactor that MOVES the three calls into
         # a wrapper (its call inside the guard counts).
         defs: list[tuple[str, int, int]] = []
-        for i, ln in enumerate(lines):
-            _name = _bash_fn_def_name(ln)
-            if _name:
-                _indent = len(ln) - len(ln.lstrip())
-                _end = next((j for j in range(i + 1, len(lines))
-                             if lines[j].strip() == "}"
-                             and len(lines[j]) - len(lines[j].lstrip()) == _indent), i)
-                defs.append((_name, i, _end))
+        i = 0
+        while i < len(lines):
+            hit = _bash_fn_def_at(lines, i)
+            if hit is None:
+                i += 1
+                continue
+            _name, _opened = hit
+            _indent = _bash_fn_open_indent(lines, i, _opened)
+            _end = next((j for j in range(_opened + 1, len(lines))
+                         if lines[j].strip() == "}"
+                         and len(lines[j]) - len(lines[j].lstrip()) == _indent), None)
+            if _end is None:
+                # ⛔ AN UNCLOSED DEFINITION IS NOT AN EXEMPTION. A fallback that collapsed
+                # the span onto the header line would exempt a body that never closed —
+                # fail OPEN. A genuine ONE-LINE definition closes on its own line, so only
+                # that shape is exempted; anything else stays counted (fail closed).
+                if "}" not in lines[_opened]:
+                    i += 1
+                    continue
+                _end = i
+            defs.append((_name, i, _end))
+            i = _end + 1
+
+        def _body(a: int, b: int) -> str:
+            # ⛔ A COMMENT RUNS NOTHING, SO IT CANNOT TAINT (#15022-side review, P2 —
+            # MEASURED): scanning RAW body lines let the design statement this very file
+            # carries (`deliberately NOT resolve_ledger here` — the failing run IS the
+            # alert) taint a helper that resolves nothing, so a legitimate red-arm call was
+            # reported as "a ledger resolve is reachable from a RED reading". BOTH readers
+            # of a body go through this — the direct scan below AND the fixpoint's
+            # helper-name scan, which carried the identical flaw one round later. Same skip
+            # `_logical_lines` applies to the step: a comment ends at its own line.
+            return "\n".join(ln for ln in lines[a:b + 1]
+                             if not ln.strip().startswith("#"))
 
         def _mentions_resolve(txt: str) -> bool:
             return ("resolve_ledger" in txt
@@ -2610,15 +2697,14 @@ class TestARedReadingStillFailsLoudly:
 
         # A body is tainted when it reaches a resolve, directly or through another tainted
         # helper — one fixpoint, so a two-level wrapper is graded the same as a one-level one.
-        tainted = {name for name, a, b in defs
-                   if _mentions_resolve("\n".join(lines[a:b + 1]))}
+        tainted = {name for name, a, b in defs if _mentions_resolve(_body(a, b))}
         changed = True
         while changed:
             changed = False
             for name, a, b in defs:
                 if name in tainted:
                     continue
-                body = "\n".join(lines[a:b + 1])
+                body = _body(a, b)
                 if any(re.search(rf"(?<![\w-]){re.escape(t)}\b", body) for t in tainted):
                     tainted.add(name)
                     changed = True
