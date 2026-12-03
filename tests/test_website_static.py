@@ -20691,6 +20691,31 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "the reference and so fetches the same URL — is refused while the "
             "plain quoted spelling is accepted")
 
+        # ⛔ AN UNQUOTED `${…}` IS ONE WORD, AND ONLY THE UNQUOTED FORM REACHES
+        # THAT STATE (measured, review round 22). `_shell_words` documents the
+        # rule — "Inside `${…}` nothing splits: `${NAME:?must be set}` is one
+        # word" — and the `in_expansion` branch implements it. Inside `"…"` the
+        # quote branch consumes the text BEFORE that branch is reached, and every
+        # `${CANONICAL_PRODUCT_URL…}` case in this test was quoted, so the state
+        # was asserted by NOTHING: flipping `in_expansion` to always-False, or
+        # dropping the `}` reset, left the class green while an unquoted
+        # `${…}` spelling — the same request — was REFUSED with the untrue "no
+        # assignment NAMES the canonical URL" message. That is the
+        # false-RED-with-a-wrong-message defect this PR exists to remove.
+        for label, braced in (
+                ("a braced reference", "${CANONICAL_PRODUCT_URL}"),
+                ("a `:?` braced reference",
+                 "${CANONICAL_PRODUCT_URL:?must be set}")):
+            unquoted = old.replace('"$CANONICAL_PRODUCT_URL"', braced)
+            assert unquoted != old, (
+                f"the witness is void: the `{label}` rewrite changed nothing")
+            assert self._status_read_span(body.replace(old, unquoted)) == (
+                unquoted, indent, name), (
+                f"`{braced}` — UNQUOTED, so the shell splits on nothing inside "
+                "the braces and this is byte-for-byte the same request — is "
+                "refused while the quoted spelling is accepted: the lexer's "
+                "`${…}` state is not reached outside quotes")
+
         # ⛔ A COMMENT BETWEEN `$(` AND `curl` IS LEGAL BASH and the same read
         # (measured: `X=$(  # note` + newline + `echo "$REF")` captures the URL).
         # The anchor could not cross it, and the refusal then asserted about a
@@ -20790,6 +20815,64 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 "product-page read — the reference is matched as a PREFIX, so the "
                 "URL property this precondition exists to grade is graded by "
                 f"nothing: {refused!r}")
+
+        # ⛔ EVERY ENTRY IN `_VALUE_LONG` IS PINNED, AND THE INVENTORY MUST BE
+        # LITERAL HERE — a loop over `_VALUE_LONG` ITSELF cannot detect a deletion,
+        # because deleting an entry removes it from the loop the witness iterates:
+        # the witness shrinks with the thing it watches. Measured, review round
+        # 23: the first cut of this witness iterated the set and stayed `12
+        # passed` with `--data` deleted. That matters because the direction of the
+        # loss is the UNSAFE one: an unlisted option is walked as a BOOLEAN, its
+        # value becomes a URL position, and `"$PRODUCT_PAGE_URL" --data
+        # "$CANONICAL_PRODUCT_URL"` is then SELECTED as the product-page read — a
+        # body fetching a DIFFERENT page graded as this one. `--data-ascii`, which
+        # the lexicon's own comment cites as a measured case, had no assertion at
+        # all. This is the same rule the short forms already follow, one per
+        # letter, because their walk is per character.
+        value_long_inventory = (
+            "--output", "--write-out", "--referer", "--header", "--user-agent",
+            "--data", "--data-raw", "--data-binary", "--data-urlencode",
+            "--json", "--data-ascii", "--form", "--form-string", "--request",
+            "--max-time", "--connect-timeout", "--retry", "--retry-delay",
+            "--retry-max-time", "--cookie", "--cookie-jar", "--user",
+            "--proxy", "--proxy-user", "--proxy-header", "--upload-file",
+            "--cert", "--cacert", "--capath", "--key", "--pubkey", "--config",
+            "--resolve", "--connect-to", "--range", "--continue-at",
+            "--max-filesize", "--limit-rate", "--speed-time", "--speed-limit",
+            "--time-cond", "--url-query", "--oauth2-bearer", "--interface",
+            "--local-port", "--dns-servers", "--trace", "--trace-ascii",
+            "--stderr", "--output-dir", "--max-redirs", "--netrc-file",
+            "--noproxy", "--proto", "--proto-redir", "--unix-socket",
+            "--doh-url", "--hsts", "--etag-save", "--mail-from",
+            "--keepalive-time", "--dump-header", "--quote", "--ftp-port",
+            "--telnet-option", "--socks4", "--socks4a", "--socks5",
+            "--socks5-hostname", "--tls-max", "--ciphers", "--crlfile",
+            "--pinnedpubkey", "--aws-sigv4", "--expect100-timeout")
+        missing = sorted(set(value_long_inventory) - self._VALUE_LONG)
+        assert not missing, (
+            f"`_VALUE_LONG` no longer lists {missing} as VALUE-TAKING. The walk "
+            "then treats the flag as a BOOLEAN, its value becomes a positional "
+            "URL, and a body fetching a DIFFERENT page can be SELECTED as the "
+            "product-page read — the UNSAFE direction this lexicon exists to "
+            "prevent. The inventory is written out literally above because a "
+            "loop over the set cannot detect a deletion from the set")
+        for flag in value_long_inventory:
+            body_flag = body.replace(old, old.replace(
+                '"$CANONICAL_PRODUCT_URL"',
+                f'"$PRODUCT_PAGE_URL" {flag} "$CANONICAL_PRODUCT_URL"'))
+            assert body_flag != body, (
+                f"the witness for `{flag}` is void: the rewrite changed nothing")
+            refused = ""
+            try:
+                self._status_read_span(body_flag)
+            except AssertionError as error:
+                refused = str(error)
+            assert "NAMES the canonical URL" in refused, (
+                f"`{flag}` is listed in `_VALUE_LONG` as VALUE-TAKING, but its "
+                "value was not walked past: the canonical URL was taken as a "
+                "positional URL argument and the line was SELECTED over a body "
+                "that fetches a different page — the UNSAFE direction this "
+                f"lexicon exists to prevent: {refused!r}")
 
         # ⛔ A COMMENT IS NOT PART OF THE COMMAND, so a read that MENTIONS the URL
         # in a comment while its ARGUMENT is some other variable must not be
