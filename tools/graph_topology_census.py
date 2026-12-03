@@ -56,8 +56,9 @@ from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tools.reap_empty_test_graphs import (  # noqa: E402
-    _mb,    _namespace_index,
+from tools.reap_empty_test_graphs import (
+    _mb,
+    _namespace_index,
     _node_count,
     _owns_namespace,
     _read_handle,
@@ -124,7 +125,7 @@ def _sweep_index(orgs: list[str], *, source: Any) -> tuple[dict[str, list[dict]]
     for org_id in orgs:
         try:
             rows = _sweep_graph_list(source, org_id)
-        except Exception as exc:  # noqa: BLE001 — reported, never silently empty
+        except Exception as exc:
             print(f"census: sweep list for {org_id} unreadable: {exc}",
                   file=sys.stderr)
             failed.append(org_id)
@@ -189,10 +190,11 @@ def _namespace_owners(cp, orgs: list[str]) -> dict[str, dict]:
     """
     try:
         namespaces = _namespace_index(cp)  # covers EVERY org in one pass
-    except Exception as exc:  # noqa: BLE001 — a degraded index is stated, not hidden
+    except Exception as exc:
         print(f"census: control-plane namespace index unreadable: {exc}",
               file=sys.stderr)
         namespaces = {}
+    index: dict[str, dict] = {}
     for namespace, meta in (namespaces or {}).items():
         org_row = meta.get("org") or {}
         org_id = str(org_row.get("id") or org_row.get("org_id") or "")
@@ -301,7 +303,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     try:
         report = build_report(org_filter=args.org)
-    except Exception as exc:  # noqa: BLE001 — exit 2 is the contract
+    except Exception as exc:
         print(f"census: {exc}", file=sys.stderr)
         return 2
     if args.json:

@@ -1718,6 +1718,7 @@ def _data_graph_name(org: dict) -> str | None:
     # reason, so this cannot bucket a request by a graph it does not write.
     return _default_graph_name(org) or _graph_name_for_namespace(org.get("org_id"))
 
+
 def _capture_session_key(org: dict, session_id: str | None) -> str | None:
     """Scope an in-flight session key to its tenant AND its graph — #3129/#3365.
 
@@ -21363,7 +21364,7 @@ def _declared_graph_namespace(org_id: str, graph_id: str) -> str | None:
         if not is_supabase_enabled():
             return None
         return _graph_namespace_for(get_control_plane(), org_id, graph_id, None)
-    except Exception:  # noqa: BLE001 — the derivation is the stated fallback
+    except Exception:
         _logger.debug("declared graph namespace unreadable for %s/%s",
                       org_id, graph_id, exc_info=True)
         return None
