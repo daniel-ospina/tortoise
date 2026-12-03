@@ -19522,10 +19522,20 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
        Measured with the earlier column rule: an `exit 0` at one stray space, at
        a tab, or pasted from a neighbouring arm at four extra spaces was
        invisible (suite green, warn-half dead). All three are red here.
-    3. **Any spelling bash resolves to the word**, because the line is tokenised
-       rather than searched: `\\exit 0`, `{ exit 0; }`, `true; exit 0`,
+    3. **Every spelling bash resolves at TOKENISATION level**, because the line is
+       tokenised rather than searched: `\\exit 0`, `{ exit 0; }`, `true; exit 0`,
        `"exit" 0`, `ex"it" 0`, `e\\xit 0`, and a `#` inside a quoted message
-       before a `; exit 0` (`echo "… #677"; exit 0`).
+       before a `; exit 0` (`echo "… #677"; exit 0`). ⛔ NOT "any spelling bash
+       resolves to the word": a spelling resolved by EXPANSION is outside this
+       walk, and the earlier wording claimed it — measured FALSE. `$'\x65xit' 0`
+       (ANSI-C quoting) inserted as the poll's first statement runs `exit 0` under
+       `bash -e` (anchor never reached) while this helper returns `[]` and both
+       pins stay GREEN; `$'ex'it 0` is the same. They are named in the
+       out-of-scope list below and pinned in
+       `test_the_declared_residuals_stay_green`, and the DRIVEN class
+       (`TestTheDeployGateStepsAreDrivenNotJustRead`) reds them — measured. A
+       claim wider than the walk is worse than a narrow one: it tells a reviewer
+       the gap is closed when it is open.
     4. **A block body written on its OPENER's line**, because the walk splits
        statements at the block tokens as well as at `;`/`&&`/`||`: `then exit 0`,
        `do exit 0`, `{ exit 0; }`. Measured before this rule: `if true; then exit
@@ -19580,6 +19590,12 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
     - a command word built by EXPANSION (`exit$IFS 0`, `ex$'it' 0`): resolving
       it means expanding parameters, i.e. being a shell. It is in the residual
       control, so it cannot drift silently — but it is NOT graded;
+    - a whole-word ANSI-C quote: `$'\x65xit' 0` and `$'ex'it 0` DO run an exit
+      (measured under `bash -e`) and are GREEN here, because shlex performs no
+      expansion. Both are in the residual control. This is the spelling that
+      falsified the old "any spelling bash resolves to the word" claim, so it is
+      named rather than left to be re-discovered;
+    - a function definition's body, as above, whenever the call is what runs it;
     - a disarm that is not one of these words: a zero-iteration or narrowed loop
       (`for i in $(seq 1 0); do`) makes the poll dead and is measured green here —
       the loop BOUND is pinned by presence elsewhere, not by this class.
@@ -19766,8 +19782,11 @@ class TestGatedStepsAreReachable:
     export — against a statement that runs `exit`/`break` at block depth 0, as
     the first statement of a `do` body, in every statement of a `{` group or a
     `then` whose condition is the literal `true`/`:`, or in any spelling bash
-    resolves to the word — including a body written on its opener's own line
-    (`then exit 0`). A `then`/`else`/`case` body is CONDITIONAL and is never
+    resolves at TOKENISATION level — including a body written on its opener's own
+    line (`then exit 0`). A spelling resolved by EXPANSION (`$'\x65xit' 0`,
+    `$'ex'it 0`, `exit$IFS 0`) is OUT of scope, named in the helper's list and
+    pinned green below; the driven class reds those. A `then`/`else`/`case` body
+    is CONDITIONAL and is never
     graded: it runs only if a condition holds, and the pin's message would then
     tell a maintainer to delete a fail-closed guard that is already inside an
     `if`. `_unconditional_disarms_before` lists what it declares out of scope
@@ -19790,6 +19809,20 @@ class TestGatedStepsAreReachable:
     pins: `exit 0` right after the marker check's `fi`, and `exit 0` as the poll
     step's first statement, each gave **259 passed, zero red** — the gap this
     class closes.
+
+    ⛔ **THE DRIVEN CLASS IS PRIMARY; THIS IS A TEXT-LEVEL BACKSTOP.** #14999 has
+    since landed `TestTheDeployGateStepsAreDrivenNotJustRead`, which EXECUTES
+    these two `run:` bodies against stubbed `curl`/`sleep` and asserts what the
+    PROCESS did — the durable form #14995 asked for. It reds every mutant this
+    class reds (measured at `0190f94b2d`: `exit 0` after the marker check -> 2 of
+    its tests; as the poll's first statement -> 1; as the loop body's first
+    statement -> 1) AND the shapes this class declares out of scope (measured:
+    `eval 'exit 0'` and `$'\x65xit' 0` are GREEN here, RED there). So where the
+    two disagree the driven class governs, and this class adds no reachability
+    coverage the driven class lacks. What it does add is a fast, stub-free,
+    subprocess-free check that reds the same three mutants without executing
+    bash — defence in depth, not the grader of record. Stated this plainly so no
+    reader takes the pins for more than they are.
 
     At this head (274 collected, 10 in this class — RE-MEASURE before quoting:
     this branch lands other lanes' pins, so the totals move) each shape below
@@ -20086,6 +20119,11 @@ class TestGatedStepsAreReachable:
                 "die()\n{ exit 1; }",
                 "w() { exit 0; }; w",                # defined AND called
                 'exit$IFS 0',                        # built by expansion
+                # ANSI-C quoting: `bash -e` runs these as `exit 0`, shlex does
+                # not expand, so they are GREEN here and graded by the driven
+                # class. This is the pair that falsified "any spelling".
+                "$'\\x65xit' 0",
+                "$'ex'it 0",
         ):
             assert not self._reach_disarms(before), (
                 f"{before!r} is declared OUT OF SCOPE by the helper's docstring "
