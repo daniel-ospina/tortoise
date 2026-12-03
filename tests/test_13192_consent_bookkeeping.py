@@ -570,10 +570,24 @@ def _bash_fn_def_spans(lines: list[str]) -> list[tuple[str, int, int]]:
             spans.append((name, i, opened))
             i = opened + 1
             continue
+        # ⛔ A REJECTED CLOSE STOPS THE SCAN, AND THAT RULE LIVES IN `_bash_fn_close_index`
+        # (#15023 review, P1 — MEASURED). `}; <command>` is not a close, and searching past
+        # it reached an unrelated `}` several lines down, freeing the code on the true
+        # close line:
+        #     noop() {
+        #       : ;
+        #     }; bash .github/scripts/auto-file-issue.sh resolve …   ← really runs
+        #     { echo "a group"
+        #     }
+        # This call site therefore does NOT re-check the first brace-starting line: the
+        # search already returns None ("unreadable") instead of skipping ahead, and the
+        # `end is None` arm below is the fail-closed no-exemption. A second copy of that
+        # predicate here is how the two readers drifted apart the first time.
         end = _bash_fn_close_index(lines, opened,
                                    _bash_fn_open_indent(lines, i, opened))
         if end is None:
-            # ⛔ AN UNCLOSED DEFINITION IS NOT AN EXEMPTION — leave the line graded.
+            # ⛔ AN UNCLOSED OR UNREADABLE DEFINITION IS NOT AN EXEMPTION — leave the line
+            # graded (fail closed).
             i += 1
             continue
         spans.append((name, i, end))
@@ -613,13 +627,31 @@ def _mentions_a_ledger_resolve(text: str) -> bool:
     Both reach through the same library-only sourcing as `af_resolve`, so neither needs
     the deliberate obfuscation the disclosed residuals do. `af_main` is qualified by
     `\bresolve\b` because the same dispatcher also runs `file`, which is the SAFE arm.
+
+    ⛔ EVERY TOKEN IS MATCHED AT A COMMAND POSITION, NOT AS A BARE SUBSTRING (#15023
+    review, P3 — MEASURED). The bare-substring form false-blocked ordinary, non-obfuscated
+    lines on the RED arm — which is mostly `echo`s:
+
+        af_main file --title "resolve the drift when it clears" --body-file /tmp/x
+        echo "the PATCH is sent by af_close_issue:331, which discards the status" >&2
+
+    BOTH redirected to RED (MEASURED) with the substring form, on lines that resolve
+    nothing. So a token must be COMMAND-INITIAL — at the start of the (whitespace-collapsed)
+    line, or after `;` `&` `|` `(` or a newline — and `af_main` must carry `resolve` as its
+    OWN argument. A bare substring anywhere in a string is prose, not a call.
     """
-    return ("resolve_ledger" in text
-            or "af_resolve" in text
-            or "af_close_issue" in text
-            or ("af_main" in text and re.search(r"\bresolve\b", text) is not None)
-            or ("auto-file-issue.sh" in text
-                and re.search(r"\bresolve\b", text) is not None))
+    return bool(
+        re.search(r"\bresolve_ledger\b", text)
+        # the two af_* close routes are matched at a COMMAND POSITION — a `{` group
+        # opener counts, and so does a newline in a multi-line body.
+        or re.search(r"(?:^|[;&|(\n{]\s*)(?:af_resolve|af_close_issue)\b", text)
+        # `resolve` must be af_main's OWN argument, not merely somewhere on the line.
+        or re.search(r"af_main\s+resolve\b", text)
+        # DELIBERATELY PERMISSIVE, and unchanged from the cut that fixed the quoted verb
+        # (`auto-file-issue.sh "resolve"`) and the same-line variable script path — both
+        # measured false PASSes. Tightening this is a separate, measured decision.
+        or ("auto-file-issue.sh" in text
+            and re.search(r"\bresolve\b", text) is not None))
 
 
 def _bash(script: str, *, env: dict, cwd: Path) -> subprocess.CompletedProcess:
@@ -3298,6 +3330,36 @@ class TestAFunctionDefinitionIsReadInEverySpellingBashAccepts:
     def test_the_safe_arm_of_the_dispatcher_is_not_an_entry_point(self):
         assert _mentions_a_ledger_resolve(
             'af_main file --title "$t" --body-file "$b"') is False
+
+    #: ⛔ A TOKEN IN PROSE OR IN AN ARGUMENT IS NOT A CALL (#15023 review, P3 —
+    #: MEASURED: both of these redirected the pin RED on the RED arm, which is mostly
+    #: `echo`s, while resolving nothing). The token must be COMMAND-INITIAL, and
+    #: `af_main` must carry `resolve` as its OWN argument.
+    @pytest.mark.parametrize("line", [
+        'af_main file --title "resolve the drift when it clears" --body-file /tmp/x',
+        'echo "the PATCH is sent by af_close_issue:331, which discards the status" >&2',
+        'note="see af_resolve in the substrate"; af_note "$note"',
+    ])
+    def test_a_token_in_prose_or_an_argument_is_not_an_entry_point(self, line):
+        assert _mentions_a_ledger_resolve(line) is False
+
+    #: ⛔ A REJECTED CLOSE MUST STOP THE SCAN (#15023 review, P1 — MEASURED).
+    #: `_bash_fn_closes_here` refuses `}; <command>`, but the tolerant closer search kept
+    #: looking and adopted the NEXT `}`-closing line, so the span covered the rejected line
+    #: and freed its code (80 passed over a live red-arm resolve):
+    #:     noop() { :; };
+    #:     bash .github/scripts/auto-file-issue.sh resolve …
+    #:     { echo "a group"
+    #:     }
+    def test_a_rejected_close_yields_no_span_rather_than_a_later_one(self):
+        lines = [
+            "noop() {",
+            "  : ;",
+            '}; bash .github/scripts/auto-file-issue.sh resolve --title x',
+            '{ echo "a group"',
+            '}',
+        ]
+        assert _bash_fn_def_spans(lines) == []
 
     #: ⛔ A `\`-CONTINUED HEADER IS A SPELLING BASH ACCEPTS (#15023 review, P3 —
     #: MEASURED at ba0a7380: 4 pins failed with "the step defines no `resolve_ledger`
