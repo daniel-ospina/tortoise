@@ -285,6 +285,27 @@ def _enum_delta_suppressed() -> bool:
         "1", "true", "yes")
 
 
+def _int_field_usable(value: Any) -> bool:
+    """Whether a numeric roll-up field is absent or parses as an int.
+
+    #8040 (review R6-P3): `_census_peak`/`prev_team_count` COERCE a bad value to
+    0 so the sweep survives it — but coercion alone is SILENCE, and silence here
+    is the damage the corrupt-object arm exists to prevent: a roll-up carrying
+    `{"census_peak": "112abc", "last_team_count": 25}` reads as a peak of 25,
+    files nothing, and PERSISTS 25 as the new monotone mark, so the real 112 is
+    gone and a later collapse is measured against the wrong bar. `None`/absent is
+    a legitimate "no baseline yet"; anything else that will not `int()` is a
+    finding, reported the way corruption is reported.
+    """
+    if value is None or value == "":
+        return True
+    try:
+        int(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return True
+
+
 def _census_peak(ops_state: Any) -> int:
     """The persisted census high-watermark, or 0 when absent/unreadable.
 
@@ -2867,6 +2888,29 @@ def run_backup_sweep(
 
     incidents: list[dict[str, Any]] = []
     ops_state, ops_state_corrupt = _read_ops_state_probed(storage)
+    # ⛔ PRESENT-but-UNUSABLE is a fourth condition, distinct from both absent and
+    # unparsable, and it was the silent one: the object parses, so no flag fired,
+    # yet the coercion below re-seeds the mark from today's population. See
+    # `_int_field_usable`.
+    peak_unusable = any(not _int_field_usable(ops_state.get(k))
+                        for k in ("last_team_count", _CENSUS_PEAK_KEY))
+    if peak_unusable:
+        logger.warning(
+            "ops state %s carries a non-numeric count (last_team_count=%r, %s=%r) "
+            "— the census high-water mark is re-seeded from this run's "
+            "population, so a collapse that happened while the field was unusable "
+            "cannot be reported and the mark is not comparable to the one it "
+            "replaces",
+            OPS_STATE_KEY, ops_state.get("last_team_count"),
+            _CENSUS_PEAK_KEY, ops_state.get(_CENSUS_PEAK_KEY))
+    # The blind-run flags, attached to EVERY return path: each names a different
+    # operator action, so they are separate keys rather than one `_unparsable`
+    # that would misdescribe two of the three.
+    census_flags: dict[str, bool] = {}
+    if ops_state_corrupt:
+        census_flags["census_baseline_unparsable"] = True
+    if peak_unusable:
+        census_flags["census_baseline_unusable"] = True
     try:
         # Review R4-P3: a roll-up that PARSES but carries a non-numeric count is
         # not corruption (`_object_is_unparsable` is False for a valid object),
@@ -3018,11 +3062,10 @@ def run_backup_sweep(
                 "results": {},
                 "incidents": incidents,
             }
-            if ops_state_corrupt:
-                # #8040: the collapse guard ran blind this run — see the
-                # warning above. Carried on EVERY return path, because a corrupt
-                # roll-up is exactly what makes a run a no-op.
-                out["census_baseline_unparsable"] = True
+            # #8040: the collapse guard ran blind this run — see the warning
+            # above. Carried on EVERY return path, because an unusable roll-up
+            # is exactly what makes a run a no-op.
+            out.update(census_flags)
             if definition_reseeded:
                 out["census_definition_reseeded"] = True
             return out
@@ -3053,8 +3096,7 @@ def run_backup_sweep(
             "results": {},
             "incidents": incidents,
         }
-        if ops_state_corrupt:
-            out["census_baseline_unparsable"] = True
+        out.update(census_flags)
         if definition_reseeded:
             out["census_definition_reseeded"] = True
         return out
@@ -3360,9 +3402,8 @@ def run_backup_sweep(
         "results": results,
         "incidents": incidents,
     }
-    if ops_state_corrupt:
-        # #8040: the collapse guard ran blind this run (see the warning above).
-        out["census_baseline_unparsable"] = True
+    # #8040: the collapse guard ran blind this run (see the warning above).
+    out.update(census_flags)
     if definition_reseeded:
         # #8040: this run declined to compare across population definitions, so
         # it did not judge the census either (see `sweep_resolutions`).
@@ -3454,6 +3495,9 @@ def sweep_resolutions(result: dict[str, Any]) -> list[tuple[str, str]]:
     # census, so it is not recovery evidence for an open `ENUM_DELTA`. Two such
     # runs are reachable and both are the run's own admission:
     #
+    # * `census_baseline_unusable` — the number was there but unreadable (a
+    #   string, a null we could not int), so the same re-seed happened with even
+    #   less excuse for silence;
     # * `census_baseline_unparsable` — a corrupt roll-up: the peak read as 0 and
     #   the run is about to WRITE its own count as the new watermark, so the
     #   collapse it could not report becomes permanently invisible;
@@ -3472,6 +3516,7 @@ def sweep_resolutions(result: dict[str, Any]) -> list[tuple[str, str]]:
     # EXCLUSIVE, the opposite side from `_enumeration_collapse`'s
     # `current <= peak * _ENUM_COLLAPSE_RATIO`.
     census_blind = (bool(result.get("census_baseline_unparsable"))
+                    or bool(result.get("census_baseline_unusable"))
                     or bool(result.get("census_definition_reseeded")))
     cleared: list[tuple[str, str]] = []
     if looked:

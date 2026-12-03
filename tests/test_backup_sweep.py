@@ -895,6 +895,14 @@ def test_sweep_non_numeric_last_team_count_does_not_raise(shared_proj):
     assert not any(i["kind"] == "ENUM_DELTA" for i in res["incidents"]), res["incidents"]
     assert read_ops_state(store)["census_peak"] == 1, read_ops_state(store)
 
+    # ⛔ NOT silent (review R6-P3). The re-seed this run performs is the same
+    # damage as a corrupt object — the real 112 is gone and a later collapse is
+    # measured against the wrong bar — so it is reported the same way, under a
+    # distinct key because the operator action differs (fix the FIELD, not the
+    # object's syntax).
+    assert res.get("census_baseline_unusable") is True, res
+    assert "census_baseline_unparsable" not in res, res
+
 
 def test_sweep_backs_up_team_and_writes_state(shared_proj):
     with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
@@ -5572,9 +5580,13 @@ def test_sweep_resolutions_blind_census_run_is_not_recovery_evidence():
     # A corrupt roll-up: the guard ran blind this run.
     blind = dict(healthy, census_baseline_unparsable=True)
     assert ("ENUM_DELTA", "") not in sweep_resolutions(blind)
-    # …and the other blind arm: the watermark was re-seeded across definitions.
+    # …the second: the watermark was re-seeded across definitions.
     reseeded = dict(healthy, census_definition_reseeded=True)
     assert ("ENUM_DELTA", "") not in sweep_resolutions(reseeded)
+    # …and the third: a present-but-unusable number, where the same re-seed
+    # happened with even less excuse for silence.
+    unusable = dict(healthy, census_baseline_unusable=True)
+    assert ("ENUM_DELTA", "") not in sweep_resolutions(unusable)
     # The exclusion is scoped to the census kind — the other global guards were
     # still judged by this run, so they must keep resolving.
     assert ("NO_ELIGIBLE_TEAMS", "") in sweep_resolutions(blind)
