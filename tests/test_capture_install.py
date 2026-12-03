@@ -7415,7 +7415,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
 #: local edit after this merged. A byte change at a shipped generation therefore moves
 #: the generation, which is what this file's own doctrine says one line below.
 _PINNED_PI_SEAM_INSTALL_CONTRACT = (
-    35, "0947787a56a5fa76dadca2c3f88b678a0f76174eb942e6e8d063a16518a8dcc2")
+    35, "93d005a706dc31988920299522473cb5ec370cd29fa08736183bd92ef93c0a7c")
 
 #: One digest per generation from generation 3 forward, so "bytes changed,
 #: generation left alone" cannot be certified by editing the pair above by itself:
@@ -7665,7 +7665,18 @@ _GENERATION_DIGESTS = {
     # and the warning lands in the NEXT row's footer (measured: `store-sync sweep
     # exited 0 but wrote no fresh status` overwriting a held-back line, order- and
     # timing-dependent, ~2 failures in 3 full runs). No capture behaviour changes.
-    35: "0947787a56a5fa76dadca2c3f88b678a0f76174eb942e6e8d063a16518a8dcc2",
+    #
+    # THIRD re-cut (same #15026 review): the resolver regressed WINDOWS. `_which`
+    # required a POSIX exec bit and probed the bare name, but libuv reports
+    # 0o666/0o444 for a runnable `tortoise.exe` and `pip` installs the console
+    # script WITH the extension — so every rung failed on win32 and the backstop
+    # recorded `cli_missing` forever, the #15002 symptom the fix exists to remove.
+    # The old `spawn("tortoise")` let libuv resolve through PATHEXT, so this was a
+    # REGRESSION, not a pre-existing gap. The platform now decides what a console
+    # script is (`_cliNames`, `.venv/Scripts/`, existence instead of an exec bit),
+    # with `platform`/`delimiter` seams so the Windows shape is testable on POSIX.
+    # Still never shipped on main, so still a re-cut and not a bump.
+    35: "93d005a706dc31988920299522473cb5ec370cd29fa08736183bd92ef93c0a7c",
     3: "1f653d9b93775149c93838e6c9fbf70b44702341ac94e12f67ddb6480a8f0580",
     4: "cc8e496c03449d28f229cb1474e68c789f81d4d473c3f3a25156e1981ddaf498",
     5: "5b8e434f69f03127ff49787a5584e0c595343dad4a75533ebd3b845d4149aa8e",

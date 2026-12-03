@@ -684,6 +684,15 @@ anything (#4680). On such a box the record is simply absent and
 `$TORTOISE_SRC_DIR` is the way to hand the sweep a checkout without installing
 `tortoise` on `PATH`.
 
+On **Windows** every rung follows the platform's shape instead of the POSIX one:
+`tortoise.exe` / `.cmd` / `.bat` are probed (a `pip` console script carries the
+extension), "executable" means the file **exists** — libuv reports `0o666`/`0o444`
+for a runnable `tortoise.exe`, so an exec-bit test would reject every candidate and
+recreate `cli_missing` — and a checkout's venv script is `.venv\Scripts\tortoise.exe`
+with `.venv\Scripts\python.exe` as the interpreter. (This resolver replaced a bare
+`spawn("tortoise")`, which let libuv resolve through `PATHEXT`; keeping that working
+is why the platform, not the host, decides what a console script is.)
+
 The resolution it chose is recorded in `~/.tortoise/capture-status.log`. Only
 when **none** of those resolve is the backstop **inert** — the SIGKILL/crash
 recovery in this document does not happen then, and the signal is one warning per

@@ -683,21 +683,50 @@ interface ResolveCliSeams {
   /** Called when an explicit override was set but is not usable, so the caller
    *  can record that it was IGNORED rather than silently obeyed or dropped. */
   onReject?: (key: string, value: string) => void;
+  /** `process.platform`, so the Windows shape of a console script is testable on
+   *  a POSIX box. */
+  platform?: NodeJS.Platform;
+  /** The `PATH` list separator; `;` on Windows. */
+  delimiter?: string;
 }
 
-function _defaultExecutable(p: string): boolean {
+/** Windows has no execute bit: libuv reports `0o666` (or `0o444` read-only) for
+ *  a perfectly runnable `tortoise.exe`, so an exec-bit test there rejects EVERY
+ *  candidate — including `$TORTOISE_CLI` — and the backstop records
+ *  `cli_missing` forever. That is the #15002 symptom this resolver exists to
+ *  remove, so the platform decides what "executable" means: existence on win32
+ *  (as `cmd` does), the exec bit elsewhere. */
+function _defaultExecutable(p: string, platform: NodeJS.Platform = process.platform): boolean {
   try {
-    return (statSync(p).mode & 0o111) !== 0;
+    return platform === "win32" ? statSync(p).isFile() : (statSync(p).mode & 0o111) !== 0;
   } catch {
     return false;
   }
 }
 
-function _which(name: string, pathVar: string, isExecutable: (p: string) => boolean): string | null {
-  for (const dir of pathVar.split(delimiter)) {
+/** The names a console script can have on this platform. POSIX: the bare name.
+ *  win32: `pip` installs an `entry_points` console script as `name.exe` (and
+ *  `npm`-style launchers as `name.cmd`), and `spawn("tortoise")` — what this
+ *  resolver REPLACED — let libuv resolve those through `PATHEXT`. Probing them
+ *  is what keeps a Windows box working. */
+function _cliNames(name: string, platform: NodeJS.Platform): string[] {
+  return platform === "win32" ? [name, `${name}.exe`, `${name}.cmd`, `${name}.bat`] : [name];
+}
+
+function _which(
+  name: string,
+  pathVar: string,
+  isExecutable: (p: string) => boolean,
+  platform: NodeJS.Platform = process.platform,
+  sep: string = delimiter,
+): string | null {
+  const names = _cliNames(name, platform);
+  for (const dir of pathVar.split(sep)) {
     if (!dir) continue;
-    const candidate = join(dir, name);
-    if (isExecutable(candidate)) return candidate;
+    for (const candidateName of names) {
+      const candidate = join(dir, candidateName);
+      if (isExecutable(candidate)) return candidate;
+    }
   }
   return null;
 }
@@ -718,7 +747,11 @@ export function resolveTortoiseCli(
   // machine, so an injected env that carries no PATH must not blind it.
   const pathVar = seams.pathVar
     ?? (String(env.PATH ?? "") || String(process.env.PATH ?? ""));
-  const isExecutable = seams.isExecutable ?? _defaultExecutable;
+  // The platform decides what a console script looks like and what "executable"
+  // means: win32 has no exec bit and its scripts carry `.exe`/`.cmd`.
+  const platform = seams.platform ?? process.platform;
+  const sep = seams.delimiter ?? (platform === "win32" ? ";" : delimiter);
+  const isExecutable = seams.isExecutable ?? ((p: string) => _defaultExecutable(p, platform));
   const isModuleDir = seams.isModuleDir
     ?? ((p: string) => existsSync(join(p, "tortoise", "__init__.py")));
 
@@ -744,7 +777,7 @@ export function resolveTortoiseCli(
 
   // 2. The console script on PATH — the pre-existing behaviour, unchanged.
   for (const name of CANDIDATE_CLIS) {
-    const found = _which(name, pathVar, isExecutable);
+    const found = _which(name, pathVar, isExecutable, platform, sep);
     if (found) return { argv: [found], kind: "path", source: `PATH:${found}` };
   }
 
@@ -764,9 +797,16 @@ export function resolveTortoiseCli(
   for (const dir of dirs) {
     if (!dir || !isModuleDir(dir)) continue;
     // 3a. A venv console script inside the checkout still beats an interpreter.
-    const venvBin = join(dir, ".venv", "bin", "tortoise");
-    if (isExecutable(venvBin)) {
-      return { argv: [venvBin], kind: "path", source: `module-dir:${venvBin}` };
+    //     win32 venvs put it in `Scripts/`, with an extension — the same probe
+    //     the PATH rung uses, or a Windows checkout resolves to nothing.
+    const venvDirs = platform === "win32" ? ["Scripts"] : ["bin"];
+    for (const sub of venvDirs) {
+      for (const candidateName of _cliNames("tortoise", platform)) {
+        const venvBin = join(dir, ".venv", sub, candidateName);
+        if (isExecutable(venvBin)) {
+          return { argv: [venvBin], kind: "path", source: `module-dir:${venvBin}` };
+        }
+      }
     }
     // 3b. `python -m tortoise` from the checkout: `-m` puts the CWD on
     //     `sys.path`, so no PYTHONPATH is needed.
@@ -774,13 +814,16 @@ export function resolveTortoiseCli(
     //     remedy the shell hooks' recovery text prescribes), then PATH — so a
     //     box whose `python3` is too old has a documented way out that does not
     //     require a console script.
-    const venvPy = join(dir, ".venv", "bin", "python");
+    const venvPy = platform === "win32"
+      ? join(dir, ".venv", "Scripts", "python.exe")
+      : join(dir, ".venv", "bin", "python");
     const envPy = String(env[PYTHON_BIN_ENV] ?? "").trim();
     const python = isExecutable(venvPy)
       ? venvPy
       : envPy && isExecutable(envPy)
         ? envPy
-        : _which("python3", pathVar, isExecutable) ?? _which("python", pathVar, isExecutable);
+        : _which("python3", pathVar, isExecutable, platform, sep)
+          ?? _which("python", pathVar, isExecutable, platform, sep);
     if (python) {
       return {
         argv: [python, "-m", "tortoise"],

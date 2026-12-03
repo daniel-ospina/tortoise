@@ -9241,6 +9241,45 @@ test("#15002 (defect 2): an explicit, USABLE TORTOISE_CLI wins over PATH", () =>
   assert.equal(cli?.source, "$TORTOISE_CLI");
 });
 
+test("#15002 (defect 2): a WIN32 box resolves `tortoise.exe`, where no file has an exec bit", () => {
+  // The resolver REPLACED `spawn("tortoise")`, which let libuv resolve through
+  // PATHEXT. A resolver that requires a POSIX exec bit and the bare name turns a
+  // working Windows box into `cli_missing` forever — the exact symptom #15002 is
+  // about, reintroduced by the fix. libuv reports `0o666`/`0o444` for a runnable
+  // `tortoise.exe`, so "executable" on win32 means EXISTS, as it does for `cmd`.
+  // MUTATION THAT REDS THIS: drop `${name}.exe` from `_cliNames`, or make
+  // `_defaultExecutable`'s win32 arm exec-bit-based again.
+  const { dir, bin } = cliFixture();
+  const exe = join(bin, "tortoise.exe");
+  writeFileSync(exe, "MZ\x00", { mode: 0o644 });   // a real Windows file has no exec bit
+  // POSIX semantics on the same fixture MUST NOT find it: that is the assertion
+  // that makes the win32 arm the thing under test, not an accident of the host.
+  assert.equal(
+    resolveTortoiseCli({ PATH: bin }, { home: join(dir, "home") }),
+    null,
+    "on POSIX the exec bit still decides — `tortoise.exe` is not a console script",
+  );
+  const cli = resolveTortoiseCli(
+    { PATH: bin },
+    { home: join(dir, "home"), platform: "win32" },
+  );
+  assert.equal(cli?.argv[0], exe, "the win32 lookup finds the .exe libuv would have found");
+  assert.equal(cli?.source, `PATH:${exe}`);
+  // And a checkout's venv script, which lives in `Scripts/` with an extension.
+  const checkout = join(dir, "checkout");
+  mkdirSync(join(checkout, "tortoise"), { recursive: true });
+  writeFileSync(join(checkout, "tortoise", "__init__.py"), "");
+  mkdirSync(join(checkout, ".venv", "Scripts"), { recursive: true });
+  const venvExe = join(checkout, ".venv", "Scripts", "tortoise.exe");
+  writeFileSync(venvExe, "MZ\x00", { mode: 0o644 });
+  const fromCheckout = resolveTortoiseCli(
+    { PATH: join(dir, "empty"), TORTOISE_SRC_DIR: checkout },
+    { home: join(dir, "home"), platform: "win32" },
+  );
+  assert.equal(fromCheckout?.argv[0], venvExe,
+    "a Windows checkout's console script is under Scripts/ with .exe");
+});
+
 test("#15002 (defect 2): the console script on PATH is found (pre-existing behaviour kept)", () => {
   const { bin } = cliFixture();
   const shim = join(bin, "tortoise");
