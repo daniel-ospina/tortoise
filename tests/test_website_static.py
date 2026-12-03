@@ -19211,8 +19211,15 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     shopt -u patsub_replacement 2>/dev/null || true
     esc_code="${code//\\\\/\\\\\\\\}"
     esc_loc="${location_for_fmt//\\\\/\\\\\\\\}"
-    rendered="${fmt//%\\{http_code\\}/$esc_code}"
+    # ⛔ `%%` IS CURL'S OWN ESCAPE FOR A LITERAL `%`, and it is resolved FIRST, to a
+    # placeholder, because a `%` left in the format is otherwise eaten by the
+    # substitutions below (MEASURED against curl 8.5.0: `100%% %{http_code}` is
+    # `100% 301`, and `%%{http_code}` is the LITERAL `%{http_code}` — curl does not
+    # expand it, so resolving `%%` AFTER the substitutions would wrongly expand it).
+    rendered="${fmt//%%/$'\x02'}"
+    rendered="${rendered//%\\{http_code\\}/$esc_code}"
     rendered="${rendered//%\\{redirect_url\\}/$esc_loc}"
+    rendered="${rendered//$'\x02'/%}"
     printf '%b' "$rendered"
     """
 
@@ -19583,15 +19590,15 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # PR #15044's review: `export TARGET_CODE=$(curl … "$CANONICAL_PRODUCT_URL"
         # || true)` drives the step GREEN under `_run_step` and was refused by this
         # opener).
-        # ⛔ `local` IS ADMITTED TOO, deliberately (measured, review round 15). A
-        # `run:` body is not a function, so `local X=…` ABORTS the step under `-e`
-        # — a real defect in the body. Excluding it here did NOT produce a true
-        # message: the opener missed the line and the refusal claimed no
-        # assignment "NAMES the canonical URL", about a body in which it plainly
-        # is a whole argument, while the actual cause went unmentioned. Admitting
-        # it lets the EXECUTED guard check refuse the line and say why: the
-        # assignment cannot leave the step at 0.
-        r'(?:(?:export|readonly|local)[ \t]+|declare(?:[ \t]+-[A-Za-z]+)*[ \t]+)?'
+        # ⛔ `local` IS DELIBERATELY NOT ADMITTED, and this time the refusal SAYS
+        # so (measured, review round 16). A `run:` body is not a function, so
+        # `local X=…` prints "can only be used in a function" and ABORTS the step
+        # under `-e`. Letting the EXECUTED guard check speak did NOT produce a true
+        # message: that check discards the child's stderr, so it blamed a failing
+        # `curl` and the retry loop, neither of which is involved (`local` exits 1
+        # even with a SUCCEEDING curl — measured). The shape is recognised below
+        # and refused with its own message.
+        r'(?:(?:export|readonly)[ \t]+|declare(?:[ \t]+-[A-Za-z]+)*[ \t]+)?'
         r'(?P<name>[A-Za-z_][A-Za-z0-9_]*)='
         # ⛔ AND THE COMMAND MAY OPEN WITH A COMMENT OR A NEWLINE. `X=$(  # note`
         # followed by a newline then `echo "$REF")` is legal bash that captures the
@@ -19739,6 +19746,20 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
 
         chosen = next((entry for entry in spanned if _names_the_url(entry)), None)
         if chosen is None:
+            # ⛔ A `local` DECLARATION IS REFUSED FOR ITS OWN REASON. A `run:` body
+            # is not a function, so `local X=$(curl …)` ABORTS the step under `-e`
+            # regardless of `curl` — it is a defect in the WORKFLOW, and the message
+            # must name it instead of claiming the reference is missing.
+            declared_local = re.search(
+                r"(?m)^[ \t]*local[ \t]+[A-Za-z_][A-Za-z0-9_]*=[ \t]*"
+                r'\"?\$\(', body)
+            if declared_local is not None:
+                raise AssertionError(
+                    "the step declares its status read with `local`, and a `run:` "
+                    "body is NOT a function — `local` there prints 'can only be "
+                    "used in a function' and ABORTS the step under `-e`, so this "
+                    "drive cannot grade it as a status read (the line itself is "
+                    f"the defect): {declared_local.group(0)!r}")
             # A read that targets the URL but whose line carries MORE THAN ONE
             # command is refused for what THE TEST cannot do — never with a message
             # that asserts a defect in a correct workflow.
@@ -19862,12 +19883,19 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             # is the SAME assignment as the unquoted spelling — the very variant the
             # anchor test accepts as a correct re-spelling of this line — and it was
             # bound non-empty because the test only saw a rhs that STARTS with `$(`.
-            # Strip one matched pair of surrounding quotes first.
+            # ⛔ ONLY DOUBLE QUOTES ARE TRANSPARENT, AND ONLY A WHOLE VALUE IS A
+            # SUBSTITUTION (measured, review round 16). Single quotes SUPPRESS
+            # expansion, so `HOP='$(curl …)'` is that LITERAL text — NON-empty —
+            # and stripping them graded it empty (fail-OPEN one way, false RED the
+            # other). And a PREFIX match cannot see what follows the `)`: a
+            # trailing space inside the quotes, a suffix (`…)-x`) or a second
+            # command (`$(curl …; echo done)`) each leave a NON-EMPTY value, and
+            # each was graded empty.
             unquoted = rhs
-            if (len(unquoted) > 1 and unquoted[0] == unquoted[-1]
-                    and unquoted[0] in "\"'"):
+            if len(unquoted) > 1 and unquoted[0] == unquoted[-1] == '"':
                 unquoted = unquoted[1:-1]
-            if re.match(r"\$\(\s*curl\b", unquoted):
+            if (re.fullmatch(r"\$\([^()]*\)", unquoted)
+                    and re.match(r"\$\(\s*curl\b", unquoted)):
                 return ""
             return "stub-value"
 
@@ -20442,8 +20470,13 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             refused = str(error)
         assert "NAMES the canonical URL" not in refused, (
             "a `local` declaration reads a whole canonical-URL argument and was "
-            "refused with the untrue 'NAMES the canonical URL' message — admit the "
-            f"declaration word and let the EXECUTED guard check say why: {refused!r}")
+            f"refused with the untrue 'NAMES the canonical URL' message: {refused!r}")
+        assert "function" in refused and "ABORTS" in refused, (
+            "a `local` declaration in a `run:` body was refused, but the message "
+            "does not name the real cause: a `run:` body is not a function, so "
+            "`local` aborts the step under `-e` regardless of `curl` (measured: "
+            "rc=1 even with a SUCCEEDING curl). Refusing it as a guard that can "
+            f"fail blames `curl` and the retry loop, which are not involved: {refused!r}")
 
         # ⛔ THE URL PROPERTY ITSELF, PINNED — it had NO witness (measured, review
         # round 6): widening the reference to a bare substring left the class green
@@ -20542,6 +20575,18 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                  '"$PRODUCT_PAGE_URL" --dump-header "$CANONICAL_PRODUCT_URL"'),
                 ("as `--unix-socket`'s value while another URL is fetched",
                  '"$PRODUCT_PAGE_URL" --unix-socket "$CANONICAL_PRODUCT_URL"'),
+                # ⛔ ONE PER SHORT LETTER ADDED, because the walk is per CHARACTER:
+                # dropping any single letter from `_VALUE_SHORT` left the class
+                # 9/9 green while re-opening the same fail-open (measured, review
+                # round 16 — `D` was the only one pinned).
+                ("as `-P`'s value while another URL is fetched",
+                 '"$PRODUCT_PAGE_URL" -P "$CANONICAL_PRODUCT_URL"'),
+                ("as `-C`'s value while another URL is fetched",
+                 '"$PRODUCT_PAGE_URL" -C "$CANONICAL_PRODUCT_URL"'),
+                ("as `-Q`'s value while another URL is fetched",
+                 '"$PRODUCT_PAGE_URL" -Q "$CANONICAL_PRODUCT_URL"'),
+                ("as `-t`'s value while another URL is fetched",
+                 '"$PRODUCT_PAGE_URL" -t "$CANONICAL_PRODUCT_URL"'),
                 ("inside a nested substitution",
                  '$(dirname "$CANONICAL_PRODUCT_URL")/other'),
                 ("single-quoted, so a shell never expands it",
@@ -20956,6 +21001,36 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 "the stub mangled a substituted write-out value — curl returns "
                 "it verbatim, interpreting escapes in the FORMAT only: "
                 f"expected {f'301 {location}'!r}, got {proc.stdout!r}")
+
+        # ⛔ `%%` IS CURL'S OWN ESCAPE FOR A LITERAL `%` (measured against curl
+        # 8.5.0). The ORDER of the substitutions is what gets the second case
+        # right: `%%` must be resolved FIRST, to a placeholder, because a `%` left
+        # in the format is eaten by the `%{…}` substitutions — and `%%{http_code}`
+        # must NOT expand, because curl leaves it as the literal `%{http_code}`.
+        # Resolving `%%` afterwards yields `200%%` and `%200` instead of `200%`
+        # and `%{http_code}`.
+        for written, expected in (
+                ("100%% %{http_code}", "100% 301"),
+                ("%{http_code}%%", "301%"),
+                ("%%{http_code}", "%{http_code}")):
+            stub_file = tmp_path / "percent.txt"
+            stub_file.write_text("https://x.example/ 301 https://y.example/ -\n")
+            env = {
+                **os.environ,
+                "STUB_FILE": str(stub_file),
+                "PROBE_LOG": str(tmp_path / "probes-percent.txt"),
+                "STUB_DELIVERED": str(tmp_path / "delivered-percent.txt"),
+                "GITHUB_ENV": str(tmp_path / "env-percent.txt"),
+                "RUNNER_TEMP": str(tmp_path),
+            }
+            proc = subprocess.run(
+                [str(stub), "-s", "-o", "/dev/null",
+                 "-w", written, "https://x.example/"],
+                capture_output=True, text=True, env=env, timeout=30)
+            assert proc.stdout == expected, (
+                f"the stub rendered `{written}` as {proc.stdout!r}; curl 8.5.0 "
+                f"returns {expected!r} — `%%` is a literal `%` and is resolved "
+                "BEFORE the `%{…}` substitutions, so `%%{http_code}` stays literal")
 
     def test_the_poll_confirms_a_healthy_deploy_and_reds_an_unsatisfiable_one(
         self, tmp_path: Path,
