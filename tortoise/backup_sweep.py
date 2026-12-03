@@ -160,6 +160,42 @@ logger = logging.getLogger(__name__)
 OPS_STATE_KEY = "ops/state.json"
 _TEAM_STATE_PREFIX = "ops/teams/"
 
+# ── Enumeration COLLAPSE guard (#8040) ─────────────────────────────────────
+# `KIND_ENUM_DELTA` used to fire ONLY on the `previous > 0 → now == 0` edge, so
+# a census that lost most of its orgs in one run was SILENT. Measured on #8040
+# (the two adjacent `registry-backup-cron` runs that bracket the event):
+#
+#   run 46306110535  2026-11-29T20:22Z  last_team_count=112  attempted=115
+#   run 46311765263  2026-11-29T21:22Z  last_team_count= 25  attempted= 28
+#
+# 87 orgs — and every graph under them — left the DR surface between two hourly
+# runs. No incident was filed: the count never passed through 0, so the only
+# guard over this population never looked. Their R2 prefixes then aged past the
+# driver's 90m bound and POOL_STALE (#8040) has read 70+ ever since, while the
+# cause (a population collapse) was invisible in every alert channel.
+#
+# The ZERO case is only the degenerate end of the collapse class. The guard
+# below is LEVEL-triggered against a monotone high-water mark (not the previous
+# run's count), because the state write updates `last_team_count` every run: an
+# edge-triggered test would fire once, be reset by its own run's write, and —
+# `sweep_resolutions` clears `ENUM_DELTA` on the next conclusive run that does
+# not emit it — close itself an hour later while the orgs are still gone.
+_ENUM_COLLAPSE_RATIO = 0.5
+#: Ops-state key holding the census HIGH-WATERMARK (the largest enumerated
+#: population ever observed). Monotone: a collapse must not lower it, or the
+#: guard would re-baseline itself into silence — the same self-erasing shape
+#: `_noop_ops_state` documents for the roll-up fields.
+_CENSUS_PEAK_KEY = "census_peak"
+#: The smallest high-water mark the RATIO guard is willing to judge. Below it the
+#: ratio alone would page on one org's tier change (3 -> 1 fires at 67%), and the
+#: module already holds the opposite convention for exactly this reason: the
+#: per-label #661 guard is absolute-count-aware, so "a <50% wipe of a low-count
+#: label ... can't hide behind the overall ratio" (`_label_drift_floor`). A tiny
+#: fleet keeps its per-org `[DR] STALE` / POOL_STALE coverage, which is the
+#: compensating control — the COLLAPSE alert is about a population large enough
+#: that losing half of it is a fleet event rather than one customer leaving.
+_ENUM_COLLAPSE_MIN_PEAK = 10
+
 # ── Per-label DATA_LOSS thresholds (#661) ───────────────────────────────────
 # Absolute-count-aware: small labels use a stricter guard so a <50% wipe of a
 # low-count label (e.g. 3 → 1 Invitation nodes = 67% drop, 5 Invitation nodes
@@ -202,6 +238,69 @@ def _enum_delta_suppressed() -> bool:
     """
     return os.environ.get("TORTOISE_SUPPRESS_ENUM_DELTA", "").strip().lower() in (
         "1", "true", "yes")
+
+
+def _census_peak(ops_state: Any) -> int:
+    """The persisted census high-watermark, or 0 when absent/unreadable.
+
+    Unreadable is 0 — i.e. the guard falls back to the previous run's count for
+    that one run — never a fabricated peak that would page on a fresh ops state.
+    """
+    if not isinstance(ops_state, dict):
+        return 0
+    try:
+        return max(0, int(ops_state.get(_CENSUS_PEAK_KEY) or 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _enumeration_collapse(peak: int, current: int) -> dict[str, Any] | None:
+    """The `ENUM_DELTA` detail for a MATERIAL census collapse, else None.
+
+    "Material" is HALF OR MORE of the high-water mark gone, i.e. half or less of
+    it remaining — the boundary is INCLUSIVE on the collapse side
+    (``current <= peak * _ENUM_COLLAPSE_RATIO`` fires), and that is the opposite
+    side from the sibling overall-loss arm (``node_count < prev_node_count * 0.5``
+    does NOT fire at exactly half). The asymmetry is deliberate and is stated
+    everywhere the bound appears: half a fleet is never churn, and the guard's
+    direction is the SAFE one — filing a false collapse pages an operator, while
+    missing a real one silently drops customers out of backup coverage for days
+    (#8040).
+
+    Two bounds, not one. ``_ENUM_COLLAPSE_MIN_PEAK`` keeps the ratio from paging
+    on tiny fleets, where one org's tier change is a 50% "collapse" (see that
+    constant's comment: the per-label guard is absolute-count-aware for the same
+    reason, and per-org POOL_STALE remains the coverage signal there).
+
+    ``peak`` is the monotone high-water mark, NOT the previous run's count, so
+    the condition persists until the population recovers or an operator ACCEPTS
+    the new size by setting ``TORTOISE_SUPPRESS_ENUM_DELTA=1`` for one run
+    (which re-baselines the watermark — see `run_backup_sweep`). ``current == 0``
+    is owned by the pre-existing no-orgs arm — it has its own status
+    (``no_teams``/``no_eligible_teams``) and must not be reported twice.
+    """
+    if peak < _ENUM_COLLAPSE_MIN_PEAK or current <= 0:
+        return None
+    if current > peak * _ENUM_COLLAPSE_RATIO:
+        return None
+    return {
+        "previous": peak,
+        "now": current,
+        "drop_pct": round((1.0 - (current / peak)) * 100.0, 1),
+        "mechanism": (
+            "the enumerated DR population collapsed — most of the orgs this "
+            "sweep used to back up are no longer enumerated, so their graphs "
+            "are NOT being backed up this run (their existing archives only "
+            "age). This is not the same condition as a few teams churning: "
+            "check the control-plane read (row cap / dialect / filter) and "
+            "whether orgs were deliberately deleted. If the smaller "
+            "population is CORRECT, ACCEPT it by setting "
+            "TORTOISE_SUPPRESS_ENUM_DELTA=1 for one sweep run: that run "
+            "re-baselines the high-water mark to the smaller population and "
+            "files nothing. Do not leave the flag set — while it is set a "
+            "real wipe is suppressed. Otherwise this incident stays open by "
+            "design."),
+    }
 
 
 def _check_per_label_drift(
@@ -747,8 +846,10 @@ def _refuse_wrong_dialect(source) -> None:
     (selfhost under test, CI fakes) is legitimate and never refused. A genuinely
     empty read FROM THE CORRECT LANE stays ``[]`` (confirmed-empty, per the
     docstring): a fresh deployment has no orgs, and the regression signal for a
-    deployment that HAD orgs is the ENUM_DELTA guard on the >0 → 0 transition
-    (#2821 filed correctly from production on 2026-09-10).
+    deployment that HAD orgs is the ENUM_DELTA guard — on the >0 → 0 transition
+    (#2821 filed correctly from production on 2026-09-10) AND, since #8040, on
+    a partial collapse of half or more of the high-water mark (the shape that
+    silently dropped 87 of 112 orgs in one run on 2026-11-29).
     """
     if _is_supabase_source(source):
         return
@@ -2437,7 +2538,13 @@ def _noop_ops_state(ops_state: Any, now: datetime,
     prev = ops_state if isinstance(ops_state, dict) else {}
     out = {"last_team_count": 0, "updated_at": now.isoformat()}
     for key in ("last_sweep_at", "graph_totals", "graph_failures",
-                "graph_error_streaks", "source"):
+                "graph_error_streaks", "source",
+                # #8040: the census HIGH-WATERMARK is not a run outcome — it is
+                # cross-run state the collapse guard reads. Dropping it here (as
+                # the fixed key set did) let one no-op run erase the baseline and
+                # silence the guard for every run after it, which is the
+                # self-erasing shape this merge already exists to prevent.
+                _CENSUS_PEAK_KEY):
         if key in prev:
             out[key] = prev[key]
     if source is not None:
@@ -2545,6 +2652,44 @@ def run_backup_sweep(
     incidents: list[dict[str, Any]] = []
     ops_state = read_ops_state(storage)
     prev_team_count = int(ops_state.get("last_team_count") or 0)
+    # #8040: the collapse guard reads the HIGH-WATERMARK, not the previous run's
+    # count (see `_enumeration_collapse` — the count is rewritten by every run,
+    # so an edge test against it would clear itself one run after it fired).
+    # `last_team_count` is kept as a FLOOR for the first run on a state file that
+    # predates the watermark, or one written by a pre-#8040 `_noop_ops_state`
+    # (which did not preserve the key).
+    census_peak = max(_census_peak(ops_state), prev_team_count)
+
+    if org_ids:
+        collapse = _enumeration_collapse(census_peak, len(org_ids))
+        if collapse is not None:
+            if _enum_delta_suppressed():
+                # The operator lever is an ACCEPTANCE, not only a silence: the
+                # flagged population becomes the new reference, or the first run
+                # after the flag is unset would re-fire the same collapse and the
+                # incident would have no supported close path at all (a
+                # level-triggered red with a monotone baseline can never reach
+                # "recovered" on its own, and this lever is the only exit
+                # `_enumeration_collapse` documents).
+                #
+                # ⛔ The lever must NOT be left set: while it is set a genuine
+                # wipe is suppressed AND the >0 → 0 arm below is blinded too
+                # (its own docstring says so). Accepting one run's population is
+                # the narrow reading of the flag; disabling the guard is not.
+                logger.warning(
+                    "census collapsed %s -> %s against a peak of %s, but "
+                    "TORTOISE_SUPPRESS_ENUM_DELTA=1 — accepting the smaller "
+                    "population as the new high-water mark, not filing "
+                    "ENUM_DELTA (unset the flag: while it is set a real wipe "
+                    "is suppressed)",
+                    collapse["previous"], collapse["now"], census_peak)
+                census_peak = max(1, len(org_ids))
+            else:
+                incidents.append(
+                    {"kind": KIND_ENUM_DELTA, "org_id": "", "detail": collapse})
+                census_peak = max(census_peak, len(org_ids))
+        else:
+            census_peak = max(census_peak, len(org_ids))
 
     if not org_ids:
         # ── Org-sweep no-op alarm (#655): enabled but 0 Builder orgs ──
@@ -2828,6 +2973,9 @@ def run_backup_sweep(
             storage, OPS_STATE_KEY,
             {
                 "last_team_count": len(org_ids),
+                # #8040: monotone census high-watermark, so the collapse guard
+                # survives the `last_team_count` rewrite this write performs.
+                _CENSUS_PEAK_KEY: census_peak,
                 "last_sweep_at": now.isoformat(),
                 "updated_at": now.isoformat(),
                 "source": resolved_source,  # #2823: which control plane
@@ -2913,9 +3061,13 @@ def sweep_resolutions(result: dict[str, Any]) -> list[tuple[str, str]]:
       `GRAPH_NAME_RESOLUTION_FAIL`) need a run that actually LOOKED: at least one
       team result carrying a graph map. A 0-team/lock-busy run is exactly what
       ENUM_DELTA reports — resolving it there would silence the #2823
-      silent-degradation class, and it could never re-fire (the guard triggers
-      only on the ``>0 → 0`` transition, which the same run's ops-state write
-      resets).
+      silent-degradation class, and an EDGE-triggered guard could never
+      re-fire (it would be reset by the same run's ops-state write). Since
+      #8040 the collapse half is LEVEL-triggered against the persisted
+      high-water mark, so it re-emits until the population recovers or an
+      operator accepts the smaller one — which also means a conclusive run that
+      does not emit it is genuine recovery evidence, not an artefact of the
+      transition having already been recorded.
     * **`P0_GUARD_FAIL`** is per-graph and cleared only for graphs whose dump
       demonstrably RAN the guard and passed it (``p0_checked`` — the flag is set
       only by the post-guard returns). A result that returned earlier —

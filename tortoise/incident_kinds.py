@@ -364,7 +364,9 @@ SPECS: dict[str, KindSpec] = {
     KIND_NO_ELIGIBLE_TEAMS: _spec(
         WRITER_UNSPECIFIED, meaning="team sweep enabled, 0 eligible teams (#655)"),
     KIND_ENUM_DELTA: _spec(
-        WRITER_UNSPECIFIED, meaning="team enumeration went >0 -> 0 (#669)"),
+        WRITER_UNSPECIFIED,
+        meaning="team enumeration collapsed — went >0 -> 0 (#669), or lost "
+                "half or more of its high-water mark in one run (#8040)"),
     KIND_GRAPH_NAME_RESOLUTION_FAIL: _spec(
         WRITER_UNSPECIFIED, meaning="every team failed graph-name resolution"),
     KIND_ALERTER_DOWN: _spec(

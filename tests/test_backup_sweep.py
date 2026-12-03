@@ -355,6 +355,207 @@ def test_sweep_enum_delta_suppressed_during_flip_window(monkeypatch, shared_proj
         assert any(i["kind"] == "ENUM_DELTA" for i in res2["incidents"])
 
 
+def test_enumeration_collapse_boundary_is_half_the_peak():
+    """#8040: the collapse predicate is `half OR MORE of the peak gone`.
+
+    Pinned as a BOUNDARY, not prose: exactly half FIRES (half the DR fleet gone
+    is never churn — and note this is the OPPOSITE side from the sibling
+    overall-loss arm, `node_count < prev_node_count * 0.5`, which does not fire
+    at exactly half), one org above half does NOT (a fleet of ~100 orgs moves by
+    single digits on ordinary signup/downgrade traffic), and a peak below the
+    absolute floor never fires at all (a 3-org fleet must not page on one org's
+    tier change).
+    """
+    collapse = backup_sweep._enumeration_collapse(112, 25)
+    assert collapse is not None
+    assert (collapse["previous"], collapse["now"]) == (112, 25)
+    assert collapse["drop_pct"] == 77.7
+    assert backup_sweep._enumeration_collapse(12, 7) is None       # more than half remains
+    assert backup_sweep._enumeration_collapse(12, 6) is not None   # exactly half
+    assert backup_sweep._enumeration_collapse(12, 1) is not None
+    assert backup_sweep._enumeration_collapse(1, 1) is None
+    assert backup_sweep._enumeration_collapse(0, 1) is None        # no peak yet
+    assert backup_sweep._enumeration_collapse(0, 0) is None
+    # The absolute floor: below `_ENUM_COLLAPSE_MIN_PEAK` the ratio alone would
+    # page on one org's tier change, so the per-org POOL_STALE/STALE coverage is
+    # the signal instead (the same absolute-count-aware trade the #661 per-label
+    # guard makes with REGISTRY_LABEL_FLOOR).
+    assert backup_sweep._ENUM_COLLAPSE_MIN_PEAK == 10
+    assert backup_sweep._enumeration_collapse(3, 1) is None
+    assert backup_sweep._enumeration_collapse(9, 1) is None
+    assert backup_sweep._enumeration_collapse(10, 5) is not None   # floor is inclusive
+    # `now == 0` belongs to the pre-existing no-orgs arm (its own status AND its
+    # own incident), so this helper never claims it — one condition, one record.
+    assert backup_sweep._enumeration_collapse(112, 0) is None
+
+
+def test_sweep_partial_census_collapse_files_enum_delta(shared_proj):
+    """#8040: a census that loses most of its orgs files ENUM_DELTA.
+
+    The measured shape this exists for — two ADJACENT hourly runs:
+    `last_team_count=112` at 2026-11-29T20:22Z, `25` at 21:22Z. The guard fired
+    only on the `>0 → 0` edge, so 87 orgs (and every graph under them) left the
+    DR surface with no incident at all.
+    """
+    proj = shared_proj
+    if proj is None:
+        return
+    wipe(proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    store = MemoryStorage()
+    store.upload(OPS_STATE_KEY, json.dumps({
+        "last_team_count": 112,
+        "census_peak": 112,
+    }).encode())
+    res = run_backup_sweep(
+        db=proj.db, registry=reg, storage=store, config=_config(),
+        org_ids=["team_a"],
+    )
+    delta = [i for i in res["incidents"] if i["kind"] == "ENUM_DELTA"]
+    assert len(delta) == 1, res["incidents"]
+    assert delta[0]["detail"]["previous"] == 112
+    assert delta[0]["detail"]["now"] == 1
+    assert delta[0]["org_id"] == ""  # platform-scoped, like the 0-org arm
+
+
+def test_sweep_collapse_guard_uses_the_previous_count_on_a_pre_8040_state(shared_proj):
+    """#8040: deploy day works — the state file has NO `census_peak` yet.
+
+    `census_peak = max(_census_peak(ops_state), prev_team_count)` is the only
+    line that makes the guard see history on the state written by any pre-#8040
+    build. Without it, the FIRST post-deploy run reads a peak of 0, files
+    nothing, and then writes the collapsed size as the new peak — silently
+    re-baselining the watermark so the collapse is never reported. Pinned here
+    because every other run-level test seeds `census_peak` too, so a mutant that
+    drops `prev_team_count` from that `max()` passes all of them.
+
+    Also pins the `now == 0` hand-off END TO END: a 0-org run over the same state
+    emits exactly ONE `ENUM_DELTA` (from the pre-existing no-orgs arm), never two.
+    """
+    proj = shared_proj
+    if proj is None:
+        return
+    wipe(proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    store = MemoryStorage()
+    # A PRE-#8040 state file: `last_team_count` only.
+    store.upload(OPS_STATE_KEY, json.dumps({"last_team_count": 112}).encode())
+    res = run_backup_sweep(
+        db=proj.db, registry=reg, storage=store, config=_config(),
+        org_ids=["team_a"],
+    )
+    delta = [i for i in res["incidents"] if i["kind"] == "ENUM_DELTA"]
+    assert len(delta) == 1, res["incidents"]
+    assert delta[0]["detail"]["previous"] == 112
+    # …and the watermark is seeded from that legacy count, not from the collapse.
+    assert read_ops_state(store)["census_peak"] == 112
+
+    # The zero form: same state, no orgs — one incident, not two.
+    store.upload(OPS_STATE_KEY, json.dumps({
+        "last_team_count": 112, "census_peak": 112,
+    }).encode())
+    res0 = run_backup_sweep(
+        db=proj.db, registry=reg, storage=store, config=_config(),
+        org_ids=[],
+    )
+    assert [i for i in res0["incidents"] if i["kind"] == "ENUM_DELTA"] and len(
+        [i for i in res0["incidents"] if i["kind"] == "ENUM_DELTA"]) == 1, res0["incidents"]
+
+
+def test_sweep_collapse_guard_is_level_triggered_not_edge(shared_proj):
+    """#8040: the guard survives the state write that records the collapse.
+
+    `last_team_count` is rewritten by EVERY run (and zeroed by a no-op run), so
+    an edge test against it would fire once and then be reset by its own run —
+    and `sweep_resolutions` clears ENUM_DELTA on the next conclusive run that
+    does not emit it, closing the incident an hour later while the orgs are
+    still missing. The high-water mark is what makes the condition persist.
+    """
+    proj = shared_proj
+    if proj is None:
+        return
+    wipe(proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    store = MemoryStorage()
+    store.upload(OPS_STATE_KEY, json.dumps({
+        "last_team_count": 112, "census_peak": 112,
+    }).encode())
+    run_backup_sweep(
+        db=proj.db, registry=reg, storage=store, config=_config(),
+        org_ids=["team_a"],
+    )
+    # The watermark is preserved, and last_team_count now records the collapse.
+    state = read_ops_state(store)
+    assert state["census_peak"] == 112, state
+    assert state["last_team_count"] == 1, state
+    # Second run on the SAME collapsed population: still an incident.
+    res2 = run_backup_sweep(
+        db=proj.db, registry=reg, storage=store, config=_config(),
+        org_ids=["team_a"],
+    )
+    assert any(i["kind"] == "ENUM_DELTA" for i in res2["incidents"]), res2["incidents"]
+
+
+def test_sweep_noop_run_preserves_the_census_watermark(shared_proj):
+    """#8040: a 0-org run must not erase the high-water mark.
+
+    `_noop_ops_state` writes a FIXED key set, so a key it does not name is
+    dropped. One no-op run (a lock-held or 0-org hour) would then un-baseline
+    the guard and silence it for every run after — the self-erasing shape the
+    merge-preserving write already prevents for the roll-up fields.
+    """
+    proj = shared_proj
+    if proj is None:
+        return
+    wipe(proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    store = MemoryStorage()
+    store.upload(OPS_STATE_KEY, json.dumps({
+        "last_team_count": 112, "census_peak": 112,
+    }).encode())
+    res = run_backup_sweep(
+        db=proj.db, registry=reg, storage=store, config=_config(),
+        org_ids=[],
+    )
+    assert res["status"] == "no_teams"
+    assert read_ops_state(store).get("census_peak") == 112
+
+
+def test_sweep_collapse_suppressed_by_the_documented_lever(monkeypatch, shared_proj):
+    """#8040: a DELIBERATELY smaller population is accepted, not a red forever.
+
+    `TORTOISE_SUPPRESS_ENUM_DELTA=1` is the existing operator lever; without it
+    a deliberate 112 → 25 deletion would keep the incident open BY DESIGN.
+    """
+    proj = shared_proj
+    if proj is None:
+        return
+    wipe(proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    store = MemoryStorage()
+    store.upload(OPS_STATE_KEY, json.dumps({
+        "last_team_count": 112, "census_peak": 112,
+    }).encode())
+    monkeypatch.setenv("TORTOISE_SUPPRESS_ENUM_DELTA", "1")
+    res = run_backup_sweep(
+        db=proj.db, registry=reg, storage=store, config=_config(),
+        org_ids=["team_a"],
+    )
+    assert not any(i["kind"] == "ENUM_DELTA" for i in res["incidents"])
+    # The lever is an ACCEPTANCE, not only a silence: it re-baselines the
+    # watermark, so the guard does not simply re-fire on the next unflagged run
+    # (which would leave a level-triggered red with no supported close path —
+    # the rot `sweep_resolutions` exists to prevent).
+    state = read_ops_state(store)
+    assert state["census_peak"] == 1, state
+    monkeypatch.delenv("TORTOISE_SUPPRESS_ENUM_DELTA")
+    res2 = run_backup_sweep(
+        db=proj.db, registry=reg, storage=store, config=_config(),
+        org_ids=["team_a"],
+    )
+    assert not any(i["kind"] == "ENUM_DELTA" for i in res2["incidents"]), res2["incidents"]
+
+
 def test_sweep_backs_up_team_and_writes_state(shared_proj):
     with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
         if shared_proj is None:
