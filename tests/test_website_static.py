@@ -5127,23 +5127,26 @@ class TestProductRootMarkerContract:
         # pin and all six driven poll rows GREEN. The helper now keys on the COMMAND
         # WORD with any quoting, and the two scans read `poll_code` itself rather
         # than the filtered list, so the quoting axis no longer evades either.
-        # ⛔ WHAT THE KEY COVERS — MEASURED, NOT ASSUMED (round 9 found the gap;
-        # `7cae3abd` narrowed it, and this sentence is measured against the shipped
-        # helper rather than against its author's description). The key matches a
-        # print VERB at line start or immediately after `;`, `&`, `&&`, `||`, `|` or
-        # `(`, so IN THE SET: `echo '…'`, `printf '…'`, `[ -n "$D" ] && echo '…'`,
-        # `x=1; echo '…'`, `foo | echo '…'`, `( echo '…' )`.
-        # ⛔ STILL OUT OF SCOPE, DECLARED WITH ITS DIRECTION (measured GREEN when
-        # injected into the poll's own body): `builtin echo`, `command echo`,
-        # `exec echo`, `FOO=1 echo`, `\echo`, `! echo`, a one-line
-        # `if …; then echo '…'; fi`, and `then`/`do` at line start — the key stops
-        # at the first non-separator word. Closing those is a lexer change (a
-        # command-position walk with prefix-command and assignment-prefix handling),
-        # not a regex tweak; it is named here so the next author sees the boundary
-        # instead of reading "CLOSED" as covering every spelling. The two properties
-        # this pin EXISTS for do not rest on the enumeration: `not yet served` and
-        # `deploy-sha:'$D'` are scanned against the whole `poll_code`, and the
-        # acceptance reads decided state (`$SHA_STATE`/`$ROUTE_STATE`), never a
+        # ⛔ WHAT THE KEY COVERS — MEASURED AGAINST THE SHIPPED KEY, NOT ITS
+        # AUTHOR'S DESCRIPTION (round 9 found the gap, `7cae3abd` → `c5ea2fb3` →
+        # `e92595c2` narrowed it, `d412fed3` wrote this sentence for the WRONG
+        # version of it and a reviewer caught that). The key is the WORD
+        # `(?<![\w$.-])(?:echo|printf)\b`, so EVERY command position is covered —
+        # IN THE SET: `echo '…'`, `printf '…'`, `[ -n "$D" ] && echo '…'`,
+        # `x=1; echo '…'`, `foo | echo '…'`, `( echo '…' )`, `builtin echo`,
+        # `command echo`, `exec echo`, `env echo`, `FOO=1 echo`, `\echo`,
+        # `! echo`, `then`/`do` at line start, `if …; then echo …; fi` and
+        # `{ echo …; }` (all measured caught).
+        # ⛔ WHAT STILL ESCAPES, DECLARED WITH ITS DIRECTION (measured MISSED on the
+        # shipped key): a print spelled outside that VOCABULARY — `cat <<< '…'`,
+        # `logger '…'`, `tee <<< '…'` — and a variable-suffixed word
+        # (`echo_err`, `my_echo`, `existing_echo=`) because `_` is a word character.
+        # Over-capture runs the other way and fails CLOSED: `MSG="run echo later"`,
+        # a heredoc body containing `echo`, and `echo=1` all enter the set and must
+        # be declared. Two properties do not rest on the enumeration at all: `not
+        # yet served` and `deploy-sha:'$D'` are scanned against the whole
+        # `poll_code` (measured: `cat <<< '… not yet served'` reds that scan), and
+        # the acceptance reads decided state (`$SHA_STATE`/`$ROUTE_STATE`), never a
         # message.
         echoes = _poll_echo_lines(poll_code)
         assert sorted(echoes) == sorted([
