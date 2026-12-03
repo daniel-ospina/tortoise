@@ -8877,6 +8877,15 @@ surfaces:
   # can contain that half. The arms drive the MCP handlers themselves, so they also
   # cover `mcp_server.tortoise_get`'s governance dispatch and the #3883 shim.
   - test_14852_edge_direction.py
+  # #15097: `explore_connections`' two arms as two VIEWS of one walk (#15117) —
+  # the structural leg, the profile buckets and the `hops` bound. Same subject
+  # resolution as the row above, measured with `--changed-files`: the code lives in
+  # `tortoise/navigation.py`, which matches no `SOURCE_PATTERNS` row and falls to
+  # `core`; the `sdk.py` half is a `SHARED_MODULES` path and selects the full
+  # matrix, so no row can carry it. ⛔ The file shipped in #15117 WITHOUT this
+  # registration, which is the drift `tools/ci_selection.py --integrity` reds the
+  # REQUIRED `python-ci-gate` for (#9190/#2938) — repaired here.
+  - test_15097_one_walk.py
   # #5080: the D12/O4 never-across boundary. Both write-path fold sites — the
   # against-store classifier and the in-capture band — resolve it from one
   # implementation (extractor_v2.fold_allowed), so the file is registered
@@ -9595,6 +9604,17 @@ surfaces:
   # `test_status_projection.py` above is the sibling that pins the pre-#2729
   # fold behaviour this mechanism must preserve.
   - test_status_folds_2729.py
+  # #11927: the core-owned state declaration (`status_folds.CORE_KIND_STATE_DECLS`)
+  # and the ending guard a fold may never write through. `core` is the home: the
+  # subjects are `tortoise/status_folds.py` (the declaration, the fold index, the
+  # `_same_kind` alias bound) and `tortoise/pipeline.py` (the stage-shape leg the
+  # core gate now runs); neither matches a SOURCE_PATTERN, so a change to either
+  # alone falls through to `core` — and unregistered, the manifest-integrity job
+  # reds the REQUIRED `python-ci-gate` while NO leg runs the file at all
+  # (#9190/#2938, the silent-drop class). Hermetic — pure dict/string validation on
+  # tempfile-built declarations, no graph, no DB, so it is deliberately NOT in
+  # `carve_out`, and `test_status_folds_2729.py` above is the pack-side sibling.
+  - test_core_state_decls_11927.py
   - test_read_status.py  # #3892 (B6): the read-path status contract — the recorded four terms on search/recall (tortoise/read_status.py + tortoise/sdk.py; dual-registered with `api` for the hosted /v1/search field)
   # #7952 (§17.2 / §17.3): the completeness marker (`not-hot`, never an empty
   # result) and the second divergence surface (Postgres truth ↔ FalkorDB cache,
