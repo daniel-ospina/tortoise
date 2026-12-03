@@ -1,4 +1,4 @@
-// tortoise-hook-version: 36
+// tortoise-hook-version: 37
 // Tortoise volunteering-memory seam for Pi — the per-turn READ half
 // (epic #2080, issue #2119).
 //
@@ -1580,19 +1580,43 @@ export async function resolveBlock(
   // N × timeoutMs — a ceiling nobody wrote down. Each attempt gets what is LEFT
   // of the single budget; a chain that runs out is a timeout, which is a
   // no-injection, never an inert install.
-  const deadline = Date.now() + cfg.timeoutMs;
+  //
+  // ⛔ THE BUDGET HANDED TO AN ATTEMPT IS CARRIED, NEVER RE-DERIVED FROM A
+  // SECOND CLOCK READ (#14509). This used to be
+  // `const remaining = deadline - Date.now()` against `deadline = Date.now() +
+  // cfg.timeoutMs`, so ONE millisecond ticking between those two reads made the
+  // FIRST attempt report `timed out after 299ms` for a 300 ms budget — and that
+  // string is what the seam's own timeout detail carries, which made the exact
+  // `300ms` assertion in `tortoise-volunteer.test.ts` non-deterministic (2 of 3
+  // runs red on a green tree). The message is supposed to name the BUDGET the
+  // attempt was given (the only thing an operator can act on), so the budget is
+  // now CARRIED: the first attempt is handed exactly `cfg.timeoutMs`, and each
+  // later one is handed what remains after the commands that already ran.
+  //
+  // ⛔ WHAT IS CONSERVED IS THE *REMAINING* BUDGET, NOT THE SUM OF WHAT IS HANDED
+  // OUT (review round 5, measured). `handed₁ = T` and `handed₂ = T − spent₁`, so
+  // the SUM of handed budgets is `2T − spent₁`, which EXCEEDS `T` for any chain of
+  // two or more — only the chain's cumulative EXECUTION time is bounded by `T`.
+  // And the figure charged per attempt is the wall clock spent inside
+  // `runReflexCommand`, so the loop's own work between attempts (`parseReflexJson`
+  // over a large stdout, the `continue`) is NOT charged. So the precise bound the
+  // one-deadline sentence above states is: the whole chain's wall clock is bounded
+  // by `cfg.timeoutMs` PLUS the inter-attempt overhead — not by `cfg.timeoutMs`
+  // exactly, and not by any sum of the budgets handed to attempts.
+  let remaining = cfg.timeoutMs;
   for (const command of chain) {
-    const remaining = deadline - Date.now();
     if (remaining <= 0) {
       return {
         status: "timeout",
         detail: `the reflex chain spent its ${cfg.timeoutMs}ms budget before ${command}`,
       };
     }
+    const beganAt = Date.now();
     const run = await runReflexCommand(command, prompt, sessionId, remaining, priorContext);
     if (run.timedOut) {
       return { status: "timeout", detail: `${command}: ${run.error}` };
     }
+    remaining -= Date.now() - beganAt;
     if (!run.ok) {
       lastError = `${command}: ${run.error || "non-zero exit"}`;
       continue;

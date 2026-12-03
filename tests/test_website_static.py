@@ -3319,6 +3319,80 @@ def _deploy_preflight_marker() -> str:
     return match.group(2)
 
 
+def _poll_echo_lines(body: str) -> list[str]:
+    r"""The `echo` lines of a step body, keyed on the COMMAND, not on its spacing.
+
+    `str.strip()` removes only LEADING whitespace, so the naive
+    `line.strip().startswith('echo "')` key MISSES `echo  "…"` (two spaces).
+    For a CLOSED-SET pin that miss is a false PASS: the set reports itself closed
+    while a second concluding line prints (#15046 review round 9, measured — an
+    appended `echo  "generation live but this commit is not yet served"` left the
+    poll's echo set at `11 passed`, and the same line with ONE space red it).
+    Normalising the key is what makes "the set is CLOSED" a property of the step
+    rather than of a spelling nobody happens to use today.
+
+    The line is returned RAW (stripped), so a deliberately re-spaced line is still
+    captured and therefore still has to be declared in the pinned set — the fix
+    removes the blind spot, not the discipline.
+
+    ⛔ THE KEY IS THE VERB AND THE QUOTING CANNOT HIDE A LINE EITHER (#15046
+    review round 8, measured). Keying on `'echo "'` meant a concluding line written
+    as `echo '…'` was invisible to the set equality AND to the forbidden-string
+    scans beside it: measured, appending
+    `echo 'generation live but this commit is not yet served'` left the static pin
+    and all six driven poll rows green. A spelling nobody uses TODAY is exactly the
+    blind spot a CLOSED-SET pin exists to remove.
+
+    ⛔ THE KEY IS THE WORD, NOT A LINE'S FIRST TOKEN AND NOT THE SEPARATOR CLASS
+    (#15046 review rounds 8, 10 and 11, each MEASURED). Keying on `'echo "'`, then
+    on `re.match(r'echo\b')`, then on a separator-class key
+    left the same hole at three different spellings, and every time the set
+    equality reported itself CLOSED while a second line printed:
+
+      `echo 'generation live but this commit is not yet served'`            → green
+      `printf 'the deployment is still propagating'`                        → green
+      `[ "$i" -ge 0 ] && echo 'the deployment is still propagating'`        → green
+      `if true; then echo 'a novel operator-facing sentence'; fi`           → green
+      `command echo '…'` / `builtin echo …` / `env echo …` / `{ echo …; }`  → green
+
+    The third column of those is why the key is no longer positional: a print verb
+    after `then`/`else`/`do`/`command`/`{` is a COMMAND POSITION that no separator
+    class enumerates, so the key is now "the WORD `echo`/`printf`", i.e. a match not
+    glued to a preceding word character (`(?<![\w$.-])`). That is the only spelling
+    dimension left, and it is closed: `echo_err`, `existing_echo=` and `my_echo` all
+    stay out because `_` is a word character.
+
+    Comments are stripped BEFORE the key is applied (`_strip_shell_comment`), because
+    a token-based key otherwise enumerates the `# echo "…"` documentation line.
+
+    WHAT THIS STILL CANNOT SEE, stated precisely, because the size of the residual is
+    the whole question. The set is bounded by a VOCABULARY *and* by TEXT: any print
+    not spelled `echo`/`printf` escapes it — `cat <<< 'a novel sentence'`,
+    `logger 'a novel sentence'` and `tee <<< '…'` were each MEASURED green on this
+    pin. A print reached through a variable (`M=echo; $M '…'`) is deliberately NOT
+    in that list: the assignment's own `echo` matches the word key, so that line IS
+    enumerated — conservatively, and for the wrong reason, which is why the residual
+    is "the print is never the token", not "any indirection". So the set
+    equality is a DECLARATION DISCIPLINE for the two verbs this step uses; it is not
+    a proof that every printing line is enumerated, and a new line printed by
+    anything else is invisible to it. Two properties do NOT rest on the enumeration
+    and were measured independently: `"not yet served"` and `deploy-sha:'$D'` are
+    scanned against the whole `poll_code`, so they are caught however the text is
+    printed (measured: `cat <<< '… not yet served'` reds that scan), and the
+    acceptance itself reads decided state (`$SHA_STATE`/`$ROUTE_STATE`), never a
+    message. Residual in the other direction, stated for symmetry: the token key
+    OVER-captures `MSG="run echo later"`, a heredoc body containing `echo`, and
+    `echo=1` — all fail CLOSED (an extra entry reds the set equality), never a
+    false pass.
+    """
+    return [
+        line.strip()
+        for line in body.splitlines()
+        if re.search(r"(?<![\w$.-])(?:echo|printf)\b",
+                     " ".join(_strip_shell_comment(line).split()))
+    ]
+
+
 def _deploy_preflight_body() -> str:
     """The `verify-legal` host-preflight step's source, verbatim.
 
@@ -4705,6 +4779,566 @@ class TestProductRootMarkerContract:
             "$CANONICAL_PRODUCT_URL. A literal there can drift from the URL "
             "whose 200 + marker this step actually fetched.")
 
+    def test_the_poll_waits_on_THIS_commits_marker_not_the_generation(self) -> None:
+        """#14965: the wait must be COMMIT-scoped, and the two steps must agree.
+
+        The measured false PASS this pins: every deployment since #12031 answers
+        `/docs` 301 and `/privacy` 200 identically, so a poll accepting that
+        contract certifies the PREVIOUS deployment whenever an upload is slow.
+        Three properties make the wait commit-scoped, and each is one edit away
+        from being absent while every other pin in this class stays green:
+
+          * the marker is derived from `$GITHUB_SHA` with `:?` — a literal, or a
+            bare `$GITHUB_SHA`, makes the test `grep -qF '<!-- deploy-sha:  -->'`
+            on every deployment;
+          * the poll's acceptance requires BOTH the document's 200 AND that
+            marker, nested inside the generation condition — dropping the
+            `grep` restores the pre-#14965 poll exactly;
+          * the deploy step writes the SAME marker into the staged product
+            document and verifies it BEFORE `pages deploy`, so a marker that did
+            not land reds the deploy instead of stalling the poll for 10 min.
+        """
+        poll_run = str(_deploy_step("Poll deploy completion").get("run") or "")
+        poll_code = "\n".join(
+            ln for ln in poll_run.splitlines() if not ln.lstrip().startswith("#"))
+        poll_flat = re.sub(r"[ \t]+", " ", re.sub(r"\\\n[ \t]*", " ", poll_code))
+        # Defined ONCE, here: the lines are read by the state-chain pins below and
+        # by the ordering pin further down, and a second `splitlines()` would be a
+        # second view of the same text.
+        poll_lines_code = poll_code.splitlines()
+
+        marker_at = re.search(
+            r'^DEPLOY_SHA_MARKER="<!-- deploy-sha: \$\{GITHUB_SHA:\?',
+            poll_code, re.M)
+        assert marker_at is not None, (
+            "the `Poll deploy completion` step no longer derives its marker from "
+            "`${GITHUB_SHA:?…}` — with a literal the poll waits for a sha no "
+            "deployment can carry, and with a bare `$GITHUB_SHA` an empty value "
+            "makes the test `grep -qF '<!-- deploy-sha:  -->'`, which certifies "
+            "nothing on every deployment (#14965).")
+
+        # The acceptance READS the decision: `$SHA_STATE` is the single source, so
+        # the marker comparison lives in the state chain below and this line only
+        # tests its result. Pinning the old `[ "$D" = "200" ] && grep …` shape here
+        # would pin the SECOND author this change removed.
+        assert ('if [ "$SHA_STATE" = "carries THIS commit" ]; then' in poll_flat), (
+            "the `Poll deploy completion` step's acceptance no longer tests "
+            "`$SHA_STATE` — it re-derives 'this commit is served' from a second "
+            "place, which is free to disagree with the exhaustion message and is "
+            "the shape review round 2 measured (`/docs` 301 + `/privacy` 200 on a "
+            "line that called the routing contract the miss).")
+
+        # ⛔ ONE DECISION, ONE PLACE — and the pin is on the SINGLE SOURCE, not on
+        # two messages that could disagree. Review round 2 measured the two-state
+        # form's defect: with `/tortoise` answering `503` while a stale `$SHA_BODY`
+        # still held this commit's marker, the message asserted "the miss is the
+        # routing contract" on a line whose own `/docs` was 301 — a contradiction
+        # with its own evidence. It also measured that no pin graded the clause's
+        # DIRECTION (inverting its two branches stayed 19 passed). Both are closed
+        # by computing the state once and having the acceptance and the message
+        # read it: there is no second author of the direction to invert.
+        state_lines = [
+            ln.strip() for ln in poll_lines_code
+            if ln.strip().startswith("SHA_STATE=")]
+        assert len(state_lines) == 3, (
+            "the `Poll deploy completion` step must decide the commit state in "
+            "exactly one three-branch chain (`SHA_STATE=` × 3: carries / does NOT "
+            f"carry / could not be read); found {state_lines!r}. A message that "
+            "re-derives the state can name a half it did not observe.")
+        # ⛔ PINNED EXACTLY, NOT BY SUBSTRING (review round 7, measured): the
+        # round-6 fix lived in the THIRD STATE'S SENTENCE, but the pin bound the
+        # `echo` above it — so appending a conclusion to the VALUE
+        # (`could not be read ('$D'), so this commit is not yet served`) restored
+        # round 6's defect and left `pytest -k poll` at 6 passed. A value is a
+        # message too: it is what every line below interpolates.
+        assert state_lines == [
+            'SHA_STATE="carries THIS commit"',
+            'SHA_STATE="does NOT carry THIS commit"',
+            "SHA_STATE=\"could not be read ('$D', curl $SHA_RC)\"",
+        ], (
+            "the commit-state chain's three assignments are not the pinned shapes "
+            f"({state_lines!r}). Each one becomes a message the acceptance and the "
+            "exhaustion line interpolate, so a conclusion appended to a VALUE is "
+            "the same 'names a half it did not observe' defect as one appended to "
+            "an `echo` — and substring checks cannot see it (review round 7).")
+        # ⛔ AND CURL'S OWN EXIT IS PART OF THE THIRD STATE (review round 7,
+        # measured): a truncated transfer exits 18 with `%{http_code}=200`, and
+        # `--max-time` expiry exits 28 — both were reported as `does NOT carry
+        # THIS commit` about a document only partly read.
+        # ⛔ PINNED ON BOTH LINES THAT CARRY IT. The first version of this check
+        # was `'$SHA_RC' in poll_code`, which CANNOT FAIL: restoring `|| true` on
+        # the fetch leaves the `SHA_RC=0` assignment and the state's sentence
+        # intact, so the substring survives and the mutant stayed GREEN (measured).
+        # The capture and the guard are two separate edits and both are pinned.
+        # ⛔ GRADED AS A STATEMENT, NOT AS A LINE (round 9, measured): the
+        # line-shaped form of this pin and of the URL pin below false-REDded a
+        # benign REWRAP (`curl` spread over a `\` continuation) — a pin that reds
+        # on a rewrap tells the next author to weaken the pin, which this file's
+        # own rule retires. The line plus its continuations is the unit bash
+        # executes, so that is the unit bound here.
+        probe_at_idx = next(
+            (i for i, ln in enumerate(poll_lines_code)
+             if ln.strip().startswith("D=$(curl")), None)
+        probe_stmt = ""
+        if probe_at_idx is not None:
+            probe_parts = [poll_lines_code[probe_at_idx]]
+            while (probe_parts[-1].rstrip().endswith("\\")
+                   and len(probe_parts) < 8
+                   and probe_at_idx + len(probe_parts) < len(poll_lines_code)):
+                probe_parts.append(
+                    poll_lines_code[probe_at_idx + len(probe_parts)])
+            probe_stmt = " ".join(
+                p.strip().rstrip("\\").strip() for p in probe_parts)
+        assert probe_stmt, (
+            "the `Poll deploy completion` step no longer fetches the staged "
+            "product document with `D=$(curl …)` at all — the commit-scoped half "
+            "of the wait has no subject, and every message below interpolates a "
+            "state nothing read")
+        assert probe_stmt.endswith("|| SHA_RC=$?"), (
+            "the poll discards curl's exit status (`|| true`, or a bare capture "
+            f"without the `|| SHA_RC=$?` tail: {probe_stmt!r}), so a TRUNCATED "
+            "transfer — 200 with a partial body, or a `--max-time` expiry — is "
+            "reported as 'does NOT carry THIS commit' about a document that was "
+            "only partly read (review round 7, measured)")
+        assert '[ "$SHA_RC" -eq 0 ]' in poll_flat, (
+            "the poll captures curl's exit status but never USES it — the capture "
+            "without the `[ \"$SHA_RC\" -eq 0 ]` guard in the decision chain is a "
+            "variable nobody reads, and a truncated transfer is still reported as "
+            "'does NOT carry THIS commit' (review round 7, measured)")
+
+        # The commitment must be NESTED INSIDE the generation condition and
+        # before the break, i.e. it is an ADDITIONAL requirement, never a
+        # replacement for the `/docs` + `/privacy` assertions. The ACCEPTANCE is
+        # the state test, and the state's own inputs are decided BEFORE the
+        # condition so the condition reads a value rather than re-probing.
+        # ⛔ The condition is located by WHAT ITS BODY OPENS WITH, not by its own
+        # text: the routing half now has its own `if` (the ROUTE_STATE chain) and
+        # the acceptance gate reads `$ROUTE_STATE`, so a source-text match on
+        # `if [ "$C" = "301` finds the ROUTE_STATE chain instead. The generation
+        # gate is the one whose body opens with the `$SHA_STATE` acceptance.
+        cond_at = next(
+            (i for i in range(len(poll_lines_code) - 1)
+             if poll_lines_code[i].strip().startswith('if [ "$ROUTE_STATE" = ')
+             and poll_lines_code[i + 1].strip().startswith(
+                 'if [ "$SHA_STATE" = ')), None)
+        state_at = next(
+            (i for i, ln in enumerate(poll_lines_code)
+             if ln.strip().startswith("SHA_STATE=")), None)
+        acceptance_at = next(
+            (i for i, ln in enumerate(poll_lines_code)
+             if ln.strip() == 'if [ "$SHA_STATE" = "carries THIS commit" ]; then'), None)
+        break_at = next(
+            (i for i, ln in enumerate(poll_lines_code)
+             if ln.strip() == "break"), None)
+        assert None not in (state_at, cond_at, acceptance_at, break_at), (
+            "the `Poll deploy completion` step lost its commit-state chain, its "
+            "generation gate (an `if [ \"$ROUTE_STATE\" = … ]` whose body opens "
+            "with the `$SHA_STATE` acceptance), its acceptance test or its success "
+            "`break`")
+        assert state_at < cond_at < acceptance_at < break_at, (
+            f"the commit decision does not precede the acceptance that reads it "
+            f"(state at {state_at}, condition at {cond_at}, acceptance at "
+            f"{acceptance_at}, break at {break_at}) — a decision computed after "
+            "the condition it decides can only report, never gate")
+        remove_at = next(
+            (i for i, ln in enumerate(poll_code.splitlines())
+             if ln.strip() == 'rm -f "$SHA_BODY"'), None)
+        probe_at = next(
+            (i for i, ln in enumerate(poll_code.splitlines())
+             if ln.strip().startswith("D=$(curl")), None)
+        assert remove_at is not None and probe_at is not None, (
+            "the poll no longer removes `$SHA_BODY` before its commit-scoped "
+            "fetch (or no longer fetches at all). Measured round 3: a response "
+            "with headers and no body makes curl exit 18 while `%{http_code}` is "
+            "200, and curl leaves an `-o` file it never wrote UNTOUCHED — so without "
+            "the removal the grep reads the PREVIOUS attempt's document and the "
+            "poll certifies a deploy it never read.")
+        for_at = next(
+            (i for i, ln in enumerate(poll_code.splitlines())
+             if ln.strip().startswith("for i in $(seq 1 $MAX_ATTEMPTS); do")), None)
+        done_at = next(
+            (i for i, ln in enumerate(poll_code.splitlines())
+             if ln.strip() == "done"), None)
+        assert for_at is not None and done_at is not None, (
+            "the `Poll deploy completion` step no longer has its bounded retry "
+            f"loop (for at {for_at}, done at {done_at}) — this row's subject")
+        # ⛔ PER ATTEMPT, not merely before the fetch (review round 5, measured):
+        # hoisting `rm -f "$SHA_BODY"` ABOVE the `for` left every positional pin
+        # above GREEN and the seeded arm green too (the stub's contract is a
+        # static URL→response map, so it cannot express "attempt 1 wrote it,
+        # attempt 2 answered header-only"). The property the fix exists to
+        # guarantee is that attempt N never reads attempt N-1's file.
+        assert for_at < remove_at < done_at, (
+            f"`rm -f \"$SHA_BODY\"` is not INSIDE the retry loop (loop at "
+            f"{for_at}, remove at {remove_at}, done at {done_at}) — hoisted above "
+            "the loop it runs once, so a LATER attempt that answers header-only "
+            "still greps an EARLIER attempt's document: the same stale-document "
+            "state, one attempt up, and `[ \"$D\" = \"200\" ]` still passes")
+        _remove_line = poll_code.splitlines()[remove_at]
+        _probe_line = poll_code.splitlines()[probe_at]
+        assert (len(_remove_line) - len(_remove_line.lstrip())
+                == len(_probe_line) - len(_probe_line.lstrip())), (
+            "`rm -f \"$SHA_BODY\"` is not at the same nesting depth as the fetch "
+            f"it protects ({_remove_line!r} vs {_probe_line!r}) — a depth change "
+            "is how the removal escapes the loop while staying textually first")
+
+        # ⛔ ROUND 7 (measured): this used to assert the URL against the WHOLE
+        # flattened body — which CANNOT fail, because the routing compare on
+        # another line embeds `https://premiselabs.co/tortoise/docs`. Measured:
+        # deleting the `D=$(curl …)` probe outright left the substring present and
+        # this pin GREEN. Bound it to the probe LINE, where the URL is the thing
+        # actually read.
+        # ⛔ AND BOUND TO THE STATEMENT, NOT THE LINE (round 9, measured): the same
+        # rewrap brittleness the capture pin above now avoids. `probe_stmt` is the
+        # unit bash executes (the line plus its continuations).
+        # ⛔ THE URL IS COMPARED, NOT SUBSTRING-MATCHED (round 9, measured):
+        # `"…/tortoise" in probe_stmt` is satisfied by `…/tortoise-v2` and by
+        # `…/tortoise/docs`, so the poll could be repointed at a document the deploy
+        # step never writes while this pin stayed green (measured: 14 passed).
+        # Extracting the URL TOKEN and comparing it makes the target exact. The
+        # consequence of drift is loud rather than silent — a marker the deploy
+        # never wrote is never found, so the wait exhausts — but a pin whose stated
+        # subject is "the document the marker goes into" must grade that document.
+        probe_url = re.search(
+            r"https://premiselabs\.co/[A-Za-z0-9._~/-]*", probe_stmt)
+        assert probe_url is not None and probe_url.group(0) == (
+            "https://premiselabs.co/tortoise"), (
+            "the poll's commit-scoped probe does not read "
+            "https://premiselabs.co/tortoise "
+            f"(found {probe_url.group(0) if probe_url else None!r} in "
+            f"{probe_stmt!r}) — that URL is the document the deploy step writes "
+            "the marker into, so it cannot drift from it")
+        # ⛔ DECLARED, not overlooked (round 9): a trailing COMMENT on the probe line
+        # quoting the URL while the statement fetches another one is out of a static
+        # pin's scope — the code is graded, the prose is not. An earlier draft of
+        # this comment claimed a DRIVEN row caught that; measured, it does not:
+        # `test_pages_bindings.py` drives the DEPLOY step, not the poll, and contains
+        # no reference to this URL at all. The residual is stated rather than
+        # credited to a pin that does not exist.
+
+        exhaustion_line = next(
+            (ln for ln in poll_code.splitlines()
+             if "deploy did not complete after" in ln), None)
+        assert exhaustion_line is not None, (
+            "the poll no longer reports a deploy that never completed")
+        assert "$SHA_STATE" in exhaustion_line, (
+            "the poll's EXHAUSTION message no longer reports the single "
+            "`$SHA_STATE` decision — it re-derives or asserts the half instead, "
+            "which is how it came to contradict its own `/docs`/`/privacy` "
+            "evidence (measured round 2)")
+        assert "grep" not in exhaustion_line, (
+            "the poll's exhaustion message greps for the marker ITSELF instead of "
+            "reading `$SHA_STATE` — a second decision point for the same fact, "
+            "free to disagree with the acceptance above")
+        # ⛔ AND NOTHING AFTER IT (review round 3, measured): interpolating
+        # `$SHA_STATE` and then APPENDING a claim ("— so the miss is the routing
+        # contract") reproduces round 2's defect while every pin above stays
+        # green, because the appended text is neither a `grep` nor a missing
+        # variable. That pin was ONE-SIDED — it only forbade text AFTER the last
+        # variable, so review round 5 measured the same clause moved BEFORE it
+        # (`… company:/privacy '$P', so the miss is the routing contract above,
+        # /tortoise '$D' $SHA_STATE`) staying green across the whole file. The
+        # line's ENTIRE shape is therefore pinned: the raw observations, then the
+        # two decided states and nothing else. (Round 7 deleted a
+        # `"(the routing contract)" not in exhaustion_line` assertion that sat
+        # here: the exact-shape equality below implies it, so it could never fail
+        # and it read as a second guard where there was one — agent-infra#3442
+        # rule 3.)
+        assert exhaustion_line.strip() == (
+            'echo "::error::deploy did not complete after $MAX_ATTEMPTS attempts '
+            '(~$((MAX_ATTEMPTS * 30 / 60)) min) — company:/docs \'$C\', '
+            'company:/privacy \'$P\' $ROUTE_STATE, /tortoise \'$D\' $SHA_STATE"'), (
+            "the poll's exhaustion message is not the pinned shape "
+            f"({exhaustion_line!r}). It interpolates exactly two DECIDED states "
+            "(`$ROUTE_STATE`, `$SHA_STATE`) beside the raw observations — any "
+            "other named half is a claim about evidence the message did not "
+            "observe (review rounds 2, 3 and 5 each measured a different spelling "
+            "of it: after the state, before it, and as a fixed parenthetical).")
+        # …and the routing half is decided ONCE, from what was observed, for the
+        # same reason the commit half is (`SHA_STATE=` × 3 above).
+        route_states = [
+            ln.strip() for ln in poll_code.splitlines()
+            if ln.strip().startswith("ROUTE_STATE=")]
+        assert len(route_states) == 2, (
+            "the `Poll deploy completion` step must decide the ROUTING half in "
+            f"exactly one two-branch chain (`ROUTE_STATE=` × 2, live / missed); "
+            f"found {route_states!r}. A message with a fixed parenthetical for "
+            "that half states a conclusion it never observed (review round 5).")
+        assert any("ROUTING contract is the half that missed" in ln
+                   for ln in route_states), (
+            "the routing-state chain has no `ROUTING contract is the half that "
+            "missed` branch, so the message can only ever blame the other half")
+        # ⛔ And the two arms are the two arms of ONE if, keyed on what `$C`/`$P`
+        # OBSERVED — the exact block, so a mutation of either arm's condition reds.
+        # (A "does a ROUTE_STATE line mention $C or $P" check was written here
+        # first and is DELETED: it passed on `or True`, i.e. a pin that cannot
+        # fail, which is the class this whole test exists to rule out.)
+        assert re.search(
+            r'if \[ "\$C" = "301 https://premiselabs\.co/tortoise/docs" \] '
+            r'&& \[ "\$P" = "200" \]; then\s+'
+            r'ROUTE_STATE="so the routing contract is live"\s+'
+            r'else\s+'
+            r'ROUTE_STATE="so the ROUTING contract is the half that missed"\s+'
+            r'fi', poll_flat), (
+            "the routing half is not decided by ONE two-arm `if` keyed on the "
+            "observed `$C` and `$P` — the exhaustion message then states a "
+            "routing conclusion from no observation (review round 5 measured the "
+            "fixed `(the routing contract)` parenthetical doing exactly that).")
+
+        # ⛔ THE PER-ATTEMPT PROGRESS LINE IS PINNED TOO (review round 6, measured):
+        # it was the ONE poll line with no pin at all — replacing it with a fixed,
+        # false claim and dropping `$SHA_STATE` left `pytest -k poll` at 6 passed.
+        # It also carried a conclusion: "generation live but this commit is not yet
+        # served — … 'could not be read'" called the commit half the miss on a
+        # document nobody had read, the same defect the exhaustion line was fixed
+        # for one line above. Only the observed state may be printed.
+        progress_line = next(
+            (ln for ln in poll_lines_code if "commit half" in ln.strip()), None)
+        assert progress_line is not None, (
+            "the `Poll deploy completion` step no longer emits a per-attempt "
+            "progress line for the routing-live-but-commit-unproven branch — the "
+            "retry loop then prints nothing between attempts except the tail")
+        assert progress_line.strip() == (
+            'echo "attempt $i/$MAX_ATTEMPTS: routing live, commit half — '
+            '/tortoise \'$D\' $SHA_STATE"'), (
+            "the poll's per-attempt progress line is not the pinned shape "
+            f"({progress_line.strip()!r}). It must interpolate the DECIDED state "
+            "and nothing else: review round 6 measured the previous wording "
+            "(`generation live but this commit is not yet served — …`) asserting "
+            "that the commit half is the miss even on a `/tortoise` 503, where no "
+            "document was read at all.")
+        # (Round 7 deleted a `"not yet served" not in progress_line` assertion that
+        # sat here: the exact-shape equality above implies it, so it could never
+        # fail — agent-infra#3442 rule 3. It is also what made the round-6 fix LOOK
+        # covered while the defect it removed was still reachable through the
+        # state's VALUE, which the exact `SHA_STATE=` pin now closes.)
+
+        # ⛔ EVERY line that SPEAKS in this step, against a CLOSED SET (review
+        # round 7, measured). The pins above bind individual lines, so a SECOND
+        # concluding `echo` appended after a pinned one was green: measured, adding
+        # `echo "generation live but this commit is not yet served — /tortoise '$D'
+        # $SHA_STATE"` below the progress line left `pytest -k poll` at 6 passed.
+        # Enumerating the set is what makes "only observed state is printed" a
+        # property of the STEP rather than of the lines someone remembered to pin.
+        # ⛔ THE KEY IS THE VERB, AND THE SCANS READ `poll_code` (review round 8,
+        # measured). `_poll_echo_lines` normalised SPACING but still required a
+        # double quote (`'echo "'` in its key, and `printf` explicitly out of
+        # scope), so a concluding line written in another SPELLING —
+        # `echo '…'`, `printf '…'`, `echo $MSG` — was invisible to this set equality
+        # AND to the two scans below it: measured, adding
+        # `echo 'generation live but this commit is not yet served'` left the static
+        # pin and all six driven poll rows GREEN. The helper now keys on the COMMAND
+        # WORD with any quoting, and the two scans read `poll_code` itself rather
+        # than the filtered list, so the quoting axis no longer evades either.
+        # ⛔ WHAT THE KEY COVERS — MEASURED AGAINST THE SHIPPED KEY, NOT ITS
+        # AUTHOR'S DESCRIPTION (round 9 found the gap, `7cae3abd` → `c5ea2fb3` →
+        # `e92595c2` narrowed it, `d412fed3` wrote this sentence for the WRONG
+        # version of it and a reviewer caught that). The key is the WORD
+        # `(?<![\w$.-])(?:echo|printf)\b`, so EVERY command position is covered —
+        # IN THE SET: `echo '…'`, `printf '…'`, `[ -n "$D" ] && echo '…'`,
+        # `x=1; echo '…'`, `foo | echo '…'`, `( echo '…' )`, `builtin echo`,
+        # `command echo`, `exec echo`, `env echo`, `FOO=1 echo`, `\echo`,
+        # `! echo`, `then`/`do` at line start, `if …; then echo …; fi` and
+        # `{ echo …; }` (all measured caught).
+        # ⛔ WHAT STILL ESCAPES, DECLARED WITH ITS DIRECTION (measured MISSED on the
+        # shipped key): a print spelled outside that VOCABULARY — `cat <<< '…'`,
+        # `logger '…'`, `tee <<< '…'` — and a variable-suffixed word
+        # (`echo_err`, `my_echo`, `existing_echo=`) because `_` is a word character.
+        # Over-capture runs the other way and fails CLOSED: `MSG="run echo later"`,
+        # a heredoc body containing `echo`, and `echo=1` all enter the set and must
+        # be declared. Two properties do not rest on the enumeration at all: `not
+        # yet served` and `deploy-sha:'$D'` are scanned against the whole
+        # `poll_code` (measured: `cat <<< '… not yet served'` reds that scan), and
+        # the acceptance reads decided state (`$SHA_STATE`/`$ROUTE_STATE`), never a
+        # message.
+        echoes = _poll_echo_lines(poll_code)
+        assert sorted(echoes) == sorted([
+            'echo "::warning::company hop live, but the tortoise host answered '
+            "'$T' (expected '301 https://premiselabs.co/privacy'; stale DNS?) — "
+            'deploy considered complete, verify manually"',
+            'echo "deploy complete — THIS commit\'s deploy-sha is live on '
+            "premiselabs.co/tortoise (attempt $i), company /docs '$C' + /privacy "
+            '200; tortoise:${T:-unreachable}"',
+            'echo "attempt $i/$MAX_ATTEMPTS: routing live, commit half — '
+            "/tortoise '$D' $SHA_STATE\"",
+            'echo "::error::deploy did not complete after $MAX_ATTEMPTS attempts '
+            '(~$((MAX_ATTEMPTS * 30 / 60)) min) — company:/docs \'$C\', '
+            'company:/privacy \'$P\' $ROUTE_STATE, /tortoise \'$D\' $SHA_STATE"',
+            'echo "attempt $i/$MAX_ATTEMPTS: company:/docs \'$C\' '
+            "company:/privacy '$P' tortoise:'$T' deploy-sha-probe:'$D', "
+            'retrying in 30s..."',
+        ]), (
+            "the `Poll deploy completion` step's `echo` set is not the pinned set "
+            f"({echoes!r}). Every line in this step is a message an operator or a "
+            "pin reads, so the set is CLOSED: a new line (or a rewritten one) must "
+            "be added here deliberately, with what it observes named. Round 7 "
+            "measured a second concluding `echo` appended after the pinned progress "
+            "line staying green — a line-level pin cannot see a new line.")
+        assert "not yet served" not in poll_code, (
+            "a line in the poll states the conclusion 'not yet served' instead of "
+            "the observed state — on a `/tortoise` 503 or a connect failure it then "
+            "names the commit half the miss without having read a document "
+            "(review rounds 6 and 7, measured in two different positions)")
+        # ⛔ `$D` IS AN HTTP STATUS, NEVER A SHA (review round 7, measured): the
+        # retry tail labelled it `deploy-sha:'$D'`, so `grep deploy-sha` on a run's
+        # log yields `deploy-sha:'503'` — a wrong name for the one value an
+        # operator greps for when the wait fails.
+        assert "deploy-sha:'$D'" not in poll_code, (
+            "the poll's retry tail labels `$D` (an HTTP status) as `deploy-sha` — "
+            "an operator grepping the run for the deploy sha then gets "
+            "`deploy-sha:'503'` (review round 7, measured). Name it for what it is.")
+
+        # ── The DEPLOY side, and the ORDER that makes it a guard ──────────────
+        deploy_run = str(
+            _deploy_step("Deploy to Cloudflare Pages (premise-labs project)")
+            .get("run") or "")
+        deploy_code = "\n".join(
+            ln for ln in deploy_run.splitlines() if not ln.lstrip().startswith("#"))
+        # ⛔ THE MARKER GOES **INSIDE** THE DOCUMENT (review round 5, measured).
+        # The write used to be `printf >> "$STAGE/product.html"`, which appends
+        # AFTER the closing `</html>` — served today, but the first thing a
+        # re-serialising or trailing-content-trimming transform drops, and losing
+        # it reds EVERY deploy. The step now inserts before the LAST `</body>`.
+        # ⛔ AND AT A BYTE OFFSET, NOT A LINE (review round 6, measured): the
+        # first version emitted the marker at the START of the `</body>` LINE, so
+        # a single-line document put it at offset 0 — outside the document, the
+        # very placement this row exists to forbid — and no pin could see it.
+        write_at = deploy_code.find("BODY_AT=$(grep -bo '</body>'")
+        verify_at = deploy_code.find('grep -qF "$DEPLOY_SHA_MARKER" "$STAGE/product.html"')
+        upload_at = deploy_code.find("pages deploy")
+        assert write_at != -1, (
+            "the deploy step no longer locates the document's LAST `</body>` by "
+            "byte offset — the poll then waits for a marker no upload carries "
+            "and reds every deploy")
+        assert "head -c \"$BODY_AT\"" in deploy_code and 'tail -c "+$((BODY_AT + 1))"' in deploy_code, (
+            "the marker is not inserted at the `$BODY_AT` BYTE — a line-granular "
+            "insertion emits it at the start of the `</body>` line, so a "
+            "single-line document gets it at offset 0, before `<!doctype html>` "
+            "and outside the document, while every other pin stays green "
+            "(round 6)")
+        assert '[ -z "$BODY_AT" ]' in deploy_code, (
+            "the insertion no longer fails closed when the document has no "
+            "`</body>` — an anchor that silently inserts nothing uploads a "
+            "document no poll can certify, and the deploy then reds 10 minutes "
+            "later instead of here")
+        # ⛔ `tail -n 1` IS THE LAST-OCCURRENCE CLAIM (round 7, measured): the
+        # step's comment says `</body>` is located by its LAST occurrence, and
+        # with `tail -n 1` swapped for `head -n 1` every other pin stays green,
+        # because both fixtures carry exactly one `</body>`. Without this the
+        # comment names a property a one-token edit removes silently.
+        body_at_line = next(
+            (ln for ln in deploy_code.splitlines()
+             if ln.strip().startswith("BODY_AT=$(grep -bo")), None)
+        assert body_at_line is not None, (
+            "the deploy step no longer computes the `</body>` byte offset in a "
+            "form this pin can read")
+        assert "tail -n 1" in body_at_line, (
+            "the step no longer takes the LAST `</body>` in the DOCUMENTED "
+            f"spelling — it must read `… | tail -n 1 | …` ({body_at_line.strip()!r})."
+            " Equivalent selectors (`tail -n1`, `sed -n '$p'`) are CORRECT and this "
+            "pin refuses them BY DESIGN, because one canonical spelling is what "
+            "keeps the step's comment, its code and this pin readable together "
+            "(round 9, measured: both equivalents red this pin with the honest "
+            "reason below, not because the code stopped taking the last "
+            "occurrence). Re-spell the step AND this pin deliberately; do not "
+            "widen the pin to accept a second spelling.")
+        assert '>> "$STAGE/product.html"' not in deploy_code, (
+            "the deploy step APPENDS the marker to the end of the document again — "
+            "that lands it after `</html>`, outside the document, where a "
+            "re-serialising or trailing-trimming transform drops it and EVERY "
+            "deploy reds. Insert it before the closing `</body>` (round 5)")
+        assert verify_at != -1, (
+            "the deploy step writes the marker without VERIFYING it landed in "
+            "$STAGE/product.html — a write that silently misses turns every "
+            "deploy into a 10-minute poll timeout after a successful upload")
+        assert upload_at != -1, (
+            "the deploy step no longer calls `pages deploy` — this pin has lost "
+            "its ordering subject")
+        assert write_at < verify_at < upload_at, (
+            f"the marker write/verify does not precede the upload (write at "
+            f"{write_at}, verify at {verify_at}, upload at {upload_at}) — a "
+            "marker written after `pages deploy` is in no upload at all")
+        assert 'DEPLOY_SHA_MARKER="<!-- deploy-sha: ${GITHUB_SHA:?' in deploy_code, (
+            "the deploy step's marker is not built from `${GITHUB_SHA:?…}` — it "
+            "must be the same expression the poll compares against, and an "
+            "empty sha must fail the deploy rather than upload an unassertable "
+            "document")
+
+    def test_the_echo_set_key_cannot_be_evaded_by_reformatting(self) -> None:
+        """The closed set's KEY is a command, not a spelling (#15046 round 9).
+
+        The set equality above is only as closed as its key. Measured on the
+        shipped step: appending `echo  "… not yet served"` with TWO spaces left
+        the pin at `11 passed`, because `strip()` removes leading whitespace only
+        and the prefix test then misses the line — a second concluding `echo`
+        printing exactly the defect round 7 closed. One space red it, which is why
+        the gap was invisible: the pin worked for the spelling it was written
+        against. This pins the KEY itself, so a future simplification back to
+        `ln.strip().startswith('echo "')` reds here instead of silently reopening
+        the hole.
+        """
+        body = "\n".join([
+            'echo "one space"',
+            'echo  "two spaces"',
+            '\techo   "tab then three"',
+            '# echo "commented out"',
+            'printf "different construct\\n"',
+            "[ \"$i\" -ge 0 ] && echo 'forced by a guard'",
+            # ⛔ EVERY POSITION A PRINT VERB CAN OCCUPY, each measured GREEN under a
+            # key that enumerated only some of them (rounds 10 and 11). A separator
+            # class covers `;`, `|`, `||` and `(`; it does NOT cover a verb after
+            # `then`, `command`, `builtin`, `env` or `{` — which is why the key is
+            # the WORD, not a position.
+            "A=1; echo 'after a semicolon'",
+            "foo | echo 'after a pipe'",
+            "foo || echo 'after an or'",
+            "( echo 'in a subshell'",
+            "if true; then echo 'after then'; fi",
+            "if false; then :; else echo 'after else'; fi",
+            "for x in 1; do echo 'inside do'; done",
+            "command echo 'through command'",
+            "builtin echo 'through builtin'",
+            "env echo 'through env'",
+            "{ echo 'inside a group'; }",
+            'x=$(echo "inside a substitution")',
+            # …and these must NOT be enumerated. `# echo …` is a COMMENT (stripped
+            # before the key), `echo_err`/`existing_echo`/`my_echo` are not the word
+            # `echo` (a preceding `_` is a word character), and the assignment's
+            # `echo` is preceded by `_` too.
+            '# echo "commented out"',
+            'echo_err "suffixed, not the verb"',
+            'existing_echo=assignment',
+            'my_echo "prefixed, not the verb"',
+        ])
+        assert _poll_echo_lines(body) == [
+            'echo "one space"',
+            'echo  "two spaces"',
+            'echo   "tab then three"',  # `strip()` drops the tab, not the spacing
+            'printf "different construct\\n"',
+            "[ \"$i\" -ge 0 ] && echo 'forced by a guard'",
+            "A=1; echo 'after a semicolon'",
+            "foo | echo 'after a pipe'",
+            "foo || echo 'after an or'",
+            "( echo 'in a subshell'",
+            "if true; then echo 'after then'; fi",
+            "if false; then :; else echo 'after else'; fi",
+            "for x in 1; do echo 'inside do'; done",
+            "command echo 'through command'",
+            "builtin echo 'through builtin'",
+            "env echo 'through env'",
+            "{ echo 'inside a group'; }",
+            'x=$(echo "inside a substitution")',
+        ], (
+            "the poll's closed-set KEY missed a print verb, so the set reported "
+            "itself CLOSED while a second line printed. Every spelling below was "
+            "measured GREEN under an earlier key: two spaces (round 9), a "
+            "single-quoted `echo` and a bare `printf` (round 10), and a verb after "
+            "`then`/`else`/`do`/`command`/`{` (round 11, the reason the key is now "
+            "the WORD rather than a command position). A key that misses a line is "
+            "a false PASS on a CLOSED-SET pin."
+        )
+
+
     def test_no_guarded_operand_can_be_forced_by_an_inserted_line(self):
         """Every guarded operand is what its PROBE wrote — not what a line forced.
 
@@ -5122,6 +5756,7 @@ class TestProductRootMarkerContract:
                 ("C", poll_lines, "poll's"),
                 ("P", poll_lines, "poll's"),
                 ("T", poll_lines, "poll's"),
+                ("D", poll_lines, "poll's"),
                 ("HOP", pre_lines, "preflight's hop"),
                 ("TARGET_CODE", pre_lines, "preflight's product-URL")):
             probes = [ln for ln in lines
@@ -18987,7 +19622,8 @@ class TestCssDesktopReachAndSpecificity:
 
 
 def _step_environ(sandbox: Path, bin_dir: Path, work: Path,
-                  env_file: Path, home: Path) -> dict[str, str]:
+                  env_file: Path, home: Path,
+                  github_sha: str) -> dict[str, str]:
     r"""The COMPLETE environment a graded step body is run with — six keys, nothing else.
 
     ⛔ IT IS A FUNCTION SO THE ALLOWLIST IS PINNED, not a dict literal inlined at
@@ -19015,13 +19651,19 @@ def _step_environ(sandbox: Path, bin_dir: Path, work: Path,
         "RUNNER_TEMP": str(work),
         "GITHUB_ENV": str(env_file),
         "LANG": "C.UTF-8",
+        # #14965: both graded steps read `$GITHUB_SHA` — the deploy step writes it
+        # into the staged product document and the poll compares against it — so a
+        # driven body cannot be graded without it. It is FIXED by the caller, never
+        # inherited, for the same reason as everything else here.
+        "GITHUB_SHA": github_sha,
     }
 
 
 # The allowlist `_step_environ` must return, exactly. Named once so the pin and
 # the implementation cannot drift apart silently.
 _STEP_ENV_KEYS = frozenset(
-    {"PATH", "HOME", "TMPDIR", "RUNNER_TEMP", "GITHUB_ENV", "LANG"})
+    {"PATH", "HOME", "TMPDIR", "RUNNER_TEMP", "GITHUB_ENV", "LANG",
+     "GITHUB_SHA"})
 
 
 class TestTheDeployGateStepsAreDrivenNotJustRead:
@@ -19170,6 +19812,26 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
       # arm stayed green. Same bytes, minus the attribute.
       document='<html><body>stub</body></html>'
     fi
+    # #14965: the commit-scoped body kinds. The deploy step writes
+    # `<!-- deploy-sha: $GITHUB_SHA -->` into the staged product document, so a
+    # poll that WAITS on it can only be driven against a document that carries
+    # the marker for THIS run's sha (`sha`) — and against one carrying ANOTHER
+    # commit's sha (`stale-sha`), which is the hole the wait closes: a previous
+    # deployment answers the generation contract identically. `$GITHUB_SHA` is
+    # passed in by `_run_step`.
+    if [ "$body" = "sha" ]; then
+      document="<html><body data-page=\"product\">stub<!-- deploy-sha: ${GITHUB_SHA:-} --></body></html>"
+    fi
+    if [ "$body" = "stale-sha" ]; then
+      document='<html><body data-page="product">stub<!-- deploy-sha: 0000000000000000000000000000000000000000 --></body></html>'
+    fi
+    # ⛔ THE HEADER-ONLY RESPONSE (review round 3, measured): curl reports
+    # `%{http_code}=200` and leaves an `-o` file it never wrote UNTOUCHED. This
+    # kind must therefore write NOTHING and print NOTHING, so a body that greps
+    # the previous attempt's file is caught.
+    if [ "$body" = "no-body" ]; then
+      document=""
+    fi
     # ⛔ WHAT THIS STUB ACTUALLY DELIVERED, in a record an arm can read. $PROBE_LOG
     # is one URL per probe because arms assert its EXACT list; the ANSWER a body
     # got belongs on its own line anyway, and it is what a driven arm must
@@ -19192,8 +19854,16 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         printf '%s %s marked\n' "$url" "$code" >> "$delivered_log"
       fi
     }
+    # ⛔ THE HEADER-ONLY RESPONSE (#14965 review round 3, measured): curl reports
+    # `%{http_code}=200` and leaves an `-o` file it never wrote UNTOUCHED — it is
+    # neither written nor recorded, so a body that greps the PREVIOUS attempt's
+    # file is caught. Kept from this branch on top of main's rewrite of the stub:
+    # it is the state `rm -f "$SHA_BODY"` exists for.
     if [ "$loc" = "-" ] && [ -n "$out" ] && [ "$out" != "/dev/null" ]; then
-      if printf '%s' "$document" > "$out"; then
+      if [ "$body" = "no-body" ]; then
+        # 200 headers, no body: the `-o` file is left as it was.
+        :
+      elif printf '%s' "$document" > "$out"; then
         record
       else
         # Real curl: 23 = write error. Reported, never silently served.
@@ -19241,6 +19911,7 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         run_body: str,
         contract: dict[str, tuple[str, ...]],
         tmp_path: Path,
+        seed_runner_temp: dict[str, str] | None = None,
     ) -> tuple[int, str, str, list[str]]:
         """Drive one `run:` body; return (rc, stdout+stderr, $GITHUB_ENV, probes).
 
@@ -19319,7 +19990,15 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # environment predicts nothing about the runner it is meant to model.
         work = sandbox / "work"
         work.mkdir(exist_ok=True)
-        environ = _step_environ(sandbox, bin_dir, work, env_file, home)
+        # #14965: the steps now read `$GITHUB_SHA` (the commit-scoped marker on
+        # both sides), so the ALLOWLIST carries it — fixed, so "carries THIS
+        # commit" is decidable, and named in `_STEP_ENV_KEYS` so the minimal-set
+        # pin covers it too. Any bytes the arm wants pre-planted under the step's
+        # `$RUNNER_TEMP` (`work`, inside the sandbox) go in here, before the run.
+        for name, text in (seed_runner_temp or {}).items():
+            (work / name).write_text(text, encoding="utf-8")
+        environ = _step_environ(sandbox, bin_dir, work, env_file, home,
+                                github_sha=self.FIXTURE_SHA)
         try:
             done = subprocess.run(  # a fixed argv, no shell, stubs first on PATH
                 ["bash", "-e", str(script)], capture_output=True, text=True,
@@ -19340,6 +20019,15 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             shutil.rmtree(sandbox, True)
 
     # `ClassVar` so the pins cannot be read as per-instance state (RUF012).
+    #: The commit the driven bodies are run for (#14965's `deploy-sha` marker).
+    #: ⛔ GENERATED PER RUN, NOT A LITERAL (round 8, measured): the harness forbids
+    #: a graded body from being able to tell it is being graded, and a FIXED sha is
+    #: the one such tell the allowlist below used to hand over — a committed step
+    #: could branch on `$GITHUB_SHA` being the known fixture and take the fast path
+    #: only in the grader. `os.urandom` makes the value unknowable at authoring
+    #: time, so no committed step can condition on it; every assertion compares
+    #: against this name, so nothing depends on it being stable.
+    FIXTURE_SHA: ClassVar[str] = os.urandom(20).hex()
     PREFLIGHT_CONTRACT: ClassVar[dict[str, tuple[str, ...]]] = {
         "https://premiselabs.co/tortoise": ("200", "-"),
         "https://tortoise.premiselabs.co/": ("301", "https://premiselabs.co/tortoise"),
@@ -19348,6 +20036,10 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         "https://premiselabs.co/docs": ("301", "https://premiselabs.co/tortoise/docs"),
         "https://premiselabs.co/privacy": ("200", "-"),
         "https://tortoise.premiselabs.co/privacy": ("301", "https://premiselabs.co/privacy"),
+        # #14965: the commit-scoped half. `sha` makes the stub serve a document
+        # carrying THIS run's `deploy-sha` marker, which is what a live deploy of
+        # this commit serves.
+        "https://premiselabs.co/tortoise": ("200", "-", "sha"),
     }
 
     def test_the_config_layer_cannot_shell_the_gates_away_or_exile_them(self) -> None:
@@ -19551,12 +20243,17 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                                 Path("/tmp/runner-assert/bin"),
                                 Path("/tmp/runner-assert/work"),
                                 Path("/tmp/runner-assert/github_env.txt"),
-                                Path("/tmp/runner-assert/home"))
+                                Path("/tmp/runner-assert/home"),
+                                github_sha="0" * 40)
         assert set(allowed) == _STEP_ENV_KEYS, (
-            "the graded body's environment is no longer the six-key allowlist "
+            "the graded body's environment is no longer the SEVEN-key allowlist "
             f"{sorted(_STEP_ENV_KEYS)} but {sorted(allowed)} — every extra key is "
             "a variable a committed step can condition on, and a step that "
-            "disarms only on a real runner is GREEN in every grader here")
+            "disarms only on a real runner is GREEN in every grader here. "
+            "(`GITHUB_SHA` is one of the seven by necessity: both graded steps of "
+            "#14965 read it, and the value is GENERATED PER RUN (`os.urandom`), "
+            "never inherited and never committed — so a step cannot condition "
+            "on it, which a FIXED literal would have let it do.)")
         # …and no value may carry a marker either. `_step_environ` is PURE (it
         # only formats the paths it is handed, touching no filesystem), so the
         # neutral root above is enough to assert the shape; the `env` drive above
@@ -19738,17 +20435,20 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "https://premiselabs.co/docs",
             "https://premiselabs.co/privacy",
             "https://tortoise.premiselabs.co/privacy",
+            # #14965: the commit-scoped read, last because it is the one that
+            # decides whether this commit (not the generation) is live.
+            "https://premiselabs.co/tortoise",
         ], (
-            f"the healthy poll probed {probes!r}, not the three hosts the step's "
+            f"the healthy poll probed {probes!r}, not the four hosts the step's "
             "own message names. The tortoise probe is warn-only by design, so a "
             "probe moved onto the apex is answered plausibly by the stub and "
             "kills the diagnostic that the warning text is about (measured: it "
             "then prints a false 'stale DNS?' warning on every real deploy).")
-        assert len(probes) == 3 * 1, (
-            f"the healthy poll issued {len(probes)} probes; a first-attempt "
-            "success issues three (the `/docs`, `/privacy` and tortoise probes) "
-            "and then BREAKS. More means it kept polling a live deploy; fewer "
-            "means it certified without looking.")
+        # ⛔ No separate `len(probes) == 4 * 1` row here: the exact-list equality
+        # above already FAILS on both a wrong set and a wrong count (a poll that
+        # kept retrying appends more entries), so a length assertion beside it is
+        # implied by it and could never red on its own — the dead weight agent-infra
+        # #3442 rule 3 tells you to delete rather than leave as apparent coverage.
 
         unsatisfiable = dict(self.POLL_CONTRACT)
         unsatisfiable["https://premiselabs.co/docs"] = ("200", "-")
@@ -19761,10 +20461,151 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "deploy it never confirmed (an inert fail-closed guard)")
         assert "::error::" in out, (
             f"the exhausted poll said nothing: out={out[-400:]!r}")
-        assert len(probes) == 3 * 20, (
-            f"the exhausted poll issued {len(probes)} probes, not 3 x 20 = 60: "
+        assert len(probes) == 4 * 20, (
+            f"the exhausted poll issued {len(probes)} probes, not 4 x 20 = 80: "
             "the retry budget or the loop changed, and a shorter budget reds a "
             "deploy that is still propagating while the comment promises ~10 min")
+
+    def test_the_poll_waits_for_THIS_commits_upload_not_the_generation(
+        self, tmp_path: Path,
+    ) -> None:
+        """#14965: a live generation is NOT a shipped commit.
+
+        The measured false PASS this closes: every deployment since #12031 answers
+        `/docs` 301 and `/privacy` 200 identically, so a poll that accepts that
+        contract certifies the PREVIOUS deployment whenever the upload is slow.
+        A body column of `stale-sha` is that state exactly — the generation is
+        live, the document is a DIFFERENT commit's — and the poll must exhaust and
+        red rather than print "deploy complete".
+        """
+        body = _deploy_step("Poll deploy completion").get("run") or ""
+        stale = dict(self.POLL_CONTRACT)
+        stale["https://premiselabs.co/tortoise"] = ("200", "-", "stale-sha")
+        (tmp_path / "stale").mkdir()
+        rc, out, _env_text, probes = self._run_step(
+            body, stale, tmp_path / "stale")
+        assert rc != 0, (
+            "driving the committed poll with the generation live but the served "
+            "document carrying ANOTHER commit's deploy-sha exited 0 — the poll "
+            "certified a deploy of a commit that was not served (#14965): "
+            f"out={out[-400:]!r}")
+        assert "::error::" in out and "does NOT carry THIS commit" in out, (
+            "the stale-commit exhaustion did not say the document carries ANOTHER "
+            "commit — the direction of the message is what makes a red "
+            f"diagnosable: out={out[-400:]!r}")
+        assert len(probes) == 4 * 20, (
+            f"the stale-commit poll issued {len(probes)} probes, not 4 x 20 = 80: "
+            "it must keep waiting for its own upload, not stop early")
+        assert "deploy complete" not in out, (
+            "the stale-commit poll printed 'deploy complete' before it red: "
+            f"out={out[-400:]!r}")
+        # ⛔ THE ROUTING HALF IS REPORTED AS OBSERVED (review round 5, measured).
+        # This row is generation-live-and-this-commit-not, so `/docs` was 301 and
+        # `/privacy` 200 on the very line that used to end `(the routing contract)`
+        # — the message blamed the half it had just seen satisfied. Both halves are
+        # now interpolated decisions.
+        assert "the routing contract is live" in out, (
+            "the stale-commit exhaustion did not report the routing half as LIVE "
+            "even though `/docs` was 301 and `/privacy` 200 on the same line — the "
+            f"message asserted a half it did not observe: out={out[-400:]!r}")
+        assert "(the routing contract)" not in out, (
+            "the stale-commit exhaustion still prints the fixed `(the routing "
+            "contract)` parenthetical, which names the routing half as the miss "
+            f"on this exact row (review round 5): out={out[-400:]!r}")
+
+    def test_the_poll_reds_when_the_product_document_is_unreadable(
+        self, tmp_path: Path,
+    ) -> None:
+        """The `D` arm's own gate: a `/tortoise` that answers non-200 is not accepted.
+
+        What this pins is `[ "$D" = "200" ]` — the status gate on the
+        commit-scoped read. Removing it while keeping the grep is a measured false
+        PASS (`rc=0`, "deploy complete" on a `/tortoise` 503).
+
+        ⛔ SCOPE, corrected by review round 3 from a FALSE version of this very
+        docstring: the status gate does NOT protect against a stale `$SHA_BODY`.
+        Measured — a response whose headers arrive and whose body never does makes
+        curl exit 18 while `%{http_code}` is `200`, and curl leaves an `-o` file it
+        never wrote UNTOUCHED, so `D = "200"` and a grep reads the PREVIOUS
+        attempt's document. What protects is `rm -f "$SHA_BODY"` before the fetch
+        (pinned by `test_the_poll_removes_the_document_before_each_fetch`), which
+        turns that state into "no document" and fails closed. This arm's 503 is the
+        SIMPLER case: a status gate rejecting a document that WAS written.
+
+        The driven stub writes its body whenever `-o` names a file, so this row
+        does not reproduce the header-only-200 state; the seeded-file test does.
+        """
+        body = _deploy_step("Poll deploy completion").get("run") or ""
+        unreadable = dict(self.POLL_CONTRACT)
+        unreadable["https://premiselabs.co/tortoise"] = ("503", "-", "sha")
+        (tmp_path / "unreadable").mkdir()
+        rc, out, _env_text, _probes = self._run_step(
+            body, unreadable, tmp_path / "unreadable")
+        assert rc != 0, (
+            "a `/tortoise` answering 503 was certified as this commit's deploy: "
+            f"out={out[-400:]!r}")
+        assert "::error::" in out
+        assert "could not be read" in out, (
+            "a non-200 `/tortoise` was reported as one of the two 'which half' "
+            "claims instead of 'could not be read' — measured round 2, the "
+            "two-state form printed `carries THIS commit, so the miss is the "
+            "routing contract above` on a line whose own `/docs` was 301: "
+            f"out={out[-400:]!r}")
+        assert "deploy complete" not in out
+
+    def test_the_poll_removes_the_document_before_each_fetch(
+        self, tmp_path: Path,
+    ) -> None:
+        """⛔ THE STALE-DOCUMENT STATE, driven (review round 3, measured P2).
+
+        `$SHA_BODY` is a FIXED path and curl does not truncate an `-o` file it
+        never wrote: a response whose HEADERS arrive and whose body never does
+        makes curl exit 18 while `%{http_code}` is `200`. So `[ "$D" = "200" ]`
+        passes and the grep reads the PREVIOUS attempt's document — a poll that
+        certifies a deploy on a response it never read. This test seeds exactly
+        that earlier document (this commit's marker) and then serves the
+        header-only 200: the poll must NOT certify.
+
+        The seeded file is planted where the step's own path points — the arm's
+        `$RUNNER_TEMP`, which this harness hands the body as `work/` inside its
+        sandbox — so this is the real state and not a metaphor. Without
+        `rm -f "$SHA_BODY"` the run certifies (rc=0); with it, the state is "no
+        document" and the poll exhausts.
+        """
+        body = _deploy_step("Poll deploy completion").get("run") or ""
+        stub = dict(self.POLL_CONTRACT)
+        # 200 status, no document written — the header-only response's effect.
+        stub["https://premiselabs.co/tortoise"] = ("200", "-", "no-body")
+        (tmp_path / "seeded").mkdir()
+        rc, out, _env_text, _probes = self._run_step(
+            body, stub, tmp_path / "seeded", seed_runner_temp={
+                # The document a PREVIOUS attempt left at the step's own path,
+                # carrying THIS commit's marker — so a grep that reads it
+                # certifies a deploy it never saw.
+                "deploy-sha-probe.html": (
+                    '<html><body data-page="product">stub'
+                    f'<!-- deploy-sha: {self.FIXTURE_SHA} --></body></html>'),
+            })
+        assert rc != 0, (
+            "the poll certified a deploy from the PREVIOUS attempt's document: a "
+            "200 whose body never arrived left the seeded `$SHA_BODY` in place and "
+            "`[ \"$D\" = \"200\" ]` passed, so the marker it read belongs to a "
+            f"different response. out={out[-400:]!r}")
+        assert "deploy complete" not in out, (
+            f"the poll printed 'deploy complete' from a document it never read: "
+            f"out={out[-400:]!r}")
+        # ⛔ AND IT SAYS IT COULD NOT READ IT (review round 5, measured): with the
+        # file removed, a chain keyed on the STATUS alone reported `does NOT carry
+        # THIS commit` about a document that never existed — a claim about an
+        # artifact nobody read, in the branch that exists to avoid exactly that.
+        assert "could not be read" in out, (
+            "the header-only-200 exhaustion reported a document that was never "
+            "read as one of the two 'which half' claims instead of 'could not be "
+            f"read' (review round 5, measured): out={out[-400:]!r}")
+        assert "does NOT carry THIS commit" not in out, (
+            "the header-only-200 exhaustion asserted the served document 'does NOT "
+            "carry THIS commit' — but no document was ever received, so that "
+            f"sentence is a claim about an artifact nobody read: out={out[-400:]!r}")
 
 
 # Bash is tokenised, not searched: `ex"it" 0`, `e\xit 0`, `{ exit 0; }` and

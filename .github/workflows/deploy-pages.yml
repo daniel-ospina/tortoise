@@ -218,6 +218,103 @@ jobs:
             || { echo '::error::_redirects did not survive staging — the redirect contract is gone (#3620)'; exit 1; }
           test -f "$STAGE/_headers" \
             || { echo '::error::_headers did not survive staging — the security-header contract is gone (#3620)'; exit 1; }
+          # ── #14965: the per-COMMIT marker the `verify-legal` poll waits on ──
+          # The poll's host contract is GENERATION-level: every deployment since
+          # #12031 answers `/docs` 301 and `/privacy` 200 identically, so a slow
+          # upload let the suite be graded against the PREVIOUS deployment while
+          # the job printed "deploy complete". This marker is what makes that
+          # wait COMMIT-scoped: it carries this commit's sha inside the uploaded
+          # product document, so the live page states WHICH upload is being
+          # served and a previous deployment cannot carry it.
+          # ⛔ THE BYTE-EQUALITY MEASUREMENT BELOW PREDATES THIS MARKER (stated,
+          # not claimed away): it was taken on a document that ENDED at `</html>`,
+          # i.e. before any inserted content existed. In-repo evidence still covers
+          # the transform that made `privacy.html` unusable (Cloudflare email
+          # obfuscation needs a `mailto:`, and this file has none) and the rewrite
+          # returns `res.body` untransformed (`functions/_middleware.ts`); what is
+          # NOT measurable from here is a zone-level transform that strips comments
+          # or re-serialises the body. Such a transform is a PERMANENT RED on every
+          # deploy (the poll never finds its marker), never a silent pass, and the
+          # first post-merge run's `re-deploy` verification is what confirms it.
+          # The marker sits INSIDE `</body>` precisely so the cheapest such
+          # transform cannot drop it — if one still does, move the marker, never
+          # weaken the poll.
+          # ⛔ `/tortoise` is served from THIS file by the rewrite in
+          # `functions/_middleware.ts:630`, and the SERVED bytes are this file
+          # VERBATIM — measured 2026-12-03 BEFORE this marker existed (43,517
+          # bytes served, 43,517 in the tree, `diff` empty). ⛔ The served size
+          # grows by exactly this one comment once the marker lands, so re-running
+          # that comparison afterwards is SUPPOSED to differ; what must stay true
+          # is that the document is not transformed on the way out (no escaping,
+          # no trailing-content trim), which the `re-deploy` verification of the
+          # first post-merge run is what confirms.
+          # `privacy.html` is NOT a candidate for this: Cloudflare's email
+          # obfuscation rewrites its mailto links on the way out (measured, same
+          # day), so its served bytes are not the uploaded bytes.
+          # ⛔ An HTML COMMENT, not a new top-level file: the staged upload set is
+          # EXACTLY `tracked(website/) − classified-excluded` and
+          # `tests/test_pages_bindings.py` fails closed on any file ADDED to the
+          # stage (#3620). A generated file would red that guard, and widening it
+          # for this one is a far larger change than a comment.
+          # A missing GITHUB_SHA must fail HERE, not leave the poll waiting 10
+          # minutes for a marker no deployment can carry — hence `:?` inside the
+          # marker itself, the same expression the poll compares against.
+          test -s "$STAGE/product.html" \
+            || { echo "::error::$STAGE/product.html is missing — /tortoise is served from it by the middleware rewrite, and the #14965 commit marker goes into that document"; exit 1; }
+          DEPLOY_SHA_MARKER="<!-- deploy-sha: ${GITHUB_SHA:?GITHUB_SHA is set by the runner and is the commit-scoped signal #14965 needs — refusing to write an empty marker} -->"
+          # ⛔ INSERTED **INSIDE** THE DOCUMENT, immediately before its closing
+          # `</body>` — never appended after `</html>` (review round 5, measured).
+          # The served bytes are the uploaded bytes, so a marker after the closing
+          # `</html>` IS served today; but it is the first thing a re-serialising
+          # or trailing-content-trimming transform drops, and losing the marker
+          # reds EVERY deploy rather than passing silently. `</body>` is located
+          # by its LAST occurrence — correct for a document whose only `</body>` is
+          # the real one, which `website/product.html` is (measured: exactly one).
+          # It is NOT correct for a document that mentions the literal in prose
+          # AFTER the real close, so the anchor is CHECKED against the document's
+          # own end rather than trusted — see the `HTML_AT` guard below.
+          # ⛔ BYTE-OFFSET, NOT LINE-GRANULAR (review round 6, measured). This
+          # used to be an `awk` line table that emitted the marker at the START
+          # of the `</body>` line, so a SINGLE-LINE document put the marker at
+          # offset 0 — before `<!doctype html>`, i.e. outside the document, while
+          # every pin stayed green. The offset now comes from `grep -b` on the
+          # LAST `</body>`, and the file is split at that byte, so the marker's
+          # position is exact whatever the document's formatting is. A document
+          # with no `</body>` fails HERE rather than uploading something no poll
+          # can certify.
+          BODY_AT=$(grep -bo '</body>' "$STAGE/product.html" | tail -n 1 | cut -d: -f1 || true)
+          if [ -z "$BODY_AT" ]; then
+            echo "::error::the #14965 deploy-sha marker could not be inserted — $STAGE/product.html has no readable </body>, so the marker would land outside the document, where a transform drops it and the poll waits for a marker no upload carries"; exit 1
+          fi
+          # ⛔ AND THE ANCHOR MUST BE INSIDE THE DOCUMENT (review round 8, measured).
+          # The block above used to say a prose `</body>` AFTER the real close made
+          # "every deploy red, that direction is loud, not silent". Measured: it is
+          # neither. With one prose `</body>` after `</html>` the marker landed at
+          # byte 96, past the closing `</html>` at byte 78, the check below found it,
+          # the poll found it, and the deploy was GREEN — with the marker in exactly
+          # the position a re-serialising or trailing-content-trimming transform
+          # drops first. Locating the anchor by its LAST occurrence is still right
+          # for a well-formed document; what was missing is the assertion that the
+          # LAST `</body>` precedes the LAST `</html>`. Refuse rather than trust.
+          # ⛔ LIMIT, STATED (#14965 review round 10, latent): this bounds the anchor
+          # against the document's CLOSE, not against embedded script source, so a
+          # page carrying `<body>…</body><script>s="</body>"</script></html>` would
+          # get the marker inside that string. `website/product.html` has exactly
+          # one `</body>` (measured), so it is latent rather than live; the cheap
+          # text-level guard cannot tell markup from a JS literal, and pretending
+          # otherwise here is what this PR keeps having to undo.
+          HTML_AT=$(grep -bo '</html>' "$STAGE/product.html" | tail -n 1 | cut -d: -f1 || true)
+          if [ -n "$HTML_AT" ] && [ "$BODY_AT" -gt "$HTML_AT" ]; then
+            echo "::error::the #14965 deploy-sha marker would land OUTSIDE $STAGE/product.html — its last </body> is at byte $BODY_AT, after the last </html> at byte $HTML_AT, so the marker would sit past the document close where a transform drops it; fix the document or its anchor"; exit 1
+          fi
+          {
+            head -c "$BODY_AT" "$STAGE/product.html"
+            printf '%s' "$DEPLOY_SHA_MARKER"
+            tail -c "+$((BODY_AT + 1))" "$STAGE/product.html"
+          } > "$STAGE/product.html.tmp"
+          mv "$STAGE/product.html.tmp" "$STAGE/product.html"
+          grep -qF "$DEPLOY_SHA_MARKER" "$STAGE/product.html" \
+            || { echo "::error::the #14965 deploy-sha marker did not land in $STAGE/product.html — the poll below waits for it, so this upload would never be certified and every deploy would time out"; exit 1; }
           # wrangler resolves `functions/` against the PROCESS CWD, not against
           # the directory argument, so the cwd must be the upload root. Without
           # this `cd`, wrangler looks for `<repo root>/functions` (absent), omits
@@ -1506,13 +1603,31 @@ jobs:
       # site. `/privacy` stays asserted because the legal pages are the job's
       # subject.
       #
-      # RESIDUAL, STATED (#14965): this identifies the live deployment
-      # GENERATION, not this commit. Every deployment since #12031 answers `/docs`
-      # and `/privacy` identically, so a slow upload can still be graded as the
-      # previous deployment by the suite below — the pre-change gate had the same
-      # scope, and a commit-scoped wait needs a signal the deployment itself
-      # exposes (its deployment URL / build sha), which this job does not capture.
-      # Do not read this poll as proof that THIS commit landed.
+      # ⛔ WHAT THIS POLL PROVES, precisely (#14965 closed it): the wait is now
+      # COMMIT-scoped, not generation-scoped. Two independent halves, and the
+      # step certifies a deploy only when BOTH hold:
+      #   (a) the served `/docs` + `/privacy` answer the post-#12031 GENERATION
+      #       (this is the routing contract those two paths can assert, and it is
+      #       still the only thing they prove — every deployment of this
+      #       generation answers them identically), AND
+      #   (b) the served product document carries THIS commit's `deploy-sha`
+      #       marker, written into the staged upload by the deploy step above.
+      # (b) is what a slow upload cannot fake: the previous deployment's document
+      # carries the PREVIOUS sha, so the poll keeps retrying until this commit's
+      # upload is the one being served, and reds rather than certifying the
+      # previous deployment. The precondition is that `/tortoise` serves the
+      # uploaded document VERBATIM — measured 2026-12-03 before the marker existed
+      # (43,517 bytes served, 43,517 in the tree, `diff` empty); the served size
+      # grows by that one comment once the marker lands, so a later `diff` is
+      # expected to differ. ⛔ If a future change makes the page
+      # transform on the way out (Cloudflare email obfuscation already does that
+      # to `privacy.html`), the marker and this paragraph are what must be
+      # revisited together — a marker that stops surviving is a false RED on
+      # every deploy, not a silent pass.
+      # Residual, stated and NOT claimed: the marker proves the product document
+      # is this commit's upload; it does not hash every other asset in the
+      # deployment, and (a) is still generation-level by nature. The step's own
+      # exhaustion message says which half missed.
       #
       # The tortoise half is asserted exactly (one hop, the exact Location) but
       # WARN-only — a stale subdomain must never red this job (the suite's own
@@ -1523,25 +1638,136 @@ jobs:
       # transfer cannot hold the retry loop. ⛔ An earlier version of this
       # sentence credited `--max-time` with suppressing the abort — it bounds
       # the clock, it does not change an exit status.
-      - name: Poll deploy completion (company /docs 301 + /privacy 200 → tortoise 301)
+      - name: Poll deploy completion (this commit's deploy + company /docs 301 + /privacy 200)
         run: |
           MAX_ATTEMPTS=20
+          # ⛔ #14965: WAIT FOR THIS COMMIT, not for the middleware generation.
+          # The deploy step writes `<!-- deploy-sha: $GITHUB_SHA -->` into the
+          # staged product document, and `/tortoise` serves that document
+          # verbatim (measured 2026-12-03: served bytes == uploaded bytes, no
+          # transform) — so the marker's presence identifies WHICH COMMIT the
+          # deployment serves. A previous deployment of a DIFFERENT commit carries
+          # the previous sha and can never satisfy this, which is exactly the hole
+          # this closes: before it, every deployment since #12031 answered the
+          # `/docs` + `/privacy` contract identically and a slow upload was
+          # certified as this commit.
+          # ⛔ THE SUBJECT IS THE COMMIT, NOT THIS RUN'S UPLOAD (review round 6): a
+          # re-deploy of a commit that is ALREADY live (a re-run of failed jobs, or
+          # a dispatch at the current `main`) finds its own sha already served and
+          # certifies at attempt 1. That is correct rather than a false pass — the
+          # staged bytes are a function of the commit (`rsync -a website/` +
+          # `functions/` + `config/wrangler-version`), so that deployment is
+          # content-identical — and no message here claims this run uploaded it.
+          # `:?` and not a bare `$GITHUB_SHA`: an empty marker would make
+          # `grep -qF "<!-- deploy-sha:  -->"` the test, i.e. a check that can
+          # pass on the wrong artefact.
+          DEPLOY_SHA_MARKER="<!-- deploy-sha: ${GITHUB_SHA:?GITHUB_SHA is set by the runner — it is the commit-scoped signal #14965 waits on} -->"
+          SHA_BODY="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/deploy-sha-probe.html"
           for i in $(seq 1 $MAX_ATTEMPTS); do
             C=$(curl -s --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' https://premiselabs.co/docs || true)
             P=$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' https://premiselabs.co/privacy || true)
             T=$(curl -s --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' https://tortoise.premiselabs.co/privacy || true)
-            if [ "$C" = "301 https://premiselabs.co/tortoise/docs" ] && [ "$P" = "200" ]; then
-              if [ "$T" != "301 https://premiselabs.co/privacy" ]; then
-                echo "::warning::company hop live, but the tortoise host answered '$T' (expected '301 https://premiselabs.co/privacy'; stale DNS?) — deploy considered complete, verify manually"
+            # The product document is read into a FILE and grepped there, and NOT
+            # piped straight into `grep`: the file is the SUBJECT of the decision
+            # below, so it is something `rm -f` can invalidate between attempts.
+            # ⛔ NOT because of a SIGPIPE/`pipefail` status — this job runs
+            # `/usr/bin/bash -e` with NO `pipefail` (measured, `shell: /usr/bin/bash
+            # -e {0}` on this job's own steps), so a `grep -q` over a pipe exits at
+            # its first match and the pipeline reports 0. Review round 5 measured
+            # this comment citing a 141 that cannot occur here; the reason the file
+            # exists is the one two lines down.
+            # ⛔ REMOVE THE FILE FIRST (review round 3, measured): a response whose
+            # HEADERS arrive and whose body never does makes curl exit 18 while
+            # `%{http_code}` is `200`, and curl leaves an `-o` file it never wrote
+            # UNTOUCHED — so `[ "$D" = "200" ]` is true and the grep would read
+            # the PREVIOUS attempt's document. Removing the file makes that state
+            # indistinguishable from "no document", which fails closed.
+            rm -f "$SHA_BODY"
+            # ⛔ CURL'S OWN EXIT IS PART OF THE DECISION (review round 7, measured):
+            # `|| true` threw away the ONLY signal that separates "read to the end,
+            # marker absent" from "read 60 of 393 bytes and the transfer died".
+            # A server that announces `Content-Length: 393` and delivers 60 bytes
+            # makes curl exit 18 with `%{http_code}=200`, and `--max-time` expiry
+            # makes it 28 — both left `does NOT carry THIS commit`, a conclusion
+            # about a document only PARTLY read. Diagnostic-only (the marker sits
+            # at the document's end, so truncation can only fail to find it — never
+            # a false PASS), and exactly the class this issue is about.
+            SHA_RC=0
+            D=$(curl -s --max-time 20 -o "$SHA_BODY" -w '%{http_code}' https://premiselabs.co/tortoise) || SHA_RC=$?
+            # ⛔ ONE DECISION, ONE PLACE (review round 2, measured). The commit
+            # state is computed HERE and both the acceptance and the exhaustion
+            # message read it, so the message cannot invert its direction and
+            # cannot name a half it did not observe. `[ "$D" = "200" ]` is part
+            # of the DECISION, not of the message: a `503` whose stale `$SHA_BODY`
+            # still holds this commit's marker is neither "this commit is served"
+            # nor "the routing contract is wrong", and the two-state form printed
+            # exactly that contradiction (`/docs` 301 + `/privacy` 200 on the same
+            # line, `carries THIS commit, so the miss is the routing contract`).
+            # ⛔ `[ -s "$SHA_BODY" ]` IS PART OF THE DECISION (review round 5,
+            # measured): the `rm -f` above makes the header-only-200 state leave NO
+            # file at all, and a chain keyed on the status alone then reported
+            # `does NOT carry THIS commit` about a document that was never read —
+            # the same "names a half it did not observe" defect this issue is about,
+            # in the third branch. A document that is absent or empty could not be
+            # read, and says so.
+            if [ "$SHA_RC" -eq 0 ] && [ "$D" = "200" ] && [ -s "$SHA_BODY" ]; then
+              if grep -qF "$DEPLOY_SHA_MARKER" "$SHA_BODY"; then
+                SHA_STATE="carries THIS commit"
+              else
+                SHA_STATE="does NOT carry THIS commit"
               fi
-              echo "deploy complete — premiselabs.co/docs '$C' and /privacy 200 (attempt $i); tortoise:${T:-unreachable}"
-              break
+            else
+              SHA_STATE="could not be read ('$D', curl $SHA_RC)"
+            fi
+            # ⛔ AND THE ROUTING HALF IS READ THE SAME WAY (review round 5,
+            # measured). `(the routing contract)` was a fixed parenthetical, so the
+            # exhaustion line below called the routing half out on a line whose own
+            # `/docs` was 301 and `/privacy` 200 — exactly round 2's inversion,
+            # re-spelled on the other half. One decision, one place, for BOTH halves:
+            # the message interpolates a state, it never states a conclusion.
+            if [ "$C" = "301 https://premiselabs.co/tortoise/docs" ] && [ "$P" = "200" ]; then
+              ROUTE_STATE="so the routing contract is live"
+            else
+              ROUTE_STATE="so the ROUTING contract is the half that missed"
+            fi
+            # ⛔ The acceptance READS `$ROUTE_STATE` rather than re-comparing `$C`
+            # and `$P`: one decision, one place, so the gate and the message above
+            # cannot disagree — and the raw compare appears EXACTLY ONCE, which is
+            # what keeps the reachability pin's anchor unambiguous
+            # (`test_the_poll_cannot_be_exited_before_it_polls`: "expected exactly
+            # one code line anchored by …", measured round 5 — a second copy red it).
+            if [ "$ROUTE_STATE" = "so the routing contract is live" ]; then
+              if [ "$SHA_STATE" = "carries THIS commit" ]; then
+                if [ "$T" != "301 https://premiselabs.co/privacy" ]; then
+                  echo "::warning::company hop live, but the tortoise host answered '$T' (expected '301 https://premiselabs.co/privacy'; stale DNS?) — deploy considered complete, verify manually"
+                fi
+                echo "deploy complete — THIS commit's deploy-sha is live on premiselabs.co/tortoise (attempt $i), company /docs '$C' + /privacy 200; tortoise:${T:-unreachable}"
+                break
+              fi
+              # Generation live, THIS commit not PROVEN: report the state and fall
+              # through to the retry tail below — one sleep per attempt, never
+              # two, and no `continue` (the loop has exactly one exit path).
+              # ⛔ NO CONCLUSION, ONLY THE STATE (review round 6, measured). This
+              # line used to read `generation live but this commit is not yet
+              # served — … $SHA_STATE`, so on a `/tortoise` 503 it printed
+              # "… is not yet served — /tortoise '503' could not be read": it called
+              # the commit half the miss on a document nobody had read, the same
+              # defect the exhaustion line above was fixed for, one line away. It
+              # was also the ONE poll line with no pin — replacing it with a fixed
+              # false claim left `pytest -k poll` at 6 passed.
+              echo "attempt $i/$MAX_ATTEMPTS: routing live, commit half — /tortoise '$D' $SHA_STATE"
             fi
             if [ "$i" -eq "$MAX_ATTEMPTS" ]; then
-              echo "::error::deploy did not complete after $MAX_ATTEMPTS attempts (~$((MAX_ATTEMPTS * 30 / 60)) min) — company:/docs '$C', company:/privacy '$P'"
+              # ⛔ BOTH HALVES ARE READ, NEITHER IS ASSERTED: `$ROUTE_STATE` and
+              # `$SHA_STATE` are decided above from the observed values only, and
+              # this line interpolates them beside the raw evidence, so the message
+              # cannot contradict its own line and each direction has ONE source.
+              # Its exact shape is pinned (`test_the_poll_waits_on_THIS_commits_marker_not_the_generation`):
+              # any named half other than these two variables reds.
+              echo "::error::deploy did not complete after $MAX_ATTEMPTS attempts (~$((MAX_ATTEMPTS * 30 / 60)) min) — company:/docs '$C', company:/privacy '$P' $ROUTE_STATE, /tortoise '$D' $SHA_STATE"
               exit 1
             fi
-            echo "attempt $i/$MAX_ATTEMPTS: company:/docs '$C' company:/privacy '$P' tortoise:'$T', retrying in 30s..."
+            echo "attempt $i/$MAX_ATTEMPTS: company:/docs '$C' company:/privacy '$P' tortoise:'$T' deploy-sha-probe:'$D', retrying in 30s..."
             sleep 30
           done
 
