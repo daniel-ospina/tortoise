@@ -49,6 +49,7 @@ Exit codes: 0 measured · 2 usage · 3 could not measure (not a verdict).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 from datetime import UTC, datetime, timedelta
@@ -98,7 +99,7 @@ class FakeRecord:
     def drop(self, label: str, key: str) -> None:
         self.rows.pop((label, key), None)
 
-    def cursor(self) -> "FakeRecord":
+    def cursor(self) -> FakeRecord:
         return self
 
     def execute(self, sql: str, params: tuple = ()) -> None:
@@ -546,7 +547,7 @@ def stage_e_signal(folded: Any, *, tmpdir: Path | None = None) -> dict[str, Any]
     from tortoise import usage_signal
 
     served_rows: dict[str, list[dict[str, Any]]] = {}
-    for (tenant, label, key), row in folded.rows.items():
+    for (_tenant, label, key), row in folded.rows.items():
         if (row.read_count or 0) > 0:
             served_rows.setdefault(label, []).append({"id": key})
     with tempfile.TemporaryDirectory(dir=str(tmpdir) if tmpdir else None) as td:
@@ -620,10 +621,9 @@ def main(argv: list[str] | None = None) -> int:
 
     proj = FalkorProjection(host=args.host, port=args.port,
                             password=args.password, graph_name=args.graph)
-    try:
+    # An absent graph is fine: the fixture rebuilds it below.
+    with contextlib.suppress(Exception):
         proj.db.execute_command("GRAPH.DELETE", args.graph)
-    except Exception:
-        pass  # absent is fine
     proj = FalkorProjection(host=args.host, port=args.port,
                             password=args.password, graph_name=args.graph,
                             skip_health_check=True)
@@ -632,7 +632,7 @@ def main(argv: list[str] | None = None) -> int:
     record = FakeRecord(args.org, args.graph_id)
     folded = ledger_fold(points=args.points, hubs=args.hubs,
                          sources=args.sources)
-    for (tenant, label, key) in list(folded.rows):
+    for (_tenant, label, key) in list(folded.rows):
         if label == "Source":
             record.put("Source", key)
         elif label == "Object":
