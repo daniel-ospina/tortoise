@@ -794,12 +794,17 @@ def test_the_relabel_re_spaces_in_LIST_order_not_array_order():
     """R4: WHAT the relabel writes — the property a call count cannot see.
 
     `_relabel_tags` must walk `nxt` from `head`, not the tag array's own order.
-    After placements the two orders DIVERGE, and an array-order relabel keeps
-    every other pin in this file green (measured: the array-order mutant passes
-    all 23 cases, because on the 200-row fan-in pages the permutation is close
-    to identity) while leaving a replaced row ABOVE its own successor on a page
-    where it is not. So the property is pinned directly, on a fixture whose list
-    order is deliberately not its array order.
+    After placements the two orders DIVERGE, and an array-order relabel leaves a
+    replaced row ABOVE its own successor on a page where they diverge enough —
+    while being invisible to every order assertion when they are close.
+
+    ⛔ Measured states, kept apart on purpose: BEFORE this round's two additions
+    the array-order mutant passed every pin (all 23 cases, the mid-page fan-in
+    permutation being close to identity: 0 duplicate keys there). At THIS head
+    the mutant reds **2** — this pin and the fan-in key pin's hub-LAST arm
+    (62 duplicate keys of 200). So this pin is not the only detector, but it is
+    the only one that names array-vs-list order directly, and the only one that
+    still reds on a fixture where the permutation is nearly identity.
     """
     tag = [0, 0, 0, 0]
     nxt = [3, -1, 0, 1]                     # list order: 2 -> 0 -> 3 -> 1
