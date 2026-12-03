@@ -187,7 +187,7 @@ class FakeGraph:
     # The two statements `_resolver` and `_delete_nodes` issue, nothing else.
     def query(self, statement: str, params: dict) -> object:
         class _R:
-            result_set: list[list[object]] = []
+            result_set = []  # noqa: RUF012 — a throwaway fake, not a real class
 
         if "DETACH DELETE" in statement:
             removed = 0
@@ -462,7 +462,7 @@ class _StrictGraph:
 
     def query(self, statement: str, params: dict) -> object:
         class _R:
-            result_set: list[list[object]] = []
+            result_set = []  # noqa: RUF012 — a throwaway fake, not a real class
 
         self.statements.append(statement)
         if "DETACH DELETE" in statement:
@@ -697,3 +697,44 @@ def test_a_peer_delete_inside_the_window_is_not_counted_as_ours():
     # ⚠️ WHICH node is not knowable — the engine returns a count, not a set — so the
     # report names the count it can prove and flags the batch as unverified.
     assert outcome.delete_unverified is True
+
+
+def test_the_record_probe_is_asked_for_the_GRAPH_label_not_the_family():
+    """P2 — a probe keyed on `candidate.population` must see `Point`, not `point`.
+
+    `population` is the one label-carrying field a `record_probe` receives, and the
+    natural probe maps it to the record's own label. Fed the lowercased FAMILY it
+    answered `False` for every candidate, so eviction deleted nothing and the
+    report blamed the pass bound — fail-closed, and invisible.
+    """
+    graph = FakeGraph(["cold"])
+    folded = _fold({("Point", "cold"): (None, 8.0)})
+    seen: list[str] = []
+
+    def probe(candidate: Candidate) -> bool:
+        seen.append(candidate.population)
+        return candidate.population == "Point"  # the record's real label
+
+    report = make_room(graph, target_mb=0.0, measure=graph.reading,
+                       record_probe=probe, folded=folded, now=NOW,
+                       dry_run=False)
+    assert seen and set(seen) == {"Point"}, seen
+    assert report.removed == 1, report.as_dict()
+
+
+def test_an_all_pinned_batch_does_not_claim_a_reader_leased_it():
+    """P2 — the all-held reason names the causes that are PRESENT."""
+    from tortoise.cache_evictor import evict_selected
+
+    graph = FakeGraph(["a", "b"])
+    outcome = evict_selected(
+        graph,
+        [Candidate(node_id=1, key="a", population="Point"),
+         Candidate(node_id=2, key="b", population="Point")],
+        record_probe=_probe_servable({"a", "b"}),
+        pinned=lambda c: True,
+        dry_run=False,
+    )
+    assert outcome.verdict == "HELD"
+    assert "pinned" in outcome.reason
+    assert "leased" not in outcome.reason, outcome.reason
