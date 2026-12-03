@@ -29968,8 +29968,11 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
                     "work it wraps kills that step on a healthy run, and a killed STEP fails its job "
                     "(RED — the non-red `cancelled` is the JOB cap's polarity, not a step's: `:29640`, "
                     "`deploy-pages.yml:77`), so the cost is a false RED on a healthy deploy. The steps "
-                    "after it are NOT lost either: the `Post-deploy` gates carry `if: always()` "
-                    "(`deploy-pages.yml:636`, `:759`, `:893`) and still run. (#15106 review round 4: "
+                    "after it are NOT lost either: THREE of the four `Post-deploy` gates carry "
+                    "`if: always()` (`deploy-pages.yml:636`, `:759`, `:893`) and still run. The "
+                    "fourth, the sign-in probe at `:468`, carries NO `if:` and IS skipped once the "
+                    "job has failed — so the sentence above it would have overstated by exactly that "
+                    "gate (#15106 review round 8, P2). (#15106 review round 4: "
                     "an earlier revision said this step concluded `cancelled` and silenced every step "
                     "after it — both halves were the inverse of what the workflow records)")
                 if not uses:
@@ -30299,6 +30302,16 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
         "a claim a reader can check against the same file" class this PR exists to fix.) Closing the
         limit, if a same-path pair is ever added, needs STATEMENT-level matching rather than
         line-level.
+
+        ⛔⛔ AND A THIRD DECLARED LIMIT, measured (#15106 review round 8, P2): a GUARD whose bound
+        is not `attempts - 1` is still charged `attempts - 1`. The scan treats any `-lt`/`-ne` guard
+        as "skipped on the final attempt", which is only true when the bound EQUALS the loop count.
+        Measured: `[ "$i" -lt 21 ]` inside `seq 1 20` returns **570s** while the shell runs all 20
+        sleeps (600s — `bash -c 'n=0; for i in $(seq 1 20); do [ "$i" -lt 21 ] && sleep 0.01; done'`
+        takes every iteration) — a 30s UNDER-report, the direction this number must not err in. It
+        is LATENT, not live: `deploy-pages.yml` guards with `-lt` only against its own loop bound
+        (measured). It cannot be closed from the guard alone — the line does not say how many
+        iterations run — so it is stated rather than chased, like the two above.
         """
         code = cls._strip_trailing_comments(code)
         # A continuation is a trailing backslash + newline. The `\r?` is BELT-AND-BRACES, and the

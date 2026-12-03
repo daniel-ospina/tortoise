@@ -2193,7 +2193,19 @@ def test_the_retry_budget_fits_inside_the_job_cap() -> None:
     timeouts = [int(t) for t in re.findall(r"--timeout\s+(\d+)", run)]
     # The KILL grace is part of every install's worst case, not decoration (#15106 review
     # round 7): `timeout` sends the signal at the deadline and only KILLS at deadline + N.
-    kill_afters = [int(k) for k in re.findall(r"^\s*kill_after=(\d+)", run, re.M)]
+    # ⛔ EVERY EQUIVALENT SPELLING (#15106 review round 8, P2): the grace is either an
+    # assignment or inline on the `timeout` call, and `--kill-after=$v` / a literal are both
+    # the same shell. Parsing only `kill_after=<digits>` made a shell-identical rewrite RED
+    # with a message claiming the flag was ABSENT.
+    # The set is DISTINCT values: the grace legitimately appears twice (the assignment and
+    # the `timeout` call), so "exactly one" must mean one VALUE, not one occurrence — and a
+    # disagreement between the two is a real defect worth reddening.
+    kill_afters = sorted(
+        {
+            int(a or b)
+            for a, b in re.findall(r"(?m)^\s*kill_after=(\d+)|--kill-after=(\d+)\b", run)
+        }
+    )
     # The `uninstall-no-record-file` arm is a further install with the same budget.
     fallbacks = len(re.findall(r"^\s*pip_install --ignore-installed", run, re.M))
 
@@ -2204,7 +2216,8 @@ def test_the_retry_budget_fits_inside_the_job_cap() -> None:
         "before `cat \"$log\"` — the fail-closed path becomes unreachable"
     )
     deadline = re.search(
-        r'timeout\s+--signal=TERM\s+--kill-after="\$kill_after"\s+"\$attempt_budget"\s+pip\s+install',
+        r'timeout\s+--signal=TERM\s+--kill-after=(?:"\$kill_after"|\$kill_after|\d+)\s+'
+        r'(?:"\$attempt_budget"|\d+)\s+pip\s+install',
         run,
     )
     assert deadline, (
@@ -2238,8 +2251,12 @@ def test_the_retry_budget_fits_inside_the_job_cap() -> None:
         "budget): kill_after=0 -> rc=124 after 25 s; kill_after=1 -> rc=137 after 3 s. The "
         f"arithmetic is a CEILING check and cannot see this: {kill_afters}"
     )
-    assert len(kill_afters) == 1, (
+    assert kill_afters, (
         f"the install's `--kill-after=<n>` grace is gone, so the deadline only SENDS a signal: {run[:400]}"
+    )
+    assert len(kill_afters) == 1, (
+        f"the `--kill-after` grace is declared inconsistently — one number, or the arithmetic below "
+        f"cannot be trusted: {kill_afters}"
     )
     assert fallbacks, (
         "the `--ignore-installed` fallback install is gone — if it was removed deliberately, drop "
