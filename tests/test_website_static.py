@@ -16336,10 +16336,17 @@ _FULLSCREEN_ISH_RE = re.compile(r":-?[\w-]*full-?screen", re.IGNORECASE)
 #: `:matches()`. §16.1 names `:is()` and `:where()` as the ONLY forgiving lists,
 #: and §4.2 permits `:matches()` merely as an OPTIONAL legacy alias `:is()`, so
 #: a frozenset meant to describe `§16.1` had no business listing it. The regex is
-#: DERIVED from the frozenset so the two cannot drift apart again. (Removing
-#: `matches` is behaviour-NEUTRAL today — a `:matches(` residue is already
-#: refused by `_has_only_fullscreen_state`, measured — so this fixes the
-#: OWNERSHIP, not a live credential.)
+#: DERIVED from the frozenset so the two cannot drift apart again — and that
+#: now covers BOTH arms, not one PAIR of them: `_FORGIVING_SELECTOR_FN_RE`
+#: (`_bang_is_fatal`'s side) and `_FORGIVING_SELECTOR_ARG_RE` (the CREDITING
+#: arm's side, `_has_only_fullscreen_state`) are both built from this frozenset.
+#: ⛔ REMOVING `matches` WAS NOT BEHAVIOUR-NEUTRAL (#15049 review 33, F1,
+#: MEASURED — this comment used to claim it was, and that was false). The
+#: crediting arm still hard-coded `:matches(` and, with a real hero tag, blanked
+#: `#video:matches(#video)` as a SATISFIED condition: CHROME builds no rule
+#: for `:matches()` (measured, `cssRules` empty), yet the reader credited
+#: `contain` over the live 64.8 % inline `cover` — a false PASS on the guard's
+#: own subject. Deriving the crediting regex too is what closes it.
 #: ⛔ AND THE ALIAS IS REAL, SO DO NOT CALL IT DEAD (#15049 review 32, P2).
 #: Measured: CHROME builds no rule for `:matches()`, but WebKit has shipped it as
 #: a legacy alias since Safari 9 (browser-compat-data `css/selectors/is`, and
@@ -17204,10 +17211,13 @@ def _has_only_fullscreen_state(selector: str, hero_tag: str = "") -> bool:
     # `:is()`/`:where()` survive only if their contents are a state spelling;
     # blank those, so `:is(:fullscreen, :-webkit-full-screen)` reads as clean.
     for pseudo in FULLSCREEN_PSEUDO_CLASSES:
-        if re.search(r":(?:is|where)\([^)]*" + re.escape(pseudo),
-                     selector, re.IGNORECASE):
-            stripped = _functional_pseudos_blanked(stripped,
-                                                   names=("is", "where"))
+        # DERIVED from the frozenset, not a third hand-maintained `(?:is|where)`:
+        # the name set in this arm and the one `_bang_is_fatal` consults must be
+        # the SAME set (#15049 review 33, F1).
+        if re.search(_FORGIVING_SELECTOR_FN_RE.pattern + r"[^)]*"
+                     + re.escape(pseudo), selector, re.IGNORECASE):
+            stripped = _functional_pseudos_blanked(
+                stripped, names=tuple(sorted(_FORGIVING_ARGUMENT_FNS)))
             break
     # `:is(#video)` / `:where(video)` name the hero itself — a satisfied
     # condition, so blank it exactly like a spelling (review 17, finding 2).
@@ -17217,7 +17227,7 @@ def _has_only_fullscreen_state(selector: str, hero_tag: str = "") -> bool:
             _call = stripped[_m.start():_paren_close(stripped, _open) + 1]
             if _names_hero_selector(_call):
                 stripped = _functional_pseudos_blanked(
-                    stripped, names=("is", "where", "matches"))
+                    stripped, names=tuple(sorted(_FORGIVING_ARGUMENT_FNS)))
                 break
     if "[" in stripped:
         # ⛔ AN ATTRIBUTE QUALIFIER IS A CONDITION ONLY WHEN THE HERO LACKS IT
@@ -17233,8 +17243,16 @@ def _has_only_fullscreen_state(selector: str, hero_tag: str = "") -> bool:
 
 #: One attribute selector, `[name]`, `[name=value]`, `[name~="value"]`, …
 _ATTRIBUTE_SELECTOR_RE = re.compile(r"\[[^\]]*\]")
-#: One `:is(...)` / `:where(...)` / `:matches(...)` call, arguments included.
-_FORGIVING_SELECTOR_ARG_RE = re.compile(r":(?:is|where|matches)\(", re.IGNORECASE)
+#: One FORGIVING call's NAME and opening paren — DERIVED from the frozenset,
+#: which is the ONE OWNER of that predicate (#15049 review 33, F1). This regex
+#: is on the CREDITING path (`_has_only_fullscreen_state`), where a hard-coded
+#: `matches` credited `#video:matches(#video):fullscreen` as `contain` on a
+#: real page although CHROME builds no rule for that spelling — the false PASS
+#: the frozenset's removal was supposed to fix and could not, because it left
+#: this copy behind. Deriving it means re-adding a name to the frozenset changes
+#: BOTH arms, which is what the pin in the tests asserts.
+_FORGIVING_SELECTOR_ARG_RE = re.compile(
+    _FORGIVING_SELECTOR_FN_RE.pattern, re.IGNORECASE)
 
 
 def _names_hero_selector(call: str) -> bool:
@@ -19363,13 +19381,31 @@ class TestHeroVideoFullscreenLetterboxes:
         # css-syntax-3 §4.3.9), so that over-blocked a correct page. Escaped
         # parens are not scopes at all, and the `:is()` member here still closes,
         # so the rule builds and must stay credited.
-        _escaped_paren = ("#video:is(:fullscreen!important, :fullscreen), "
-                          "[data-x=\\(] { object-fit: contain }")
-        assert _fullscreen_object_fit_declarations(_escaped_paren)[
-            ":fullscreen"] == ("contain", None), (
+        _escaped_paren = (
+            "<style>.video .frame video { object-fit: cover }\n"
+            "#video:is(:fullscreen!important, :fullscreen), "
+            "[data-x=\\(] { object-fit: contain }</style>"
+            "<video id=\"video\"></video>")
+        # ⛔ AND ASSERT THE WHOLE DICT (#15049 review 33, F2). The subscript this
+        # replaces raised a bare `KeyError` on the mutant it exists to report, so
+        # the diagnostic never printed. ⛔ AND NAME THE MUTANT HONESTLY: it is a
+        # TWO-SITE pair, not the single edit the old message implied ("a
+        # whole-prelude balance check REDs it" — no such check exists in this
+        # diff). Dropping the escape guard from `_matching_parens` alone leaves
+        # this green: the escaped `\(` sits in a SIBLING member, so the `:is(`
+        # scope enclosing the `!` still closes and the `-1` test never fires.
+        # Only escape-blind AND prelude-wide together move it. What the row
+        # records is the property that pair violates: a valid `[data-x=\\(]`
+        # member is not an unclosed scope, so it must not make the `!` fatal —
+        # and each spelling then answers as its own engine would.
+        assert _fullscreen_object_fit_declarations(_escaped_paren) == {
+            ":fullscreen": ("contain", None),
+            ":-webkit-full-screen": ("cover", None)}, (
             "an ESCAPED paren is not a scope, and this `:is()` member closes, so "
-            "the rule builds and letterboxes — a whole-prelude balance check "
-            "that COUNTS the escaped `\\(` REDs it — got "
+            "the rule builds and letterboxes `:fullscreen` (while an engine "
+            "knowing only `:-webkit-full-screen` falls back to the inline "
+            "`cover`) — a whole-prelude check that COUNTS the escaped `\\(` "
+            "REDs it, but dropping the escape guard ALONE does not — got "
             f"{_fullscreen_object_fit_declarations(_escaped_paren)}.")
         # ⛔ AND THE FORGIVING SET HAS ONE OWNER (#15049 review 31, P3): the
         # frozenset and the regex the crediting arms use are derived from each
@@ -19380,17 +19416,52 @@ class TestHeroVideoFullscreenLetterboxes:
         assert frozenset({"is", "where"}) == _FORGIVING_ARGUMENT_FNS, (
             "§16.1 names `:is()` and `:where()` as the ONLY forgiving lists — "
             f"got {sorted(_FORGIVING_ARGUMENT_FNS)}.")
-        # ⛔ AND A VERDICT PIN, not a forgivingness pin: `:matches()` is a real
-        # legacy alias on WebKit (§4.2, Safari 9+), which is why the frozenset
-        # stays at §16.1's two names instead of at "whatever parses". This row
-        # records that the READER refuses the spelling, whichever arm does it.
-        assert _fullscreen_object_fit_declarations(
-            "#video:matches(:fullscreen!important, :fullscreen) "
-            "{ object-fit: contain }") == {}, (
-            "a `:matches(…)` rule is refused by THIS READER (it IS live on "
-            "WebKit — see the note above), so this guard is blind to the "
-            "spelling — got "
-            f"{_fullscreen_object_fit_declarations('#video:matches(:fullscreen!important, :fullscreen) { object-fit: contain }')}.")
+        # ⛔ AND THE DERIVATION IS PINNED, NOT JUST THE SET (#15049 review 33,
+        # F1): the frozenset being right does not prove the REGEXES follow it —
+        # the crediting copy was left behind once already, and that copy credited
+        # a rule Chrome drops. Assert BOTH arms accept exactly the frozenset's
+        # names, so an obsolete alias (`:matches()`), an unrelated functional
+        # pseudo-class (`:not()`, `:has()`) or a stale hand-written literal can
+        # never be credited or forgiven by one arm alone.
+        for _fn in ("is", "where", "matches", "not", "has"):
+            _expected = _fn in _FORGIVING_ARGUMENT_FNS
+            assert bool(_FORGIVING_SELECTOR_FN_RE.search(f":{_fn}(")) == (
+                _expected), (
+                "`_FORGIVING_SELECTOR_FN_RE` must accept exactly the frozenset's "
+                f"names; `:{_fn}(` is {'in' if _expected else 'not in'} it.")
+            assert bool(_FORGIVING_SELECTOR_ARG_RE.search(f":{_fn}(")) == (
+                _expected), (
+                "`_FORGIVING_SELECTOR_ARG_RE` (the CREDITING arm) must be "
+                f"DERIVED from the frozenset; `:{_fn}(` is "
+                f"{'in' if _expected else 'not in'} it.")
+        # ⛔ AND THE REMOVAL IS A LIVE CREDENTIAL ON THE PAGE PATH — so this row
+        # DISCRIMINATES it (#15049 review 33, F1+F3). The row it replaces drove
+        # the `!` arm on bare text, and `_bang_is_fatal` refuses a `:matches(`
+        # `!` on its own, so re-adding `matches` to the frozenset moved NOTHING:
+        # a comment explaining why an assertion cannot fail is not coverage
+        # (Rule 3). The arm that mattered is the CREDITING one. With a real hero
+        # tag, `:matches(#video)` was blanked as a SATISFIED condition and this
+        # rule was credited `contain` for `:fullscreen` — while CHROME builds no
+        # rule for the spelling (measured: `cssRules` empty), so the inline
+        # 64.8% `cover` crop paints there. (The alias IS live on WebKit — see the
+        # note above — which is exactly why crediting it unconditionally is a
+        # false PASS on the engine that matters here.) The `!` arm still RETAINS
+        # the prelude (correct: the `!` arm is not the forgivingness decision),
+        # and the crediting arm now refuses it, so BOTH spellings report the
+        # `cover`. Re-adding `matches` to the frozenset re-reds THIS row, because
+        # both recognising regexes are derived from it.
+        _matches_on_a_page = (
+            "<style>.video .frame video { object-fit: cover }\n"
+            "#video:matches(#video):fullscreen "
+            "{ object-fit: contain }</style><video id=\"video\"></video>")
+        assert _fullscreen_object_fit_declarations(_matches_on_a_page) == {
+            ":fullscreen": ("cover", None),
+            ":-webkit-full-screen": ("cover", None)}, (
+            "`:matches()` is not a forgiving list (§16.1), so it must not be "
+            "blanked as a SATISFIED condition: a rule Chrome drops must not "
+            "certify the letterbox, and both spellings must report the inline "
+            f"`cover` — got "
+            f"{_fullscreen_object_fit_declarations(_matches_on_a_page)}.")
         # ⛔ AND THE ESCAPE SIDE — THE OPPOSITE DIRECTION, AND THE BUG A
         # BLANKET `"!" in prelude` SHIPPED (#15049 review 28, finding 1). An
         # ESCAPED `!` is a VALID ident code point (css-syntax-3 §4.3.7), so the
