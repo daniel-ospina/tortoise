@@ -3108,6 +3108,48 @@ class TestADisjunctionWithANonShareBranchIsAStatedLimit:
                           "instead.", "Sales takes 70% of the budget.") is None
 
 
+class TestTheSixteenthReviewRound:
+    """#14978 round-40 review — the two guards added one round earlier, each keyed wrongly.
+
+    Round 39 deduped a cross-unit restatement on GROUP-TOTAL equality, so one further demand
+    perturbed the total and the same fact was counted twice; and it armed the attribution
+    guard on the whole side, so distinct demands sharing a number collapsed."""
+
+    CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                         bound=20, unit="seat", capacity_by_unit={"seat": "person"})
+
+    def test_a_mapped_duplicate_is_dropped_by_ADJACENCY_not_by_group_equality(self) -> None:
+        """P1 — one extra demand made the restated fill a true 15 into a written `27 > 20`."""
+        assert check_pair("The vendor licence is 20 seats.",
+                          "The team needs 12 seats for 12 people, and the auditors need 3 people.",
+                          constraints=[self.CAP]) is None
+        assert check_pair("The vendor licence is 20 seats.",
+                          "The team needs 12 seats for 12 people.",
+                          constraints=[self.CAP]) is None
+        # ⛔ and the same construction OVER the ceiling still decides
+        assert check_pair("The vendor licence is 20 seats.",
+                          "The team needs 18 seats for 18 people, and the auditors need 3 people.",
+                          constraints=[self.CAP]) is not None
+
+    def test_the_attribution_marker_must_GOVERN_the_second_occurrence(self) -> None:
+        """P2 — `Management reports that …` armed the guard for two DISTINCT demands."""
+        assert check_pair("The vendor licence is 20 seats.",
+                          "Management reports that the team needs 12 seats, and the auditors "
+                          "need 12 seats.", constraints=[self.CAP]) is not None
+        assert check_pair("The vendor licence is 20 seats.",
+                          "The team needs 12 seats, and according to the CFO 12 seats are needed.",
+                          constraints=[self.CAP]) is None
+
+    def test_two_distinct_groups_in_both_units_add(self) -> None:
+        """Distinct subjects in the two mapped units are two demands, not one fact."""
+        assert check_pair("The vendor licence is 20 seats.",
+                          "The London office needs 12 seats and the Berlin office needs 12 people.",
+                          constraints=[self.CAP]) is not None
+        assert check_pair("The vendor licence is 20 seats.",
+                          "The London office needs 12 seats and the Berlin office needs 10 people.",
+                          constraints=[self.CAP]) is not None
+
+
 class TestTheFifteenthReviewRound:
     """#14978 round-39 review — position, postfix demand evidence, restatement, groups.
 

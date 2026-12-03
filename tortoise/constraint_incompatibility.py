@@ -2681,14 +2681,53 @@ def _declared_verdict(spec: Any, a: str, b: str,
             """
             if len(quantities) < 2:
                 return quantities
-            if not _ATTRIBUTION.search(text or ""):
+            haystack = _digitise(text or "")
+            spans = _reading_spans(text, quantities)
+            kept: list[tuple[Quantity, int]] = []
+            for quantity, at in zip(quantities, spans, strict=True):
+                merged = False
+                for other, other_at in kept:
+                    if other.unit != quantity.unit or other.value != quantity.value:
+                        continue
+                    low, high = sorted((at, other_at))
+                    # ⛔ THE MARKER MUST GOVERN THE SECOND OCCURRENCE (#14978 review round
+                    # 40, P2): an attribution ANYWHERE on the side armed the guard, so
+                    # *"Management reports that the team needs 12 seats, and the auditors
+                    # need 12 seats."* collapsed two DISTINCT demands and lost a real
+                    # `24 > 20`. Only a marker BETWEEN the two occurrences merges them.
+                    if _ATTRIBUTION.search(haystack[low:high]):
+                        merged = True
+                        break
+                if not merged:
+                    kept.append((quantity, at))
+            return [quantity for quantity, _ in kept]
+
+        def _drop_mapped_duplicates(quantities: list[Quantity], text: str) -> list[Quantity]:
+            """Drop the SECOND spelling of one fact written in BOTH mapped units.
+
+            ⛔ ADJACENCY, NOT VALUE EQUALITY (#14978 review round 40, P1). *"12 seats for 12
+            people"* is one demand; *"12 seats for 12 people, and the auditors need 3 people"*
+            is still that one demand plus three — but an equality test over GROUP TOTALS saw
+            `person = 15 != 12` and counted the 12 twice, writing `27 > 20` for a true 15. The
+            construction is the one `_BENEFICIARY_AFTER` already recognises: a capacity-unit
+            figure followed by a preposition and its mapped-unit twin.
+            """
+            if len(quantities) < 2:
                 return quantities
-            kept: list[Quantity] = []
-            for quantity in quantities:
-                if any(k.unit == quantity.unit and k.value == quantity.value for k in kept):
+            haystack = _digitise(text or "")
+            spans = _reading_spans(text, quantities)
+            dropped: set[int] = set()
+            for i, (quantity, at) in enumerate(zip(quantities, spans, strict=True)):
+                if at < 0:
                     continue
-                kept.append(quantity)
-            return kept
+                for j, (other, other_at) in enumerate(zip(quantities, spans, strict=True)):
+                    if (i == j or j in dropped or other_at < 0
+                            or other.unit == quantity.unit or other.value != quantity.value):
+                        continue
+                    between = haystack[at + len(quantity.verbatim):other_at]
+                    if re.fullmatch(r"\s*(?:for|per|across|of|among)\s+(?:\w+\s+){0,2}", between):
+                        dropped.add(j)
+            return [q for k, q in enumerate(quantities) if k not in dropped]
 
         def _worst_group(quantities: list[Quantity]) -> Quantity | None:
             """The largest SINGLE-UNIT total on a side.
@@ -2702,28 +2741,33 @@ def _declared_verdict(spec: Any, a: str, b: str,
             for quantity in quantities:
                 groups.setdefault(quantity.unit, []).append(quantity)
             totals = [_side_total(group, unit_) for unit_, group in groups.items()]
-            if len(totals) > 1 and len({total.value for total in totals}) > 1:
-                # ⛔ DISTINCT GROUPS ADD (#14978 review round 39, P2). `capacity_by_unit`
-                # declares the two units ONE 1:1 pool, so *"the London office needs 12 seats
-                # and the Berlin office needs 10 people"* is 22 against a 20-seat licence —
-                # a real conflict the per-unit MAXIMUM silenced. The maximum is kept only for
-                # the equal-total shape, which is ONE fact in two spellings
-                # (*"18 seats for 18 people"*) and must be counted once.
+            if len(totals) > 1:
+                # ⛔ DISTINCT GROUPS ADD, AND NO EQUALITY ESCAPE (#14978 review rounds 39
+                # and 40). `capacity_by_unit` declares the two units ONE 1:1 pool, so
+                # *"the London office needs 12 seats and the Berlin office needs 10 people"*
+                # is 22 against a 20-seat licence. Round 39 deduped only when the two group
+                # totals were EXACTLY equal, so one further demand perturbed the total and the
+                # same fact was counted in BOTH groups (`12 + 15 = 27` for a true 15) — and a
+                # compatible demand flipped an abstain into a written NAND. The one-fact case
+                # is now deduped PER QUANTITY (`_drop_mapped_duplicates`) before any summing,
+                # so this arm can add unconditionally.
                 value = sum((total.value for total in totals), Fraction(0))
                 return Quantity(value=value, unit=totals[0].unit,
                                 verbatim=" + ".join(total.verbatim for total in totals))
-            return max(totals, key=lambda quantity: quantity.value)
+            return totals[0]
 
         if cap_a and not cap_b:
             if len(dem_b) > 1 and _disjunctive(b):
                 return None
             cap_q = _side_total(cap_a, unit)
-            dem_q = _worst_group(_collapse_restatements(dem_b, b))
+            dem_q = _worst_group(_drop_mapped_duplicates(
+                _collapse_restatements(dem_b, b), b))
         elif cap_b and not cap_a:
             if len(dem_a) > 1 and _disjunctive(a):
                 return None
             cap_q = _side_total(cap_b, unit)
-            dem_q = _worst_group(_collapse_restatements(dem_a, a))
+            dem_q = _worst_group(_drop_mapped_duplicates(
+                _collapse_restatements(dem_a, a), a))
         elif not cap_a and not cap_b and (dem_a or dem_b):
             # Neither side states the capacity: the DECLARATION supplies the ceiling,
             # which is exactly why the bound belongs to the pack and not to the text.
@@ -2744,7 +2788,9 @@ def _declared_verdict(spec: Any, a: str, b: str,
             _dem_side = dem_a + dem_b
             if len(_dem_side) > 1 and _disjunctive(a, b):
                 return None
-            dem_q = _worst_group(_collapse_restatements(_dem_side, a + " " + b))
+            _dem_text = a + " " + b
+            dem_q = _worst_group(_drop_mapped_duplicates(
+                _collapse_restatements(_dem_side, _dem_text), _dem_text))
         else:
             return None
         if dem_q is None:
