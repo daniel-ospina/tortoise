@@ -16206,29 +16206,48 @@ def _hero_video_inline_background(html: str) -> str | None:
     measured). The class already models this exact mechanism one property over
     (`_hero_video_inline_object_fit`); this is the bar-colour half of it.
 
-    Returns the winning value among `background` / `background-color` (later
-    declaration in the attribute wins, as in a rule body), or the
-    `background-image` value when the attribute paints an image (an image layer
-    is a texture, not a flat bar — `_BACKGROUND_IMAGE_RE`). `None` when the tag
-    sets no background at all, which leaves the sheet's answer in force.
+    ⛔ THE IMAGE AND THE COLOUR ARE INDEPENDENT LAYERS, NOT COMPETITORS
+    (#15049 review cycle 9, finding 1, measured). Ranking the three properties
+    by declaration index — what this helper first did — returns the COLOUR when
+    the image is declared first, and a browser paints the image ABOVE it
+    (CSS Backgrounds 3 §2.1: "the background color … is painted below all of
+    the other layers"), so `style="background-image:url(red.png);
+    background-color:#000"` certified black over tiled bars. Only the
+    `background` SHORTHAND resets the other longhands (§2.10) — `background-
+    color` never clears an image — so the fold below keeps them in separate
+    slots and returns the image when there is one, exactly as the sheet-side
+    reader does (:16349, :16373).
+
+    Returns the `background-image` value when the attribute paints an image (an
+    image layer is a texture, not a flat bar — `_BACKGROUND_IMAGE_RE`), else the
+    `background` / `background-color` value (later declaration wins, as in a
+    rule body), else `None` — the tag sets no background, so the sheet's answer
+    stays in force.
     """
     tag = _hero_video_tag(html)
     if tag is None:
         return None
-    winner: tuple[int, str] | None = None
+    image: str | None = None
+    colour: str | None = None
     for attribute in _inline_style_attributes(tag):
         declarations = attribute.partition("=")[2].strip().strip("\"'")
-        for index, decl in enumerate(_css_blanked(declarations).split(";")):
+        for decl in _css_blanked(declarations).split(";"):
             name, sep, value = decl.partition(":")
             if not sep:
                 continue
             prop = name.strip().lower()
-            if prop not in ("background", "background-color",
-                            "background-image"):
-                continue
-            if winner is None or index > winner[0]:
-                winner = (index, value.strip())
-    return None if winner is None else winner[1]
+            value = value.strip()
+            if prop == "background-image":
+                image = None if value.lower() == "none" else value
+            elif prop == "background-color":
+                colour = value
+            elif prop == "background":
+                # The shorthand resets every longhand, so it decides both
+                # slots: `background: #000` clears an earlier image, and
+                # `background: url(x) #000` keeps the image on top.
+                colour = value
+                image = value if _BACKGROUND_IMAGE_RE.search(value) else None
+    return image if image is not None else colour
 
 
 def _is_black_colour(value: str | None) -> bool:
