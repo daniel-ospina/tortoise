@@ -97,6 +97,34 @@ def _script() -> str:
     raise AssertionError(f"no run step starting with {STEP_PREFIX!r}")
 
 
+def _bash_fn_line_span(lines: list[str], name: str) -> tuple[int, int]:
+    """The [first, last] LINE indices of a `name() { … }` shell function in the step.
+
+    ⛔ INDENTATION-DERIVED, LIKE THE ARM PINS (#14969 review, P2). Three arms that drive
+    the EXTRACTED `resolve_ledger` located the end with a hard-coded
+    `text.index("\\n  }\\n", start)`, which assumed the closing brace sits at exactly two
+    spaces of the YAML-parsed script. A semantics-free re-indent of the green arm then
+    raised `ValueError: substring not found` — a false BLOCK whose traceback blamed the
+    test rather than the cosmetic edit. The closing brace is the first `}` at the SAME
+    indent as the definition line, which survives any uniform re-indent.
+    """
+    start = next(i for i, ln in enumerate(lines)
+                 if ln.strip().startswith(f"{name}() {{"))
+    indent = len(lines[start]) - len(lines[start].lstrip())
+    end = next(j for j in range(start + 1, len(lines))
+               if lines[j].strip() == "}"
+               and len(lines[j]) - len(lines[j].lstrip()) == indent)
+    return start, end
+
+
+def _bash_fn_script_span(text: str, name: str) -> tuple[int, int]:
+    """The [start, end) CHARACTER span of a `name() { … }` function in the step text."""
+    lines = text.splitlines(keepends=True)
+    first, last = _bash_fn_line_span(lines, name)
+    return (sum(len(ln) for ln in lines[:first]),
+            sum(len(ln) for ln in lines[:last + 1]))
+
+
 def _bash(script: str, *, env: dict, cwd: Path) -> subprocess.CompletedProcess:
     """Run the step the way the RUNNER does: `bash -e -c` (see module docstring)."""
     base = {k: v for k, v in os.environ.items()
@@ -1153,7 +1181,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # clause and kept every pin green (measured). The clause the cause is named in
         # must therefore carry no denial of its own, while the promise may legitimately
         # sit in that clause or the next (`is retried; the next green tick clears it`).
-        _cause_match = re.search(r"search (?:fault|error|failure)\b", text)
+        _cause_match = re.search(r"\bsearch (?:fault|error|failure)\b", text)
         _cause_at = _cause_match.start() if _cause_match else -1
         assert _cause_at != -1, (
             "the retryable half (a transient search fault / error / failure) is no longer "
@@ -2174,8 +2202,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         as a line of its own and fails.
         """
         script = _script()
-        start = script.index("resolve_ledger() {")
-        end = script.index("\n  }\n", start) + len("\n  }\n")
+        start, end = _bash_fn_script_span(script, "resolve_ledger")
         fn = script[start:end]
         sub = tmp_path / ".github" / "scripts"
         sub.mkdir(parents=True)
@@ -2215,8 +2242,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         `while IFS= read -r line` — this pin then loses `last reason` and fails.
         """
         script = _script()
-        start = script.index("resolve_ledger() {")
-        end = script.index("\n  }\n", start) + len("\n  }\n")
+        start, end = _bash_fn_script_span(script, "resolve_ledger")
         fn = script[start:end]
         sub = tmp_path / ".github" / "scripts"
         sub.mkdir(parents=True)
@@ -2259,8 +2285,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         and fails.
         """
         script = _script()
-        start = script.index("resolve_ledger() {")
-        end = script.index("\n  }\n", start) + len("\n  }\n")
+        start, end = _bash_fn_script_span(script, "resolve_ledger")
         fn = script[start:end]
         sub = tmp_path / ".github" / "scripts"
         sub.mkdir(parents=True)
@@ -2400,23 +2425,46 @@ class TestARedReadingStillFailsLoudly:
         step's own source, not how any sentence reads. Every `resolve_ledger` call and
         every `auto-file-issue.sh resolve` invocation must sit INSIDE the
         `if [ "${RC:-}" = "0" ]` block that gates the green arm, so any resolve added
-        outside that guard reds here — in ANY spelling, INCLUDING the `\`-continuation
-        wrapping this file uses for every long substrate call. The block's extent is read
+        outside that guard reds here. The block's extent is read
         from the guard's own indentation, which is what makes this robust to the arm being
-        re-indented as a whole.
+        re-indented as a whole. The helper's own DEFINITION is excluded from the count: a
+        shell function resolves nothing until it is CALLED, so hoisting the inert
+        `resolve_ledger() { … }` above the guard is behaviourally identical and stays green
+        (#14969 review, P2 — an earlier cut counted the definition's body as an entry point
+        and false-blocked that artifact).
+
+        ⛔ THE MATCH IS ON THE LOGICAL LINE, NOT ON A LITERAL SUBSTRING (#14969 review,
+        P3 — MEASURED). A literal `"auto-file-issue.sh resolve"` is defeated by one added
+        quote or variable — `auto-file-issue.sh "resolve" …`, `v=resolve; bash … "$v" …`
+        and `s=…auto-file-issue.sh; bash "$s" resolve …` each left this pin GREEN while a
+        real resolve would run. So a logical line counts when it names
+        `auto-file-issue.sh` AND carries `resolve` as its own word, or calls
+        `resolve_ledger`; quotes and `$var`s between them then cannot hide it.
+
+        ⛔ COMMENTS ARE SKIPPED (#14969 review, P3 — MEASURED). Grading source TEXT made a
+        red-arm COMMENT over-block: the design statement this very change carries
+        (`deliberately NOT resolve_ledger here — the failing run IS the alert`) reddened
+        the gate it describes. A comment runs no command, so it closes nothing.
+
+        DISCLOSED RESIDUAL: a resolve spelled with no literal `resolve` token on the line
+        (e.g. `bash "$s" "${v}olve"`) is not seen. That is a deliberately obfuscated
+        edit, not the accidental/wrapped shape this pin exists to refuse, and every
+        readable spelling above is measured RED.
         """
         lines = _script().splitlines()
 
         def _logical_lines() -> list[tuple[int, str]]:
             """Join the step's `\\` continuations, keeping each logical line's FIRST index.
 
-            ⛔ THE STEP'S OWN WRAPPING STYLE IS A SPELLING OF THE SAME EDIT (#14969
-            review cycle 2, P3 — MEASURED). This file wraps every long substrate call as
-            `bash .github/scripts/auto-file-issue.sh \\` + `  resolve …` (see the
-            `resolve` call at :283 and the `file` call at :478), so a scan of RAW lines
-            cannot see the verb: inserting that wrapped form on the RED arm left all 39
-            pins green, including this one. The index kept is the PHYSICAL line the
-            continuation STARTS on, so a failure message still names a real line.
+            ⛔ WHY THE JOIN IS NEEDED AT ALL (#14969 review, P3 — the evidence is a
+            MEASUREMENT, not an example in this file): the step's substrate calls wrap
+            their FLAGS onto a continuation (`:283` is `… auto-file-issue.sh resolve \\`
+            with `--title/--why` below; `:478` is a single unwrapped line), so the verb is
+            on the FIRST line at this head. A reviewer MEASURED that moving the verb onto
+            the continuation — `bash …/auto-file-issue.sh \\` + `resolve …`, the shape a
+            future edit takes when it wraps a longer call — left all 39 pins green before
+            this join existed. The index kept is the PHYSICAL line the continuation STARTS
+            on, so a failure message still names a real line.
             """
             out: list[tuple[int, str]] = []
             buf, start = "", None
@@ -2451,9 +2499,9 @@ class TestARedReadingStillFailsLoudly:
         def _resolve_lines() -> list[tuple[int, str]]:
             """The logical lines carrying a ledger-resolve entry point, with their index.
 
-            ⛔ WHITESPACE IS COLLAPSED BEFORE MATCHING (#14969 review cycle 2, P3 —
-            MEASURED). Joining the continuations alone is NOT enough: the continuation's
-            own INDENTATION sits between the script path and the verb, so the joined text
+            ⛔ WHITESPACE IS COLLAPSED BEFORE MATCHING (#14969 review, P3 — MEASURED).
+            Joining the continuations alone is NOT enough: the continuation's own
+            INDENTATION sits between the script path and the verb, so the joined text
             reads `auto-file-issue.sh` + many spaces + `resolve` and a literal
             `"auto-file-issue.sh resolve"` substring still misses it. Collapsing runs of
             whitespace is what makes the wrapping style un-spellable-around.
@@ -2461,13 +2509,23 @@ class TestARedReadingStillFailsLoudly:
             found: list[tuple[int, str]] = []
             for i, text in _logical_lines():
                 norm = " ".join(text.split())
-                if ("auto-file-issue.sh resolve" in norm
-                        or ("resolve_ledger" in norm
-                            and not norm.startswith("resolve_ledger()"))):
+                if norm.startswith("#"):
+                    continue          # a COMMENT runs no command — see this pin's docstring
+                calls_ledger = ("resolve_ledger" in norm
+                                and not norm.startswith("resolve_ledger()"))
+                calls_substrate = ("auto-file-issue.sh" in norm
+                                   and re.search(r"\bresolve\b", norm) is not None)
+                if calls_ledger or calls_substrate:
                     found.append((i, norm))
             return found
 
-        calls = _resolve_lines()
+        # ⛔ EXCLUDE THE DEFINITION'S OWN BODY (#14969 review, P2 — a FALSE BLOCK an
+        # earlier cut shipped). The helper invokes the substrate once, INSIDE its braces;
+        # counting that line as an entry point red the pin on a behaviourally identical
+        # artifact (the hoist). A shell function resolves nothing until it is CALLED.
+        def_first, def_last = _bash_fn_line_span(lines, "resolve_ledger")
+        calls = [(i, text) for i, text in _resolve_lines()
+                 if not def_first <= i <= def_last]
         inside = [i for i, _ in calls if start < i < end]
         outside = [(i, text) for i, text in calls if not start < i < end]
         assert inside, (
