@@ -2418,6 +2418,60 @@ def test_the_terminal_status_set_is_the_canonical_ones():
     assert "props ->> 'outdated'" not in predicate, predicate
 
 
+def test_the_position_axis_is_read_from_the_props_carrier():
+    """#15116 — the record's gate answers the POSITION axis too, from `props`.
+
+    `live._terminal_expression` ends a node on TWO axes / FOUR markers: the
+    lifecycle word, the legacy `outdated` flag, the durable `isClosed` marker,
+    and a stage in the `terminal` pipeline slot. This module's mirror carried
+    only the first two, so a point ended by `isClosed` — the marker
+    `sdk.update_knowledge(point_id, isClosed=True)` stores verbatim on a
+    `:Point` — or by a terminal slot read as LIVE here and TERMINAL in the fold.
+    The predicate feeds the chain MOVE's `moved` conjunct, so the divergence was
+    a row the graph's delete-leg removed and the record kept (#9972/#9973's
+    `live != record-rebuild` class, one axis over).
+
+    Three things are pinned, and the third is the one that would rot quietly:
+
+    1. both arms are in the predicate;
+    2. the slot literal IS `live.TERMINAL_STAGE_SLOT` (restated for the
+       STANDALONE load, pinned to the canonical declaration so it cannot drift);
+    3. the prop NAMES are the ones the WRITER emits — `pipeline.stage_move_props`
+       is asked rather than believed — AND neither has a COLUMN, which is what
+       makes a `props` read live here while the `outdated` leg's was dead. If a
+       column for either name is ever added, the placement moves and this reds.
+    """
+    from tortoise import pipeline
+    from tortoise.live import TERMINAL_STAGE_SLOT
+
+    assert rp._TERMINAL_POINT_SLOT == TERMINAL_STAGE_SLOT, (
+        rp._TERMINAL_POINT_SLOT, TERMINAL_STAGE_SLOT)
+    predicate = rp._terminal_point_sql("p")
+    assert f"props ->> '{rp._POSITION_PROPS[0]}'" in predicate, predicate
+    assert f"props ->> '{rp._POSITION_PROPS[1]}'" in predicate, predicate
+    assert f"= '{TERMINAL_STAGE_SLOT}'" in predicate, predicate
+    # The predicate is COMPOSED, not written once: a dropped paren is a syntax
+    # error the DB-free suite cannot otherwise see (it emits a string), and the
+    # arms above are spliced at the tail of that composition.
+    assert predicate.count("(") == predicate.count(")"), predicate
+    assert predicate.startswith("(") and predicate.endswith(")"), predicate
+
+    # The carrier, from the writer that produces it.
+    stage = pipeline.PipelineStage(stage_id="cancelled", label="Cancelled",
+                                   order=9, slot=TERMINAL_STAGE_SLOT)
+    emitted = pipeline.stage_move_props("acme", stage, at=None)
+    assert set(rp._POSITION_PROPS) <= set(emitted), (
+        rp._POSITION_PROPS, sorted(emitted))
+    assert emitted["isClosed"] is True, emitted   # a terminal stage CLOSES
+    # …and the placement, from the schema and the splitter that decides it.
+    cols = rp.table_columns().get("point", frozenset())
+    refused = rp.refused_props_names().get("point", frozenset())
+    for prop in rp._POSITION_PROPS:
+        assert rp.snake(prop) not in cols, (
+            prop, "gained a COLUMN — the props tail is no longer its carrier")
+        assert prop not in refused, (prop, "the schema refuses it as a props key")
+
+
 def test_a_structural_repoint_descriptor_resolves_its_name_keyed_target():
     """#9972 indicator 1 — the target is resolved by NAME, never by id.
 

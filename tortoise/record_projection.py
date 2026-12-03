@@ -4970,6 +4970,18 @@ _TERMINAL_POINT_STATUSES: tuple[str, ...] = (
     "archived", "deprecated", "outdated", "retracted", "superseded",
 )
 
+#: The pipeline slot that records an ending, restated from
+#: `live.TERMINAL_STAGE_SLOT` for the SAME STANDALONE reason as the status set
+#: above (this module is loaded by file path in the PGlite harness, where
+#: `tortoise.live` is not importable). Pinned to the canonical literal by
+#: `test_the_position_axis_is_read_from_the_props_carrier`.
+_TERMINAL_POINT_SLOT: str = "terminal"
+
+#: The position-axis markers, as they are carried on a `public.point` row: the
+#: journal prop NAMES (`pipeline.stage_move_props` emits exactly these), which
+#: `_split_properties` tails verbatim. Pinned to the writer by the same test.
+_POSITION_PROPS: tuple[str, ...] = ("isClosed", "pipelineSlot")
+
 #: The bound on the `superseded_by` chase. The graph's `_final` walks its fold
 #: map, which cannot cycle; the record's is a table walk, so the recursion is
 #: both depth-bounded and `path`-guarded. The MOVE reads ONE hop (`depth = 2`,
@@ -4985,7 +4997,7 @@ _SUPERSEDE_CHAIN_DEPTH = 32
 
 
 def _terminal_point_sql(alias: str) -> str:
-    """The TERMINAL half of `live._terminal_excluded` over one `public.point`
+    """The TERMINAL half of `live._terminal_expression` over one `public.point`
     alias, as SQL.
 
     The statuses are INLINED rather than bound: they are a fixed vocabulary this
@@ -5002,10 +5014,34 @@ def _terminal_point_sql(alias: str) -> str:
     '{}')`). A `props ->> 'outdated'` leg is therefore DEAD — it was always NULL,
     so a `PointInvalidated` point (flag set, status untouched) read as LIVE here
     while the fold read it as terminal.
+
+    ⛔ THE POSITION AXIS (#15116) IS THE OPPOSITE CASE, and the `outdated`
+    lesson is why it is worth stating: it reads `props` BECAUSE there is no
+    column to read. `public.point` has no `is_closed` and no `pipeline_slot`
+    column, and neither name is in the schema's `chk_point_props_no_derived`
+    refusal list, so `_split_properties` has exactly one destination for a
+    carried marker — the `props` tail, under its journal name — which is the
+    same carrier the rest of this layer already reads (`record_vector`,
+    `props.get("isClosed")`). Without these two arms the record's gate answered
+    the LIFECYCLE axis only while the fold answered both, so a point ended by
+    `isClosed` (the durable marker; `sdk.update_knowledge(point_id,
+    isClosed=True)` stores it verbatim on a `:Point`) or by a `terminal`
+    pipeline slot read as **live** here and TERMINAL in the fold. The gate this
+    predicate feeds is the chain MOVE ("the row at a SUPERSEDED point"), so the
+    divergence was a resurrection the graph deleted and the record kept.
     """
     literals = ", ".join(f"'{status}'" for status in _TERMINAL_POINT_STATUSES)
     return (f"({alias}.status IN ({literals}) "
-            f"OR coalesce({alias}.outdated, false) = true)")
+            f"OR coalesce({alias}.outdated, false) = true "
+            # The position axis, in the POSITIVE direction — the exact mirror of
+            # `_terminal_expression`'s two `<> false` / `= 'terminal'` arms. A
+            # row carrying neither prop coalesces to `(false, '')` and is
+            # unaffected by construction, so every existing row keeps its
+            # verdict.
+            f"OR coalesce({alias}.props ->> '{_POSITION_PROPS[0]}', 'false') "
+            f"= 'true' "
+            f"OR coalesce({alias}.props ->> '{_POSITION_PROPS[1]}', '') "
+            f"= '{_TERMINAL_POINT_SLOT}')")
 
 
 def _supersede_chain_cte(org_id: str, graph_id: str,
