@@ -6,7 +6,7 @@ tortoise_traverse: multi-hop traversal following ALL relationship types.
 from __future__ import annotations  # noqa: I001
 
 import re
-from typing import Any
+from typing import Any, NamedTuple
 
 # #11702: the ONE Python belief reader — `belief_value`, which applies the
 # shared presence predicate AND the #2206 precedence — so this surface cannot
@@ -186,7 +186,40 @@ _HOP_ID_M = _HOP_ID.format(a="m")
 #: key (``url`` for a url-only `:Source`, #5448), and for a DISCOVERED neighbour
 #: the property its identity came from (#8538 — assuming ``id`` left a url-keyed
 #: `:Source` unreachable for every hop after the one that found it).
-def _hop_query(label: str, key: str = "id") -> str | None:
+#: The edge types :func:`search_engine.get_relationships` owns — the EPISTEMIC
+#: projection (`IMPL`/`NAND` operator types, `hasPart` operator edges), read by
+#: that accessor as whole RELATIONSHIPS (operator or direct edge, with
+#: mechanism/predicate/operator_id). ⛔ One home for the fact that these are the
+#: epistemic family, so the structural leg below can declare itself the
+#: complement rather than re-spell the list (#15097).
+_EPISTEMIC_EDGE_TYPES = ("IMPL", "NAND")
+
+#: The STRUCTURAL filter a `structural_only` hop applies (#15097): every edge
+#: that is NOT the epistemic family, and never an OPERATOR peer.
+#:
+#: ⚠️ Both halves are load-bearing. Dropping the peer half would report the
+#: root's own operator hops as structural neighbours — the operator is the
+#: *mechanism* of a relationship, not a peer belief, and the epistemic leg
+#: already names it (`operator_id`). Dropping the type half would report an
+#: operator-less DIRECT `IMPL`/`NAND` edge a second time (once structural, once
+#: epistemic), which is the duplicate-entry shape the merge in
+#: `sdk._expand_relationships` dedupes on.
+#:
+#: `hasPart` is deliberately NOT in the excluded set: it is BOTH an operator
+#: typed edge and ONTOLOGY §3's standing part/whole relation, and the peer test
+#: is what distinguishes them — a `hasPart` edge to a non-operator is structural
+#: containment (kept), one to an operator is that operator's typed edge (owned
+#: by the epistemic leg). `mitigated_by` (a mitigation Point attached to an
+#: operator bridge, §3.9) reaches a non-operator peer and is likewise structural.
+_STRUCTURAL_ONLY_WHERE = (
+    "AND type(r) <> 'IMPL' AND type(r) <> 'NAND' "
+    "AND (m.is_operator IS NULL OR m.is_operator = false) "
+    "AND m.op_type IS NULL "
+)
+
+
+def _hop_query(label: str, key: str = "id", *,
+               structural_only: bool = False) -> str | None:
     if not _SAFE_LABEL_RE.match(label or "") or key not in _HOP_KEYS:
         # Unknown label -> no nodes match (legacy behavior: the property-id
         # lookup matched nothing for labels without an id property).
@@ -201,17 +234,25 @@ def _hop_query(label: str, key: str = "id") -> str | None:
     # records in `visited` and binds on the next hop. A node carrying NONE of
     # the three still coalesces to NULL and is skipped — unchanged, and
     # deliberate: it has no public identity any read path could address.
+    structural = _STRUCTURAL_ONLY_WHERE if structural_only else ""
     return (
         f"MATCH (n:{label} {{{key}:$eid}})-[r]->(m) "
         f"WHERE NOT coalesce(m.id, m.url, m.eventId) IN $visited "
+        f"{structural}"
         f"RETURN m, type(r), r.idx, "
         # ⛔ The SAME aliases on both branches: a UNION matches columns by NAME,
         # so two anonymous `coalesce(…)` projections fail the whole statement
         # with "All sub queries in a UNION must have the same column names"
         # (measured on FalkorDB — the first cut of this change did exactly that).
-        f"       {_HOP_ID_N} AS edge_from, {_HOP_ID_M} AS edge_to UNION "
+        f"       {_HOP_ID_N} AS edge_from, {_HOP_ID_M} AS edge_to, "
+        # #15097: the edge's own declared verb. `type(r)` is the MECHANISM; a
+        # structural edge's `r.label` is the PREDICATE the caller reads
+        # (`extractedFrom`, `aboutObject`, `references`, …), and the expand arm
+        # reports both — so the walk carries it rather than the reader re-asking.
+        f"       coalesce(r.label, '') AS edge_label UNION "
         f"MATCH (n:{label} {{{key}:$eid}})<-[r]-(m) "
         f"WHERE NOT coalesce(m.id, m.url, m.eventId) IN $visited "
+        f"{structural}"
         # ⛔ #14852: the two branches used to return the SAME three columns, so
         # which way the traversed edge RUNS was gone by the time the row was
         # read — `-[r]->` and `<-[r]-` produced indistinguishable rows. Each
@@ -219,8 +260,173 @@ def _hop_query(label: str, key: str = "id") -> str | None:
         # arrow above leaves `n`; this one leaves `m` (see `_HOP_ID_N`/`_M` for
         # why the pair, not a direction token).
         f"RETURN m, type(r), r.idx, "
-        f"       {_HOP_ID_M} AS edge_from, {_HOP_ID_N} AS edge_to"
+        f"       {_HOP_ID_M} AS edge_from, {_HOP_ID_N} AS edge_to, "
+        f"       coalesce(r.label, '') AS edge_label"
     )
+
+
+#: The buckets a walk's neighbours are filed under, in the order the payload
+#: reports them (#15097). ⛔ This is an ONTOLOGY mapping, not a convenience list
+#: (`docs/ONTOLOGY.md` §2 layer table):
+#:
+#:   semantic    → `objects`, `subjects`, `documents`  (a document IS a `:Source`,
+#:                                                       D10 / §4.4)
+#:   epistemic   → `points` (a claim) and `operators` (a RELATION, not a claim)
+#:   procedural  → `events` (§2; an `:Event` carries no lifecycle, #13100)
+#:   episodic    → `sessions` (the container the capture path `CONTAINS` points in)
+#:
+#: `other` is the ONE honest home for a label this walk does not know. Before
+#: #15097 an unknown node fell through to `points` — which is how a `:Source`, a
+#: `:Session` and a NAND operator came to be reported as peer BELIEFS, the
+#: category error the customer read as "my knowledge is not connected".
+WALK_BUCKETS: tuple[str, ...] = (
+    "points", "operators", "documents", "events", "subjects", "objects",
+    "sessions", "other",
+)
+
+#: Label → bucket for the labels this product writes. A label NOT in this table
+#: is `other` — never `points` (see `WALK_BUCKETS`). Kept as a declaration so the
+#: profile arm and the expand arm classify through ONE function.
+_LABEL_BUCKETS: dict[str, str] = {
+    "point": "points", "object": "objects", "subject": "subjects",
+    "event": "events", "session": "sessions",
+    # D10 / §4.4: a document IS a `:Source`. The bare `:Document` arm is retained
+    # for a pre-rebuild graph that still holds those nodes.
+    "source": "documents", "document": "documents",
+}
+
+
+def is_operator_node(props: dict) -> bool:
+    """Is this parsed node an OPERATOR — a relationship, not a peer belief?
+
+    The #943 parity predicate every operator read uses
+    (``is_operator = true OR op_type IS NOT NULL``): a node carrying ``op_type``
+    is an operator even when the boolean flag is absent, which is the shape the
+    write path can produce and nothing refuses. Applied to the node's own stored
+    properties, never to a `related_content` heuristic.
+    """
+    return props.get("op_type") is not None or props.get("is_operator") in (
+        True, "true")
+
+
+def bucket_for_node(node: dict) -> str:
+    """The ONE bucket a parsed node belongs in (#15097).
+
+    `node` is a `_parse_node*` result: its label in ``type`` and its stored
+    properties beside it. An operator is filed under ``operators`` even though
+    its label is ``Point`` — the label says how it is stored, the bucket says
+    what it IS, and a caller reading ``connected.points`` is reading peer
+    beliefs.
+    """
+    label = (node.get("type") or "").lower()
+    if label == "point" and is_operator_node(node):
+        return "operators"
+    return _LABEL_BUCKETS.get(label, "other")
+
+
+def bucket_for(labels: Any, props: dict) -> str:
+    """`bucket_for_node` for a node given as `(labels, properties)`.
+
+    Used by readers that hold a raw label set rather than a parsed node (the
+    expand arm's batched neighbour read). The label set is graded in the SAME
+    order `_parse_node_with_identity` publishes it — `labels[0]` is the node's
+    `type` — so the two callers cannot disagree about one node's bucket.
+    """
+    label = next(iter(labels or ()), "") or ""
+    return bucket_for_node({**props, "type": label})
+
+
+class WalkedNode(NamedTuple):
+    """One neighbour discovered by :func:`walk`, with the edge that reached it.
+
+    The RAW record: nothing here is annotated onto `node`, so each VIEW decides
+    its own public shape (`entityProfile` publishes `_relationship`/`_idx`/
+    `_from`/`_to`; `tortoise_traverse` publishes them as plain keys; the expand
+    arm builds relationship entries). ⛔ Written this way on purpose — the three
+    readers used to be three copies of one BFS loop (#15097).
+    """
+
+    node: dict
+    identity: Any
+    key: str
+    relationship: str | None
+    idx: Any
+    from_id: Any
+    to_id: Any
+    edge_label: str
+    depth: int
+
+
+class Walk(NamedTuple):
+    """The ONE traversal both `explore_connections` arms read (#15097)."""
+
+    label: str
+    entity: dict
+    key: str | None
+    labels: list[str]
+    nodes: list[WalkedNode]
+
+    @property
+    def found(self) -> bool:
+        return bool(self.label)
+
+
+def walk(
+    g: Any,
+    entity_id: str,
+    hops: int = 2,
+    *,
+    structural_only: bool = False,
+) -> Walk:
+    """BFS from an entity node, returning the RAW neighbour records.
+
+    The single traversal implementation (`entityProfile`, `tortoise_traverse` and
+    `sdk._expand_relationships`' structural leg all consume it, #15097). `hops`
+    bounds the walk; every hop binds the frontier node's label AND identity key on
+    the source side so each hop is range-index backed (#327, #5448, #8538).
+
+    ``structural_only`` narrows the EDGE families to the structural complement
+    (`_STRUCTURAL_ONLY_WHERE`): provenance, containment and entity links, which
+    the epistemic accessor `search_engine.get_relationships` has never read. It
+    is a filter on ONE walk, never a second traversal.
+    """
+    root_label, root, root_key, root_labels = _resolve_root(g, entity_id)
+    if root_label is None:
+        return Walk("", {}, None, [], [])
+
+    visited: set[Any] = {entity_id}
+    frontier: list[tuple[Any, str, str]] = [(entity_id, root_label, root_key)]
+    nodes: list[WalkedNode] = []
+
+    for depth in range(1, hops + 1):
+        next_frontier: list[tuple[Any, str, str]] = []
+        for fid, flabel, fkey in frontier:
+            hq = _hop_query(flabel, fkey, structural_only=structural_only)
+            rows = (g.query(hq, params={"eid": fid, "visited": list(visited)})
+                    .result_set if hq else [])
+            for row in rows:
+                node, nid, nkey = _parse_node_with_identity(row[0])
+                rel_type = row[1] if len(row) > 1 else None
+                # #6101: idx 0 = the operator's SOURCE, >= 1 = a TARGET, None on
+                # non-operator edges.
+                edge_idx = row[2] if len(row) > 2 else None
+                # #14852: the hop's edge endpoints, edge-order, on BOTH branches.
+                edge_from = row[3] if len(row) > 3 else None
+                edge_to = row[4] if len(row) > 4 else None
+                # #15097: the edge's declared verb; absent on a pre-#15097 mock
+                # row (length <= 5), which reads as "no label" not as an error.
+                edge_label = (row[5] or "") if len(row) > 5 else ""
+                if nid and nid not in visited:
+                    nodes.append(WalkedNode(
+                        node=node, identity=nid, key=nkey,
+                        relationship=rel_type, idx=edge_idx,
+                        from_id=edge_from, to_id=edge_to,
+                        edge_label=edge_label, depth=depth))
+                    visited.add(nid)
+                    next_frontier.append((nid, node.get("type") or "", nkey))
+        frontier = next_frontier
+
+    return Walk(root_label, root, root_key, root_labels, nodes)
 
 
 def entityProfile(
@@ -233,7 +439,15 @@ def entityProfile(
 ) -> dict:
     """BFS from an entity node, following all edge types up to `hops` depth.
 
-    Returns {entity: {...}, connected: {points, documents, events, subjects, objects}}.
+    Returns {entity: {...}, connected: {points, operators, documents, events,
+    subjects, objects, sessions, other}} — every bucket ALWAYS present, and each
+    neighbour filed under the ONE bucket its type declares (`WALK_BUCKETS`, an
+    ontology mapping from `docs/ONTOLOGY.md` §2, #15097). ⛔ A `:Source`/`:Session`
+    is NEVER a `point`, and an OPERATOR is filed under `operators` rather than
+    presented as a peer belief — before #15097 every unrecognised label fell
+    through to `points`, which is how a provenance-only claim read as
+    "no connections" to a caller reading the typed buckets.
+
     Categorizes connected nodes by label, optionally filtering by pointKind and confidenceMin.
     Each connected node carries ``_relationship`` (edge type) and ``_idx`` (#6101 —
     the traversed edge's idx: on an operator's IMPL/NAND/hasPart edge 0 names the
@@ -251,57 +465,22 @@ def entityProfile(
     """
     g = db.select_graph(graph_name)
 
-    # 1. Fetch the root entity (index-backed labeled union, #327)
-    root_label, root, root_key, _root_labels = _resolve_root(g, entity_id)
-    if root_label is None:
-        return {"entity": {}, "connected": {"points": [], "documents": [],
-               "events": [], "subjects": [], "objects": []}}
+    # The walk is `navigation.walk` — the SAME traversal the expand arm reads
+    # (#15097). This function is a VIEW over it: it publishes the neighbours
+    # bucketed, it does not traverse.
+    walked = walk(g, entity_id, hops)
+    if not walked.found:
+        return {"entity": {}, "connected": {b: [] for b in WALK_BUCKETS}}
+    root = walked.entity
 
-    # 2. BFS — follow all edges for `hops` levels. Frontier tracks (id, label,
-    #    key); the per-hop query binds the frontier node's label AND identity key
-    #    on the SOURCE side so every hop uses a range index (issue #327). The root
-    #    carries the key `_resolve_root` matched it by (a url-only `:Source` root
-    #    has no `id`); a discovered neighbour carries ITS OWN key (#8538) — the
-    #    property its identity came from — so a hop THROUGH a url-keyed `:Source`
-    #    binds `{url:$eid}` instead of the `{id:$eid}` that matches nothing.
-    visited: set[str] = {entity_id}
-    frontier: list[tuple[str, str, str]] = [(entity_id, root_label, root_key)]
-    connected: list[dict] = []
-
-    for _ in range(hops):
-        next_frontier: list[tuple[str, str, str]] = []
-        for fid, flabel, fkey in frontier:
-            hq = _hop_query(flabel, fkey)
-            rows = (g.query(hq, params={"eid": fid, "visited": list(visited)})
-                    .result_set if hq else [])
-            for row in rows:
-                node, nid, nkey = _parse_node_with_identity(row[0])
-                rel_type = row[1] if len(row) > 1 else None
-                # #6101: same edge metadata as tortoise_traverse — idx 0 = the
-                # operator's SOURCE, >= 1 = a TARGET, None on non-operator edges.
-                edge_idx = row[2] if len(row) > 2 else None
-                # #14852: the hop's edge endpoints. Appended by `_hop_query` on
-                # BOTH branches, so a row from a pre-#14852 mock/length-3 row
-                # simply carries no direction rather than a guessed one.
-                edge_from = row[3] if len(row) > 3 else None
-                edge_to = row[4] if len(row) > 4 else None
-                nlabel = node.get("type")
-                if nid and nid not in visited:
-                    node["_relationship"] = rel_type
-                    node["_idx"] = edge_idx
-                    node["_from"] = edge_from
-                    node["_to"] = edge_to
-                    connected.append(node)
-                    visited.add(nid)
-                    next_frontier.append((nid, nlabel, nkey))
-        frontier = next_frontier
-
-    # 3. Categorize by label, apply filters
-    result: dict[str, list] = {
-        "points": [], "documents": [], "events": [], "subjects": [], "objects": [],
-    }
-    for node in connected:
-        label = node.get("type", "").lower()
+    # Categorize by the node's DECLARED type, one bucket each.
+    result: dict[str, list] = {b: [] for b in WALK_BUCKETS}
+    for walked_node in walked.nodes:
+        node = walked_node.node
+        node["_relationship"] = walked_node.relationship
+        node["_idx"] = walked_node.idx
+        node["_from"] = walked_node.from_id
+        node["_to"] = walked_node.to_id
         # Apply filters
         if pointKind and node.get("pointKind") != pointKind:
             continue
@@ -331,28 +510,8 @@ def entityProfile(
                     continue
             elif conf < confidenceMin:
                 continue
-        # Categorize
-        if label == "point":
-            result["points"].append(node)
-        elif label == "document" or (label == "source"
-                                     and node.get("documentKind") is not None):
-            # D10 (ONTOLOGY v3.15 §4.4): a document IS a :Source, so its graph
-            # label is "source" — keying only on the retired "document" label
-            # left this bucket permanently empty. A Source carrying a
-            # documentKind is a document; a provenance/session Source (no
-            # documentKind) keeps falling through to the `else` stash below,
-            # exactly as before. The bare "document" branch is retained for a
-            # pre-rebuild graph that still holds :Document nodes.
-            result["documents"].append(node)
-        elif label == "event":
-            result["events"].append(node)
-        elif label == "subject":
-            result["subjects"].append(node)
-        elif label == "object":
-            result["objects"].append(node)
-        else:
-            # Unknown type → stash under points as fallback
-            result["points"].append(node)
+        # Categorize — ONE function, the same one the expand arm buckets with.
+        result[bucket_for_node(node)].append(node)
 
     return {"entity": root, "connected": result}
 
@@ -379,52 +538,23 @@ def tortoise_traverse(
     """
     g = db.select_graph(graph_name)
 
-    # Fetch root (index-backed labeled union, #327)
-    root_label, root, root_key, _root_labels = _resolve_root(g, entity_id)
+    # ONE traversal (#15097): the same `walk` `entityProfile` and the expand arm
+    # read. This function is a VIEW over it — it publishes the neighbours with
+    # their plain-key edge metadata, it does not re-implement the BFS.
+    walked = walk(g, entity_id, max_hops)
+    nodes: list[dict] = [
+        {
+            "node": node.node,
+            "relationship": node.relationship,
+            "idx": node.idx,
+            "from": node.from_id,
+            "to": node.to_id,
+            "depth": node.depth,
+        }
+        for node in walked.nodes
+    ]
 
-    # BFS with depth tracking; frontier carries (id, label, key, depth) so each
-    # per-hop query can bind the source label AND identity key for index-backed
-    # lookups. The root keeps the key `_resolve_root` matched it by (#5448: a
-    # url-only `:Source` root has no `id`); a discovered neighbour carries its
-    # OWN key (#8538), so a hop through a url-keyed `:Source` binds `{url:$eid}`.
-    visited: set[str] = {entity_id}
-    frontier: list[tuple[str, str, str, int]] = (
-        [(entity_id, root_label, root_key, 0)] if root_label else [])
-    nodes: list[dict] = []
-
-    for _ in range(max_hops):
-        next_frontier: list[tuple[str, str, str, int]] = []
-        for fid, flabel, fkey, depth in frontier:
-            hq = _hop_query(flabel, fkey)
-            rows = (g.query(hq, params={"eid": fid, "visited": list(visited)})
-                    .result_set if hq else [])
-            for row in rows:
-                node, nid, nkey = _parse_node_with_identity(row[0])
-                rel_type = row[1] if len(row) > 1 else None
-                # #6101: the hop's edge idx rides along (0 = operator SOURCE,
-                # >= 1 = TARGET). Absent on non-operator edges and on legacy
-                # edges written before idx existed.
-                edge_idx = row[2] if len(row) > 2 else None
-                # #14852 — the same two columns `entityProfile` reads, on the
-                # plain-key shape this door already uses for `relationship`/
-                # `idx`/`depth`.
-                edge_from = row[3] if len(row) > 3 else None
-                edge_to = row[4] if len(row) > 4 else None
-                nlabel = node.get("type")
-                if nid and nid not in visited:
-                    nodes.append({
-                        "node": node,
-                        "relationship": rel_type,
-                        "idx": edge_idx,
-                        "from": edge_from,
-                        "to": edge_to,
-                        "depth": depth + 1,
-                    })
-                    visited.add(nid)
-                    next_frontier.append((nid, nlabel, nkey, depth + 1))
-        frontier = next_frontier
-
-    return {"entity": root, "nodes": nodes}
+    return {"entity": walked.entity, "nodes": nodes}
 
 
 # ── Shared helper ──────────────────────────────────────
