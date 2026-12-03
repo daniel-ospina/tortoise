@@ -7466,6 +7466,14 @@ class TestAConstraintDerivedNANDFinallyNamesItsConstraintInTheGraph:
             "implicit:share_of_one_whole"
         assert module._constraint_label({"label": ""}) == ""
         assert module._constraint_label({}) == ""
+        # ⛔ A FORGED ID EARNS NOTHING. The write door cannot tell a real constraint id
+        # from an invented one (it has no access to the batch's rule set), so the SCORER
+        # is what closes the forgery: only an id the engine can actually produce is
+        # credited. Without this pin, reverting `_known_constraint_ids` re-opens it
+        # silently.
+        assert module._constraint_label({"label": "constraint:fake"}) == ""
+        assert module._constraint_label(
+            {"label": "constraint:implicit:share_of_one_whole-ish"}) == ""
 
     def test_the_marker_must_be_on_the_REPLACING_side(self) -> None:
         """⛔ DIRECTION IS EVIDENCE, NOT LIST ORDER. Searching both sides for the marker

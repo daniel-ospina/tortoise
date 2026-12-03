@@ -33,6 +33,7 @@ result the run did not produce:
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import re
@@ -1698,10 +1699,49 @@ def _nand_population_guard(nand: dict) -> dict:
 CONSTRAINT_LABEL_PREFIX = "constraint:"
 
 
+@functools.lru_cache(maxsize=1)
+def _known_constraint_ids() -> frozenset[str]:
+    """Every id the arithmetic leg can actually produce: the implicit share rule plus
+    whatever the installed packs declare. ⛔ The scorer CREDITS only these, so a forged
+    ``constraint:<invented>`` label cannot earn class (d)."""
+    import sys
+    from pathlib import Path as _Path
+
+    repo = _Path(__file__).resolve().parents[3]
+    if str(repo) not in sys.path:
+        sys.path.insert(0, str(repo))
+    # ⛔ The IMPLICIT id is IMPORTED, never re-spelled: a second spelling is the exact
+    # duplication `declared_constraints` deleted in review, and a rename here would stop
+    # the audit crediting real constraint NANDs with no signal (fail-closed, but silent).
+    from tortoise.constraint_incompatibility import SHARE_OF_ONE_WHOLE
+
+    ids = {SHARE_OF_ONE_WHOLE}
+    try:
+        from tortoise.declared_constraints import declared_constraints
+
+        declared = declared_constraints()
+        if declared is None:
+            # ⛔ `None` is "the catalog could not be READ", not "no constraints". A run in
+            # that state credits no pack-declared id at all, so it says so instead of
+            # reporting a clean under-credit.
+            print("scoring: the pack catalog could not be read — only the implicit "
+                  "constraint id is credited on this run", file=sys.stderr)
+        for spec in declared or ():
+            if spec.id:
+                ids.add(spec.id)
+    except Exception as exc:
+        print(f"scoring: the pack catalog raised ({type(exc).__name__}: {exc}) — only "
+              "the implicit constraint id is credited on this run", file=sys.stderr)
+    return frozenset(ids)
+
+
 def _constraint_label(rel: dict) -> str:
+    """The constraint id a NAND's label names, if it names one the engine can produce."""
     label = str(rel.get("label") or "").strip()
-    return label[len(CONSTRAINT_LABEL_PREFIX):] if label.startswith(
-        CONSTRAINT_LABEL_PREFIX) else ""
+    if not label.startswith(CONSTRAINT_LABEL_PREFIX):
+        return ""
+    cid = label[len(CONSTRAINT_LABEL_PREFIX):]
+    return cid if cid in _known_constraint_ids() else ""
 
 
 def _aggregate_nand(scores: list[dict], missing_rows: list[str] | None = None,
