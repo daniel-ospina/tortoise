@@ -257,7 +257,12 @@ ontology:
   #   type: sumBound      terms of `on` bound to one pool must not exceed `bound`
   #                       in `unit` (needs `bound`, `unit`, optional `comparator`)
   #   type: capacity      a capacity in `unit` against demand stated in a unit it
-  #                       maps to (needs `bound`, `unit`, `capacityByUnit`)
+  #                       maps to. Needs `bound` and `unit`; `capacityByUnit` is
+  #                       OPTIONAL — without it the rule still compares demand stated
+  #                       in the capacity's OWN unit, and with it a demand in another
+  #                       unit counts too (`{seat: person}`). An earlier cut of this
+  #                       line said it was required, which the loader has never
+  #                       enforced (#14978 re-review round 43, P2).
   #                       `unit` and every `capacityByUnit` value must be a unit the
   #                       arithmetic can type (`pct`, `seat`, `person`, `hour`, `fte`,
   #                       `day`, `slot`) — anything else is a LOAD error, because a

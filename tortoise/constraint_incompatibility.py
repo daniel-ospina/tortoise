@@ -473,9 +473,27 @@ _PASSIVE_GRANT_BEFORE = re.compile(
 #: sentence RESERVES is an allocation of the pool, never its ceiling, whichever side of
 #: the figure the participle sits on.
 _PASSIVE_GRANT_AFTER = re.compile(
-    r"^\s*(?:\w+\s+){0,2}(?:have|has|are|is|were|was|will\s+be)?\s*(?:been\s+)?"
+    # ⛔ CONTIGUOUS TO THE FIGURE, AND THAT IS THE WHOLE GUARD (#14978 re-review round 43,
+    # P1). The first cut admitted `(?:\w+\s+){0,2}` of filler, so a grant participle in a
+    # FOLLOWING CLAUSE took the ceiling role away from a genuine one and the pair went
+    # `held` — the silent recall loss this module exists to remove, and worse than the
+    # fabrication it replaced, because `held_pairs` then vetoes the extraction arm's own
+    # NAND for that pair, so the conflict is recorded NOWHERE. Measured: six spellings of
+    # *"The acme licence permits 20 seats and they are booked centrally"* (`and`, `if`,
+    # `that are reserved`, `which are charged`, `5 are reserved`, `are reserved as the
+    # ceiling`) all wrote `25 > 20` before this guard existed and all went `held` WITH the
+    # filler window. The participle must GOVERN the number, which is the rule
+    # `_quantity_is_allocation`'s own docstring records (a verb in a relative clause after
+    # the pool lends no role).
+    r"^\s*(?:(?:have|has|are|is|were|was|will\s+be)\s+)?(?:been\s+)?"
     r"(?:reserved|allocated|assigned|granted|issued|committed|charged|booked)\b",
     re.IGNORECASE)
+#: ⛔ …UNLESS THE SENTENCE SAYS SO ITSELF (#14978 re-review round 43, P1). *"20 seats are
+#: reserved as the ceiling"* is a CEILING that happens to use a grant verb, so the pack's
+#: arithmetic must still see it. Narrow because an explicit ceiling marker is the opposite
+#: claim, and these are the words `_CAPACITY_NOUN_PHRASES` already carries.
+_EXPLICIT_CEILING_AFTER = re.compile(
+    r"\bas\s+the\s+(?:ceiling|cap|maximum|limit|quota)\b", re.IGNORECASE)
 #: ⛔ A DENIED DEMAND IS NOT A DEMAND (#14978 review round 42, P1). The demand role had
 #: no negation test at all, while the share role has had one since round 4 — so a pair
 #: whose second statement asserts that NO demand exists was summed as demand. Measured
@@ -484,9 +502,17 @@ _PASSIVE_GRANT_AFTER = re.compile(
 #: minted `25 > 20`. The PREFIX spelling (*"the licence does not require 25 people"*) was
 #: already silent; this reads the PREDICATE that follows the figure, which is the same
 #: mirror the round-41 capacity fix had to close.
+#: ⛔ …AND A DENIAL IS ONLY A DENIAL (#14978 re-review round 43, P1). `not only` / `not
+#: just` / `not merely` / `not simply` are EMPHATIC AFFIRMATIONS, and reading them as
+#: denials silenced a real demand: *"Twenty-five people are not only required but
+#: mandatory"* went from firing to `held`, which also feeds `held_pairs` and vetoes the
+#: extraction arm — so the conflict was recorded nowhere. The SHARE role has excluded this
+#: idiom since review cycle 4 (`_NON_NEGATING_ADVERBIALS`, whose comment says "\`not only\`
+#: is the idiom that negates nothing"); this side did not consult it until round 43.
 _DEMAND_DENIED_AFTER = re.compile(
     r"^\s*(?:\w+\s+){0,2}(?:are|is|were|was|have|has|had|will\s+be|would\s+be)?\s*"
-    r"(?:not|never|no\s+longer)\s+(?:\w+\s+){0,2}"
+    r"(?:not|never|no\s+longer)\s+(?!(?:only|just|merely|simply|surprisingly|unexpectedly)\b)"
+    r"(?:\w+\s+){0,2}"
     r"(?:required|needed|requested|demanded|consumed|used|necessary)\b",
     re.IGNORECASE)
 #: ⛔ A CAPACITY NOUN SETTLES THE ROLE WHATEVER THE VERB (#14978 review round 35, P2).
@@ -659,8 +685,10 @@ def _quantity_is_capacity(text: str, quantity: Quantity, *, index: int | None = 
     if _DEMAND_BEFORE.search(before[-96:]) or _DEMAND_AFTER.match(after[:64]):
         return False
     # ⛔ A RESERVATION IS NOT A CEILING (#14978 review round 42, P1) — the postfix mirror
-    # of the round-36/37 veto. See `_PASSIVE_GRANT_AFTER`.
-    if _PASSIVE_GRANT_AFTER.match(after[:64]):
+    # of the round-36/37 veto. See `_PASSIVE_GRANT_AFTER` for why the window is contiguous,
+    # and `_EXPLICIT_CEILING_AFTER` for the one exception.
+    if (_PASSIVE_GRANT_AFTER.match(after[:64])
+            and not _EXPLICIT_CEILING_AFTER.search(after[:64])):
         return False
     # ⛔ THE POOL NOUN MUST BE THE PRE-COPULA SUBJECT (#14978 review round 38, P1). A
     # plain `search` over 96 characters found a pool noun in an UNRELATED clause —
@@ -1056,8 +1084,13 @@ _SHARE = re.compile(
     # 261.4 s at 50 KB through `extract_quantities` (0.021 s at 500 digits, 5.14 s at 8 000 —
     # ~n^2). A percentage with more than 19 digits before or after the separator is not a
     # quantity this module should type anyway, so the cap costs no recall and makes the scan
-    # linear — the same trade `_COUNT`'s own bound records.
-    r"(?P<num>\d{1,19}(?:[.,]\d{1,19})?)\s*(?:%|percent\b|per\s?cent\b)"
+    # linear — the same trade `_COUNT`'s own bound records. ⛔ AND THE RUN MUST NOT BE
+    # ENTERED FROM ITS INTERIOR (#14978 re-review round 43, P3): without the lookbehind,
+    # `12345678901234567890%` matched the 19 digits starting one character in and typed a
+    # DIFFERENT number rather than abstaining — a wrong answer, which is the one outcome this
+    # module forbids more strongly than silence. With it, an over-long run yields no
+    # quantity at all.
+    r"(?<![\d.,])(?P<num>\d{1,19}(?:[.,]\d{1,19})?)\s*(?:%|percent\b|per\s?cent\b)"
     r"(?:\s+of\s+(?:the\s+|our\s+|this\s+|that\s+)?"
     # ⛔ UP TO FOUR WORDS (#14978 review round 8, finding 4): at three, *"the sales and
     # marketing budget"* was captured as `sales and marketing` and the HEAD NOUN — the
