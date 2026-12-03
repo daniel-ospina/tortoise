@@ -143,6 +143,107 @@ def _bash_fn_script_span(text: str, name: str) -> tuple[int, int]:
             sum(len(ln) for ln in lines[:last + 1]))
 
 
+def _resolve_ledger_fn_text(step_text: str) -> str:
+    r"""The `resolve_ledger() { … }` definition, extracted by its OWN indentation.
+
+    ⛔ NO HARD-CODED CLOSING BRACE (#14969 review, P2). Locating the end with
+    `step_text.index("\n  }\n", start)` assumes the brace sits at exactly two spaces of the
+    YAML-parsed script; a semantics-free `+2` re-indent of the green arm then raised
+    `ValueError: substring not found` — a false BLOCK whose traceback blamed the test rather
+    than the cosmetic edit. Every arm that needs the definition uses THIS function, so the
+    re-indent tolerance is graded once (see
+    `test_the_red_arm_scan_is_graded_on_crafted_inputs`) instead of being restated.
+    """
+    start, end = _bash_fn_script_span(step_text, "resolve_ledger")
+    return step_text[start:end]
+
+
+_GREEN_ARM_GUARD = 'if [ "${RC:-}" = "0" ]; then'
+
+
+def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
+    r"""The [guard, closing `fi`] LINE indices of the step's `RC == 0` green arm.
+
+    ⛔ INDENTATION-DERIVED, NOT A CONSTANT (#14969 review cycle 2, P3). The closing `fi` is
+    the first one at the GUARD's own indent, so the block survives the arm being re-indented
+    as a whole. A shape this cannot read raises an ASSERTION naming what it measured, never
+    a bare `StopIteration` (#15022 review, P3).
+    """
+    starts = [i for i, ln in enumerate(lines) if ln.strip() == _GREEN_ARM_GUARD]
+    assert len(starts) == 1, (
+        f"expected exactly ONE `{_GREEN_ARM_GUARD}` guard in the step, found "
+        f"{len(starts)} at {starts!r} — with the green arm's gate unrecognisable nothing "
+        "resting on it can say what it protects")
+    start = starts[0]
+    indent = len(lines[start]) - len(lines[start].lstrip())
+    end = next((j for j in range(start + 1, len(lines))
+                if lines[j].strip() == "fi"
+                and len(lines[j]) - len(lines[j].lstrip()) == indent), None)
+    assert end is not None, (
+        f"the green arm's `{_GREEN_ARM_GUARD}` at line {start + 1} has no closing `fi` at "
+        "the same indentation — the block this pin measures is unreadable, so no verdict "
+        "here is evidence")
+    return start, end
+
+
+def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
+    r"""Join the step's `\` continuations, keeping each logical line's FIRST index.
+
+    ⛔ THE STEP'S OWN WRAPPING STYLE IS A SPELLING OF THE SAME EDIT (#14969 review cycle 2,
+    P3 — MEASURED). The file wraps every long substrate call as
+    `bash .github/scripts/auto-file-issue.sh \` + `  resolve …`, so a scan of RAW lines
+    cannot see the verb: inserting that wrapped form on the RED arm left all 39 pins green,
+    including this one. The index kept is the PHYSICAL line the continuation STARTS on, so a
+    failure message still names a real line.
+    """
+    out: list[tuple[int, str]] = []
+    buf, start = "", None
+    for i, ln in enumerate(lines):
+        if start is None:
+            start = i
+        if ln.rstrip().endswith("\\"):
+            buf += ln.rstrip()[:-1] + " "
+            continue
+        out.append((start, buf + ln))
+        buf, start = "", None
+    if start is not None:
+        out.append((start, buf))
+    return out
+
+
+def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str]]]:
+    r"""(inside, outside) ledger-resolve ENTRY POINTS relative to the green arm.
+
+    ⛔ THE DEFINITION'S WHOLE SPAN IS EXCLUDED, NOT JUST ITS SIGNATURE (#14969 review, P2 —
+    a FALSE BLOCK). The helper invokes the substrate once, INSIDE its braces; counting that
+    line as an entry point red the pin on a behaviourally identical artifact (hoisting the
+    inert definition above the guard — idiomatic bash, and what happens the moment a second
+    green reading is added). A shell function resolves nothing until it is CALLED, so its
+    body is not an entry point; filtering only the signature line is not enough, the body is
+    what carries the substrate call.
+
+    ⛔ AND THIS DERIVATION IS ITSELF GRADED, by
+    `test_the_red_arm_scan_is_graded_on_crafted_inputs` — both tolerances above describe
+    shapes the checked-in step does NOT have, so without crafted inputs a revert of either
+    one is invisible to the whole suite (#15022 review round 29, P2 — MEASURED: restoring
+    the signature-only filter, or the hard-coded two-space arm span, left `39 passed`).
+    """
+    lines = step_text.splitlines()
+    guard_start, guard_end = _green_arm_line_span(lines)
+    def_first, def_last = _bash_fn_line_span(lines, "resolve_ledger")
+    calls: list[tuple[int, str]] = []
+    for i, text in _step_logical_lines(lines):
+        norm = " ".join(text.split())
+        if "auto-file-issue.sh resolve" not in norm and "resolve_ledger" not in norm:
+            continue
+        if def_first <= i <= def_last:
+            continue
+        calls.append((i, norm))
+    inside = [i for i, _ in calls if guard_start < i < guard_end]
+    outside = [(i, t) for i, t in calls if not guard_start < i < guard_end]
+    return inside, outside
+
+
 def _bash(script: str, *, env: dict, cwd: Path) -> subprocess.CompletedProcess:
     """Run the step the way the RUNNER does: `bash -e -c` (see module docstring)."""
     base = {k: v for k, v in os.environ.items()
@@ -2220,8 +2321,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         as a line of its own and fails.
         """
         script = _script()
-        start, end = _bash_fn_script_span(script, "resolve_ledger")
-        fn = script[start:end]
+        fn = _resolve_ledger_fn_text(script)
         sub = tmp_path / ".github" / "scripts"
         sub.mkdir(parents=True)
         (sub / "auto-file-issue.sh").write_text(
@@ -2260,8 +2360,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         `while IFS= read -r line` — this pin then loses `last reason` and fails.
         """
         script = _script()
-        start, end = _bash_fn_script_span(script, "resolve_ledger")
-        fn = script[start:end]
+        fn = _resolve_ledger_fn_text(script)
         sub = tmp_path / ".github" / "scripts"
         sub.mkdir(parents=True)
         (sub / "auto-file-issue.sh").write_text(
@@ -2303,8 +2402,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         and fails.
         """
         script = _script()
-        start, end = _bash_fn_script_span(script, "resolve_ledger")
-        fn = script[start:end]
+        fn = _resolve_ledger_fn_text(script)
         sub = tmp_path / ".github" / "scripts"
         sub.mkdir(parents=True)
         (sub / "auto-file-issue.sh").write_text(
@@ -2451,79 +2549,19 @@ class TestARedReadingStillFailsLoudly:
         `resolve_ledger() { … }` above the guard is behaviourally identical and stays green
         (#14969 review, P2 — the first cut excluded only the signature line and false-blocked
         that artifact).
+
+        ⛔ AND THE DERIVATION ITSELF IS GRADED — a claim in a comment with nothing that can
+        fail was this file's round-28 P2 one level up, and round 29 (#15022) found the same
+        class here: both tolerances named above describe shapes the CHECKED-IN step does not
+        have, so a revert of either left `39 passed` (MEASURED). The scan is lifted into
+        `_ledger_resolve_scan` and pinned on crafted copies of the real step by
+        `test_the_red_arm_scan_is_graded_on_crafted_inputs`.
+
         """
-        lines = _script().splitlines()
 
-        def _logical_lines() -> list[tuple[int, str]]:
-            """Join the step's `\\` continuations, keeping each logical line's FIRST index.
-
-            ⛔ THE STEP'S OWN WRAPPING STYLE IS A SPELLING OF THE SAME EDIT (#14969
-            review cycle 2, P3 — MEASURED). This file wraps every long substrate call as
-            `bash .github/scripts/auto-file-issue.sh \\` + `  resolve …` (see the
-            `resolve` call at :283 and the `file` call at :478), so a scan of RAW lines
-            cannot see the verb: inserting that wrapped form on the RED arm left all 39
-            pins green, including this one. The index kept is the PHYSICAL line the
-            continuation STARTS on, so a failure message still names a real line.
-            """
-            out: list[tuple[int, str]] = []
-            buf, start = "", None
-            for i, ln in enumerate(lines):
-                if start is None:
-                    start = i
-                if ln.rstrip().endswith("\\"):
-                    buf += ln.rstrip()[:-1] + " "
-                    continue
-                out.append((start, buf + ln))
-                buf, start = "", None
-            if start is not None:
-                out.append((start, buf))
-            return out
-
-        guard = 'if [ "${RC:-}" = "0" ]; then'
-        starts = [i for i, ln in enumerate(lines) if ln.strip() == guard]
-        assert len(starts) == 1, (
-            f"expected exactly ONE `{guard}` guard in the step, found {len(starts)} at "
-            f"{starts!r} — with the green arm's gate unrecognisable this pin cannot say "
-            "what it protects")
-        start = starts[0]
-        indent = len(lines[start]) - len(lines[start].lstrip())
-        end = next((j for j in range(start + 1, len(lines))
-                    if lines[j].strip() == "fi"
-                    and len(lines[j]) - len(lines[j].lstrip()) == indent), None)
-        assert end is not None, (
-            f"the green arm's `{guard}` at line {start + 1} has no closing `fi` at the same "
-            "indentation — the block this pin measures is unreadable, so no verdict here "
-            "is evidence")
-
-        def _resolve_lines() -> list[tuple[int, str]]:
-            """The logical lines carrying a ledger-resolve entry point, with their index.
-
-            ⛔ WHITESPACE IS COLLAPSED BEFORE MATCHING (#14969 review cycle 2, P3 —
-            MEASURED). Joining the continuations alone is NOT enough: the continuation's
-            own INDENTATION sits between the script path and the verb, so the joined text
-            reads `auto-file-issue.sh` + many spaces + `resolve` and a literal
-            `"auto-file-issue.sh resolve"` substring still misses it. Collapsing runs of
-            whitespace is what makes the wrapping style un-spellable-around.
-            """
-            found: list[tuple[int, str]] = []
-            for i, text in _logical_lines():
-                norm = " ".join(text.split())
-                if ("auto-file-issue.sh resolve" in norm
-                        or "resolve_ledger" in norm):
-                    found.append((i, norm))
-            return found
-
-        # ⛔ EXCLUDE THE DEFINITION'S OWN BODY (#14969 review, P2 — a FALSE BLOCK). The
-        # helper invokes the substrate once, INSIDE its braces; counting that line as an
-        # entry point red the pin on a behaviourally identical artifact (hoisting the inert
-        # definition above the guard, which is idiomatic bash and what happens the moment a
-        # second green reading is added). Filtering only the signature line is not enough —
-        # the body is what carries the substrate call.
-        def_first, def_last = _bash_fn_line_span(lines, "resolve_ledger")
-        calls = [(i, text) for i, text in _resolve_lines()
-                 if not def_first <= i <= def_last]
-        inside = [i for i, _ in calls if start < i < end]
-        outside = [(i, text) for i, text in calls if not start < i < end]
+        script = _script()
+        start, end = _green_arm_line_span(script.splitlines())
+        inside, outside = _ledger_resolve_scan(script)
         assert inside, (
             "NO ledger-resolve entry point sits inside the green arm — the pin would "
             "then pass on a script that resolves the ledger nowhere at all, which is a "
@@ -2531,7 +2569,134 @@ class TestARedReadingStillFailsLoudly:
         assert not outside, (
             "a ledger resolve is reachable from a RED reading: "
             + ", ".join(f"line {i + 1}: {text.strip()!r}" for i, text in outside)
-            + f". The green arm is the `{guard}` block at line {start + 1}..{end + 1}; "
-            "bookkeeping OUTSIDE it runs while a MISMATCH is live, so the monitor would "
-            "close the ledger issue on the very reading that says the drift is real "
-            "(#2140, #13192). The fix lives on the GREEN arm only")
+            + f". The green arm is the `{_GREEN_ARM_GUARD}` block at line {start + 1}.."
+            f"{end + 1}; bookkeeping OUTSIDE it runs while a MISMATCH is live, so the "
+            "monitor would close the ledger issue on the very reading that says the drift "
+            "is real (#2140, #13192). The fix lives on the GREEN arm only")
+
+    def test_the_red_arm_scan_is_graded_on_crafted_inputs(self):
+        r"""Both tolerances the red-arm pin ships are graded by a MUTANT, not described.
+
+        ⛔ A CLAIM IN A COMMENT WITH NOTHING THAT CAN FAIL (#15022 review round 29, P2 —
+        MEASURED). `test_no_ledger_resolve_is_reachable_from_a_red_reading` tolerates two
+        shapes the checked-in step does NOT have: (1) the inert `resolve_ledger() { … }`
+        definition HOISTED above the green arm's guard, and (2) the arm re-indented as a
+        whole. Because neither shape exists in the real workflow, reverting either
+        tolerance was INVISIBLE — measured: restoring the signature-only filter
+        (`not norm.startswith("resolve_ledger()")`) gave `39 passed`, and restoring the
+        hard-coded two-space closing-brace span in all three arms gave `39 passed`. Both
+        reversions silently restore the two false BLOCKs #15022 exists to close, which is
+        the direction this file names as the unacceptable one.
+
+        So the derivation is graded HERE, on crafted copies of the real step — the same
+        remedy `test_the_normalisation_reaches_what_it_claims_to_close` applies to
+        `_plain()`. Each crafted input reds the PRE-FIX derivation and greens the shipped
+        one; the legacy expression is evaluated in-row so the discrimination is
+        demonstrated rather than asserted.
+        """
+        script = _script()
+        lines = script.splitlines()
+        def_first, def_last = _bash_fn_line_span(lines, "resolve_ledger")
+
+        # ---- (a) HOIST the inert definition above the guard ---------------------------
+        # Idiomatic bash, and what happens the moment a second green reading is added.
+        # The function resolves nothing until it is CALLED, so this must stay GREEN.
+        hoisted_lines = lines[:def_first] + lines[def_last + 1:]
+        guard_at = [i for i, ln in enumerate(hoisted_lines)
+                    if ln.strip() == _GREEN_ARM_GUARD]
+        assert len(guard_at) == 1, (
+            "the crafted hoist could not locate the green arm's guard — the input this "
+            "row grades is not the shape it claims, so a pass here would be vacuous")
+        hoisted = "\n".join(
+            hoisted_lines[:guard_at[0]]
+            + lines[def_first:def_last + 1]
+            + hoisted_lines[guard_at[0]:]) + "\n"
+        assert hoisted != script, "the hoist produced the original step — vacuous input"
+
+        inside, outside = _ledger_resolve_scan(hoisted)
+        assert inside, (
+            "the hoisted definition swallowed the GREEN arm's own entry points — the "
+            f"definition span is over-wide: inside={inside!r}")
+        assert outside == [], (
+            "a HOISTED inert definition reds the pin: its body call is not a resolve "
+            "entry point (a shell function resolves nothing until it is called), so "
+            f"counting it is the false BLOCK #15022 closes. Got: {outside!r}")
+
+        # …and this input genuinely DISCRIMINATES: the pre-fix signature-only filter reds it.
+        h_guard_start, h_guard_end = _green_arm_line_span(hoisted.splitlines())
+        legacy_outside = [
+            (i, norm)
+            for i, norm in (
+                (i, " ".join(t.split()))
+                for i, t in _step_logical_lines(hoisted.splitlines()))
+            if ("auto-file-issue.sh resolve" in norm
+                or ("resolve_ledger" in norm
+                    and not norm.startswith("resolve_ledger()")))
+            if not h_guard_start < i < h_guard_end]
+        assert legacy_outside, (
+            "the hoisted input does not red the PRE-FIX filter either — it grades "
+            "nothing, so this row is vacuous")
+
+        # ---- (b) a resolve APPENDED outside the green arm ----------------------------
+        # The hazard the pin exists for; both derivations must red it. This is the
+        # non-vacuity leg of (a).
+        _, b_outside = _ledger_resolve_scan(
+            script + '\nresolve_ledger "crafted" "outside the guard"\n')
+        assert b_outside, (
+            "a resolve appended outside the green arm went ungraded — the scan is no "
+            "longer the hazard detector this test relies on")
+
+        # ---- (c) the whole green arm re-indented +2 ----------------------------------
+        # Semantics-free; the false BLOCK #15022 (b) closes. The span must still be the
+        # definition's OWN lines, derived from their indentation.
+        guard_start, guard_end = _green_arm_line_span(lines)
+        reindented_lines = list(lines)
+        for i in range(guard_start, guard_end + 1):
+            if reindented_lines[i].strip():
+                reindented_lines[i] = "  " + reindented_lines[i]
+        reindented = "\n".join(reindented_lines) + "\n"
+        assert reindented != script, "the re-indent produced the original step"
+
+        fn = _resolve_ledger_fn_text(reindented)
+        span_start = reindented.index(fn)
+        span_end = span_start + len(fn)
+        assert fn.lstrip().startswith("resolve_ledger() {"), (
+            f"the re-indent moved the derived span off the definition: {fn[:60]!r}")
+        closing = fn.rstrip("\n").splitlines()[-1]
+        assert closing.strip().startswith("}"), (
+            f"the re-indented span does not end on the closing brace: {closing!r}")
+        closing_indent = len(closing) - len(closing.lstrip())
+        assert closing_indent == 4, (
+            "the crafted re-indent did not move the definition's own closing brace "
+            f"({closing_indent} != 4) — this input does not reproduce the shape #15022 (b) "
+            "closes, so it grades nothing")
+
+        # …and the PRE-FIX spelling cannot land on that span: the hard-coded two-space
+        # closing brace needs a `}` at TWO spaces, which the re-indented arm no longer has.
+        # Evaluate it, don't assume.
+        legacy_start = reindented.index("resolve_ledger() {")
+        legacy_end = reindented.find("\n  }\n", legacy_start)
+        if legacy_end != -1:
+            legacy_end += len("\n  }\n")
+        assert legacy_end != span_end, (
+            "the pre-fix two-space-indent derivation lands on the SAME span for this "
+            "crafted input — the row does not discriminate the derivations")
+
+        # ---- (d) the unreadable shape fails LOUDLY -----------------------------------
+        # Names the helper rather than escaping as a bare StopIteration (#15022 P3).
+        without_def = "\n".join(lines[:def_first] + lines[def_last + 1:]) + "\n"
+        with pytest.raises(AssertionError, match="defines no"):
+            _ledger_resolve_scan(without_def)
+
+        # ---- (e) the arms keep using the shared extraction ---------------------------
+        # Rows (a)-(d) are BEHAVIOURAL, so they cannot see a revert that inlines the legacy
+        # hard-coded span back into an arm while leaving this module's helpers defined and
+        # unused. MEASURED: with (a)-(d) only, that revert left `40 passed`. This is the one
+        # structural row, and it names the reason rather than the count: every arm extracts
+        # the definition through `_resolve_ledger_fn_text`, so the re-indent tolerance is
+        # graded once instead of restated three times.
+        own = Path(__file__).read_text()
+        assert own.count("_resolve_ledger_fn_text(script)") >= 3, (
+            "an arm no longer extracts the definition through `_resolve_ledger_fn_text` — "
+            "a revert that restates the hard-coded two-space closing-brace span there "
+            "restores false BLOCK #15022 (b) with no behavioural signal")
