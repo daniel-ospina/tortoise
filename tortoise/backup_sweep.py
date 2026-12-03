@@ -288,7 +288,7 @@ def _enum_delta_suppressed() -> bool:
 
 
 def _int_field_usable(value: Any) -> bool:
-    """Whether a numeric roll-up field is absent or parses as an int.
+    """Whether a numeric roll-up field is absent or a usable NON-NEGATIVE int.
 
     #8040 (review R6-P3): `_census_peak`/`prev_team_count` COERCE a bad value to
     0 so the sweep survives it — but coercion alone is SILENCE, and silence here
@@ -298,14 +298,18 @@ def _int_field_usable(value: Any) -> bool:
     gone and a later collapse is measured against the wrong bar. `None`/absent is
     a legitimate "no baseline yet"; anything else that will not `int()` is a
     finding, reported the way corruption is reported.
+
+    ⛔ A NEGATIVE count is unusable too: every reader coerces with `max(0, …)`
+    (`_census_peak`, `prev_team_count`), so `-5` reads exactly as a missing field
+    — "no baseline" — and a run that then re-seeds the mark from today's
+    population would do it silently unless this says so.
     """
     if value is None or value == "":
         return True
     try:
-        int(value)
+        return int(value) >= 0
     except (TypeError, ValueError, OverflowError):
         return False
-    return True
 
 
 def _census_peak(ops_state: Any) -> int:
@@ -350,11 +354,11 @@ def _census_source(config: BackupConfig, source: str = "") -> str:
     """The population definition stamp for THIS run (`<dialect>:<predicate>`).
 
     ⛔ THE DIALECT IS PART OF THE DEFINITION, not decoration. Both enumerators
-    are dialect-branched (`enumerate_orgs` reads `organizations` through a
-    `organizations` table through a Supabase source, or `MATCH (t:Team)` through
-    the graph — no line numbers, they drift), so a dialect flip reads a DIFFERENT
-    population from the same
-    predicate — and this module already treats that as a first-class hazard
+    are dialect-branched (`enumerate_orgs` reads the `organizations` table
+    through a Supabase source, or `MATCH (t:Team)` through the graph — no line
+    numbers, they drift), so a dialect flip reads a DIFFERENT population from
+    the same predicate — and this module already treats that as a first-class
+    hazard
     (`_refuse_wrong_dialect`: a wrong-dialect read is otherwise
     indistinguishable from an empty deployment, the #2823 class that hid for 31
     days). Stamping only the predicate would leave exactly that flip reading as
@@ -2911,21 +2915,46 @@ def run_backup_sweep(
     # unparsable, and it was the silent one: the object parses, so no flag fired,
     # yet the coercion below re-seeds the mark from today's population. See
     # `_int_field_usable`.
-    # ⛔ ONLY the PEAK decides blindness. An unusable `last_team_count` beside a
-    # usable peak does not re-seed anything (`census_peak = max(_census_peak(...),
-    # prev_team_count)` keeps the peak; only the floor degrades), so flagging the
-    # run blind there would suppress `ENUM_DELTA` resolution for a run that DID
-    # judge the census — fail-closed, but with a warning naming a re-seed that
-    # never happened.
-    peak_unusable = not _int_field_usable(ops_state.get(_CENSUS_PEAK_KEY))
+    # ⛔ Blindness is decided by the BASIS, never by a single field: an unusable
+    # `last_team_count` beside a usable peak re-seeds nothing (the peak governs),
+    # and an unusable PEAK beside a usable count rebuilds its floor from the
+    # previous run's count. Either way the run DID judge the census, so flagging
+    # it blind would suppress `ENUM_DELTA` resolution under a warning naming a
+    # re-seed that never happened (R7-P3, and its mirror below).
+    peak_field = ops_state.get(_CENSUS_PEAK_KEY)
+    count_field = ops_state.get("last_team_count")
+    peak_field_unusable = not _int_field_usable(peak_field)
+    count_unusable = not _int_field_usable(count_field)
+    # ⛔ BLINDNESS IS ABOUT THE BASIS THE GUARD ACTUALLY GETS, not about one
+    # field. `census_peak = max(_census_peak(state), prev_team_count)` falls back
+    # to `last_team_count`, so a bad PEAK beside a usable count still compares
+    # against real history — the mirror of R7-P3 (a bad count beside a good peak),
+    # and the same defect: flagging that run blind suppresses `ENUM_DELTA`
+    # resolution for a run that DID judge the census, under a warning naming a
+    # re-seed that never happened. Only when BOTH fields are unusable does this
+    # run re-seed the mark from today's population and lose the collapse window.
+    peak_unusable = peak_field_unusable and count_unusable
     if peak_unusable:
         logger.warning(
-            "ops state %s carries a non-numeric %s=%r — the census high-water "
-            "mark is re-seeded from this run's population, so a collapse that "
-            "happened while the field was unusable cannot be reported and the "
-            "mark is not comparable to the one it replaces",
-            OPS_STATE_KEY, _CENSUS_PEAK_KEY, ops_state.get(_CENSUS_PEAK_KEY))
-    elif not _int_field_usable(ops_state.get("last_team_count")):
+            "ops state %s carries a non-numeric %s=%r and no usable "
+            "last_team_count=%r — the census high-water mark is re-seeded from "
+            "this run's population, so a collapse that happened while the field "
+            "was unusable cannot be reported and the mark is not comparable to "
+            "the one it replaces",
+            OPS_STATE_KEY, _CENSUS_PEAK_KEY, peak_field, count_field)
+    elif peak_field_unusable:
+        # The mark itself is unreadable, but the FLOOR below rebuilds a real
+        # baseline from the previous run's count. That is weaker than the
+        # high-water mark (a collapse that predates that count is invisible
+        # until the mark is restored), so it is a warning — but it is not
+        # blindness, and the resolver must keep counting this run's evidence.
+        logger.warning(
+            "ops state %s carries a non-numeric %s=%r — the collapse guard "
+            "falls back to last_team_count=%r for this run, so a collapse older "
+            "than that count cannot be reported while the mark is unusable; the "
+            "run still judged the census and is not blind",
+            OPS_STATE_KEY, _CENSUS_PEAK_KEY, peak_field, count_field)
+    elif count_unusable:
         # Same field class, different consequence: nothing is re-seeded, but the
         # zero-form edge test and the `last_run_count`/`basis` detail read 0, so
         # the operator is told what actually degraded — and the run is NOT marked

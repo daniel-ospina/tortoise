@@ -938,6 +938,85 @@ def test_a_bad_count_beside_a_good_peak_is_not_census_blind(shared_proj):
     assert read_ops_state(store)["census_peak"] == 112, read_ops_state(store)
 
 
+def test_a_bad_peak_beside_a_good_count_is_not_census_blind(shared_proj):
+    """#8040 R8-P3: the MIRROR of R7-P3 — a bad PEAK with a usable count.
+
+    `census_peak = max(_census_peak(state), prev_team_count)` rebuilds the
+    baseline from `last_team_count` when the WATERMARK is unreadable, so this run
+    still compares against real history (the previous run's count) and files a
+    collapse off it. Flagging it blind suppressed `ENUM_DELTA` resolution for a
+    run that DID judge the census, under a warning naming a re-seed that never
+    happened — the same defect R7-P3 fixed in the other direction. Blindness is
+    therefore decided by the BASIS (both fields unusable), never by the peak
+    alone.
+    """
+    proj = shared_proj
+    if proj is None:
+        return
+    for bad in ("112abc", -5):
+        wipe(proj)
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store = MemoryStorage()
+        store.upload(OPS_STATE_KEY, json.dumps({
+            "last_team_count": 112, "census_peak": bad,
+            "census_peak_source": _stamp(reg, eligible=True),
+        }).encode())
+        res = run_backup_sweep(
+            db=proj.db, registry=reg, storage=store,
+            config=_config(org_sweep_enabled=True), org_ids=["team_a"],
+        )
+        assert res["status"] != "error", (bad, res)
+        # The floor rebuilt the baseline: 112 -> 1 is a collapse off the count.
+        enum = [i for i in res["incidents"] if i["kind"] == "ENUM_DELTA"]
+        assert enum and enum[0]["detail"]["previous"] == 112, (bad, res["incidents"])
+        # …and the run is NOT blind: it had a real baseline to compare against.
+        assert "census_baseline_unusable" not in res, (bad, res)
+
+
+def test_negative_counts_are_unusable_not_a_silent_re_seed(shared_proj):
+    """#8040 R8-P3: a NEGATIVE count is "no baseline" to every reader.
+
+    `_census_peak`/`prev_team_count` both coerce with `max(0, …)`, so `-5` reads
+    exactly as an absent field — and a run over it re-seeds the watermark from
+    today's population. `_int_field_usable` called that "usable" because
+    `int(-5)` succeeds, so the re-seed was silent end-to-end (the object parses,
+    both fields are ints, no warning and no flag) and the resolver counted the
+    run as recovery evidence for an open `ENUM_DELTA`.
+    """
+    proj = shared_proj
+    if proj is None:
+        return
+    wipe(proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    store = MemoryStorage()
+    store.upload(OPS_STATE_KEY, json.dumps({
+        "last_team_count": -5, "census_peak": -5,
+        "census_peak_source": _stamp(reg, eligible=True),
+    }).encode())
+    res = run_backup_sweep(
+        db=proj.db, registry=reg, storage=store,
+        config=_config(org_sweep_enabled=True), org_ids=["team_a"],
+    )
+    assert res["status"] != "error", res
+    # Neither field could rebuild the baseline, so the mark WAS re-seeded — and
+    # that loss is reported instead of passing as a healthy run.
+    assert res.get("census_baseline_unusable") is True, res
+    assert read_ops_state(store)["census_peak"] == 1, read_ops_state(store)
+
+
+def test_int_field_usable_treats_negative_and_garbage_as_unusable():
+    """#8040 R8-P3: the helper's contract, pinned without a database.
+
+    Absent (`None`/`""`) is a legitimate "no baseline yet"; a non-numeric value
+    and a NEGATIVE one both read as 0 through `max(0, int(...))` and therefore
+    both mean "the mark will be re-seeded" to the caller.
+    """
+    for good in (None, "", 0, 1, 112, "112"):
+        assert backup_sweep._int_field_usable(good) is True, good
+    for bad in ("112abc", -1, -112, 1.5j, object()):
+        assert backup_sweep._int_field_usable(bad) is False, bad
+
+
 def test_sweep_backs_up_team_and_writes_state(shared_proj):
     with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
         if shared_proj is None:
