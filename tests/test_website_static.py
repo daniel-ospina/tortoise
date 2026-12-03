@@ -19369,14 +19369,35 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         markerless = dict(self.PREFLIGHT_CONTRACT)
         markerless["https://premiselabs.co/tortoise"] = ("200", "-", "plain")
         (tmp_path / "markerless").mkdir()
-        rc, out, env_text, _probes = self._run_step(
+        rc, out, env_text, probes = self._run_step(
             body, markerless, tmp_path / "markerless")
+        # ⛔ WHICH BRANCH REFUSED — never the WORDING of the message that reports
+        # it. The arm was pinned on `"root-marker" in out or "marker" in out`
+        # (review round 8), which is still text: it reds on a benign rewording of
+        # `deploy-pages.yml:1681` while the gate refuses correctly, and it accepts
+        # ANY message that happens to carry the word. The two assertions below
+        # name the branch from the PROCESS's behaviour instead, and are strictly
+        # stronger. The retry loop (`for attempt in 1 2 3`) re-fetches ONLY when
+        # the answer is not a `200`, so exactly one probe of the product URL
+        # proves the body SAW a `200` and refused anyway — the status arm would
+        # have probed three times (this is also how an unstubbed URL is caught:
+        # the stub exits 99, `curl … || true` swallows it, the status compare reds
+        # three probes deep). The marker branch exits before the WARN-ONLY
+        # tortoise half, so any tortoise probe proves the body went past it.
+        assert probes.count("https://premiselabs.co/tortoise") == 1, (
+            "the product URL was fetched "
+            f"{probes.count('https://premiselabs.co/tortoise')} time(s), not "
+            "once: a single probe is what a `200` on the first attempt looks "
+            "like, so an arm that did not issue one graded the STATUS branch, "
+            f"not the marker's: probes={probes}")
         assert rc != 0, (
             "driving the committed `Host preflight` body against a product URL "
             "that answers 200 WITHOUT the root marker exited 0 — the marker "
             f"check never fired: out={out[-400:]!r}")
-        assert "root-marker" in out or "marker" in out, (
-            f"the marker-less 200 said nothing about the marker: out={out[-400:]!r}")
+        assert not [p for p in probes if p.startswith("https://tortoise.")], (
+            "the body went on to the WARN-ONLY tortoise half after a `200` "
+            "whose document carries no product marker — it never refused at "
+            f"the marker (which exits before that half): probes={probes}")
         assert "TORTISE_HOST_CHECK=1" not in env_text, (
             "a product page without its marker still enabled the tortoise half")
 
