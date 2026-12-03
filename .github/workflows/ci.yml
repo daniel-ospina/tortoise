@@ -794,7 +794,7 @@ jobs:
         # spends before the deadline is the thing that fires. Exit 124 is the deadline,
         # and it is classified transient like a read timeout.
         # `tests/test_e2e_wrangler_prewarm.py` executes this script against a stub
-        # `pip`, asserts all three behaviours, and grades this arithmetic.
+        # `pip`, asserts every one of these behaviours, and grades this arithmetic.
         run: |
           attempt_budget=150
           # The escalation window is part of the deadline: one attempt can take

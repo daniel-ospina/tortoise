@@ -2177,6 +2177,10 @@ def test_the_retry_budget_fits_inside_the_job_cap() -> None:
     job = (_load(WORKFLOWS / "ci.yml").get("jobs") or {})[PRICING_ARTIFACT_JOB]
     cap_minutes = job["timeout-minutes"]
     budgets = [int(b) for b in re.findall(r"attempt_budget=(\d+)", run)]
+    assert len(budgets) == 1, (
+        "exactly one `attempt_budget=<n>` may appear — `pip_install` reads the variable at CALL "
+        f"time, so a second assignment rewrites the real deadline while the model keeps the first: {budgets}"
+    )
     # ⛔ ANCHORED ON THE GUARD ITSELF (#15106 review round 7, P2). This used to take the
     # FIRST `-lt <n>` anywhere in the step body, so an unrelated earlier comparison
     # re-anchored the whole model: measured, `-lt 6` alone REDs, but the same `-lt 6`
@@ -2211,6 +2215,11 @@ def test_the_retry_budget_fits_inside_the_job_cap() -> None:
         "at all, pip's flags bound READS, not the attempt, and a slow-but-never-silent transfer is "
         f"bounded by nothing: {run[:400]}"
     )
+    assert "started=$SECONDS" in run and "elapsed=$((SECONDS - started))" in run, (
+        "the elapsed stamp is gone, so `137` cannot be told apart from a foreign SIGKILL: "
+        "unset `started` makes `elapsed` the whole shell's uptime, which reads a peer's KILL on "
+        f"a later attempt as the deadline: {run[:400]}"
+    )
     assert len(timeouts) == 1, (
         f"exactly one `--timeout` may appear on the install — a second can shadow it: {timeouts}"
     )
@@ -2221,6 +2230,13 @@ def test_the_retry_budget_fits_inside_the_job_cap() -> None:
         "the retry loop's attempt bound must be EXACTLY ONE `\"$attempt\" -lt <n>`; with a "
         "second (or a re-anchored) comparison the arithmetic grades the wrong number and an "
         f"over-budget loop can pass GREEN: {attempt_bounds}"
+    )
+    assert kill_afters[0] >= 1, (
+        f"`kill_after=0` DISABLES the escalation instead of bounding it — that IS \"without "
+        "it\", the round-7 defect: `timeout` then only SENDS TERM at the deadline and WAITS, so "
+        "a child that ignores the signal outlives its budget. Measured (coreutils 9.4, 2 s "
+        "budget): kill_after=0 -> rc=124 after 25 s; kill_after=1 -> rc=137 after 3 s. The "
+        f"arithmetic is a CEILING check and cannot see this: {kill_afters}"
     )
     assert len(kill_afters) == 1, (
         f"the install's `--kill-after=<n>` grace is gone, so the deadline only SENDS a signal: {run[:400]}"
@@ -2471,14 +2487,12 @@ def test_no_workflow_echo_executes_its_own_annotation_text() -> None:
                 f"{path.name}:{job_name}:{number}: unescaped backtick at `{text}`"
                 for number, text in found
             ]
-    if os.environ.get("ANNOTATION_SWEEP_COUNTS"):
-        print(f"COUNTS {seen} {examined}")
     # ⛔ NON-VACUITY (#15106 review round 5, P2): without this floor the arm passes
     # GREEN when it examines NOTHING — measured, a matcher narrowed to match no token
     # at all left this test `1 passed`. Every sibling arm in this file refuses that
     # shape (`boots == 5`, `checked >= 4`, `uploads_seen`). The floors are set well
-    # under the MEASURED population — `COUNTS 367 335` at this head (366 tokens in
-    # code position after cutting comment tails, 334 of them in shell-text quoting) —
+    # under the MEASURED population — `COUNTS 367 335` at this head (367 tokens in
+    # code position after cutting comment tails, 335 of them in shell-text quoting) —
     # precisely so a legitimate trim does not false-red. Set
     # `ANNOTATION_SWEEP_COUNTS=1` to re-print them. (An earlier draft quoted 417/28;
     # those were raw grep counts INCLUDING comment lines, i.e. the wrong population
