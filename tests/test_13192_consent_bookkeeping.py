@@ -1075,8 +1075,9 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
     (`v=$(echo resolve)`, then `"$v"`) was inserted as raw text and never folded — the
     intersection of the two classes this change claims to close read GREEN.
 
-    **Modelled:** `NAME=<literal>` / `NAME="<literal>"`, chains of those, `${NAME:-literal}`
-    and `${NAME:=literal}`, and `$(echo <literal…>)` / `$(printf '%s' <literal…>)` — plus the
+    **Modelled:** `NAME=<literal>` / `NAME="<literal>"`, chains of those, `${NAME:-literal}`,
+    `${NAME:=literal}` and `${NAME=literal}` (both of the LAST TWO assign, `:-` does not), and
+    `$(echo <literal…>)` / `$(printf '%s' <literal…>)` — plus the
     `` `echo …` `` / `` `printf '%s' …` `` spelling of either, which bash treats as the same
     command substitution (see `_BACKTICK_SUBST_RE`).
 
@@ -1152,6 +1153,23 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
         # echo HIT; }; : "${v:=resolve}"; "$v"'` prints HIT). The `:-` forms must NOT assign,
         # because bash does not — assigning there would be a new FALSE BLOCK.
         if op == ":=" and not bound:
+            env[name] = default
+            bound = default
+        # ⛔ THE BARE `=` ASSIGNS TOO, AND ONLY WHEN UNSET (#15023 review cycle 5, P2 —
+        # MEASURED). POSIX: `${parameter=word}` assigns when the parameter is UNSET (not
+        # when it is set-and-null, which is the `:=` difference), so
+        #
+        #     : "${verb_probe=resolve}"; bash …/auto-file-issue.sh "$verb_probe" --title x
+        #
+        # read GREEN one operator away from the `:=` fix above — the class was closed for
+        # one spelling of "this expansion assigns" and left open for the other. Ground
+        # truth, a recording stub substituted for the substrate:
+        #
+        #     bash -ec ': "${v=resolve}"; auto-file-issue.sh "$v" --title x'
+        #       -> STUB GOT: resolve --title x        (assigns)
+        #     bash -ec ': "${v:-resolve}"; auto-file-issue.sh "$v" --title x'
+        #       -> STUB GOT:  --title x               (`:-` does not assign — stays benign)
+        if op == "=" and name not in env:
             env[name] = default
             bound = default
         if op in (":-", ":="):          # `:` forms: unbound OR empty → default
@@ -4881,6 +4899,17 @@ class TestARedReadingStillFailsLoudly:
             # while the substrate really resolved the ledger.
             ': "${verb_probe:=resolve}"; '
             'bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x --why y',
+            # ⛔ THE BARE `=` IS THE SAME CLASS AND ASSIGNS TOO (#15023 review cycle 5, P2 —
+            # MEASURED). `${parameter=word}` assigns when the parameter is UNSET, so
+            # `bash -ec ': "${v=resolve}"; auto-file-issue.sh "$v" --title x'` hands the
+            # substrate `resolve --title x` — a recording stub on PATH says so, and `bash
+            # -ec` with `-u` confirms the parameter really is set afterwards. Closing the
+            # `:=` spelling of "this expansion assigns" left this one GREEN, one operator
+            # away, so the class was closed for one spelling and open for its twin.
+            # `:-` stays out on purpose: bash does not assign there (stub receives an empty
+            # `$1`), and folding it would be a NEW false block.
+            ': "${verb_probe=resolve}"; '
+            'bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x --why y',
             # the substituion's OWN argument list may carry more than the verb; bash's word
             # splitting still hands the substrate `resolve` as `$1` (#15023 review, P3)
             'bash .github/scripts/auto-file-issue.sh $(echo resolve --title x) --why y',
@@ -5333,6 +5362,13 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         'af_main resolve --title "$drift_title" --why "$why"',
         # the VARIABLE residual — the verb bound on the same line, so bash runs the resolve
         'verb_probe=resolve; bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x',
+        # ⛔ `${NAME=word}` AT ASSIGNMENT POSITION — the OTHER assigning spelling of the
+        # class closed one commit earlier (#15023 review cycle 5, P2 — MEASURED). POSIX:
+        # `${parameter=word}` assigns when the parameter is UNSET, so the LATER `"$NAME"`
+        # carries the verb and bash really closes the ledger. The pin read GREEN here while
+        # the `:=` twin was RED — a false PASS held open by the operator spelling.
+        ': "${verb_probe=resolve}"; '
+        'bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x',
         # …a two-link chain, so a depth-1 expansion is not enough to see the verb
         'chain_probe=resolve; link_probe="$chain_probe"; '
         'bash .github/scripts/auto-file-issue.sh "$link_probe" --title x',
