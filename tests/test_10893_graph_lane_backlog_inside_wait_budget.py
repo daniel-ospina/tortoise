@@ -54,9 +54,19 @@ from tortoise import mcp_auth, monitoring
 #: re-measurement of the bursts, not with a fresh guess.
 _GRAPH_DRAIN_FLOOR_PER_S = 3.0
 
-#: How far inside the caller's 10 s budget the worst admitted submission must
-#: land, at the LANE level (the derivation charges ``pre_handler`` and the
-#: retrieval separately, so this is the queue's own allowance).
+#: The part of the caller's 10 s budget this pin does NOT model, charged back
+#: explicitly so the pin cannot certify a depth that only fits if the overhead is
+#: free: ``pre_handler`` 0.148 s (measured p50 at rest, the 401 probe) plus the
+#: post-submission retrieval <= 0.92 s (measured). ⛔ Without this term the pin's
+#: own 1 s convention could hold at the LANE level while the REQUEST total
+#: exceeded the budget — a narrow band of drain floors, but exactly the false PASS
+#: this file exists to prevent.
+_PER_REQUEST_OVERHEAD_S = 0.148 + 0.92
+
+#: Minimum lane-level headroom the worst admitted submission must leave inside
+#: the caller's 10 s budget — and it must be at least ``_PER_REQUEST_OVERHEAD_S``,
+#: so the REQUEST total (lane wait + the overhead this pin does not model) also
+#: lands inside the budget.
 #: ⛔ A STATED CONVENTION, not a measurement, and labelled as one because the
 #: drain floor is a derating and must not be confused with it: cross-window drift
 #: on an at-rest ``limit=3`` read measured ~0.7 s between two windows, and a depth
@@ -65,7 +75,7 @@ _GRAPH_DRAIN_FLOOR_PER_S = 3.0
 #: on the whole question rather than a tiebreak among admissible values — if it
 #: ever becomes the deciding factor, the drain floor moved and the depth must be
 #: re-derived.
-_MIN_HEADROOM_S = 1.0
+_MIN_HEADROOM_S = max(1.0, _PER_REQUEST_OVERHEAD_S)
 
 
 def _worst_caller_wait_s(backlog: int) -> float:
@@ -106,11 +116,22 @@ def test_graph_backlog_keeps_a_queued_submission_inside_the_callers_budget():
     pin. A read request's declared occupancy is exactly one graph submission
     (#10602); a WRITE request makes 2-3 (``_data_sdk_offloaded`` ->
     ``_check_org_limit_off_loop`` -> the kind gate), so its queue cost is
-    ``N x backlog/drain`` and is NOT bounded by this constant. See
+    ``N x (ceil(backlog/workers) + 1) x workers/drain`` (~24 s at N=3 — the same
+    wave arithmetic this file pins for one submission; the linear form would
+    understate it) and is NOT bounded by this constant. See
     ``CONTROL_PLANE_GRAPH_BACKLOG``'s residual paragraph.
     """
     budget = mcp_auth._TRANSPORT_WAIT_BOUND_S
     worst = _worst_caller_wait_s(monitoring.CONTROL_PLANE_GRAPH_BACKLOG)
+
+    # The REQUEST total, i.e. the lane's share plus the overhead this pin does
+    # not model. Asserted separately rather than left implied by the headroom
+    # convention, so a future change to either term cannot quietly widen it.
+    assert worst + _PER_REQUEST_OVERHEAD_S <= budget, (
+        f"the worst admitted submission ({worst:.2f}s) plus the unmodelled "
+        f"overhead ({_PER_REQUEST_OVERHEAD_S:.3f}s: pre_handler + retrieval) "
+        f"exceeds the caller's {budget:.1f}s budget even though the LANE-level "
+        f"figure fits: the pin would be certifying a depth that breaches (#10893)")
     assert worst <= budget, (
         f"the graph lane's backlog ({monitoring.CONTROL_PLANE_GRAPH_BACKLOG}) "
         f"admits a {worst:.2f}s caller wait against a {budget:.1f}s budget: a "
@@ -120,7 +141,8 @@ def test_graph_backlog_keeps_a_queued_submission_inside_the_callers_budget():
     # Two-sided on purpose. The first assertion is the ceiling; this one demands
     # that a budget is not spent to its last millisecond — the #10893 failure mode
     # (p95 10.18 s against a 10.0 s budget). Without it, "raise it to the max"
-    # reads as free.
+    # reads as free. Because the headroom must also cover the overhead this pin
+    # does not model, the REQUEST total is checked too.
     assert budget - worst >= _MIN_HEADROOM_S, (
         f"the graph lane's backlog leaves only {budget - worst:.2f}s of headroom "
         f"inside the caller's {budget:.1f}s budget; a depth is admissible only "
