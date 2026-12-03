@@ -19202,8 +19202,8 @@ class TestHeroVideoFullscreenLetterboxes:
         wrapped in `@media (min-width: 900px)`, red at "no `<style>` element
         holds it": a message about a linked sheet, an inert container and a
         markup-logged block, NONE of which the page has. Two asserts further
-        down, `blocked_by` on the same text already knew the answer
-        (`('contain', '@media (min-width: 900px)')`).
+        down, `blocked_by` on the same text already knew the answer — the reader
+        normalises the at-rule's prelude, so it says `('contain', '@media')`.
 
         ⛔ BOTH ORDERS RED THE PAGE, so "it reds" cannot pin this — only the
         MESSAGE can. Measured by the cycle-24 reviewer: with the holder
