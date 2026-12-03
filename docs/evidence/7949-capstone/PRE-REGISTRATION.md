@@ -3568,7 +3568,7 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   carriers this record and its probes print, so every `extractor_v2.py` cite at or above them moved.
 - **The measured shift.** TWO insertions in `extractor_v2.py` (numstat `71`/`−1`, net `+70`; the
   single deleted line is the import rewritten in place, `Mapping, Sequence` →
-  `Callable, Mapping, Sequence`): the helper lands at `:15168`–`:15225` for **`+59`** (its hunk's old
+  `Callable, Mapping, Sequence`): the helper lands at `:15168`–`:15226` for **`+59`** (its hunk's old
   head is `:15165`), and the call-site block lands at `:16323`–`:16333` for a further **`+11`** (its
   hunk's old head is `:16261`, and the block is spliced in after old `:16263`). So a cite at old
   `:15168`–`:16263` moves `+59`, and a cite at or above old `:16264` moves `+70`; anything below old
