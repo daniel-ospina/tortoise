@@ -268,10 +268,12 @@ jobs:
           # `</html>` IS served today; but it is the first thing a re-serialising
           # or trailing-content-trimming transform drops, and losing the marker
           # reds EVERY deploy rather than passing silently. `</body>` is located
-          # by its LAST occurrence so a document containing the literal in prose
-          # or a template still gets the marker in the right place, and a document
-          # with no `</body>` at all fails HERE instead of uploading something no
-          # poll can certify.
+          # by its LAST occurrence — correct for a document whose only `</body>` is
+          # the real one, which `website/product.html` is (measured: exactly one).
+          # It is NOT correct for a document that mentions the literal in prose
+          # AFTER the real close: the marker then lands outside the body (measured
+          # round 7) and every deploy reds. That direction is loud, not silent, and
+          # the `grep -b`/`tail -n 1` pins hold the behaviour still.
           # ⛔ BYTE-OFFSET, NOT LINE-GRANULAR (review round 6, measured). This
           # used to be an `awk` line table that emitted the marker at the START
           # of the `</body>` line, so a SINGLE-LINE document put the marker at
@@ -1661,7 +1663,17 @@ jobs:
             # the PREVIOUS attempt's document. Removing the file makes that state
             # indistinguishable from "no document", which fails closed.
             rm -f "$SHA_BODY"
-            D=$(curl -s --max-time 20 -o "$SHA_BODY" -w '%{http_code}' https://premiselabs.co/tortoise || true)
+            # ⛔ CURL'S OWN EXIT IS PART OF THE DECISION (review round 7, measured):
+            # `|| true` threw away the ONLY signal that separates "read to the end,
+            # marker absent" from "read 60 of 393 bytes and the transfer died".
+            # A server that announces `Content-Length: 393` and delivers 60 bytes
+            # makes curl exit 18 with `%{http_code}=200`, and `--max-time` expiry
+            # makes it 28 — both left `does NOT carry THIS commit`, a conclusion
+            # about a document only PARTLY read. Diagnostic-only (the marker sits
+            # at the document's end, so truncation can only fail to find it — never
+            # a false PASS), and exactly the class this issue is about.
+            SHA_RC=0
+            D=$(curl -s --max-time 20 -o "$SHA_BODY" -w '%{http_code}' https://premiselabs.co/tortoise) || SHA_RC=$?
             # ⛔ ONE DECISION, ONE PLACE (review round 2, measured). The commit
             # state is computed HERE and both the acceptance and the exhaustion
             # message read it, so the message cannot invert its direction and
@@ -1678,14 +1690,14 @@ jobs:
             # the same "names a half it did not observe" defect this issue is about,
             # in the third branch. A document that is absent or empty could not be
             # read, and says so.
-            if [ "$D" = "200" ] && [ -s "$SHA_BODY" ]; then
+            if [ "$SHA_RC" -eq 0 ] && [ "$D" = "200" ] && [ -s "$SHA_BODY" ]; then
               if grep -qF "$DEPLOY_SHA_MARKER" "$SHA_BODY"; then
                 SHA_STATE="carries THIS commit"
               else
                 SHA_STATE="does NOT carry THIS commit"
               fi
             else
-              SHA_STATE="could not be read ('$D')"
+              SHA_STATE="could not be read ('$D', curl $SHA_RC)"
             fi
             # ⛔ AND THE ROUTING HALF IS READ THE SAME WAY (review round 5,
             # measured). `(the routing contract)` was a fixed parenthetical, so the
@@ -1735,7 +1747,7 @@ jobs:
               echo "::error::deploy did not complete after $MAX_ATTEMPTS attempts (~$((MAX_ATTEMPTS * 30 / 60)) min) — company:/docs '$C', company:/privacy '$P' $ROUTE_STATE, /tortoise '$D' $SHA_STATE"
               exit 1
             fi
-            echo "attempt $i/$MAX_ATTEMPTS: company:/docs '$C' company:/privacy '$P' tortoise:'$T' deploy-sha:'$D', retrying in 30s..."
+            echo "attempt $i/$MAX_ATTEMPTS: company:/docs '$C' company:/privacy '$P' tortoise:'$T' deploy-sha-probe:'$D', retrying in 30s..."
             sleep 30
           done
 

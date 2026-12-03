@@ -4728,6 +4728,10 @@ class TestProductRootMarkerContract:
         poll_code = "\n".join(
             ln for ln in poll_run.splitlines() if not ln.lstrip().startswith("#"))
         poll_flat = re.sub(r"[ \t]+", " ", re.sub(r"\\\n[ \t]*", " ", poll_code))
+        # Defined ONCE, here: the lines are read by the state-chain pins below and
+        # by the ordering pin further down, and a second `splitlines()` would be a
+        # second view of the same text.
+        poll_lines_code = poll_code.splitlines()
 
         marker_at = re.search(
             r'^DEPLOY_SHA_MARKER="<!-- deploy-sha: \$\{GITHUB_SHA:\?',
@@ -4760,23 +4764,49 @@ class TestProductRootMarkerContract:
         # by computing the state once and having the acceptance and the message
         # read it: there is no second author of the direction to invert.
         state_lines = [
-            ln.strip() for ln in poll_code.splitlines()
+            ln.strip() for ln in poll_lines_code
             if ln.strip().startswith("SHA_STATE=")]
         assert len(state_lines) == 3, (
             "the `Poll deploy completion` step must decide the commit state in "
             "exactly one three-branch chain (`SHA_STATE=` × 3: carries / does NOT "
             f"carry / could not be read); found {state_lines!r}. A message that "
             "re-derives the state can name a half it did not observe.")
-        assert any("does NOT carry THIS commit" in ln for ln in state_lines), (
-            "the commit-state chain has no `does NOT carry THIS commit` branch — "
-            "the stale-deploy direction, which is the one the whole change is "
-            "about")
-        assert any("could not be read" in ln for ln in state_lines), (
-            "the commit-state chain folds a non-200 `/tortoise` into one of the "
-            'two "which half" claims instead of saying the document could not be '
-            "read (measured round 2: `/tortoise '503'` was reported as "
-            "`carries THIS commit, so the miss is the routing contract above` "
-            "while `/docs` was 301 on that same line)")
+        # ⛔ PINNED EXACTLY, NOT BY SUBSTRING (review round 7, measured): the
+        # round-6 fix lived in the THIRD STATE'S SENTENCE, but the pin bound the
+        # `echo` above it — so appending a conclusion to the VALUE
+        # (`could not be read ('$D'), so this commit is not yet served`) restored
+        # round 6's defect and left `pytest -k poll` at 6 passed. A value is a
+        # message too: it is what every line below interpolates.
+        assert state_lines == [
+            'SHA_STATE="carries THIS commit"',
+            'SHA_STATE="does NOT carry THIS commit"',
+            "SHA_STATE=\"could not be read ('$D', curl $SHA_RC)\"",
+        ], (
+            "the commit-state chain's three assignments are not the pinned shapes "
+            f"({state_lines!r}). Each one becomes a message the acceptance and the "
+            "exhaustion line interpolate, so a conclusion appended to a VALUE is "
+            "the same 'names a half it did not observe' defect as one appended to "
+            "an `echo` — and substring checks cannot see it (review round 7).")
+        # ⛔ AND CURL'S OWN EXIT IS PART OF THE THIRD STATE (review round 7,
+        # measured): a truncated transfer exits 18 with `%{http_code}=200`, and
+        # `--max-time` expiry exits 28 — both were reported as `does NOT carry
+        # THIS commit` about a document only partly read.
+        # ⛔ PINNED ON BOTH LINES THAT CARRY IT. The first version of this check
+        # was `'$SHA_RC' in poll_code`, which CANNOT FAIL: restoring `|| true` on
+        # the fetch leaves the `SHA_RC=0` assignment and the state's sentence
+        # intact, so the substring survives and the mutant stayed GREEN (measured).
+        # The capture and the guard are two separate edits and both are pinned.
+        assert any(ln.strip().startswith("D=$(curl") and ln.rstrip().endswith(
+            "|| SHA_RC=$?") for ln in poll_lines_code), (
+            "the poll discards curl's exit status (`|| true`), so a TRUNCATED "
+            "transfer — 200 with a partial body, or a `--max-time` expiry — is "
+            "reported as 'does NOT carry THIS commit' about a document that was "
+            "only partly read (review round 7, measured)")
+        assert '[ "$SHA_RC" -eq 0 ]' in poll_flat, (
+            "the poll captures curl's exit status but never USES it — the capture "
+            "without the `[ \"$SHA_RC\" -eq 0 ]` guard in the decision chain is a "
+            "variable nobody reads, and a truncated transfer is still reported as "
+            "'does NOT carry THIS commit' (review round 7, measured)")
 
         # The commitment must be NESTED INSIDE the generation condition and
         # before the break, i.e. it is an ADDITIONAL requirement, never a
@@ -4788,7 +4818,6 @@ class TestProductRootMarkerContract:
         # the acceptance gate reads `$ROUTE_STATE`, so a source-text match on
         # `if [ "$C" = "301` finds the ROUTE_STATE chain instead. The generation
         # gate is the one whose body opens with the `$SHA_STATE` acceptance.
-        poll_lines_code = poll_code.splitlines()
         cond_at = next(
             (i for i in range(len(poll_lines_code) - 1)
              if poll_lines_code[i].strip().startswith('if [ "$ROUTE_STATE" = ')
@@ -4896,7 +4925,11 @@ class TestProductRootMarkerContract:
         # (`… company:/privacy '$P', so the miss is the routing contract above,
         # /tortoise '$D' $SHA_STATE`) staying green across the whole file. The
         # line's ENTIRE shape is therefore pinned: the raw observations, then the
-        # two decided states and nothing else.
+        # two decided states and nothing else. (Round 7 deleted a
+        # `"(the routing contract)" not in exhaustion_line` assertion that sat
+        # here: the exact-shape equality below implies it, so it could never fail
+        # and it read as a second guard where there was one — agent-infra#3442
+        # rule 3.)
         assert exhaustion_line.strip() == (
             'echo "::error::deploy did not complete after $MAX_ATTEMPTS attempts '
             '(~$((MAX_ATTEMPTS * 30 / 60)) min) — company:/docs \'$C\', '
@@ -4907,12 +4940,6 @@ class TestProductRootMarkerContract:
             "other named half is a claim about evidence the message did not "
             "observe (review rounds 2, 3 and 5 each measured a different spelling "
             "of it: after the state, before it, and as a fixed parenthetical).")
-        assert "(the routing contract)" not in exhaustion_line, (
-            "the poll's exhaustion message still carries the fixed "
-            "`(the routing contract)` parenthetical — review round 5 measured it "
-            "being printed on a line whose OWN `/docs` was 301 and `/privacy` "
-            "200, i.e. naming the routing half as the miss while observing the "
-            "routing half satisfied. It must read `$ROUTE_STATE` instead.")
         # …and the routing half is decided ONCE, from what was observed, for the
         # same reason the commit half is (`SHA_STATE=` × 3 above).
         route_states = [
@@ -4966,11 +4993,56 @@ class TestProductRootMarkerContract:
             "(`generation live but this commit is not yet served — …`) asserting "
             "that the commit half is the miss even on a `/tortoise` 503, where no "
             "document was read at all.")
-        assert "not yet served" not in progress_line, (
-            "the poll's per-attempt progress line states a conclusion ('not yet "
-            "served') instead of the observed state — on a 503 or a connect "
-            "failure it then names the commit half as the miss without having "
-            "read a document (review round 6, measured)")
+        # (Round 7 deleted a `"not yet served" not in progress_line` assertion that
+        # sat here: the exact-shape equality above implies it, so it could never
+        # fail — agent-infra#3442 rule 3. It is also what made the round-6 fix LOOK
+        # covered while the defect it removed was still reachable through the
+        # state's VALUE, which the exact `SHA_STATE=` pin now closes.)
+
+        # ⛔ EVERY line that SPEAKS in this step, against a CLOSED SET (review
+        # round 7, measured). The pins above bind individual lines, so a SECOND
+        # concluding `echo` appended after a pinned one was green: measured, adding
+        # `echo "generation live but this commit is not yet served — /tortoise '$D'
+        # $SHA_STATE"` below the progress line left `pytest -k poll` at 6 passed.
+        # Enumerating the set is what makes "only observed state is printed" a
+        # property of the STEP rather than of the lines someone remembered to pin.
+        echoes = [ln.strip() for ln in poll_code.splitlines()
+                  if ln.strip().startswith('echo "')]
+        assert sorted(echoes) == sorted([
+            'echo "::warning::company hop live, but the tortoise host answered '
+            "'$T' (expected '301 https://premiselabs.co/privacy'; stale DNS?) — "
+            'deploy considered complete, verify manually"',
+            'echo "deploy complete — THIS commit\'s deploy-sha is live on '
+            "premiselabs.co/tortoise (attempt $i), company /docs '$C' + /privacy "
+            '200; tortoise:${T:-unreachable}"',
+            'echo "attempt $i/$MAX_ATTEMPTS: routing live, commit half — '
+            "/tortoise '$D' $SHA_STATE\"",
+            'echo "::error::deploy did not complete after $MAX_ATTEMPTS attempts '
+            '(~$((MAX_ATTEMPTS * 30 / 60)) min) — company:/docs \'$C\', '
+            'company:/privacy \'$P\' $ROUTE_STATE, /tortoise \'$D\' $SHA_STATE"',
+            'echo "attempt $i/$MAX_ATTEMPTS: company:/docs \'$C\' '
+            "company:/privacy '$P' tortoise:'$T' deploy-sha-probe:'$D', "
+            'retrying in 30s..."',
+        ]), (
+            "the `Poll deploy completion` step's `echo` set is not the pinned set "
+            f"({echoes!r}). Every line in this step is a message an operator or a "
+            "pin reads, so the set is CLOSED: a new line (or a rewritten one) must "
+            "be added here deliberately, with what it observes named. Round 7 "
+            "measured a second concluding `echo` appended after the pinned progress "
+            "line staying green — a line-level pin cannot see a new line.")
+        assert not any("not yet served" in ln for ln in echoes), (
+            "a line in the poll states the conclusion 'not yet served' instead of "
+            "the observed state — on a `/tortoise` 503 or a connect failure it then "
+            "names the commit half the miss without having read a document "
+            "(review rounds 6 and 7, measured in two different positions)")
+        # ⛔ `$D` IS AN HTTP STATUS, NEVER A SHA (review round 7, measured): the
+        # retry tail labelled it `deploy-sha:'$D'`, so `grep deploy-sha` on a run's
+        # log yields `deploy-sha:'503'` — a wrong name for the one value an
+        # operator greps for when the wait fails.
+        assert not any("deploy-sha:'$D'" in ln for ln in echoes), (
+            "the poll's retry tail labels `$D` (an HTTP status) as `deploy-sha` — "
+            "an operator grepping the run for the deploy sha then gets "
+            "`deploy-sha:'503'` (review round 7, measured). Name it for what it is.")
 
 
         # ── The DEPLOY side, and the ORDER that makes it a guard ──────────────
