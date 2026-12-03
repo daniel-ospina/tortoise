@@ -228,18 +228,14 @@ _GREEN_ARM_GUARD = 'if [ "${RC:-}" = "0" ]; then'
 def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
     r"""The [guard, closing `fi`] LINE indices of the step's `RC == 0` green arm.
 
-    ⛔ INDENTATION-DERIVED, NOT A CONSTANT (#14969 review cycle 2, P3). The closing `fi` is
-    the first one at the GUARD's own indent, so the block survives the arm being re-indented
-    as a whole. A shape this cannot read raises an ASSERTION naming what it measured, never
-    a bare `StopIteration` (#15022 review, P3).
+    ⛔ DERIVED, NEVER A CONSTANT (#14969 review cycle 2, P3). The arm ends at the `fi` that
+    closes the guard's own `if`, found by `if`/`fi` DEPTH — so the arm survives the guard
+    line, the `fi` line, the body, or the whole arm being re-indented, and no edit bash
+    cannot observe can move it (#15022 review cycle 12, P1). A shape this cannot read raises
+    an ASSERTION naming what it measured, never a bare `StopIteration`. The previous
+    indentation-derived rule is the defect this replaces: it silently widened over the red
+    reading on a dead re-indent of the guard line alone.
 
-    Residual, stated rather than hidden (#15022 review cycle 10, P3 — MEASURED): the guard
-    and its `fi` must sit at the SAME indent, so re-indenting EITHER boundary line alone
-    (cosmetic in bash, and something an editor's "indent block" can do) reds with "no
-    closing `fi` at the same indentation". A uniform arm re-indent, a body-only re-indent,
-    and a comment on either line are all green. Deriving the arm by `if`/`fi` nesting depth
-    would remove the residual, at the cost of a keyword scan that a quoted `if` in prose
-    could fool; the current rule is what the two scan pins are graded against.
     """
     starts = [i for i, ln in enumerate(lines)
               if ln.strip().startswith(_GREEN_ARM_GUARD)]
@@ -248,14 +244,33 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
         f"{len(starts)} at {starts!r} — with the green arm's gate unrecognisable nothing "
         "resting on it can say what it protects")
     start = starts[0]
-    indent = len(lines[start]) - len(lines[start].lstrip())
-    end = next((j for j in range(start + 1, len(lines))
-                if re.fullmatch(r"fi\b.*", lines[j].lstrip())
-                and len(lines[j]) - len(lines[j].lstrip()) == indent), None)
+    # ⛔ THE ARM ENDS BY `if`/`fi` DEPTH, NOT BY INDENTATION (#15022 review cycle 12, P1 —
+    # MEASURED). An indent rule cannot be right in either direction: matching the `fi` at the
+    # guard's OWN indent let a guard-line-only re-indent (+2, cosmetic in bash) resolve to a
+    # NESTED `fi` ~100 lines early or to an UNRELATED one later — either way the derived arm
+    # is wrong, and a live `resolve_ledger` in the red arm can then be counted INSIDE it,
+    # certifying GREEN on the #2140 hazard this pin exists to refuse. Matching `<=` truncated
+    # the arm at a nested `fi` instead. Depth is the property bash uses, so it is the property
+    # read here: the arm ends at the `fi` that closes the guard's own `if`, whatever the
+    # indentation of either line. Only `if`/`fi` are counted (a nested `case`/`for` block does
+    # not close an `if`), at line start and outside comments — the only shape this step uses.
+    depth = 0
+    end = None
+    for j in range(start + 1, len(lines)):
+        stripped = lines[j].strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if re.match(r"if\b", stripped):
+            depth += 1
+        elif re.match(r"fi\b", stripped):
+            if depth == 0:
+                end = j
+                break
+            depth -= 1
     assert end is not None, (
         f"the green arm's `{_GREEN_ARM_GUARD}` at line {start + 1} has no closing `fi` at "
-        "the same indentation — the block this pin measures is unreadable, so no verdict "
-        "here is evidence")
+        f"its own nesting depth (depth was {depth} at the end of the step) — the block this "
+        "pin measures is unreadable, so no verdict here is evidence")
     return start, end
 
 
@@ -320,10 +335,33 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
 # matched it, so a legitimate title word would have reddened the pin — a NEW false BLOCK of
 # exactly the class the comment-skip above closes. Requiring the verb to be the FIRST
 # argument keeps every literal spelling and drops the prose match.
-_RESOLVE_NEEDLE = re.compile(
-    r"""auto-file-issue\.sh["']?\s+["']?r["']?e["']?s["']?o["']?l["']?v["']?e["']?\b"""
-    r"""|resolve_ledger"""
-)
+# ⛔ THE VERB IS NORMALISED, NOT SPELLED OUT IN A PATTERN (#15022 review cycle 12, P2 —
+# MEASURED). A per-letter quote pattern still missed four runtime-equivalent literal
+# spellings, each of which bash turns into the verb `resolve` and the substrate accepts:
+# `\resolve`, `r\esolve`, `r""eso""lve`, `resolve_"ledger"`. Enumerating spellings is a
+# losing game; the token is extracted and stripped of quotes and escapes instead, then
+# compared to `resolve`. The verb must still be the FIRST argument after the script path,
+# which is what keeps a `file --title "resolve the drift"` prose mention out (row m3).
+_SUBSTRATE_CALL_RE = re.compile(r"""auto-file-issue\.sh["']?\s+(\S+)""")
+_QUOTES_AND_ESCAPES_RE = re.compile(r"""["'\\]""")
+# ⛔ `resolve_ledger` IS MATCHED AS A CALL, NOT A MENTION (#15022 review cycle 12, P3).
+# A bare substring red `echo "resolve_ledger: no ledger on a red reading"` — a prose
+# mention on a non-comment line — so a trailing `:` or `=` (labelled prose, assignment)
+# is excluded. A quoted prose MENTION followed by a space is still counted; that is
+# declared rather than claimed closed.
+_RESOLVE_HELPER_RE = re.compile(r"\bresolve_ledger\b(?!\s*[:=])")
+
+
+def _is_ledger_resolve(norm: str) -> bool:
+    """Is this logical line a ledger-RESOLVE entry point?"""
+    # The helper NAME is checked with quotes/escapes removed too: `resolve_"ledger"` is
+    # `resolve_ledger` to bash (#15022 review cycle 12, P2 — MEASURED).
+    if _RESOLVE_HELPER_RE.search(_QUOTES_AND_ESCAPES_RE.sub("", norm)):
+        return True
+    m = _SUBSTRATE_CALL_RE.search(norm)
+    if not m:
+        return False
+    return _QUOTES_AND_ESCAPES_RE.sub("", m.group(1)).rstrip(";|&)") == "resolve"
 
 
 def _passthrough_candidates(streams: str) -> list[str]:
@@ -487,7 +525,7 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         if _span is None:
             continue
         _f, _l = _span
-        if any(_RESOLVE_NEEDLE.search(t) for i, t in _norm_lines if _f <= i <= _l):
+        if any(_is_ledger_resolve(t) for i, t in _norm_lines if _f <= i <= _l):
             resolver_names.add(_name)
     calls: list[tuple[int, str]] = []
     for i, text in _step_logical_lines(lines):
@@ -507,13 +545,14 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         # that resolved the ledger while a MISMATCH was live — the exact #2140 hazard this
         # pin exists to refuse. The needle now tolerates a quote on either side and inside
         # the verb.
-        # Residual, declared at `_RESOLVE_NEEDLE`: a path or verb held in a VARIABLE needs
+        # Residual, declared at `_is_ledger_resolve`: a path or verb held in a VARIABLE needs
         # dataflow, is #15023's scope, and is not claimed here.
         # A word SPLIT across a continuation (`resolve_le\` newline `dger`) is NOT a
         # residual: the joiner deletes the pair exactly as bash does, so the reconstructed
         # token reaches this needle. Row (m4) grades it.
-        if not (_RESOLVE_NEEDLE.search(norm)
-                or any(re.search(rf"(?<![\w.-]){re.escape(nm)}(?![\w-])", norm)
+        if not (_is_ledger_resolve(norm)
+                or any(re.search(rf"(?<![\w.-]){re.escape(nm)}(?![\w-])(?!\s*[:=])",
+                                 norm)
                        for nm in resolver_names)):
             continue
         if any(f <= i < l_ or (i == l_ and inert) for f, l_, inert in def_spans):
@@ -3182,6 +3221,32 @@ class TestARedReadingStillFailsLoudly:
             f"indentation-independent: inside {len(h1_inside)} vs {len(inside)}, "
             f"outside={h1_outside!r}")
 
+        # ---- (h1b) ONLY the GUARD line re-indented +2 --------------------------------
+        # ⛔ THE BOUNDARY LINES ARE NOT SYMMETRIC (#15022 review cycle 12, P1 — MEASURED).
+        # Requiring the arm's `fi` at the guard's OWN indent meant that re-indenting the
+        # GUARD LINE ALONE (+2, cosmetic in bash) resolved to the `fi` of an unrelated
+        # block ~68 lines later, widening the arm over the whole red reading; a live
+        # `resolve_ledger` there then counted INSIDE and the pin certified GREEN on the
+        # #2140 hazard. Row (h1) only re-indents the arm as a whole, so it grades nothing
+        # here.
+        guard_only = list(lines)
+        guard_only[guard_start] = "  " + guard_only[guard_start]
+        assert _green_arm_line_span(guard_only) == (guard_start, guard_end), (
+            "re-indenting ONLY the guard line moved the derived arm end — the `fi` is "
+            "being matched at the guard's exact indent instead of at or inside it, which "
+            f"widens the arm over the red reading: "
+            f"{_green_arm_line_span(guard_only)} != {(guard_start, guard_end)}")
+        # …and a live resolve in the RED arm is still OUTSIDE with that re-indent.
+        guard_only_text = "\n".join(
+            [*guard_only[:guard_end + 1],
+             'resolve_ledger "crafted" "red arm under a re-indented guard"',
+             *guard_only[guard_end + 1:]]) + "\n"
+        _, h1b_outside = _ledger_resolve_scan(guard_only_text)
+        assert any("re-indented guard" in t for _, t in h1b_outside), (
+            "a live resolve in the RED arm was counted INSIDE a green arm whose guard line "
+            "alone was re-indented +2 — a false PASS on the exact hazard this pin "
+            f"refuses. Got: {h1b_outside!r}")
+
         # (h2) the WRAPPED `\`-continuation spelling outside the guard. Row (b) appends an
         # UNWRAPPED call, so it cannot see `_step_logical_lines` failing to join
         # continuations — the spelling this whole pin names as MEASURED.
@@ -3245,6 +3310,12 @@ class TestARedReadingStillFailsLoudly:
             'bash .github/scripts/auto-file-issue.sh "resolve" --title x --why y',
             'bash .github/scripts/auto-file-issue.sh res"olve" --title x --why y',
             "bash .github/scripts/auto-file-issue.sh 'resolve' --title x --why y",
+            # ⛔ AN ESCAPE OR AN EMPTY QUOTE PAIR IS STILL THE SAME TOKEN (#15022 review
+            # cycle 12, P2 — MEASURED): bash strips both, the substrate sees `resolve`.
+            # All four read GREEN under the per-letter quote pattern this row used to grade.
+            'bash .github/scripts/auto-file-issue.sh \\resolve --title x --why y',
+            'bash .github/scripts/auto-file-issue.sh r\\esolve --title x --why y',
+            'bash .github/scripts/auto-file-issue.sh r""eso""lve --title x --why y',
         ):
             _, m2_outside = _ledger_resolve_scan(script + "\n" + spelling + "\n")
             assert any("auto-file-issue.sh" in t for _, t in m2_outside), (
@@ -3285,6 +3356,29 @@ class TestARedReadingStillFailsLoudly:
             "the checked-in step's `file` call is being read as a resolve entry point: "
             f"{outside!r}")
 
+        # ---- (m3b) a helper MENTION on a non-comment line is not a call ------------------
+        # `echo "resolve_ledger: no ledger on a red reading"` red the pin before the
+        # helper alternative learned to tell a call from a labelled mention (#15022 review
+        # cycle 12, P3 — MEASURED).
+        for mention in (
+            'echo "resolve_ledger: no ledger on a red reading" >&2',
+            'resolve_ledger_note=1',
+        ):
+            _, m3b_outside = _ledger_resolve_scan(script + "\n" + mention + "\n")
+            assert m3b_outside == [], (
+                f"a helper MENTION was read as a call — false BLOCK: {mention!r}. "
+                f"Got: {m3b_outside!r}")
+        # …and a real CALL is still counted, so the rule is not vacuous.
+        _, m3b_call = _ledger_resolve_scan(script + '\nresolve_ledger "t" "w"\n')
+        assert m3b_call, "a real `resolve_ledger` call went ungraded — the rule is vacuous"
+        # …including a helper name SPLIT BY AN EMPTY QUOTE PAIR (#15022 review cycle 12,
+        # P2 — MEASURED): bash passes `resolve_ledger` as the command, so this is a live
+        # resolve.
+        _, m3b_split = _ledger_resolve_scan(script + '\nresolve_"ledger" "t" "w"\n')
+        assert m3b_split, (
+            "a helper call split by an empty quote pair (`resolve_\"ledger\"`) went "
+            f"ungraded — bash runs `resolve_ledger`. Got: {m3b_split!r}")
+
         # ---- (m4) a word SPLIT across a `\` continuation is the same word ----------------
         # Bash DELETES the backslash-newline pair, so `resolve_\` newline `ledger` RUNS
         # `resolve_ledger` and `res\` newline `olve` passes the verb `resolve` to the
@@ -3307,7 +3401,7 @@ class TestARedReadingStillFailsLoudly:
             'bash .github/scripts/auto-file-issue.sh res\\\nolve --title x',
         ):
             joined = " ".join(split.replace("\\\n", " ").split())
-            assert not _RESOLVE_NEEDLE.search(joined), (
+            assert not _is_ledger_resolve(joined), (
                 f"the SPACE-substituting joiner also reconstructs {split!r} — this row "
                 "grades nothing")
         # …the checked-in step's own wrapped style still reads as one separated line.
@@ -3352,7 +3446,7 @@ class TestARedReadingStillFailsLoudly:
             helper_name += "_x"
         helper_def = (f"{helper_name}() {{ bash .github/scripts/auto-file-issue.sh "
                       "resolve --title \"$1\" --why \"$2\"; }")
-        assert _RESOLVE_NEEDLE.search(" ".join(helper_def.split())), (
+        assert _is_ledger_resolve(" ".join(helper_def.split())), (
             "the crafted helper does not itself resolve the ledger — no row here would "
             "grade anything")
         hoist_helper = "\n".join([helper_def, *lines]) + "\n"
