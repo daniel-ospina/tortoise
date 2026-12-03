@@ -936,16 +936,16 @@ def test_a_non_finite_page_limit_answers_where_ceil_would_raise():
     unchanged = [dict(r) for r in rows]
     # `inf`/`nan` skip nothing: the placement runs in full.
     wide = ranking._superseded_below_successor([dict(r) for r in rows],
-                                               page_limit=float("inf"))
+                                               page_limit=math.inf)
     assert wide == ranking._superseded_below_successor([dict(r) for r in rows])
     assert ranking._superseded_below_successor(
-        [dict(r) for r in rows], page_limit=float("nan")) == wide
+        [dict(r) for r in rows], page_limit=math.nan) == wide
     # `-inf` skips everything: the input order comes back untouched.
     assert (ranking._superseded_below_successor([dict(r) for r in rows],
-                                                page_limit=float("-inf"))
+                                                page_limit=-math.inf)
             == unchanged), "-inf must serve nothing and leave the order alone"
     # ...and BOTH arms are exercised against the shipped body, not just itself.
-    for page_limit in (float("inf"), float("-inf"), float("nan")):
+    for page_limit in (math.inf, -math.inf, math.nan):
         want = [r["content"] for r in
                 _reference_placement([dict(r) for r in rows], page_limit=page_limit)]
         got = [r["content"] for r in
