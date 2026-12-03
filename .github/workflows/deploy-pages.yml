@@ -1125,17 +1125,24 @@ jobs:
   # premise-labs job above (no new secrets).
   deploy-dashboard:
     runs-on: ubuntu-latest
-    # A DIFFERENT bound from `deploy` above, deliberately — not that number copied across. The two
-    # REASONS a cap is needed here do transfer (an action's post step cannot carry a step bound, and
-    # this job shares the workflow's `deploy-pages` group at :33, so a park here queues the next
-    # website push's deploy just as effectively even though no `needs:` points at it). The
+    # A DIFFERENT bound from `deploy` above, deliberately — not that number copied across. A cap is
+    # needed here for the same two reasons as `deploy` (an action's post step can stall, and this job
+    # shares the workflow's `deploy-pages` group at `:33`, so a park here queues the next website
+    # push's deploy just as effectively even though no `needs:` points at it) — but the post step is
+    # NOT unbounded by nature: `timeout-minutes` on the `uses:` step bounds that action's MAIN and
+    # POST phase (runner `StepsRunner`/`ActionRunner`; the npm-cache save now carries its own 15 in
+    # both jobs), so the narrow instrument is taken FIRST and the JOB cap is only the backstop for
+    # the parts no step bound covers. The
     # CONSEQUENCE of the cap firing does NOT transfer, and that is the half that decides whether this
     # is a bound or a gate-deleter:
     #
     # ⛔ NOT "deploy survives a cap-kill and this job does not" — that reads as if `deploy`'s gates
     # were safe, and they are not (#15069 review, P2). `deploy` carries FOUR post-deploy steps of its
-    # own too (sign-in reachable at `:408`, purge the internal paths at `:575`, the internal-paths
-    # leak probe at `:698`, the IndexNow key file / notify route at `:832`), and a JOB-level cancel
+    # own too (the steps named `Post-deploy — sign-in is actually reachable`, `Post-deploy — purge the
+    # internal paths from the edge cache`, `Post-deploy — internal paths are not publicly served` and
+    # `Post-deploy — the IndexNow key file and notify route are live`; named rather than
+    # line-numbered, because every comment insertion above them moves the numbers — measured in
+    # review), and a JOB-level cancel
     # runs no further step in THAT job either — so a `deploy` killed at its cap deletes those four
     # exactly as this one deletes its four. What differs is only the half that comes AFTER: `deploy`
     # has `verify-legal`/`verify-blog` downstream (`needs: deploy` + `if: always()`, so they run once

@@ -27347,9 +27347,12 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
             # the STRING `"25"`, the float `25.0` and `25s` from plausible typos. Graded ONCE here so
             # no value test can be handed a non-int; a per-test copy is what let the three tests drift.
             assert isinstance(timeout, int) and not isinstance(timeout, bool), (
-                f"`jobs.{job_name}.timeout-minutes` is {timeout!r} — it must be a plain INT. An "
-                "action's post step cannot carry a step bound (it is not declarable in the "
-                "workflow), so without a job bound a stalled cache save parks the job — and, "
+                f"`jobs.{job_name}.timeout-minutes` is {timeout!r} — it must be a plain INT. The "
+                "post step of an action CAN carry a bound (a step `timeout-minutes` covers that "
+                "action's main AND post phase — that is why both `setup-node` steps carry 15), but "
+                "that covers only that ONE action: the checkout, `setup-python` and the "
+                "`npx wrangler` upload have no step bound of their own, so the JOB cap is the "
+                "backstop for a park in any of them — and, "
                 "because this workflow's `deploy-pages` concurrency group is "
                 "`cancel-in-progress: false`, it holds the group and withholds `verify-legal` and "
                 "`verify-blog` (`needs: deploy` + `if: always()` releases a CONCLUDED dependency, "
