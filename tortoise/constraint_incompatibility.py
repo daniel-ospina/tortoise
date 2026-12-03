@@ -421,21 +421,31 @@ _CAPACITY_NOUN_PHRASES = (
 )
 _CAPACITY_NOUN = re.compile(r"\b(?:" + "|".join(_CAPACITY_NOUN_PHRASES) + r")\b",
                             re.IGNORECASE)
-#: ⛔ THE TRAILING NOUN NEEDS ITS OWN ANCHOR (#14978 round-35 review, P2). The reader called
-#: `_CAPACITY_NOUN.match(after[:64])`, and `after` is the text that FOLLOWS the quantity's
-#: `verbatim` — so it always begins with a separator, where a pattern starting `\b` cannot
-#: match (`_CAPACITY_NOUN.match(" seats maximum")` -> False, measured). The arm was therefore
-#: DEAD, and the role depended on which side of the number the noun sat: measured with a
-#: `capacity` spec of `bound=20`,
+#: ⛔ THE TRAILING NOUN NEEDS ITS OWN ANCHOR, AND ITS BRIDGE IS A COPULA (#14978 round-35
+#: review, P2). The reader called `_CAPACITY_NOUN.match(after[:64])`, and `after` is the text
+#: that FOLLOWS the quantity's `verbatim` — so it always begins with a separator, where a
+#: pattern starting `\b` cannot match (`_CAPACITY_NOUN.match(" seats maximum")` -> False,
+#: measured). The arm was therefore DEAD, and the role depended on which side of the number
+#: the noun sat: measured with a `capacity` spec of `bound=20`,
 #:   *"The ceiling on the Acme licence is 20 seats."*   + *"25 people need access"*  -> MINT
 #:   *"20 seats is the ceiling on the Acme licence."*   + the same                    -> abstain
 #: — and the same asymmetry for `quota`, `headcount` and `caps at`, i.e. a real `25 > 20`
-#: conflict lost to word order. Anchored the way `_CAPACITY_AFTER` already is: leading
-#: separators and up to three words (a copula) BEFORE the noun, and no comma crossing, so
-#: *"…, per the ceiling policy"* cannot reach it. Derived from the same tuple as
-#: `_CAPACITY_NOUN`, so one vocabulary decides both sides of the number.
+#: conflict lost to word order.
+#: ⛔ THE BRIDGE IS A COPULA, NOT "A FEW WORDS" (round-35 review, P1 — this anchor's first cut
+#: admitted a comma and up to three arbitrary words, and that FABRICATED). Measured on that
+#: cut, with `bound=20`:
+#:   *"Twelve seats, depending on the quota."*  + *"Fifteen people need access"*
+#:     -> `15 person of demand against a capacity of 12 seat` — a NAND on a satisfiable pair
+#: and identically for *", however the ceiling applies."*, *", and the ceiling applies."*,
+#: *"free against the ceiling."* and *"while the ceiling applies."* — the last with NO comma,
+#: because the filler counted words rather than structure. A noun that governs a LATER
+#: CLAUSE must never lend this number the ceiling role, so the bridge is exactly the copula
+#: (`is`/`are`/`was`/`were` + optional determiner) that makes *"20 seats IS the ceiling"* the
+#: same statement as its fronted twin. No comma, no subordinator, no unbounded filler.
+#: Derived from the same tuple as `_CAPACITY_NOUN`, so one vocabulary decides both sides.
 _CAPACITY_NOUN_AFTER = re.compile(
-    r"^[\s,;:(\[\"']*(?:\w+\s+){0,3}(?:" + "|".join(_CAPACITY_NOUN_PHRASES) + r")\b",
+    r"^\s*(?:(?:is|are|was|were)\s+(?:the\s+|a\s+|an\s+|our\s+|its\s+|their\s+|your\s+)?)?"
+    r"(?:" + "|".join(_CAPACITY_NOUN_PHRASES) + r")\b",
     re.IGNORECASE)
 #: ⛔ A FIGURE GOVERNED BY ITS SUBJECT AND NO VERB IS STILL THE CEILING (#14978 review round
 #: 35, P2): *"The vendor licence (20 seats)."*, *"A vendor licence of 20 seats."*, *"For the

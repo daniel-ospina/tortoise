@@ -4477,8 +4477,29 @@ class TestACapacityNounDecidesFromEitherSide:
                 "conflict is real and must fire — an abstention here is the recall loss the "
                 "round-35 P2 records")
 
-    def test_a_beneficiary_noun_does_not_lend_the_role_across_a_comma(self) -> None:
-        """The anchor must not reach a noun in a LATER clause — the over-detection mirror."""
-        assert check_pair("8 seats have been reserved per the ceiling policy.",
-                          "Eight people need access to the tool.",
-                          constraints=[self.CAP]) is None
+    def test_a_noun_in_a_LATER_clause_never_lends_the_ceiling_role(self) -> None:
+        """The bridge is a COPULA, not "a few words" — the over-detection mirror.
+
+        The anchor's first cut admitted a comma and up to three arbitrary words, and that
+        FABRICATED: measured on it, each sentence below wrote
+        `15 person of demand against a capacity of 12 seat` on a `15 <= 20` state. The last
+        one has NO comma — the filler counted words rather than structure, so a subordinator
+        was enough to cross the clause. A noun that governs a later clause must never lend
+        THIS number the ceiling role, so the bridge is exactly the copula that makes
+        *"20 seats IS the ceiling"* the same statement as its fronted twin.
+
+        ⛔ This pin replaces one that PASSED FOR THE WRONG REASON: it used
+        *"8 seats have been reserved per the ceiling policy"*, where `have been reserved`
+        consumed the whole three-word budget, so the abstention proved a word count rather
+        than the clause boundary the comment claimed. Its shapes are the measured ones.
+        """
+        for sentence in ("Twelve seats, depending on the quota.",
+                         "Twelve seats, however the ceiling applies.",
+                         "Twelve seats, and the ceiling applies.",
+                         "Twelve seats free against the ceiling.",
+                         "Twelve seats while the ceiling applies.",
+                         "8 seats, reserved per the ceiling policy."):
+            assert check_pair(sentence, "Fifteen people need access to the tool.",
+                              constraints=[self.CAP]) is None, (
+                f"{sentence!r} is satisfiable against a declared 20-seat licence — the noun "
+                "governs a later clause, so it must not make 12 the pool's ceiling")
