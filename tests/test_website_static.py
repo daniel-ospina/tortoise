@@ -30236,7 +30236,12 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
           residual note, `deploy-pages.yml` bundle-poll comment: the 20 × `-m 20` term is ≈400s on
           the two `sleep 30` polls and 1000s on the asset-routing gate, which is why "the cap sits
           outside their combined budget" is scoped to SLEEP there and recorded as a residual on
-          #15069).
+          #15069);
+        * a NON-NUMERIC or FRACTIONAL duration is charged **0s** — `sleep "$DELAY"` and `sleep 0.5`
+          both return 0 (measured), because the pattern is `\bsleep\s+(\d+)\b`. LATENT, not live:
+          every `sleep` site in `deploy-pages.yml` is an integer literal (measured). Stated here
+          because the guarantee below is scoped to the SHAPE this repo writes, not to a variable or
+          fractional one (#15106 review).
 
         So the guarantee is "a new `sleep`-shaped waiting step reds", not "any new waiting step".
 
@@ -30532,6 +30537,21 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
             # pins GREEN and turned the `deploy: 24` mutant back to GREEN).
             if job_name in self.POST_STEP_TERM_JOBS:
                 worst_case = real_work + self.MEASURED_MAX_POST_SAVE_SECONDS
+                # ⛔ THE COMPOSITION ITSELF IS GRADED, not only its inputs (#15106 review round 3,
+                # measured). `MEASURED_MAX_POST_SAVE_PINNED` catches a changed CONSTANT and
+                # `POST_STEP_TERM_JOBS` catches a removed JOB, but the SUM was unguarded: dropping
+                # `+ self.MEASURED_MAX_POST_SAVE_SECONDS` here left all 10 pins GREEN — and turned
+                # the `deploy: 24` mutant GREEN too, i.e. it silently re-admitted the cap this class
+                # exists to reject. The literal is restated in the assertion on purpose, the same
+                # treatment the floor and the margin got: 695 + 768 = 1463.
+                assert worst_case == 1463, (
+                    f"the composed worst case is {worst_case}s, but this pin grades 1463s "
+                    "(695s of measured real work + 768s of the longest healthy cache save). "
+                    "Either term was edited, or the sum was dropped from this expression: removing "
+                    "`+ self.MEASURED_MAX_POST_SAVE_SECONDS` leaves `real_work` alone, and that "
+                    "makes the assertion below re-admit a cap it rejects (measured: `deploy: 24` "
+                    "went GREEN). Change BOTH the expression and this literal, with a "
+                    "measurement, or not at all")
                 assert timeout * 60 >= worst_case, (
                     f"`jobs.{job_name}.timeout-minutes` is {timeout} ({timeout * 60}s), and the "
                     f"worst measured composition is {real_work}s of real work PLUS the longest "
