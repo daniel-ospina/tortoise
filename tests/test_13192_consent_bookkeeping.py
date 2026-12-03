@@ -269,6 +269,86 @@ def _resolve_ledger_fn_text(step_text: str) -> str:
 
 _GREEN_ARM_GUARD = 'if [ "${RC:-}" = "0" ]; then'
 
+#: Bash cannot see a SPACE, A QUOTE STYLE OR `=` vs `==` IN A `[ … ]` TEST, so the arm's start
+#: is matched on the test's MEANING and not on this constant's spelling (#15023 review round
+#: 15, P2 — MEASURED). The start used `ln.strip().startswith(_GREEN_ARM_GUARD)`, so a deleted
+#: space (`… ];then`), `[ "${RC:-}" == "0" ]`, an unquoted `0`, swapped operands, or `then`
+#: moved to its own line each red **67 of 106 pins** with "the green arm's gate
+#: unrecognisable" — a false BLOCK on an edit `bash -n` accepts and which changes no argv.
+#: That is the identical defect `_fn_opener` was written to kill one reader over, and the
+#: docstring below already claimed "DERIVED, NEVER A CONSTANT". `_GREEN_ARM_GUARD` stays as
+#: the CANONICAL spelling for messages; detection goes through this predicate.
+#:
+#: ⛔ SINGLE QUOTES ARE **NOT** SEMANTICS-FREE (#15023 review round 16, P2 — MEASURED).
+#: `if [ '${RC:-}' == '0' ]` suppresses expansion, so bash compares the LITERAL text to `0`
+#: and the green arm NEVER RUNS: `bash -c 'RC=0; if [ '\''${RC:-}'\'' == "0" ]; then echo
+#: ARM-RUNS; else echo ARM-DEAD; fi'` → `ARM-DEAD`. ⛔ THIS DETECTOR STILL RECOGNISES IT — it
+#: strips both quote characters (`:309`) — and that is HARMLESS, not a claim that the edit is
+#: semantics-free (#15023 review round 18, P3 — MEASURED): with the step's guard rewritten to
+#: the single-quoted form the span is derived identically and the RED-arm pins still pass,
+#: while the ELEVEN green-reading runtime pins red, because the arm is dead and the green
+#: path never runs. So the tolerance list above is about spellings bash cannot observe, and
+#: this paragraph is the note that single quotes ARE observable — the red comes from the
+#: green-reading pins, not from guard detection. An earlier cut of this paragraph claimed the
+#: detector REFUSED the single-quoted form; it does not, and a prose claim about behaviour the
+#: code lacks is what this file refuses elsewhere.
+_GREEN_ARM_GUARDS = (
+    "if[${RC:-}=0];then", "if[${RC:-}==0];then",
+    "if[0=${RC:-}];then", "if[0==${RC:-}];then",
+)
+
+
+#: ⛔ `then` ON ITS OWN LINE IS TOLERATED — the earlier "declared limit" was STALE (#15023
+#: review round 16, P3 — MEASURED at `11e86348`: **1 failed / 105 passed**, and the failure was
+#: the crafted-row VACUITY guard, not an arm-slice mis-derivation: the span is derived
+#: correctly and a red-arm resolve after it is still `outside`). At THIS head both pins pass
+#: on that spelling, MEASURED, so the limit is GONE rather than re-worded — a declared gap
+#: that no longer exists is the same defect as an undeclared one.
+#: ⛔ AND SO ARE `test` / `[[ … ]]` / `-eq` — the three semantics-free respellings bash cannot
+#: observe, which red 67 of that head's pins EACH until round 19 normalised them (#15023 review
+#: round 19, P2/B — MEASURED at `f1bca768`). They are GRADED by row (u), not merely tolerated by
+#: this note.
+def _is_green_arm_guard(line: str) -> bool:
+    """Is this line the step's `RC == 0` guard, under any semantics-free spelling?
+
+    Tolerated, each MEASURED while the literal `startswith` red 67 of that head's pins: `… ];then`
+    (a deleted space), `[   "${RC:-}"   ==   "0"   ]` (wide spacing, `==`), an
+    UNQUOTED `0`, a SWAPPED operand order, `then` on its own line, and — since round 19 —
+    the three SEMANTICS-FREE respellings a maintainer might reach for: `test …` for `[ … ]`,
+    `[[ … ]]` for `[ … ]`, and `-eq` for `=`. ⛔ THOSE THREE RED 67 OF THAT HEAD'S PINS EACH
+    BEFORE THIS NORMALISATION (#15023 review round 19, P2/B — MEASURED at `f1bca768`: `67
+    failed / 39 passed` per spelling, every failure "the green arm's gate unrecognisable",
+    while bash cannot observe the edit). ⛔ **THOSE NUMBERS ARE PER-HEAD, NOT RESTATED AS
+    CURRENT** (#15023 review round 22, P3/B — MEASURED): this docstring used to read
+    "MEASURED at 106 passed" without citing a head, and the suite is larger than that now.
+    The file's own rule is that a carried per-head count is the defect and the ROW is the
+    authority, so the head is cited and the present size is deliberately not asserted here.
+    ⛔ SINGLE QUOTES are
+    NOT tolerated and must not be listed here: `'${RC:-}'` suppresses expansion, so bash
+    compares the literal to `0` and the green arm never runs — a BEHAVIOUR change, where this
+    predicate deliberately refuses only spellings bash cannot observe.
+    """
+    _sq = re.sub(r"\s+", "", line.split("#", 1)[0])
+    _sq = _sq.replace('"', "").replace("'", "")
+    # ⛔ SEMANTICS-FREE RESPELLINGS ARE NORMALISED, NOT REFUSED (#15023 review round 19,
+    # P2/B — MEASURED). See the docstring: each of these three red 67 of that head's pins.
+    _sq = _sq.replace("[[", "[").replace("]]", "]").replace("-eq", "=")
+    # `test …` is `[ … ]` to bash, but the squeezed form has no `[` and no closing `]`, so
+    # both are supplied — the predicate compares against the bracketed bases below.
+    _sq = _sq.replace("iftest", "if[")
+    if _sq.startswith("if[") and "]" not in _sq:
+        _head_, _sep_, _tail_ = _sq.partition(";")
+        _sq = _head_ + "]" + _sep_ + _tail_
+    _sq = re.sub(r"\[x(?=\$)", "[", _sq)       # the `[ "x${V}" = "x0" ]` idiom
+    _sq = re.sub(r"=x0(?=[\];]|$)", "=0", _sq)
+    for _base in _GREEN_ARM_GUARDS:
+        _head = _base[: -len("then")]
+        # `then` may be written on the NEXT line (`if [ … ]; ` then `then`), which bash
+        # accepts and which moves nothing — so a bare test with or without its `;` counts.
+        if _sq in (_base, _head, _head.rstrip(";")):
+            return True
+    return False
+
 #: A bash `if` is a RESERVED WORD only when it can begin a command — unquoted and followed
 #: by whitespace or end-of-line (`bash(1)`: reserved words are recognised "in their proper
 #: grammatical position", not by textual match; a `case` pattern `if)` is therefore not the
@@ -276,11 +356,126 @@ _GREEN_ARM_GUARD = 'if [ "${RC:-}" = "0" ]; then'
 #: real block, and this scan refuses that shape rather than guessing (see
 #: `_green_arm_line_span`).
 _IF_OPENER_RE = re.compile(r"\bif(?=\s|$)")
+#: ⛔ AN OPENER MUST BE IN COMMAND POSITION, AND THE SEPARATOR SET ALONE **CANNOT** DECIDE IT
+#: (#15023 review rounds 27-28, P0/A — MEASURED). Two rounds of widening a prefix regex failed
+#: for the same reason: a regex over the prefix cannot tell a RESERVED WORD from an ARGUMENT of
+#: the same word. `echo else if`, `echo do if`, `echo then if`, `echo { if` all end a prefix
+#: with `else`/`do`/`then`/`{` — so every member you add to the set is also an argument you just
+#: admitted. Round 27 shipped `(?:^|[;&({]|\bthen\b|\bdo\b|\belse\b)\s*$` and it still
+#: counted the argument `if` in `if true; then echo else if ; fi` (bash rc 0), inflating the
+#: derived depth by +2; two here-document `fi` BODIES absorbed the inflation and pushed the
+#: arm's end five lines past its real one, so a literal-path substrate `resolve` below the
+#: guard was classified INSIDE, the pin read GREEN, all 155 rows passed, and the stub received
+#: `resolve --title t --why w` on the RED reading. That is the #2140 false PASS, reopened by a
+#: line that changes no argv.
+#:
+#: ⛔ SO THE PREDICATE IS **RECURSIVE**, NOT A REGEX: command position is decided by stripping
+#: the word or separator immediately before the `if` and asking the same question of what
+#: remains — `then`/`do`/`else`/`(`/`{` are in command position only if THEY are, and a `;` or
+#: `&` terminates a command list, so the next word starts a command. Anything else is an
+#: argument. `_CMD_POSITION_WORDS` holds the words; nothing else is a by-text match.
+#: ⛔ RECOGNITION IS WHAT IT IS, AND AN UNRECOGNISED SHAPE IS **NOT** AN OPENER — `$(if …)`,
+#: `! if …` are real blocks this predicate declines. Undercounting an opener cannot create a
+#: false PASS: the derived depth then never returns to 0 and the span reader REFUSES the arm
+#: loudly (`_green_arm_line_span` asserts), which is the fail-closed direction. Overcounting
+#: is the fail-open direction and is what every member above is measured against.
+_CMD_POSITION_WORDS = ("then", "do", "else")
+
+
+def _in_command_position(prefix: str) -> bool:
+    """Is the NEXT word in this prefix at the start of a command — not a command's argument?
+
+    Recursive: `then`/`do`/`else` are reserved only where they themselves begin a command, so
+    the question is asked again of the text before them. `;`, `&` and `|` end a command, so
+    what follows begins a new one — a pipeline ELEMENT may be a compound command (`true | if
+    false; then :` then `fi` on the next line is `bash -n` rc 0 and runs). Everything else — a
+    bare word, the tail of an assignment, the `)` of a substitution — means the next word is
+    an ARGUMENT.
+    """
+
+    s = prefix.rstrip()
+    if not s:
+        return True
+    if s.endswith(";") or s.endswith("&"):
+        return True
+    if s.endswith("|"):
+        # ⛔ `|` DOES put the next word in command position, AND ROUND 27's set omitted it
+        # while the prose claimed it (#15023 review round 28, P2/B — MEASURED, and my first
+        # fix got this wrong in the same direction). A pipeline's element may be a compound
+        # command: `bash -n -c 'true | if false; then :\nfi'` rc **0**, and
+        # `true | if false; then echo A; fi; echo done` prints `done` (rc 0). So a piped
+        # opener is REAL; declining to count it undercounts the arm and the span reader takes
+        # the arm's end 150 lines early — a false BLOCK whose diagnosis is wrong about the
+        # artifact. `|` is therefore in the OPENER set and NOT in the closer's (`: | fi` is
+        # rc 2), which is the asymmetry, measured in both directions.
+        return True
+    for word in _CMD_POSITION_WORDS:
+        if s.endswith(word):
+            head = s[: -len(word)]
+            if head and (head[-1].isalnum() or head[-1] in "_$}"):
+                # `echo then`, `myelse`, `$do` — the word is an ARGUMENT tail.
+                return False
+            return _in_command_position(head)
+    if s.endswith("{") or s.endswith("("):
+        return _in_command_position(s[:-1])
+    return False
+
+
+def _if_opens(code: str, m: re.Match[str]) -> bool:
+    """Is this `if` token an OPENER — in command position — and not an argument?"""
+    return _in_command_position(code[: m.start()])
+
+
 #: A `fi` closes only when the rest of its STATEMENT is nothing or a `;`-separated tail
 #: (`fi`, `fi; …`, `fi # …` — the comment is blanked before this runs). `fi )`, `fi|other)`
 #: are `case` PATTERNS, and `fi && …` / `fi 2>/dev/null` are closers whose tail this scan
 #: cannot attribute: none of them match here.
 _FI_CLOSER_TAIL_RE = re.compile(r"\s*(?:;.*)?$")
+#: ⛔ AND `fi` MUST BE IN **COMMAND POSITION** — AN ARGUMENT `fi` CLOSES NOTHING (#15023
+#: review rounds 23–26, P1/A — MEASURED, and it took THREE rounds because each one fixed only
+#: the members it happened to probe). `: fi; else`, `echo fi`, `x=fi`, `printf '%s\n' fi`,
+#: `if true; then echo fi; fi` — in every one of these the first `fi` is an ARGUMENT to a
+#: command that runs and returns, and the arm does not close there. Reading it as a closer
+#: made the else-branch walk compute `_d_pre` 2 (or 0) instead of 1, so the guard's `else` was
+#: never located and the pin certified GREEN while the recording stub received
+#: `resolve --title t` — the #2140 hazard, reopened by a line that changes no argv.
+#:
+#: ⛔ THE SEPARATOR SET IS **ONLY** `;` `|` `&` AND THE START OF THE LINE, and that is a
+#: MEASUREMENT, not a preference: an opener immediately followed by a REAL closer is
+#: UNGRAMMATICAL bash, so any other member could only ever match an argument:
+#:
+#:     bash -c 'if true; then fi; fi'          -> rc 2   (so `then` is out)
+#:     bash -c 'if true; do fi; fi'            -> rc 2   (so `do` is out)
+#:     bash -c 'if true; then { fi; }; fi'     -> rc 2   (so `{` is out)
+#:     bash -c 'if true; then ( fi ); fi'      -> rc 2   (so `(` is out)
+#:     bash -c 'if true; then :; else fi'      -> rc 2   (so `else` is out — an EMPTY `else`
+#:                                                         branch is a syntax error too)
+#:
+#: Every one of those members was shipped at some point in rounds 23–25 and each one left a
+#: LIVE false PASS (`echo { fi; else …`, `echo .else fi; else …`, `echo then fi; else …`), all
+#: with `bash -n` rc 0 on the mutant and the whole suite green. `echo {` alone is rc 0, so the
+#: brace spelling needed no other trick.
+#:
+#: ⛔ `|` IS **NOT** IN THE SET EITHER, AND IT WAS THE ONE MEMBER NOBODY HAD MEASURED
+#: (#15023 review round 27, P3/B — MEASURED). Deleting it left the suite green, because it is
+#: DEAD IN BOTH DIRECTIONS in valid bash: a pipeline element cannot be a reserved word, so
+#:
+#:     bash -c 'if true; then : | fi'                      -> rc 2
+#:     bash -c 'if true; then : | if false; then :; fi'    -> rc 2
+#:
+#: and the only argument spelling (`case $x in a|fi) …`) fails `_FI_CLOSER_TAIL_RE` on its
+#: ` )` tail. `;` and `&` ARE live and are graded: `if true; then : & fi; echo AFTER` prints
+#: `AFTER` (rc 0), and `: ; fi` is the ordinary statement separator.
+#:
+#: ONE predicate, used by the span reader AND both halves of the else-branch walk.
+_CMD_POSITION_RE = re.compile(r"(?:^|[;&])\s*$")
+
+
+def _fi_closes(code: str, m: re.Match[str]) -> bool:
+    """Is this `fi` token a CLOSER, i.e. in command position with an attributably empty tail?"""
+    return (_FI_CLOSER_TAIL_RE.match(code, m.end()) is not None
+            and _CMD_POSITION_RE.search(code[: m.start()]) is not None)
+
 
 
 def _bash_code_text(line: str) -> str | None:
@@ -364,8 +559,7 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
       the fail-closed direction and the message says exactly that, instead of deriving a
       span that is wrong about the artifact.
     """
-    starts = [i for i, ln in enumerate(lines)
-              if ln.strip().startswith(_GREEN_ARM_GUARD)]
+    starts = [i for i, ln in enumerate(lines) if _is_green_arm_guard(ln)]
     assert len(starts) == 1, (
         f"expected exactly ONE `{_GREEN_ARM_GUARD}` guard in the step, found "
         f"{len(starts)} at {starts!r} — with the green arm's gate unrecognisable nothing "
@@ -421,9 +615,12 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
         # (`fi && true`, `fi 2>/dev/null` — both legal closers in bash) is NOT read: the
         # scan raises the named assertion below rather than spanning wrongly. That is the
         # fail-closed direction and it is graded by row (h1d), not asserted in this comment.
-        _opens = len(_IF_OPENER_RE.findall(code))
+        # ⛔ ONLY OPENERS IN COMMAND POSITION COUNT (#15023 review round 27, P1/A —
+        # MEASURED): an argument `if` inflates the depth and widens the arm over the red
+        # reading. See `_if_opens`.
+        _opens = sum(1 for m in _IF_OPENER_RE.finditer(code) if _if_opens(code, m))
         _closers = sum(1 for m in re.finditer(r"\bfi\b", code)
-                       if _FI_CLOSER_TAIL_RE.match(code, m.end()))
+                       if _fi_closes(code, m))
         _opens_line = re.match(r"if(?=\s|$)", stripped) is not None
         # ⛔ A MID-LINE OPENER IS REFUSED, NOT COUNTED (#15022 review cycle 17, P2 —
         # MEASURED). `x=1 && if …; then …` opens a REAL block and bash runs it — but
@@ -509,11 +706,26 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
 # `…/auto-file-issue.sh "resolve"` and `res"olve"`, so a live red-arm resolve read GREEN).
 #
 # ⛔ RESIDUAL, DECLARED RATHER THAN HIDDEN: a verb held in a VARIABLE
-# (`v=resolve; bash …/auto-file-issue.sh "$v"`) leaves no literal `resolve` on the call line,
-# so only dataflow analysis would see it; the same is true of a path held in a variable. Those
-# spellings are #15023's scope. Everything spelled with literal characters — quoted, split or
+# ⛔ THIS WAS THE RESIDUAL AND IT IS NOW CLOSED (#15023) — the sentence above is history, not
+# the contract. It used to read "those spellings are #15023's scope", which was true of
+# `main` and became a FALSE claim the moment this file's dataflow landed: a verb or path in a
+# variable is resolved by `_collect_bindings`/`_expand_bindings`, and the rows in
+# `test_the_red_arm_scan_is_graded_on_crafted_inputs` grade it. What is still a residual is
+# the NARROWER set listed at `_expand_bindings` (`read -r`, `printf -v`, arrays, `set --`, a
+# `for` loop variable, ambient `env:`, parameter-expansion modifiers).
+# Everything spelled with literal characters — quoted, split or
 # bare, on either side — is covered, and `test_the_red_arm_scan_is_graded_on_crafted_inputs`
 # grades that claim.
+# ⛔ ONE WORD-LEVEL REWRITER IS EXEMPT FROM THAT SENTENCE: **PATHNAME (GLOB) EXPANSION** of
+# the PATH word (#15023 review round 22, P2/A — MEASURED).
+# `bash .github/scripts/auto-file-issue.s? resolve --title t` matches NO arm here, because the
+# path word is not the literal basename — while bash glob-expands it and the substrate really
+# receives `resolve` as `$1` (recording stub `ARGV: [resolve] [--title] [t]`;
+# `.github/scripts/` holds `auto-file-issue.sh` and `auto-file-issue.test.sh`, and only the
+# former matches `.s?`). `auto-file-issue.[s]h` and `auto-file-issue.?h` are live for the same
+# reason. Globbing needs the DIRECTORY's contents — the same scope class as `{a,b}` brace
+# expansion, which is declared rather than chased — so it is DECLARED at `_SUBSTRATE_CALL_RE`
+# and at `_expand_bindings`, and graded GREEN beside `{resolve,}` in (m2h-declared).
 #
 # ⛔ THE VERB MUST BE THE NEXT WORD AFTER THE PATH — not "anywhere later on the line"
 # (#15022 review cycle 10, P3 — MEASURED). A `.*?resolve` shape over-matches the RED arm's
@@ -534,13 +746,318 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
 # `origin/main`'s literal-substring needle RED them on the same artifact. That was a
 # REGRESSION against the base commit, and it is not a dataflow class: the fix is the
 # character class, so the verb stops where the shell stops it.
-_SUBSTRATE_CALL_RE = re.compile(r"""auto-file-issue\.sh\s+([^\s;|&<>()]+)""")
+#: ⛔ A REDIRECTION BETWEEN THE PATH AND THE VERB IS NOT AN ARGUMENT (#15023 review, P1 —
+#: MEASURED at `c5f70841a7c64`). `2>/dev/null` leaves argv unchanged — bash passes the verb
+#: as `$1` exactly as it would without it (recording stub: `resolve --title x`) — but the
+#: token class excludes `>`/`<`, so the capture took `2` as "the FIRST argument after the
+#: script path" and every one of these read GREEN on the real step:
+#:
+#:     bash …/auto-file-issue.sh 2>/dev/null resolve --title x
+#:     bash …/auto-file-issue.sh </dev/null resolve --title x
+#:     bash …/auto-file-issue.sh 2>>/tmp/l resolve --title x
+#:     v=resolve; bash …/auto-file-issue.sh 2>/dev/null "$v" --title x
+#:
+#: The mirror shape `resolve>/dev/null` IS graded (row m2c), so the graded half made the
+#: ungraded half read as covered — and `2>/dev/null` is the ordinary stderr-suppression
+#: idiom, not a constructed obfuscation. Redirections are therefore skipped the way the
+#: shell skips them — an optional fd number, an operator, and its target — and only then is
+#: the verb taken. `[0-9]*(?:…)` still requires the SAME shell word as before, so "the verb
+#: is the FIRST argument after the path" is unchanged (`file --title "resolve the drift"`
+#: stays out, row m3).
+#: ⛔ TWO OPERATOR SPELLINGS WERE MISSING AND BOTH READ GREEN (#15023 review round 17,
+#: P1 — MEASURED on the live head, recording stub: `ARG1=[resolve]` on each):
+#:
+#:     bash …/auto-file-issue.sh >|/tmp/f  resolve --title t     (noclobber — plain bash)
+#:     bash …/auto-file-issue.sh {v}>/tmp/f resolve --title t     (fd alloc by NAME, bash 4.1+)
+#:
+#: `>|` is the ORDINARY way to say "truncate even under `set -C`". The operator list
+#: lacked it, so the alternation matched the bare `>` of `>|`, left the `|` in place, and the
+#: verb class then refused it — the whole match FAILED and the verb was invisible. `{v}>` is
+#: the same failure one token earlier: `[0-9]*` cannot match `{v}`, so the redirection was not
+#: skipped at all and the capture took `{v}` as the verb.
+#: Neither is declared anywhere, so both were implied-covered holes rather than residuals.
+_REDIRECTION = (r"""(?:(?:[0-9]*|\{[A-Za-z_][A-Za-z0-9_]*\})(?:&>>|&>|<<<|<<|<>|>>|>\||>&|<&|>|<)\s*"""
+                r"""(?:&\s*[0-9-]+|\$\([^)]*\)|[^\s;|&<>()]+)\s*)""")
+#: ⛔ A REDIRECTION'S TARGET CAN BE A COMMAND SUBSTITUTION, and then it is still a target
+#: (#15023 review round 13, P2/A — MEASURED). The first cut's target class `[^\s;|&<>()]+`
+#: cannot match `$(mktemp)` (it excludes the parens), so the whole `finditer` match FAILED and
+#: NO substrate call was seen at all — the pin read GREEN while bash passed `resolve`:
+#:
+#:     bash …/auto-file-issue.sh 2>"$(mktemp)" resolve --title t   ->  STUB GOT: resolve
+#:     bash …/auto-file-issue.sh 2>$(mktemp)   resolve --title t   ->  STUB GOT: resolve
+#:     errf=$(mktemp); bash …/auto-file-issue.sh 2>"$errf" resolve  ->  STUB GOT: resolve
+#:
+#: This is the STEP's OWN idiom (`errf="$(mktemp)" … 2>"$errf"`), i.e. reachable by an
+#: ordinary edit, which is why it is category A rather than a residual. ⛔ DECLARED AT ITS
+#: REAL WIDTH, MEASURED (round 14 — the first declaration named only the suffix form and
+#: was therefore narrower than the hole): a target the token class cannot read as ONE word
+#: still reads GREEN, and bash really passes `resolve` on every one of these
+#:
+#:     bash …/auto-file-issue.sh 2>$(mktemp)x     resolve --title t   (suffix after the sub)
+#:     bash …/auto-file-issue.sh 2>$((1+2))       resolve --title t   (arithmetic expansion)
+#:     bash …/auto-file-issue.sh 2>"/tmp/a b"     resolve --title t   (a quoted target w/ a space)
+#:     logf="/tmp/a b"; bash … 2>"$logf"         resolve --title t
+#:     bash …/auto-file-issue.sh >"a;b" resolve       --title t   (quoted target, `;`/`)`/`|`/`&`)
+#:     bash …/auto-file-issue.sh > >(cat) resolve      --title t   (PROCESS substitution)
+#:     bash …/auto-file-issue.sh 2> >(cat >&2) resolve --title t
+#:     bash …/auto-file-issue.sh < <(echo x) resolve   --title t
+#:
+#: The last three are the same class one step further out (#15023 review round 16 — MEASURED
+#: GREEN on the pin while the recording stub received `ARG1=[resolve]`):
+#: `>(…)`/`<(…)` is a target the token class cannot represent AT ALL, so `_REDIRECTION`
+#: fails to match and the capture never starts (`findall(…)` -> `[]`), while a quoted target
+#: carrying a metacharacter is flattened first and the capture lands on its remainder. Both
+#: need the same quote-aware target skip as the members above, so they are declared here
+#: WITH them rather than left implied covered by the space member.
+#:
+#: The mechanism is the same in each: the target is not one token this class can match, so
+#: the verb capture either fails outright (`$((1+2))` — `\$\([^)]*\)` stops at the first `)`,
+#: leaving `)` in the way) or lands on the WRONG word (a quoted target loses its quotes by
+#: the time this regex runs, so the capture stops at the space and takes the remainder as
+#: the verb). Closing it needs a quote-AWARE target skip on the pre-`_flatten` text, which is
+#: a second lexer, not a regex tweak — declared rather than fabricated.
+#: The shapes that DO work are measured too: `2>/dev/null`, `2>&1`, `2>&-`,
+#: `2>"$(mktemp)"` (`mktemp` takes no argument), and `2>$(mktemp)` bare.
+#: ⛔ AN OPERATOR ATTACHED TO THE PATH IS STILL A REDIRECTION (#15023 review round 11, P1 —
+#: MEASURED). The first cut of the skip required `\s+` right after `.sh`, so
+#: `…/auto-file-issue.sh</dev/null resolve` produced NO match at all — the capture never
+#: started, the verb was invisible, and the pin read GREEN while bash passed `resolve` as
+#: `$1` (recording stub). `>>/tmp/l` and `>/dev/null` attached the same way were also GREEN.
+#: A space is therefore not required: the pattern walks redirection-or-whitespace tokens
+#: after the path and only then takes the verb. `\b` keeps `auto-file-issue.shfoo` out, and
+#: the token class is unchanged, so "the verb is the FIRST argument after the path" still
+#: holds (row m3).
+#: ⛔ AN UNFOLDED SUBSTITUTION IN THE VERB SLOT IS SKIPPED, NOT TAKEN AS THE VERB (#15023
+#: review round 17, P1 — MEASURED, and the hole was in the CAPTURE, not in the fold).
+#: `_fold_substitutions` leaves a body it cannot decide unfolded, which is correct — but the
+#: token class excludes `(`, so the capture stopped at the substitution's own paren and took
+#: the FRAGMENT `$` as "the FIRST argument after the path". `$` is not `resolve`, so the pin
+#: read GREEN while bash dispatched a literal verb sitting one word further along. MEASURED
+#: at `bbb81346c3a9` with a recording stub at `.github/scripts/auto-file-issue.sh` printing
+#: `ARG1=[resolve]` on EVERY row below, pin GREEN on every one:
+#:
+#:     bash …/auto-file-issue.sh $(echo -n)         resolve --title t   (emits NOTHING)
+#:     bash …/auto-file-issue.sh $(echo)            resolve --title t
+#:     bash …/auto-file-issue.sh $(printf)          resolve --title t
+#:     bash …/auto-file-issue.sh $(printf '%s' '')  resolve --title t
+#:     bash …/auto-file-issue.sh $(true)            resolve --title t
+#:     bash …/auto-file-issue.sh $(:)               resolve --title t
+#:
+#: Skipping the span is what the SHELL does for the UNQUOTED spelling: an empty unquoted
+#: substitution word-splits away, so argv starts at the next literal token — which is the
+#: token this arm then takes as the verb candidate. It is also why the fix does NOT fail
+#: closed on a cut token (the first cut of this fix did, and it false-BLOCKed
+#: `"$(echo resolve >&2)"` and `$(printf -v v …)` — both emit nothing, both correctly GREEN).
+#: ⛔ ARITHMETIC EXPANSION IS NOT A COMMAND SUBSTITUTION (#15023 review round 17, cycle 2 —
+#: MEASURED, and the first cut of THIS arm introduced a false BLOCK): `$((` is always
+#: arithmetic in bash, always emits a non-empty numeric word, and always left `$1` numeric
+#: — stub `ARGV: [1] [resolve] …` / `[3] [resolve] …` on `$((1))` / `$((1+2))`, where the
+#: verb is NOT `resolve` and GREEN is the correct verdict. `(?!\()` is what keeps the arm off
+#: it, and the rows below grade both directions.
+#:
+#: ⛔ DECLARED, NOT IMPLIED COVERED — every shape below was MEASURED GREEN on the pin while
+#: bash really handed the substrate `resolve` as `$1`, and none of them is closed by this
+#: arm. They are deliberate-obfuscation shapes, not drift edits, which is why they are
+#: stated rather than chased with a second lexer:
+#:
+#:     bash …/auto-file-issue.sh $(echo $(echo $(echo -n)))  resolve --title t  (nesting >= 3)
+#:     bash …/auto-file-issue.sh $(true '\)')                 resolve --title t  (`)` quoted)
+#:     bash …/auto-file-issue.sh $(printf '%s' ')x' >/dev/null) resolve --title t  (`)` quoted)
+#:     bash …/auto-file-issue.sh re$(echo -n)solve            --title t  (composition in ONE word)
+#:     bash …/auto-file-issue.sh {resolve,}                   --title t  (brace expansion)
+#:     bash …/auto-file-issue.s?                             resolve --title t  (PATHNAME expansion
+#:                                                          of the PATH word — round 22)
+#:
+#: `(?:[^()]|\([^()]*\))*` reads ONE nested level, and that is its whole width — depths 3+
+#: read GREEN because the arm stops matching and the capture falls back to the fragment. The
+#: `)`-in-quoted-text members are the same limit one layer down: `_flatten` has removed the
+#: quotes by the time this regex runs, so the span's real close cannot be told from a quoted
+#: one. `_substitution_spans` reads all of these correctly on the PRE-flatten text, so the
+#: real fix is to move the skip there; until it is, they are declared, and the rows in
+#: (m2h-declared) keep the declaration honest in both directions.
+#:
+#: ⛔ AND THE OVER-BLOCKS, ALSO MEASURED AND DECLARED (this file accepts the over-block
+#: direction only when it is STATED). Both hand bash a `$1` that is not `resolve`, so GREEN
+#: would be correct and the pin reads RED:
+#:
+#:   `bash …/auto-file-issue.sh "$(echo -n)" resolve --title t`   →  stub `ARGV: [] [resolve] …`
+#:   `bash …/auto-file-issue.sh "$(true)"   resolve --title t`   →  same (one EMPTY quoted word)
+#:   `bash …/auto-file-issue.sh '$(echo -n)' resolve --title t`   →  stub `ARGV: [$(echo -n)] …`
+#:   `bash …/auto-file-issue.sh '$(true)'    resolve --title t`   →  stub `ARGV: [$(true)] …`
+#:
+#: The first two are one EMPTY WORD (a quoted expansion is not word-split away); the last two
+#: are not a substitution at all — SINGLE quotes make the text inert, so bash passes the
+#: literal `$(echo -n)` — a DIFFERENT mechanism that the “empty quoted word” rationale above
+#: does not describe. The arm cannot tell any of them from the unquoted spelling (again:
+#: `_flatten` runs first), so it skips and takes the next literal token. Each is graded by a
+#: row so a future quote-aware fix flips the rows and the prose together, not one of them.
+#: A body that emits something non-empty is the same over-block (`$(cat f) resolve` — stub
+#: `[resolve]`, pin RED, MEASURED); it is deliberate obfuscation and is graded too.
+_SUBSTRATE_CALL_RE = re.compile(
+    r"""auto-file-issue\.sh\b(?:""" + _REDIRECTION
+    + r"""|\$\((?!\()(?:[^()]|\([^()]*\))*\)|\s)*(?P<verb>[^\s;|&<>()]+)""")
 #: `$'…'` / `$"…"` introduce a QUOTED WORD whose `$` is not part of the word's value:
 #: `re$'solve'` is `resolve` to bash (measured: `bash -c 'v=re$'"'"'solve'"'"'; echo "$v"'`
 #: prints `resolve`). Dropping the `$` and keeping the quote lets the single strip below do
 #: the work. A bare `$v` is a VARIABLE and is untouched here — it stays the declared
 #: dataflow residual.
+#: ⛔ AND THE ESCAPES INSIDE `$'…'` ARE DECODED, not merely unwrapped (#15023 review cycle
+#: 10, P2 — MEASURED). `$'resolve'` contains no escape and was always caught; the ESCAPE
+#: spellings were not, so this paragraph's "`$'resolve'` IS caught" claim was true only of
+#: the escape-free member of its own class. `_ANSI_C_QUOTE_RE` + `_decode_ansi_c` decode
+#: the value before the strip, so `$'\x72esolve'`, `$'\162esolve'` and `re$'\x73olve'` are
+#: now the single word `resolve` and RED — MEASURED, row-graded.
 _DOLLAR_QUOTE_RE = re.compile(r"""\$(["'])""")
+#: ⛔ `$'…'` IS ANSI-C QUOTING — bash DECODES its escapes, so `$'\x72esolve'` and
+#: `$'\162esolve'` are the single word `resolve` (#15023 review cycle 10, P2 — MEASURED,
+#: six spellings, all live false PASSes). Dropping only the `$` left `\x72esolve` after the
+#: quote/escape strip, which matches nothing: a red-arm resolve read GREEN while bash handed
+#: the substrate `resolve` (`$'\x72esolve'` → `STUB GOT: resolve --title x`).
+#:
+#: This is the half of the escape class that is a property of the WORD SPELLING alone — it
+#: needs no knowledge of which command consumes the word — so it is DECODED rather than
+#: declared. The other half (an escape in a `printf` FORMAT, in a `printf %b` operand, or in
+#: an `echo -e` operand) depends on the CONSUMING command's own option/format state and stays
+#: declared, with its measured shapes, in `_expand_bindings`' residual list.
+#:
+#: The escape table is bash's (`bash(1)`, "ANSI-C Quoting"): \a \b \e \E \f \n \r \t \v
+#: \\ \' \" \?, octal `\nnn` (up to 3 digits), `\xHH`, `\uHHHH`, `\UHHHHHHHH` and `\cx`. An
+#: escape bash does not define is kept VERBATIM (bash passes `\q` through as `\q`), so an
+#: unknown escape can neither invent a match nor lose one.
+_ANSI_C_ESCAPES = {
+    "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n",
+    "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?",
+}
+_ANSI_C_QUOTE_RE = re.compile(r"\$'((?:[^'\\]|\\.)*)'")
+
+
+def _decode_ansi_c(text: str) -> str:
+    r"""The value bash's ANSI-C quoting (`$'…'`) gives ``text``, decoded.
+
+    ⛔ THIS IS BYTE SEMANTICS, NOT A CHARACTER TABLE (#15023 review cycle 11, two P2/A +
+    two P3 — MEASURED against `bash -ec`). The first cut used the escape NAMES and got four
+    things wrong, each a live false PASS or a fabricated word:
+
+    * **A NUL TRUNCATES THE WORD.** bash holds the word in a C string, so `$'resolve\0x'`,
+      `$'resolve\x00'` and `$'resolve\u0000'` are all the word `resolve` — the stub
+      receives `resolve --title x`. Returning the decoded text verbatim read GREEN.
+    * **AN OCTAL ESCAPE IS A `char`, mod 256.** `$'\562esolve'` is `resolve`: 0o562 = 370,
+      and `370 & 0xFF` = 114 = `r` (verified with `od -An -c`). Wrapping it into a Unicode
+      codepoint produced a word that matched nothing.
+    * **`\cX` IS `TOUPPER(X) & 0x1f`, NOT `^ 0x40`.** The two agree for letters and diverge
+      for everything else: `$'\c2esolve'` is `\x12esolve` to bash, while `^ 0x40` FABRICATES
+      the word `resolve` — a false BLOCK this decoder manufactured out of nothing.
+    * **`\U` IS BOUNDED.** A codepoint above `0x10FFFF` (`\U00110000`) raised `ValueError`, so
+      a crafted input ERRORED the scan instead of being read. Such an escape is kept
+      verbatim: bash emits raw UTF-8 bytes there, which is not a word this scan can match,
+      and failing open to "undecided" beats raising.
+
+    An escape bash does not define keeps its backslash, which is what bash passes
+    (`$'\q'` is `\q`). ⚠️ It does NOT survive `_flatten`'s generic quote/escape strip, so
+    `$'re\solve'` reaches the needle as `resolve` while bash's word is `re\solve` — an
+    over-block (category B), measured, not a false PASS; this paragraph used to claim the
+    opposite and was wrong.
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch != "\\" or i + 1 >= len(text):
+            out.append(ch)
+            i += 1
+            continue
+        nxt = text[i + 1]
+        if nxt in _ANSI_C_ESCAPES:
+            out.append(_ANSI_C_ESCAPES[nxt])
+            i += 2
+            continue
+        if nxt == "x" or nxt == "u" or nxt == "U":
+            width = {"x": 2, "u": 4, "U": 8}[nxt]
+            m = re.match(rf"[0-9A-Fa-f]{{1,{width}}}", text[i + 2:])
+            if m:
+                code = int(m.group(0), 16)
+                # ⛔ ABOVE 0x7FFFFFFF BASH EMITS **NOTHING** (#15023 review cycle 12, P1 —
+                # MEASURED). The previous cut kept every `\U` above 0x10FFFF verbatim, on the
+                # grounds that bash emits raw UTF-8 there. That is true only up to
+                # 0x7FFFFFFF: `bash -c "v=\$'resolve\Uffffffff'; printf '%s' \"\$v\"" |
+                # od -An -c` prints `r e s o l v e` — the escape contributes ZERO bytes, so the
+                # word really IS `resolve` and keeping the escape verbatim certified a live
+                # red-arm resolve GREEN. Sweep: 0x7FFFFFFF → 6 bytes, 0x80000000…0xFFFFFFFF →
+                # 0 bytes. So the high quarter is DECODED, not kept.
+                if code >= 0x80000000:
+                    i += 2 + len(m.group(0))
+                    continue
+                # Between 0x10FFFF and 0x7FFFFFFF bash emits raw UTF-8, which `chr` cannot
+                # represent — keep the escape verbatim (declared, undecided, never a crash).
+                if code > 0x10FFFF:
+                    out.append(ch)
+                    i += 1
+                    continue
+                out.append(chr(code))
+                i += 2 + len(m.group(0))
+                continue
+        elif nxt in "01234567":
+            m = re.match(r"[0-7]{1,3}", text[i + 1:])
+            if m:
+                # ⛔ A `char`, mod 256 — `\562` is `r`, not U+0162.
+                out.append(chr(int(m.group(0), 8) & 0xFF))
+                i += 1 + len(m.group(0))
+                continue
+        elif nxt == "c" and i + 2 < len(text):
+            target = text[i + 2]
+            # ⛔ `TOCTRL` IS `TOUPPER(x) & 0x1f` **BYTE-WISE, AND `\c?` IS RUBOUT**
+            # (#15023 review cycle 12, two P3 — MEASURED). `bash -c "v=\$'\c?'; printf
+            # '%s' \"\$v\"" | od -An -tx1` prints `7f`, not `1f` — bash special-cases `?`.
+            # And `.upper()` is not one character for every input: `\cß` raised
+            # `TypeError: ord() expected a character, but string of length 2`, which
+            # PROPAGATED OUT of `_ledger_resolve_scan` — breaking the "undecided, never a
+            # crash" rule this decoder states above. A non-ASCII operand is kept verbatim
+            # (undecided): bash works on bytes there, which is not a word this scan matches.
+            if target == "?":
+                out.append("\x7f")
+                i += 3
+                continue
+            if target.isascii():
+                out.append(chr(ord(target.upper()) & 0x1F))
+                i += 3
+                continue
+        out.append(ch)
+        out.append(nxt)
+        i += 2
+    # ⛔ A DECODED NUL TRUNCATES THE WORD, as bash's C strings do.
+    return "".join(out).split("\0", 1)[0]
+
+
+def _flatten(text: str, env: dict[str, str] | None = None) -> str:
+    """The line with ANSI-C escapes DECODED, `$`-quotes unwrapped and quotes/escapes gone.
+
+    ⛔ ONE SEAM, FOUR CALL SITES (#15023 review cycle 10, P2 — MEASURED). The
+    `$'…'`-decode-then-strip sequence was hand-copied at each site, so a site that needed
+    it could be missed — which is how `$'\x72esolve'` read GREEN while bash passed
+    `resolve`. The pre-fix probes that model an OLDER reading (the crafted-row guard) keep
+    their own sequence on purpose: they must read like the reader they describe, not like
+    this one.
+
+    ⛔ `env` EXPANDS THE BINDINGS **BEFORE** THE QUOTE STRIP, AND THAT ORDER IS THE FIX
+    (#15023 review cycle 11, P2/A — MEASURED). Stripping first turned `"$x"lve` into the
+    single token `$xlve`, which no binding matches, so the line read GREEN while bash
+    CONCATENATES the word into `resolve` and closes the ledger:
+
+        x=reso; bash .github/scripts/auto-file-issue.sh "$x"lve   ->  stub CMD=[resolve]
+        x=reso; bash .github/scripts/auto-file-issue.sh $x"lve"   ->  stub CMD=[resolve]
+
+    This is the same ordering rule the fold already documents one paragraph up: bash
+    concatenates the parts of ONE word, so the substitution happens on the text that still
+    has its quotes, and only then is the word flattened. EVERY caller passes `env`;
+    `_collect_bindings` passes it when it flattens a stored VALUE, which is what makes
+    `v=reso; v="$v"lve` store `resolve` (#15023 review round 12, P1 — MEASURED).
+    """
+    _decoded = _DOLLAR_QUOTE_RE.sub(
+        r"\1", _ANSI_C_QUOTE_RE.sub(
+            lambda m: _decode_ansi_c(m.group(1)), text))
+    if env:
+        _decoded = _expand_bindings(_decoded, env)
+    return _QUOTES_AND_ESCAPES_RE.sub("", _decoded)
 _QUOTES_AND_ESCAPES_RE = re.compile(r"""["'\\]""")
 # ⛔ `resolve_ledger` IS MATCHED AS A CALL, NOT A MENTION (#15022 review cycle 12, P3).
 # A bare substring red `echo "resolve_ledger: no ledger on a red reading"` — a prose
@@ -549,8 +1066,1663 @@ _QUOTES_AND_ESCAPES_RE = re.compile(r"""["'\\]""")
 # declared rather than claimed closed.
 _RESOLVE_HELPER_RE = re.compile(r"\bresolve_ledger\b(?!\s*[:=])")
 
+#: ⛔ THE SUBSTRATE'S OWN LIBRARY ROUTES ARE ENTRY POINTS TOO (#15023 — MEASURED against
+#: THIS base after #15022 landed, not carried over from the branch it replaced).
+#: `.github/scripts/auto-file-issue.sh` supports library-only sourcing
+#: (`if [ "${AUTO_FILE_LIB_ONLY:-0}" != "1" ]`, :452), so these need no obfuscation:
+#:
+#:     AUTO_FILE_LIB_ONLY=1 source .github/scripts/auto-file-issue.sh
+#:     af_resolve "$drift_title" "closing on a red reading" || true
+#:
+#: `af_resolve` IS the resolve, `af_close_issue` IS the close (:323), and `af_main resolve`
+#: is the documented dispatch the substrate forwards INTO `af_resolve` (its `usage` lists
+#: `file|resolve`). MEASURED on a mutated copy of the real step, on the RED arm: EIGHT
+#: spellings read GREEN before this constant existed and every one of them really closed the
+#: ledger — `echo "$(af_resolve …)"`, `x="$(af_close_issue 5)"`, `bash -ec '…'`,
+#: `env bash -c '…'`, `X=1 bash -c '…'`, `command eval '…'`, `exec bash -c '…'` and
+#: `if …; then af_close_issue 5; fi`. (Eight is the enumeration's own length; the sentence
+#: read ``SIX`` beside eight items and `#15023`'s review caught the contradiction. It is NOT
+#: offered as the size of the class — `af_main resolve` and the `af_open_issue` →
+#: `af_close_issue` pair are also GREEN on `#15022`'s scan and are graded by the crafted
+#: rows, so a reader must not read EIGHT as "the whole population".) They go through the
+#: FLATTENED text, which is why the
+#: quote-blind strip already in this function is what makes each of those spelling-insensitive
+#: rather than needing its own shell grammar.
+#:
+#: `(?!\s*[:=])` mirrors `_RESOLVE_HELPER_RE`: `af_close_issue:331` is a LABELLED prose
+#: mention (the step's own comment block writes it that way), not a call. `af_main` is
+#: qualified by `resolve` because the same dispatcher also runs `file`, the SAFE arm.
+_LIBRARY_ROUTE_RE = re.compile(
+    r"(?:\b(?:af_resolve|af_close_issue)\b|\baf_main\s+resolve\b)(?!\s*[:=])")
+#: A simple `NAME=value` binding, with an optional `local`/`export`/`declare`/`readonly`
+#: prefix (the step uses `local rc=0 errf line`). `(?![=])` keeps `==` comparisons out, and
+#: the leading boundary keeps `[ "$x" = "y" ]` (a SPACE before `=`) out.
+#:
+#: ⛔ THE VALUE IS CAPTURED QUOTE-AWARE, NOT AS A BARE RUN (#15023 review, P2 — MEASURED).
+#: A `[^\s;|&)]*` capture TRUNCATED every value at the first space, so `v=$(echo resolve)`
+#: bound the string `$(echo` and `v=" resolve"` bound the EMPTY string — both left the pin
+#: GREEN while bash passed `resolve` as `$1`. A quoted string and a command substitution are
+#: captured whole, so the value is what bash would actually store.
+_VALUE = r'''(?:"[^"]*"|'[^']*'|\$\([^)]*\)|[^\s;|&)])*'''
+_ASSIGNMENT_RE = re.compile(
+    # ⛔ A NAMEREF IS NOT AN ASSIGNMENT TO ITS OWN NAME (#15023 review round 23, P2/A —
+    # MEASURED). `declare -n ref=v` fell through to the PLAIN-assignment alternative, which
+    # bound `ref` to the literal text `v`, so `$ref` expanded to `v` (not `resolve`) — a
+    # DECIDED WRONG VALUE, worse than an undecided one: the scan produced a confident GREEN
+    # while bash dereferenced the nameref and passed `resolve`:
+    #
+    #     v=resolve; declare -n ref=v
+    #     bash …/auto-file-issue.sh "$ref" --title t     ->  GREEN, bash ARG1=[resolve]
+    #
+    # ⛔ THE **IN-A-HELPER** SPELLING IS **NOT** CLOSED BY THIS ARM, and an earlier cut of this
+    # comment said it was (#15023 review round 25, P1/A — MEASURED):
+    #
+    #     book() { local -n r=v; bash … "$r" --title t; }; v=resolve; book
+    #         ->  still GREEN, bash ARG1=[resolve]
+    #
+    # `_any_ledger_resolve_in_order` builds a FRESH EMPTY `env` for a definition's body, so a
+    # helper whose `local -n` target is bound at the CALL SITE is the already-declared
+    # "a helper that … reads a step-level binding" residual — closing it means threading the
+    # caller's arguments and environment into the body, a scope increase this lexical scan
+    # declines. Declared, not implied covered; the row below grades the TOP-LEVEL spellings
+    # only, and must not be read as covering this one.
+    #
+    # ⛔ THE ARM'S POSITION HAS NO EFFECT, AND ROUND 23 CLAIMED IT DID (#15023 review round 24,
+    # P3/B — MEASURED: BOTH orderings of `nref`/`name2` capture `{'nref': 'ref_p',
+    # 'nref_target': 'v'}` on `declare -n ref_p=v`, and the `local|export|declare|readonly`
+    # alternative on its own cannot match that string at all, because it needs a NAME directly
+    # after the keyword and `-n` is not one). The only alternative this arm shadows is
+    # `name2`, the PLAIN assignment. The arm is first for readability, not for correctness —
+    # stated here because "must stay FIRST" is a claim with nothing behind it, the class this
+    # file deletes elsewhere.
+    #
+    # It binds the name to the UNRESOLVED reference `${target}`, so the fold dereferences it
+    # at EXPANSION time — bash's rule — rather than freezing the value the target held when
+    # the declaration ran. An unbound target keeps a `${target}` token that matches nothing
+    # (still GREEN, still the declared unresolved-reference class).
+    r"(?:^|(?<=[;|&(\s]))(?:local|declare|typeset)\s+-n\s+"
+    r"(?P<nref>[A-Za-z_][A-Za-z0-9_]*)="
+    r"(?P<nref_target>[A-Za-z_][A-Za-z0-9_]*)"
+    r"|"
+    r"(?:^|(?<=[;|&(\s]))(?:local|export|declare|readonly)\s+"
+    r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?P<append>\+)?="
+    r"(?!=)(?P<value>" + _VALUE + r")"
+    r"|(?:^|(?<=[;|&(\s]))(?P<name2>[A-Za-z_][A-Za-z0-9_]*)(?P<append2>\+)?="
+    r"(?!=)(?P<value2>" + _VALUE + r")")
+#: `$NAME` / `${NAME}` — the reference forms bash expands. `$1`, `$@`, `$?` are NOT
+#: matched: they are positionals/parameters, not bindings this scan can resolve.
+_VAR_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+#: `${NAME:-literal}` / `${NAME:=literal}` / `${NAME-literal}` — bash substitutes the
+#: literal when the name is unbound or (for `:` forms) empty. Decidable from the text.
+_PARAM_DEFAULT_RE = re.compile(
+    r"\$\{([A-Za-z_][A-Za-z0-9_]*)(:?[-=+?])([^}]*)\}")
+#: `` `cmd` `` is `$(cmd)` in bash (`bash(1)`, COMMAND SUBSTITUTION: "the command … may be
+#: replaced by `` `command` ``"), so the two spellings are ONE class and folding only the
+#: modern one left the same ledger close GREEN (#15023 review — MEASURED). The opening
+#: fence used to come from `$(` alone, so a backtick substitution was never even offered to
+#: the decidable fold:
+#:
+#:     verb_probe=`echo resolve`; bash …/auto-file-issue.sh "$verb_probe"   ->  GREEN
+#:
+#: while bash really closed the ledger on the red arm (a recording stub printed
+#: `resolve --title t`). Normalising the SPELLING here, rather than duplicating the
+#: echo/printf decision, keeps one decider for both — a second pattern is how the two
+#: drift apart. Residual, stated rather than hidden: `_BACKTICK_SUBST_RE` matches the fence
+#: wherever it finds one, so a deliberately ESCAPED pair (a fence preceded by a backslash,
+#: which bash passes through as literal text) is folded too — MEASURED RED, category B
+#: (over-block), and no such spelling exists in the step.
+_BACKTICK_SUBST_RE = re.compile(r"`([^`]*)`")
 
-def _is_ledger_resolve(norm: str) -> bool:
+#: The command in a substitution body whose OUTPUT is decidable: `echo …` and
+#: `printf …` emit their arguments.
+#:
+#: ⛔ `printf` IS MATCHED WITHOUT PINNING ITS FORMAT (#15023 review cycle 4, P2 — MEASURED).
+#: The arm used to require the format to be exactly `%s`, so the most ORDINARY spelling —
+#: `$(printf '%s\n' resolve)` — read GREEN while bash handed the substrate `resolve`: a
+#: false PASS in the one direction this pin exists to refuse. The format is inspected in
+#: `_emitted_word` instead: a format carrying a directive takes its output from the NEXT
+#: argument, and a format with no directive IS the output (`printf 'resolve'` prints
+#: `resolve` — MEASURED with `od -c`).
+_EMITTER_RE = re.compile(
+    r"^\s*(?P<cmd>(?:[^\s/]*/)*(?:echo|printf))\s+(?P<args>.*)$", re.S)
+#: Words that may sit BEFORE the emitter without changing which command runs, so they are
+#: stripped before the emitter is looked for. `{`, `(`, `then`, `do` and `else` are grammar;
+#: `command`/`builtin`/`exec`/`eval`/`!` are prefix builtins.
+#:
+#: ⛔ REQUIRING THE EMITTER AT WORD 0 HID THE VERB BEHIND `$(` (#15023 review, P2 —
+#: MEASURED). `$(command echo resolve)`, `$( { echo resolve; } )`, `$(x=1 echo resolve)`,
+#: `$(if true; then echo resolve; fi)`, `$(/bin/echo resolve)` and `$(eval echo resolve)` all
+#: hand the substrate `resolve` while the scan left the span unfolded — the same false-PASS
+#: shape the multi-command work closed, one member over. The decision is lexical: none of
+#: these prefixes changes what the emitter prints.
+_PREFIX_WORDS = {"command", "builtin", "exec", "eval", "!", "then", "do", "else",
+                 "env", "time", "nohup", "nice"}
+_PREFIX_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=(?!=)\S*")
+#: A REDIRECTION TOKEN — the operator with an fd number and (usually) its target.
+#: ⛔ IT IS NOT A WORD BASH PASSES (#15023 review round 18, P1 — MEASURED).
+#: `_emitted_word("echo 2>/dev/null resolve")` answered `2>/dev/null`, i.e. it returned the
+#: REDIRECT as the emitted word; the fold then put that token in verb position, where the
+#: needle matched nothing, and `$(echo 2>/dev/null resolve)` read GREEN while bash removed the
+#: redirect and handed the substrate `resolve` (recording stub: `ARG1=[resolve]`). Measured
+#: through the same root: `$(echo 2>&1 resolve)`, `$(printf 2>/dev/null %s resolve)`, and —
+#: as a LEADING redirect before the emitter — `$(2>/dev/null echo resolve)` and
+#: `$(</dev/null echo resolve)`, which reached no emitter at all and left the verb behind `$(`.
+#: A quoted `">"` is TEXT, so only an unquoted token may match (checked by the caller).
+#: ⛔ THE OPERATOR SET IS BASH'S, NOT THE SUBSET WE HAPPENED TO NEED (#15023 review round 19,
+#: P1 — MEASURED). `>|` (the noclobber override) and `{varname}>` (a run-time descriptor) were
+#: missing, so `bash …/auto-file-issue.sh >| /dev/null resolve --title t` and
+#: `… {fd}>/dev/null resolve --title t` read GREEN while the substrate received `resolve` —
+#: in the second the fd form was even captured AS the verb.
+_REDIRECT_OP_RE = re.compile(
+    r"^(?:[0-9]*|\{[A-Za-z_][A-Za-z0-9_]*\})(?:&>>|&>|<<<|<<|<>|>>|>&|<&|>\||>|<)")
+
+
+def _strip_redirect_tokens(words: list[str]) -> list[str]:
+    """`words` with every redirection and its target removed."""
+    out: list[str] = []
+    i = 0
+    while i < len(words):
+        tok = words[i]
+        if tok[:1] in "'\"":                 # a quoted `>` is text, not an operator
+            out.append(tok)
+            i += 1
+            continue
+        bare = _unquoted(tok)
+        m = _REDIRECT_OP_RE.match(bare)
+        if m is None:
+            out.append(tok)
+            i += 1
+            continue
+        i += 2 if m.end() == len(bare) and i + 1 < len(words) else 1
+    return out
+
+
+def _strip_prefix_words(body: str) -> str:
+    """Drop leading words/groups that do not change which command runs."""
+    body = body.strip()
+    while True:
+        m = _PREFIX_ASSIGN_RE.match(body)
+        if m is not None:
+            body = body[m.end():].lstrip()
+            continue
+        # ⛔ A LEADING REDIRECTION IS NOT A COMMAND WORD (#15023 review round 18, P1 —
+        # MEASURED). `2>/dev/null echo resolve` and `</dev/null echo resolve` never reached
+        # the emitter here, so the span stayed unfolded and the verb hid behind `$(` while
+        # bash ran `echo resolve` (stub: `ARG1=[resolve]`).
+        # ⛔ AND THE TARGET MAY BE SEPARATED BY A SPACE (#15023 review round 19, P1 —
+        # MEASURED): `< /dev/null echo resolve`, `2> /dev/null echo resolve` and
+        # `2>& 1 echo resolve` are ordinary spellings, and a glued-only target left the
+        # FILENAME in command position and the verb behind `$(` — GREEN on all three while the
+        # substrate received `resolve`. The target is consumed whether attached or spaced.
+        m = re.match(
+            r"^(?:[0-9]*|\{[A-Za-z_][A-Za-z0-9_]*\})"
+            r"(?:&>>|&>|<<<|<<|<>|>>|>&|<&|>\||>|<)\s*(?:[^\s;|&]+\s+)?", body)
+        if m is not None:
+            body = body[m.end():]
+            continue
+        m = re.match(r"^[{}()!]\s*", body)
+        if m is not None:
+            body = body[m.end():]
+            continue
+        m = re.match(r"^([^\s;|&]+)\s+", body)
+        # ⛔ THE PREFIX IS MATCHED BY BASE NAME, AND ITS `--` IS CONSUMED (#15023 review
+        # round 18, P3 — MEASURED). Exact spelling left `$(/usr/bin/env echo resolve)` and
+        # `$(env -- echo resolve)` GREEN while bash handed the substrate `resolve`, and the
+        # docstring above advertises `$(/bin/echo resolve)` as decidable, so the class read
+        # closed. `--` is the prefix command's own end-of-options marker, never an operand
+        # of the EMITTER — the `_ECHO_OPTION_RE` rule that keeps `echo -- resolve` intact is
+        # untouched, because this branch only runs after a PREFIX word matched.
+        if m is not None and _unquoted(m.group(1)).rsplit("/", 1)[-1] in _PREFIX_WORDS:
+            body = body[m.end():]
+            # ⛔ A PREFIX COMMAND'S OWN OPTIONS AND ASSIGNMENTS ARE ALSO INERT
+            # (#15023 review, P2 — MEASURED): `env FOO=1 echo resolve`,
+            # `env -i echo resolve` and `time -p echo resolve` all emit `resolve`, and
+            # leaving `-i`/`FOO=1` in front made the emitter unmatchable, so the span was
+            # left unfolded and the verb hidden behind `$(`.
+            while True:
+                mm = _PREFIX_ASSIGN_RE.match(body)
+                if mm is not None:
+                    body = body[mm.end():].lstrip()
+                    continue
+                mm = re.match(r"^(?:--|-[^\s;|&]*)\s+", body)
+                if mm is not None:
+                    body = body[mm.end():]
+                    continue
+                break
+            continue
+        return body
+#: Leading options `echo` CONSUMES, so they are not the emitted word. `--` is deliberately
+#: NOT stripped: `echo -- resolve` prints `-- resolve` (MEASURED with `od -c`), so treating
+#: it as an option would create a new false BLOCK.
+_ECHO_OPTION_RE = re.compile(r"-[neE]+")
+#: Arguments of an emitter, tokenised so a QUOTED argument stays one word: a plain
+#: `.split()` breaks `printf '%s ' resolve` at the space INSIDE the quotes, which made the
+#: format `'%s` and the operand empty (#15023 review cycle 4, P2 — MEASURED).
+#: ⛔ A MAXIMAL RUN IS ONE ARGUMENT (#15023 review cycle 4, P2 — MEASURED, REGRESSION).
+#: bash CONCATENATES adjacent quoted segments, so `"res""olve"` is the single word
+#: `resolve`. An earlier cut tokenised each quoted run separately, so `_emitted_word` saw
+#: `res`, and `$(echo "res""olve")` — RED before that cut — went GREEN on a live red-arm
+#: resolve. A token is therefore a run of unquoted characters AND quoted segments, which is
+#: what bash' word model says.
+_ARG_TOKEN_RE = re.compile(r'''(?:[^\s"']|"[^"]*"|'[^']*')+''')
+
+
+def _split_args(args: str) -> list[str]:
+    """Split an emitter's argument list into WORD tokens, as bash sees them.
+
+    Quotes are KEPT in the returned token (`"resolve"`), because the value is inserted
+    back into the text and flattened by the caller exactly as the rest of the line is —
+    stripping here would lose `re$'solve'`, which only normalises correctly after the
+    `$'…'` handling. Use `_unquoted` for CLASSIFICATION only.
+    """
+    return _ARG_TOKEN_RE.findall(args)
+
+
+def _unquoted(tok: str) -> str:
+    """The token with its quote characters removed, for CLASSIFICATION only."""
+    return tok.replace('"', "").replace("'", "")
+
+
+def _substitution_spans(text: str):
+    """Yield ``(start, end, body)`` for each BALANCED, quote-terminated ``$( — )``.
+
+    ⛔ `[^)]*` WAS NOT A SPAN SCANNER (#15023 review cycle 2, P3 — MEASURED). It stopped at
+    the first `)` regardless of nesting or quoting, so `$(echo "res)olve")` was "folded" to
+    `resolve` — a FALSE BLOCK on a word bash really emits as `res)olve` — while
+    `$(echo "$(echo resolve)")` folded to `$(echo` and read GREEN on a substitution that
+    does emit `resolve`. Walking with quote state and paren depth fixes both directions.
+
+    An UNTERMINATED or unbalanced span is not yielded at all, which leaves it in the text
+    unfolded — the fail-closed choice, since a span this scanner cannot read is one it must
+    not guess about.
+    """
+    i = 0
+    while True:
+        i = text.find("$(", i)
+        if i < 0:
+            return
+        j, depth, quote = i + 2, 1, None
+        while j < len(text):
+            ch = text[j]
+            if quote:
+                if ch == quote:
+                    quote = None
+            elif ch in "'\"":
+                quote = ch
+            elif ch == "\\":
+                j += 1                      # skip the escaped character
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    yield i, j + 1, text[i + 2:j]
+                    break
+            j += 1
+        else:
+            return                          # unterminated — fold nothing more
+        i = j + 1
+
+
+def _body_is_single_command(body: str) -> bool:
+    """True when `body` holds ONE command, so folding it to a single word is SOUND.
+
+    ⛔ FOLDING A MULTI-COMMAND BODY DELETES THE REST OF IT (#15023 review, P1 — MEASURED).
+    `_fold_substitutions` replaced the whole `$( … )` span with the FIRST word the body
+    emits, so this RED-arm line
+
+        x=$(echo hi; bash .github/scripts/auto-file-issue.sh resolve --title t)
+
+    was rewritten to `x=hi;` — the live red-arm resolve VANISHED before the needle saw
+    it, and the pin certified GREEN (`61 passed`). Same for `&&`, `||`, `|`, `&`, the
+    backtick spelling, and `x=$(echo hi; af_close_issue 5)`. That is the #2140 hazard this
+    file exists to refuse, arriving through the folding that exists to CLOSE a different
+    spelling.
+
+    A body that runs more than one command is UNDECIDABLE by this reader, so it is left
+    UNFOLDED — the fail-closed direction: the needle then reads the raw body text and
+    counts the resolve. `;`, `|` and `&` are honoured only when UNQUOTED, so `$(echo ';')`
+    still folds.
+    """
+    stripped = body.strip()
+    # A logical line has already been joined, so a newline left in the body is a second
+    # command, not a wrapped one.
+    if "\n" in stripped:
+        return False
+    i = 0
+    quote = ""
+    while i < len(stripped):
+        ch = stripped[i]
+        if quote:
+            if ch == "\\" and quote == '"':
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in "\"'":
+            quote = ch
+        elif ch == "\\":
+            i += 2
+            continue
+        elif ch in ";|&":
+            # ⛔ `&>` / `N>&M` / `N<&M` ARE REDIRECTIONS, NOT SEPARATORS (#15023 review round
+            # 16, P1 — MEASURED). Returning False here made `echo resolve 2>&1` a
+            # MULTI-command body, which routed it through `_first_word_of`; that path only
+            # read `resolve` because `_split_commands` had torn `2>&1` in half — so fixing
+            # the tear alone turned `$(echo resolve 2>&1)` GREEN, a NEW false PASS on a line
+            # bash really resolves. The two readers must agree on what a separator is.
+            if ch == "&" and (
+                stripped.startswith("&>", i)
+                or (i and stripped[i - 1] in "<>")
+            ):
+                i += 1
+                continue
+            return False
+        i += 1
+    return True
+
+
+def _decided_word(tok: str, env: dict[str, str] | None) -> str | None:
+    """The value ``tok`` will pass, as this scan can decide it — or None if it cannot.
+
+    ⛔ THE OPTION / EMPTY-WORD / FORMAT CLASSIFIERS MUST READ THE VALUE, NOT THE SPELLING
+    (#15023 review cycle 9, P2 — MEASURED, four shapes, all live false PASSes).
+    `_emitted_word` classified `words[0]` AS WRITTEN, so an option, an empty word or a
+    printf FORMAT held in a binding was judged by its SPELLING — `"$fmt_probe"` carries no
+    `%` and is not an option — and the branch then returned THAT REFERENCE as the emitted
+    word. The fold replaced the whole `$( … )` span with it, DELETING the operand bash
+    really passes, and the later expansion turned the reference into `%s`, which matches
+    nothing. Ground truth is a recording stub substituted for the substrate (`bash -ec`):
+
+        fmt_probe=%s;  … auto-file-issue.sh $(printf "$fmt_probe" resolve) --title x
+            -> STUB GOT: resolve --title x   ·   pin: GREEN
+        opt_probe=-n;  … auto-file-issue.sh $(echo   "$opt_probe" resolve) --title x
+            -> STUB GOT: resolve --title x   ·   pin: GREEN
+        e_probe=;      … auto-file-issue.sh $(echo   "$e_probe"   resolve) --title x
+            -> STUB GOT: resolve --title x   ·   pin: GREEN
+        fl_probe=--;   … auto-file-issue.sh $(printf "$fl_probe" %s resolve) --title x
+            -> STUB GOT: resolve --title x   ·   pin: GREEN
+
+    This is the exact mirror of the cycle-1 fix: there the substitution ARRIVED through a
+    binding; here the binding arrives INSIDE the substitution's own argument list, and the
+    classifier — which runs before the expansion pass — never saw its value.
+
+    ``None`` means a reference survived the expansion (no binding for it, or one this scan
+    does not model), so the CALLER must choose the fail-closed direction rather than fold a
+    guess: the reference is kept as the word (it matches nothing, so it can never invent a
+    match), while a classification that would DELETE an operand treats it as present.
+    """
+    view = _unquoted(tok)
+    if env:
+        view = _expand_bindings(view, env)
+    # A `$` left after the expansion is a reference this scan could not resolve — bash may
+    # pass anything there, so it is not decidable (conservative by construction).
+    # ⛔ THIS GUARD IS GRADED (#15023 review round 23, P3/B — MEASURED: removing it left the
+    # whole suite green). It is NOT cosmetic — it is what keeps the TWO DECLARED OVER-BLOCK
+    # CHANNELS red. Without it an unresolved reference in the emitter's OPTION position
+    # (`$(echo "$ambient_opt" resolve)`) and in its FORMAT position (`$(printf
+    # "$ambient_fmt" resolve)`) both fold to `resolve` and go GREEN — so a future
+    # "simplification" would silently delete two declared over-blocks with nothing to fail.
+    # The row is
+    # `test_the_undecidable_reference_guard_keeps_the_two_emitter_over_blocks_red`.
+    return None if "$" in view else view
+
+
+def _emitted_word(body: str, env: dict[str, str] | None = None) -> str | None:
+    """The single word this substitution body would emit, or None if undecidable.
+
+    ``env`` carries the bindings on the step so far (see `_collect_bindings`), because the
+    emitter's own argument list may hold an option, an empty word or a printf format in a
+    VARIABLE — classified by its VALUE via `_decided_word`, never by its spelling.
+    """
+    # ⛔ A MULTI-COMMAND BODY IS UNDECIDABLE, AND FOLDING IT IS A FALSE PASS (#15023
+    # review, P1 — MEASURED, see `_body_is_single_command`). Checked BEFORE the body's own
+    # substitutions are folded, so the decision is about the SHELL's command structure, not
+    # about what the fold happens to produce.
+    if not _body_is_single_command(body):
+        return None
+    # ⛔ FOLD THIS BODY'S OWN SUBSTITUTIONS FIRST (#15023 review cycle 2, P3 — MEASURED).
+    # `$(echo "$(echo resolve)")` emits `resolve`; without this the outer body's first
+    # word was `$(echo`, which both read GREEN and MANGLED the text it replaced.
+    for _ in range(4):
+        folded = _fold_substitutions(body, env)
+        if folded == body:
+            break
+        body = folded
+    # ⛔ THE DIVERSION RULE MUST RUN ON THE RAW BODY, BEFORE THE PREFIX STRIP (#15023 review
+    # round 19, P2/B — MEASURED). `_first_word_of` skipped a command whose stdout is
+    # redirected, but this path did not, so `$(echo resolve >&2)` — which captures NOTHING and
+    # is a correct GREEN — was folded to `resolve` and read RED. Running the same predicate
+    # here keeps the over-block the safe rows already assert, and is what lets
+    # `$(echo resolve 2>&1)` keep reading RED (fd 2 is not a diversion, so the word really
+    # reaches the caller). ⛔ AND IT RUNS **BEFORE** `_strip_prefix_words`: that stripper now
+    # deletes a LEADING redirect, so `$(>/dev/null echo resolve)` was stripped to
+    # `echo resolve`, folded to `resolve` and read RED — a false BLOCK this commit would
+    # otherwise have introduced. The predicate needs the redirect still in the text.
+    if _stdout_redirected(body):
+        return None
+    body = _strip_prefix_words(body)
+    m = _EMITTER_RE.match(body)
+    if m is None:
+        return None
+    words = _split_args(m.group("args"))
+    # ⛔ A REDIRECTION IS NOT AN ARGUMENT (#15023 review round 18, P1 — MEASURED).
+    # `echo 2>/dev/null resolve` printed the redirect into the return value, so the fold put
+    # `2>/dev/null` in verb position and the live `resolve` behind it went unseen.
+    words = _strip_redirect_tokens(words)
+    if not words:
+        return None
+    # ⛔ AN EMITTER WHOSE ARGUMENT IS STILL A SUBSTITUTION IS NOT DECIDABLE (#15023 review
+    # cycle 3, P1 — MEASURED at `e5c03aa6`). The multi-command guard and the additive fold
+    # close the body that RUNS two commands; this is ONE command carrying a live call in its
+    # ARGUMENT, which neither touches:
+    #
+    #     x_probe=$(echo   $(bash .github/scripts/auto-file-issue.sh resolve --title t))
+    #     x_probe=$(printf %s $(bash .github/scripts/auto-file-issue.sh resolve --title t))
+    #
+    # Each folded to `x_probe=$(echo` / `x_probe=$(printf` — the path, the verb and the
+    # closing paren DELETED — and the REAL pin PASSED end-to-end (GREEN) while bash really
+    # resolved the ledger. The first word here is a FRAGMENT of an inner substitution, which
+    # is not a word bash would ever emit, so folding on it is a guess.
+    #
+    # The body's own substitutions are folded first (the loop above), so a body that CAN
+    # resolve to a literal — `$(echo "$(echo resolve)")` — has no `$(` left here and still
+    # folds. Only an inner span this reader could not decide survives, and returning None
+    # leaves the WHOLE span unfolded so the needle reads its raw text and counts the call.
+    #
+    # ⛔ CHECKED BEFORE THE echo/printf SPLIT, for BOTH emitters: an earlier cut placed it
+    # inside the `echo` arm only, so `printf %s $(…)` stayed GREEN (MEASURED).
+    if "$(" in m.group("args"):
+        return None
+    # ⛔ THE EMITTER MAY BE PATH-QUALIFIED (#15023 review, P2 — MEASURED):
+    # `/bin/echo` and `/usr/bin/printf` are the same commands, so the BASE NAME
+    # decides which branch runs.
+    if m.group("cmd").rsplit("/", 1)[-1] == "echo":
+        # ⛔ `echo` CONSUMES ITS LEADING OPTIONS (#15023 review cycle 2, P3 — MEASURED):
+        # `$(echo -n resolve)` emits `resolve`, but taking the first word folded `-n` and
+        # read GREEN on a live red-arm resolve. Classification uses the UNQUOTED view so
+        # `echo "-n" resolve` is still an option.
+        # ⛔ AND THE OPTION AND THE EMPTY WORD MAY BE HELD IN A BINDING (#15023 review
+        # cycle 9, P2 — MEASURED, see `_decided_word`): `opt_probe=-n` / `e_probe=` bound
+        # on an earlier line left `$(echo "$opt_probe" resolve)` and `$(echo "$e_probe"
+        # resolve)` GREEN while bash passed `resolve`. An UNDECIDABLE word is consumed as
+        # though it MIGHT be an option — the direction that keeps the operand visible.
+        while words:
+            _view = _decided_word(words[0], env)
+            if _view is None or _view == "" or _ECHO_OPTION_RE.fullmatch(_view):
+                words = words[1:]
+                continue
+            break
+        return words[0] if words else None
+    # printf: ⛔ IT CONSUMES `--` AND `-v` (unlike `echo`, where `--` is PRINTED — the two
+    # differ and the difference was measured). `$(printf -- '%s\n' resolve)` emits
+    # `resolve`; a `-v NAME` assignment emits NOTHING, so it must not be folded
+    # (#15023 review, P2 — MEASURED: both read GREEN before this).
+    # ⛔ `--`, `-v NAME` AND THE FORMAT ARE ALL CLASSIFIED BY VALUE, NOT BY SPELLING
+    # (#15023 review cycle 9, P2 — MEASURED, see `_decided_word`). Two live false PASSes
+    # sat here: a FORMAT in a binding (`fmt_probe=%s`) carried no `%` to this test, and a
+    # `--` in a binding was never consumed. Both returned the REFERENCE as the emitted
+    # word, which DELETED the operand bash passes `resolve` in.
+    while words and _decided_word(words[0], env) == "--":
+        words = words[1:]
+    if words:
+        _flag = _decided_word(words[0], env)
+        # A `-v NAME` assignment emits NOTHING, so it must not be folded. An UNDECIDABLE
+        # first word is checked as a possible `-v`, but the format test below still sees
+        # it — see the note there.
+        if _flag is not None and _flag.startswith("-v"):
+            return None
+    if not words:
+        return None
+    # The FORMAT is the first argument. A directive (`%s`, `%s\n`, `%d`, …) takes its
+    # output from the NEXT argument; a format with no directive IS the output. A directive
+    # with no operand is not folded (`printf '100%'`) — the conservative choice.
+    # ⛔ AN UNDECIDABLE FORMAT IS TREATED AS DIRECTIVE-CAPABLE (#15023 review cycle 9, P2 —
+    # MEASURED). Leaving the span unfolded keeps the token after the path `$(printf`, which
+    # matches NOTHING — a false PASS, the one direction this pin must not take. Taking the
+    # operand at worst over-blocks (category B) when the unresolved format carried no
+    # directive. `-v` is checked above and still emits nothing.
+    _format = _decided_word(words[0], env)
+    # ⛔ A FORMAT IS A TEMPLATE, NOT A CHOICE (#15023 review round 11, P1 — MEASURED).
+    # The earlier model — "a directive takes its output from the NEXT argument" — is FALSE
+    # for any format carrying literal text AROUND the directive, and the fold then DELETED
+    # the literal prefix. Four live false PASSes on the real step, each with a recording stub
+    # proving bash handed the substrate the verb as `$1`:
+    #
+    #     $(printf 'res%s' olve)          -> bash emits `resolve`, pin read GREEN
+    #     $(printf '%s%s' re solve)       -> `resolve`,                       GREEN
+    #     $(printf 're%s' solve)          -> `resolve`,                       GREEN
+    #     $(printf 'resolve%s' '')        -> `resolve`,                       GREEN
+    #
+    # The output is computed the way bash computes it — the format is a TEMPLATE whose
+    # directives are replaced by operands in order, and bash REPEATS the format while
+    # operands remain (`printf '%s\n' '' resolve` prints two lines) — and then the two
+    # command-substitution rules are applied: trailing newlines are stripped, and an
+    # UNQUOTED substitution is word-split, so only the first field reaches `$1`.
+    #
+    # ⛔ THE EMPTY-OPERAND SKIP BELONGS ONLY TO THE UNDECIDABLE-FORMAT FALLBACK (#15023
+    # review round 11, P2 — MEASURED). It used to run for every directive-bearing format, so
+    # `$(printf 'resolve%s' '')` dropped the `''` the directive really consumes and fell
+    # through to "no operands left". An empty operand is CONSUMED by its directive.
+    if _format is not None:
+        if "%" in _format:
+            _ops: list[str] = []
+            _all_decided = True
+            for _w in words[1:]:
+                _d = _decided_word(_w, env)
+                if _d is None:
+                    _all_decided = False
+                    break
+                _ops.append(_d)
+            if _all_decided:
+                _emitted = _printf_template(_format, _ops)
+                if _emitted is not None:
+                    return _emitted
+        else:
+            # A format with no directive IS the output (`printf 'resolve'` prints resolve).
+            return words[0]
+    # The FALLBACK: an undecidable format is treated as directive-capable (it might carry
+    # one), so the first non-empty operand is the conservative word — leaving the span
+    # unfolded would keep `$(printf` in the token position, which matches NOTHING, and that
+    # is the false-PASS direction this pin must not take. Over-blocking is category B.
+    rest = words[1:]
+    while rest and _decided_word(rest[0], env) == "":
+        rest = rest[1:]
+    return rest[0] if rest else None
+
+
+#: Bash's `printf` format escapes that decode to one character. `\xHH`, `\0nnn` and
+#: `\uXXXX` are NOT modelled — `_printf_template` bails on them rather than emit text bash
+#: would transform, because a transformed operand could hide the word bash really produces.
+_PRINTF_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b",
+                   "f": "\f", "v": "\v", "\\": "\\", '"': '"', "'": "'"}
+
+
+def _printf_template(fmt: str, operands: list[str]) -> str | None:
+    """The first WORD bash's `printf` hands on for ``fmt`` and ``operands``, or None.
+
+    ⛔ THE FORMAT IS A TEMPLATE, NOT A CHOICE (#15023 review round 11, P1 — MEASURED).
+    The earlier model took "the operand" whenever the format carried a directive, which
+    DELETED the literal text around it: `printf 'res%s' olve` emits `resolve` (MEASURED)
+    and the pin read GREEN on a live red-arm resolve. So the template is walked: a literal
+    character is emitted, a directive consumes the next operand, `%%` is a `%`, and the
+    format REPEATS while operands remain — which is what bash does (`printf '%s\n' ''
+    resolve` prints two lines, MEASURED). Then the command-substitution rules: trailing
+    newlines are stripped, and an UNQUOTED substitution is WORD-SPLIT, so only the FIRST
+    FIELD reaches `$1`.
+
+    ⛔ THAT LAST RULE IS WHY ONE DECLARED OVER-BLOCK IS NOW A CORRECT GREEN: for
+    `$(printf 'hello %s' resolve)` bash hands over TWO words and `$1` is `hello`, so reding
+    the line was the false BLOCK, not the fold. MEASURED with a recording stub.
+    """
+    out: list[str] = []
+    idx = 0
+    while idx < len(operands):
+        i = 0
+        consumed = 0
+        while i < len(fmt):
+            ch = fmt[i]
+            if ch == "\\":
+                nxt = fmt[i + 1:i + 2]
+                if nxt in _PRINTF_ESCAPES:
+                    out.append(_PRINTF_ESCAPES[nxt])
+                    i += 2
+                    continue
+                if nxt.isdigit() or nxt in ("x", "u", "U"):
+                    return None      # a byte/unicode escape: not modelled, so not folded
+                out.append(ch)
+                i += 1
+                continue
+            if ch != "%":
+                out.append(ch)
+                i += 1
+                continue
+            if fmt[i + 1:i + 2] == "%":
+                out.append("%")      # `%%` consumes no operand
+                i += 2
+                continue
+            # A conversion: `%c` and a PRECISION take a PREFIX of the operand — bash emits
+            # `res` for `%.3s resolve` and `r` for `%c resolve` (MEASURED). Emitting the
+            # operand verbatim red an artifact where bash passes `res`: a false BLOCK that
+            # contradicted the "computed the way bash computes it" claim above. Width is
+            # ignored on purpose — it only pads with spaces, and an unquoted substitution is
+            # word-split, so the first field is unaffected.
+            j = i + 1
+            while j < len(fmt) and fmt[j] in "-+ #0":
+                j += 1
+            # ⛔ A `*` WIDTH (OR PRECISION) CONSUMES AN OPERAND (#15023 review round 18, P3 —
+            # MEASURED). The walker ignored it, so `printf %*s 7 resolve` folded to
+            # `7sresolves` while bash printed `resolve` — the span was left unfolded and the
+            # pin read GREEN on a live red-arm resolve (stub: `ARG1=[resolve]`).
+            while j < len(fmt) and fmt[j] == "*":
+                if idx < len(operands):
+                    idx += 1
+                j += 1
+            _prec = None
+            if j < len(fmt) and fmt[j] == ".":
+                j += 1
+                if j < len(fmt) and fmt[j] == "*":
+                    # ⛔ `.*` TAKES ITS PRECISION FROM AN OPERAND, like `*` takes a WIDTH
+                    # (#15023 review round 18, P3 — MEASURED: `printf '%.*s' 3 resolve`
+                    # prints `res`). Treating it as precision 0 emitted the empty string.
+                    if idx < len(operands):
+                        try:
+                            _prec = int(operands[idx])
+                        except ValueError:
+                            return None
+                        idx += 1
+                    j += 1
+                else:
+                    k = j
+                    while j < len(fmt) and fmt[j].isdigit():
+                        j += 1
+                    _prec = int(fmt[k:j]) if j > k else 0
+            while j < len(fmt) and fmt[j].isdigit():
+                j += 1
+            _conv = fmt[j:j + 1]
+            # ⛔ AN EXHAUSTED OPERAND IS THE EMPTY STRING, NOT AN IndexError (#15023 review
+            # round 12, P1 — MEASURED). `printf '%s%s' resolve` emits `resolve` (bash
+            # substitutes nothing for the second directive), and indexing past the list
+            # raised instead of deciding — a helper crash where the pin owes a verdict.
+            _operand = operands[idx] if idx < len(operands) else ""
+            if idx < len(operands):
+                idx += 1
+            if _conv == "c":
+                out.append(_operand[:1])
+            elif _prec is not None:
+                out.append(_operand[:_prec])
+            else:
+                out.append(_operand)
+            consumed += 1
+            i = j + 1
+        if consumed == 0:
+            break                        # a format with no directive emits once
+    text = "".join(out).rstrip("\n")     # command substitution strips trailing newlines
+    fields = text.split()                # an unquoted substitution is word-split
+    return fields[0] if fields else None
+
+
+def _split_commands(body: str, keep_pipes: bool = False) -> list[str]:
+    """Split a substitution body into commands at UNQUOTED `;`, `|`, `&` and newline.
+
+    `keep_pipes=True` splits at `;`, `&` and newline but NOT at a single `|`, so the pieces
+    are STATEMENTS (each of which may be a pipeline) rather than stages — what
+    `_first_word_of` needs, because a pipeline's output is its LAST stage's and treating the
+    stages as sequential commands hides a later `echo resolve` (#15023 review round 19, A1).
+    `||` is still one separator in both modes.
+    """
+    parts: list[str] = []
+    cur: list[str] = []
+    quote = None
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if quote:
+            cur.append(ch)
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+            cur.append(ch)
+        elif ch == "\\":
+            cur.append(ch)
+            if i + 1 < len(body):
+                i += 1
+                cur.append(body[i])
+        elif ch == "&" and (
+            body.startswith("&>", i)
+            # ⛔ `N>&M` IS ONE OPERATOR TOO (#15023 review round 16, P1 — MEASURED). Only
+            # `&>` was spared, so `echo hi 2>&1 >/dev/null` was torn at the `&` into
+            # `echo hi 2>` + `1 >/dev/null`: the FIRST fragment reports fd 2, so
+            # `_stdout_redirected` said "not stdout", its `hi` was prepended, and
+            # `$(echo hi 2>&1 >/dev/null; echo resolve)` read GREEN while bash passed
+            # `resolve`. A `&` IMMEDIATELY PRECEDED by `>` is the duplicate operator's own
+            # body, never a separator.
+            or (i and body[i - 1] == "<")
+            or (i and body[i - 1] == ">")
+        ):
+            # ⛔ `&>` IS A REDIRECTION, NOT A COMMAND SEPARATOR (#15023 review round 16,
+            # P1 — MEASURED). Splitting on the `&` tore `echo hi &>/dev/null` into
+            # `echo hi ` + `>/dev/null`, so the first command emitted `hi` and the stdout
+            # discard was never seen — `$(echo hi &>/dev/null; echo resolve)` folded `hi`
+            # and read GREEN while bash passed `resolve`. `&>`/`&>>` redirect BOTH streams
+            # in one operator; only a BARE `&` (and `&&`) separates commands.
+            cur.append(ch)
+        elif ch in ";|&\n" and not (keep_pipes and ch == "|" and not body.startswith("||", i)):
+            parts.append("".join(cur))
+            cur = []
+            if i + 1 < len(body) and body[i + 1] == ch:
+                i += 1                          # `&&` / `||` are one separator
+        else:
+            cur.append(ch)
+        i += 1
+    parts.append("".join(cur))
+    return parts
+
+
+def _pipeline_stages(stmt: str) -> list[str]:
+    """Split ONE statement into its pipeline stages at UNQUOTED single `|` (not `||`).
+
+    ⛔ A PIPELINE'S OUTPUT IS ITS LAST STAGE'S STDOUT (#15023 review round 19, P1/A —
+    MEASURED). `_split_commands` treated `a | b` as two SEQUENTIAL commands, so
+    `_first_word_of` prepended the FIRST stage's word — the one whose output goes into the
+    pipe, not into the substitution — and `$(echo hi | cat >/dev/null; echo resolve)` folded
+    `hi`, occupying the verb position and hiding the live `echo resolve`. The pin read GREEN
+    while a recording stub received `ARG1=[resolve]`, and the whole family was invisible to
+    the full suite: `| awk 1 >/dev/null`, `| sed -n 1p >/dev/null`, `| grep -q .`.
+    """
+    stages: list[str] = []
+    cur: list[str] = []
+    quote = None
+    i = 0
+    while i < len(stmt):
+        ch = stmt[i]
+        if quote:
+            cur.append(ch)
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+            cur.append(ch)
+        elif ch == "\\":
+            cur.append(ch)
+            if i + 1 < len(stmt):
+                i += 1
+                cur.append(stmt[i])
+        elif ch == "|" and not stmt.startswith("||", i) and not (i and stmt[i - 1] == "|"):
+            stages.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    stages.append("".join(cur))
+    return [s for s in stages if s.strip()] or [""]
+
+
+def _stdout_redirected(cmd: str) -> bool:
+    """True when `cmd` sends fd 1 somewhere other than the substitution's pipe.
+
+    ⛔ A COMMAND WHOSE STDOUT IS REDIRECTED EMITS NOTHING, AND FOLDING ITS ARGUMENT IS A
+    FALSE PASS (#15023 review round 16, P1 — MEASURED). `_first_word_of` skipped a redirect
+    only when the redirect ITSELF was the emitted word, so the redirect could sit in the
+    ARGUMENT position and go unseen:
+
+        $(echo hi >/dev/null; echo resolve)      ->  fold "hi"     · bash passes `resolve`
+        $(echo found >&2; echo resolve)          ->  fold "found"  · bash passes `resolve`
+        $(printf hi >/dev/null; echo resolve)    ->  fold "hi"     · bash passes `resolve`
+
+    Every one read GREEN on the pin while a recording stub received `ARG1=[resolve]`. The
+    `>&2` member is the ordinary "diagnostic to stderr, then do the thing" idiom, i.e.
+    reachable by an ordinary edit rather than a deliberately constructed spelling — which is
+    why this is closed rather than declared.
+
+    Quote-aware, because `echo "a > b"` emits that text: the `>` there is not a redirect.
+    Only fd 1 counts, and "fd 1" is decided by the OPERATOR, not by the `>` alone: the digit
+    run before it (`1`, `01`, `001`; but `0`/`00` is fd 0 and `10` is fd 10), `<>` which is
+    fd 0 read/write, `{fd}>` which allocates a run-time descriptor >= 10, `>>` which is one
+    operator rather than two `>`s, and — for `>&` — the TARGET, since `>&1` duplicates fd 1
+    onto itself (a no-op) while `>&2` diverts and `>&-` closes. Treating any of those as a
+    diversion would fold nothing and manufacture a false BLOCK on
+    `$(echo resolve 2>/dev/null)`, which bash really emits; missing them is the false PASS
+    this helper exists to stop. A 30-operator matrix was diffed against bash (does the
+    command's stdout get CAPTURED?) with 0 disagreements.
+    """
+    quote = None
+    i = 0
+    n = len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if quote:
+            if ch == "\\" and quote == '"':
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in "'\"":
+            quote = ch
+            i += 1
+            continue
+        if ch == "\\":
+            i += 2
+            continue
+        # `&>` / `&>>` redirect BOTH streams, so stdout leaves the pipe too.
+        if ch == "&" and cmd.startswith("&>", i):
+            return True
+        if ch == ">":
+            # ⛔ `<>` IS NOT A STDOUT REDIRECT (#15023 review round 17, P1 — MEASURED). It
+            # opens fd 0 for read/write, so `echo resolve <>/dev/null` still writes `resolve`
+            # into the substitution (stub: `ARG1=[resolve]`). Its `>` is the SECOND HALF of
+            # the operator; reading it as a bare redirect skipped the command and folded a
+            # LATER word into the verb position — which was a REGRESSION against the parent
+            # head, so the fd test is not allowed to be the only guard.
+            if i > 0 and cmd[i - 1] == "<":
+                i += 1
+                continue
+            # ⛔ `{fd}>` ALLOCATES A DESCRIPTOR >= 10, DECIDED AT RUN TIME (#15023 review
+            # round 17, P1 — MEASURED): `echo resolve {fd}>/dev/null` writes `resolve` into
+            # the pipe (`ARG1=[resolve]`), so this is never fd 1. The `}` immediately before
+            # the operator is what identifies the form.
+            if i > 0 and cmd[i - 1] == "}":
+                i += 1
+                continue
+            # The fd number, if written, sits immediately before the operator.
+            j = i - 1
+            while j >= 0 and cmd[j].isdigit():
+                j -= 1
+            digits = cmd[j + 1:i]
+            # ⛔ THE OPERATOR IS ONE TOKEN AND MUST BE CONSUMED AS ONE (#15023 review round
+            # 18, P1 — MEASURED). `>>`, `>&` and `>|` are two-character operators; advancing
+            # by ONE put the scan on the operator's SECOND `>`, where the preceding character
+            # is `>` (not a digit) so the run looked BARE — and `echo resolve 2>>/dev/null`
+            # returned True while bash keeps fd 1 in the pipe (`o=$(…)` captures `resolve`).
+            # Six disagreements with bash, all from this one mis-slice, and `2>>` is the
+            # ordinary "append stderr to a log" idiom.
+            if cmd.startswith(">>", i):
+                op, adv = ">>", 2
+            elif cmd.startswith(">&", i):
+                op, adv = ">&", 2
+            elif cmd.startswith(">|", i):
+                op, adv = ">|", 2
+            else:
+                op, adv = ">", 1
+            # ⛔ LEADING ZEROS ARE STILL fd 1 (#15023 review round 17, P2 — MEASURED):
+            # `echo resolve 01>/dev/null` sends stdout to the file, so `01` is descriptor 1.
+            # But `00` is fd 0 and `10` is fd 10, so the zeros are STRIPPED rather than the
+            # run matched to a literal `"1"`.
+            if digits != "" and digits.lstrip("0") != "1":
+                i += adv                       # a `N>…` that is not fd 1: stdout stays in
+                continue
+            if op == ">&":
+                # ⛔ THE TARGET OF `>&` IS WHAT DECIDES, NOT THE `>` (#15023 review round 18,
+                # P1 — MEASURED). `echo resolve >&1` duplicates fd 1 ONTO ITSELF — a no-op —
+                # so bash still captures `resolve` (`o=$(…)` -> `resolve`), and returning
+                # True here skipped the command and folded a later word into the verb slot.
+                # `>&2` / `>&3` really do divert stdout, and `>&-` CLOSES it (nothing is
+                # captured), so only a target that IS fd 1 leaves the pipe intact.
+                t = i + 2
+                while t < len(cmd) and cmd[t] in " \t":
+                    t += 1
+                k = t
+                while k < len(cmd) and (cmd[k].isdigit() or cmd[k] == "-"):
+                    k += 1
+                target = cmd[t:k]
+                if target != "" and target.lstrip("0") == "1":
+                    i = k                      # `>&1`, `1>&1`, `01>&1`: stdout unchanged
+                    continue
+                return True                    # `>&2`, `>&3`, `>&-` (closed)
+            return True                        # `>`, `>>`, `>|` to a file -- fd 1 leaves
+        i += 1
+    return False
+
+
+#: A stdin redirect turns `cat` into a copy of SOMETHING ELSE (or of nothing), so it is not a
+#: pass-through — `cat </dev/null` reads EOF and prints nothing.
+_STDIN_SOURCE_RE = re.compile(r"^0*(?:<<<|<<|<>|<)(?!&0(?![0-9]))")
+
+
+def _stdin_takes_a_source(cmd: str) -> bool:
+    """Does `cmd` redirect its own STDIN (other than duplicating fd 0 onto itself)?"""
+    for _tok in _split_args(cmd):
+        if _tok[:1] in "'\"":               # a quoted `<` is text, not an operator
+            continue
+        if _STDIN_SOURCE_RE.match(_unquoted(_tok)):
+            return True
+    return False
+
+
+def _pass_through(stage: str) -> bool:
+    """Is `stage` an operand-less `cat` with BOTH descriptors intact — the one stage a walk may cross?
+
+    ⛔ THE FALLBACK IS A CHAIN WALK, NOT A LIST WALK (#15023 review round 20, P1/A —
+    MEASURED). `$(echo hi | cat >/dev/null | cat; echo resolve)` was GREEN on the pin while
+    bash handed the substrate `ARG1=[resolve]`: the fallback collected EVERY earlier stage and
+    `continue`d over the discarded middle one, so it reached `echo hi` and put `hi` in the verb
+    slot — deleting the live `echo resolve` behind it. A stage's output reaches the substitution
+    only if every stage to its RIGHT is this kind of pass-through, so the walk STOPS at the
+    first stage that is not. Sixteen further shapes reproduced under the same root cause
+    (`| head -1 >/dev/null | cat`, `| true | cat`, `| grep -q . | cat`, `| cat /dev/null | cat`,
+    `| cat &>/dev/null | cat`, …).
+
+    ⛔ AND STDIN IS THE OTHER HALF (#15023 review round 21, P1/A — MEASURED). `_pass_through`
+    asked about fd 1 only, so `cat </dev/null` was admitted as a pass-through: the walk reached
+    `echo hi`, put `hi` in verb position and the live `echo resolve` behind it went unseen. Six
+    spellings were GREEN with a recording stub holding `[resolve]`: `<`, `0<`, `< ` (spaced),
+    `<&-`, `<>`, and the same as a TAIL (`$(echo hi | cat </dev/null; echo resolve)`). A `cat`
+    whose INPUT is redirected is not a pass-through — it copies something else (or nothing).
+    """
+    if _stdout_redirected(stage) or _stdin_takes_a_source(stage):
+        return False
+    _words = _strip_redirect_tokens(_split_args(stage))
+    if len(_words) != 1:
+        return False
+    return _unquoted(_words[0]).rsplit("/", 1)[-1] == "cat"
+
+
+#: A stage that CONSUMES its input and prints none of it. Falling back to an earlier stage's
+#: word for one of these puts a word in verb position that bash never passes — which is exactly
+#: how round 19 hid a later live `echo resolve` (`$(printf %s hi | grep -q .; echo resolve)`).
+#: Every OTHER unmodelled tail is assumed to FORWARD. ⛔ THAT IS AN ASSUMPTION, NOT A FACT, and
+#: the first cut of this comment stated it as one (#15023 review round 23, P1/A — MEASURED): a
+#: pattern `grep` that matches NOTHING, `sed 1d`, `head -0`, `tail -n +N` and `awk '{exit}'`
+#: all emit nothing, so the fallback to an earlier stage's word puts a word in verb position
+#: bash never passes — and a live `echo resolve` behind them goes unseen:
+#:
+#:     $(echo hi | sed 1d; echo resolve)        pin GREEN · bash $1 = resolve
+#:     $(echo hi | grep resolve; echo resolve)  pin GREEN · bash $1 = resolve
+#:     $(echo hi | head -0; echo resolve)       pin GREEN · bash $1 = resolve
+#:     $(echo hi | awk '{exit}'; echo resolve)  pin GREEN · bash $1 = resolve
+#:     $(echo hi | tail -n +99; echo resolve)   pin GREEN · bash $1 = resolve
+#:
+#: `sed 1d` and `tail -n +N` are ordinary idioms. Telling a filter that FORWARDS from one that
+#: emits nothing needs data flow — whether the filter MATCHED — which is the scope increase this
+#: file declines elsewhere. So the class is DECLARED at that measured width in
+#: `_expand_bindings`' residual list rather than claimed closed, and the fail-closed direction
+#: still holds for the enumerated consumers.
+_DISCARDING_STAGES = frozenset({"true", ":", "logger"})
+
+
+def _stage_discards_its_input(stage: str) -> bool:
+    """Does this stage read its input and print NONE of the input? (`grep -q`, `true`, `cat </x`)"""
+    _words = _strip_redirect_tokens(_split_args(stage))
+    if not _words:
+        return False
+    _name = _unquoted(_words[0]).rsplit("/", 1)[-1]
+    if _name in _DISCARDING_STAGES:
+        return True
+    if _name == "grep":
+        _i = 0
+        while _i < len(_words):
+            _w = _unquoted(_words[_i])
+            if _w in ("-q", "--quiet", "--silent", "-c", "--count", "-l", "--files-with-matches"):
+                return True
+            if _w == "--":
+                return False
+            _i += 1
+    if _name != "cat":
+        return False
+    # ⛔ `cat /dev/null`, `cat file`: it prints the FILE, not what the pipe handed it, so the
+    # earlier stage's word is NOT reachable through it (#15023 review round 21 — MEASURED:
+    # `$(echo hi | cat /dev/null | cat; echo resolve)` passes `resolve` to bash).
+    # ⛔ BUT `-`, `--`, `/dev/stdin` AND ITS OWN OPTION CLUSTER ALL MEAN STDIN (#15023 review
+    # round 22, P1/A — MEASURED, and this is the rule's OWN bullet about "operand-less"). The
+    # first cut treated ANY operand as a file, so `cat -` was classified a DISCARD and
+    # `$(echo resolve | cat -)` read GREEN while a recording stub received `ARG1=[resolve]` —
+    # eight spellings (`-`, `--`, `-u`, `-s`, `-v`, `-n`, `/dev/stdin`, `- /dev/null`). A `cat`
+    # reads STDIN unless it has a real FILE operand and no stdin operand.
+    _ops = [_unquoted(_w) for _w in _words[1:]]
+    if any(_o in ("-", "/dev/stdin") for _o in _ops):
+        return False
+    _files = [_o for _o in _ops if not _o.startswith("-")]
+    return bool(_files)
+
+
+def _first_word_of(body: str, env: dict[str, str] | None = None) -> str | None:
+    """The first word any command in `body` emits that bash would actually pass on.
+
+    ⛔ WALKING ONLY THE FIRST COMMAND LEFT THE VERB HIDDEN (#15023 review, P1 — MEASURED).
+    A leading side-effect command emits nothing — `$(cd /tmp && echo resolve)`,
+    `$(true; echo resolve)`, `$(: ; echo resolve)` — so prepending ITS word prepended
+    nothing, the captured token stayed `$(cd`, and the pin read GREEN on a live red-arm
+    resolve. Commands are therefore walked until one yields a usable word.
+
+    Redirections are skipped too, in BOTH positions: a redirection that lands in the emitted
+    word (`$(echo >/dev/null)`) and one that lands in the ARGUMENT list
+    (`$(echo hi >/dev/null)`). The second is the case this docstring used to CLAIM was
+    covered while the code did not cover it — see `_stdout_redirected`, which decides it
+    from the command's own fd-1 redirect rather than from the word it happens to return.
+    """
+    for stmt in _split_commands(body, keep_pipes=True):
+        # ⛔ A STATEMENT'S WORD IS ITS LAST STAGE'S, AND A REDIRECTED LAST STAGE EMITS NOTHING
+        # (#15023 review round 19, P1/A — MEASURED). The stages of `a | b` are not sequential
+        # commands: bash captures the LAST stage's stdout, so when that stage is redirected the
+        # whole pipeline contributes nothing and the live `echo resolve` behind it is the verb.
+        # Earlier stages are still consulted as a FALLBACK when the last is undecidable, which
+        # is what keeps `$(echo resolve | cat)` RED.
+        _stages = _pipeline_stages(stmt)
+        if _stdout_redirected(_stages[-1]):
+            continue
+        # ⛔ THE DECIDING STAGE IS FOUND BY WALKING THE CHAIN, NOT BY SKIPPING HITS (#15023
+        # review round 20, P1/A — MEASURED). Only an operand-less `cat` passes its input
+        # through untouched, so only `cat` may be stepped over; the first stage that is not a
+        # pass-through is the one whose output the substitution captures. `$(echo resolve |
+        # cat)` therefore still decides from `echo resolve`, while
+        # `$(echo hi | cat >/dev/null | cat; echo resolve)` stops at the discarded middle stage
+        # (which emits nothing) and lets the LIVE `echo resolve` after it decide the verb.
+        _d = len(_stages) - 1
+        while _d > 0 and _pass_through(_stages[_d]):
+            _d -= 1
+        # ⛔ A KNOWN DISCARD STOPS THE STATEMENT; ANY OTHER UNMODELLED TAIL IS ASSUMED TO
+        # FORWARD (#15023 review round 23 — the assumption is DECLARED, not proven: see
+        # `_DISCARDING_STAGES`).
+        # (#15023 review round 21, P1/A — MEASURED). The round-20 walk abandoned the statement
+        # whenever the deciding stage produced no modelled word, so a FORWARDING filter hid the
+        # verb: `$(echo resolve | tee)`, `| tee /dev/null`, `| head -1`, `| grep resolve`,
+        # `$(printf resolve | awk 1)` were all GREEN while a recording stub received
+        # `ARG1=[resolve]` (`$(… | head -1)` is how an ordinary edit takes a first line, not a
+        # constructed obfuscation). The distinction is real and one predicate wide: a DISCARD
+        # (`grep -q`, `logger`, `true`, `:`) prints none of its input, so falling back to an
+        # earlier word would put a word in verb position bash never passes — the round-19
+        # defect. Everything else forwards something derived from its input, so the earlier
+        # stages' words stay candidates. Over-blocking is the acceptable direction here; a
+        # false PASS in this gate is not.
+        if _stdout_redirected(_stages[_d]):
+            # The pipeline's own output leaves for a file, so the whole statement emits
+            # nothing and a LATER statement decides the verb.
+            continue
+        # ⛔ AN EMITTER EMITS REGARDLESS OF ITS STDIN (#15023 review round 21 — MEASURED):
+        # `$(echo resolve <>/dev/null)` still prints `resolve`, so a stdin redirect only means
+        # "copies something else" for a stage whose word cannot be modelled. The graded row
+        # `$(echo resolve <>/dev/null; echo x)` caught the first cut of this, which treated the
+        # redirect alone as a discard and turned that row GREEN.
+        if _emitted_word(_stages[_d], env) is None and (
+            _stage_discards_its_input(_stages[_d]) or _stdin_takes_a_source(_stages[_d])
+        ):
+            continue
+        _candidates = [_stages[_d], *reversed(_stages[:_d])]
+        for cmd in _candidates:
+            # ⛔ A STAGE THAT REDIRECTS ITS OWN STDOUT CONTRIBUTES NOTHING (#15023 review
+            # round 16, P1 — MEASURED). Checked BEFORE the emitter, because `_emitted_word`
+            # answers "which word would this command print", and the answer does not matter
+            # when the output never reaches the substitution.
+            if _stdout_redirected(cmd):
+                continue
+            # ⛔ THE BINDINGS MUST BE FORWARDED (#15023 review, P1 — MEASURED at
+            # `c5f70841a7c64`). `env` was accepted here and never used, so this fallback
+            # classified the emitter WITHOUT the step's bindings: `$(echo "$v"; echo hi)`
+            # discarded `echo "$v"` as "a possible option" and prepended `hi` — a word from
+            # a LATER command — while bash really passed `resolve` as `$1`.
+            word = _emitted_word(cmd, env)
+            if word is None:
+                continue
+            bare = _unquoted(word)
+            # ⛔ A REDIRECT TOKEN IS NOT A WORD BASH PASSES, WHATEVER ITS FD (#15023 review
+            # round 18, P1 — MEASURED). The guard was `bare[:1] in "<>"`, so `2>/dev/null`
+            # and `2>&1` — which `_emitted_word` used to return as the emitted word — went
+            # through and occupied verb position.
+            if bare == "" or _REDIRECT_OP_RE.match(bare):
+                continue
+            return word
+    return None
+
+
+def _fold_substitutions(text: str, env: dict[str, str] | None = None) -> str:
+    """Replace each decidable command substitution with the word it would emit.
+
+    ⛔ THE REPLACEMENT IS ADDITIVE WHEN THE BODY IS NOT A SINGLE COMMAND (#15023 review,
+    P1 — MEASURED, and a REGRESSION the first cut of this guard introduced). Replacing a
+    multi-command span with one word DELETES the rest of it, so
+    `x=$(echo hi; …auto-file-issue.sh resolve …)` lost the live resolve; leaving it wholly
+    unfolded hides the verb behind `$(`, so `$(echo resolve; echo x)` read GREEN. Both
+    directions are now covered: the first usable emitted word is PREPENDED and the original
+    span is kept, so nothing is deleted and the verb position sees what bash will dispatch.
+
+    Declared residual — TWO members, because they are NOT the same kind of limit
+    (#15023 review, P3 — the earlier sentence presented an avoidable lexical gap as an
+    unavoidable decidability one):
+
+    (i) genuinely undecidable without executing the body — `$(cd /tmp; cat file)`,
+        `$(cat …)`, `$(myfn)`: the verb is the body's OUTPUT, which this lexical reader
+        does not have. Declared, not claimed closed.
+
+    A body whose emitter sits behind a PREFIX WORD or GROUP OPENER is NOT in this list any
+    more — `$(command echo resolve)`, `$( { echo resolve; } )`, `$(x=1 echo resolve)`,
+    `$(if true; then echo resolve; fi)`, `$(/bin/echo resolve)`, `$(env FOO=1 echo resolve)`,
+    `$(time -p echo resolve)` are all decidable from the text, so `_strip_prefix_words` reads
+    them and they are graded.
+
+    (ii) UNDECIDABLE WITHOUT A GRAMMAR, and declared rather than claimed closed: a `)` that
+    closes a `case` PATTERN is not the substitution's close — `$(case x in x) echo resolve;;
+    esac)` hands the substrate `resolve`, but this span walker closes at that `)`, sees a body
+    with no emitter, and leaves it unfolded, so the token after the path is `$(case` and
+    nothing matches (MEASURED, `#15023` review). Tracking `case`/`esac` is the fix; until
+    then this is a known gap. Likewise `nice -n 10 echo resolve`, where the option carries a
+    separate argument.
+    """
+    # ⛔ `` `cmd` `` IS `$(cmd)` TO BASH — normalise the SPELLING so ONE decider serves
+    # both (#15023 review — MEASURED: folding only the modern spelling left a backtick close
+    # GREEN on the real step, through BOTH the binding and the command-position routes).
+    text = _BACKTICK_SUBST_RE.sub(lambda m: "$(" + m.group(1) + ")", text)
+    out: list[str] = []
+    last = 0
+    for start, end, body in _substitution_spans(text):
+        out.append(text[last:start])
+        word = _emitted_word(body, env)
+        if word is not None:
+            out.append(word)
+        elif not _body_is_single_command(body):
+            first = _first_word_of(body, env)
+            out.append((first + " " + text[start:end]) if first is not None
+                       else text[start:end])
+        else:
+            out.append(text[start:end])
+        last = end
+    out.append(text[last:])
+    return "".join(out)
+
+
+def _collect_bindings(norm: str, env: dict[str, str]) -> None:
+    """Record the SIMPLE literal bindings on one logical line into ``env``.
+
+    ⛔ THIS CLOSES A DECLARED RESIDUAL, IT DOES NOT RE-OPEN ONE (#15023). #15022 closed
+    every spelling written with literal characters and DECLARED the remaining class here:
+    *"a verb or path held in a VARIABLE needs dataflow analysis, which is #15023's scope"*
+    (`_is_ledger_resolve`). The gap was live, not theoretical — MEASURED against
+    `origin/main` AND against this branch's own library-route cut: a `verb_probe=resolve`
+    binding followed by `bash .github/scripts/auto-file-issue.sh "$verb_probe"` in the RED
+    arm left the whole pin GREEN (40 passed, then 52) while the substrate really resolved
+    the ledger on the reading that says the drift is real. That is the #2140 hazard this
+    file exists to refuse, arriving through the one spelling class it declared out of scope.
+
+    What is modelled: `NAME=<literal>`, `NAME="<literal>"`, `NAME=<known ref>` chains, and
+    `NAME=$(echo <literal…>)`. See `_expand_bindings`'s docstring for the binding
+    mechanisms that are NOT modelled — the list there is the honest boundary.
+
+    ⛔ WHOLE-LINE COMMENTS BIND NOTHING, BUT A TRAILING COMMENT DOES (#15023 review, P3 —
+    MEASURED). `#` only starts a comment at the START of a command word, so a whole `#`
+    line is not shell — but `echo hi   # v=resolve` really does end the command, and the
+    text after `#` is inert. This scan still reads it and binds `v`, which OVER-blocks
+    (category B). That is the deliberate direction: a false BLOCK is tolerable here, a
+    false PASS in a gate is not.
+    """
+    if norm.startswith("#"):
+        return
+    # ⛔ FOLD SUBSTITUTIONS BEFORE PARSING ASSIGNMENTS (#15023 review, P2 — MEASURED).
+    # `v=$(echo resolve)` otherwise binds `$(echo resolve)` as a value, and the fold that
+    # would reduce it runs LATER on the CALL line — by which time the env value has already
+    # been inserted as text and is never re-folded (`_expand_bindings` now re-folds, but the
+    # value width was the other half of the same bug). Both halves are closed.
+    norm = _fold_substitutions(norm, env)
+    for m in _ASSIGNMENT_RE.finditer(norm):
+        # ⛔ THE NAMEREF ARM (#15023 review round 23, P2/A — MEASURED). `declare -n ref=v`
+        # is not a binding of `ref` to the text `v`: bash binds the NAME and dereferences it
+        # at expansion, so `"$ref"` passes `$v`'s value. Binding the target's CURRENT value
+        # is what the fold would have produced, and it is the only decidable reading — the
+        # alternative (leaving `$v` as literal text) is exactly the wrong value that shipped
+        # a false PASS. An unbound target stays a `$target` token, which matches nothing.
+        if m.group("nref"):
+            # ⛔ A NAMEREF DEREFERENCES AT **EXPANSION**, NOT AT DECLARATION (#15023 review
+            # round 24, P2/A — MEASURED). Round 23 bound the target's value AS IT STOOD when
+            # the declaration ran, which is wrong for the rebind-after-declaration shape and
+            # reopened it in DECIDED form — the exact defect that round was fixing:
+            #
+            #     v=file; declare -n ref=v; v=resolve
+            #     bash …/auto-file-issue.sh "$ref" --title t
+            #         -> scan GREEN (ref pinned to `file`), bash ARG1=[resolve], rc=0
+            #
+            # Storing the UNRESOLVED reference `${target}` instead makes the fold dereference
+            # it against the bindings that hold WHEN THE LINE RUNS — `_expand_bindings` is a
+            # fixpoint that re-runs `_VAR_REF_RE` after each substitution, so `${v}` picked up
+            # here is replaced by whatever `v` is at the call. That is bash's own rule, and an
+            # unbound target keeps the literal `${target}` token, which matches nothing (the
+            # declared unresolved-reference class — bash never reaches the call under `set -u`).
+            _target = m.group("nref_target")
+            env[m.group("nref")] = "${" + _target + "}"
+            continue
+        name = m.group("name") or m.group("name2")
+        value = m.group("value") if m.group("name") else m.group("value2")
+        append = (m.group("append") if m.group("name") else m.group("append2"))
+        if name and value is not None:
+            # ⛔ FLATTEN THE VALUE EXACTLY AS `_is_ledger_resolve` FLATTENS THE CALL LINE
+            # (#15023). Collecting `w="$v"` WITH its quotes left a `"` glued to the token
+            # after expansion, so the chain `v=resolve` + `w="$v"` + `"$w"` read GREEN
+            # while bash resolves the ledger — MEASURED, and the row that caught it is in
+            # `test_the_red_arm_scan_is_graded_on_crafted_inputs`. Interior spaces are
+            # KEPT (`v=" resolve"`), because bash's word splitting turns them into a
+            # separate word the substrate still reads as `$1`.
+            # ⛔ AND THE VALUE IS FLATTENED WITH THE BINDINGS IN HAND (#15023 review round
+            # 12, P1 — MEASURED). Flattening with NO `env` stripped the QUOTES before the
+            # expansion, so `v=reso; v="$v"lve` glued the reference to the letters that
+            # follow it and stored the single unresolved name `$vlve`, which matches
+            # nothing — while bash stores `resolve` and hands it to the substrate (recording
+            # stub: `resolve --title t`). Its braced twin `v="${v}lve"` was already RED, so
+            # the pair disagreed only on the spelling. This is `_flatten`'s own ordering
+            # rule (substitute on the text that still has its quotes, THEN flatten) applied
+            # at the one call site that flattens a stored VALUE.
+            _flat_value = _flatten(value, env)
+            # ⛔ RESOLVE AGAINST WHAT IS ALREADY KNOWN, AT STORE TIME (#15023 review
+            # cycle 2, P2 — MEASURED). Storing the value RAW left two live holes:
+            #
+            #   route=af_; route="${route}resolve"; "$route" …    → GREEN
+            #   cmd=af_; cmd+="resolve"; "$cmd" …                 → GREEN
+            #
+            # (both are ordinary bash and both close the ledger). The first is
+            # SELF-REFERENTIAL, so a bounded expansion on the CALL line can never converge;
+            # the second is an APPEND, which `_ASSIGNMENT_RE` did not match at all. Doing
+            # the work once, here, is the fix for both: a value is resolved against the
+            # bindings that exist when it is assigned — and `+=` concatenates instead of
+            # overwriting. ⚠️ ONE EDGE THIS DOES **NOT** MATCH BASH ON, declared rather than
+            # claimed: a FORWARD reference (`a="$b"` before `b=…`) keeps `$b` in the stored
+            # value, so the later binding resolves it at call time and the line reds.
+            # ⛔ BASH DOES NOT PASS THE EMPTY STRING HERE — IT **ABORTS** (#15023 review round
+            # 22, P3/B — MEASURED; rounds 14/16/18 corrected this same omission for the
+            # ambient-`env:` entries). The step runs `set -u` and never turns it off, so
+            # `bash -euc 'a="$b"; b=resolve; echo "$a"'` prints `b: unbound variable` and
+            # exits 1 — the substrate is never called. Under `set +u` the old "empty string"
+            # reading reproduces, which is the only world where the pin's RED would be wrong.
+            # The item is still a CORRECT over-block (RED while bash resolves nothing on that
+            # line), and it is named in `_expand_bindings`' list; it is NOT what bash does, so
+            # the sentence above no longer says it is.
+            # `+=` concatenates instead of overwriting.
+            if append:
+                _flat_value = env.get(name, "") + _flat_value
+            env[name] = _expand_bindings(_flat_value, env)
+
+
+def _expand_bindings(flat: str, env: dict[str, str]) -> str:
+    """Substitute the bindings this scan resolved, plus decidable command substitutions.
+
+    Transitive on purpose: `v=resolve` + `w="$v"` + `bash … "$w"` is one resolve to bash,
+    and a depth-1 expansion would read it GREEN. The bound is small because the step's real
+    chains are one or two links; a cycle simply stops substituting.
+
+    ⛔ THE FOLD RUNS INSIDE THE LOOP (#15023 review, P2 — MEASURED). It used to run ONCE,
+    before the variable pass, so a substitution that ARRIVED through a binding
+    (`v=$(echo resolve)`, then `"$v"`) was inserted as raw text and never folded — the
+    intersection of the two classes this change claims to close read GREEN.
+
+    **Modelled:** `NAME=<literal>` / `NAME="<literal>"`, chains of those, `${NAME:-literal}`,
+    `${NAME:=literal}`, `${NAME=literal}` (the LAST TWO assign, `:-` does not), the
+    `+`/`?` operators `${NAME+word}` / `${NAME:+word}` / `${NAME:?word}` (an ALTERNATE and a
+    MESSAGE — neither carries the value the step's argument does), and
+    `$(echo <literal…>)` / `$(printf '%s' <literal…>)` — plus the
+    `` `echo …` `` / `` `printf '%s' …` `` spelling of either, which bash treats as the same
+    command substitution (see `_BACKTICK_SUBST_RE`).
+
+    **NOT modelled — declared, not implied covered** (each MEASURED GREEN on the RED arm,
+    so none of them is a guess): `read -r v <<< resolve`, `printf -v v resolve`, arrays and
+    `${a[0]}`, `set -- resolve` with `"$1"`, a `for v in resolve` loop variable, a helper
+    that forwards its own arguments (`"$@"`) or reads a step-level binding, and a verb
+    that arrives from the workflow's ambient `env:` rather than from a binding in the step.
+    ⛔ AND A HERE-STRING FEEDING AN UNMODELLED COMMAND (#15023 review round 19, P2/A —
+    MEASURED): `bash …/auto-file-issue.sh "$(cat <<< resolve)" --title t` hands the substrate
+    `resolve` while this reader leaves the span unfolded, because `cat` is not an emitter and
+    the verb it passes is the here-string's own text. Closing it needs a general here-string
+    emitter, which is the same scope increase this list already declines, so it is DECLARED.
+    ⛔ AND **BRACE EXPANSION** IS ITS OWN CHANNEL (#15023 review round 18, P2/A — MEASURED):
+    `bash …/auto-file-issue.sh {resolve,} --title t` makes bash expand the word to `resolve`
+    (plus an empty word that `set --` drops) so the substrate receives `resolve` as `$1`, and
+    the pin reads GREEN — the file named no brace-expansion member at all. Expanding `{a,b}`
+    is word-level work this lexical reader does not do, so it is DECLARED here rather than
+    silently carried; a verdict built on `_expand_bindings` alone would have read this as
+    covered.
+    ⛔ AND **PATHNAME (GLOB) EXPANSION** OF THE PATH WORD IS THE SAME CLASS (#15023 review
+    round 22, P2/A — MEASURED): `bash …/auto-file-issue.s? resolve --title t` hands the
+    substrate `resolve` (recording stub `ARGV: [resolve] [--title] [t]`) while this reader
+    matches NO substrate call at all, because the path word is not the literal basename.
+    `auto-file-issue.[s]h` and `auto-file-issue.?h` are live for the same reason. Deciding it
+    needs the DIRECTORY's contents — a lexical reader of the step's lines does not read the
+    filesystem — so it is DECLARED here and graded GREEN beside `{resolve,}` in
+    (m2h-declared), not left implied covered by the "literal characters" sentence above.
+    ⛔ AND AN **UNBOUND** NAME GLUED TO THE LITERAL VERB (#15023 review cycle 12, P2/A —
+    MEASURED **with `set +u`**, and round 14 corrected that label). Under bash without
+    nounset, an unset parameter expands to the EMPTY string, so the two words below are
+    `resolve` to bash, while this scan leaves `$name` literal, gets one token that matches
+    nothing, and reads GREEN:
+
+        bash … "${x_unset}resolve" --title x    ->  STUB GOT: resolve --title x   ·  GREEN
+        bash … "resolve${x_unset}" --title x    ->  STUB GOT: resolve --title x   ·  GREEN
+        x=; bash … "${x}resolve" --title x      ->  STUB GOT: resolve --title x   ·  RED
+
+    ⛔ UNDER THIS STEP THE FIRST TWO ARE **NOT** LIVE — `consent-key-drift.yml` runs
+    `set -u` (:180) and never turns it off, so the substitution ABORTS (`x_unset: unbound
+    variable`), and MEASURED the substrate is still CALLED with no verb
+    (`STUB GOT: [--title] [x]`) and the step exits 0 — it does NOT die loud-red (#15023
+    review round 16, P3). The original measurement omitted `set -u`, so the paragraph stated
+    the opposite of what this artifact does; it is corrected here rather than deleted,
+    because the scan-level hole is real for any step without nounset and the declaration's
+    WIDTH is what a reader needs. The third line is the contrast that makes the width exact: the BOUND-EMPTY
+    spelling is already RED (the ordering fix closed it).
+    ⛔ AND THE SAME TWO SPELLINGS INSIDE A **BINDING VALUE** (#15023 review round 13, P3/A —
+    MEASURED, so the width above is not read as call-site-only):
+
+        b_probe=resolve$ghost_probe; bash … "$b_probe" --title t     ->  STUB GOT: resolve  ·  GREEN
+        b_probe=resolve${ghost_probe}; bash … "$b_probe" --title t   ->  STUB GOT: resolve  ·  GREEN
+
+    (measured with `set +u`, for the reason given above — under this step's nounset both
+    abort before the substrate is reached.) bash expands the unset name to nothing and the
+    literal prefix IS the word. Declared for
+    the same reason as above, and it is the residual of the fix on the line before it: the
+    binding-value glue (`b="$a"lve`) IS closed, the unbound one is not.
+    ⛔ AND AN ESCAPE DECODED BY THE CONSUMING COMMAND (#15023 review cycle 10, P2 —
+    MEASURED, three spellings). `$'…'`-quoted escapes ARE decoded by `_decode_ansi_c`,
+    because that is a property of the WORD SPELLING alone; an escape that only the
+    CONSUMER decodes is not, because it depends on that command's own option and format
+    state. All three read GREEN while bash hands the substrate `resolve` (ground truth: a
+    recording stub substituted for the substrate, run under `bash -ec`):
+
+        $(printf 'resolve\\n')      -> STUB GOT: resolve   ·  GREEN: printf decodes its FORMAT
+        $(printf '%b' 'resolve\\n') -> STUB GOT: resolve   ·  GREEN: `%b` decodes the operand
+        $(echo -e 'resolve\\n')     -> STUB GOT: resolve   ·  GREEN: `-e` decodes the operand
+
+    Why declared rather than decoded: `echo` decodes ONLY under `-e` (and `-E` turns it
+    back off), `printf` decodes its FORMAT and `%b` operands but NOT `%s` operands, and a
+    permissive `\\(.)` collapse would therefore fabricate words bash never emits. Decoding
+    these needs per-command option state threaded into `_emitted_word` — the same
+    grammar knowledge this lexical reader declares out of scope elsewhere — and the only
+    spellings that exploit it are deliberately constructed, since a plain `printf resolve`
+    and a plain `echo resolve` are already RED.
+
+    ⛔ AND A FOURTH CONSUMER: `xargs` DECODES BACKSLASH ESCAPES TOO (#15023 review cycle 11,
+    P3 — MEASURED). This paragraph enumerated three and named none of the others, which is
+    the "declared narrower than the truth" defect it exists to avoid — the list is now the
+    CONSUMER CLASS, not an enumeration that pretends to be complete.
+
+        printf 're\\solve\\n' | xargs bash .github/scripts/auto-file-issue.sh
+            -> STUB GOT: resolve   ·  GREEN on the pin
+
+    ⛔ AND A SECOND, DIFFERENT `xargs` FACE — NOT AN ESCAPE (declared, #15023 review round 16,
+    P3 — MEASURED): `xargs` can also supply the VERB itself, which the escape paragraph above
+    does not describe at all. Both read GREEN while the recording stub received `ARG1=[resolve]`:
+
+        echo resolve | xargs bash .github/scripts/auto-file-issue.sh   ->  STUB argc=1 ARG1=[resolve]
+        printf '%s\\n' resolve | xargs bash …/auto-file-issue.sh       ->  STUB argc=1 ARG1=[resolve]
+
+    Neither is an escape-decoding question: the verb arrives as ANOTHER PROCESS'S STDOUT, i.e.
+    a pipe, and `_is_ledger_resolve` judges only `_SUBSTRATE_CALL_RE` matches on THIS line's
+    text. Closing it means modelling a pipeline's data flow — the same scope increase as
+    `set -- resolve` + `"$1"` below — so it is declared, and named separately because an
+    enumeration that called this `xargs` case would read as though the escape member covered it.
+
+    The general rule this class stands for: whenever a command's own option or format state
+decides whether a backslash is decoded, this lexical reader does not model it — the
+    escape must be DECLARED here, not assumed handled by the `$'…'` decoder.
+    ⛔ AND PARAMETER-EXPANSION MODIFIERS (#15023 review cycle 4, P3 — MEASURED): `${v%pat}`,
+    `${v:off:len}`, `${!name}` and the case modifiers (`${V,,}`, `${V^^}`) are matched by
+    NEITHER `_VAR_REF_RE` nor `_PARAM_DEFAULT_RE`, so the whole expansion stays a literal
+    token and the line matches nothing — measured GREEN on the RED arm for every one, on the
+    real pin (`v=resolvex; … "${v%x}"` and `n=v; v=resolve; … "${!n}"` both read GREEN
+    while bash closes the ledger).
+    Each needs scope or execution knowledge this lexical scan does not have; folding them
+    would mean guessing, and a fabricated reading in a gate is worse than a declared gap.
+
+    ⛔ A SHAPE THAT READS GREEN AND IS NOT IN THE LIST ABOVE, because it is not a missing
+    DECIDER but a limit of the LINE the decider runs on — MEASURED at this head, kept
+    rather than silently implied covered:
+
+        v=$(
+          echo resolve
+        )                           # a substitution SPLIT ACROSS LINES — this scan is
+                                    # per LOGICAL line (`_step_logical_lines` joins
+                                    # backslash-continuations only), so the body is unseen
+
+    It is contrived next to the shapes this change exists for (a verb copy-pasted into a
+    variable, a verb written as a substitution), and closing it means buffering a
+    multi-line span into the line model. Declared, not fabricated: a gate that guesses is
+    worse than one that states where it stops.
+
+    ⛔ A BRACE GROUP IS NOT A COMMAND FOR `_split_commands`, SO THE GROUP'S OWN REDIRECT IS
+    NEVER ATTRIBUTED TO IT (#15023 review round 18, P2/A — MEASURED, pre-existing):
+
+        $( { echo hi; } >/dev/null; echo resolve)   ->  pin GREEN · stub: `ARG1=[resolve]`
+
+    The prelude is split into `{ echo hi`, ` } >/dev/null`, ` echo resolve`, and the redirect
+    belongs to the FRAGMENT that carries it, not to the group that owns it — so `echo hi`
+    still folds `hi` into the verb slot, `resolve` is read as hi's argument, and the pin
+    certifies GREEN. Closing it means tracking `{ … }` / `( … )` groups and propagating a
+    redirect to the group's whole output, which is a third structural reader on top of the
+    line model, the fold and the emitter. Declared rather than fabricated.
+
+    ⛔ AND A NESTED SUBSTITUTION WHOSE OWN STDOUT IS DIVERTED, CONCATENATED WITH A LITERAL
+    TAIL (#15023 review round 18, P3/A — MEASURED, pre-existing):
+
+        $(echo "$(echo hi >/dev/null)resolve")       ->  pin GREEN · stub: `ARG1=[resolve]`
+
+    The inner span folds to the empty string, `_first_word_of` finds no usable word and
+    returns None, and the surviving literal REMAINDER `resolve` — which is the whole word
+    bash passes, because bash concatenates the empty capture with the literal — is never
+    re-read. `_substitution_spans` already walks this nesting with quote state; what is
+    missing is a SECOND pass over the text left behind by a fold, which would have to
+    re-enter the emitter to decide what the concatenation now says. Declared.
+
+    ⛔ ONE MORE SPELLING OF THE SAME "THE FOLD IS TEXTUAL" LIMIT, MEASURED AT THIS HEAD
+    (#15023 review cycle 11, P3/A — declared rather than left implied covered): a BACKTICK
+    substitution NESTED INSIDE ANOTHER BACKTICK substitution. `_BACKTICK_SUBST_RE` matches
+    from a fence to the NEXT fence, and bash's \\` escape inside the body is not honoured,
+    so the innermost pair never normalises:
+
+        bash .github/scripts/auto-file-issue.sh `echo \\`echo resolve\\``   ->  pin GREEN
+        stub:  CMD=[resolve]                                            (bash closes the ledger)
+
+    The modern spelling is handled — `$(echo "$(echo resolve)")` is RED, because
+    `_substitution_spans` walks it with quote state and paren depth. Closing this one means
+    the same walk over the backtick fence (escape-aware, innermost-first), which is a second
+    span reader for a spelling nobody writes; the escape-free nesting and every other
+    backtick shape this change exists for are RED. Declared at its real width.
+
+    ⛔ THE REBIND/APPEND CLASS IS **NOT** IN THAT PARAGRAPH ANY MORE, and the difference is
+    measured rather than tidied (`#15023` review cycle 2). `route_probe=af_` followed by
+    `route_probe="${route_probe}resolve"` (self-referential, so no bounded expansion on
+    the CALL line converges), `cmd_probe+=resolve`, and `V=resolve; env V="$V" bash …
+    "$V"` all read GREEN while bash closed the ledger; each is RED now that
+    `_collect_bindings` resolves a value against the bindings that exist WHEN IT RUNS.
+    ⚠️ ONE EDGE THAT IS **NOT** BASH SEMANTICS, declared rather than claimed: a FORWARD
+    reference (`a="$b"` written before `b=…`) keeps `$b` in the stored value, so the later
+    binding resolves it at call time and the line reds, where bash passes the EMPTY string
+    (MEASURED). It is listed below rather than described as bash behaviour.
+
+    ⛔ THE OVER-BLOCKS THIS CREATES ARE DELIBERATE AND LISTED (#15023 review, P3 —
+    RE-MEASURED at this head, because the list itself went stale and two earlier cuts
+    disagreed on its LENGTH FOUR TIMES, so ⛔ NO NUMBER IS WRITTEN HERE ANY MORE. The entries
+    below are the authority and each one is MEASURED RED while bash resolves nothing on that
+    line; a prose total is a claim that nothing can red and it has been wrong every time it was
+    written (EIGHT → NINE → TEN → ELEVEN → TWELVE → FOURTEEN, each time beside a list of a
+    different length). `grep -c` on the list is the only honest way to count it:
+
+        verb_probe=resolve; … \\$verb_probe …            # an ESCAPED reference is literal
+        verb_probe=resolve; … "$verb_probe"             # … after an `unset verb_probe`
+        echo hi   # verb_probe=resolve; …               # a TRAILING comment binds here
+        a="$b"; b=…; … "$a"                         # a FORWARD reference — bash ABORTS here
+                                                       # (`b: unbound variable`, rc=1) because
+                                                       # the step runs `set -u`; the pin reds,
+                                                       # which is a CORRECT over-block. Round
+                                                       # 22 re-measured: this entry used to say
+                                                       # "bash: empty", the `set +u` world
+        echo "::warning::af_resolve did not close …"    # a quoted PROSE mention of a route
+        verb_probe=resolve; bash -c '… "$verb_probe"'   # the INNER shell has no `verb_probe`
+        $(printf "$ambient_fmt" resolve)              # an UNRESOLVED reference in the
+                                                       # emitter's FORMAT position is treated
+                                                       # as a format that carries a directive,
+                                                       # so the operand is the folded word.
+                                                       # MEASURED, and narrower than the
+                                                       # previous wording claimed: with
+                                                       # `ambient_fmt` UNBOUND bash runs
+                                                       # `printf '' resolve`, emits NOTHING and
+                                                       # passes `--title` as `$1` — the pin
+                                                       # reds, so this IS the over-block.
+        # ⛔ THE `echo` ARM IS AN OVER-BLOCK UNDER THIS STEP'S `set -u` — and the ground truth
+        # below used to be wrong about WHY (#15023 review round 14, P2 — MEASURED; the header
+        # here claimed the opposite of the paragraph it introduces until round 18 re-read it).
+        # The paragraph used to say `$(echo "$ambient_opt" resolve)` with
+        # `ambient_opt` UNBOUND passes `resolve` as `$1` (`STUB GOT: resolve --title x`).
+        # It does NOT: the step runs `set -u` (`consent-key-drift.yml:180`) and never turns it
+        # off, so the substitution SUBSSHELL ABORTS (stderr `ambient_opt: unbound variable`)
+        # and MEASURED the substrate is still CALLED with NO VERB (`STUB GOT: [--title] [x]`)
+        # and the step exits 0 — it does not die (#15023 review round 16, P3). Under
+        # `set +u` the old measurement reproduces (`resolve --title x`), which is the only
+        # world where the pin would be reding a live resolve. So: the pin RED here is a
+        # false BLOCK under this step, it is the narrow category-B kind, and the conclusion
+        # that only the `printf` arm over-blocks is INVERTED — `set -u` makes both arms red
+        # lines bash does not resolve on.
+        v_probe=resolve; … $(echo '$v_probe') …         # a SINGLE-QUOTED reference is literal
+                                                       # to bash, but `_decided_word` strips the
+                                                       # quotes and then expands the name.
+                                                       # MEASURED: bash passes `$v_probe`, the
+                                                       # pin folds it to `resolve` and reds.
+                                                       # Distinct from the escaped form above:
+                                                       # that one is caught by the scan's own
+                                                       # escape handling, this one needs quote
+                                                       # STATE in the classifier, which this
+                                                       # reader does not track
+        bash … "$'\x72esolve'"                         # `$'…'` inside DOUBLE quotes: bash does
+                                                       # NOT apply ANSI-C quoting there, so the
+                                                       # word is the literal `$'\x72esolve'` and
+                                                       # nothing resolves — but `_decode_ansi_c`
+                                                       # rewrites it anyway and the pin reds.
+                                                       # MEASURED both ways with a recording
+                                                       # stub: inside `"…"` bash passes
+                                                       # `$'\x72esolve'` verbatim; bare it passes
+                                                       # `resolve` (RED, correctly). This is the
+                                                       # only channel here the DECODER
+                                                       # manufactures (#15023 review cycle 12,
+                                                       # P3/B — declared, not implied covered)
+        v_probe=resolve; … '$v_probe'                   # a SINGLE-QUOTED reference in the VERB
+                                                       # position: bash passes `$v_probe`
+                                                       # literally, but `_flatten`'s
+                                                       # quote-blind strip removes the quotes
+                                                       # before the name is expanded, so the
+                                                       # fold produces `resolve`. MEASURED
+                                                       # (stub: `$1 = $v_probe`) — the direct-
+                                                       # argument twin of the emitter channel
+                                                       # above, through a different code path
+                                                       # (#15023 review round 13, P3/B)
+        v_probe="resolve extra"; … "$v_probe"        # a QUOTED binding value with an INTERIOR
+                                                       # SPACE: bash passes ONE word,
+                                                       # `resolve extra`, so the substrate's
+                                                       # `$1` is not `resolve` and nothing is
+                                                       # closed — but the fold keeps the
+                                                       # interior space inside the token and
+                                                       # reds. MEASURED: `ARG1=[resolve extra]`
+                                                       # quoted vs `ARG1=[resolve]` UNQUOTED
+                                                       # (`$v_probe`, which is correctly RED).
+                                                       # The comment at `_collect_bindings`
+                                                       # justifies keeping interior spaces for
+                                                       # the UNQUOTED spelling only; this is its
+                                                       # quoted twin (#15023 review round 14,
+                                                       # P3/B — declared, not implied covered)
+        V=resolve bash … "$V" --title t               # a COMMAND-PREFIX assignment: bash
+                                                       # expands the CALLER's `"$V"` BEFORE
+                                                       # the assignment applies to the
+                                                       # command, so under `set -u` the word
+                                                       # is UNBOUND and the step ABORTS
+                                                       # (`V: unbound variable`, rc=1) — the
+                                                       # substrate is never called. The pin
+                                                       # folds it and reds. MEASURED (#15023
+                                                       # review round 22, P3/B)
+        echo v=resolve; … "$v" --title t              # `_ASSIGNMENT_RE` binds a `NAME=value`
+                                                       # that is only an `echo` ARGUMENT, so
+                                                       # the fold reds — while bash never
+                                                       # assigns it and `set -u` ABORTS
+                                                       # (`v: unbound variable`, rc=1).
+                                                       # MEASURED (#15023 review round 22,
+                                                       # P3/B)
+        "$(echo resolve | cat -n|-b|-E|-A|-e)"         # a `cat` OPTION makes the tail TRANSFORM
+                                                       # its input instead of passing it, so
+                                                       # bash's `$1` is `1` (for `-n`/`-b`) or
+                                                       # `resolve$` (for `-E`/`-A`/`-e`) — NOT
+                                                       # `resolve`. The scan assumes an
+                                                       # unmodelled tail FORWARDS, so it falls
+                                                       # back to `echo resolve`'s word and reds.
+                                                       # MEASURED both faces (#15023 review
+                                                       # round 23, P3/B): `od -An -c` on
+                                                       # `$(echo resolve | cat -n)` gives
+                                                       # `1 \t resolve`, while the pin reads RED.
+                                                       # Declared here because round 22's
+                                                       # `-`-cluster rule introduced it
+                                                       # without naming it.
+
+    Channels were added one review round at a time (the double-quoted
+    `$'…'` one, the single-quoted verb one, the quoted-binding-value one, and the `echo`-arm one
+    that round 14 re-measured and had to reclassify), and it had moved NINE → EIGHT earlier,
+    when a
+    `printf` FORMAT became a TEMPLATE rather than a choice —
+    `$(printf 'hello %s' resolve)` resolves to `hello resolve` and is no longer an over-block.
+    ⛔ THE `echo`-ARM ENTRY COUNTS, AND ITS OWN HEADER SAID IT DID NOT (#15023 review round
+    15, P3 — MEASURED). It satisfies the list's admission test — RED while bash resolves
+    nothing on that line, because `set -u` ABORTS the substitution — so it is a channel like
+    the others, and the header above no longer states a total. A list whose disputed item is
+    classified two ways in two adjacent sentences is how this list's length went stale three
+    times.
+    Every move is recorded rather than re-counted silently: the list is the authority, and
+    every item in it is measured RED while bash resolves nothing on that line.
+
+    ⛔ THE LIST WAS ALSO NOT CLOSED (#15023 review round 22, P3/B — MEASURED): that round's
+    own probe found TWO MORE channels — a COMMAND-PREFIX assignment (`V=resolve bash … "$V"`)
+    and an `echo v=resolve` that `_ASSIGNMENT_RE` binds — each RED while `set -u` aborts the
+    line. They are added above rather than declared away, because "the list is the authority"
+    is only true while the list is complete.
+
+    Every one is category B and all are accepted rather than left unstated — the
+    alternative is full quote-state tracking, and a false BLOCK costs a re-read while a
+    false PASS ships a monitor that closes its own alert.
+    """
+    def _subst_default(m: re.Match[str]) -> str:
+        name, op, default = m.group(1), m.group(2), m.group(3)
+        bound = env.get(name)
+        # ⛔ `${NAME:=word}` ASSIGNS; `${NAME:-word}` DOES NOT (#15023 review cycle 4, P2 —
+        # MEASURED). POSIX: `${parameter:=word}` assigns `word` to the parameter when it is
+        # unset or null, so a LATER `"$NAME"` sees it. This function returned the default
+        # and dropped the assignment, so
+        #
+        #     : "${verb_probe:=resolve}"; bash …/auto-file-issue.sh "$verb_probe" --title x
+        #
+        # read GREEN — `_ledger_resolve_scan` returned `outside == []` and the REAL pin
+        # passed end-to-end while bash dispatched `resolve` (measured: `bash -c 'resolve(){
+        # echo HIT; }; : "${v:=resolve}"; "$v"'` prints HIT). The `:-` forms must NOT assign,
+        # because bash does not — assigning there would be a new FALSE BLOCK.
+        if op == ":=" and not bound:
+            env[name] = default
+            bound = default
+        # ⛔ THE BARE `=` ASSIGNS TOO, AND ONLY WHEN UNSET (#15023 review cycle 5, P2 —
+        # MEASURED). POSIX: `${parameter=word}` assigns when the parameter is UNSET (not
+        # when it is set-and-null, which is the `:=` difference), so
+        #
+        #     : "${verb_probe=resolve}"; bash …/auto-file-issue.sh "$verb_probe" --title x
+        #
+        # read GREEN one operator away from the `:=` fix above — the class was closed for
+        # one spelling of "this expansion assigns" and left open for the other. Ground
+        # truth, a recording stub substituted for the substrate:
+        #
+        #     bash -ec ': "${v=resolve}"; auto-file-issue.sh "$v" --title x'
+        #       -> STUB GOT: resolve --title x        (assigns)
+        #     bash -ec ': "${v:-resolve}"; auto-file-issue.sh "$v" --title x'
+        #       -> STUB GOT:  --title x               (`:-` does not assign — stays benign)
+        if op == "=" and name not in env:
+            env[name] = default
+            bound = default
+        # ⛔ THE ALTERNATE/MESSAGE OPERATORS ARE THE OTHER HALF OF THE SAME CLASS (#15023
+        # review cycle 5, P2 — MEASURED). POSIX: `${parameter+word}` expands to `word` when
+        # the parameter is SET (even if empty) and to nothing otherwise; `${parameter:+word}`
+        # needs it set-and-non-null; `${parameter:?word}` expands to the VALUE or aborts the
+        # command with `word` as the message. Leaving them outside `_PARAM_DEFAULT_RE` left
+        # them as literal tokens that match nothing, so the pin certified GREEN on all three
+        # while bash really handed the substrate the verb — ground truth, a recording stub
+        # substituted for the substrate:
+        #
+        #     v=;         auto-file-issue.sh "${v+resolve}"  --title t -> STUB GOT: resolve --title t
+        #     v=1;        auto-file-issue.sh "${v:+resolve}" --title t -> STUB GOT: resolve --title t
+        #     v=resolve;  auto-file-issue.sh "${v:?boom}"     --title t -> STUB GOT: resolve --title t
+        #     (unset)     auto-file-issue.sh "${v+resolve}"  --title t -> STUB GOT:  --title t
+        #     (unset)     auto-file-issue.sh "${v:?boom}"     --title t -> bash: v: boom, rc=1
+        #
+        # ⛔ `?` RETURNS THE VALUE, NEVER `default`: the message is not what bash expands on
+        # the success path, and returning it would be a NEW false BLOCK. On the FAILURE path
+        # bash aborts the command, so nothing runs and the empty string is the true reading.
+        if op in ("+", ":+"):
+            hit = bound is not None if op == "+" else bool(bound)
+            return default if hit else ""
+        if op in ("?", ":?"):
+            hit = bound is not None if op == "?" else bool(bound)
+            return bound if hit else ""
+        if op in (":-", ":="):          # `:` forms: unbound OR empty → default
+            return bound if bound else default
+        return bound if bound is not None else default   # bare forms: only unbound
+
+    for _ in range(4):
+        expanded = _PARAM_DEFAULT_RE.sub(_subst_default, flat)
+        expanded = _VAR_REF_RE.sub(
+            lambda m: env.get(m.group(1) or m.group(2), m.group(0)), expanded)
+        expanded = _fold_substitutions(expanded, env)
+        if expanded == flat:
+            break
+        flat = expanded
+    return flat
+
+
+def _is_ledger_resolve(norm: str, env: dict[str, str] | None = None) -> bool:
     """Is this logical line a ledger-RESOLVE entry point?
 
     ⛔ EVERY invocation on the line is judged, and the TEXT is flattened first
@@ -564,21 +2736,172 @@ def _is_ledger_resolve(norm: str) -> bool:
       flattened (quotes and escapes removed) before the path is matched, which is also how
       `resolve_"ledger"` is recognised.
 
-    Declared residuals, not claimed closed: a verb built by COMMAND SUBSTITUTION
-    (`$(echo resolve)`, which needs the substituted output) and a verb or path held in a
-    VARIABLE need dataflow analysis, which is #15023's scope. `$'resolve'` IS caught — and
-    so is the MID-TOKEN spelling `re$'solve'`, which is `resolve` to bash and read GREEN
-    until the `$`-prefixed quote was normalised away before the strip (#15022 review cycle
+    ⛔ THE VARIABLE AND TRIVIAL-SUBSTITUTION RESIDUALS ARE NOW CLOSED (#15023 — MEASURED,
+    not carried). This docstring used to declare them out of scope:
+
+        "a verb built by COMMAND SUBSTITUTION (`$(echo resolve)` …) and a verb or path
+         held in a VARIABLE need dataflow analysis, which is #15023's scope"
+
+    Both were LIVE. MEASURED on two bases — `origin/main` (`40 passed`) and this branch's
+    own library-route cut (`52 passed`) — with the mutant planted on the RED arm, every row
+    below read GREEN while the substrate really resolved the ledger:
+
+        verb_probe=resolve; bash …/auto-file-issue.sh "$verb_probe"    # earlier line
+        verb_probe=resolve; bash …/auto-file-issue.sh "$verb_probe"    # same line
+        path_probe=…/auto-file-issue.sh; bash "$path_probe" resolve
+        helper_probe=resolve_ledger; "$helper_probe" "t" "w"
+        bash …/auto-file-issue.sh $(echo resolve)
+
+    They are now resolved: `_collect_bindings` reads the step's simple literal bindings,
+    `_expand_bindings` folds them (transitively, to a bounded fixpoint) plus the one
+    decidable substitution shape, and the verb and path are judged on what bash will
+    actually pass. An UNRESOLVED name stays a `$name` token and matches nothing, so this
+    adds detection without inventing a false BLOCK.
+
+    ⛔ THE RESIDUAL IS DECLARED AT ITS REAL WIDTH, NOT AT "EVERYTHING ELSE NEEDS AN
+    INTERPRETER" (#15023 review, P2 — MEASURED; an earlier cut of this paragraph named only
+    the execution case and read as class closure). These are still GREEN on the RED arm and
+    are NOT claimed closed — each was measured, and each needs scope or execution knowledge
+    a lexical scan does not have:
+
+        read -r v <<< resolve    ·  printf -v v resolve  ·  arrays (`a=(resolve)`, `${a[0]}`)
+        set -- resolve; … "$1"   ·  `for v in resolve` loop variance
+        ⛔ A TAIL THAT EMITS NOTHING YET IS NOT DETECTED AS A DISCARD (#15023 review round 23,
+        P1/A — MEASURED, and this is the sibling of the round-19/20/21 defects): an unmodelled
+        tail is ASSUMED to forward, so when it in fact prints nothing the fallback puts an
+        earlier stage's word in verb position and a later live `echo resolve` goes unseen —
+        `$(echo hi | sed 1d; echo resolve)`, `| grep resolve`, `| head -0`, `| tail -n +99`,
+        `| awk '{exit}'` each read GREEN with a recording stub receiving `resolve`. `sed 1d`
+        and `tail -n +N` are ordinary idioms. Telling the two apart needs whether the filter
+        MATCHED — data flow, which this lexical scan declines — so the class is declared here
+        rather than claimed closed  ·
+        a STDIN REDIRECT WHOSE CONTENT IS THE VERB — `$(cat <<< resolve)` (here-string),
+        a heredoc, or `cat </tmp/f` where `f` holds `resolve`: the content becomes `$1`
+        (`$(cat <<< resolve)` measured GREEN while the stub received `resolve`; the
+        `<file` and heredoc spellings are the same mechanism, named here rather than
+        declared once and implied for its siblings — #15023 review round 23)  ·
+        `{resolve,}` BRACE EXPANSION
+        (`{resolve,}` is the word `resolve` to bash)  ·  `auto-file-issue.s?` PATHNAME
+        (GLOB) EXPANSION of the PATH word — bash reads the DIRECTORY and the stub receives
+        `resolve` (#15023 review round 22, P2/A — MEASURED)
+
+        ⛔ THE LAST TWO ARRIVED THROUGH A FRESH-CONTEXT REVIEW OF THIS HEAD (#15023 review
+        round 19, P2/A — MEASURED: pin GREEN, recording stub `ARGC=3 [resolve] [--title] [t]`,
+        full suite `0 failed / 106 passed`). They are DECLARED rather than closed: a here-string
+        emitter needs the same lexer pass as a redirection target, and brace expansion is a
+        word-level rewriter — the same scope-increase argument as `printf -v` / `set --` above.
+        An undeclared false PASS would be category A; declared, it is the accepted B class.
+        ⛔ A HELPER THAT FORWARDS ITS OWN ARGUMENTS (`f() { bash … "$@"; }` + `f resolve`),
+        and a HELPER WHOSE BODY READS A STEP-LEVEL BINDING rather than one bound inside
+        it. BOTH MEASURED GREEN with the substrate really called (#15023 review round 13,
+        P1 — ground truth: a recording stub at `.github/scripts/auto-file-issue.sh`
+        printing `"$*"` received `resolve --title …` under each shape). This is the same
+        class as `set -- resolve` + `"$1"` one line up — the verb arrives as a POSITIONAL
+        or through a SCOPE the line-local scan does not carry — and it is declared here for
+        the same reason: closing it means tracking each helper's call-site ARGUMENTS and
+        judging a body against the caller's environment, which is a scope increase above a
+        lexical scan of the step's lines. Named explicitly rather than left implied, because
+        the file's rule is that a DECLARED gap is acceptable and an implied-covered one is
+        is not; the row that measures both shapes is `(t)` in
+        `test_the_red_arm_scan_is_graded_on_crafted_inputs` (it is a ROW, not a test
+        method — an earlier cut of this sentence named a method that does not exist, which
+        is the same defect as a stale residual: a pointer a reader cannot follow).
+        a verb supplied by the workflow's ambient `env:` rather than bound in the step
+        a substitution needing execution (a function call this scan cannot evaluate)
+
+    ⛔ A TRAILING SUBSTITUTION IN THE EMITTER'S ARGUMENT LIST DISABLES THE FOLD, AND THAT IS
+    A FALSE PASS — AN ORDINARY ONE, DECLARED HERE AT ITS REAL WIDTH (#15023 review round 19,
+    P1/A — MEASURED). `_emitted_word` bails when its WHOLE argument list still carries `$(`,
+    because the substitution may BE the operand (the `x_probe=$(echo $(bash … resolve))` case,
+    where folding yields the PATH and deletes the call). But a substitution in a TRAILING
+    position cannot change what the emitter prints, and this scan cannot tell the two apart
+    without deciding whether the fold would reduce it:
+
+        $(echo resolve $(true))            -> pin GREEN · stub: `ARG1=[resolve]`
+        $(echo resolve "$(date +%s)")       -> pin GREEN · stub: `ARG1=[resolve] <ts>`
+
+    The second is the ORDINARY spelling — a timestamp argument — so this is a live hole, not
+    a constructed one. ⛔ TWO REFINEMENTS WERE TRIED AND BOTH TRADED IT FOR A WORSE ONE
+    (MEASURED, and this paragraph is the only record of them):
+
+      * testing the RETURNED word instead of the whole argument list turned
+        `x_probe=$(echo $(bash … resolve))` GREEN — the fold had already reduced the inner
+        span to the path, so nothing carried `$(` and the call left the text entirely;
+      * testing the OPERAND POSITION on the PRE-FOLD text turned `$(echo "$(echo resolve)")`
+        GREEN — that operand IS reducible, and bailing before the fold discarded the one
+        shape the fold exists to decide.
+
+    A correct fix has to ask "would the fold reduce THIS word to a literal?", i.e. run the
+    fold speculatively per word and keep the answer — a second entry into the emitter, not a
+    predicate on its text. Declared rather than fabricated.
+
+    ⛔ THREE fd EDGE CASES ARE ALSO STILL GREEN, EACH A DELIBERATELY CONSTRUCTED SPELLING
+    (#15023 review round 19, P3/A — MEASURED GREEN while the stub received `ARG1=[resolve]`):
+
+        $(echo resolve >&1-)            the `>&N-` MOVE form: the target run swallows the `-`,
+                                        so `1-` is compared and is not `1`
+        $(echo resolve {fd}>>/dev/null) the `{fd}` guard advances over ONE `>`, so the
+                                        operator's second `>` is re-read as a bare `>>`
+        $(echo resolve 2>&1>&2; echo x) after a non-fd-1 `N>&M` the scan lands on the NEXT
+                                        `>&`, whose preceding digit-run reads as fd 1
+
+    And one undeclared OVER-BLOCK (#15023 review round 19, P3/B — MEASURED RED):
+    `$((echo resolve))` is read as a command substitution although `$(( … ))` is ARITHMETIC —
+    bash errors on it and dispatches nothing. Fail-closed, so category B, but it is a
+    spelling the scan treats as an argv verb that this list did not name.
+
+    Folding any of them would mean guessing, and a fabricated reading in a gate is worse
+    than a declared gap. What IS closed is `NAME=<literal>`, chains of those,
+    `${NAME:-literal}` / `${NAME:=literal}`, and `$(echo <literal…>)` /
+    `$(printf '%s' <literal…>)` — together with the `` `echo …` `` / `` `printf '%s' …` ``
+    spelling, which is the SAME command substitution to bash and was MEASURED GREEN here
+    until `_BACKTICK_SUBST_RE` normalised it (`_expand_bindings` names the two shapes that
+    remain open, and why they are a line-model limit rather than a missing decider).
+
+    The decidable spellings stay caught, and were not weakened by any of the above:
+    `$'resolve'` IS caught — and so is the MID-TOKEN spelling `re$'solve'`, which is `resolve` to bash and read GREEN    until the `$`-prefixed quote was normalised away before the strip (#15022 review cycle
     17, P3 — MEASURED; `origin/main`'s literal needle misses it too, so this is a live
     fail-open closed here rather than a regression). A quoted prose MENTION that flattens
     into `auto-file-issue.sh resolve` (e.g. inside a `file --why "…"` argument) is counted —
     fail-closed, and ungraded.
+
+    ⛔ AND THE LIBRARY ROUTES ARE ROUTES (#15023 — MEASURED on this base): `af_resolve`,
+    `af_close_issue` and `af_main resolve` are ordinary SUPPORTED spellings, not
+    obfuscations, and they were the residual this pin's docstring handed to #15023. See
+    `_LIBRARY_ROUTE_RE` for the measurement and the flattening argument that makes quoting
+    irrelevant to them.
     """
-    flat = _QUOTES_AND_ESCAPES_RE.sub("", _DOLLAR_QUOTE_RE.sub(r"\1", norm))
-    if _RESOLVE_HELPER_RE.search(flat):
+    # ⛔ FOLD ON THE RAW TEXT, BEFORE THE QUOTE STRIP (#15023 review cycle 2, P3 —
+    # MEASURED). The scanner needs the quotes to know that a `)` is LITERAL: after stripping,
+    # `$(echo "res)olve")` becomes `$(echo res)olve)`, whose span ends at the first `)` and
+    # emits `res` — and the leftover `olve)` then CONCATENATES with it into `resolve`, a
+    # FALSE BLOCK on a word bash really emits as `res)olve`. Folding here, where the quotes
+    # are still visible, gets both the span and the emitted word right. The fold inside
+    # `_expand_bindings` is still needed for a substitution that arrives through a binding.
+    flat = _flatten(_fold_substitutions(norm, env), env)
+    # ⛔ THE VARIABLE AND TRIVIAL-SUBSTITUTION CLASSES ARE RESOLVED HERE, NOT DECLARED AWAY
+    # (#15023). `"$v"` flattens to `$v` above and read GREEN even with `v=resolve` bound one
+    # line up (MEASURED: 40 passed on `origin/main`, 52 on this branch's library-route cut,
+    # for a live red-arm resolve). `env` carries the literal bindings `_collect_bindings`
+    # found, so the verb and the path are judged on what bash will actually pass, not on the
+    # spelling in the file. An UNKNOWN variable stays a `$name` token and still matches
+    # nothing — no new false BLOCK from an unresolved name.
+    # ⛔ `lstrip("$")` CONTRADICTED THAT SENTENCE (#15023 review round 11, P2 — MEASURED):
+    # the one name that can NEVER "match nothing" was the verb itself, so `"$resolve"` and
+    # `$$resolve` red the pin while bash passes no `resolve` at all (an unset variable, or a
+    # PID-prefixed word). That is a false BLOCK whose prose said the opposite — the class
+    # this file deletes elsewhere. A `$`-prefixed token is an UNRESOLVED reference and is
+    # compared as written; the `$'…'` spelling never reaches here, because `_DOLLAR_QUOTE_RE`
+    # has already normalised it before the strip.
+    flat = _expand_bindings(flat, env or {})
+    if _RESOLVE_HELPER_RE.search(flat) or _LIBRARY_ROUTE_RE.search(flat):
         return True
     for m in _SUBSTRATE_CALL_RE.finditer(flat):
-        token = m.group(1).lstrip("$").rstrip(";|&)")
+        # ⛔ `rstrip(";|&)")` WAS DEAD CODE AND READ AS PROTECTION (#15023 review round 23,
+        # P3/B — MEASURED): the pattern's verb class is `[^\s;|&<>()]+`, so none of those
+        # characters can be in the capture. Removing it changes no verdict, and a strip that
+        # can never fire is a claim with nothing behind it. Left as the bare comparison.
+        token = m.group(1)
         if token == "resolve":
             return True
     return False
@@ -716,6 +3039,22 @@ def _hardcoded_span_calls(source: str) -> list[tuple[int, str]]:
     return calls
 
 
+def _any_ledger_resolve_in_order(pairs) -> bool:
+    """Does any line of this slice resolve the ledger, with bindings threaded IN ORDER?
+
+    The bindings must advance line by line: a definition whose body binds `v=resolve` and
+    invokes `"$v"` is a resolver to bash, and judging each line against an EMPTY
+    environment read it GREEN — the same fail-open class the main scan closes for the
+    top-level step (#15023).
+    """
+    env: dict[str, str] = {}
+    for _i, text in pairs:
+        _collect_bindings(" ".join(text.split()), env)
+        if _is_ledger_resolve(text, env):
+            return True
+    return False
+
+
 def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str]]]:
     r"""(inside, outside) ledger-resolve ENTRY POINTS relative to the green arm.
 
@@ -746,6 +3085,108 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
     """
     lines = step_text.splitlines()
     guard_start, guard_end = _green_arm_line_span(lines)
+    #: ⛔ THE GUARD'S OWN NEGATIVE BRANCH (#15023 review cycle 5, P1 — MEASURED). `else` is
+    #: the NEGATION of `if [ "${RC:-}" = "0" ]`, so a resolve after the first arm-depth-0
+    #: `else`/`elif` runs on a RED reading. Found once, by `if`/`fi` DEPTH from the guard's
+    #: line, so a nested `if`'s own `else` is not mistaken for the guard's.
+    def _guard_else_start() -> int | None:
+        # ⛔ THE SAME GRAMMAR `_green_arm_line_span` READS, NOT A SECOND ONE (#15023 review,
+        # P2 — MEASURED). Counting `^if`/`^fi` at COLUMN 0 only, with no comment or
+        # quoted-span blanking, is a weaker lexer than the authoritative span reader, and the
+        # mismatch silently DISABLES this rule: bash's ordinary one-line
+        # `if true; then :; fi` inside the arm bumped the depth and never decremented it, so
+        # the guard's real `else` was read at depth 2, `_else_start` came back None, and the
+        # guard's negative branch — where a resolve runs on a RED reading — was classified
+        # INSIDE again (MEASURED: real pin PASSED, `bash -n` rc=0 on the mutant).
+        #
+        # So: blank `#` comments and quoted spans with `_bash_code_text`, count `if`/`fi` PER
+        # LINE with the same `_IF_OPENER_RE` and the same `_fi_closes` CLOSER PREDICATE the
+        # span reader uses (a balanced one-liner is therefore neutral, and an ARGUMENT `fi`
+        # closes nothing in either reader — #15023 review rounds 24 and 25), and match
+        # `else`/`elif` as a RESERVED
+        # WORD at ANY column — requiring whitespace or `;` after it, so a `case` arm spelled
+        # `else)` is a pattern and not the guard's branch (that shape was MEASURED as a false
+        # BLOCK under the column-0 rule).
+        _depth = 0
+        for _i in range(guard_start, guard_end + 1):
+            _code = _bash_code_text(lines[_i])
+            if _code is None:
+                return None                     # unmatched quote: unreadable, do not guess
+            if _i == guard_start:
+                _depth = 1                      # the guard line opens the arm's own `if`
+                continue
+            # ⛔ DEPTH IS EVALUATED AT THE TOKEN'S POSITION, NOT AT THE LINE'S START
+            # (#15023 review, P1/P2 — MEASURED). `fi; else` is valid bash: the line's
+            # own closer belongs to the INNER `if`, and the `else` that follows it is the
+            # GUARD's. Testing `_depth` before applying that closer read depth 2, missed the
+            # guard's branch, and the pin certified GREEN on a resolve that runs on a RED
+            # reading. The same sequencing made a nested one-line
+            # `if …; then …; else resolve_ledger …; fi` INSIDE the arm look like the
+            # guard's branch — a NEW false BLOCK. Counting the prefix settles both.
+            # ⛔ AND `e(?:lse|li(?:f)?)` MATCHED THE BARE WORD `eli` (#15023 review, P3 —
+            # MEASURED: `for eli in a; do :; done` was read as a branch line and red the pin
+            # on a correct artifact). The alternatives are spelled out.
+            # ⛔ EVERY `else`/`elif` ON THE LINE IS EXAMINED, NOT JUST THE FIRST (#15023
+            # review, P1 — MEASURED, and a REGRESSION against the parent). `re.search`
+            # finds only the first token; when that one is a NESTED one-liner's branch
+            # (`_d_pre == 2`) the loop fell through to whole-line depth accounting and never
+            # looked at the GUARD's `else` later on the same line, so
+            # `… ; fi; else resolve_ledger …` left the guard's branch INSIDE and the pin
+            # certified GREEN while bash ran it on a RED reading (parent refused it).
+            for _else_m in re.finditer(r"(?<![\w.])e(?:lse|lif)(?=[\s;]|$)", _code):
+                _pre = _code[:_else_m.start()]
+                # ⛔ THE PREFIX COUNT USES THE SAME CLOSER PREDICATE (#15023 review round 24,
+                # P1/A — MEASURED). It still counted an ARGUMENT `fi` as a closer, so on
+                # `: fi; else` the prefix before `else` held one bogus closer, `_d_pre` came
+                # back 2 instead of 1, the guard's branch was never found, and the pin
+                # certified GREEN while bash ran the resolve on the RED reading. Round 23
+                # fixed the END-OF-LINE accounting and left this one — the same root, three
+                # lines apart, which is why there is now ONE predicate.
+                _d_pre = _depth + sum(
+                    1 for _mm in _IF_OPENER_RE.finditer(_pre) if _if_opens(_pre, _mm)
+                ) - sum(
+                    1 for _mm in re.finditer(r"\bfi\b", _pre)
+                    if _fi_closes(_pre, _mm))
+                if _d_pre == 1:
+                    return _i
+            _opens = sum(
+                1 for _m in _IF_OPENER_RE.finditer(_code) if _if_opens(_code, _m))
+            _closers = sum(1 for _m in re.finditer(r"\bfi\b", _code)
+                           if _fi_closes(_code, _m))
+            # ⛔ THE END-OF-LINE ACCOUNTING IS THE SPAN READER'S GRAMMAR VERBATIM (#15023
+            # review round 23, P1/A — MEASURED, and this comment's own predecessor claimed
+            # exactly this while the code did something else). Applying `_opens -
+            # _closers` to EVERY line made an ordinary arm line whose last word is `fi`
+            # (`echo fi`, `x=fi`, `printf '%s\n' fi`, `echo done fi`) drive the depth to 0,
+            # return `None` silently, and leave the guard's `else` — where a resolve runs on
+            # a RED reading — classified INSIDE. The whole suite stayed green while bash
+            # closed the ledger (`ARG1=[resolve]`, rc=0). That is an INERT ENFORCER: the
+            # branch exists to catch the #2140 hazard and one innocent line switched it off.
+            # `_green_arm_line_span` (`:503-524`) attributes a line's `fi` ONLY when the
+            # line starts with `if` (then the whole line's deltas) or IS a bare `fi` line —
+            # a stray `fi` WORD on an ordinary line closes nothing there, so it must close
+            # nothing here. One grammar, or the two readers disagree and the disagreement is
+            # silent.
+            _stripped_line = _code.strip()
+            if re.match(r"if(?=\s|$)", _stripped_line):
+                _depth += _opens - _closers
+            elif re.fullmatch(r"fi\s*(?:;.*)?", _stripped_line):
+                _depth -= 1
+            if _depth <= 0:
+                # ⛔ AND A DIVERGENCE IS NOW LOUD, NOT A SILENT `None` (#15023 review round
+                # 23, P1/A). With one grammar the depth can only reach 0 at the guard's own
+                # `fi`, which is `guard_end` — the span reader already found it there. An
+                # earlier close means the two readers disagree, and a silent `None` would
+                # classify the guard's negative branch INSIDE: the fail-open direction.
+                assert _i >= guard_end, (
+                    f"the else-branch walk closed the green arm at line {_i + 1}, before "
+                    f"the span reader's `fi` at line {guard_end + 1} — the two readers "
+                    "disagree about the arm's extent, so the guard's negative branch "
+                    "cannot be located and no verdict resting on it is evidence")
+                return None                     # the arm already closed — no branch
+        return None
+
+    _else_start = _guard_else_start()
     # ⛔ EXCLUDE EVERY FUNCTION DEFINITION'S SPAN, NOT ONE NAME'S (#15022 review cycle 10,
     # P2 — MEASURED). Excluding only `resolve_ledger`'s span made this rule name-specific:
     # an inert `bookkeep() { resolve_ledger "$1" "$2"; }` hoisted above the guard — never
@@ -760,16 +3201,17 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         # a spelling it cannot span-read is SKIPPED rather than raised (#15022 review
         # cycle 10, P2 — MEASURED: `bookkeep () {` raised a false AssertionError).
         #
-        # ⛔ THE COMMENT THAT STOOD HERE CLAIMED THE SCAN "DOES NOT CARE" — IT DOES
-        # (#15022 review cycle 16, P3 — MEASURED). Skipping is safe only while the spelling
-        # is not enumerated at all. `rp(){`, `rp()   {` and `rp () {` ARE enumerated by the
-        # regex above and then fail ``_bash_fn_line_span`` (whose locator is the canonical
-        # `name() {`), so the span is NOT excluded and NOT tracked: a call to such a helper
-        # on the red arm reads GREEN (direction A), and the same helper hoisted and never
-        # called reds the pin on its own body line (direction B). Declared residual, with
-        # the fix, in #15040; the shape does not exist in the checked-in step (its only
-        # definition is the canonical `resolve_ledger() {`), which is why this is a
-        # follow-up rather than a block.
+        # ⛔ A RESIDUAL STOOD HERE AND IT WAS STALE (#15023 review cycle 7, P3 — MEASURED).
+        # It claimed `rp(){`, `rp()   {` and `rp () {` are enumerated but then fail
+        # `_bash_fn_line_span`, so a call to such a helper on the red arm would read GREEN.
+        # All three clauses are false against this code: `_fn_opener("rp").match("rp () {")`
+        # returns True, `_bash_fn_line_span([… "rp () {" …], "rp")` returns the span, and
+        # end-to-end `_ledger_resolve_scan` catches the hoisted-and-called spelling for all
+        # four of `rp() {`, `rp()   {`, `rp () {` and `rp(){` (`outside=[302]`), while the
+        # hoisted-and-never-called one stays GREEN (`outside=[]`) — both directions correct.
+        # A declared residual asserting a hole that has been closed is worse than none: it
+        # invites a fix cycle on work already done (#15040 was closed by `_fn_opener`,
+        # cycle 13), so it is deleted rather than re-worded.
         try:
             _first, _last = _bash_fn_line_span(lines, _name)
         except AssertionError:
@@ -821,13 +3263,21 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         for _name, _body in _defs:
             if _name in resolver_names:
                 continue
-            if (any(_is_ledger_resolve(t) for _i, t in _body)
+            if (_any_ledger_resolve_in_order(_body)
                     or any(_calls_any(t, resolver_names) for _i, t in _body)):
                 resolver_names.add(_name)
                 _changed = True
     calls: list[tuple[int, str]] = []
+    # ⛔ THE BINDINGS ADVANCE WITH THE SCAN, THEY ARE NOT A WHOLE-STEP DICTIONARY (#15023).
+    # A dictionary built from the entire step would resolve `"$v"` against an assignment
+    # written AFTER it, which bash would run as an empty string — a false BLOCK, the
+    # direction this file names as the acceptable one only when it cannot be avoided. Each
+    # line's own bindings are applied before the line is judged, which is what makes the
+    # same-line spelling (`v=resolve; bash … "$v"`) read as the resolve it is.
+    _env: dict[str, str] = {}
     for i, text in _step_logical_lines(lines):
         norm = " ".join(text.split())
+        _collect_bindings(norm, _env)
         # ⛔ A COMMENT RESOLVES NOTHING (#15022 review cycle 6, P2 — MEASURED). Counting a
         # `#` line as an entry point is a false BLOCK on a semantics-free edit (adding a
         # doc comment), with a diagnosis asserting a live hazard that does not exist — this
@@ -843,14 +3293,34 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         # that resolved the ledger while a MISMATCH was live — the exact #2140 hazard this
         # pin exists to refuse. The needle now tolerates a quote on either side and inside
         # the verb.
-        # Residual, declared at `_is_ledger_resolve`: a path or verb held in a VARIABLE needs
-        # dataflow, is #15023's scope, and is not claimed here.
+        # ⛔ NO RESIDUAL IS DECLARED HERE ANY MORE, BECAUSE THIS ONE IS CLOSED (#15023 review
+        # cycle 9, P3 — MEASURED). This comment said "a path or verb held in a VARIABLE needs
+        # dataflow, is #15023's scope, and is not claimed here" — three lines above the
+        # `_is_ledger_resolve(norm, _env)` call that IS this PR's claim. A declared residual
+        # asserting a hole that has been closed is worse than no note at all: it invites the
+        # next lane to re-open work that is graded, exactly the class this file deletes at
+        # "A declared residual asserting a hole that has been closed is worse than none".
+        # The residual that remains is the NARROWER list at `_expand_bindings`.
         # A word SPLIT across a continuation (`resolve_le\` newline `dger`) is NOT a
         # residual: the joiner deletes the pair exactly as bash does, so the reconstructed
         # token reaches this needle. Row (m4) grades it.
-        if not (_is_ledger_resolve(norm)
+        # ⛔ THE HELPER NAME IS MATCHED ON THE FLATTENED LINE, LIKE THE VERB (#15023 review
+        # round 11, P1 — MEASURED). The name was searched on the RAW line, so
+        # `hoist_prob\e` — which bash resolves to the helper `hoist_probe` (a backslash is
+        # removed before the command lookup) — called a resolving helper and read GREEN
+        # while a recording stub received `resolve --title t`. That is the identical
+        # spelling-evasion class the VERB needle was fixed for (#15022 cycle 12: `\resolve`,
+        # `r\esolve`, `r""eso""lve`), reintroduced one reader over. The flattened line is
+        # what a name is looked for in — and it must be the SAME flattening the verb gets,
+        # not a second one that happens to look similar: the first cut here stripped quotes
+        # and backslashes but DID NOT decode `$'…'`, so `hoist_prob$'\x65'` (which is
+        # `hoist_probe` to bash) built the name `hoist_prox65`, matched nothing, and read
+        # GREEN while the stub received `resolve --title t` (#15023 review round 14, P1 —
+        # MEASURED). One decoder, `_flatten`, for both readers.
+        _name_text = _flatten(norm, _env)
+        if not (_is_ledger_resolve(norm, _env)
                 or any(re.search(rf"(?<![\w.-]){re.escape(nm)}(?![\w-])(?!\s*[:=])",
-                                 norm)
+                                 _name_text)
                        for nm in resolver_names)):
             continue
         if any(f <= i < l_ or (i == l_ and inert) for f, l_, inert in def_spans):
@@ -865,6 +3335,26 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
     # fail-open direction, which is why this is not simply `guard_start <= i`. The `fi` line
     # stays excluded — a resolve after `fi` on that line is genuinely outside the block.
     def _inside(i: int, text: str) -> bool:
+        # ⛔ AN `else`/`elif` BRANCH OF THE GUARD RUNS WHEN `RC != 0` (#15023 review cycle 5,
+        # P1 — MEASURED). The arm's extent is the whole `if … fi` span, so a resolve in the
+        # guard's OWN negative branch was classified INSIDE and the pin certified GREEN on
+        # the exact #2140 hazard it exists to refuse:
+        #
+        #     if [ "${RC:-}" = "0" ]; then … else resolve_ledger … fi
+        #
+        # MEASURED on a copy with that branch added: `_ledger_resolve_scan` → `outside=[]`,
+        # the real pin PASSED, the suite was `69 passed`. ⛔ THE RUNTIME LEG OF THAT
+        # MEASUREMENT WAS NOT WHAT IT LOOKED LIKE (#15023 review cycle 11, P3 — MEASURED):
+        # `resolve_ledger` is DEFINED inside the green arm, so on the RED path the call is
+        # `resolve_ledger: command not found` (masked by the `|| true`) and it closes no
+        # ledger; the canary title the stub log held came from the later `file` call. The
+        # RULE is still right — the scan classified the branch INSIDE and the pin certified
+        # GREEN — and the end-to-end runtime hazard is graded by the rows that call the
+        # substrate DIRECTLY (`bash …/auto-file-issue.sh resolve …`), which really resolve.
+        # `else` is the NEGATION of the gate, so everything from the first arm-depth-0
+        # `else`/`elif` to the arm's `fi` is OUTSIDE — the fail-closed direction.
+        if _else_start is not None and _else_start <= i < guard_end:
+            return False
         if guard_start < i < guard_end:
             return True
         if i != guard_start:
@@ -872,9 +3362,18 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         _head, _sep, _tail = text.partition("then")
         if not _sep:
             return False
-        # The resolve must be ENTIRELY after the `then`; a resolve in the condition runs
-        # unconditionally, so it stays OUTSIDE (fail-closed on a line carrying both).
-        return _is_ledger_resolve(_tail) and not _is_ledger_resolve(_head)
+        # ⛔ THE `not _is_ledger_resolve(_head)` CONJUNCT WAS UNREACHABLE AND READ AS
+        # PROTECTION (#15023 review round 23, P3/B — MEASURED: replacing this return with
+        # `_is_ledger_resolve(text)` changes no verdict, suite green either way). `_head` can
+        # only be non-empty when the guard line carries text BEFORE `then` — and
+        # `_is_green_arm_guard` refuses every such spelling, so `guard_start` is always a
+        # clean guard whose head is `if [ "${RC:-}" = "0" ];` and never a resolve. A
+        # conjunction that can never be false is not a safety property, it is a claim with
+        # nothing behind it; it is removed rather than kept as decoration. The RULE it was
+        # trying to state is real and stays in the prose above: a resolve in the CONDITION
+        # runs unconditionally and is OUTSIDE — which is why a guard line carrying one is not
+        # the guard at all, and the arm is then unreadable rather than silently wider.
+        return _is_ledger_resolve(_tail)
 
     inside = [i for i, t in calls if _inside(i, t)]
     outside = [(i, t) for i, t in calls if not _inside(i, t)]
@@ -1125,6 +3624,27 @@ _CLAUSE_CONNECTIVES = (
 #: replacement, not a quantifier, and silently matches nothing.
 _CLAUSE_BREAK = re.compile(
     rf"[.;:,]|\s*[—–]\s*|\s+-{{1,2}}\s|…|[()]|\b(?:{_CLAUSE_CONNECTIVES})\b")
+#: THE RETRYABLE HALF, BY NAME — and the leading `\b` is LOAD-BEARING (#15023, P1 —
+#: MEASURED). The pre-fix pattern was `search (?:fault|error|failure)` with NO left anchor,
+#: so it also matched the tail of any word ENDING in `search`:
+#:
+#:     a transient research failure is retried by the next green tick
+#:
+#: satisfied "the retryable half is still named" — the cause it names is the RESEARCH,
+#: not the ledger search, which is what the arm exists to tell an operator. Measured on
+#: the pre-fix pattern: the mutant stayed `40 passed`; with the anchor it reds. The
+#: pinned cause is a property of the SEARCH (`a transient search fault`), so the word
+#: must be its own word.
+#:
+#: Module level so the crafted row grades ONE rule rather than restating it (#15023
+#: review — a rule graded by a copy of itself cannot red when the copy moves).
+_SEARCH_CAUSE = re.compile(r"\bsearch (?:fault|error|failure)\b")
+
+
+def _search_cause_at(text: str) -> int:
+    """Offset of the named retryable search cause in `text`, or -1."""
+    m = _SEARCH_CAUSE.search(text)
+    return m.start() if m else -1
 #: ⛔ A SENTENCE BOUND IS NOT A CLAUSE BOUND, AND THE DIFFERENCE IS LOAD-BEARING (#14969
 #: review round 25, P1). `_CLAUSE_BREAK` ends at a COMMA and at every connective, which is
 #: right for attributing a state word to the assertion it belongs to — but it means a
@@ -1937,8 +4457,10 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # clause and kept every pin green (measured). The clause the cause is named in
         # must therefore carry no denial of its own, while the promise may legitimately
         # sit in that clause or the next (`is retried; the next green tick clears it`).
-        _cause_match = re.search(r"search (?:fault|error|failure)\b", text)
-        _cause_at = _cause_match.start() if _cause_match else -1
+        # ⛔ WORD-ANCHORED (#15023, P1 — MEASURED): the unanchored pattern matched the
+        # tail of `research failure`, so a cause that is not the search satisfied this
+        # assertion. See `_SEARCH_CAUSE`.
+        _cause_at = _search_cause_at(text)
         assert _cause_at != -1, (
             "the retryable half (a transient search fault / error / failure) is no longer "
             f"named: {text!r}")
@@ -2040,6 +4562,44 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert any(n in row for n in not_retried) or "fix that first" in row, (
             "§4.4 tells the operator nothing is needed on a ledger it cannot read, "
             f"including when the cause is a missing token or gh/jq: {read_rows[0]!r}")
+
+    def test_the_named_retryable_cause_is_the_SEARCH_and_no_other_word_ending_in_it(self):
+        """⛔ THE CAUSE IS A PROPERTY OF THE SEARCH, SO IT MUST BE ITS OWN WORD (#15023, P1).
+
+        The pre-close arm exists to tell an operator that a transient SEARCH fault is
+        retried while a missing credential is not. The pre-fix detector was an UNANCHORED
+        `search (?:fault|error|failure)`, which also matches the tail of any word ending
+        in `search`:
+
+            a transient research failure is retried by the next green tick
+
+        names the RESEARCH as the retryable cause — and it satisfied the assertion that
+        "the retryable half is still named" (MEASURED on the pre-fix pattern at
+        `main`: the mutant stayed `40 passed`). An operator reading that clause waits
+        for a tick that cannot clear a research failure.
+
+        The leg evaluates the PRE-FIX pattern in-row so it reds where the anchor is
+        removed, rather than grading a restatement of the shipped rule.
+        """
+        #: The pre-fix detector, verbatim. Kept here as the MUTANT, not as the rule.
+        _legacy_unanchored = re.compile(r"search (?:fault|error|failure)\b")
+        _prose = "a transient research failure is retried by the next green tick"
+        assert _legacy_unanchored.search(_prose), (
+            "this row no longer describes the pre-fix defect it exists to grade — "
+            "the unanchored pattern must match the tail of `research failure`")
+        assert _search_cause_at(_prose) == -1, (
+            "the retryable cause is matched inside `research failure`, so a cause that "
+            f"is not the search satisfies the pin: {_prose!r}")
+        # The three causes the arm actually uses, and the synonyms the runbook uses.
+        for ok in ("a transient search fault", "a transient search error",
+                   "a transient search failure"):
+            assert _search_cause_at(ok) != -1, (
+                f"the named retryable cause is no longer recognised: {ok!r}")
+        # And it must still DISCRIMINATE: an unrelated cause word is not the search.
+        for bad in ("a transient search glitch", "a research failure",
+                    "the search has stopped"):
+            assert _search_cause_at(bad) == -1, (
+                f"an unrelated cause satisfies the retryable-cause pin: {bad!r}")
 
     def test_the_AT_the_close_arm_names_UNVERIFIED_not_still_open(self, tmp_path):
         """⛔ THE THIRD BUCKET — the state this fix was written for, and the one no
@@ -2147,7 +4707,9 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # ⛔ ONE NEGATOR VOCABULARY, read by BOTH sides of this pin (#14969 review round
         # 7, CORRECTED at round 9). Round 7 unified the two sides onto a NEW seven-token
         # list — and that was still a SECOND vocabulary: `_NEGATOR` (used by
-        # `unnegated_state_terms`) carries eleven tokens, so `cannot`, `can't`, `nothing`,
+        # `unnegated_state_terms`) carries twelve tokens (the TEN in `_NEG_GOVERNS` plus
+        # `nothing`/`rather` — the previous "eleven" was a prose count of a list nothing
+        # recounted), so `cannot`, `can't`, `nothing`,
         # `rather` and `no` reached one side and not the other. Measured consequence: a
         # true sub-case negated with `cannot` (`(if the PATCH cannot land because the
         # token lacks the scope, the issue stays OPEN …)`) had its OPEN graded and
@@ -3174,6 +5736,15 @@ class TestARedReadingStillFailsLoudly:
         `if [ "${RC:-}" = "0" ]` block that gates the green arm, so any resolve added
         outside that guard reds here — in any spelling of the LITERAL script path,
         INCLUDING the `\\`-continuation
+        ⛔ NOT "AT ANY POSITION IN THE FILE" (#15023 review round 27, P2/B — MEASURED). An
+        earlier cut of this sentence read as an unconditional closure, and it was one: until
+        round 27 an argument `if` inflated the derived depth and two here-document `fi` bodies
+        pushed the arm's END five lines past its real one, so a literal-path substrate
+        `resolve` below the guard was classified INSIDE and this pin returned GREEN on it
+        (suite `154 passed`). What this rule guarantees is the SPELLING of the call, not its
+        position under every artifact — the depth derivation is the thing that decides
+        position, and `_if_opens` + `_fi_closes` are what make it hold. Stated here because a
+        closure claim that outruns the rule is the class this file refuses everywhere else.
         wrapping this file uses for every long substrate call. The block's extent is read
         from `if`/`fi` DEPTH, which is what makes it robust to the guard line, the `fi` line,
         the body or the whole arm being re-indented. The helper's own DEFINITION is excluded
@@ -3263,7 +5834,7 @@ class TestARedReadingStillFailsLoudly:
         if guard_start < def_first < guard_end:
             hoisted_lines = lines[:def_first] + lines[def_last + 1:]
             guard_at = [i for i, ln in enumerate(hoisted_lines)
-                        if ln.strip().startswith(_GREEN_ARM_GUARD)]
+                        if _is_green_arm_guard(ln)]
             assert len(guard_at) == 1, (
                 "the crafted hoist could not locate the green arm's guard — the input "
                 "this row grades is not the shape it claims, so a pass would be vacuous")
@@ -3383,7 +5954,16 @@ class TestARedReadingStillFailsLoudly:
             for _ln in _ls:
                 _off.append(_acc)
                 _acc += len(_ln)
-            _i = next((k for k, _ln in enumerate(_ls) if "resolve_ledger() {" in _ln), None)
+            # ⛔ THE ANCHOR IS SPELLING-AGNOSTIC, LIKE THE SHIPPED READER (#15023 review
+            # round 15, P2 — MEASURED). A literal `"resolve_ledger() {"` search made this
+            # PRECONDITION red the suite on every semantics-free respelling — `resolve_ledger
+            # () {`, `resolve_ledger(){`, `function resolve_ledger {` — while `_fn_opener`
+            # two columns up documents those exact spellings as the false BLOCK this file
+            # closes. The row's own doctrine is "a false BLOCK on a semantics-free edit is
+            # unacceptable one level up", so the legacy emulation is located the same way
+            # the shipped one is and only its CLOSE rule stays pre-fix.
+            _i = next((k for k, _ln in enumerate(_ls)
+                       if _fn_opener("resolve_ledger").search(_ln)), None)
             if _i is None:
                 return None, "anchor"           # a respelled definition is not found at all
             _j = next((k for k in range(_i + 1, len(_ls))
@@ -3391,7 +5971,14 @@ class TestARedReadingStillFailsLoudly:
                        and len(_ls[k]) - len(_ls[k].lstrip()) == 2), None)
             if _j is None:
                 return None, "close"            # no `}` left at the two spaces it hard-codes
-            return text[_off[_i]:_off[_j] + len(_ls[_j])], "span"
+            # ⛔ THE SPAN ENDS ON THE BRACE, NOT ON THE LINE (#15023 review round 15, P2 —
+            # MEASURED). Returning the whole close LINE swallowed a trailing comment
+            # (`}  # end resolve_ledger`), which `_bash_fn_char_span` does not include — so
+            # the faithfulness precondition below failed on an INERT comment while the
+            # scan-level assertion in the same method passed. Both halves must be compared
+            # at the same edge.
+            _end_col = _ls[_j].index("}") + 1
+            return text[_off[_i]:_off[_j] + _end_col], "span"
 
         _pristine_fn = _resolve_ledger_fn_text(script)
         _pristine_legacy, _pristine_how = _legacy_two_space_span(script)
@@ -3731,7 +6318,7 @@ class TestARedReadingStillFailsLoudly:
         def _line_anchored_depth_span(ls: list[str]):
             """The PRE-FIX arm rule, evaluated in-row: openers/closers at LINE START only."""
             _head = next(i for i, ln in enumerate(ls)
-                         if ln.strip().startswith(_GREEN_ARM_GUARD))
+                         if _is_green_arm_guard(ln))
             _d, _got = 0, None
             for _j in range(_head + 1, len(ls)):
                 _st = ls[_j].strip()
@@ -3946,6 +6533,508 @@ class TestARedReadingStillFailsLoudly:
         assert m2c_neg == [], (
             f"`resolve2` was read as a resolve entry point — over-match: {m2c_neg!r}")
 
+        # ---- (m2d) a REDIRECTION between the path and the verb is NOT an argument ------
+        # ⛔ MEASURED AT `c5f70841a7c64` (#15023 review, P1): `2>/dev/null` leaves argv
+        # unchanged, but the token class excluded `>`/`<`, so the capture took `2` as "the
+        # FIRST argument after the script path" and every row below read GREEN on the real
+        # step while a recording stub at `.github/scripts/auto-file-issue.sh` printed
+        # `resolve --title x`. MEASURED now: each row is seen, so the fix is graded from the
+        # direction that matters — a revert to the unskipped capture greens all four.
+        for redirected in (
+            f"{_B} 2>/dev/null resolve --title x",
+            f"{_B} </dev/null resolve --title x",
+            f"{_B} 2>>/tmp/l resolve --title x",
+            f"{_B} 2>&1 resolve --title x",
+            'v=resolve; ' + f'{_B} 2>/dev/null "$v" --title x',
+        ):
+            _, m2d_outside = _ledger_resolve_scan(script + "\n" + redirected + "\n")
+            assert m2d_outside, (
+                "a redirection between the script path and the verb hid a live red-arm "
+                "resolve — a redirection is not an argument, so argv is unchanged and "
+                f"bash reaches the ledger: {redirected!r}. Got: {m2d_outside!r}")
+        # …and skipping the redirection does NOT make the SAFE arm an entry point: the
+        # dispatcher's `file` verb is still `file`, and a redirection target named after the
+        # verb is still not the verb.
+        for m2d_safe in (
+            f"{_B} 2>/dev/null file --title x",
+            f'{_B} 2>/dev/null file --title "resolve the drift"',
+            f"{_B} >/tmp/x 2>&1 file --title x",
+        ):
+            _, m2d_safe_out = _ledger_resolve_scan(script + "\n" + m2d_safe + "\n")
+            assert m2d_safe_out == [], (
+                "the redirection skip turned the dispatcher's SAFE `file` arm into an "
+                f"entry point — a false BLOCK: {m2d_safe!r}. Got: {m2d_safe_out!r}")
+
+        # ---- (m2e) the redirection can be ATTACHED to the path, and the printf format is
+        #           a TEMPLATE (#15023 review round 11, P1 — BOTH MEASURED at `b907148`).
+        # The first cut of the redirection skip required `\s+` after `.sh`, so an operator
+        # with NO space — legal, and the same argv — produced no match at all and the verb
+        # was invisible (`…auto-file-issue.sh</dev/null resolve`: pin GREEN, recording stub
+        # received `resolve --title t`). The printf model took "the operand" whenever the
+        # format carried a directive and DELETED the literal text around it, so
+        # `$(printf 'res%s' olve)` — bash emits exactly `resolve` — read GREEN.
+        for m2e_seen in (
+            f"{_B}</dev/null resolve --title t",
+            f"{_B}>/dev/null resolve --title t",
+            f"{_B}>>/tmp/l resolve --title t",
+            # ⛔ NOT `{_B}2>/dev/null …`: `…auto-file-issue.sh2` is a DIFFERENT command word
+            # to bash (the `2` attaches to the path, not to the operator), so the substrate
+            # is never called — it is not a redirection-attached-to-the-path shape at all and
+            # would grade nothing.
+            'bash .github/scripts/auto-file-issue.sh $(printf \'res%s\' olve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%s%s\' re solve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(printf \'re%s\' solve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(printf \'resolve%s\' \'\') --title x',
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%s \\n\' resolve) --title x',
+        ):
+            _, m2e_out = _ledger_resolve_scan(script + "\n" + m2e_seen + "\n")
+            assert m2e_out, (
+                "an ATTACHED redirection or a TEMPLATE printf format hid a live red-arm "
+                "resolve: bash hands the substrate `resolve` as `$1` (recording stub), so "
+                f"the pin certifying GREEN is the #2140 false PASS: {m2e_seen!r}. "
+                f"Got: {m2e_out!r}")
+
+        # …and the same two fixes do NOT over-block. Each of these hands the substrate a
+        # first word that is NOT `resolve`, MEASURED with the recording stub:
+        #   * `$(printf 'hello %s' resolve)` emits `hello resolve`, and the UNQUOTED
+        #     substitution is WORD-SPLIT, so `$1` is `hello` — reding it was a false BLOCK,
+        #     and it is no longer claimed as an over-block in `_expand_bindings`;
+        #   * `"$resolve"` is an UNRESOLVED reference (bash passes the empty string, or
+        #     aborts under `set -u`) — the class the needle's own docstring says "matches
+        #     nothing", which `lstrip("$")` contradicted by turning the variable that is
+        #     named after the verb INTO the verb.
+        for m2e_safe in (
+            'bash .github/scripts/auto-file-issue.sh $(printf \'hello %s\' resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%s\' "hello world") --title x',
+            'bash .github/scripts/auto-file-issue.sh "$resolve" --title x',
+            'bash .github/scripts/auto-file-issue.sh $$resolve --title x',
+            # …and a PRECISION or `%c` takes a PREFIX, so these resolve nothing and are
+            # correct GREENs (#15023 review round 12, P2 — MEASURED: bash passes `res`, `r`).
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%.3s\' resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%c\' resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%.1s\' resolve) --title x',
+            f"{_B}</dev/null file --title x",
+        ):
+            _, m2e_safe_out = _ledger_resolve_scan(script + "\n" + m2e_safe + "\n")
+            assert m2e_safe_out == [], (
+                "a line bash does NOT resolve on was read as a red-arm resolve — a false "
+                f"BLOCK: {m2e_safe!r}. Got: {m2e_safe_out!r}")
+
+        # ---- (m2g) a command that REDIRECTS ITS OWN STDOUT contributes no word ----------
+        # ⛔ MEASURED AT `69721ca8cd59` (#15023 review round 16, P1): `_first_word_of`
+        # skipped a redirection only when the redirect WAS the emitted word, so a redirect in
+        # the ARGUMENT position went unseen and its other argument was folded into the verb
+        # position — while bash, whose substitution captured NOTHING from that command, passed
+        # the LATER command's word. Every row below read GREEN on the real pin; a recording
+        # stub at `.github/scripts/auto-file-issue.sh` received `ARG1=[resolve]` under each.
+        #
+        # The `>&2` member is the ordinary "diagnose to stderr, then do the thing" idiom, i.e.
+        # reachable by an ORDINARY edit rather than a deliberately constructed spelling, which
+        # is the line this file draws between closing and declaring a false PASS.
+        for m2g_seen in (
+            f'{_B} "$(echo hi >/dev/null; echo resolve)" --title t',
+            f'{_B} "$(echo found >&2; echo resolve)" --title t',
+            f'{_B} "$(printf hi >/dev/null; echo resolve)" --title t',
+            f'{_B} "$(echo hi >>/tmp/m2g.log; echo resolve)" --title t',
+            f'{_B} "$(echo hi &>/dev/null; echo resolve)" --title t',
+            f'{_B} "$(echo -n hi >/dev/null; echo resolve)" --title t',
+            # UNQUOTED too: the fold is not a quoted-only path.
+            f'{_B} $(echo hi >/dev/null; echo resolve) --title t',
+            # ⛔ `N>&M` IS ONE OPERATOR, SO THE TEAR ACROSS IT WAS A SECOND ROOT (#15023 review
+            # round 16, P1 — MEASURED at `11e86348`). Only `&>` was spared the `&` split, so
+            # `echo hi 2>&1 >/dev/null` became `echo hi 2>` + `1 >/dev/null`: the FIRST
+            # fragment reports fd 2 (not a diversion), its `hi` was prepended, and bash — which
+            # sends stdout to /dev/null after the dup — handed the substrate `resolve` from the
+            # NEXT command. Five shapes, each GREEN on the pin while the recording stub
+            # received `ARG1=[resolve]`.
+            f'{_B} "$(echo hi 2>&1 >/dev/null; echo resolve)" --title t',
+            f'{_B} $(printf hi 2>&1 >/dev/null; echo resolve) --title t',
+            f'{_B} $(echo hi 2>&1 >>/tmp/m2g.log; echo resolve) --title t',
+            f'{_B} $(echo hi 3>&1 >/dev/null; echo resolve) --title t',
+            f'{_B} $(echo hi >/dev/null 2>&1; echo resolve) --title t',
+        ):
+            _, m2g_out = _ledger_resolve_scan(script + "\n" + m2g_seen + "\n")
+            assert m2g_out, (
+                "a side-effect command that REDIRECTS ITS OWN STDOUT was folded into the verb "
+                "position, hiding the later command's live red-arm resolve — bash captures "
+                f"nothing from it and passes `resolve` to the substrate: {m2g_seen!r}. "
+                f"Got: {m2g_out!r}")
+
+        # …and the row DISCRIMINATES in the direction that matters: the word the pre-fix fold
+        # PREPENDED is still the emitter's own argument, and reverting the diversion predicate
+        # re-greens every row above rather than failing elsewhere. ⛔ MEASURED BY REVERTING,
+        # NOT BY ASSERTING A HELPER'S CURRENT ANSWER (#15023 review round 16, P1): the check
+        # asserts the pre-fix behaviour by disabling the predicate in place and observing the
+        # rows flip, because `_emitted_word` applies the same predicate — asserting that it
+        # still answers `hi` would pin the MUTANT, and would break the moment the single-command
+        # path was hardened (which it is, one assertion below).
+        assert _split_args(_EMITTER_RE.match("echo hi >/dev/null").group("args"))[0] == "hi", (
+            "this row grades nothing unless the emitter's argument list still carries the "
+            "swallowed word — it is the word the pre-fix fold prepended")
+        _real_diversion = globals()["_stdout_redirected"]
+        try:
+            globals()["_stdout_redirected"] = lambda _c: False
+            _reverted = [
+                _ledger_resolve_scan(script + "\n" + _row + "\n")[1]
+                for _row in (
+                    f'{_B} "$(echo hi >/dev/null; echo resolve)" --title t',
+                    f'{_B} "$(echo found >&2; echo resolve)" --title t',
+                    f'{_B} "$(echo hi &>/dev/null; echo resolve)" --title t',
+                )
+            ]
+        finally:
+            globals()["_stdout_redirected"] = _real_diversion
+        assert not any(_reverted), (
+            "with the diversion predicate disabled these rows must read GREEN — otherwise they "
+            "are passing for an unrelated reason and would not catch a revert: "
+            f"{_reverted!r}")
+        assert _stdout_redirected("echo hi >/dev/null") is True
+        assert _stdout_redirected("echo found >&2") is True
+        assert _stdout_redirected("echo hi &>/dev/null") is True
+
+        # ⛔ THE TWO READERS MUST AGREE ON WHAT A SEPARATOR IS (#15023 review round 16, P1 —
+        # MEASURED). Fixing the `&` tear alone turned `$(echo resolve 2>&1)` GREEN — a NEW
+        # false PASS, because that row only read `resolve` through the torn fragment — so the
+        # fix is the PAIR: the splitter keeps `N>&M` whole, and the single-command reader stops
+        # calling its `&` a separator. Asserting both here is what makes a revert of either
+        # one visible, since each silently re-greens a row in the block above.
+        assert _split_commands("echo hi 2>&1 >/dev/null") == ["echo hi 2>&1 >/dev/null"], (
+            "`N>&M` was torn at its `&`, so the fragment before the tear reports fd 2 and the "
+            "stdout discard in the same command is never seen")
+        assert _body_is_single_command("echo resolve 2>&1") is True, (
+            "`2>&1` is a redirection, not a command separator — treating it as one routes a "
+            "single command through the multi-command walk, which is what re-greened "
+            "`$(echo resolve 2>&1)` once the splitter stopped tearing it")
+        assert _body_is_single_command("a && b") is False
+        assert _body_is_single_command("a & b") is False
+
+        # ⛔ AND IT MUST NOT OVER-REACH (#15023 review round 16 — MEASURED): only fd 1 leaves
+        # the pipe. `2>`/`3>` leave stdout IN it, so folding their command is CORRECT and
+        # skipping it would manufacture a false BLOCK on a shape bash really resolves
+        # (`$(echo resolve 2>/dev/null)` — stub: `ARG1=[resolve]`). A `>` inside quotes is
+        # text, not an operator.
+        #
+        # ⛔ AND THE OPERATOR IS TWO CHARACTERS, NOT ONE (#15023 review round 18, P1 —
+        # MEASURED). Advancing by one put the scan on the operator's SECOND `>`, where the
+        # preceding character is `>` rather than a digit, so `2>>/dev/null` looked like a
+        # BARE redirect and returned True while bash keeps stdout in the pipe. `2>>` is the
+        # ordinary "append stderr to a log" idiom. The mirror error sat next door: `>&1`
+        # duplicates fd 1 ONTO ITSELF, which is a no-op, so `>&1` must NOT divert — only
+        # `>&2` / `>&3` / `>&-` do, and that is decided from the TARGET, not from the `>`.
+        #
+        # ⛔ LEADING ZEROS ARE fd 1 (#15023 review round 17, P2 — MEASURED): `01>` and `001>`
+        # name descriptor 1; `00>` is fd 0 and `10>` is fd 10. The zeros are STRIPPED rather
+        # than the run matched to a literal `"1"`.
+        #
+        # Every row below was diffed against bash by running the command and testing whether
+        # stdout was CAPTURED — a 30-operator matrix, 0 disagreements at this head.
+        for m2g_fd in ("echo resolve 2>/dev/null", "echo resolve 3>/dev/null",
+                       "echo resolve 2>>/dev/null", "echo resolve 0>>/dev/null",
+                       "echo resolve 10>>/dev/null", "echo resolve 2>&1",
+                       "echo resolve >&1", "echo resolve 1>&1", "echo resolve 01>&1",
+                       "echo resolve 0>/dev/null", "echo resolve 00>/dev/null",
+                       "echo resolve 10>/dev/null", "echo resolve 3>&1",
+                       "echo resolve <>/dev/null", "echo resolve {fd}>/dev/null",
+                       "echo 'a > b'"):
+            assert _stdout_redirected(m2g_fd) is False, (
+                f"{m2g_fd!r} names a descriptor OTHER than fd 1 (or is not an operator at "
+                "all): stdout still reaches the substitution, so skipping it would be a "
+                "false BLOCK")
+        for m2g_fd_leaves in ("echo resolve >/dev/null", "echo resolve >>/dev/null",
+                              "echo resolve 1>/dev/null", "echo resolve 01>/dev/null",
+                              "echo resolve 001>/dev/null", "echo resolve >|/dev/null",
+                              "echo resolve &>/dev/null", "echo resolve &>>/dev/null",
+                              "echo resolve >&2", "echo resolve >&-"):
+            assert _stdout_redirected(m2g_fd_leaves) is True, (
+                f"{m2g_fd_leaves!r} sends fd 1 out of the substitution, so bash captures "
+                "nothing from it and folding its argument would be a false PASS")
+        for m2g_kept in (
+            f'{_B} "$(echo resolve 2>/dev/null)" --title t',
+            f'{_B} "$(echo resolve 3>/dev/null)" --title t',
+            f'{_B} "$(echo resolve 2>>/tmp/m2g.err)" --title t',
+            f'{_B} "$(echo resolve >&1)" --title t',
+            f'{_B} "$(echo resolve 2>&1)" --title t',
+        ):
+            _, m2g_kept_out = _ledger_resolve_scan(script + "\n" + m2g_kept + "\n")
+            assert m2g_kept_out, (
+                "stdout still reaches the substitution here, so bash passes `resolve` — "
+                f"GREEN would be a false PASS: {m2g_kept!r}. Got: {m2g_kept_out!r}")
+        # …and the mirror: when EVERY stream is discarded the substitution is empty, so this
+        # is a correct GREEN (stub: `ARG1=[]`) and must not be claimed as a red-arm resolve.
+        _, m2g_empty = _ledger_resolve_scan(
+            script + "\n" + f'{_B} "$(echo resolve >&2)" --title t' + "\n")
+        assert m2g_empty == [], (
+            "`$(echo resolve >&2)` captures nothing, so bash passes NO verb — a false "
+            f"BLOCK: {m2g_empty!r}")
+
+        # ⛔ AND THE FD TEST ITSELF WAS WRONG TWICE (#15023 review round 17, P1/P2 — MEASURED
+        # at `11e86348e688`). `_stdout_redirected` compared the digit run to a literal
+        # `("", "1")`, which is neither the shell's rule nor the one its own docstring
+        # stated, and it fired on operators that never touch fd 1 at all:
+        #
+        #   `$(echo resolve <>/dev/null; echo x)`      -> helper True  · bash stdout KEPT, `ARG1=[resolve]`
+        #   `$(echo resolve {fd}>/dev/null; echo x)`   -> helper True  · bash stdout KEPT, `ARG1=[resolve]`
+        #   `$(echo hi 01>/dev/null; echo resolve)`   -> helper False · bash stdout GONE, `ARG1=[resolve]`
+        #
+        # `<>` opens fd 0 for read/write; `{fd}>` allocates a RUN-TIME descriptor >= 10; and
+        # `01` IS descriptor 1. So the first two were REGRESSIONS against the parent (skipping
+        # the command folded a later word into the verb slot) and the third was the same
+        # false PASS the block exists to close, merely spelled with a leading zero.
+        #
+        # UNQUOTED on purpose: quoted, `"$(echo resolve <>/dev/null; echo x)"` is ONE word
+        # `resolve x`, which is NOT the verb — the unquoted form is the one bash word-splits
+        # into `resolve x …` and really resolves, so it is the one that can fail open.
+        for m2g_fdshape in (
+            f"{_B} $(echo resolve <>/dev/null; echo x) --title t",
+            f"{_B} $(echo resolve {{fd}}>/dev/null; echo x) --title t",
+            f"{_B} $(echo hi 01>/dev/null; echo resolve) --title t",
+            f"{_B} $(echo hi 001>/dev/null; echo resolve) --title t",
+            # ⛔ round 18's two members (#15023 review round 18, P1 — MEASURED): `2>>` and
+            # `>&1` both leave stdout IN the pipe, so the substitution really yields
+            # `resolve` and folding nothing certifies GREEN on a live red-arm resolve.
+            f"{_B} $(echo resolve 2>>/tmp/m2g.err) --title t",
+            f"{_B} $(echo resolve >&1) --title t",
+        ):
+            _, m2g_fd_out = _ledger_resolve_scan(script + "\n" + m2g_fdshape + "\n")
+            assert m2g_fd_out, (
+                "an fd spelling the shell treats as descriptor 1 (or as fd 0 / a run-time "
+                "fd) was mis-classified, hiding a live red-arm resolve — the recording stub "
+                f"receives `resolve` as `$1`: {m2g_fdshape!r}. Got: {m2g_fd_out!r}")
+        # …and the helper agrees with bash on which descriptor the operator names, in BOTH
+        # directions — this is the assertion that fails if the fd test regresses either way.
+        for m2g_cmd, m2g_want in (
+            ("echo resolve <>/dev/null", False),        # fd 0 read/write: stdout KEPT
+            ("echo resolve {fd}>/dev/null", False),     # run-time fd >= 10: stdout KEPT
+            ("echo resolve 01>/dev/null", True),        # `01` IS fd 1
+            ("echo resolve 001>/dev/null", True),
+            ("echo resolve 1>/dev/null", True),
+            ("echo resolve >/dev/null", True),
+            ("echo resolve 00>/dev/null", False),       # `00` is fd 0
+            ("echo resolve 10>/dev/null", False),
+            ("echo resolve 2>>/dev/null", False),        # `>>` is ONE operator, fd 2
+            ("echo resolve 10>>/dev/null", False),
+            ("echo resolve >>/dev/null", True),          # bare `>>` IS fd 1
+            ("echo resolve >&1", False),                 # fd 1 onto itself: a NO-OP
+            ("echo resolve 1>&1", False),
+            ("echo resolve 01>&1", False),
+            ("echo resolve >&2", True),                  # really diverts stdout
+            ("echo resolve >&-", True),                  # closes it
+        ):
+            assert _stdout_redirected(m2g_cmd) is m2g_want, (
+                f"`{m2g_cmd}`: stdout "
+                + ("leaves" if m2g_want else "stays in")
+                + f" the pipe to bash, so the helper must say {m2g_want}")
+
+        # ---- (m2h) a REDIRECTION is not an ARGUMENT, and not a PREFIX WORD --------------
+        # ⛔ MEASURED AT `4b36dd4e492c` (#15023 review round 18, P1): `_emitted_word` returned
+        # the REDIRECT as the emitted word (`_emitted_word("echo 2>/dev/null resolve") ->
+        # '2>/dev/null'`), so the fold put it in verb position and the live `resolve` behind it
+        # was never seen; a LEADING redirect (`2>/dev/null echo resolve`) reached no emitter at
+        # all and left the verb behind `$(`. Both are RED now. Each row's bash ground truth is
+        # a recording stub substituted for the substrate (`ARG1=[resolve]`).
+        for m2h_seen in (
+            f'{_B} $(echo 2>/dev/null resolve) --title x',
+            f'{_B} $(echo 2>&1 resolve) --title x',
+            f'{_B} $(printf 2>/dev/null %s resolve) --title x',
+            f'{_B} $(2>/dev/null echo resolve) --title x',
+            f'{_B} $(</dev/null echo resolve) --title x',
+        ):
+            _, m2h_out = _ledger_resolve_scan(script + "\n" + m2h_seen + "\n")
+            assert m2h_out, (
+                "a redirection token was folded as the emitted word, hiding the real verb — "
+                f"bash hands the substrate `resolve`: {m2h_seen!r}. Got: {m2h_out!r}")
+        # …and the two deciders the fix rests on, asserted directly so a revert is visible
+        # even if a row above happened to pass for a different reason.
+        assert _strip_redirect_tokens(["2>/dev/null", "resolve"]) == ["resolve"]
+        assert _strip_redirect_tokens(["resolve", ">", "/dev/null"]) == ["resolve"]
+        assert _strip_redirect_tokens(['">"', "resolve"]) == ['">"', "resolve"], (
+            "a QUOTED `>` is text, not an operator — dropping it would delete a real word")
+
+        # ⛔ THE OPERATOR SET IS BASH'S, AND A TARGET MAY BE SPACED (#15023 review round 19,
+        # P1 — MEASURED at `d1386116`). `>|` (the noclobber override) and `{fd}>` were outside
+        # the alternation, so the capture never started (`>| /dev/null`) or started on the fd
+        # form (`{fd}>` was read AS the verb); and the leading-redirect rule required a GLUED
+        # target, so `< /dev/null echo resolve` left the FILENAME in command position. All RED
+        # now, each with the substrate receiving `resolve` under a recording stub.
+        for m2h_op in (
+            f'{_B} >| /dev/null resolve --title t',
+            f'{_B} {{fd}}>/dev/null resolve --title t',
+            f'{_B} $(< /dev/null echo resolve) --title t',
+            f'{_B} $(2> /dev/null echo resolve) --title t',
+            f'{_B} $(2>& 1 echo resolve) --title t',
+            f'{_B} $(2> /dev/null printf %s resolve) --title t',
+        ):
+            _, m2h_op_out = _ledger_resolve_scan(script + "\n" + m2h_op + "\n")
+            assert m2h_op_out, (
+                "a redirect operator Bash accepts, or a SPACED redirect target, let a live "
+                f"red-arm resolve through: {m2h_op!r}. Got: {m2h_op_out!r}")
+        # ⛔ …AND THE LEADING-REDIRECT RULE MUST NOT MANUFACTURE A FALSE BLOCK (#15023 review
+        # round 19, P2/B — MEASURED, a REGRESSION the round-18 rule introduced): stripping the
+        # redirect BEFORE the diversion predicate erased an fd-1 redirect from the text and
+        # folded `$(>/dev/null echo resolve)` to `resolve`, while bash captures NOTHING.
+        for m2h_safe in (
+            f'{_B} $(>/dev/null echo resolve) --title t',
+            f'{_B} $(1>/dev/null echo resolve) --title t',
+            f'{_B} $(&>/dev/null echo resolve) --title t',
+            f'{_B} $(>>/dev/null echo resolve) --title t',
+        ):
+            _, m2h_safe_out = _ledger_resolve_scan(script + "\n" + m2h_safe + "\n")
+            assert m2h_safe_out == [], (
+                "the leading-redirect strip swallowed an fd-1 redirect, so a line bash does "
+                f"NOT resolve on read RED — a false BLOCK: {m2h_safe!r}. Got: {m2h_safe_out!r}")
+
+        # ⛔ A `*` WIDTH CONSUMES AN OPERAND (#15023 review round 18, P3 — MEASURED): the
+        # template walker ignored it and folded `printf %*s 7 resolve` to `7sresolves`, while
+        # bash prints `resolve` and hands it over (stub: `ARG1=[resolve]`).
+        assert _printf_template("%*s", ["7", "resolve"]) == "resolve"
+        assert _printf_template("%.*s", ["3", "resolve"]) == "res"
+        _, m2h_star = _ledger_resolve_scan(
+            script + "\n" + f'{_B} "$(printf %*s 7 resolve)" --title x' + "\n")
+        assert m2h_star, "a `*` width hid a live red-arm resolve — bash passes `resolve`"
+
+        # ⛔ THE PREFIX WORD IS MATCHED BY BASE NAME AND ITS `--` IS CONSUMED (#15023 review
+        # round 18, P3 — MEASURED): `$(/usr/bin/env echo resolve)` and
+        # `$(env -- echo resolve)` read GREEN while bash passed `resolve`, and the docstring
+        # advertises `$(/bin/echo resolve)` as decidable. ⛔ AND `echo -- resolve` MUST STAY
+        # GREEN — `--` there is the EMITTER's argument, which prints as `-- resolve`.
+        for m2h_pre in (
+            f'{_B} $(/usr/bin/env echo resolve) --title x',
+            f'{_B} $(env -- echo resolve) --title x',
+        ):
+            _, m2h_pre_out = _ledger_resolve_scan(script + "\n" + m2h_pre + "\n")
+            assert m2h_pre_out, (
+                f"a qualified/`--` prefix hid a live red-arm resolve: {m2h_pre!r}")
+        _, m2h_dash = _ledger_resolve_scan(
+            script + "\n" + f'{_B} $(echo -- resolve) --title x' + "\n")
+        assert m2h_dash == [], (
+            "`echo -- resolve` prints `-- resolve`, so `$1` is `--` — a false BLOCK: "
+            f"{m2h_dash!r}")
+
+        # ---- (m2f) a RESPELled CALL to a resolving helper is still a call -----------------
+        # ⛔ THE HELPER NAME WAS SEARCHED ON THE RAW LINE (#15023 review round 11, P1 —
+        # MEASURED). A backslash is removed before bash's command lookup, so
+        # `hoist_probe` spelled `hoist_prob\e` calls the helper; the definition's span was
+        # correctly inert, but the CALL was invisible and the pin read GREEN while the
+        # recording stub received `resolve --title t`. The verb needle was explicitly fixed
+        # for this spelling class (#15022 cycle 12) and the helper needle re-introduced it,
+        # so the name is now searched on the SAME flattened line the verb is.
+        for m2f in (
+            'hoist_probe() {\n  bash .github/scripts/auto-file-issue.sh resolve --title t\n}\n'
+            'hoist_prob\\e "$drift_title" "RED-ARM"',
+            'hoist_probe() {\n  bash .github/scripts/auto-file-issue.sh resolve --title t\n}\n'
+            'hoist_"probe" "$drift_title" "RED-ARM"',
+            # ⛔ AND THE `$'…'` SPELLING (#15023 review round 14, P1 — MEASURED). The first
+            # cut of THIS row's fix stripped quotes and backslashes but did not decode
+            # ANSI-C, so it built `hoist_prox65` from `hoist_prob$'\x65'` — GREEN while the
+            # stub received `resolve --title t`. Both readers now go through `_flatten`.
+            'hoist_probe() {\n  bash .github/scripts/auto-file-issue.sh resolve --title t\n}\n'
+            'hoist_prob$\'\\x65\' "$drift_title" "RED-ARM"',
+        ):
+            _, m2f_out = _ledger_resolve_scan(script + "\n" + m2f + "\n")
+            assert m2f_out, (
+                "a resolving helper was CALLED through a respelled name and went ungraded "
+                "— bash resolves the backslash/quotes out before the command lookup, so "
+                f"the red arm really resolves the ledger: {m2f!r}. Got: {m2f_out!r}")
+
+        # ---- (m2h) an UNFOLDED SUBSTITUTION in the verb slot is skipped, and the two
+        #           operator spellings that were missing (#15023 review round 17, P1).
+        # ⛔ MEASURED at `bbb81346c3a9` with a recording stub at
+        # `.github/scripts/auto-file-issue.sh`: the pin read GREEN on every row below while
+        # bash handed the substrate `resolve` as `$1`. The capture stopped at the
+        # substitution's own `(` and took the fragment `$` as "the FIRST argument after the
+        # path" — and `$` is the one token that can never equal `resolve`, so the class failed
+        # OPEN rather than closed. An unquoted empty substitution contributes no word, which
+        # is why the fix skips the span instead of failing closed on it — and why the QUOTED
+        # spelling (which does contribute one empty word) is the DECLARED over-block below.
+        for m2h in (
+            f'{_B} $(echo -n) resolve --title t',
+            f'{_B} $(echo) resolve --title t',
+            f'{_B} $(printf) resolve --title t',
+            f"{_B} $(printf '%s' '') resolve --title t",
+            f'{_B} $(true) resolve --title t',
+            f'{_B} $(:) resolve --title t',
+            f'{_B} >|/tmp/f resolve --title t',
+            f'{_B} {{v}}>/tmp/f resolve --title t',
+            # one level of NESTING, which `[^)]*` could not read (it backtracked to the
+            # pre-fix fragment-`$` capture and read GREEN — MEASURED, review round 17)
+            f'{_B} $(echo $(echo -n)) resolve --title t',
+            f'{_B} $(echo "$(true)") resolve --title t',
+            f'{_B} $(printf %s "$(echo -n)") resolve --title t',
+        ):
+            _, m2h_out = _ledger_resolve_scan(script + "\n" + m2h + "\n")
+            assert m2h_out, (
+                "a verb after an unfolded substitution (or after the noclobber/`{v}` "
+                "redirection spellings) went ungraded — bash word-splits the empty "
+                f"substitution away and really resolves: {m2h!r}. Got: {m2h_out!r}")
+        # …and skipping it does NOT make a SAFE arm an entry point: the next word is still
+        # the verb, and an undecidable body's OUTPUT is still not read (the declared residual).
+        for m2h_safe in (
+            f'{_B} $(echo -n) file --title x',
+            f'{_B} $(echo -n) file --title "resolve the drift"',
+            f'{_B} >|/tmp/f file --title x',
+            f'{_B} {{v}}>/tmp/f file --title x',
+            f"{_B} '$(printf -v v %s resolve)' --title x",
+            f'{_B} $(cat /tmp/verb) --title x',
+            # ⛔ ARITHMETIC EXPANSION ALWAYS EMITS A NUMBER, so the verb is NOT `resolve`
+            # (stub: `[1]` / `[3]`) and GREEN is the correct verdict — the first cut of the
+            # skip arm read RED here, a false BLOCK on ordinary shell (#15023 review round 17,
+            # cycle 2 — MEASURED). The `(?!\()` guard is what keeps the arm off `$((`.
+            f'{_B} $((1)) resolve --title t',
+            f'{_B} $((1+2)) resolve --title t',
+        ):
+            _, m2h_safe_out = _ledger_resolve_scan(script + "\n" + m2h_safe + "\n")
+            assert m2h_safe_out == [], (
+                "skipping an unfolded substitution turned a call whose verb is NOT "
+                f"`resolve` into an entry point — a false BLOCK: {m2h_safe!r}. "
+                f"Got: {m2h_safe_out!r}")
+
+        # ---- (m2h-declared) the THREE shapes the skip cannot see, and the ONE over-block
+        #           it creates — graded as DECLARED, not silently left either way.
+        # Each row below was MEASURED against a recording stub. The three GREENs are the OPEN
+        # SHAPES declared in the comment above `_SUBSTRATE_CALL_RE`: a `)` inside quoted text
+        # (the quote is gone by the time the regex runs) and composition inside one word. The
+        # RED is the over-block: a QUOTED empty substitution hands bash an empty `$1`, so the
+        # pin over-blocks the safe direction — the file accepts that direction only when
+        # stated, which is what this row does.
+        for m2h_declared_green in (
+            f"{_B} $(true 'x)') --title t",
+            f"{_B} $(printf '%s' ')x' >/dev/null) --title t",
+            f'{_B} $(true \\)) --title t',
+            f'{_B} $(echo $(echo $(echo -n))) resolve --title t',
+            f'{_B} re$(echo -n)solve --title t',
+            f'{_B} {{resolve,}} --title t',
+            # ⛔ PATHNAME (GLOB) EXPANSION OF THE PATH WORD (#15023 review round 22, P2/A —
+            # MEASURED): bash expands each of these to `auto-file-issue.sh` and the substrate
+            # really receives `resolve` (recording stub `ARGV: [resolve] [--title] [t]`),
+            # while this lexical reader matches no call at all. Graded GREEN as DECLARED — the
+            # same class as `{resolve,}` one row up, and it needs the DIRECTORY's contents.
+            'bash .github/scripts/auto-file-issue.s? resolve --title t',
+            'bash .github/scripts/auto-file-issue.[s]h resolve --title t',
+            'bash .github/scripts/auto-file-issue.?h resolve --title t',
+        ):
+            _, m2h_declared_out = _ledger_resolve_scan(
+                script + "\n" + m2h_declared_green + "\n")
+            assert m2h_declared_out == [], (
+                "a DECLARED gap started being caught (or stopped being GREEN for an "
+                "unrelated reason) — the declaration above names this shape: "
+                f"{m2h_declared_green!r}. Got: {m2h_declared_out!r}")
+        # …and the OTHER direction: every one of these hands bash a `$1` that is NOT
+        # `resolve` (stub output is quoted beside each), so GREEN would be correct and the
+        # pin reads RED. Graded so a quote-aware fix flips the rows and the prose together.
+        for m2h_overblock, m2h_stub in (
+            (f'{_B} "$(echo -n)" resolve --title t', "ARGV: [] [resolve]"),
+            (f'{_B} "$(true)" resolve --title t', "ARGV: [] [resolve]"),
+            (f"{_B} '$(echo -n)' resolve --title t", "ARGV: [$(echo -n)] [resolve]"),
+            (f"{_B} '$(true)' resolve --title t", "ARGV: [$(true)] [resolve]"),
+            (f'{_B} $(cat f) resolve --title t', "ARGV: [<file body>] [resolve]"),
+        ):
+            _, m2h_ob_out = _ledger_resolve_scan(script + "\n" + m2h_overblock + "\n")
+            assert m2h_ob_out, (
+                "a DECLARED over-block is gone — bash's `$1` is not `resolve` here (stub: "
+                f"{m2h_stub}), so GREEN is the correct verdict and this row documents that "
+                "the pin takes RED instead; if the skip learns the quote, rewrite the "
+                f"declaration above with it. {m2h_overblock!r} → {m2h_ob_out!r}")
+
         # ---- (m3) the RED arm's own `file` call is NOT an entry point ----------------
         # The needle's verb must be the FIRST argument. A `.*?resolve` shape matched
         # `bash …/auto-file-issue.sh file --title "resolve the drift" …`, so a legitimate
@@ -3990,6 +7079,35 @@ class TestARedReadingStillFailsLoudly:
             "a helper call split by an empty quote pair (`resolve_\"ledger\"`) went "
             f"ungraded — bash runs `resolve_ledger`. Got: {m3b_split!r}")
 
+        # ---- (m3c) `_RESOLVE_HELPER_RE` IS GRADED — the SOURCED-LIBRARY route ----------
+        # ⛔ IT WAS UNGRADED (#15023 review round 22, P3/B — MEASURED): neutering the regex
+        # left the whole suite green, because `resolver_names` — built from the step's OWN
+        # `resolve_ledger() { … }` definition — masks it on every row above. The regex is the
+        # only arm that catches the helper when the step does NOT define it: the substrate
+        # supports library-only sourcing (`AUTO_FILE_LIB_ONLY=1 source .github/scripts/
+        # auto-file-issue.sh`), which brings `resolve_ledger` in WITHOUT a definition in the
+        # step text. So the row strips the definition, writes a call on the RED arm, and
+        # requires it to be counted. Restoring the neutered regex greens THIS row.
+        _def_start_, _def_end_ = _bash_fn_char_span(script, "resolve_ledger")
+        _sourced_ = script[:_def_start_] + script[_def_end_:]
+        assert "resolve_ledger() {" not in _sourced_, (
+            "the crafted input still carries the helper's own definition, so this row would "
+            "grade `resolver_names` instead of `_RESOLVE_HELPER_RE` — it would be vacuous")
+        _, _sourced_out = _ledger_resolve_scan(
+            _sourced_ + '\nresolve_ledger "t" "w"\n')
+        assert _sourced_out, (
+            "a `resolve_ledger` call went ungraded once the step no longer DEFINES it — that "
+            "is exactly the library-sourced route `_RESOLVE_HELPER_RE` exists for, and with "
+            f"the regex neutered it reads GREEN: {_sourced_out!r}")
+        # …and the regex is the ARM that did it, asserted directly so the row cannot pass by
+        # some other route: the normalised helper call must be a ledger resolve with NO env
+        # (so `resolver_names` cannot have contributed it), and a labelled MENTION must not.
+        assert _is_ledger_resolve('resolve_ledger "t" "w"'), (
+            "`_is_ledger_resolve` does not see a bare `resolve_ledger` call — the sourced-"
+            "library route has no arm at all, which is the fail-open direction")
+        assert not _is_ledger_resolve('echo "resolve_ledger: no ledger on a red reading"'), (
+            "a labelled MENTION of the helper is read as a call — a false BLOCK")
+
         # ---- (m4) a word SPLIT across a `\` continuation is the same word ----------------
         # Bash DELETES the backslash-newline pair, so `resolve_\` newline `ledger` RUNS
         # `resolve_ledger` and `res\` newline `olve` passes the verb `resolve` to the
@@ -4021,6 +7139,347 @@ class TestARedReadingStillFailsLoudly:
         assert m4c_outside, (
             "the step's OWN wrapped substrate spelling is no longer read as a resolve "
             f"entry point — the joiner over-corrected. Got: {m4c_outside!r}")
+
+        # ---- (v) a VERB or PATH held in a VARIABLE / a `$(echo …)` verb -----------------
+        # #15022 closed every spelling written with LITERAL characters and declared what was
+        # left at `_is_ledger_resolve`: *"a verb built by COMMAND SUBSTITUTION (`$(echo
+        # resolve)`) and a verb or path held in a VARIABLE need dataflow analysis, which is
+        # #15023's scope"*. The gap was LIVE, not theoretical — MEASURED on BOTH bases this
+        # branch has had: at `origin/main` the first row below left the whole pin GREEN
+        # (**40 passed**), and on this branch's own library-route cut it was STILL GREEN
+        # (**52 passed**), while bash really resolved the ledger on the reading that says the
+        # drift is real. Two independent residual classes lived in the same docstring; row
+        # (s) closes the library routes and this row closes the dataflow half.
+        #
+        # ⛔ THE NAMES ARE CHOSEN NOT TO COLLIDE WITH THE ARTIFACT (#15022 review cycle 11,
+        # P2 — the `bookkeep` lesson). A binding this row invents could already exist in the
+        # step, and the crafted input would then grade a shape it does not describe.
+        for _n in ("verb_probe", "path_probe", "chain_probe", "link_probe",
+                   "helper_probe", "benign_probe", "prose_probe", "route_probe",
+                   "cmd_probe"):
+            assert not re.search(rf"\b{_n}\b", script), (
+                f"the crafted variable name {_n!r} already occurs in the step — the input "
+                "this row grades would not be the shape it claims")
+        for var_mutant in (
+            # the verb bound on an EARLIER line — the shape an ordinary edit produces
+            'verb_probe=resolve\n'
+            'bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x --why y',
+            # …and on the SAME line, the other half of the same class
+            'verb_probe=resolve; '
+            'bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x --why y',
+            # a CHAIN of two links, so a depth-1 expansion is not enough
+            'link_probe=resolve\nchain_probe="$link_probe"\n'
+            'bash .github/scripts/auto-file-issue.sh "$chain_probe" --title x --why y',
+            # the braced reference form
+            'verb_probe=resolve\n'
+            'bash .github/scripts/auto-file-issue.sh "${verb_probe}" --title x --why y',
+            # the PATH in a variable — the other half of #15022's residual wording
+            'path_probe=.github/scripts/auto-file-issue.sh\n'
+            'bash "$path_probe" resolve --title x --why y',
+            # the HELPER name in a variable
+            'helper_probe=resolve_; helper_probe+="ledger"; "$helper_probe" "t" "w"',
+            # the verb produced by the one DECIDABLE substitution shape
+            'bash .github/scripts/auto-file-issue.sh $(echo resolve) --title x --why y',
+            # ⛔ THE FOLD MUST REACH A SUBSTITUTION THAT ARRIVES THROUGH A BINDING
+            # (#15023 review, P2 — MEASURED). The fold used to run once, before the variable
+            # pass, so this shape read GREEN even though both classes it joins were called
+            # closed. And the value used to be truncated at whitespace, so `v` bound
+            # `$(echo` and `v=" resolve"` bound the EMPTY string.
+            'verb_probe=$(echo resolve)\n'
+            'bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x --why y',
+            'verb_probe=" resolve"\n'
+            'bash .github/scripts/auto-file-issue.sh $verb_probe --title x --why y',
+            # ⛔ PARAMETER-EXPANSION DEFAULTS are decidable from the text, not interpreter
+            # work, so leaving them GREEN while the docstring said "closed" was an
+            # over-claim (#15023 review, P2 — MEASURED).
+            'bash .github/scripts/auto-file-issue.sh "${verb_probe:-resolve}" --title x',
+            'bash .github/scripts/auto-file-issue.sh "${verb_probe:=resolve}" --title x',
+            # ⛔ `${NAME:=word}` AT ASSIGNMENT POSITION, NOT ONLY AT THE CALL SITE (#15023
+            # review cycle 4, P2 — MEASURED). POSIX assigns there, so a LATER `"$NAME"`
+            # carries the verb: `bash -c 'resolve(){ echo HIT; }; : "${v:=resolve}"; "$v"'`
+            # prints HIT. `_subst_default` returned the default and dropped the assignment,
+            # so this row read GREEN end-to-end (`_ledger_resolve_scan` → `outside == []`)
+            # while the substrate really resolved the ledger.
+            ': "${verb_probe:=resolve}"; '
+            'bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x --why y',
+            # ⛔ THE BARE `=` IS THE SAME CLASS AND ASSIGNS TOO (#15023 review cycle 5, P2 —
+            # MEASURED). `${parameter=word}` assigns when the parameter is UNSET, so
+            # `bash -ec ': "${v=resolve}"; auto-file-issue.sh "$v" --title x'` hands the
+            # substrate `resolve --title x` — a recording stub on PATH says so, and `bash
+            # -ec` with `-u` confirms the parameter really is set afterwards. Closing the
+            # `:=` spelling of "this expansion assigns" left this one GREEN, one operator
+            # away, so the class was closed for one spelling and open for its twin.
+            # `:-` stays out on purpose: bash does not assign there (stub receives an empty
+            # `$1`), and folding it would be a NEW false block.
+            ': "${verb_probe=resolve}"; '
+            'bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x --why y',
+            # ⛔ THE ALTERNATE AND MESSAGE OPERATORS (#15023 review cycle 5, P2 — MEASURED).
+            # `${parameter+word}` expands to `word` when the parameter is SET (empty counts),
+            # `${parameter:+word}` when it is set and NON-NULL, and `${parameter:?word}` to
+            # the VALUE (the message is only used when it aborts). All three carry the verb
+            # into `$1` while `_PARAM_DEFAULT_RE`'s `(:?[-=])` class matched none of them.
+            'verb_probe=; '
+            'bash .github/scripts/auto-file-issue.sh "${verb_probe+resolve}" --title x --why y',
+            'verb_probe=1; '
+            'bash .github/scripts/auto-file-issue.sh "${verb_probe:+resolve}" --title x --why y',
+            'verb_probe=resolve; '
+            'bash .github/scripts/auto-file-issue.sh "${verb_probe:?boom}" --title x --why y',
+            # the substituion's OWN argument list may carry more than the verb; bash's word
+            # splitting still hands the substrate `resolve` as `$1` (#15023 review, P3)
+            'bash .github/scripts/auto-file-issue.sh $(echo resolve --title x) --why y',
+            # `printf '%s'` is the same emission as `echo`; the pattern must survive the
+            # quote strip that runs before the fold (#15023 review, P3 — the `'` made the
+            # alternative unreachable).
+            'bash .github/scripts/auto-file-issue.sh $(printf %s resolve) --title x',
+            # ⛔ bash CONCATENATES ADJACENT QUOTED SEGMENTS, so these are the single word
+            # `resolve` (#15023 review cycle 4, P2 — a REGRESSION a tokeniser introduced:
+            # each quoted run was taken as its own token, so `"res""olve"` folded to `res`
+            # and the red-arm resolve read GREEN).
+            'bash .github/scripts/auto-file-issue.sh $(echo "res""olve") --title x',
+            "bash .github/scripts/auto-file-issue.sh $(echo 'res''olve') --title x",
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%s\' "res""olve") --title x',
+            # ⛔ THE MIXED FORMAT IS NO LONGER AN OVER-BLOCK — IT WAS A FALSE BLOCK
+            # (#15023 review round 11, P1 — MEASURED). The format is a TEMPLATE: bash emits
+            # `hello resolve`, the unquoted substitution is word-split, and `$1` is `hello`,
+            # so reding the line was wrong. `_printf_template` now computes the emitted word,
+            # which ALSO closed four live false PASSes in the other direction
+            # (`$(printf 'res%s' olve)` and friends emit `resolve`). Graded as a CORRECT
+            # GREEN below, beside the other safe rows.
+            #
+            # ⛔ THE ORDINARY `printf` FORMATS (#15023 review cycle 4, P2 — MEASURED).
+            # Pinning the format to exactly `%s` left `$(printf '%s\n' resolve)` — the
+            # spelling anyone would write — GREEN while bash handed the substrate
+            # `resolve`: a false PASS in the one direction this pin exists to refuse.
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%s\\n\' resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%s \' resolve) --title x',
+            # a format with NO directive IS the output (`printf 'resolve'` prints resolve)
+            'bash .github/scripts/auto-file-issue.sh $(printf resolve) --title x',
+            # …and the same through the backtick spelling and through a binding
+            'bash .github/scripts/auto-file-issue.sh `printf \'%s\\n\' resolve` --title x',
+            'verb_probe=$(printf \'%s\\n\' resolve)\n'
+            'bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x',
+            # ⛔ `` `cmd` `` IS `$(cmd)` TO BASH (#15023 review — MEASURED). Folding only the
+            # `$(` spelling left the older one GREEN on the real step, through BOTH routes:
+            # the verb in a binding, and the verb in command position. One decider, two
+            # spellings — normalised in `_fold_substitutions`, graded here and end to end.
+            'verb_probe=`echo resolve`\n'
+            'bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x --why y',
+            'bash .github/scripts/auto-file-issue.sh `printf %s resolve` --title x',
+            # ⛔ THE SELF-REFERENTIAL REBIND AND THE APPEND IDIOM (#15023 review cycle 2,
+            # P2 — MEASURED). Storing the value RAW left both GREEN: a value naming its own
+            # variable can never converge through a bounded expansion on the CALL line, and
+            # `+=` was not matched by `_ASSIGNMENT_RE` at all. Both are ordinary bash.
+            'route_probe=af_; route_probe="${route_probe}resolve"; "$route_probe" t w',
+            'cmd_probe=af_; cmd_probe+="resolve"; "$cmd_probe" t w',
+            # an `echo` whose leading OPTION is consumed before the emitted word
+            'bash .github/scripts/auto-file-issue.sh $(echo -n resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(echo -ne resolve) --title x',
+            # ⛔ A LEADING COMMAND THAT EMITS NOTHING (#15023 review, P1 — MEASURED).
+            # Walking only the FIRST command prepended nothing, so the captured token stayed
+            # `$(cd` and the pin read GREEN on a live red-arm resolve. The walk continues to
+            # the first command that emits a usable word.
+            'bash .github/scripts/auto-file-issue.sh $(cd /tmp && echo resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(true; echo resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(: ; echo resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(echo >/dev/null; echo resolve) --title x',
+            # ⛔ AN EMITTER BEHIND A PREFIX WORD OR GROUP OPENER (#15023 review, P2 —
+            # MEASURED). Requiring the emitter at word 0 left all of these GREEN while bash
+            # handed the substrate `resolve`. None of the prefixes changes what is printed.
+            'bash .github/scripts/auto-file-issue.sh $(command echo resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(builtin echo resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $( { echo resolve; } ) --title x',
+            'bash .github/scripts/auto-file-issue.sh $( (echo resolve) ) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(x=1 echo resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(if true; then echo resolve; fi) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(for i in 1; do echo resolve; done) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(eval echo resolve) --title x',
+            # ⛔ `-n` MAKES THE ROW GRADE THE BASENAME RULE (#15023 review cycle 8, P2).
+            # Without it the printf/bare fallback returns the same `resolve`, so reverting
+            # the `cmd.rsplit("/", 1)[-1] == "echo"` basename test to `cmd == "echo"`
+            # left the row RED for an unrelated reason. With the option present the two
+            # rules disagree: the basename rule skips `-n` and folds to `resolve` (RED),
+            # while an exact `cmd == "echo"` misses the option skip and folds to `-n`
+            # (GREEN on a live red-arm resolve — MEASURED).
+            'bash .github/scripts/auto-file-issue.sh $(/bin/echo -n resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(/bin/echo resolve) --title x',
+            # ⛔ THE STANDARD NO-OP PREFIX COMMANDS (#15023 review, P2 — MEASURED): `env`,
+            # `time`, `nohup` and `nice` do not change what the emitter prints, and their
+            # OWN options/assignments were leaving the emitter unmatchable.
+            'bash .github/scripts/auto-file-issue.sh $(env echo resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(env FOO=1 echo resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(env -i echo resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(time -p echo resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(nohup echo resolve) --title x',
+            # ⛔ AN EMPTY printf OPERAND IS DROPPED BY BASH (#15023 review, P2 — MEASURED):
+            # the echo branch had the skip, the printf branch did not.
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%s\\n\' \'\' resolve) --title x',
+            # a substitution nested inside the emitting one
+            'bash .github/scripts/auto-file-issue.sh $(echo "$(echo resolve)") --title x',
+            # ⛔ A MULTI-COMMAND BODY IN THE VERB POSITION (#15023 review, P1 — MEASURED,
+            # a REGRESSION the first cut of the multi-command guard introduced). Leaving the
+            # span wholly unfolded hid the verb behind `$(`, so these read GREEN while bash
+            # dispatched `resolve`. The fold is now ADDITIVE: the first command's emitted
+            # word is PREPENDED and the body kept, so nothing is deleted and the verb is
+            # visible.
+            'bash .github/scripts/auto-file-issue.sh $(echo resolve; echo x) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(echo resolve && true) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(echo resolve;) --title x',
+            # ⛔ `printf` CONSUMES `--` (unlike `echo`, which PRINTS it) (#15023 review,
+            # P2 — MEASURED): `$(printf -- '%s\n' resolve)` emits `resolve`.
+            'bash .github/scripts/auto-file-issue.sh $(printf -- \'%s\\n\' resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(printf -- resolve) --title x',
+            # ⛔ BASH DROPS AN EMPTY WORD (#15023 review, P2 — MEASURED): `$(echo ''
+            # resolve)` hands the substrate `resolve`.
+            'bash .github/scripts/auto-file-issue.sh $(echo \'\' resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(echo "" resolve) --title x',
+            # ⛔ THE EMITTER'S OWN OPTION, EMPTY WORD OR FORMAT HELD IN A BINDING (#15023
+            # review cycle 9, P2 — MEASURED, all four were LIVE false PASSes at the head
+            # that declared the dataflow closed). `_emitted_word` classified `words[0]` by
+            # its SPELLING, so `"$fmt_probe"` carried no `%` and was returned as the
+            # emitted word — the fold then DELETED the operand bash really passes. Ground
+            # truth is a recording stub on `PATH`, not a reading of the code:
+            #
+            #     fmt_probe=%s;  … auto-file-issue.sh $(printf "$fmt_probe" resolve) …
+            #         -> STUB GOT: resolve --title x
+            #     opt_probe=-n;  … auto-file-issue.sh $(echo   "$opt_probe" resolve) …
+            #         -> STUB GOT: resolve --title x
+            #     e_probe=;      … auto-file-issue.sh $(echo   "$e_probe"   resolve) …
+            #         -> STUB GOT: resolve --title x
+            #     fl_probe=--;   … auto-file-issue.sh $(printf "$fl_probe" %s resolve) …
+            #         -> STUB GOT: resolve --title x
+            #
+            # The classifier now reads the VALUE (`_decided_word`) for all three
+            # classifications — option, empty word, printf format — because the mirror of
+            # this file's cycle-1 fix is that a binding arriving INSIDE the substitution's
+            # argument list is still a binding.
+            'fmt_probe=%s\n'
+            'bash .github/scripts/auto-file-issue.sh $(printf "$fmt_probe" resolve) --title x',
+            'opt_probe=-n\n'
+            'bash .github/scripts/auto-file-issue.sh $(echo "$opt_probe" resolve) --title x',
+            'e_probe=\n'
+            'bash .github/scripts/auto-file-issue.sh $(echo "$e_probe" resolve) --title x',
+            'fl_probe=--\n'
+            'bash .github/scripts/auto-file-issue.sh $(printf "$fl_probe" %s resolve) --title x',
+            # ⛔ `$'…'` IS ANSI-C QUOTING, SO ITS ESCAPES ARE THE WORD (#15023 review
+            # cycle 10, P2 — MEASURED). `$'resolve'` was always caught; the ESCAPE
+            # spellings were not, and read GREEN while bash handed the substrate `resolve`
+            # (`STUB GOT: resolve --title x`). The pre-fix model in this test does not
+            # decode them, which is what makes these rows grade the decoder rather than a
+            # literal in the text.
+            "bash .github/scripts/auto-file-issue.sh $'\\x72esolve' --title x",
+            "bash .github/scripts/auto-file-issue.sh $'\\162esolve' --title x",
+            "bash .github/scripts/auto-file-issue.sh re$'\\x73olve' --title x",
+            # ⛔ ABOVE 0x7FFFFFFF A `\U` ESCAPE EMITS **NOTHING**, SO THE WORD IS `resolve`
+            # (#15023 review cycle 12, P1 — MEASURED). Keeping the escape verbatim read
+            # GREEN while bash passed `resolve`; the sweep is 0x7FFFFFFF → 6 bytes,
+            # 0x80000000…0xFFFFFFFF → 0 bytes.
+            "bash .github/scripts/auto-file-issue.sh $'resolve\\Uffffffff' --title x",
+            # ⛔ AND THE THREE BYTE-SEMANTICS RULES OF `_decode_ansi_c` WERE GRADED BY
+            # NOTHING (#15023 review round 23, P2/B — MEASURED: reverting any of them left
+            # the whole suite green, and TWO of the three reopen a live false PASS). Ground
+            # truth from `bash -c 'printf %s "$'\''…'\''" | od -An -c'`:
+            #
+            #     $'\562esolve'  ->  r e s o l v e   (0o562 = 370; 370 & 0xFF = 'r')
+            #     $'resolve\0x'  ->  r e s o l v e   (NUL truncates the C string)
+            #     $'\c2esolve'   ->  022 e s o l v e  (TOCTRL, NOT '^ 0x40')
+            #
+            # The existing rows above grade `\x72`/`\162`/`\U`; `\162` needs no mod-256,
+            # so the mod-256 rule was unexercised by any of them.
+            "bash .github/scripts/auto-file-issue.sh $'\\562esolve' --title x",
+            "bash .github/scripts/auto-file-issue.sh $'resolve\\0x' --title x",
+        ):
+            _, v_outside = _ledger_resolve_scan(script + "\n" + var_mutant + "\n")
+            assert v_outside, (
+                "a ledger resolve whose verb or path is held in a VARIABLE, or produced by "
+                "a decidable `$(echo …)`, went ungraded — bash passes `resolve` to the "
+                f"substrate, so a red-arm call is live (#2140). Got: {v_outside!r} for "
+                f"{var_mutant!r}")
+            # …and the input DISCRIMINATES: the pre-fix reading (no bindings threaded, no
+            # substitution folded) cannot see the verb.
+            #
+            # ⛔ EVERY LINE OF THE MUTANT IS CHECKED, NOT JUST THE LAST (#15023 review
+            # cycle 3, P3 — MEASURED). A `helper_probe=resolve_ledger` row passed with the
+            # dataflow STUBBED OUT, because the literal `resolve_ledger` in the binding
+            # line is itself an entry point — the row graded the binding line, not the
+            # expansion. The rows are now split-name forms, and this guard would catch a
+            # relapse.
+            def _prefix_reads_as_resolve(line: str) -> bool:
+                _flat = _QUOTES_AND_ESCAPES_RE.sub(
+                    "", _DOLLAR_QUOTE_RE.sub(r"\1", " ".join(line.split())))
+                if _RESOLVE_HELPER_RE.search(_flat) or _LIBRARY_ROUTE_RE.search(_flat):
+                    return True
+                return any(m.group(1).lstrip("$").rstrip(";|&)") == "resolve"
+                           for m in _SUBSTRATE_CALL_RE.finditer(_flat))
+
+            assert not any(_prefix_reads_as_resolve(ln)
+                           for ln in var_mutant.splitlines()), (
+                f"the pre-fix reading already SEES part of {var_mutant!r} — the row would "
+                "grade the binding line rather than the dataflow it claims to grade")
+
+        # …and the NEGATIVE side, so the dataflow cannot manufacture a false BLOCK (the
+        # direction this file names as the unacceptable one): a variable that is NOT the
+        # verb, a prose mention reached THROUGH a variable, a binding that exists only in a
+        # comment, and a substitution whose body is NOT a literal verb.
+        for benign in (
+            'benign_probe=file\n'
+            'bash .github/scripts/auto-file-issue.sh "$benign_probe" --title x',
+            # ⛔ THE TOCTRL RULE'S NEGATIVE CONTROL (#15023 review round 23, P2/B —
+            # MEASURED). `TOCTRL(x)` is `TOUPPER(x) & 0x1f`, so `$'\c2esolve'` is
+            # `0x12 esolve` — NOT `resolve`, and GREEN is the correct verdict. Reverting the
+            # rule to `& 0x40` yields `0x72` = `r`, i.e. `resolve`, and the pin reads RED on
+            # a line bash never resolves: a manufactured false BLOCK, which this row kills.
+            "bash .github/scripts/auto-file-issue.sh $'\\c2esolve' --title x",
+            'prose_probe=resolve\n'
+            'bash .github/scripts/auto-file-issue.sh file --title "$prose_probe"',
+            '# verb_probe=resolve\n'
+            'bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x',
+            'bash .github/scripts/auto-file-issue.sh $(cat /tmp/verb) --title x',
+            # …and the backtick spelling of the SAME undecidable body: it must stay GREEN
+            # too, or normalising the spelling would have turned "not decidable" into
+            # "blocked" — the over-block direction, from a fix aimed at a false PASS
+            'bash .github/scripts/auto-file-issue.sh `cat /tmp/verb` --title x',
+            # a DEFAULT must not fire when the variable is already bound to something else
+            'benign_probe=file\n'
+            'bash .github/scripts/auto-file-issue.sh "${benign_probe:-resolve}" --title x',
+            # ⛔ TWO FOLD EDGES THAT MUST NOT BECOME FALSE BLOCKS (#15023 review cycle 2,
+            # P3 — MEASURED). `echo -- resolve` PRINTS `-- resolve`, so `--` is not an option
+            # to skip; and a `)` inside quotes is LITERAL, so the span must not end there.
+            'bash .github/scripts/auto-file-issue.sh $(echo -- resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(echo "res)olve") --title x',
+            # ⛔ AN ALTERNATE ON AN UNSET PARAMETER EXPANDS TO NOTHING (#15023 review cycle 5,
+            # P3 — MEASURED): bash hands the substrate an empty `$1`, so folding this to
+            # `resolve` would be a NEW false BLOCK. `${parameter:?word}` on an unset
+            # parameter ABORTS the command instead of expanding, which is the same READING
+            # for a lexical scan — nothing runs. Both are NEGATIVE controls for the rows
+            # above, not decoration.
+            'bash .github/scripts/auto-file-issue.sh "${benign_probe+resolve}" --title x',
+            'bash .github/scripts/auto-file-issue.sh "${benign_probe:?boom}" --title x',
+            # ⛔ THE `:?` FAILURE PATH (#15023 review cycle 5, P3 — MEASURED). On an UNSET
+            # parameter `${p:?word}` does not expand — bash ABORTS the command with `word` as
+            # its diagnostic, so no argument is ever handed over. That makes the MESSAGE text
+            # prose, and substituting it (the pre-fix reading, which fell through to the bare
+            # `bound if bound is not None else default` return) turned a message that NAMES a
+            # route into a false BLOCK. This row reds if the `?` branch is removed.
+            'bash .github/scripts/auto-file-issue.sh "${benign_probe:?af_resolve needs a title}" '
+            '--title x',
+            # a `printf` directive with NO operand, and one that is not `resolve`
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%d\' 42) --title x',
+            # ⛔ THE OTHER DIRECTION OF THE MULTI-COMMAND FOLD (#15023 review, P1): bash's
+            # FIRST word here is `x`, not `resolve`, so counting it would be a false BLOCK.
+            'bash .github/scripts/auto-file-issue.sh $(echo x; echo resolve) --title x',
+            # `printf -v NAME` assigns instead of emitting, so it must not be folded
+            'bash .github/scripts/auto-file-issue.sh $(printf -v v %s resolve) --title x',
+            # a printf format with an EMPTY operand and nothing after it emits nothing
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%s\' \'\') --title x',
+            # ⛔ THE DECIDABILITY BOUNDARY, as a NEGATIVE: this body's verb is its OUTPUT,
+            # which a lexical reader does not have — declared in `_fold_substitutions`, not
+            # claimed closed, and the row exists so the boundary is measured.
+            'bash .github/scripts/auto-file-issue.sh $(cd /tmp; cat file) --title x',
+        ):
+            _, benign_outside = _ledger_resolve_scan(script + "\n" + benign + "\n")
+            assert benign_outside == [], (
+                "resolving the step's bindings turned a variable that is NOT a ledger "
+                f"resolve into one — a false BLOCK: {benign!r} → {benign_outside!r}")
 
         # ---- (n) a DOC COMMENT spelling the signature is not the definition ------------
         # `# resolve_ledger() { } wraps the substrate call` is the natural way to document a
@@ -4170,3 +7629,1213 @@ class TestARedReadingStillFailsLoudly:
             "the shared extraction — that restores false BLOCK #15022 (b) with no "
             "behavioural signal. Offending call(s): "
             f"{_hardcoded_span_calls(own)}")
+
+        # ---- (s) the substrate's OWN LIBRARY ROUTES are entry points -------------------
+        # ⛔ MEASURED ON THIS BASE (#15023, after #15022 landed — not carried over): the
+        # scan was re-run against a mutated copy of the real step, one mutant inserted on
+        # the RED arm, and these spellings read GREEN while the ledger really closed. They
+        # are the residual `_is_ledger_resolve`'s own docstring handed to #15023 ("a verb or
+        # path held in a VARIABLE need dataflow analysis, which is #15023's scope") plus the
+        # supported library routes that need no obfuscation at all:
+        #     AUTO_FILE_LIB_ONLY=1 source .github/scripts/auto-file-issue.sh
+        #     af_resolve "$drift_title" "closing on a red reading" || true
+        # Every row asserts the OUTSIDE list is non-empty, i.e. the scan SEES it — the
+        # fail-open direction. The `_RESOLVE_HELPER_RE`-only reading (the one that
+        # certified ALL of these GREEN, and what `main`'s landed scan still does) is
+        # asserted per row below, so this section cannot silently go vacuous.
+        for library_route in (
+            'echo "$(af_resolve "$drift_title" "red")"',
+            'x="$(af_close_issue 5)"',
+            # ⛔ NOT THIS ONE: `echo "$(bash …auto-file-issue.sh resolve …)"` carries a LITERAL
+            # path and verb, so the PRE-FIX `_SUBSTRATE_CALL_RE` needle already catches it. It
+            # passed the old helper-name-only non-vacuity guard while grading NOTHING —
+            # measured: replacing `_LIBRARY_ROUTE_RE` with a never-matching pattern left it
+            # RED and the guard silent. It is `_SUBSTRATE_CALL_RE`'s coverage (row (m)), and
+            # it is graded from the end-to-end direction in the class below.
+            "bash -ec 'af_resolve \"$drift_title\" \"red\"'",
+            "env bash -c 'af_resolve \"$drift_title\" \"red\"'",
+            "X=1 bash -c 'af_resolve \"$drift_title\" \"red\"'",
+            'af_main resolve --title "$drift_title" --why "$why"',
+            'n="$(af_open_issue "$t")"; af_close_issue "$n"',
+            'if [ "${VERDICT:-}" = "MISMATCH" ]; then af_close_issue 5; fi',
+        ):
+            _, s_outside = _ledger_resolve_scan(script + "\n" + library_route + "\n")
+            assert s_outside, (
+                "a ledger close written through the substrate's OWN LIBRARY ROUTE went "
+                "ungraded — it runs on the RED arm and closes the standing ledger issue on "
+                f"the reading that says the drift is real: {library_route!r}")
+            # ⛔ NON-VACUITY, asserted rather than claimed: the PRE-FIX reading cannot see a
+            # single one of these rows, which is why each of them read GREEN before
+            # `_LIBRARY_ROUTE_RE` existed.
+            # ⛔ THE PRE-FIX READING IS THE FULL ONE, NOT JUST THE HELPER NAME (#15023
+            # review cycle 3, P3 — MEASURED). An earlier cut asserted only
+            # `_RESOLVE_HELPER_RE`, so a row the SUBSTRATE needle already catches passed the
+            # guard while grading nothing.
+            _flat = _QUOTES_AND_ESCAPES_RE.sub(
+                "", _DOLLAR_QUOTE_RE.sub(r"\1", _fold_substitutions(library_route)))
+            _prefix_sees = _RESOLVE_HELPER_RE.search(_flat) is not None or any(
+                m.group(1).lstrip("$").rstrip(";|&)") == "resolve"
+                for m in _SUBSTRATE_CALL_RE.finditer(_flat))
+            assert not _prefix_sees, (
+                "the PRE-FIX reading already SEES this library route, so the row grades "
+                f"nothing: {library_route!r}")
+        # …and the label/merchant boundaries still hold, so the route needle did not turn
+        # every prose mention into a call: `af_close_issue:331` is how this step's own
+        # comment block LABELS the route, and `af_main file` is the dispatcher's SAFE arm.
+        for safe_line in (
+            'echo "the PATCH is sent by af_close_issue:331, which discards the status" >&2',
+            'af_main file --title "resolve the drift when it clears" --body-file /tmp/x',
+            'echo "auto-file-issue.sh resolves nothing here" >&2',
+        ):
+            _, s_safe = _ledger_resolve_scan(script + "\n" + safe_line + "\n")
+            assert s_safe == [], (
+                "a labelled prose mention or the dispatcher's SAFE `file` arm was counted "
+                f"as a resolve entry point — a false BLOCK: {safe_line!r}. Got: {s_safe!r}")
+
+        # ---- (t) the FORWARDING-HELPER class is DECLARED, and this row keeps it honest ----
+        # ⛔ DECLARED, NOT CLAIMED CLOSED (#15023 review round 13, P1 — MEASURED). Two
+        # ordinary helper idioms carry the verb through a POSITIONAL or through a SCOPE the
+        # line-local scan does not track, and both are GREEN here while bash really calls
+        # the substrate — ground truth both times: a recording stub at
+        # `.github/scripts/auto-file-issue.sh` printing `"$*"` received `resolve --title …`.
+        #
+        #     substrate_probe() { bash … "$@"; }; substrate_probe resolve --title …
+        #     ledger_verb=resolve; close_ledger() { bash … "$ledger_verb"; }; close_ledger …
+        #
+        # This is the same class as the `set -- resolve` + `"$1"` row one section up — the
+        # verb arrives as a POSITIONAL — and it is declared in `_expand_bindings`' residual
+        # list rather than left implied, because an implied-covered gap is what this file
+        # exists to refuse. The assertion is written so that CLOSING the class does not fail
+        # silently: it tells the next lane to delete the declaration with this row.
+        for forwarding in (
+            'substrate_probe() { bash .github/scripts/auto-file-issue.sh "$@"; }\n'
+            'substrate_probe resolve --title "$drift_title" --why "red reading" || true',
+            'ledger_verb=resolve\n'
+            'close_ledger() { bash .github/scripts/auto-file-issue.sh "$ledger_verb" '
+            '--title "$1"; }\n'
+            'close_ledger "$drift_title"',
+        ):
+            _, t_outside = _ledger_resolve_scan(script + "\n" + forwarding + "\n")
+            assert t_outside == [], (
+                "the DECLARED forwarding-helper residual is no longer a residual — the "
+                "scan now reaches one of these shapes. That is an improvement, but the "
+                "declaration in `_expand_bindings` and this row are now stale and must be "
+                f"deleted together: {forwarding!r}. Got: {t_outside!r}")
+
+        # ---- (u) the ARM START is matched on the TEST'S MEANING, not on its spelling ------
+        # ⛔ A CONSTANT ANCHOR RED 67 PINS ON A DELETED SPACE (#15023 review round 15, P2 —
+        # MEASURED at `f1bca768`). The start was `ln.strip().startswith(_GREEN_ARM_GUARD)`, so
+        # `… ];then`, wide spacing, `==`, an unquoted `0`, swapped operands and single quotes
+        # each made the guard unrecognisable: `67 failed, 39 passed`, every failure "the green
+        # arm's gate unrecognisable" — while `bash -n` accepts the edit and the step's argv is
+        # byte-identical. That is the same class `_fn_opener` exists to kill for the helper
+        # name. The tolerance is GRADED here rather than assumed: reverting to the literal
+        # anchor reds THIS row, which is what makes the fix a fix rather than a comment.
+        _pristine_span = _green_arm_line_span(script.splitlines(keepends=True))
+        # ⛔ DERIVE THE GUARD LINE FROM THE STEP, NOT FROM THE LITERAL CONSTANT (#15023 review
+        # round 16, P2 — MEASURED). Replacing `_GREEN_ARM_GUARD` in the source red this row
+        # on a step whose guard had ALREADY been respelled — the replace found nothing, so
+        # `assert any(respelt in ln …)` failed with "the guard respelling was not applied",
+        # i.e. the row that exists to prove the tolerance required the canonical spelling. A
+        # step the span reader can locate is exactly the step this row must be able to
+        # respell, so the line is taken from the span.
+        _src_lines = script.splitlines(keepends=True)
+        _guard_at, _ = _pristine_span
+        _guard_indent = _src_lines[_guard_at][
+            : len(_src_lines[_guard_at]) - len(_src_lines[_guard_at].lstrip())]
+        # ⛔ THE SINGLE-QUOTED VARIANT IS *NOT* SEMANTICS-FREE (#15023 review round 16, P2 —
+        # MEASURED) and must not be listed as a tolerated respelling: `'${RC:-}'` suppresses
+        # expansion, so bash compares the LITERAL text to `0` and the green arm never runs
+        # (`bash -c 'RC=0; if [ '\''${RC:-}'\'' == "0" ]; then echo ARM-RUNS; else echo
+        # ARM-DEAD; fi'` → `ARM-DEAD`). It is a behaviour change, so the span reader is not
+        # required to keep the same arm for it, and listing it here asserted the opposite.
+        for respelt in (
+            'if [ "${RC:-}" = "0" ];then',
+            'if [   "${RC:-}"   ==   "0"   ]; then',
+            'if [ "${RC:-}" = 0 ]; then',
+            'if [ "0" = "${RC:-}" ]; then',
+            # ⛔ THE THREE SEMANTICS-FREE RESPELLINGS A MAINTAINER MIGHT REACH FOR (#15023
+            # review round 19, P2/B — MEASURED: `67 failed / 39 passed` per spelling before
+            # the normalisation in `_is_green_arm_guard`, every failure "the green arm's gate
+            # unrecognisable", while bash cannot observe the edit). Graded HERE so a revert
+            # of the normalisation reds this row instead of silently over-blocking again.
+            'if test "${RC:-}" = "0"; then',
+            'if [[ "${RC:-}" == "0" ]]; then',
+            'if [ "${RC:-}" -eq 0 ]; then',
+            'if [ "x${RC:-}" = "x0" ]; then',
+        ):
+            _rl = list(_src_lines)
+            _rl[_guard_at] = f"{_guard_indent}{respelt}\n"
+            assert _rl[_guard_at].strip() == respelt, (
+                f"the guard respelling was not applied, so this row grades nothing: {respelt!r}")
+            assert _is_green_arm_guard(_rl[_guard_at]), (
+                "the predicate does not RECOGNISE a semantics-free respelling of the guard, so "
+                "every spelling-specific pin reds on an edit bash cannot observe — this is "
+                f"the 67-failed over-block of round 19: {respelt!r}")
+            assert _green_arm_line_span(_rl) == _pristine_span, (
+                "a SEMANTICS-FREE respelling of the green arm's guard moved its derived span "
+                f"— bash cannot observe this edit: {respelt!r}. Got "
+                f"{_green_arm_line_span(_rl)!r}, expected {_pristine_span!r}")
+
+    def test_a_helper_whose_NAME_is_built_from_a_binding_is_read_with_the_bindings(self):
+        r"""The helper-name reader must carry the step's bindings, and NOTHING graded it.
+
+        ⛔ AN UNGRADED ARGUMENT IS A RULE THAT CAN BE DELETED SILENTLY (#15023 review round 20,
+        P2/B — MEASURED). `f2091b39` changed this reader to `_flatten(norm, _env)`, which does
+        two things: it decodes ANSI-C (graded by its own row) and it EXPANDS THE STEP'S
+        BINDINGS (not graded). Reverting only the `env` argument left the suite fully green —
+        `122 passed` — while the shape below flipped RED → GREEN on a line where bash really
+        closes the ledger (recording stub: `ARG1=[resolve]`). The one measurement that separates
+        the two heads is this row.
+
+        ⛔ AND THE DEFINITION IS HOISTED ABOVE THE GUARD ON PURPOSE. The first cut of this row
+        put the definition on the RED arm next to the call, which proved NOTHING: the
+        definition's own body is then scanned directly, so the row was RED for a reason that
+        survives the revert (`122 passed` on the reverted head — measured, and it is the exact
+        "a row that grades nothing" defect this file refuses). With the definition in the inert
+        region, the body is reachable ONLY through the call, and the call is reachable only
+        through a NAME the reader has to build from `p_probe=probe` — so the `env` argument is
+        load-bearing for the row's verdict.
+        """
+        _lines = _script().splitlines()
+        _start, _end = _green_arm_line_span(_lines)
+        _hoist = "hoist_probe() { bash .github/scripts/auto-file-issue.sh resolve --title t; }"
+        _call = 'p_probe=probe; fn_probe=hoist_$p_probe; "$fn_probe" "$drift_title" "red"'
+        _mutated = "\n".join([
+            *_lines[:_start - 1],
+            "  " + _hoist,
+            *_lines[_start - 1:_end + 1],
+            "  " + _call,
+            *_lines[_end + 1:],
+        ]) + "\n"
+        _, _outside = _ledger_resolve_scan(_mutated)
+        assert _outside, (
+            "a hoisted helper that resolves the ledger was invisible because the CALL's name "
+            "was built from a binding the name reader did not expand — `p_probe=probe; "
+            "fn_probe=hoist_$p_probe; \"$fn_probe\"` really reaches `resolve`, so this is a "
+            f"false PASS: {_outside!r}")
+
+
+class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
+    """END TO END: each mutant the review MEASURED on the RED arm must red the pin.
+
+    ⛔ WHY THIS IS NOT ONLY A CRAFTED-INPUT ROW. A scan that is right on a crafted string
+    can still be unreachable from the exemption the pin consults (the `}; <command>` defect
+    in this file's history), so each row below runs the REAL pin against a mutated copy of
+    the step: the mutant is inserted on the RED arm, between the green arm's closing `fi`
+    and `body="$(mktemp)"`. Non-vacuity is the row's subject — on the pre-fix code the pin
+    RETURNS (GREEN) and this row fails with "DID NOT RAISE".
+
+    ⛔ RE-DERIVED ON #15022's BASE (#15023 review at `29cf6577`; the two PRs rewrote this
+    file in parallel and the reviewer's instruction was "land #15022 first, then re-derive").
+    The rows fall into four GROUPS, and the enumeration's own length is deliberately not
+    restated: `--collect-only` on this class is the authority. Twelve are the spellings the
+    review measured — of those, **eight were GREEN on `origin/main`** (the ones this class
+    exists for) and **four are already RED there**, because they carry a LITERAL path and
+    verb (`echo "$(bash …/auto-file-issue.sh resolve …)"`, the quoted path, the
+    `$PWD`-qualified path, and `/bin/bash -c 'auto-file-issue.sh resolve …'`). The four
+    re-grade #15022's existing coverage from the end-to-end direction rather than adding to
+    it; an earlier cut of this docstring claimed "eleven" and implied all of them were GREEN
+    before this branch, and both were wrong (`#15023` review, P3 — MEASURED: 8 GREEN / 4 RED
+    at `origin/main`).
+
+    ⛔ NO TOTAL IS WRITTEN HERE, ON PURPOSE (#15023 — the count went stale three times: "eleven"
+    beside twelve rows, "fifteen" beside eighteen, then a carried "seventeen" beside twenty).
+    A number in prose cannot red anything and every row added elsewhere edits its truth; the
+    collector's report moves with the list, so it is what a reader should quote.
+
+    The other three groups are the residuals this branch closes, each here because a fix in
+    the decider is worthless if the exemption the pin consults cannot reach it (the
+    `}; <command>` lesson):
+
+    * the declared VARIABLE residual — "a verb or path held in a VARIABLE" — where the
+      binding must be resolved for the row to be seen at all;
+    * the SUBSTITUTION's other SPELLING (`` `cmd` `` for `$(cmd)`, MEASURED GREEN end to end
+      before `_BACKTICK_SUBST_RE`, with a recording stub proving bash passed
+      `resolve --title t` to the substrate);
+    * the REBIND / APPEND / ECHO-OPTION / NESTED-SUBSTITUTION shapes, each of which read GREEN
+      while bash closed the ledger (`#15023` review cycle 2) — and the ORDINARY `printf`
+      FORMATS, where pinning the format to exactly `%s` left `$(printf '%s\n' resolve)`
+      GREEN (`#15023` review cycle 4, P2).
+
+    Each row is ONE logical line so it grades the scan, not the insertion's indentation.
+    """
+
+    #: The RED arm begins at the first line FOLLOWING the green arm's closing `fi`.
+    #: ⛔ THE INSERTION POINT IS DERIVED FROM THE ARM, NOT FROM A LITERAL (#15023 review
+    #: cycle 5, P2 — MEASURED). This was `'\n          body="$(mktemp)"\n'` — the red arm's
+    #: first line hard-coded at EXACTLY 10 spaces — so a pure re-indent of the step, which
+    #: leaves the parsed `run:` script BYTE-IDENTICAL (`yaml.safe_load` compares equal, both
+    #: 20313 chars), red all 28 rows of this class with "the RED arm's start line is not
+    #: identifiable" and nothing else: `28 failed, 41 passed`. That is the identical
+    #: indentation-sensitivity row (o) records as a MEASURED false BLOCK. The index now comes
+    #: from `_green_arm_line_span`, which is what row (o) already does.
+
+    @pytest.mark.parametrize("mutant", [
+        'echo "$(af_resolve "$drift_title" "red")"',
+        'x="$(af_close_issue 5)"',
+        'echo "$(bash .github/scripts/auto-file-issue.sh resolve --title "$drift_title")"',
+        "bash -ec 'af_resolve \"$drift_title\" \"red\"'",
+        "env bash -c 'af_resolve \"$drift_title\" \"red\"'",
+        "X=1 bash -c 'af_resolve \"$drift_title\" \"red\"'",
+        'bash ".github/scripts/auto-file-issue.sh" resolve --title t --why w',
+        "bash '$PWD/.github/scripts/auto-file-issue.sh' resolve --title t --why w",
+        "/bin/bash -c 'auto-file-issue.sh resolve --title t --why w'",
+        "command eval 'af_resolve \"$t\" \"$w\"'",
+        "exec bash -c 'af_resolve \"$t\" \"$w\"'",
+        'af_main resolve --title "$drift_title" --why "$why"',
+        # the VARIABLE residual — the verb bound on the same line, so bash runs the resolve
+        'verb_probe=resolve; bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x',
+        # ⛔ `${NAME=word}` AT ASSIGNMENT POSITION — the OTHER assigning spelling of the
+        # class closed one commit earlier (#15023 review cycle 5, P2 — MEASURED). POSIX:
+        # `${parameter=word}` assigns when the parameter is UNSET, so the LATER `"$NAME"`
+        # carries the verb and bash really closes the ledger. The pin read GREEN here while
+        # the `:=` twin was RED — a false PASS held open by the operator spelling.
+        ': "${verb_probe=resolve}"; '
+        'bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x',
+        # ⛔ `${NAME+word}` / `${NAME:+word}` / `${NAME:?word}` — the ALTERNATE/MESSAGE
+        # operators (#15023 review cycle 5, P2 — MEASURED). Each expands to something the
+        # step then passes as `$1`: `word` when the parameter is set (`:+`: set and non-null),
+        # and for `:?` the VALUE itself. `_PARAM_DEFAULT_RE` matched none of them, so all
+        # three read GREEN while bash resolved the ledger (recording stub: `STUB GOT: resolve
+        # --title t`).
+        'verb_probe=; bash .github/scripts/auto-file-issue.sh "${verb_probe+resolve}" --title x',
+        'verb_probe=1; bash .github/scripts/auto-file-issue.sh "${verb_probe:+resolve}" --title x',
+        'verb_probe=resolve; bash .github/scripts/auto-file-issue.sh "${verb_probe:?boom}" --title x',
+        # …a two-link chain, so a depth-1 expansion is not enough to see the verb
+        'chain_probe=resolve; link_probe="$chain_probe"; '
+        'bash .github/scripts/auto-file-issue.sh "$link_probe" --title x',
+        # …the BACKTICK spelling of the decidable substitution: `cmd` is $(cmd) to bash, so
+        # this is the same close as the `$(echo resolve)` row above, in the older spelling
+        # (the `…library ROUTE assembled from two bindings` row that used to sit HERE was
+        # orphaned from its comment by the cycle-3 additions and has been moved below its
+        # own, which is the row at `route_probe=af_; route_probe=…`)
+        'verb_probe=`echo resolve`; bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x',
+        'bash .github/scripts/auto-file-issue.sh `printf %s resolve` --title x',
+        # ⛔ VALID BASH ON PURPOSE (#15023 review cycle 2, P2 — MEASURED). The earlier cut
+        # wrote `"route_probe=${route_probe}resolve"`, which is a fully-quoted word — a
+        # COMMAND WORD, not an assignment: bash answers `route_probe=af_resolve: command
+        # not found`, leaves the variable `af_`, and the row's RED came from folding inside
+        # a word that never executes. This form is the shape the comment describes, and the
+        # pin now refuses it because `_collect_bindings` resolves each assignment against
+        # the bindings that exist WHEN IT RUNS, as bash does.
+        'route_probe=af_; route_probe="${route_probe}resolve"; "$route_probe" "$drift_title" x',
+        # ⛔ A REFERENCE GLUED TO LITERAL TEXT IS STILL ONE WORD (#15023 review cycle 11,
+        # P2/A — MEASURED). bash CONCATENATES the parts of a word, so the reference must be
+        # expanded on the text that still has its quotes: stripping first produced `$xlve`,
+        # which no binding matches, and both spellings below read GREEN while the substrate
+        # received `resolve`.
+        'x_probe=reso; bash .github/scripts/auto-file-issue.sh "$x_probe"lve --title x',
+        'x_probe=reso; bash .github/scripts/auto-file-issue.sh $x_probe"lve" --title x',
+        # …and the BOUND-EMPTY spelling of the same class, which is RED for the same reason:
+        # after the ordering fix the binding is expanded on the pre-strip text, so `"${x}resolve"`
+        # folds to `resolve`. Its UNBOUND twin (`"${x_unset}resolve"`) stays GREEN and is the
+        # declared residual in `_expand_bindings` — this row is the boundary between them.
+        'x_probe=; bash .github/scripts/auto-file-issue.sh "${x_probe}resolve" --title x',
+        # ⛔ A REDIRECTION'S TARGET CAN BE A COMMAND SUBSTITUTION (#15023 review round 13,
+        # P2/A — MEASURED). The target class excluded parens, so the whole match FAILED and
+        # no substrate call was seen: GREEN on the step's OWN idiom (`errf="$(mktemp)" …`),
+        # while the stub receives `resolve`.
+        'bash .github/scripts/auto-file-issue.sh 2>"$(mktemp)" resolve --title t',
+        'bash .github/scripts/auto-file-issue.sh 2>$(mktemp) resolve --title t',
+        'errf=$(mktemp); bash .github/scripts/auto-file-issue.sh 2>"$errf" resolve --title t',
+        # ⛔ THE GLUE FIX HAS TO REACH BINDING VALUES TOO (#15023 review round 13, P2/A —
+        # MEASURED). `_collect_bindings` flattened a stored value without `env`, so the
+        # same word-concatenation the call site just closed re-opened one hop away: the
+        # stored value was `$a_probelve`, which matches nothing.
+        'a_probe=reso; b_probe="$a_probe"lve; '
+        'bash .github/scripts/auto-file-issue.sh "$b_probe" --title t',
+        'a_probe=reso; b_probe=$a_probe"lve"; '
+        'bash .github/scripts/auto-file-issue.sh "$b_probe" --title t',
+        # …and the APPEND idiom, which `_ASSIGNMENT_RE` correctly did not match before
+        # (the row above is the SPLIT-NAME form — `resolve_ledger` written literally in a
+        # binding line is itself an entry point, so a single-token row graded the binding
+        # line, not the dataflow: `#15023` review cycle 3, P3, MEASURED by stubbing
+        # `_collect_bindings` out and watching the row stay RED).
+        'cmd_probe=af_; cmd_probe+="resolve"; "$cmd_probe" "$drift_title" x',
+        # …and a substitution whose verb is echoed THROUGH an option
+        'bash .github/scripts/auto-file-issue.sh $(echo -n resolve) --title x',
+        # …and the nested substitution that emits the verb
+        'bash .github/scripts/auto-file-issue.sh $(echo "$(echo resolve)") --title x',
+        # ⛔ A SUBSTITUTION THAT RUNS MORE THAN ONE COMMAND (#15023 review, P1 — MEASURED).
+        # The fold replaced the whole `$( … )` span with the FIRST word the body emits, so
+        # everything after it was DELETED before the needle looked — these four certified
+        # GREEN on the real step (`61 passed`) while bash really resolved the ledger. The
+        # body is now left UNFOLDED when it is not a single command, which is fail-closed.
+        'x_probe=$(echo hi; bash .github/scripts/auto-file-issue.sh resolve --title t)',
+        'x_probe=$(echo hi && bash .github/scripts/auto-file-issue.sh resolve --title t)',
+        'x_probe=$(echo hi || bash .github/scripts/auto-file-issue.sh resolve --title t)',
+        'x_probe=$(echo hi | bash .github/scripts/auto-file-issue.sh resolve --title t)',
+        # ⛔ A PIPELINE STAGE IS NOT A SEQUENTIAL COMMAND (#15023 review round 19, P1/A —
+        # MEASURED). `_split_commands` split at `|`, so `_first_word_of` prepended the FIRST
+        # stage's word — the one whose output goes into the PIPE, not into the substitution —
+        # and a redirected TAIL emitted nothing while its word still occupied the verb
+        # position, hiding the live resolve behind it. All five read GREEN while a recording
+        # stub received `ARG1=[resolve]`, and the whole family was invisible to this class:
+        # `0 failed / 106 passed` on the full suite with each mutant on the RED arm. bash
+        # captures the LAST stage's stdout, so a redirected tail means the pipeline
+        # contributes nothing and a non-pass-through tail (`grep -q`, `logger`) emits none of
+        # what it reads.
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | cat >/dev/null; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | awk 1 >/dev/null; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | sed -n 1p >/dev/null; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(printf %s hi | grep -q .; echo resolve)" --title t',
+        'v_probe=$(echo hi | cat >/dev/null; echo resolve); '
+        'bash .github/scripts/auto-file-issue.sh "$v_probe" --title t',
+        # ⛔ THE FALLBACK IS A CHAIN WALK, NOT A LIST WALK (#15023 review round 20, P1/A —
+        # MEASURED). Round 19's fix treated only the TAIL as a pass-through: the fallback still
+        # collected every earlier stage and `continue`d over a discarded MIDDLE one, so
+        # `$(echo hi | cat >/dev/null | cat; echo resolve)` reached `echo hi` and put `hi` in the
+        # verb slot — GREEN on the pin while a recording stub received `ARG1=[resolve]`. Sixteen
+        # further shapes reproduced (: `| head -1 >/dev/null | cat`, `| true | cat`,
+        # `| grep -q . | cat`, `| cat /dev/null | cat`, `| sort >/dev/null | cat`,
+        # `| cat &>/dev/null | cat`, `| cat >/dev/null | cat | cat`). A stage's output reaches
+        # the substitution only when EVERY stage to its right is an operand-less `cat`, so the
+        # decider is found by walking that chain and stopping at the first non-pass-through.
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | cat >/dev/null | cat; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | cat /dev/null | cat; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | true | cat; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | grep -q . | cat; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | head -1 >/dev/null | cat; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | cat &>/dev/null | cat; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | sort >/dev/null | cat; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | cat >/dev/null | cat | cat; echo resolve)" --title t',
+        # ⛔ STDIN IS THE OTHER HALF OF "PASS-THROUGH" (#15023 review round 21, P1/A — MEASURED).
+        # `_pass_through` asked about fd 1 only, so `cat </dev/null` was stepped over: the walk
+        # reached `echo hi`, put `hi` in verb position and the live `echo resolve` behind it went
+        # unseen. Six spellings were GREEN with a recording stub holding `ARG1=[resolve]`.
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | cat </dev/null | cat; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | cat 0</dev/null | cat; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | cat <&- | cat; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | cat <>/dev/null | cat; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | cat </dev/null; echo resolve)" --title t',
+        # ⛔ A FORWARDING TAIL IS NOT A DISCARD (#15023 review round 21, P1/A — MEASURED). The
+        # round-20 walk ABANDONED the statement whenever the deciding stage had no modelled
+        # word, so every forwarding filter hid the verb: `| tee`, `| tee /dev/null`,
+        # `| head -1`, `| grep resolve`, `awk 1` and the binding route all read GREEN with a stub
+        # holding `ARG1=[resolve]`. `| head -1` is how an ordinary edit takes a first line.
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | tee)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | tee /dev/null)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | head -1)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | grep resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(printf resolve | awk 1)" --title t',
+        # ⛔ `cat -` IS STDIN, NOT A FILE (#15023 review round 22, P1/A — MEASURED). The
+        # round-21 clause treated ANY `cat` operand as a file and so classified `cat -` a
+        # DISCARD: eight spellings read GREEN while a recording stub received `ARG1=[resolve]`
+        # (`-`, `--`, `-u`, `-s`, `-v`, `-n`, `/dev/stdin`, `- /dev/null`). Only ONE row graded
+        # that clause, which is how the hole survived the same commit that introduced it.
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat -)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat --)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat -u)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat /dev/stdin)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat - /dev/null)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat - | cat)" --title t',
+        'x_probe=$(echo resolve | cat -); '
+        'bash .github/scripts/auto-file-issue.sh "$x_probe" --title t',
+        'v_probe=$(echo resolve | head -1); '
+        'bash .github/scripts/auto-file-issue.sh "$v_probe" --title t',
+        # ⛔ THE PASS-THROUGH CHAIN IS THE OTHER DIRECTION, AND NOTHING GRADED IT (#15023 review
+        # round 20, P2/B — MEASURED): reverting `_pipeline_stages` to `[stmt]` left 111 passed
+        # while THIS line flipped RED → GREEN on a line where bash passes `resolve`. A rule that
+        # decides a real spelling must have a row that reds when it is reverted.
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat | cat)" --title t',
+        'x_probe=$(echo hi; af_close_issue 5)',
+        # the same, in the backtick spelling the fold normalises
+        'x_probe=`echo hi; bash .github/scripts/auto-file-issue.sh resolve --title t`',
+        # ⛔ ONE COMMAND, WITH THE CALL IN THE EMITTER'S ARGUMENT (#15023 review cycle 3,
+        # P1 — MEASURED at `e5c03aa6`). The multi-command guard and the additive fold do not
+        # touch this shape: the fold took the emitter's first word — the fragment `$(bash` /
+        # `$(printf` — and DELETED the path and the verb, so the REAL pin passed end-to-end
+        # while bash resolved the ledger. Both emitters, because an earlier cut guarded only
+        # `echo` and left `printf` GREEN.
+        'x_probe=$(echo $(bash .github/scripts/auto-file-issue.sh resolve --title t))',
+        'x_probe=$(printf %s $(bash .github/scripts/auto-file-issue.sh resolve --title t))',
+        # ⛔ A REDIRECTION BETWEEN THE PATH AND THE VERB IS NOT AN ARGUMENT (#15023
+        # review, P1 — MEASURED at `c5f70841a7c64`, 80 passed). `2>/dev/null` does not
+        # change argv, but the capture stopped at `>` and took `2` as the verb, so the pin
+        # certified GREEN while a recording stub printed `resolve --title x`. `2>/dev/null`
+        # is the ordinary stderr-suppression idiom, not an obfuscation.
+        'bash .github/scripts/auto-file-issue.sh 2>/dev/null resolve --title x',
+        'bash .github/scripts/auto-file-issue.sh </dev/null resolve --title x',
+        'bash .github/scripts/auto-file-issue.sh 2>>/tmp/l resolve --title x',
+        'verb_probe=resolve; '
+        'bash .github/scripts/auto-file-issue.sh 2>/dev/null "$verb_probe" --title x',
+        # ⛔ THE MULTI-COMMAND FOLD MUST SEE THE STEP'S BINDINGS (#15023 review, P1 —
+        # MEASURED at the same head). `_first_word_of` accepted `env` and never forwarded
+        # it, so the emitter in this body was classified WITHOUT the bindings: `echo "$v"`
+        # was discarded as "a possible option" and a word from the LATER command (`hi`) was
+        # prepended as if it were what bash passes — GREEN, while the stub printed
+        # `resolve hi --title x`, i.e. `$1` is `resolve`.
+        'verb_probe=resolve; '
+        'bash .github/scripts/auto-file-issue.sh $(echo "$verb_probe"; echo hi) --title x',
+        # ⛔ A REDIRECTION ATTACHED TO THE PATH IS STILL A REDIRECTION (#15023 review round
+        # 11, P1 — MEASURED at `b907148`, recording stub: `resolve --title t`). No space is
+        # required before the operator, so the first cut of the skip never saw these.
+        'bash .github/scripts/auto-file-issue.sh</dev/null resolve --title t',
+        'bash .github/scripts/auto-file-issue.sh>/dev/null resolve --title t',
+        'bash .github/scripts/auto-file-issue.sh>>/tmp/l resolve --title t',
+        # ⛔ A printf FORMAT IS A TEMPLATE (#15023 review round 11, P1 — MEASURED at the same
+        # head). "The directive takes the next argument" DELETED the literal text around it,
+        # so these four emitted exactly `resolve` and read GREEN.
+        'bash .github/scripts/auto-file-issue.sh $(printf \'res%s\' olve) --title x',
+        'bash .github/scripts/auto-file-issue.sh $(printf \'%s%s\' re solve) --title x',
+        'bash .github/scripts/auto-file-issue.sh $(printf \'re%s\' solve) --title x',
+        'bash .github/scripts/auto-file-issue.sh $(printf \'resolve%s\' \'\') --title x',
+        # ⛔ THE VALUE IS RESOLVED WITH THE BINDINGS IN HAND, AT STORE TIME (#15023 review
+        # round 12, P1 — MEASURED at `028bb17`). Flattening the stored value with no `env`
+        # stripped its quotes BEFORE the expansion, gluing `$v` to the letters that follow
+        # and storing the single unresolved name `$vlve` — GREEN, while bash stores
+        # `resolve` and hands it over (recording stub: `resolve --title t`). The braced twin
+        # `"${v}lve"` was already RED, so the pair disagreed only on the spelling.
+        'v_probe=reso; v_probe="$v_probe"lve; '
+        'bash .github/scripts/auto-file-issue.sh "$v_probe" --title t',
+        'v_probe=reso; v_probe=$v_probe"lve"; '
+        'bash .github/scripts/auto-file-issue.sh "$v_probe" --title t',
+        # ⛔ A DIRECTIVE WITH NO OPERAND LEFT IS THE EMPTY STRING (#15023 review round 12,
+        # P1 — MEASURED). Bash emits `resolve` for `printf '%s%s' resolve` — the second
+        # directive substitutes nothing — and the template walk indexed past the operand
+        # list and raised IndexError, so the pin owed NO VERDICT on a live red-arm resolve.
+        'bash .github/scripts/auto-file-issue.sh $(printf \'%s%s\' resolve) --title t',
+    ])
+    def test_the_pin_refuses_it(self, mutant, tmp_path, monkeypatch):
+        body = WORKFLOW.read_text(encoding="utf-8")
+        lines = body.splitlines(keepends=True)
+        # ⛔ THE RED ARM'S FIRST LINE IS DERIVED, NOT SPELLED (#15023 review cycle 5, P2).
+        # The arm's `fi` is found by `if`/`fi` depth; the mutant goes on the line AFTER it,
+        # preserving that line's own indentation so a re-indented step still works.
+        _start, _end = _green_arm_line_span(lines)
+        assert _end + 1 < len(lines), (
+            "the RED arm's start line is not identifiable, so this row cannot say where "
+            "it inserted the mutant — the evidence would be about a different line")
+        _target = lines[_end + 1]
+        _indent = _target[: len(_target) - len(_target.lstrip())]
+        mutated = tmp_path / "consent-key-drift.yml"
+        lines.insert(_end + 1, f"{_indent}{mutant}\n")
+        mutated.write_text("".join(lines), encoding="utf-8")
+        monkeypatch.setitem(globals(), "WORKFLOW", mutated)
+        with pytest.raises(AssertionError, match="RED reading"):
+            TestARedReadingStillFailsLoudly().test_no_ledger_resolve_is_reachable_from_a_red_reading()
+
+    def test_a_resolve_in_the_guards_OWN_else_branch_is_refused(self, tmp_path, monkeypatch):
+        """⛔ `else` IS THE NEGATION OF THE GATE, SO IT RUNS ON A RED READING (#15023 review
+        cycle 5, P1 — MEASURED).
+
+        The arm's extent is the whole `if … fi` span, so a resolve written in the guard's own
+        negative branch was classified INSIDE and the pin certified GREEN on the exact #2140
+        hazard it exists to refuse:
+
+            if [ "${RC:-}" = "0" ]; then … else resolve_ledger … fi
+
+        MEASURED before the fix, on a copy with that branch added: `_ledger_resolve_scan` →
+        `outside == []`, the real pin PASSED, the suite was `69 passed`. ⛔ A LATER REVIEW
+        FOUND THIS ROW'S RUNTIME CLAIM WAS NOT WHAT IT LOOKED LIKE (#15023 review cycle 11,
+        P3 — MEASURED): `resolve_ledger` is defined INSIDE the green arm, so on the RED path
+        this branch runs `resolve_ledger: command not found` (masked by `|| true`) and
+        closes no ledger — the canary title the stub log held came from the later `file`
+        call. What the row grades is the SCAN's classification, which is the rule; the
+        end-to-end runtime leg is graded by the rows that spell the substrate call directly
+        (`bash …/auto-file-issue.sh resolve …`, e.g. the balanced-one-liner row below), and
+        `<rc>` in this docstring is no longer claimed as evidence of a dispatched resolve.
+
+        The branch is inserted BEFORE the arm's closing `fi`, located by the arm span — not
+        by a literal, so the row survives a re-indent of the step.
+        """
+        body = WORKFLOW.read_text(encoding="utf-8")
+        lines = body.splitlines(keepends=True)
+        _start, _end = _green_arm_line_span(lines)
+        # ⛔ DERIVE THE INDENT — do not hard-code the step's ten spaces (#15023 review, P2
+        # — MEASURED). A pure `+2` re-indent of the step (parsed `run:` byte-identical) left
+        # this row's 10-space `else` outside the block scalar and red the suite with a YAML
+        # `ParserError` — the exact class the sibling rows were fixed for one commit earlier.
+        _ind = lines[_end][: len(lines[_end]) - len(lines[_end].lstrip())]
+        lines[_end:_end] = [
+            f"{_ind}else\n",
+            f'{_ind}  resolve_ledger "$drift_title" "ELSE-BRANCH" || true\n',
+        ]
+        mutated = tmp_path / "consent-key-drift.yml"
+        mutated.write_text("".join(lines), encoding="utf-8")
+        monkeypatch.setitem(globals(), "WORKFLOW", mutated)
+        # NON-VACUITY: the branch really is inside the `if … fi` span, so a scan that only
+        # asks "is this line between the guard and its `fi`" MUST accept it. If it does not,
+        # this row is grading the wrong thing.
+        #
+        # ⛔ ASSERT THE INSERTED LINE'S POSITION, NOT `_s < _e` (#15023 review, P3 —
+        # MEASURED). `_green_arm_line_span` only ever returns `(start, j)` with `j >= start + 1`,
+        # so `assert _s < _e` is a TAUTOLOGY — it was measured still passing with the branch
+        # inserted AFTER the span, where the row is green for the unrelated reason that the
+        # resolve is simply outside the block. The position of the branch is what makes the
+        # row mean what its name says.
+        _s, _e = _green_arm_line_span(mutated.read_text(encoding="utf-8").splitlines())
+        _else_at = next(
+            _i for _i, _ln in enumerate(
+                mutated.read_text(encoding="utf-8").splitlines())
+            if _ln.strip() == "else")
+        assert _s < _else_at < _e, (
+            "the crafted `else` is NOT inside the guard's `if … fi` span, so this row is "
+            f"grading a resolve that is merely outside the block: span=({_s}, {_e}), "
+            f"else at {_else_at}")
+        with pytest.raises(AssertionError, match="RED reading"):
+            TestARedReadingStillFailsLoudly().test_no_ledger_resolve_is_reachable_from_a_red_reading()
+
+    def test_a_reference_GLUED_to_literal_text_is_expanded_before_the_strip(self):
+        """⛔ `_flatten` STRIPPED THE QUOTES BEFORE EXPANDING THE BINDINGS (#15023 review
+        cycle 11, P2/A — MEASURED, and the class cycle 8 named).
+
+        bash concatenates the parts of ONE word, so `"$x"lve` with `x=reso` is `resolve`.
+        Flattening first produced the SINGLE token `$xlve`, which no binding matches, so the
+        line read GREEN while the substrate received `resolve` — a false PASS on the RED arm,
+        and undeclared: `_expand_bindings`' residual list names `${v%pat}`, `${!name}`,
+        `read -r` and `printf -v`, not this. The fold one paragraph up already documents the
+        same ordering rule for substitutions.
+
+        Both directions are asserted here, on `_ledger_resolve_scan` (which is what the pin
+        consults): the two GLUED spellings are entry points to bash, and the two near-misses
+        below are NOT, so the fix cannot have manufactured a match by expanding more
+        aggressively than bash does.
+        """
+        lines = _script().splitlines()
+        _, _end = _green_arm_line_span(lines)
+
+        def _outside_for(line: str) -> list[tuple[int, str]]:
+            mutated = "\n".join([*lines[:_end + 1], "  " + line, *lines[_end + 1:]]) + "\n"
+            return _ledger_resolve_scan(mutated)[1]
+
+        for glued in (
+            'x_probe=reso; bash .github/scripts/auto-file-issue.sh "$x_probe"lve --title x',
+            'x_probe=reso; bash .github/scripts/auto-file-issue.sh $x_probe"lve" --title x',
+        ):
+            assert _outside_for(glued), (
+                "a reference GLUED to literal text was expanded after the quote strip, so "
+                f"the word became `$x_probe`+`lve` and matched nothing: {glued!r} is a live "
+                "red-arm resolve to bash and read GREEN here")
+
+        # NEGATIVE CONTROLS — bash passes a DIFFERENT word in both, so both must stay
+        # outside-free: the first binds `resolvex`, the second appends an `x` to it.
+        for control in (
+            'x_probe=resolvex; bash .github/scripts/auto-file-issue.sh "$x_probe" --title x',
+            'x_probe=resolve; bash .github/scripts/auto-file-issue.sh "$x_probe"x --title x',
+        ):
+            assert not _outside_for(control), (
+                "the binding expansion now fabricates a `resolve` from a word bash does NOT "
+                f"pass as one — a false BLOCK: {control!r}")
+
+    @pytest.mark.parametrize("branch", [
+        # the guard's own `else`, on its own line
+        ["  else"],
+        # ⛔ `fi; else` IS VALID BASH: that closer belongs to an INNER `if`, and the
+        # `else` after it is the GUARD's (#15023 review, P1 — MEASURED). Evaluating the
+        # depth at the LINE START read depth 2 and missed the branch entirely.
+        ["  if [ -n \"${VERDICT:-}\" ]; then", "    :", "  fi; else"],
+        # ⛔ …and ONLY THE FIRST `else` WAS EXAMINED (#15023 review, P1 — MEASURED, a
+        # REGRESSION against the parent): when the first one is a nested one-liner's
+        # branch, the guard's later `else` on the SAME line was never looked at.
+        ["  : ; if true; then :; else :; fi; else"],
+        ["  fi; elif :; then"],
+        # ⛔ AN ARGUMENT `fi` IS NOT A CLOSER — AND AN `else` SHARING ITS LINE WITH ONE WAS
+        # MISSED (#15023 review round 24, P1/A — MEASURED). `: fi;` passes the word `fi` to
+        # the `:` builtin, which runs and returns; the `else` after it belongs to the GUARD.
+        # Counting that `fi` as a closer made `_d_pre` 2 instead of 1, the branch was never
+        # located, and the pin certified GREEN while the recording stub received
+        # `resolve --title t` (rc=0). Round 23 fixed the END-OF-LINE accounting and left the
+        # PREFIX count; this row grades the shared predicate that now covers both, and it
+        # reds if either site regresses.
+        ["  : fi; else"],
+        ["  : fx; else"],
+        # ⛔ AND THE SAME ARGUMENT-`fi` HOLES ONCE MORE, THROUGH THE `then`/`do` MEMBERS OF
+        # THE COMMAND-POSITION SET (#15023 review round 25, P1/A — MEASURED). An opener
+        # immediately before a real closer is UNGRAMMATICAL (`bash -c 'if true; then fi; fi'`
+        # -> rc 2), so accepting `then`/`do` as separators could only ever match an ARGUMENT:
+        # `echo then fi; else …` and `echo do fi; else …` read the argument `fi` as a closer,
+        # `_d_pre` came back 0 instead of 1, the guard's `else` was never located, and the
+        # pin certified GREEN while bash closed the ledger (`STUB GOT: resolve --title t`).
+        # These rows red if either member is put back.
+        ["  echo then fi; else"],
+        ["  echo do fi; else"],
+        ["  printf '%s' then fi; else"],
+        # ⛔ AND THE LAST THREE MEMBERS ROUNDS 24/25 LEFT IN THE SET (#15023 review round 26,
+        # P1/A — MEASURED, then round 27 corrected WHICH of them were live). `{`, `(` and
+        # `else` are the same class as `then`/`do`: an opener immediately before a REAL closer
+        # is a syntax error in bash, so each can only ever match an ARGUMENT.
+        #
+        # ⛔ `{` AND `else` LEFT LIVE FALSE PASSes — `echo { fi; else <resolve>` and
+        # `echo .else fi; else <resolve>` both read GREEN on artifacts `bash -n` accepts
+        # (rc 0) that really closed the ledger (`STUB GOT: resolve --title t`). `.else`
+        # matters because the branch detector's `(?<![\w.])` excludes it while `\belse\b`
+        # still matched — the two readers disagreed about whether the same word is reserved.
+        #
+        # ⛔ `(` DID NOT, and saying it did was a false claim (#15023 review round 27, P2/B —
+        # MEASURED): `echo ( fi; else` is `bash -n` rc **2**, so that member could only
+        # mis-count on an artifact bash REJECTS, and the one valid-bash spelling of an
+        # argument `fi` after `(` is a `case` pattern's optional paren (`case $x in ( fi ) …`),
+        # whose tail ` )` `_FI_CLOSER_TAIL_RE` already refuses. It was dead in both
+        # directions. The row stays as a unit row for the predicate; what is corrected is the
+        # claim that it graded a live hazard.
+        #
+        # The separator set is now `;` `|` `&` and start-of-line, and these rows red if any
+        # member is put back.
+        ["  echo { fi; else"],
+        ["  echo ( fi; else"],
+        ["  echo .else fi; else"],
+    ])
+    def test_every_spelling_of_the_guards_OWN_branch_is_refused(
+            self, branch, tmp_path, monkeypatch):
+        """⛔ THESE ROWS EXIST BECAUSE THE TOLERANCES WERE UNGRADED (#15023 review, P2 —
+        MEASURED). Reverting ONLY the spelled-out keyword alternation, or ONLY the
+        token-position depth, left `71 passed` — a claim in a comment with nothing that can
+        fail. Each row below reds on its own revert, and only on it.
+        """
+        body = WORKFLOW.read_text(encoding="utf-8")
+        lines = body.splitlines(keepends=True)
+        _start, _end = _green_arm_line_span(lines)
+        _ind = lines[_end][: len(lines[_end]) - len(lines[_end].lstrip())]
+        lines[_end:_end] = (
+            [f"{_ind}{_ln.strip()}\n" for _ln in branch]
+            + [f'{_ind}  resolve_ledger "$drift_title" "BRANCH-{len(branch)}" || true\n'])
+        mutated = tmp_path / "consent-key-drift.yml"
+        mutated.write_text("".join(lines), encoding="utf-8")
+        monkeypatch.setitem(globals(), "WORKFLOW", mutated)
+        with pytest.raises(AssertionError, match="RED reading"):
+            TestARedReadingStillFailsLoudly().test_no_ledger_resolve_is_reachable_from_a_red_reading()
+
+    def test_a_nested_one_line_else_INSIDE_the_arm_is_not_the_guards(self):
+        """⛔ A NESTED `if …; else resolve…; fi` INSIDE THE ARM RUNS ONLY WHEN `RC == 0`
+        (#15023 review, P2 — MEASURED). Judging the depth at the line start made it look
+        like the GUARD's branch and red the pin with "reachable from a RED reading" — a
+        diagnosis false about the artifact. This row is the false-BLOCK direction of the
+        same sequencing defect, and it reds on the revert.
+        """
+        lines = _script().splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        nested = 'if [ -z "${VERDICT:-}" ]; then :; else resolve_ledger "t" "w"; fi'
+        mutated = "\n".join([*lines[:_end], "  " + nested, *lines[_end:]]) + "\n"
+        _, outside = _ledger_resolve_scan(mutated)
+        assert outside == [], (
+            "a NESTED one-line `if …; else resolve_ledger …; fi` inside the green arm was "
+            "reported as reachable from a RED reading, but that branch runs only when "
+            f"`RC == 0` — a false BLOCK: {outside!r}")
+
+    def test_a_legal_arm_line_whose_argument_is_the_word_fi_still_spans(self):
+        r"""⛔ AN ARGUMENT `fi` IS NOT A CLOSER IN THE SPAN READER EITHER (#15023 review round
+        24, P3/B — MEASURED).
+
+        The span reader counts `\bfi\b` + `_FI_CLOSER_TAIL_RE` anywhere on a line that STARTS
+        with `if`, so an ARGUMENT `fi` on such a line was read as a closer and the depth went
+        negative: `if true; then echo fi; fi` inside the arm raised "the green arm's … has no
+        closing `fi` THIS SCAN CAN READ (depth was -2 …)" while the arm does close and the
+        red-arm resolve is reachable. Bash runs that line as a no-op: `echo` receives the
+        word `fi`, and the real closer is the second `fi`. Fail-closed, so category B — but
+        the diagnosis is measurably FALSE about the artifact, and it is the same root as the
+        P1 this round closed in the else-branch walk.
+
+        MEASURED both directions: with `_fi_closes` the span is read; with the tail-only test
+        restored this raises.
+        """
+        lines = _script().splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        for harmless in ("if true; then echo fi; fi", "if true; then x=fi; fi",
+                         "if true; then printf '%s' fi; fi"):
+            mutant = [*lines[:_end], "  " + harmless, *lines[_end:]]
+            _s, _e = _green_arm_line_span(mutant)
+            assert _s < _e, (
+                "the arm's span collapsed on a legal line whose ARGUMENT is the word `fi` "
+                f"— an argument is not a closer: {harmless!r} -> ({_s}, {_e})")
+            _, outside = _ledger_resolve_scan("\n".join(mutant))
+            assert outside == [], (
+                "a legal `if …; then <cmd> fi; fi` arm line made the scan red a correct "
+                f"artifact — a false BLOCK with a false diagnosis: {harmless!r} -> {outside!r}")
+
+    def test_a_case_pattern_fi_is_not_a_closer_so_the_tail_half_is_graded(self):
+        r"""⛔ THE **TAIL** HALF OF `_fi_closes` WAS UNGRADED, AND IT IS LOAD-BEARING FOR THE
+        A DIRECTION (#15023 review round 25, P2/A — MEASURED).
+
+        `_fi_closes` is a conjunction: the token must be in COMMAND POSITION **and** carry an
+        attributably empty tail (`_FI_CLOSER_TAIL_RE`). Round 24 graded the command-position
+        half at all three sites and never the tail half — neutering the tail conjunct left the
+        suite at `147 passed`, and under that mutated predicate this artifact reads GREEN:
+
+            case x in a|fi) :;; esac; else bash …/auto-file-issue.sh resolve --title t
+
+        `bash -n` accepts it (rc 0) and it really closes the ledger (`STUB GOT: resolve
+        --title t` on the RED path). `fi)` here is a `case` PATTERN, not a closer — the file's
+        own comment at `_FI_CLOSER_TAIL_RE` says so, and nothing graded it.
+
+        MEASURED both directions: shipped → the line is OUTSIDE the arm (RED); tail conjunct
+        removed → `outside == []` and the pin certifies GREEN.
+        """
+        lines = _script().splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        for pattern in ("case x in a|fi) :;; esac", "case x in fi) :;; esac",
+                        "case x in *fi) :;; esac"):
+            arm_line = (f"{pattern}; else "
+                        "bash .github/scripts/auto-file-issue.sh resolve --title t")
+            mutant = [*lines[:_end], "  " + arm_line, *lines[_end:]]
+            _, outside = _ledger_resolve_scan("\n".join(mutant))
+            assert outside, (
+                "a `case` PATTERN spelled `fi` was read as a closer, so the guard's `else` "
+                "sharing its line was classified INSIDE and a resolve that runs on a RED "
+                f"reading was certified GREEN: {arm_line!r}. Got: {outside!r}")
+
+    def test_an_argument_if_does_not_inflate_the_arms_depth(self):
+        r"""⛔ THE OPENER SIDE HAD NO COMMAND-POSITION DISCIPLINE (#15023 review round 27,
+        P1/A — MEASURED, and PRE-EXISTING: the same artifact read GREEN at two earlier heads).
+
+        Round 26 gave the CLOSER command-position discipline and left the OPENER alone, so
+        `_IF_OPENER_RE` counted an `if` that is an ARGUMENT. One arm line then inflates the
+        derived depth by +2 while bash's own depth change is 0, and two `fi`-only lines in the
+        red arm (here-document BODIES — text, not code) absorb the inflation and supply the
+        depth-0 `fi` the span reader takes as the arm's end — FIVE LINES PAST the real one. A
+        literal-path substrate `resolve` below the guard is then classified INSIDE:
+
+            49| if [ "${RC:-}" = "0" ]; then
+            50|   if true; then echo if ; echo if ; fi     <- 3 opens to the reader, net 0 to bash
+           205| fi                                          <- the arm's REAL end
+           206| cat <<'X' / fi / X                          <- here-doc text
+           209| bash …/auto-file-issue.sh resolve --title t --why w || true
+           210| cat <<'Y' / fi / Y
+           212| body="$(mktemp)"
+
+        `bash -n` rc 0; the stub received `resolve --title t --why w`; the pin certified GREEN
+        and the whole suite was `154 passed`. That is the #2140 hazard: the monitor closes its
+        own alert on the reading that says the drift is real.
+
+        ⛔ AND ROUND 27's FIX WAS STILL FAIL-OPEN (#15023 review round 28, P0/A — MEASURED).
+        It widened a PREFIX REGEX with `\bthen\b|\bdo\b|\belse\b|\{|\(`, and a regex over
+        the prefix cannot tell a RESERVED WORD from an ARGUMENT of the same word. So
+        `if true; then echo else if ; fi` (bash rc 0) STILL inflated the depth by +2: the
+        trailing `else` matched, the `if` counted, and with the same two here-document `fi`
+        bodies the arm ran to step line 211 against a real end of 205 — the injected resolve at
+        209 classified INSIDE, `outside == []`, the closure pin GREEN, **155 passed**, and
+        `STUB GOT: resolve --title t --why w`. `echo do if`, `echo then if`, `echo { if`,
+        `echo .else if` are all the same. Every such spelling is refused below.
+        ⛔ SO THE PREDICATE IS RECURSIVE, NOT A REGEX — `_in_command_position` strips the word
+        or separator immediately before the `if` and asks the same question of the remainder,
+        because `then`/`do`/`else`/`(`/`{` are in command position only if THEY are. The
+        asymmetry with the closer survives and is real (`then fi` is a syntax error, `then if`
+        is not — `if true; then if false; then :; fi; fi` rc 0), so the two predicates are not
+        one. ⛔ AND `( if … )` IS NOT NEUTRAL: a mid-line opener is DELIBERATELY REFUSED (see
+        the "MID-LINE `if` BLOCK OPENER" assertion), which is the fail-closed direction; the
+        legal set below is the opener-at-line-start family.
+        """
+        script = _script()
+        lines = script.splitlines()
+        _base_start, _base_end = _green_arm_line_span(lines)
+        # …EVERY argument spelling measured: must NOT inflate, and the here-doc bodies must
+        # NOT extend the arm over the resolve below the guard.
+        for spelling in ("echo if",
+                         "echo else if",
+                         "echo do if",
+                         "echo then if",
+                         "echo { if",
+                         "echo .else if",
+                         # the two-argument and pipeline spellings the reviewer probed
+                         "echo if ; echo if",
+                         "true | echo else if"):
+            inflated = [*lines[:_base_start + 1],
+                        f"  if true; then {spelling} ; fi",
+                        *lines[_base_start + 1:]]
+            _s2, _e2 = _green_arm_line_span(inflated)
+            assert _e2 <= _base_end + 1, (
+                f"an ARGUMENT `if` ({spelling!r}) inflated the arm's derived depth, so the "
+                f"span runs past the arm's real end: ({_s2}, {_e2}) vs baseline "
+                f"({_base_start}, {_base_end})")
+            mutant = [*inflated[:_e2 + 1],
+                      "cat <<'X'", "fi", "X",
+                      "bash .github/scripts/auto-file-issue.sh resolve --title t --why w "
+                      "|| true",
+                      "cat <<'Y'", "fi", "Y",
+                      *inflated[_e2 + 1:]]
+            _, outside = _ledger_resolve_scan("\n".join(mutant))
+            assert outside, (
+                "a literal-path substrate resolve BELOW the guard was classified INSIDE the "
+                f"arm for the argument spelling {spelling!r} — the arm's end is being taken "
+                f"past its real one: {outside!r}")
+        # ⛔ AND A PER-LINE MATRIX ON THE PREDICATE ITSELF, because the end-to-end row above
+        # cannot reach every member: dropping `else` or `do` from the reserved-word tuple left
+        # the whole suite green before this matrix existed (#15023 review round 28, P1/B —
+        # MEASURED). Each `(line, expected)` pair is an op/opener count bash confirms.
+        for line, expected in (
+                ("if true; then echo else if ; fi", 1),
+                ("if true; then echo do if ; fi", 1),
+                ("if true; then echo then if ; fi", 1),
+                ("if true; then echo { if ; fi", 1),
+                ("if true; then echo .else if ; fi", 1),
+                ("if true; then if false; then :; fi; fi", 2),
+                ("if true; then for x in 1; do if true; then :; fi; done; fi", 2),
+                # `else` is the member no end-to-end row can reach on its own: dropping it
+                # from the tuple left the suite green until this pair existed (#15023 review
+                # round 28, P1/B — MEASURED). `bash -n` rc 0.
+                ("if true; then :; else if false; then :; fi; fi", 2),
+                ("if true; then :; else if false; then :; else :; fi; fi", 2),
+                ("if true; then : && if false; then :; fi; fi", 2),
+                ("if true; then { if false; then :; fi; }; fi", 2),
+                ("if true; then :; fi", 1),
+                ("x=1 && if true; then :; fi", 1),
+                ("( if true; then :; fi )", 1),
+                ("if true; then echo if ; echo if ; fi", 1),
+                # `|` puts the next word in command position — dropping it from the predicate
+                # made the span reader take the arm's end 150 lines early (#15023 review
+                # round 28, P2/B — MEASURED; `bash -n` rc 0 for the two-line artifact).
+                ("true | if false; then : ", 1),
+                ("if true | if false; then : ", 2)):
+            counted = sum(1 for mm in _IF_OPENER_RE.finditer(line) if _if_opens(line, mm))
+            assert counted == expected, (
+                f"the OPENER predicate counted {counted} opener(s) in {line!r}, bash has "
+                f"{expected} — an argument `if` inflates the depth (fail-open) or a real "
+                "nested `if` is dropped (fail-closed refusal)")
+        # …and the legal spellings must still count, or the fix would false-BLOCK a nested
+        # `if` and refuse an ordinary artifact.
+        # ⛔ A MID-LINE OPENER IS DELIBERATELY REFUSED, NOT COUNTED — `( if … )` raises the
+        # documented "MID-LINE `if` BLOCK OPENER" assertion (a silent span there would widen
+        # the arm). So the legal set below is the OPENER-AT-LINE-START family only; the
+        # mid-line refusal is graded by its own row and is not a false BLOCK.
+        for legal in ("if true; then if false; then :; fi; fi",
+                      "if true; then :; fi",
+                      "if true; then echo if; fi",
+                      "if true; then if false; then if true; then :; fi; fi; fi"):
+            probe = [*lines[:_base_start + 1], "  " + legal, *lines[_base_start + 1:]]
+            try:
+                _s3, _e3 = _green_arm_line_span(probe)
+            except AssertionError as exc:
+                raise AssertionError(
+                    "a BALANCED legal arm line was refused after openers gained command-"
+                    f"position discipline — false BLOCK on ordinary bash: {legal!r}: {exc}"
+                ) from exc
+            assert _e3 == _base_end + 1, (
+                f"a balanced legal arm line moved the arm's end: {legal!r} -> ({_s3}, {_e3}) "
+                f"vs baseline ({_base_start}, {_base_end})")
+
+    def test_the_bare_word_eli_is_not_a_branch(self):
+        """⛔ `e(?:lse|li(?:f)?)` SPELLED `elif` AS `e`+`lif`, SO `li` ALONE MATCHED (#15023
+        review, P3 — MEASURED): `for eli in a; do :; done` was read as a branch line and red
+        the pin on a correct artifact. The alternation is spelled out; this row reds on the
+        revert.
+        """
+        # ⛔ INSERT IT BEFORE THE ARM's OWN RESOLVES, not after them (#15023 review —
+        # MEASURED). Placed at the arm's `fi` it moves nothing, so the row passed even with
+        # the over-matching alternation restored — it graded an empty set. At `_start + 1`
+        # a false branch start swallows the three legitimate resolves and the row reds.
+        lines = _script().splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        mutated = "\n".join([*lines[:_start + 1], "  for eli in a; do :; done",
+                             *lines[_start + 1:]]) + "\n"
+        _, outside = _ledger_resolve_scan(mutated)
+        assert outside == [], (
+            "the bare word `eli` in a `for` loop was read as the guard's `else`/`elif` "
+            f"branch — a false BLOCK: {outside!r}")
+
+    def test_a_balanced_one_liner_in_the_arm_does_not_hide_the_guards_branch(
+            self, tmp_path, monkeypatch):
+        """⛔ THE WEAK-LEXER TOLERANCE WAS THE LAST UNGRADED RULE OF `_guard_else_start`
+        (#15023 review cycle 9, P2/A — MEASURED, and the finding is about the GRADE, not
+        the rule).
+
+        Every OTHER rule in that block reds on its own revert. This one — count `if`/`fi`
+        PER LINE with `_bash_code_text` + `_IF_OPENER_RE`/`_FI_CLOSER_TAIL_RE`, so an
+        ordinary balanced one-liner is NEUTRAL — had nothing that could fail: restoring the
+        pre-fix column-0 reading (`_code = lines[_i].strip()`, `re.match(r"^if\b")`) left
+        the whole suite green.
+
+        That revert is not cosmetic. bash runs `if true; then :; fi` as a no-op and keeps
+        going, but the column-0 reader bumps the depth on the `if` and never decrements it
+        (the `fi` is not at column 0), so the GUARD's own `else` is read at depth 2,
+        `_else_start` comes back None, and the guard's NEGATIVE branch — where a resolve
+        runs on a RED reading — is classified INSIDE again. The pin then certifies GREEN on
+        the #2140 hazard it exists to refuse:
+
+            if true; then :; fi                      (inside the green arm)
+            …
+            else resolve_ledger "$drift_title" …     (the guard's branch)
+            fi
+
+        MEASURED both directions: shipped → the pin raises "RED reading"; column-0 revert →
+        `_ledger_resolve_scan` returns `outside == []` and the pin PASSES.
+
+        The one-liner is inserted at `_start + 1` (INSIDE the arm) and the branch before the
+        arm's closing `fi`, both located by the span — an insertion at the END of the step
+        lands outside the arm and grades nothing, which is why the earlier attempt at this
+        row was withdrawn rather than shipped.
+        """
+        body = WORKFLOW.read_text(encoding="utf-8")
+        lines = body.splitlines(keepends=True)
+        _start, _end = _green_arm_line_span(lines)
+        _ind = lines[_end][: len(lines[_end]) - len(lines[_end].lstrip())]
+        lines[_start + 1:_start + 1] = [f"{_ind}  if true; then :; fi\n"]
+        _end += 1                       # the arm's closing `fi` moved down with the insert
+        lines[_end:_end] = [
+            f"{_ind}else\n",
+            f'{_ind}  bash .github/scripts/auto-file-issue.sh resolve --title t || true\n',
+        ]
+        mutated = tmp_path / "consent-key-drift.yml"
+        mutated.write_text("".join(lines), encoding="utf-8")
+        monkeypatch.setitem(globals(), "WORKFLOW", mutated)
+        # NON-VACUITY, by POSITION rather than by presence (a bare `assert _s < _e` is a
+        # tautology — see the guard's-OWN-`else` row). Both inserts must sit INSIDE the
+        # arm's `if … fi` span, or this row grades a resolve that is merely outside the block.
+        _lines = mutated.read_text(encoding="utf-8").splitlines()
+        _s, _e = _green_arm_line_span(_lines)
+        _oneline_at = next(
+            _i for _i in range(_s, _e + 1) if _lines[_i].strip() == "if true; then :; fi")
+        _else_at = next(
+            _i for _i in range(_s, _e + 1) if _lines[_i].strip() == "else")
+        assert _s < _oneline_at < _else_at < _e, (
+            "the crafted balanced one-liner and guard `else` are not both INSIDE the green "
+            f"arm's span, so this row is grading something else: span=({_s}, {_e}), "
+            f"one-liner at {_oneline_at}, else at {_else_at}")
+        with pytest.raises(AssertionError, match="RED reading"):
+            TestARedReadingStillFailsLoudly().test_no_ledger_resolve_is_reachable_from_a_red_reading()
+
+    def test_an_arm_line_ending_in_the_word_fi_does_not_hide_the_guards_branch(
+            self, tmp_path, monkeypatch):
+        r"""⛔ THE TWO READERS MUST USE ONE GRAMMAR, AND NOTHING GRADED THAT THEY DID.
+        (#15023 review round 23, P1/A — MEASURED, and the shape is an INERT ENFORCER.)
+
+        `_guard_else_start`'s comment claimed "THE SAME GRAMMAR `_green_arm_line_span` READS,
+        NOT A SECOND ONE" — while its END-OF-LINE accounting applied `opens - closers` to
+        EVERY line. `_green_arm_line_span` attributes a line's `fi` only when the line STARTS
+        with `if` or IS a bare `fi` line, so a stray `fi` WORD on an ordinary line closes
+        nothing there. One innocent arm line was therefore enough to drive the else walk's
+        depth to 0, return `None` SILENTLY, and leave the guard's NEGATIVE branch classified
+        INSIDE — the exact #2140 hazard the rule exists to refuse, switched off by an edit
+        that changes no argv. Measured triggers, each with the suite fully green:
+
+            echo fi   ·   x=fi   ·   printf '%s\n' fi   ·   echo done fi
+
+        MEASURED both directions at the shipped head: with the shared grammar the scan names
+        the guard's branch for all four; with the per-line revert the scan returns
+        `outside == []` and the pin PASSES while bash closes the ledger (`ARG1=[resolve]`,
+        rc=0).
+
+        The probe line is inserted at `_start + 1` (INSIDE the arm) and the branch before the
+        arm's closing `fi`, both located by the span — an insert at the END of the step lands
+        outside the arm and grades nothing.
+        """
+        body = WORKFLOW.read_text(encoding="utf-8")
+        lines = body.splitlines(keepends=True)
+        _start, _end = _green_arm_line_span(lines)
+        _ind = lines[_end][: len(lines[_end]) - len(lines[_end].lstrip())]
+        lines[_start + 1:_start + 1] = [f"{_ind}  echo fi\n"]
+        _end += 1                       # the arm's closing `fi` moved down with the insert
+        lines[_end:_end] = [
+            f"{_ind}else\n",
+            f"{_ind}  bash .github/scripts/auto-file-issue.sh resolve --title t || true\n",
+        ]
+        mutated = tmp_path / "consent-key-drift.yml"
+        mutated.write_text("".join(lines), encoding="utf-8")
+        monkeypatch.setitem(globals(), "WORKFLOW", mutated)
+        # NON-VACUITY BY POSITION, not by presence: both inserts must sit INSIDE the arm's
+        # `if … fi` span, or this row grades a resolve that is merely outside the block.
+        _lines = mutated.read_text(encoding="utf-8").splitlines()
+        _s, _e = _green_arm_line_span(_lines)
+        _fiword_at = next(_i for _i in range(_s, _e + 1)
+                          if _lines[_i].strip() == "echo fi")
+        _else_at = next(_i for _i in range(_s, _e + 1) if _lines[_i].strip() == "else")
+        assert _s < _fiword_at < _else_at < _e, (
+            "the crafted `echo fi` arm line and the guard `else` are not both INSIDE the "
+            f"green arm's span, so this row grades something else: span=({_s}, {_e}), "
+            f"`echo fi` at {_fiword_at}, else at {_else_at}")
+        # …and the two readers must AGREE on this artifact, which is the property the revert
+        # broke: the else walk finding the branch is exactly the span reader's `fi`.
+        with pytest.raises(AssertionError, match="RED reading"):
+            TestARedReadingStillFailsLoudly().test_no_ledger_resolve_is_reachable_from_a_red_reading()
+
+    def test_the_undecidable_reference_guard_keeps_the_two_emitter_over_blocks_red(self):
+        r"""⛔ A GUARD THAT KEEPS TWO DECLARED OVER-BLOCKS RED, GRADED BY NOTHING.
+        (#15023 review round 23, P3/B — MEASURED: removing `_decided_word`'s
+        `return None if "$" in view` guard left the whole suite green.)
+
+        The guard is not cosmetic. It is what makes the two declared emitter over-block
+        channels RED: an UNRESOLVED reference in the `echo`/`printf` OPTION position and in
+        the `printf` FORMAT position must stay undecidable, because treating it as the folded
+        word DELETES the operand bash really passes. Without the guard both channels fold to
+        `resolve` and go GREEN — two declared over-blocks deleted by a "simplification" with
+        nothing to fail.
+
+        MEASURED both directions: shipped → both spellings are entry points (RED, the declared
+        over-block); guard removed → both read GREEN with the suite still passing.
+        """
+        script = _script()
+        # `ambient_opt` / `ambient_fmt` are BOUND here so the row isolates the guard: with an
+        # unbound name the `set -u` abort is what stops bash, not the guard.
+        for spell in (
+            'ambient_opt=-n\n'
+            'bash .github/scripts/auto-file-issue.sh $(echo "$ambient_opt" resolve) --title x',
+            'ambient_fmt=%s\n'
+            'bash .github/scripts/auto-file-issue.sh $(printf "$ambient_fmt" resolve) --title x',
+            # …and the UNBOUND spelling, which is the form the declared list names verbatim.
+            'bash .github/scripts/auto-file-issue.sh $(echo "$ambient_opt_u" resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(printf "$ambient_fmt_u" resolve) --title x',
+        ):
+            _, outside = _ledger_resolve_scan(script + "\n" + spell + "\n")
+            assert outside, (
+                "an unresolved reference in an emitter's OPTION/FORMAT position is now "
+                "DECIDED — the undecidable-reference guard no longer holds, so a declared "
+                f"over-block channel was deleted with nothing to fail: {spell!r}. "
+                f"Got: {outside!r}")
+
+    def test_every_legal_function_definition_spelling_is_read_the_same(self):
+        r"""⛔ `_fn_opener`'s `(?:function\s+)?` ARM WAS UNGRADED (#15023 review round 23, P3/B
+        — MEASURED: reverting it left the suite green).
+
+        Bash accepts `name() {`, `name () {`, `name(){`, `function name {` and
+        `function name() {`. `_bash_fn_char_span`/`_bash_fn_line_span` locate the step's
+        helper through this one pattern, so a respelling the pattern refuses raises "the step
+        defines no `resolve_ledger() {`" — a loud but measurably FALSE diagnosis, and a false
+        BLOCK on a semantics-free edit. Graded here so the tolerance cannot regress silently.
+        """
+        for opener in ("resolve_ledger() {", "resolve_ledger () {", "resolve_ledger(){",
+                       "function resolve_ledger {", "function resolve_ledger() {"):
+            text = f"{opener}\n  bash .github/scripts/auto-file-issue.sh resolve --title t\n}}\n"
+            _s, _e = _bash_fn_char_span(text, "resolve_ledger")
+            assert 0 <= _s < _e <= len(text), (
+                f"a legal function-definition spelling was not located: {opener!r} -> "
+                f"({_s}, {_e}) of {len(text)}")
+            assert text[_s:_e].rstrip().endswith("}"), (
+                f"the derived definition span does not reach the closing brace: {opener!r} "
+                f"-> {text[_s:_e]!r}")
+        # …the negative control: a bare mention that only LOOKS like a definition is not one.
+        for bare in ("resolve_ledger value", "echo resolve_ledger()", "if resolve_ledger"):
+            with pytest.raises((AssertionError, StopIteration, ValueError, KeyError)):
+                _bash_fn_char_span(bare, "resolve_ledger")
+
+    def test_a_nameref_is_dereferenced_not_bound_to_the_literal_target_name(self):
+        r"""⛔ A NAMEREF BOUND TO THE WRONG VALUE IS WORSE THAN AN UNDECIDED ONE.
+        (#15023 review round 23, P2/A — MEASURED.)
+
+        `declare -n ref=v` fell through `_ASSIGNMENT_RE`'s PLAIN-assignment alternative,
+        which bound `ref` to the literal text `v` — so `$ref` folded to `v` (not `resolve`)
+        and the scan produced a CONFIDENT GREEN while bash dereferenced the nameref and
+        handed the substrate `resolve`:
+
+            v=resolve; declare -n ref=v
+            bash .github/scripts/auto-file-issue.sh "$ref" --title t     -> GREEN / bash: resolve
+
+        MEASURED both directions: name2/`value2` (the pre-fix arm) → `outside == []`; the
+        nameref arm → the call is an entry point. The negative control below keeps the fix
+        from manufacturing a false BLOCK: a nameref to a NON-resolve value must stay GREEN.
+
+        ⛔ THIS ROW GRADES THE **TOP-LEVEL** SPELLINGS ONLY. The in-a-helper form
+        (`book() {{ local -n r=v; … }}; v=resolve; book`) is STILL GREEN and is the declared
+        "a helper that … reads a step-level binding" residual — an earlier cut of this
+        docstring printed that shape as one of the two measurements this fix addresses, which
+        asserted a closure the arm does not provide (#15023 review round 25, P1/A — MEASURED).
+        """
+        script = _script()
+        for decl in ("declare -n ref_p=v", "local -n ref_p=v", "typeset -n ref_p=v"):
+            mutant = (script + "\n" + "v=resolve; " + decl + "\n"
+                      + 'bash .github/scripts/auto-file-issue.sh "$ref_p" --title t\n')
+            _, outside = _ledger_resolve_scan(mutant)
+            assert outside, (
+                "a NAMEREF to a `resolve` value was read as the literal target NAME, so "
+                "the scan produced a decided WRONG value and certified GREEN while bash "
+                f"dereferenced it: {decl!r}. Got: {outside!r}")
+        # ⛔ A NAMEREF DEREFERENCES AT **EXPANSION**, NOT AT DECLARATION (#15023 review round
+        # 24, P2/A — MEASURED). Binding the target's value as it stood when the declaration
+        # ran is the SAME decided-wrong-value class, moved one line down: a rebind after the
+        # declaration is invisible to it and the pin certifies GREEN while bash hands the
+        # substrate `resolve`:
+        #
+        #     v=file; declare -n ref_p=v; v=resolve
+        #     bash …/auto-file-issue.sh "$ref_p" --title t   -> scan GREEN, bash ARG1=[resolve]
+        #
+        # Storing the UNRESOLVED reference `${target}` makes the fold dereference it against
+        # the bindings that hold WHEN THE LINE RUNS. Both spellings are graded so a re-freeze
+        # of the declaration-time value reds HERE.
+        for decl in ("declare -n ref_p=v", "local -n ref_p=v"):
+            mutant = (script + "\n" + "v=file; " + decl + "; v=resolve\n"
+                      + 'bash .github/scripts/auto-file-issue.sh "$ref_p" --title t\n')
+            _, outside = _ledger_resolve_scan(mutant)
+            assert outside, (
+                "a NAMEREF was dereferenced at DECLARATION instead of at EXPANSION, so a "
+                "rebind of the target after the declaration was invisible and the scan "
+                "certified GREEN while bash passed `resolve` — the same decided-wrong-value "
+                f"class, one line down: {decl!r}. Got: {outside!r}")
+        # …and the fix does not over-block: a nameref to a value that is NOT `resolve` is
+        # still an ordinary `file` call, which is not a ledger resolve.
+        for safe in ("file", "fileresolve"):
+            mutant = (script + "\n" + f"w={safe}; declare -n ref_s=w\n"
+                      + 'bash .github/scripts/auto-file-issue.sh "$ref_s" --title t\n')
+            _, outside = _ledger_resolve_scan(mutant)
+            assert outside == [], (
+                "a nameref to a NON-resolve value was red — the nameref arm is "
+                f"manufacturing a false BLOCK: {safe!r} -> {outside!r}")
+        # ⛔ THE DECLARED HOLE, PINNED GREEN ON PURPOSE (#15023 review round 25, P1/A —
+        # MEASURED). A helper whose `local -n` target is bound at the CALL SITE is the
+        # already-declared "a helper that … reads a step-level binding" residual, because
+        # `_any_ledger_resolve_in_order` builds a FRESH EMPTY env for a definition's body.
+        # It is pinned GREEN so the declaration is honest in BOTH directions: if a later
+        # round closes it, THIS row reds and the declaration moves with the code — which is
+        # the only way a declared gap stops being a claim with nothing behind it.
+        _helper_nameref = (
+            'book() { local -n r=v; '
+            'bash .github/scripts/auto-file-issue.sh "$r" --title t; }\n'
+            'v=resolve; book')
+        _, _hn_outside = _ledger_resolve_scan(script + "\n" + _helper_nameref + "\n")
+        assert _hn_outside == [], (
+            "the IN-A-HELPER nameref shape is declared OPEN (a helper reading a step-level "
+            "binding) and was pinned GREEN — it is now caught, so DELETE that declaration "
+            f"rather than leaving a gap the code no longer has: {_hn_outside!r}")
+        # …and a nameref whose TARGET is unbound stays undecided (GREEN), not a wrong value:
+        # bash aborts under the step's `set -u`, so there is nothing to red.
+        mutant = (script + "\ndeclare -n ref_u=v_unset_xyz\n"
+                  + 'bash .github/scripts/auto-file-issue.sh "$ref_u" --title t\n')
+        _, outside = _ledger_resolve_scan(mutant)
+        assert outside == [], (
+            "a nameref to an UNBOUND target was red — bash never reaches the call under "
+            f"`set -u`, so this is a false BLOCK: {outside!r}")
+
+    def test_a_hoisted_helper_that_resolves_THROUGH_A_BINDING_is_refused(self):
+        """⛔ `_any_ledger_resolve_in_order` IS THE ONE DECIDER WHOSE OWN BODY WAS UNGRADED
+        (#15023 review cycle 9, P2/A — MEASURED).
+
+        Its docstring states that judging each line of a definition body against an EMPTY
+        environment *"read it GREEN — the same fail-open class the main scan closes"*. The
+        CALLED-helper row (o) above grades the other half of that rule, but ITS helper
+        resolves the ledger LITERALLY (`bash …/auto-file-issue.sh resolve`), so
+        `_is_ledger_resolve` finds it with an empty environment and the in-order threading is
+        never exercised: reverting this function to
+        `any(_is_ledger_resolve(t) for _i, t in pairs)` left the whole suite green.
+
+        The shape that separates them binds the verb first and passes the REFERENCE, which is
+        ordinary bash — a wrapper that hoists its own `local`:
+
+            hoist_probe() { local v=resolve; bash …/auto-file-issue.sh "$v" --title t; }
+            …
+            hoist_probe "$drift_title" "RED-ARM"        (on the RED arm)
+
+        With the bindings threaded IN ORDER the body is a resolver, the helper is tracked,
+        and the CALL outside the green arm is an entry point (RED). With the empty-env
+        reading the body matches nothing, the helper is dropped, and the pin certifies GREEN
+        while bash hands the substrate `resolve` — the #2140 hazard.
+
+        MEASURED both directions: shipped → `outside` names the call; in-order revert →
+        `outside == []`.
+        """
+        lines = _script().splitlines()
+        # ⛔ A NAME THE ARTIFACT DOES NOT ALREADY CONTAIN — the `bookkeep` collision row (o)
+        # records why a fixed name reds a valid artifact.
+        helper_name = "hoist_probe"
+        while re.search(rf"\b{helper_name}\b", "\n".join(lines)):
+            helper_name += "_x"
+        helper_def = (f"{helper_name}() {{ local v=resolve; "
+                      "bash .github/scripts/auto-file-issue.sh \"$v\" --title t; }")
+        # NON-VACUITY: the crafted body must NOT be a resolver to an EMPTY environment, or
+        # this row grades the literal spelling the row (o) helper already covers.
+        assert not _is_ledger_resolve(" ".join(helper_def.split())), (
+            "the crafted helper resolves the ledger WITHOUT its binding, so this row does "
+            "not exercise `_any_ledger_resolve_in_order` at all")
+        hoist_helper = "\n".join([helper_def, *lines]) + "\n"
+        _h_lines = hoist_helper.splitlines()
+        _, _h_fi = _green_arm_line_span(_h_lines)
+        called_helper = "\n".join(
+            [*_h_lines[:_h_fi + 1],
+             f'{helper_name} "$drift_title" "RED-ARM"',
+             *_h_lines[_h_fi + 1:]]) + "\n"
+        assert called_helper != hoist_helper, (
+            "the crafted CALL did not land — this row grades nothing")
+        _, outside = _ledger_resolve_scan(called_helper)
+        assert any(helper_name in t for _, t in outside), (
+            "a hoisted helper whose BODY resolves the ledger through a BINDING was dropped "
+            "along with its CALL: the body was judged against an empty environment, so `$v` "
+            "matched nothing and the pin certified GREEN on a resolve bash really runs on "
+            f"the RED arm — a false PASS. Got: {outside!r}")
