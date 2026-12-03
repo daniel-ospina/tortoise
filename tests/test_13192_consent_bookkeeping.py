@@ -1487,8 +1487,25 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
             if _i == guard_start:
                 _depth = 1                      # the guard line opens the arm's own `if`
                 continue
-            if _depth == 1 and re.search(r"(?<![\w.])e(?:lse|li(?:f)?)(?=[\s;]|$)", _code):
-                return _i
+            # ⛔ DEPTH IS EVALUATED AT THE TOKEN'S POSITION, NOT AT THE LINE'S START
+            # (#15023 review, P1/P2 — MEASURED). `fi; else` is valid bash: the line's
+            # own closer belongs to the INNER `if`, and the `else` that follows it is the
+            # GUARD's. Testing `_depth` before applying that closer read depth 2, missed the
+            # guard's branch, and the pin certified GREEN on a resolve that runs on a RED
+            # reading. The same sequencing made a nested one-line
+            # `if …; then …; else resolve_ledger …; fi` INSIDE the arm look like the
+            # guard's branch — a NEW false BLOCK. Counting the prefix settles both.
+            # ⛔ AND `e(?:lse|li(?:f)?)` MATCHED THE BARE WORD `eli` (#15023 review, P3 —
+            # MEASURED: `for eli in a; do :; done` was read as a branch line and red the pin
+            # on a correct artifact). The alternatives are spelled out.
+            _else_m = re.search(r"(?<![\w.])e(?:lse|lif)(?=[\s;]|$)", _code)
+            if _else_m is not None:
+                _pre = _code[:_else_m.start()]
+                _d_pre = _depth + len(_IF_OPENER_RE.findall(_pre)) - sum(
+                    1 for _mm in re.finditer(r"\bfi\b", _pre)
+                    if _FI_CLOSER_TAIL_RE.match(_pre, _mm.end()))
+                if _d_pre == 1:
+                    return _i
             _opens = len(_IF_OPENER_RE.findall(_code))
             _closers = sum(1 for _m in re.finditer(r"\bfi\b", _code)
                            if _FI_CLOSER_TAIL_RE.match(_code, _m.end()))
@@ -5478,9 +5495,14 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         body = WORKFLOW.read_text(encoding="utf-8")
         lines = body.splitlines(keepends=True)
         _start, _end = _green_arm_line_span(lines)
+        # ⛔ DERIVE THE INDENT — do not hard-code the step's ten spaces (#15023 review, P2
+        # — MEASURED). A pure `+2` re-indent of the step (parsed `run:` byte-identical) left
+        # this row's 10-space `else` outside the block scalar and red the suite with a YAML
+        # `ParserError` — the exact class the sibling rows were fixed for one commit earlier.
+        _ind = lines[_end][: len(lines[_end]) - len(lines[_end].lstrip())]
         lines[_end:_end] = [
-            "          else\n",
-            '            resolve_ledger "$drift_title" "ELSE-BRANCH" || true\n',
+            f"{_ind}else\n",
+            f'{_ind}  resolve_ledger "$drift_title" "ELSE-BRANCH" || true\n',
         ]
         mutated = tmp_path / "consent-key-drift.yml"
         mutated.write_text("".join(lines), encoding="utf-8")
