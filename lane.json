@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kfixer-15098-1796327274-p2700507-6f8b65e0",
+  "_sha": "37157954a146f5502a4321f514d2598f850441bb",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/logs/fix-15098.log"
+    },
+    {
+      "kind": "branch",
+      "value": "main"
+    },
+    {
+      "kind": "sha",
+      "value": "30714c48ce88bb715de13143cfa64a11d0971a43"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 861,
+  "ended_at": 1796328135,
+  "exit_code": 0,
+  "heartbeat_at": 1796328135,
+  "host": "cmux",
+  "issue": 15098,
+  "kind": "fixer",
+  "lane_id": "cmux.kfixer-15098-1796327274-p2700507-6f8b65e0",
+  "lease_until": 1796364735,
+  "pid": 2700507,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796327274,
+  "state": "DONE",
+  "tag": "15098",
+  "worktree": "/home/cmux/tortoise"
+}
