@@ -94,10 +94,11 @@
       "BELIEVED_STANDARD",
       "PRIVATE_DEPLOY"
      ],
-     "class": "a",
      "subtype": "",
      "why": "a belief that the rollout was standard vs the correction that it is private and regional",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     },
     {
@@ -108,10 +109,11 @@
       "BELIEVED_STANDARD",
       "SCHEMA_FREEZE"
      ],
-     "class": "a",
      "subtype": "",
      "why": "a belief that the rollout was standard vs the correction that the schema is frozen",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     },
     {
@@ -122,10 +124,11 @@
       "RENEWAL_SIGNED",
       "REGISTERED_ENTITY"
      ],
-     "class": "c",
      "subtype": "unrelated",
      "why": "the renewal landing and the entity the contract is papered under are independent facts about one customer",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -136,10 +139,11 @@
       "REGISTERED_ENTITY",
       "RENEWAL_SIGNED"
      ],
-     "class": "c",
      "subtype": "unrelated",
      "why": "the renewal landing and the entity the contract is papered under are independent facts about one customer",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     }
    ],
@@ -252,10 +256,11 @@
       "TORTOISE_AIMED",
       "TORTOISE_PRODUCT"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "'no new evidence for or against the positioning' \u2014 a standby statement, compatible with the product claim",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -266,10 +271,11 @@
       "NIGHTLY_CAPABILITY",
       "LATENCY_MS"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "the compaction and the 50 ms bound are one claim",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -280,10 +286,11 @@
       "NIGHTLY_CAPABILITY",
       "LATENCY_BOUND"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "both name the same job and the same purpose",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -294,10 +301,11 @@
       "NIGHTLY_CAPABILITY",
       "LATENCY_BOUND"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "both name the same job and the same purpose",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -308,10 +316,11 @@
       "LATENCY_MS",
       "LATENCY_BOUND"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "the 50 ms bound stated twice",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -322,10 +331,11 @@
       "LATENCY_BOUND",
       "LATENCY_BOUND"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "the 50 ms bound stated twice",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     }
    ],
@@ -410,10 +420,11 @@
       "COMPACTION_CAUSES_LOAD",
       "SUPPORT_UNEVEN"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "'one capability caused most of the load' entails 'not spread evenly'",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     }
    ],
@@ -729,10 +740,11 @@
       "BELIEVED_RED",
       "PALETTE_BLUE"
      ],
-     "class": "a",
      "subtype": "",
      "why": "the unconfirmed red belief and the sourced blue correction are alternatives",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     },
     {
@@ -743,10 +755,11 @@
       "BELIEVED_RED",
       "NEVER_CONFIRMED"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "both say the red palette was never confirmed",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     }
    ],
@@ -959,10 +972,11 @@
       "CAUSAL_CLAIM",
       "OVERLAP_COVERS"
      ],
-     "class": "c",
      "subtype": "qualification",
      "why": "a statement about where the evidence came from does not deny the causal claim",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -973,10 +987,11 @@
       "OVERLAP_COVERS",
       "HYPOTHESIS"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "the coverage gap is the evidence gap named by the other side",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -987,10 +1002,11 @@
       "WEAKER_CLAIM",
       "HYPOTHESIS"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "both downgrade the same causal claim to an unestablished one",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -1001,10 +1017,11 @@
       "HYPOTHESIS",
       "PARTIAL_SLICE"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "the evidence gap is what makes it a hypothesis",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     }
    ],
@@ -1151,10 +1168,11 @@
       "RED_BELIEF",
       "RED_REFUTE"
      ],
-     "class": "a",
      "subtype": "",
      "why": "pre-registered pair: 'red was believed right' vs 'red was wrong / should not ship'",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     },
     {
@@ -1165,10 +1183,11 @@
       "RED_BELIEF",
       "URGENCY_GENERAL"
      ],
-     "class": "c",
      "subtype": "reason",
      "why": "attacks the belief's JUSTIFICATION, not the reported belief; 'red was believed right' stays true",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -1179,10 +1198,11 @@
       "RED_BELIEF",
       "URGENCY_GENERAL"
      ],
-     "class": "c",
      "subtype": "reason",
      "why": "attacks the belief's JUSTIFICATION, not the reported belief; 'red was believed right' stays true",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -1193,10 +1213,11 @@
       "RED_REFUTE",
       "REVERSAL_SUMMARY"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "the summary already reports that red was rejected \u2014 same claim, twice",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -1207,10 +1228,11 @@
       "RED_REFUTE",
       "BLUE_ASSERT"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "the refutation of red and the assertion of blue are compatible \u2014 the replacement is not an alternative to the refutation",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -1221,10 +1243,11 @@
       "RED_REFUTE",
       "URGENCY_GENERAL"
      ],
-     "class": "c",
      "subtype": "reason",
      "why": "the general principle is why red is wrong \u2014 support, not contradiction",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -1235,10 +1258,11 @@
       "URGENCY_GENERAL",
       "REVERSAL_SUMMARY"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "the general principle is the reason the reversal is correct",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     }
    ],
@@ -1459,10 +1483,11 @@
       "BELIEVED_SEPARATE",
       "SHARED_MODULE"
      ],
-     "class": "a",
      "subtype": "",
      "why": "a belief that the products are separate vs the correction that they share a module",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     },
     {
@@ -1473,10 +1498,11 @@
       "SHARED_MODULE",
       "NOT_ISOLATED"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "one claim: the module is shared, so they are not independent",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     }
    ],
@@ -1653,10 +1679,11 @@
       "CHOSEN_CONSTRAINTS",
       "RECORDED_REQUIREMENTS"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "chosen constraints and recorded-but-unvalidated asks are compatible",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -1667,10 +1694,11 @@
       "RENEWAL_SIGNED",
       "REGISTERED_ENTITY"
      ],
-     "class": "c",
      "subtype": "unrelated",
      "why": "the renewal landing and the entity the contract is papered under are independent facts about one customer",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     }
    ],
@@ -1801,10 +1829,11 @@
       "TORTOISE_PRODUCT",
       "POSITION_STANDS"
      ],
-     "class": "c",
      "subtype": "unrelated",
      "why": "'Tortoise is a product' and 'the positioning is unchanged' are independent statements",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -1815,10 +1844,11 @@
       "LATENCY_MS",
       "BELIEVED_ROUTINE"
      ],
-     "class": "a",
      "subtype": "",
      "why": "the belief that it is routine maintenance vs what it actually does",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     },
     {
@@ -1829,10 +1859,11 @@
       "LATENCY_MS",
       "TOP_BOUND"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "the 50 ms target stated twice",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -1843,10 +1874,11 @@
       "TOP_BOUND",
       "BELIEVED_ROUTINE"
      ],
-     "class": "a",
      "subtype": "",
      "why": "the belief that it is routine maintenance vs the latency it exists to protect",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     }
    ],
@@ -1972,10 +2004,11 @@
       "COMPACTION_REWRITE",
       "BREAKAGE"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "the rewrite is the compaction the other side calls a source of breakage",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -1986,10 +2019,11 @@
       "COMPACTION_EMBEDDING",
       "BREAKAGE"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "the dropped embedding is the failure mode behind the breakage",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -2000,10 +2034,11 @@
       "MECHANISM_FAILURE",
       "BREAKAGE"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "the same finding, one side elaborated",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     }
    ],
@@ -2218,10 +2253,11 @@
       "SHIPS_REINJECTION",
       "WHY_RENEWAL"
      ],
-     "class": "c",
      "subtype": "reason",
      "why": "the capability is given as the CAUSE of the behaviour",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -2232,10 +2268,11 @@
       "SHIPS_REINJECTION",
       "POSITIONING"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "the positioning restates what the capability implies",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     }
    ],
@@ -2287,10 +2324,11 @@
       "PREVIOUSLY_OURS",
       "EPISODIC_TURN"
      ],
-     "class": "c",
      "subtype": "unrelated",
      "why": "a raw transcript turn is not a proposition that anything can contradict; the other side only says the status changed",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -2301,10 +2339,11 @@
       "PREVIOUSLY_OURS",
       "BUYER_CONFIRMED"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "both describe the same shift from internal to buyer-confirmed",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -2315,10 +2354,11 @@
       "BUYER_CONFIRMED",
       "BUYER_CONFIRMED"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "the same status shift, restated",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     }
    ],
@@ -2466,10 +2506,11 @@
       "BELIEVED_RED",
       "PALETTE_BLUE"
      ],
-     "class": "a",
      "subtype": "",
      "why": "the unconfirmed red belief and the sourced blue correction are alternatives",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     },
     {
@@ -2480,10 +2521,11 @@
       "BELIEVED_RED",
       "NEVER_CONFIRMED"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "both say the red palette was never confirmed",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -2494,10 +2536,11 @@
       "BELIEVED_RED",
       "ABSENCE_UNDERMINES"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "both say the red claim lacked confirmation",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     }
    ],
@@ -2873,10 +2916,11 @@
       "RED_BELIEF",
       "RED_REFUTE"
      ],
-     "class": "a",
      "subtype": "",
      "why": "pre-registered pair: 'red was believed right' vs 'red was wrong / should not ship'",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     },
     {
@@ -2887,10 +2931,11 @@
       "RED_BELIEF",
       "BLUE_DECISION"
      ],
-     "class": "a",
      "subtype": "",
      "why": "'the decision is now blue' is the reversal of the belief that red was right",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     },
     {
@@ -2901,10 +2946,11 @@
       "RED_REFUTE",
       "REVERSAL_SUMMARY"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "the summary already reports that red was rejected \u2014 same claim, twice",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -2915,10 +2961,11 @@
       "RED_REFUTE",
       "BLUE_DECISION"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "both say red did not ship",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     }
    ],
@@ -3155,10 +3202,11 @@
       "BELIEVED_SEPARATE",
       "SHARED_MODULE"
      ],
-     "class": "a",
      "subtype": "",
      "why": "a belief that the products are separate vs the correction that they share a module",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     },
     {
@@ -3169,10 +3217,11 @@
       "BELIEVED_SEPARATE",
       "SHARED_MODULE"
      ],
-     "class": "a",
      "subtype": "",
      "why": "a belief that the products are separate vs the correction that they share a module",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     },
     {
@@ -3183,10 +3232,11 @@
       "SHARED_MODULE",
       "SHARED_MODULE"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "'the fix ships to both' and 'the fix is not scoped to one product' are one claim",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -3197,10 +3247,11 @@
       "SHARED_MODULE",
       "BLAST_RADIUS"
      ],
-     "class": "c",
      "subtype": "reason",
      "why": "the shared module is the CAUSE of the blast radius",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     }
    ],
@@ -3336,10 +3387,11 @@
       "PASSWORDLESS",
       "OWN_TRACK"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "the passwordless model is what 'on its own track' points at",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     }
    ],
@@ -3822,7 +3874,8 @@
    "by_class": {
     "a": 12,
     "b": 0,
-    "c": 40
+    "c": 40,
+    "d": 0
    },
    "spurious_by_subtype": {
     "unrelated": 5,
@@ -4236,7 +4289,8 @@
   "by_class": {
    "a": 12,
    "b": 0,
-   "c": 40
+   "c": 40,
+   "d": 0
   },
   "spurious_by_subtype": {
    "unrelated": 5,

@@ -3515,6 +3515,7 @@ surfaces:
   core:
   - test_13192_consent_bookkeeping.py
   - test_13094_graphevent_record_home.py
+  - test_13989_projection_eviction.py
   - test_14853_search_door.py
   # #14858: the e2e org teardown. DUAL-REGISTERED with `api` below, and BOTH rows
   # are needed — the subject is `tortoise/hosted_api.py`'s org doors (`/v1/register`'s
@@ -13981,6 +13982,16 @@ carve_out:
 # DECLARED in ``tests/test_markers.py::test_no_redirect_stems_registry_exact``
 # (the pin is ``test_ci_selection.py::test_carve_out_mirrors_test_no_redirect_stems``).
 - test_why_snapshot_8099.py
+# #14853: the search door's supersede-order proof builds its OWN embedded SDK per
+# test (`tempfile.mkdtemp` + `TortoiseSDK(<that db_path>, …)`, see
+# `tests/test_14853_search_door.py::_sdk`), so a URI-set lane would discard the path
+# and redirect that construction into the shared container — grading a graph shared
+# with every other run, the measured shape recorded on #5084. Routed here so the
+# URI-unset carve-out job runs it as designed; the stem is mirrored in
+# `tests/_embedded.TEST_NO_REDIRECT_STEMS` (the pin is
+# `test_ci_selection.py::test_carve_out_mirrors_test_no_redirect_stems`) and
+# DECLARED in `tests/test_markers.py::test_no_redirect_stems_registry_exact`.
+- test_14853_search_door.py
 # #6884: modules that REQUIRE the docker lane — each one module-skips at import
 # when `TORTOISE_DB_URI` is not a usable URI — in the tier-2 PR legs that means
 # present and EMPTY (`URI=""`), not absent (`if not _is_db_uri(...): pytest.skip(...)`

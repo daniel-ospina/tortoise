@@ -10971,6 +10971,55 @@ def _target_emitted(t_src, t_dst, emitted_edges) -> bool:
                for m in _MITIGATABLE_MECHANISMS)
 
 
+def _resolve_dispatch_supersessions(payload_points: list, pairs,
+                                    seen: set, warnings: list) -> list[dict]:
+    """Turn the dispatch's CONTENT-keyed state-change pairs into CORRECTS records.
+
+    ⛔ A state change is not a contradiction: *"the office is in Lisbon"* then *"we
+    moved to Porto"* leaves the first TRUE and stops it being the CURRENT value, so the
+    pair rides the supersession channel rather than the NAND one — the owner ruling on
+    #14924 is *logic contradicts, state supersedes*.
+
+    The dispatch decides on CONTENT because the point ids do not exist when it runs, and
+    the pair is resolved HERE against the points this capture actually wrote, with the
+    same never-guess discipline as every other supersession record: a pair with an
+    unresolvable side is REPORTED and skipped, never minted. Extracted from
+    ``execute_embed`` so the resolution is testable without a graph — the first version
+    of this block sat inside ``execute_embed`` while its merge hop was missing entirely,
+    and nothing could see that the channel was dead.
+    """
+    out: list[dict] = []
+    by_content: dict[str, str] = {}
+    for pt in payload_points or ():
+        if not isinstance(pt, Mapping):
+            continue
+        pid = str(pt.get("id") or "").strip()
+        content = _norm(str(pt.get("content") or "")[: _MAX_CONTENT])
+        if pid and content and content not in by_content:
+            by_content[content] = pid
+    for pair in pairs or ():
+        if not isinstance(pair, Mapping):
+            continue
+        old_c = _norm(str(pair.get("superseded_content") or "")[: _MAX_CONTENT])
+        new_c = _norm(str(pair.get("supersedes_by_content") or "")[: _MAX_CONTENT])
+        old, new = by_content.get(old_c, ""), by_content.get(new_c, "")
+        if not old or not new or old == new:
+            warnings.append(
+                "connection dispatch: a state-change pair could not be resolved to "
+                f"this capture's points ({str(pair.get('superseded_content'))[:40]!r} → "
+                f"{str(pair.get('supersedes_by_content'))[:40]!r}) — no supersession "
+                "record was written")
+            continue
+        if (old, new) in seen:
+            continue
+        seen.add((old, new))
+        out.append({
+            "superseded": old, "supersedes_by": new,
+            "evidence": str(pair.get("reason") or
+                            "state change (later value replaces the earlier one)")})
+    return out
+
+
 def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                   story_arc: str = "", summary: str = "",
                   extractor_version: str = "value@0.5.0+v2",
@@ -11835,6 +11884,11 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             "searched_for": f"point '{str(prior.get('content') or '')[:60]}'",
             "found": True,
             "note": f"superseded by new point {pid} — CORRECTS fold"})
+
+    # ── the DISPATCH's state-change verdicts → CORRECTS (#14924) ──────────
+    supersessions.extend(_resolve_dispatch_supersessions(
+        payload_points, embed_list.get("supersede_pairs") or (),
+        pt_record_pairs, warnings))
 
     # ── operators (dependency order 4) — TWO-PASS ─────────────────────────
     # Pass 1 emits IMPL/NAND and collects the emitted edges; pass 2 processes
@@ -12871,9 +12925,14 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             # UNREACHABLE from extraction — the registry says `coherence` and
             # the model can only emit `IMPL|NAND`.
             mech = "coherence" if op_type == "COHERENCE" else op_type
-            payload_operators.append({
-                "src": src, "dst": dst, "op_type": mech,
-                "direction": "unidirectional"})
+            _payload_op = {"src": src, "dst": dst, "op_type": mech,
+                           "direction": "unidirectional"}
+            # #14924 — the constraint a constraint-derived NAND was proved by rides the
+            # operator's label, which is the ONLY graph-visible slot for it and the one
+            # the audit reads to grade class (d).
+            if o.get("label"):
+                _payload_op["label"] = str(o["label"])[:200]
+            payload_operators.append(_payload_op)
             emitted_edges.add((src, dst, mech))
             continue
         # MITIGATES — relevance attack on an edge (deferred to pass 2)
@@ -16313,6 +16372,16 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             if _new_ops:
                 complete_list["operators"] = list(
                     complete_list.get("operators") or ()) + _new_ops
+            # ── the STATE-CHANGE pairs (#14924) ────────────────────────────
+            # ⛔ WITHOUT THIS HOP THE WHOLE STATE PATH IS DEAD: the dispatch decides
+            # on CONTENT (the ids do not exist yet), `execute_embed` resolves it
+            # against the points this capture wrote, and nothing connects the two. A
+            # state change would then write no NAND (correct) AND no CORRECTS (wrong)
+            # — dropped with no warning, which is worse than the pre-change shape.
+            _new_sup = list(_cd.get("supersede_pairs") or ())
+            if _new_sup:
+                complete_list["supersede_pairs"] = list(
+                    complete_list.get("supersede_pairs") or ()) + _new_sup
         except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
             errors.append(
                 f"connection dispatch failed: {type(e).__name__}: {e} — no "

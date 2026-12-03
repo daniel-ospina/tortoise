@@ -1845,6 +1845,59 @@ def test_a_TARGETED_pass_that_FILED_its_target_still_cannot_erase(tmp_path):
     assert status["reason"] is None, status
 
 
+def test_the_RAISE_marker_is_WIRED_to_a_REAL_raising_spool(monkeypatch, tmp_path):
+    """The `raised` marker the whole hold depends on has a PRODUCER, and it is pinned.
+
+    One row hand-builds the receipt (`"raised": True` as a literal) and so pins the
+    WRITER's branch and not the WIRING — the row FURTHER DOWN,
+    `test_a_SPOOL_half_RAISE_survives_the_next_pass` (defined further down) — exactly the gap
+    `test_the_hold_is_WIRED_to_a_REAL_receipt` closes for `attempted`, and
+    `test_the_PRODUCTION_spool_call_site_is_wired` for the call site. Measured over
+    `tests/test_store_sync_worker.py tests/test_capture_spool.py` (237 passed clean):
+    dropping `, "raised": True` from the `except` arm reds exactly one row — this one —
+    `1 failed, 236 passed`, while the raise's verdict dies on the very next pass either
+    way. The #15064 bug was restored by a one-token revert with a clean suite.
+
+    MUTATION THAT REDS THIS: drop `"raised": True` from the `except` arm -> the
+    receipt's spool half carries only `error`, `spool_raised` persists False, and the
+    quiet pass below clears the red.
+    """
+    from tortoise import capture_spool, store_sync
+    from tortoise.store_sync import run_sweep
+
+    def boomer(*_a, **_kw):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setenv("TORTOISE_CAPTURE", "1")
+    # Log half healthy, so nothing masks the spool verdict.
+    monkeypatch.setattr(store_sync, "run_worker", lambda **kw: {
+        "ok": True, "errors": [], "files": [], "shipped": 0, "skipped": 0})
+    # `flush_spool` is imported INSIDE `run_sweep` (`from tortoise.capture_spool import
+    # flush_spool`), so the defining module is the patch target.
+    monkeypatch.setattr(capture_spool, "flush_spool", boomer)
+    _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-boom",))
+    cursor = tmp_path / "store-sync"
+
+    receipt = run_sweep(spool=True, api_key="k", node="/nonexistent/node")
+    assert receipt["ok"] is False, receipt
+    assert receipt["spool"]["raised"] is True, (
+        f"the raising arm did not mark itself, so no hold can carry it: {receipt['spool']}")
+    assert "No space left" in str(receipt["spool"]["error"]), receipt["spool"]
+
+    store_sync.write_sweep_status(receipt, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False and status["spool_raised"] is True, status
+
+    # …and it must survive the quiet passes that follow, not just one.
+    quiet = {"ok": True, "log": {"ok": True, "errors": [], "shipped": 0},
+             "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 1}}
+    for n in range(1, 4):
+        store_sync.write_sweep_status(quiet, cursor)
+        status = json.loads((cursor / "sweep-status.json").read_text())
+        assert status["ok"] is False, f"the raise was cleared after {n} quiet pass(es): {status}"
+        assert "No space left" in str(status["reason"]), status
+
+
 def test_the_PRODUCTION_spool_call_site_is_wired(monkeypatch, tmp_path):
     """The `api_key` branch — the only one the product actually runs — is pinned.
 
@@ -2031,9 +2084,14 @@ def test_a_SPOOL_half_RAISE_survives_the_next_pass(tmp_path):
     held_by_backoff: 1}` -> `{ok: true, reason: null}`, while the `entry_failed`
     control was held.
 
-    MUTATION THAT REDS THIS: drop the `spool_raised` marker (payload key, the hold's
-    `or prior.get("spool_raised")`, or `"raised": True` on the arm) -> the second
-    write clears it.
+    MUTATION THAT REDS THIS: drop the `spool_raised` marker — the payload literal
+    (`"spool_raised": bool(...)`) or the held branch's carry
+    (`payload["spool_raised"] = bool(payload["spool_raised"] or held.get("spool_raised"))`)
+    — and the second write clears it. ⛔ It does NOT cover the PRODUCER (`"raised": True`
+    on `run_sweep`'s arm): this row hand-builds the receipt, so dropping the producer
+    leaves it green (measured). That link is pinned by the row ABOVE,
+    `test_the_RAISE_marker_is_WIRED_to_a_REAL_raising_spool`, which is the only row that
+    runs a real `run_sweep` over a raising `flush_spool`.
     """
     from tortoise.store_sync import write_sweep_status
 
@@ -2049,10 +2107,113 @@ def test_a_SPOOL_half_RAISE_survives_the_next_pass(tmp_path):
 
     quiet = {"ok": True, "log": {"ok": True, "errors": [], "shipped": 0},
              "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 1}}
-    write_sweep_status(quiet, cursor)
+    # ⛔ THREE passes, not one. The marker is read off the PRIOR RECORD, and a held
+    # write derives its own `spool_raised` from a receipt that is quiet by
+    # construction — so before the held branch carried it, the raise survived
+    # exactly two passes (`[False, False, True, True]` measured over four) while a
+    # single-following-pass assertion stayed green over it.
+    for n in range(1, 4):
+        write_sweep_status(quiet, cursor)
+        status = json.loads((cursor / "sweep-status.json").read_text())
+        assert status["ok"] is False, (
+            f"the spool-half raise survived {n} interval(s) only: {status}")
+        assert "OSError" in str(status["reason"]), status
+        assert status["spool_raised"] is True, status
+
+
+def test_a_no_credential_pass_does_NOT_clear_a_recorded_crash(tmp_path):
+    """Pins the REACH row: a credential-less pass carries the crash, it does not replace it.
+
+    The docs claimed the opposite ("the hold is only consulted while `ok` is true, so the
+    persisted reason becomes the credential failure") — true before the hold was lifted out
+    of the `ok` gate, and stale since. The CODE's behaviour is the one to keep: a
+    `no_credential` receipt carries no `attempted` key, so it is no evidence about the
+    spool, and the crash outranks a cause that re-reports itself on every pass anyway.
+    Measured before the doc correction: armed `entry_failed`, then a `no_credential`
+    receipt -> `{ok: false, reason: 'entry_failed'}`.
+
+    MUTATION THAT REDS THIS: letting a pass whose receipt carries its own reason skip the
+    hold (e.g. `and not reason`) -> the persisted reason becomes `no_credential`.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False, "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 2,
+                                  "error": "entry_failed"}}, cursor)
+
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"status": "no_credential",
+                                  "detail": "no API key — the spool half was not drained"},
+                        "session_events": {"status": "no_credential"}}, cursor)
+
     status = json.loads((cursor / "sweep-status.json").read_text())
-    assert status["ok"] is False, "the spool-half raise survived one interval only"
-    assert "OSError" in str(status["reason"]), status
+    assert status["ok"] is False, status
+    assert status["reason"] == "entry_failed", (
+        f"a credential-less pass replaced the recorded crash cause: {status}")
+
+
+def test_the_no_credential_row_is_WIRED_to_a_REAL_receipt(monkeypatch, tmp_path):
+    """The REACH row's premise has a PRODUCER, and the WIRING is pinned too.
+
+    `test_a_no_credential_pass_does_NOT_clear_a_recorded_crash` hand-builds the
+    `{"status": "no_credential", "detail": …}` literal, so it pins the WRITER's branch
+    only: it stays green if a producer edit starts emitting counters alongside the
+    status. The row's whole premise is that this receipt carries NO `attempted` key —
+    add one and `spool_ran` flips true, `no_evidence` flips false, and the credential
+    failure takes the record. Measured on the real writer:
+
+        spool half {"status", "detail"}                         -> {ok: False, reason: 'entry_failed'}
+        spool half {"status", "detail", "filed": 0, "attempted": 0} -> {ok: False, reason: 'no_credential'}
+
+    The armed-RAISE case is pinned here as well, because the REACH row now names it: a
+    `spool_raised` crash carries `run_sweep`'s exception TEXT through a credential-less
+    pass — `_SPOOL_HOLD_REASONS` holds only the `entry_failed` TOKEN, so the marker is
+    what carries the raise class.
+
+    MUTATION THAT REDS THIS: adding a counter (e.g. `"attempted": 0`) to the
+    `no_credential` arm in `run_sweep` -> the first assertion fails, and the hold stops
+    firing for every crash class at once.
+    """
+    from tortoise import store_sync
+    from tortoise.store_sync import run_sweep
+
+    monkeypatch.setenv("TORTOISE_CAPTURE", "1")
+    # Log half healthy, so nothing masks the spool verdict.
+    monkeypatch.setattr(store_sync, "run_worker", lambda **kw: {
+        "ok": True, "errors": [], "files": [], "shipped": 0, "skipped": 0})
+
+    # (0) the PRODUCER, not a literal.
+    receipt = run_sweep(spool=True, api_key=None, node="/nonexistent/node")
+    assert receipt["spool"]["status"] == "no_credential", receipt["spool"]
+    assert "attempted" not in receipt["spool"], (
+        f"a counter on the no_credential arm turns 'no evidence' into evidence, which "
+        f"flips the whole row: {receipt['spool']}")
+    assert receipt["ok"] is False, receipt
+
+    # (a) TOKEN case: an armed `entry_failed` outlives the credential-less pass.
+    cursor = tmp_path / "store-sync-token"
+    store_sync.write_sweep_status(
+        {"ok": False, "log": {"ok": True, "errors": [], "shipped": 0},
+         "spool": {"filed": 0, "attempted": 2, "error": "entry_failed"}}, cursor)
+    store_sync.write_sweep_status(receipt, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["reason"] == "entry_failed", status
+
+    # (b) RAISE case: the exception TEXT is carried, not the token — the clause the
+    # REACH row gained when it stopped claiming the masked cause is always `entry_failed`.
+    cursor = tmp_path / "store-sync-raise"
+    store_sync.write_sweep_status(
+        {"ok": False, "log": {"ok": True, "errors": [], "shipped": 0},
+         "spool": {"error": "OSError: [Errno 28] No space left on device",
+                   "raised": True}}, cursor)
+    store_sync.write_sweep_status(receipt, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, status
+    assert "No space left" in str(status["reason"]), (
+        f"the armed raise's TEXT was dropped by a credential-less pass: {status}")
+    assert status["spool_raised"] is True, status
 
 
 def test_a_FUTURE_held_at_does_not_pin_the_red(tmp_path):
