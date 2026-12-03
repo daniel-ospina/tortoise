@@ -538,8 +538,101 @@ _PASSIVE_GRANT_AFTER = re.compile(
 #: the participle instead is NOT sufficient: `reserved as the ceiling was set at 20` passes
 #: an `^`-anchored form unchanged.
 _EXPLICIT_CEILING_AFTER = re.compile(
-    r"\bas\s+the\s+(?:ceiling|cap|maximum|limit|quota)\b(?=\s*(?:[,.;:)]|$))",
+    r"\bas\s+the\s+(?:ceiling|cap|maximum|limit|quota)\b", re.IGNORECASE)
+
+#: ⛔ TERMINAL PUNCTUATION IS NOT ATTACHMENT (#15045, P1, from #14978's re-review round 45).
+#: The lookahead above required the marker's noun phrase to be followed by `, . ; : )` or
+#: end, on the theory that this made the phrase TERMINAL. It does not: punctuation ends a
+#: CLAUSE SEGMENT, not a noun phrase, so a following relative clause still leaves the marker
+#: as its SUBJECT — and the sentence then states a DIFFERENT ceiling that the guard overrides:
+#:
+#:     "The Acme licence has 8 seats reserved as the ceiling, which was set at 20."
+#:     "The Acme licence has 8 seats reserved as the ceiling; the contract sets it at 20."
+#:     beside "Twelve people need access"      (8 + 12 = 20 <= 20 — satisfiable)
+#:     -> wrote `12 > 8`, i.e. the declared bound of 20 was replaced by 8.
+#:
+#: …AND REQUIRING TERMINAL PUNCTUATION ALSO REFUSED A PERFECTLY STATED CEILING (#15045,
+#: P1). A stated ceiling legitimately CONTINUES with a postmodifier — a prepositional phrase
+#: or a reduced relative — which keeps `as the ceiling` as the HEAD of the noun phrase rather
+#: than the subject of a following predicate, and five measured spellings went silent:
+#:
+#:     "… has 30 seats reserved as the cap on headcount."            (a real 35 > 30)
+#:     "… has 30 seats reserved as the ceiling agreed in the contract."
+#:     "… has 30 seats reserved as the quota for this year."
+#:     "… has 30 seats reserved as the limit for the period."
+#:     "… has 30 seats granted as the limit for the period."
+#:
+#: The question is ATTACHMENT, and the test for it is the ONE word after the marker — which
+#: is why this is a function and not a lookahead. `_CEILING_POSTMODIFIER` is what may follow
+#: a noun-phrase head; `_CEILING_PREDICATE` is what may not, because it makes the marker a
+#: SUBJECT. Everything else — a bare noun (`as the ceiling figure`), a conjunction, a
+#: relative pronoun — is also not attachment, and refusing it keeps the round-43 fabrication
+#: *"The vendor quotes the pool as the ceiling figure"* suppressed.
+_CEILING_POSTMODIFIER = re.compile(
+    r"^[\s,)]*(?:"
+    # a prepositional postmodifier
+    r"(?:on|for|of|in|under|per|at|to|by|with|from|across|within|about|over|between"
+    r"|during|through|throughout)\b"
+    # …or a reduced relative: a participle. `-ed` is genuinely ambiguous between participle
+    # and past tense, and the postmodifier reading is the commoner one in licensing prose
+    # (`the ceiling agreed in the contract`), so it is admitted — the residual is recorded
+    # in the class docstring rather than guessed.
+    r"|\w+(?:ed|ing)\b)",
     re.IGNORECASE)
+
+#: What turns the marker into the SUBJECT of a following clause, or predicates a DIFFERENT
+#: value about it. A closed set on purpose: the structural word after the marker does the
+#: work (see `_CEILING_POSTMODIFIER`), and this second test only refuses the case where a
+#: postmodifier is followed by a finite verb in the same sentence
+#: (`as the ceiling for contractors IS separate`).
+_CEILING_PREDICATE = re.compile(
+    r"\b(?:"
+    # copulas, auxiliaries, modals — any finite operator
+    r"is|are|was|were|am|be|been|being|will|would|shall|should|can|could|may|might|must"
+    r"|has|have|had|do|does|did"
+    # relative pronouns: a following relative clause takes the marker as its antecedent's
+    # subject, so its predicate is about the marker
+    r"|which|that|who|whom|whose"
+    # the lexical verbs a ceiling statement actually uses. Deliberately NOT `agreed` /
+    # `set` (participles in the admitted form above), and not an open `\w+s`.
+    r"|sets|stands|stood|says|states|reads|quotes|caps|limits|allows|requires|dictates"
+    r"|permits|applies|holds|counts|covers|means|figures"
+    r")\b",
+    re.IGNORECASE)
+
+
+def _ceiling_marker_governs(after: str) -> bool:
+    """Whether an `as the <ceiling noun>` in ``after`` is ATTACHED to the figure before it.
+
+    Returns ``False`` when the marker is the SUBJECT of a following predicate — in which
+    case the figure keeps its ALLOCATION role and the exemption is refused — and ``True``
+    when the marker is a postmodifier of the figure, i.e. the sentence states the figure IS
+    the ceiling.
+
+    The scan is bounded by the SENTENCE (a `.` or the end), not by a clause segment: a
+    semicolon or colon introduces a further statement ABOUT the same marker, which is
+    exactly the case that wrote `12 > 8` while the text said 20.
+
+    ⚠️ STATED RESIDUAL, and it is the fail-closed direction: a sentence that states a real
+    ceiling and then predicates something unrelated about a different subject in a
+    coordinated clause (`… as the cap on headcount, and we ARE growing`) is refused, so that
+    ceiling is not read. Silence, not a wrong answer — the module's stated preference.
+    """
+    match = _EXPLICIT_CEILING_AFTER.search(after)
+    if match is None:
+        return False
+    rest = after[match.end():]
+    # The part of the sentence that follows the marker.
+    sentence = re.split(r"[.!?]", rest, maxsplit=1)[0]
+    if not sentence.replace(")", "").replace(",", "").strip():
+        # The marker ends the sentence, or is closed by a parenthetical/commas that carry no
+        # words: `… as the ceiling.` / `… as the cap)` / `… as the cap,`.
+        return True
+    if not _CEILING_POSTMODIFIER.match(sentence):
+        # A bare noun (`as the ceiling figure`), a conjunction, a relative pronoun, a finite
+        # verb — none of them a postmodifier of the figure.
+        return False
+    return _CEILING_PREDICATE.search(sentence) is None
 #: ⛔ A DENIED DEMAND IS NOT A DEMAND (#14978 review round 42, P1). The demand role had
 #: no negation test at all, while the share role has had one since round 4 — so a pair
 #: whose second statement asserts that NO demand exists was summed as demand. Measured
@@ -732,9 +825,10 @@ def _quantity_is_capacity(text: str, quantity: Quantity, *, index: int | None = 
         return False
     # ⛔ A RESERVATION IS NOT A CEILING (#14978 review round 42, P1) — the postfix mirror
     # of the round-36/37 veto. See `_PASSIVE_GRANT_AFTER` for why the window is contiguous,
-    # and `_EXPLICIT_CEILING_AFTER` for the one exception.
+    # and `_ceiling_marker_governs` for the one exception — which is a FUNCTION and not a
+    # lookahead because attachment is not punctuation (#15045).
     if (_PASSIVE_GRANT_AFTER.match(after[:64])
-            and not _EXPLICIT_CEILING_AFTER.search(after[:64])):
+            and not _ceiling_marker_governs(after[:160])):
         return False
     # ⛔ THE POOL NOUN MUST BE THE PRE-COPULA SUBJECT (#14978 review round 38, P1). A
     # plain `search` over 96 characters found a pool noun in an UNRELATED clause —
@@ -1146,7 +1240,21 @@ _SHARE = re.compile(
     # run, and `(?<!\d[.,])` refuses `234.5%` inside `1,234.5%` — while `,60%` (two
     # characters back are `s,`) and `.60%` (`t.`) are kept. Python's `re` requires fixed
     # width, and both are.
-    r"(?<!\d)(?<!\d[.,])(?P<num>\d{1,19}(?:[.,]\d{1,19})?)\s*"
+    # ⛔ …AND A LEADING-DOT DECIMAL IS A DECIMAL (#15045, P1). The interior guard above reads
+    # a `.` as part of a number only when a DIGIT precedes it, so `"takes .5% of the budget"`
+    # matched `5` and typed **5 %** — ten times the stated share, which is the one outcome
+    # this module forbids more strongly than silence:
+    #
+    #     extract_quantities("Marketing takes .5% of the advertising budget.")
+    #         -> Fraction(5, 1)                     # WRONG: .5 % is 1/2
+    #     check_pair("Marketing takes .5% …", "Sales takes 99.4% …")
+    #         -> FIRES   (5 + 99.4 = 104.4 > 100)   # a fabricated over-allocation of one
+    #                                               # budget: 0.5 + 99.4 = 99.9 is satisfiable
+    #
+    # A full stop IS the decimal point in English, so `.5` is 0.5 and the group is read as
+    # `0.5`. ⛔ A LEADING COMMA IS NOT: no convention writes a decimal that way, so `,50%`
+    # keeps its separator reading (`50`) and the round-44 recovery of that spelling stands.
+    r"(?<!\d)(?<!\d[.,])(?P<leaddot>\.(?=\d))?(?P<num>\d{1,19}(?:[.,]\d{1,19})?)\s*"
     r"(?:%|percent\b|per\s?cent\b)"
     r"(?:\s+of\s+(?:the\s+|our\s+|this\s+|that\s+)?"
     # ⛔ UP TO FOUR WORDS (#14978 review round 8, finding 4): at three, *"the sales and
@@ -1434,6 +1542,20 @@ _THOUSANDS = re.compile(r"^\d{1,3}(?:,\d{3})+(?:\.\d+)?$")
 _DECIMAL_COMMA = re.compile(r"^\d+,\d{1,2}$")
 
 
+def _share_number(match: re.Match[str]) -> Fraction | None:
+    """The exact share a ``_SHARE`` match states, honouring a LEADING-DOT decimal.
+
+    ``.5 %`` is one half of one percent, not five percent — a wrong number is worse than
+    silence, so the leading dot is folded into the value as an integer part of ``0`` rather
+    than left to `_num`, which has no reason to know that context (#15045).
+    """
+    if match.group("leaddot"):
+        # ⛔ `"0" + num` WOULD TYPE `.5` AS `05` = 5 — the whole bug, reintroduced by the
+        # fix for it (#15045 review). The dot has to travel with the digits.
+        return _num("0." + match.group("num"))
+    return _num(match.group("num"))
+
+
 def _num(raw: str) -> Fraction | None:
     r"""The exact number a token states, or ``None`` when it is ambiguous.
 
@@ -1502,7 +1624,7 @@ def extract_quantities(text: str) -> list[Quantity]:
         return out
     text = _digitise(text)
     for m in _SHARE.finditer(text):
-        val = _num(m.group("num"))
+        val = _share_number(m)
         if val is None or _imprecise(text, m):
             continue
         pool = _fold_pool(m.group("pool"))
@@ -2344,7 +2466,8 @@ _PERCENT_TOKEN = re.compile(
     # re-review round 44, P2): `_mentions_share` is what ADMITS the pair, so a token pattern
     # that reads `12345678901234567890%` as a share while `_SHARE` correctly types nothing
     # leaves the pair admitted with a zero quantity — the silent half of the same bug.
-    r"(?<!\d)(?<!\d[.,])\d{1,19}(?:[.,]\d{1,19})?\s*(?:%|percent\b|per\s?cent\b)",
+    r"(?<!\d)(?<!\d[.,])(?:\.(?=\d))?\d{1,19}(?:[.,]\d{1,19})?\s*"
+    r"(?:%|percent\b|per\s?cent\b)",
     re.IGNORECASE)
 
 

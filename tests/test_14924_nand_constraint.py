@@ -5367,10 +5367,40 @@ class TestALookbehindMayRefuseAnInteriorButNotAPunctuationNeighbour:
     """
 
     def test_a_punctuation_neighbour_does_not_hide_a_share(self) -> None:
+        """⛔ …AND ONLY A PUNCTUATION NEIGHBOUR (#15045). This assertion used to require
+        `"Sales takes.50%"` to sum, on the theory that `.` was a stray separator and the
+        share was 50. It is a LEADING-DOT DECIMAL: `.50` is 0.50, so `60 + 0.5 = 60.5 <= 100`
+        is satisfiable and requiring a NAND pinned the defect in place. It is now the
+        counter-assertion.
+        """
+        # A comma is never a leading decimal marker in any convention: a typo for a space.
         assert check_pair("Engineering takes 60% of the budget.",
                           "Sales takes,50% of the budget.") is not None
+        # A full stop IS the decimal point: `.50 %` is one half of one percent.
         assert check_pair("Engineering takes 60% of the budget.",
-                          "Sales takes.50% of the budget.") is not None
+                          "Sales takes.50% of the budget.") is None
+
+    def test_a_leading_dot_decimal_is_NOT_ten_times_the_share(self) -> None:
+        """#15045, P1 — the wrong-number class, which this module forbids above silence.
+
+        The interior guard read a `.` as part of a number only when a DIGIT preceded it, so
+        `takes .5%` matched `5` and typed **5 %**: `0.5 + 99.4 = 99.9` became `5 + 99.4 =
+        104.4` and a satisfiable pair wrote a NAND.
+
+        ⛔ MUTANT: drop `(?P<leaddot>\.(?=\d))?` from `_SHARE` and the first assertion
+        reddens while every other row in this file still passes — a wrong number with a
+        passing test suite is exactly the shape this class exists to catch.
+        """
+        assert check_pair("Marketing takes .5% of the advertising budget.",
+                          "Sales takes 99.4% of the advertising budget.") is None
+        # …and the real conflict above it still fires, so the fix is not a blanket silence.
+        assert check_pair("Marketing takes .5% of the advertising budget.",
+                          "Sales takes 99.9% of the advertising budget.") is not None
+        # The same fact spelled without the dot agrees, which is what makes it one fact.
+        assert check_pair("Marketing takes 0.5% of the advertising budget.",
+                          "Sales takes 99.4% of the advertising budget.") is None
+        assert check_pair("Marketing takes 0.5% of the advertising budget.",
+                          "Sales takes 99.9% of the advertising budget.") is not None
 
     def test_an_over_long_run_yields_no_quantity_rather_than_a_truncated_one(self) -> None:
         # The wrong answer round 43 closed: the interior match typed 19 digits of a 20.
@@ -5454,3 +5484,88 @@ class TestANegatingIdiomIsOneSetAndLitotesAsserts:
         assert ci._NON_NEGATING_ALTERNATION in ci._NEGATION_BEFORE_SHARE.pattern
         # No inline re-typed copy of the old inline list survives.
         assert "only|just|merely|simply" not in ci._DEMAND_DENIED_AFTER.pattern
+
+
+class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
+    """#15045 — `as the <ceiling noun>`: is it a POSTMODIFIER of the figure, or a SUBJECT?
+
+    The exemption that lets a grant-verb figure still be a ceiling shipped requiring the
+    marker's noun phrase to be followed by terminal punctuation. Punctuation ends a CLAUSE
+    SEGMENT, not a noun phrase, so the test was wrong in BOTH directions at once:
+
+    * it REFUSED a stated ceiling that continues with a postmodifier — a prepositional
+      phrase or a reduced relative keeps the marker as the noun phrase's HEAD — so five
+      measured spellings recorded a real `35 > 30` NOWHERE;
+    * it ACCEPTED a marker that a following relative or coordinated clause turns into a
+      SUBJECT — and those sentences state a DIFFERENT ceiling, so `8 + 12 = 20 <= 20` and
+      the declared bound of 20 was silently replaced by 8.
+
+    The discriminator is now the ONE structural word after the marker (see
+    `_CEILING_POSTMODIFIER` / `_CEILING_PREDICATE`), and the scan is bounded by the
+    SENTENCE rather than the clause, because a semicolon or colon introduces a further
+    statement ABOUT the same marker.
+
+    ⛔ MUTANTS, and each one is named by the arm it reddens: restore the punctuation
+    lookahead and `STATED` goes silent; drop `_CEILING_PREDICATE` and `SUBORDINATED` mints.
+    """
+
+    CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                         bound=30, unit="seat", capacity_by_unit={"seat": "person"})
+    CAP20 = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                           bound=20, unit="seat", capacity_by_unit={"seat": "person"})
+
+    #: A STATED ceiling that continues with a postmodifier — `35 > 30` is real.
+    STATED = (
+        "The Acme licence has 30 seats reserved as the cap on headcount.",
+        "The Acme licence has 30 seats reserved as the ceiling agreed in the contract.",
+        "The Acme licence has 30 seats reserved as the quota for this year.",
+        "The Acme licence has 30 seats reserved as the limit for the period.",
+        "The Acme licence has 30 seats granted as the limit for the period.",
+        "The Acme licence has 30 seats reserved as the ceiling.",
+        "The Acme licence has 30 seats reserved as the cap)",
+    )
+    #: A marker a following clause turns into a SUBJECT — `8 + 12 = 20 <= 20` is satisfiable.
+    SUBORDINATED = (
+        "The Acme licence has 8 seats reserved as the ceiling, which was set at 20.",
+        "The Acme licence has 8 seats reserved as the ceiling, which the vendor set at 20.",
+        "The Acme licence has 8 seats reserved as the ceiling, and the actual cap is 20.",
+        "The Acme licence has 8 seats reserved as the ceiling; the contract sets it at 20.",
+        "The Acme licence has 8 seats reserved as the ceiling: the contract sets it at 20.",
+        # The round-43 seven, kept here so ONE class owns every spelling of the fabrication.
+        "The Acme licence has 8 seats reserved as the ceiling was set at 20.",
+        "The Acme licence has 8 seats reserved as the ceiling allows.",
+        "The Acme licence has 8 seats reserved, as the ceiling requires.",
+        "The Acme licence has 8 seats allocated as the cap dictates.",
+        "The Acme licence has 8 seats reserved as the ceiling for contractors is separate.",
+        "The Acme licence has 8 seats reserved as the quota stood at 20.",
+        # …and the bare-noun form: the marker is a noun ADJUNCT here, not a postmodifier.
+        "The Acme licence has 8 seats reserved. The vendor quotes the pool as the ceiling figure.",
+    )
+
+    def test_a_stated_ceiling_with_a_postmodifier_still_fires(self) -> None:
+        demand = "Thirty-five people need access to the Acme licence."
+        for ceiling in self.STATED:
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
+                f"a STATED ceiling was refused, so a real 35 > 30 is recorded nowhere: {ceiling!r}")
+
+    def test_a_marker_that_a_following_clause_subjects_never_promotes_an_allocation(self) -> None:
+        demand = "Twelve people need access to the Acme licence."
+        for ceiling in self.SUBORDINATED:
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                f"minted `12 > 8` on a satisfiable pair — the sentence states the ceiling is "
+                f"20, so the declared bound was replaced by 8: {ceiling!r}")
+
+    def test_the_discriminator_is_one_word_and_not_a_punctuation_test(self) -> None:
+        """The pin that keeps the two halves one rule — a punctuation test cannot express
+        this, which is why it is a function and not a lookahead."""
+        from tortoise.constraint_incompatibility import _ceiling_marker_governs
+
+        assert _ceiling_marker_governs("reserved as the cap on headcount.") is True
+        assert _ceiling_marker_governs("reserved as the ceiling agreed in the contract.") is True
+        assert _ceiling_marker_governs("reserved as the ceiling.") is True
+        assert _ceiling_marker_governs("reserved as the ceiling, which was set at 20.") is False
+        assert _ceiling_marker_governs("reserved as the ceiling; the contract sets it at 20.") is False
+        assert _ceiling_marker_governs("reserved as the ceiling figure.") is False
+        assert _ceiling_marker_governs("reserved as the ceiling was set at 20.") is False
+        # No marker at all: not an exemption, so the allocation role stands.
+        assert _ceiling_marker_governs("reserved for staff.") is False
