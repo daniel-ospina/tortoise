@@ -18985,6 +18985,44 @@ class TestCssDesktopReachAndSpecificity:
                 f"stay GREEN over a 3-baseline split. Reached: {reached!r}")
 
 
+def _step_environ(sandbox: Path, bin_dir: Path, work: Path,
+                  env_file: Path) -> dict[str, str]:
+    r"""The COMPLETE environment a graded step body is run with — six keys, nothing else.
+
+    ⛔ IT IS A FUNCTION SO THE ALLOWLIST IS PINNED, not a dict literal inlined at
+    the `subprocess.run` call (review finding 1, #15034). The first version spelled
+    the same six keys inline, so the only thing that made the environment minimal
+    was that nobody had edited it — a tidy-up back to `{**os.environ, …}` (the
+    SIMPLER code, and the version this PR replaced) put every ambient variable
+    back in the graded shell and **no row went red**: the driven rows assert rc /
+    probe count / `$GITHUB_ENV` for bodies that read none of them, so the ambient
+    set was behaviourally inert locally AND in CI.
+
+    Why that matters beyond tidiness: with `**os.environ` in place the mutant
+    `if [ -n "$GITHUB_ACTIONS" ]; then exit 0; fi` is GREEN here and RED on the
+    runner — a grader whose verdict is a function of the ambient environment
+    predicts nothing about the runner it models, and it certifies exactly the
+    disarming deploy step this class exists to catch.
+
+    `test_the_graded_body_cannot_see_the_harness` asserts this dict's KEY SET is
+    exactly `_STEP_ENV_KEYS`, which is the row that reds the spread.
+    """
+    return {
+        "PATH": f"{bin_dir}{os.pathsep}/usr/local/bin:/usr/bin:/bin",
+        "HOME": str(sandbox),
+        "TMPDIR": str(work),
+        "RUNNER_TEMP": str(work),
+        "GITHUB_ENV": str(env_file),
+        "LANG": "C.UTF-8",
+    }
+
+
+# The allowlist `_step_environ` must return, exactly. Named once so the pin and
+# the implementation cannot drift apart silently.
+_STEP_ENV_KEYS = frozenset(
+    {"PATH", "HOME", "TMPDIR", "RUNNER_TEMP", "GITHUB_ENV", "LANG"})
+
+
 class TestTheDeployGateStepsAreDrivenNotJustRead:
     """Grade the two step bodies' EFFECT, not the text a pin can read.
 
@@ -19256,14 +19294,7 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # environment predicts nothing about the runner it is meant to model.
         work = sandbox / "work"
         work.mkdir(exist_ok=True)
-        environ = {
-            "PATH": f"{bin_dir}{os.pathsep}/usr/local/bin:/usr/bin:/bin",
-            "HOME": str(sandbox),
-            "TMPDIR": str(work),
-            "RUNNER_TEMP": str(work),
-            "GITHUB_ENV": str(env_file),
-            "LANG": "C.UTF-8",
-        }
+        environ = _step_environ(sandbox, bin_dir, work, env_file)
         try:
             done = subprocess.run(  # a fixed argv, no shell, stubs first on PATH
                 ["bash", "-e", str(script)], capture_output=True, text=True,
@@ -19477,12 +19508,35 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 f"the graded body's environment contains {marker!r}, so a step "
                 "can tell it is being tested and disarm only on a real runner:\n"
                 + out)
+        # ⛔ THE MINIMAL ENVIRONMENT, PINNED (review finding 1, #15034). The key
+        # set is asserted EXACTLY, so `environ = {**os.environ, …allowlist…}` —
+        # the simpler edit, and the pre-PR code — reds HERE. Without this row the
+        # spread was behaviourally inert: every driven row asserts rc / probe
+        # count / `$GITHUB_ENV` for bodies that read no ambient variable, so the
+        # whole file stayed green while `if [ -n "$GITHUB_ACTIONS" ]; then
+        # exit 0; fi` graded GREEN locally and RED on the runner again.
+        allowed = _step_environ(Path("/tmp/runner-assert"),
+                                Path("/tmp/runner-assert/bin"),
+                                Path("/tmp/runner-assert/work"),
+                                Path("/tmp/runner-assert/github_env.txt"))
+        assert set(allowed) == _STEP_ENV_KEYS, (
+            "the graded body's environment is no longer the six-key allowlist "
+            f"{sorted(_STEP_ENV_KEYS)} but {sorted(allowed)} — every extra key is "
+            "a variable a committed step can condition on, and a step that "
+            "disarms only on a real runner is GREEN in every grader here")
+        # …and no value may carry a marker either. `_step_environ` is PURE (it
+        # only formats the paths it is handed, touching no filesystem), so the
+        # neutral root above is enough to assert the shape; the `env` drive above
+        # rejects the same markers end-to-end on the real sandbox.
+        for key, value in allowed.items():
+            assert "pytest-of" not in value, (
+                f"{key}={value!r} names pytest's own tmp root")
         # …and the stub must not READ them either: its comments may name the
         # attack (that is how the next reader learns it), an executable line may
         # not depend on it.
         code = [ln for ln in self.CURL_STUB.splitlines()
                 if not ln.lstrip().startswith("#")]
-        for leaked in ("STUB_FILE", "PROBE_LOG"):
+        for leaked in ("STUB_FILE", "PROBE_LOG", "STUB_DELIVERED"):
             assert not any(leaked in ln for ln in code), (
                 f"the curl stub still reads {leaked!r} — the variable is back in "
                 "the graded body's environment, and a step can condition on it.")
@@ -19747,6 +19801,20 @@ def _heredoc_delimiter(line: str) -> str | None:
     and dropped every following line up to one equal to `true`, so the `exit 0`
     below it vanished and BOTH pins stayed green — a false PASS in the very
     mechanism that was added to remove a false RED.
+
+    ⛔ ARITHMETIC IS A THIRD NON-REDIRECTION CONTEXT, and it used to reach the
+    `<<` arm (review finding 3, #15034). `(( flags << shift ))` is a LEFT SHIFT,
+    not a heredoc, and neither is `$[1 << shift]` or a `for (( i=0; i << 2; i++ ))`
+    header (`bash -c '(( flags << shift )); echo AFTER'` prints AFTER, rc 0).
+    Both were read as `<<WORD`, which opened a bogus skip: if no later line
+    equals `WORD` the ANCHOR itself is swallowed (fails closed, but blames the
+    anchor for having moved), and if one does, an intervening `exit 0` is
+    silently ungraded — a false PASS in the mechanism that exists to catch it.
+    So an arithmetic span is tracked: `((` at top level (and `$((`), closed by
+    `))`, and `$[`, closed by `]`. ⛔ A BARE `(` is deliberately NOT tracked: a
+    subshell `( cat <<'EOF' … )` really does open a heredoc, so treating `(` as a
+    text span would be the fail-OPEN direction. `((` adjacent is arithmetic —
+    `( ( … ) )` with a space is a subshell and keeps its heredoc.
     """
     quote: str | None = None
     closers: list[str] = []
@@ -19774,14 +19842,28 @@ def _heredoc_delimiter(line: str) -> str | None:
             i += 1
             continue
         if closers:
-            if char in "({":
+            closer = closers[-1]
+            if len(closer) == 2:
+                # An arithmetic span's closer is two characters (`))`), so it
+                # cannot go through the single-char branch below.
+                if line.startswith(closer, i):
+                    closers.pop()
+                    i += 2
+                    continue
+            elif char in "({":
                 closers.append(")" if char == "(" else "}")
-            elif char == closers[-1]:
+            elif char == closer:
                 closers.pop()
             i += 1
             continue
-        if char == "$" and i + 1 < len(line) and line[i + 1] in "{(":
-            closers.append("}" if line[i + 1] == "{" else ")")
+        if char == "$" and i + 1 < len(line) and line[i + 1] in "{([":
+            closers.append({"{": "}", "(": ")", "[": "]"}[line[i + 1]])
+            i += 2
+            continue
+        if line.startswith("((", i):
+            # A TOP-LEVEL arithmetic command: `(( x << 2 ))` shifts, it does not
+            # redirect. Deliberately NOT `(` — a subshell's heredoc is real.
+            closers.append("))")
             i += 2
             continue
         if line[i] == "<" and i + 1 < len(line) and line[i + 1] == "<":
@@ -20533,8 +20615,11 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
        the last statement read `true` before `||` and reported no disarm
        (measured FAIL-OPEN); the walk now carries the list's value across
        operators, across a line that ENDS on one, and across a blank or
-       comment-only line inside a pending list, and resets it at `;`/`&` and at
-       a newline that completes a statement.
+       comment-only line inside a pending list (those lines are DROPPED by
+       `_run_code_lines` before the walk, which is what preserves the chain —
+       there is no token-level conjunct doing it, see finding 2 of the #15034
+       review), and resets it at `;`/`&` and at a newline that completes a
+       statement.
        ⛔ Neither graded step writes `cmd || exit 1` (measured: `grep -c "|| exit"
        .github/workflows/deploy-pages.yml` = 0); the guard matters for the next
        one that does.
@@ -20778,9 +20863,19 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
         # operator test itself is `_reach_trailing_continuation`, the SAME
         # raw-text rule the reset above uses, so the two cannot disagree about
         # whether the newline ended the statement.
-        saw_token = False
+        #
+        # ⛔ NO `saw_token` CONJUNCT HERE, AND THAT IS THE FIX (review finding 2,
+        # #15034). It used to read `if saw_token and not
+        # _reach_trailing_continuation(prev_code)` and credit a blank-line rule
+        # that never ran: `_run_code_lines` DROPS a blank or comment-only line
+        # before the walk sees it (`if joined.strip(): out.append(…)`), so every
+        # line reaching this loop has at least one token and the conjunct could
+        # not be false. Deleting it is not a behaviour change — it is deleting an
+        # unreachable guard that read as measured defence. The chain is preserved
+        # by that UPSTREAM drop, which is what the row
+        # `test_the_next_line_after_a_short_circuit_is_graded_again` pins
+        # end-to-end (`"false &&\n\ntrue || exit 0"` still grades).
         for token in _reach_tokens(lines[line_idx][1]):
-            saw_token = True
             if token in _REACH_SEGMENT_SEPARATORS:
                 previous = list(stmt)
                 grade_before = stmt_graded
@@ -20931,14 +21026,16 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
         prev_code = lines[line_idx][1]
         # …and a newline ends the AND/OR list too — UNLESS the line ENDED on a
         # continuation operator (`false &&` ⏎ `true || exit 0` is ONE list;
-        # measured: bash runs the exit) or carried no token at all, because a
-        # blank or comment-only line inside a pending list does not end it
-        # (measured: `false &&` ⏎ (blank) ⏎ `true || exit 0` runs the exit).
+        # measured: bash runs the exit). A blank or comment-only line inside a
+        # pending list does not end it either, and that is preserved by
+        # `_run_code_lines` DROPPING such a line before the walk (measured:
+        # `false &&` ⏎ (blank) ⏎ `true || exit 0` runs the exit) — not by a
+        # conjunct in this test, which could never be false (finding 2).
         # Resetting unconditionally dropped both chains — the fail-OPEN
         # direction. The test is `_reach_trailing_continuation`, the SAME
         # raw-text rule the statement reset uses, so the two cannot disagree
         # about whether the newline ended the statement.
-        if saw_token and not _reach_trailing_continuation(prev_code):
+        if not _reach_trailing_continuation(prev_code):
             pending_op = None
             list_value = None
     finish()
@@ -21617,6 +21714,40 @@ class TestGatedStepsAreReachable:
         assert _heredoc_delimiter("cat <<-EOF") == "EOF"
         assert self._reach_disarms("MAX_ATTEMPTS=3\ncat <<<foo\nexit 0") == [
             (2, "exit 0")]
+
+    def test_arithmetic_shift_does_not_open_a_heredoc_skip(self):
+        """`<<` inside arithmetic is a SHIFT, not a heredoc opener.
+
+        Measured (review finding 3, #15034): `_heredoc_delimiter("(( flags <<
+        shift ))")` returned `"shift"`, so `_run_code_lines` skipped every line
+        until one equal to `shift` — swallowing the `exit 0` in between (a false
+        PASS: the walk said the anchor was reachable while `bash -e` died) or the
+        anchor itself (fail closed, but the message blames a statement that never
+        moved). bash runs both bodies normally: `bash -c '(( flags << shift ));
+        echo AFTER'` prints AFTER, rc 0.
+        """
+        for line in (
+                "(( flags << shift ))",
+                "if (( n << bit )); then",
+                "for (( i=0; i << 2; i++ )); do",
+                "echo $[1 << shift]",
+                "(( (a + b) << level ))",
+        ):
+            assert _heredoc_delimiter(line) is None, (
+                f"{line!r} is ARITHMETIC — `<<` is a left shift there, not a "
+                "heredoc. Reading it as one skips code the shell runs.")
+        # ⭐ NON-VACUITY, both directions: a real heredoc after a CLOSED
+        # arithmetic span is still a heredoc, and a SUBSHELL keeps its heredoc
+        # (`(` is not an arithmetic span — tracking it would be the fail-open
+        # direction, since `( cat <<'EOF' … )` really does feed stdin).
+        assert _heredoc_delimiter("(( flags << 1 )) || cat <<EOF") == "EOF"
+        assert _heredoc_delimiter("( cat <<'EOF'") == "EOF"
+        # …and end-to-end: the `exit 0` below an arithmetic shift is still graded.
+        assert self._reach_disarms(
+            "(( width = 1 << level ))\nexit 0\nlevel") == [(1, "exit 0")], (
+            "the arithmetic `<<` opened a heredoc skip whose delimiter line "
+            "(`level`) was the last line, so the `exit 0` between them was "
+            "never graded — the step dies and the pin stays green")
 
     def test_a_literal_reached_through_a_wrapper_is_still_graded(self):
         """`time true`, `! false`, `X=1 true`, `(( 1 ))` are all still literals.
