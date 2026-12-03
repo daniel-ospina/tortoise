@@ -19731,11 +19731,23 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # each refused with a message asserting the guard was GONE (measured,
         # review round 7) — a defect claim about a correct body. The pattern
         # is therefore anchored on the ARM, not on the adjacency it happens to have
-        # in the committed line; `|| true; false)` still does not match, because
-        # only redirections, a `;` and whitespace may sit between the arm and `)`.
+        # in the committed line.
+        # ⛔ AND THE TAIL MAY NOT CARRY AN OPERATOR (measured, review round 8 — a
+        # fail-OPEN, caught on the round-7 spelling). Excluding only `;` and `)`
+        # from the redirect body accepted `|| true 2>/dev/null && false)`,
+        # `|| true >/dev/null & false)` and `|| true 2>&1 && false)`, each of which
+        # FAILS under `bash -e` (`bash -ec 'x=$(true 2>/dev/null && false)'` → rc=1)
+        # — so the assertion would have passed a body whose guard is gone, which is
+        # the one thing it exists to catch. `&`, `|` and `#` are therefore excluded
+        # from the redirect body too: a redirection takes a TARGET, never a command
+        # separator. Two redirects (`>/dev/null 2>&1`) are still one arm, and
+        # `|| true; false)` is still refused, because only redirections, a `;` and
+        # whitespace may sit between the arm and `)`.
         assert re.search(
             r"\|\|\s*(?:true|:)\s*"
-            r"(?:[0-9]?>>?[^;)]*|&>>?[^;)]*|[0-9]?>&[0-9])?\s*;?\s*\)$"
+            r"(?:(?:[0-9]?>>?[^;&|)#]*|&>>?[^;&|)#]*|[0-9]?>&[0-9])"
+            r"(?:\s+[0-9]?>&[0-9])?)?"
+            r"\s*;?\s*\)$"
             r"|\|\|\s*\{\s*(?:true|:)\s*;\s*\}\s*\)$",
                 unquoted), (
             "the `Host preflight` status read carries no no-op success guard "
@@ -19963,6 +19975,14 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         for label, unguarded in (
             ("no guard at all", ")"),
             ("a guard that can still fail", " || true; false)"),
+            # ⛔ AN OPERATOR AFTER THE REDIRECT IS STILL A SECOND COMMAND, and this
+            # is the spelling that carried the fail-open (measured, review round 8):
+            # each of these FAILS under `bash -e`, so accepting one would pass a
+            # body whose guard is gone.
+            ("an and-list after a redirect", " || true 2>/dev/null && false)"),
+            ("a pipe after a redirect", " || true 2>/dev/null | false)"),
+            ("a background operator after a redirect", " || true >/dev/null & false)"),
+            ("an and-list after a fd merge", " || true 2>&1 && false)"),
         ):
             broken = old.replace(" || true)", unguarded)
             assert broken != old
