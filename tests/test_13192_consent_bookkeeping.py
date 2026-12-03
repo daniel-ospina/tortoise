@@ -279,13 +279,19 @@ _GREEN_ARM_GUARD = 'if [ "${RC:-}" = "0" ]; then'
 #: docstring below already claimed "DERIVED, NEVER A CONSTANT". `_GREEN_ARM_GUARD` stays as
 #: the CANONICAL spelling for messages; detection goes through this predicate.
 #:
-#: ⛔ SINGLE QUOTES ARE **NOT** ON THAT LIST (#15023 review round 16, P2 — MEASURED).
+#: ⛔ SINGLE QUOTES ARE **NOT** SEMANTICS-FREE (#15023 review round 16, P2 — MEASURED).
 #: `if [ '${RC:-}' == '0' ]` suppresses expansion, so bash compares the LITERAL text to `0`
 #: and the green arm NEVER RUNS: `bash -c 'RC=0; if [ '\''${RC:-}'\'' == "0" ]; then echo
-#: ARM-RUNS; else echo ARM-DEAD; fi'` → `ARM-DEAD`. That is a BEHAVIOUR change, not a
-#: semantics-free respelling, so a reader that refuses to recognise it is CORRECT and the pin
-#: reding on it is the right answer. It was listed as tolerated for one round — exactly the
-#: "a false claim about the boundary" shape this file refuses elsewhere.
+#: ARM-RUNS; else echo ARM-DEAD; fi'` → `ARM-DEAD`. ⛔ THIS DETECTOR STILL RECOGNISES IT — it
+#: strips both quote characters (`:309`) — and that is HARMLESS, not a claim that the edit is
+#: semantics-free (#15023 review round 18, P3 — MEASURED): with the step's guard rewritten to
+#: the single-quoted form the span is derived identically and the RED-arm pins still pass,
+#: while the ELEVEN green-reading runtime pins red, because the arm is dead and the green
+#: path never runs. So the tolerance list above is about spellings bash cannot observe, and
+#: this paragraph is the note that single quotes ARE observable — the red comes from the
+#: green-reading pins, not from guard detection. An earlier cut of this paragraph claimed the
+#: detector REFUSED the single-quoted form; it does not, and a prose claim about behaviour the
+#: code lacks is what this file refuses elsewhere.
 _GREEN_ARM_GUARDS = (
     "if[${RC:-}=0];then", "if[${RC:-}==0];then",
     "if[0=${RC:-}];then", "if[0==${RC:-}];then",
@@ -921,6 +927,37 @@ _EMITTER_RE = re.compile(
 _PREFIX_WORDS = {"command", "builtin", "exec", "eval", "!", "then", "do", "else",
                  "env", "time", "nohup", "nice"}
 _PREFIX_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=(?!=)\S*")
+#: A REDIRECTION TOKEN — the operator with an fd number and (usually) its target.
+#: ⛔ IT IS NOT A WORD BASH PASSES (#15023 review round 18, P1 — MEASURED).
+#: `_emitted_word("echo 2>/dev/null resolve")` answered `2>/dev/null`, i.e. it returned the
+#: REDIRECT as the emitted word; the fold then put that token in verb position, where the
+#: needle matched nothing, and `$(echo 2>/dev/null resolve)` read GREEN while bash removed the
+#: redirect and handed the substrate `resolve` (recording stub: `ARG1=[resolve]`). Measured
+#: through the same root: `$(echo 2>&1 resolve)`, `$(printf 2>/dev/null %s resolve)`, and —
+#: as a LEADING redirect before the emitter — `$(2>/dev/null echo resolve)` and
+#: `$(</dev/null echo resolve)`, which reached no emitter at all and left the verb behind `$(`.
+#: A quoted `">"` is TEXT, so only an unquoted token may match (checked by the caller).
+_REDIRECT_OP_RE = re.compile(r"^[0-9]*(?:&>>|&>|<<<|<<|<>|>>|>&|<&|>|<)")
+
+
+def _strip_redirect_tokens(words: list[str]) -> list[str]:
+    """`words` with every redirection and its target removed."""
+    out: list[str] = []
+    i = 0
+    while i < len(words):
+        tok = words[i]
+        if tok[:1] in "'\"":                 # a quoted `>` is text, not an operator
+            out.append(tok)
+            i += 1
+            continue
+        bare = _unquoted(tok)
+        m = _REDIRECT_OP_RE.match(bare)
+        if m is None:
+            out.append(tok)
+            i += 1
+            continue
+        i += 2 if m.end() == len(bare) and i + 1 < len(words) else 1
+    return out
 
 
 def _strip_prefix_words(body: str) -> str:
@@ -931,12 +968,27 @@ def _strip_prefix_words(body: str) -> str:
         if m is not None:
             body = body[m.end():].lstrip()
             continue
+        # ⛔ A LEADING REDIRECTION IS NOT A COMMAND WORD (#15023 review round 18, P1 —
+        # MEASURED). `2>/dev/null echo resolve` and `</dev/null echo resolve` never reached
+        # the emitter here, so the span stayed unfolded and the verb hid behind `$(` while
+        # bash ran `echo resolve` (stub: `ARG1=[resolve]`).
+        m = re.match(r"^[0-9]*(?:&>>|&>|<<<|<<|<>|>>|>&|<&|>|<)(?:\S*)\s+", body)
+        if m is not None:
+            body = body[m.end():]
+            continue
         m = re.match(r"^[{}()!]\s*", body)
         if m is not None:
             body = body[m.end():]
             continue
         m = re.match(r"^([^\s;|&]+)\s+", body)
-        if m is not None and _unquoted(m.group(1)) in _PREFIX_WORDS:
+        # ⛔ THE PREFIX IS MATCHED BY BASE NAME, AND ITS `--` IS CONSUMED (#15023 review
+        # round 18, P3 — MEASURED). Exact spelling left `$(/usr/bin/env echo resolve)` and
+        # `$(env -- echo resolve)` GREEN while bash handed the substrate `resolve`, and the
+        # docstring above advertises `$(/bin/echo resolve)` as decidable, so the class read
+        # closed. `--` is the prefix command's own end-of-options marker, never an operand
+        # of the EMITTER — the `_ECHO_OPTION_RE` rule that keeps `echo -- resolve` intact is
+        # untouched, because this branch only runs after a PREFIX word matched.
+        if m is not None and _unquoted(m.group(1)).rsplit("/", 1)[-1] in _PREFIX_WORDS:
             body = body[m.end():]
             # ⛔ A PREFIX COMMAND'S OWN OPTIONS AND ASSIGNMENTS ARE ALSO INERT
             # (#15023 review, P2 — MEASURED): `env FOO=1 echo resolve`,
@@ -949,7 +1001,7 @@ def _strip_prefix_words(body: str) -> str:
                     body = body[mm.end():].lstrip()
                     continue
                 mm = re.match(r"^(?:--|-[^\s;|&]*)\s+", body)
-                if mm is not None and not body.startswith("-- "):
+                if mm is not None:
                     body = body[mm.end():]
                     continue
                 break
@@ -1160,6 +1212,10 @@ def _emitted_word(body: str, env: dict[str, str] | None = None) -> str | None:
     if m is None:
         return None
     words = _split_args(m.group("args"))
+    # ⛔ A REDIRECTION IS NOT AN ARGUMENT (#15023 review round 18, P1 — MEASURED).
+    # `echo 2>/dev/null resolve` printed the redirect into the return value, so the fold put
+    # `2>/dev/null` in verb position and the live `resolve` behind it went unseen.
+    words = _strip_redirect_tokens(words)
     if not words:
         return None
     # ⛔ AN EMITTER WHOSE ARGUMENT IS STILL A SUBSTITUTION IS NOT DECIDABLE (#15023 review
@@ -1340,13 +1396,33 @@ def _printf_template(fmt: str, operands: list[str]) -> str | None:
             j = i + 1
             while j < len(fmt) and fmt[j] in "-+ #0":
                 j += 1
+            # ⛔ A `*` WIDTH (OR PRECISION) CONSUMES AN OPERAND (#15023 review round 18, P3 —
+            # MEASURED). The walker ignored it, so `printf %*s 7 resolve` folded to
+            # `7sresolves` while bash printed `resolve` — the span was left unfolded and the
+            # pin read GREEN on a live red-arm resolve (stub: `ARG1=[resolve]`).
+            while j < len(fmt) and fmt[j] == "*":
+                if idx < len(operands):
+                    idx += 1
+                j += 1
             _prec = None
             if j < len(fmt) and fmt[j] == ".":
                 j += 1
-                k = j
-                while j < len(fmt) and fmt[j].isdigit():
+                if j < len(fmt) and fmt[j] == "*":
+                    # ⛔ `.*` TAKES ITS PRECISION FROM AN OPERAND, like `*` takes a WIDTH
+                    # (#15023 review round 18, P3 — MEASURED: `printf '%.*s' 3 resolve`
+                    # prints `res`). Treating it as precision 0 emitted the empty string.
+                    if idx < len(operands):
+                        try:
+                            _prec = int(operands[idx])
+                        except ValueError:
+                            return None
+                        idx += 1
                     j += 1
-                _prec = int(fmt[k:j]) if j > k else 0
+                else:
+                    k = j
+                    while j < len(fmt) and fmt[j].isdigit():
+                        j += 1
+                    _prec = int(fmt[k:j]) if j > k else 0
             while j < len(fmt) and fmt[j].isdigit():
                 j += 1
             _conv = fmt[j:j + 1]
@@ -1536,7 +1612,11 @@ def _first_word_of(body: str, env: dict[str, str] | None = None) -> str | None:
         if word is None:
             continue
         bare = _unquoted(word)
-        if bare == "" or bare[:1] in "<>":
+        # ⛔ A REDIRECT TOKEN IS NOT A WORD BASH PASSES, WHATEVER ITS FD (#15023 review round
+        # 18, P1 — MEASURED). The guard was `bare[:1] in "<>"`, so `2>/dev/null` and `2>&1`
+        # — which `_emitted_word` used to return as the emitted word — went through and
+        # occupied verb position.
+        if bare == "" or _REDIRECT_OP_RE.match(bare):
             continue
         return word
     return None
@@ -1699,6 +1779,13 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
     `${a[0]}`, `set -- resolve` with `"$1"`, a `for v in resolve` loop variable, a helper
     that forwards its own arguments (`"$@"`) or reads a step-level binding, and a verb
     that arrives from the workflow's ambient `env:` rather than from a binding in the step.
+    ⛔ AND **BRACE EXPANSION** IS ITS OWN CHANNEL (#15023 review round 18, P2/A — MEASURED):
+    `bash …/auto-file-issue.sh {resolve,} --title t` makes bash expand the word to `resolve`
+    (plus an empty word that `set --` drops) so the substrate receives `resolve` as `$1`, and
+    the pin reads GREEN — the file named no brace-expansion member at all. Expanding `{a,b}`
+    is word-level work this lexical reader does not do, so it is DECLARED here rather than
+    silently carried; a verdict built on `_expand_bindings` alone would have read this as
+    covered.
     ⛔ AND AN **UNBOUND** NAME GLUED TO THE LITERAL VERB (#15023 review cycle 12, P2/A —
     MEASURED **with `set +u`**, and round 14 corrected that label). Under bash without
     nounset, an unset parameter expands to the EMPTY string, so the two words below are
@@ -1843,9 +1930,10 @@ decides whether a backslash is decoded, this lexical reader does not model it �
                                                        # `printf '' resolve`, emits NOTHING and
                                                        # passes `--title` as `$1` — the pin
                                                        # reds, so this IS the over-block.
-        # ⛔ THE `echo` ARM IS NOT AN OVER-BLOCK — BUT THE GROUND TRUTH BELOW IS WRONG
-        # ABOUT WHY, AND THE STEP'S OWN `set -u` IS THE REASON (#15023 review round 14, P2 —
-        # MEASURED). The paragraph used to say `$(echo "$ambient_opt" resolve)` with
+        # ⛔ THE `echo` ARM IS AN OVER-BLOCK UNDER THIS STEP'S `set -u` — and the ground truth
+        # below used to be wrong about WHY (#15023 review round 14, P2 — MEASURED; the header
+        # here claimed the opposite of the paragraph it introduces until round 18 re-read it).
+        # The paragraph used to say `$(echo "$ambient_opt" resolve)` with
         # `ambient_opt` UNBOUND passes `resolve` as `$1` (`STUB GOT: resolve --title x`).
         # It does NOT: the step runs `set -u` (`consent-key-drift.yml:180`) and never turns it
         # off, so the substitution SUBSSHELL ABORTS (stderr `ambient_opt: unbound variable`)
@@ -1911,8 +1999,9 @@ decides whether a backslash is decoded, this lexical reader does not model it �
     ⛔ THE `echo`-ARM ENTRY COUNTS, AND ITS OWN HEADER SAID IT DID NOT (#15023 review round
     15, P3 — MEASURED). It satisfies the list's admission test — RED while bash resolves
     nothing on that line, because `set -u` ABORTS the substitution — so it is a channel like
-    the other eleven, and the header now says so. A list whose disputed item is classified two
-    ways in two adjacent sentences is how this list's length went stale three times.
+    the other eleven, and the header above now says so. A list whose disputed item is
+    classified two ways in two adjacent sentences is how this list's length went stale three
+    times.
     Every move is recorded rather than re-counted silently: the list is the authority, and
     every item in it is measured RED while bash resolves nothing on that line.
 
@@ -5922,6 +6011,58 @@ class TestARedReadingStillFailsLoudly:
                 f"`{m2g_cmd}`: stdout "
                 + ("leaves" if m2g_want else "stays in")
                 + f" the pipe to bash, so the helper must say {m2g_want}")
+
+        # ---- (m2h) a REDIRECTION is not an ARGUMENT, and not a PREFIX WORD --------------
+        # ⛔ MEASURED AT `4b36dd4e492c` (#15023 review round 18, P1): `_emitted_word` returned
+        # the REDIRECT as the emitted word (`_emitted_word("echo 2>/dev/null resolve") ->
+        # '2>/dev/null'`), so the fold put it in verb position and the live `resolve` behind it
+        # was never seen; a LEADING redirect (`2>/dev/null echo resolve`) reached no emitter at
+        # all and left the verb behind `$(`. Both are RED now. Each row's bash ground truth is
+        # a recording stub substituted for the substrate (`ARG1=[resolve]`).
+        for m2h_seen in (
+            f'{_B} $(echo 2>/dev/null resolve) --title x',
+            f'{_B} $(echo 2>&1 resolve) --title x',
+            f'{_B} $(printf 2>/dev/null %s resolve) --title x',
+            f'{_B} $(2>/dev/null echo resolve) --title x',
+            f'{_B} $(</dev/null echo resolve) --title x',
+        ):
+            _, m2h_out = _ledger_resolve_scan(script + "\n" + m2h_seen + "\n")
+            assert m2h_out, (
+                "a redirection token was folded as the emitted word, hiding the real verb — "
+                f"bash hands the substrate `resolve`: {m2h_seen!r}. Got: {m2h_out!r}")
+        # …and the two deciders the fix rests on, asserted directly so a revert is visible
+        # even if a row above happened to pass for a different reason.
+        assert _strip_redirect_tokens(["2>/dev/null", "resolve"]) == ["resolve"]
+        assert _strip_redirect_tokens(["resolve", ">", "/dev/null"]) == ["resolve"]
+        assert _strip_redirect_tokens(['">"', "resolve"]) == ['">"', "resolve"], (
+            "a QUOTED `>` is text, not an operator — dropping it would delete a real word")
+
+        # ⛔ A `*` WIDTH CONSUMES AN OPERAND (#15023 review round 18, P3 — MEASURED): the
+        # template walker ignored it and folded `printf %*s 7 resolve` to `7sresolves`, while
+        # bash prints `resolve` and hands it over (stub: `ARG1=[resolve]`).
+        assert _printf_template("%*s", ["7", "resolve"]) == "resolve"
+        assert _printf_template("%.*s", ["3", "resolve"]) == "res"
+        _, m2h_star = _ledger_resolve_scan(
+            script + "\n" + f'{_B} "$(printf %*s 7 resolve)" --title x' + "\n")
+        assert m2h_star, "a `*` width hid a live red-arm resolve — bash passes `resolve`"
+
+        # ⛔ THE PREFIX WORD IS MATCHED BY BASE NAME AND ITS `--` IS CONSUMED (#15023 review
+        # round 18, P3 — MEASURED): `$(/usr/bin/env echo resolve)` and
+        # `$(env -- echo resolve)` read GREEN while bash passed `resolve`, and the docstring
+        # advertises `$(/bin/echo resolve)` as decidable. ⛔ AND `echo -- resolve` MUST STAY
+        # GREEN — `--` there is the EMITTER's argument, which prints as `-- resolve`.
+        for m2h_pre in (
+            f'{_B} $(/usr/bin/env echo resolve) --title x',
+            f'{_B} $(env -- echo resolve) --title x',
+        ):
+            _, m2h_pre_out = _ledger_resolve_scan(script + "\n" + m2h_pre + "\n")
+            assert m2h_pre_out, (
+                f"a qualified/`--` prefix hid a live red-arm resolve: {m2h_pre!r}")
+        _, m2h_dash = _ledger_resolve_scan(
+            script + "\n" + f'{_B} $(echo -- resolve) --title x' + "\n")
+        assert m2h_dash == [], (
+            "`echo -- resolve` prints `-- resolve`, so `$1` is `--` — a false BLOCK: "
+            f"{m2h_dash!r}")
 
         # ---- (m2f) a RESPELled CALL to a resolving helper is still a call -----------------
         # ⛔ THE HELPER NAME WAS SEARCHED ON THE RAW LINE (#15023 review round 11, P1 —
