@@ -563,10 +563,12 @@ _RESOLVE_HELPER_RE = re.compile(r"\bresolve_ledger\b(?!\s*[:=])")
 #: spellings read GREEN before this constant existed and every one of them really closed the
 #: ledger — `echo "$(af_resolve …)"`, `x="$(af_close_issue 5)"`, `bash -ec '…'`,
 #: `env bash -c '…'`, `X=1 bash -c '…'`, `command eval '…'`, `exec bash -c '…'` and
-#: `if …; then af_close_issue 5; fi`. (The count is the enumeration's own length — the
-#: sentence read ``SIX`` beside eight listed items, and `#15023`'s review caught the
-#: contradiction: three `bash -c`/`eval` variants and the `if` form are four of the eight.)
-#: They go through the FLATTENED text, which is why the
+#: `if …; then af_close_issue 5; fi`. (Eight is the enumeration's own length; the sentence
+#: read ``SIX`` beside eight items and `#15023`'s review caught the contradiction. It is NOT
+#: offered as the size of the class — `af_main resolve` and the `af_open_issue` →
+#: `af_close_issue` pair are also GREEN on `#15022`'s scan and are graded by the crafted
+#: rows, so a reader must not read EIGHT as "the whole population".) They go through the
+#: FLATTENED text, which is why the
 #: quote-blind strip already in this function is what makes each of those spelling-insensitive
 #: rather than needing its own shell grammar.
 #:
@@ -586,9 +588,11 @@ _LIBRARY_ROUTE_RE = re.compile(
 #: captured whole, so the value is what bash would actually store.
 _VALUE = r'''(?:"[^"]*"|'[^']*'|\$\([^)]*\)|[^\s;|&)])*'''
 _ASSIGNMENT_RE = re.compile(
-    r"(?:^|(?<=[;|&(\s]))(?:local|export|declare|readonly)\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)="
+    r"(?:^|(?<=[;|&(\s]))(?:local|export|declare|readonly)\s+"
+    r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?P<append>\+)?="
     r"(?!=)(?P<value>" + _VALUE + r")"
-    r"|(?:^|(?<=[;|&(\s]))(?P<name2>[A-Za-z_][A-Za-z0-9_]*)=(?!=)(?P<value2>" + _VALUE + r")")
+    r"|(?:^|(?<=[;|&(\s]))(?P<name2>[A-Za-z_][A-Za-z0-9_]*)(?P<append2>\+)?="
+    r"(?!=)(?P<value2>" + _VALUE + r")")
 #: `$NAME` / `${NAME}` — the reference forms bash expands. `$1`, `$@`, `$?` are NOT
 #: matched: they are positionals/parameters, not bindings this scan can resolve.
 _VAR_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
@@ -596,12 +600,6 @@ _VAR_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9
 #: literal when the name is unbound or (for `:` forms) empty. Decidable from the text.
 _PARAM_DEFAULT_RE = re.compile(
     r"\$\{([A-Za-z_][A-Za-z0-9_]*)(:?[-=])([^}]*)\}")
-#: A command substitution whose OUTPUT is decidable without running it: `echo <args>` and
-#: `printf '%s' <args>` emit their arguments. The capture is the whole argument list and the
-#: FIRST word is taken, so `$(echo resolve --title t)` is folded too — bash's word splitting
-#: hands the substrate `resolve` as `$1` (#15023 review, P3 — MEASURED).
-_ECHO_SUBST_RE = re.compile(
-    r"\$\(\s*(?:echo|printf\s+['\"]?%s['\"]?)\s+([^)]*?)\s*\)")
 #: `` `cmd` `` is `$(cmd)` in bash (`bash(1)`, COMMAND SUBSTITUTION: "the command … may be
 #: replaced by `` `command` ``"), so the two spellings are ONE class and folding only the
 #: modern one left the same ledger close GREEN (#15023 review — MEASURED). The opening
@@ -620,14 +618,95 @@ _ECHO_SUBST_RE = re.compile(
 #: chooses, and no such spelling exists in the step.
 _BACKTICK_SUBST_RE = re.compile(r"`([^`]*)`")
 
+#: The command in a substitution body whose OUTPUT is decidable: `echo …` and
+#: `printf '%s' …` emit their arguments.
+_EMITTER_RE = re.compile(
+    r"^\s*(?P<cmd>echo|printf\s+['\"]?%s['\"]?)\s+(?P<args>.*)$", re.S)
+#: Leading options `echo` CONSUMES, so they are not the emitted word. `--` is deliberately
+#: NOT stripped: `echo -- resolve` prints `-- resolve` (MEASURED with `od -c`), so treating
+#: it as an option would create a new false BLOCK.
+_ECHO_OPTION_RE = re.compile(r"-[neE]+")
+
+
+def _substitution_spans(text: str):
+    """Yield ``(start, end, body)`` for each BALANCED, quote-terminated ``$( — )``.
+
+    ⛔ `[^)]*` WAS NOT A SPAN SCANNER (#15023 review cycle 2, P3 — MEASURED). It stopped at
+    the first `)` regardless of nesting or quoting, so `$(echo "res)olve")` was "folded" to
+    `resolve` — a FALSE BLOCK on a word bash really emits as `res)olve` — while
+    `$(echo "$(echo resolve)")` folded to `$(echo` and read GREEN on a substitution that
+    does emit `resolve`. Walking with quote state and paren depth fixes both directions.
+
+    An UNTERMINATED or unbalanced span is not yielded at all, which leaves it in the text
+    unfolded — the fail-closed choice, since a span this scanner cannot read is one it must
+    not guess about.
+    """
+    i = 0
+    while True:
+        i = text.find("$(", i)
+        if i < 0:
+            return
+        j, depth, quote = i + 2, 1, None
+        while j < len(text):
+            ch = text[j]
+            if quote:
+                if ch == quote:
+                    quote = None
+            elif ch in "'\"":
+                quote = ch
+            elif ch == "\\":
+                j += 1                      # skip the escaped character
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    yield i, j + 1, text[i + 2:j]
+                    break
+            j += 1
+        else:
+            return                          # unterminated — fold nothing more
+        i = j + 1
+
+
+def _emitted_word(body: str) -> str | None:
+    """The single word this substitution body would emit, or None if undecidable."""
+    # ⛔ FOLD THIS BODY'S OWN SUBSTITUTIONS FIRST (#15023 review cycle 2, P3 — MEASURED).
+    # `$(echo "$(echo resolve)")` emits `resolve`; without this the outer body's first
+    # word was `$(echo`, which both read GREEN and MANGLED the text it replaced.
+    for _ in range(4):
+        folded = _fold_substitutions(body)
+        if folded == body:
+            break
+        body = folded
+    m = _EMITTER_RE.match(body)
+    if m is None:
+        return None
+    words = m.group("args").split()
+    if m.group("cmd") == "echo":
+        # ⛔ `echo` CONSUMES ITS LEADING OPTIONS (#15023 review cycle 2, P3 — MEASURED):
+        # `$(echo -n resolve)` emits `resolve`, but taking the first word folded `-n` and
+        # read GREEN on a live red-arm resolve.
+        while words and _ECHO_OPTION_RE.fullmatch(words[0]):
+            words = words[1:]
+    return words[0] if words else None
+
 
 def _fold_substitutions(text: str) -> str:
     """Replace each decidable command substitution with the word it would emit."""
-    def _emit(m: re.Match[str]) -> str:
-        words = m.group(1).split()
-        return words[0] if words else m.group(0)
+    # ⛔ `` `cmd` `` IS `$(cmd)` TO BASH — normalise the SPELLING so ONE decider serves
+    # both (#15023 review — MEASURED: folding only the modern spelling left a backtick close
+    # GREEN on the real step, through BOTH the binding and the command-position routes).
     text = _BACKTICK_SUBST_RE.sub(lambda m: "$(" + m.group(1) + ")", text)
-    return _ECHO_SUBST_RE.sub(_emit, text)
+    out: list[str] = []
+    last = 0
+    for start, end, body in _substitution_spans(text):
+        word = _emitted_word(body)
+        out.append(text[last:start])
+        out.append(word if word is not None else text[start:end])
+        last = end
+    out.append(text[last:])
+    return "".join(out)
 
 
 def _collect_bindings(norm: str, env: dict[str, str]) -> None:
@@ -665,16 +744,32 @@ def _collect_bindings(norm: str, env: dict[str, str]) -> None:
     for m in _ASSIGNMENT_RE.finditer(norm):
         name = m.group("name") or m.group("name2")
         value = m.group("value") if m.group("name") else m.group("value2")
+        append = (m.group("append") if m.group("name") else m.group("append2"))
         if name and value is not None:
             # ⛔ FLATTEN THE VALUE EXACTLY AS `_is_ledger_resolve` FLATTENS THE CALL LINE
             # (#15023). Collecting `w="$v"` WITH its quotes left a `"` glued to the token
             # after expansion, so the chain `v=resolve` + `w="$v"` + `"$w"` read GREEN
             # while bash resolves the ledger — MEASURED, and the row that caught it is in
-            # `test_the_red_arm_scan_is_graded_on_crafted_inputs`. Keep a leading `$`
-            # intact, though: that is what lets a chain resolve on the next pass. Interior
-            # spaces are KEPT (`v=" resolve"`), because bash's word splitting turns them
-            # into a separate word that the substrate still reads as `$1`.
-            env[name] = _QUOTES_AND_ESCAPES_RE.sub("", _DOLLAR_QUOTE_RE.sub(r"\1", value))
+            # `test_the_red_arm_scan_is_graded_on_crafted_inputs`. Interior spaces are
+            # KEPT (`v=" resolve"`), because bash's word splitting turns them into a
+            # separate word the substrate still reads as `$1`.
+            _flat_value = _QUOTES_AND_ESCAPES_RE.sub(
+                "", _DOLLAR_QUOTE_RE.sub(r"\1", value))
+            # ⛔ RESOLVE AGAINST WHAT IS ALREADY KNOWN, AT STORE TIME (#15023 review
+            # cycle 2, P2 — MEASURED). Storing the value RAW left two live holes:
+            #
+            #   route=af_; route="${route}resolve"; "$route" …    → GREEN
+            #   cmd=af_; cmd+="resolve"; "$cmd" …                 → GREEN
+            #
+            # (both are ordinary bash and both close the ledger). The first is
+            # SELF-REFERENTIAL, so a bounded expansion on the CALL line can never converge;
+            # the second is an APPEND, which `_ASSIGNMENT_RE` did not match at all. Doing
+            # the work once, here, is the fix for both: a value is resolved against the
+            # bindings that exist when it is assigned — which is what bash does — and
+            # `+=` concatenates instead of overwriting.
+            if append:
+                _flat_value = env.get(name, "") + _flat_value
+            env[name] = _expand_bindings(_flat_value, env)
 
 
 def _expand_bindings(flat: str, env: dict[str, str]) -> str:
@@ -813,7 +908,15 @@ def _is_ledger_resolve(norm: str, env: dict[str, str] | None = None) -> bool:
     `_LIBRARY_ROUTE_RE` for the measurement and the flattening argument that makes quoting
     irrelevant to them.
     """
-    flat = _QUOTES_AND_ESCAPES_RE.sub("", _DOLLAR_QUOTE_RE.sub(r"\1", norm))
+    # ⛔ FOLD ON THE RAW TEXT, BEFORE THE QUOTE STRIP (#15023 review cycle 2, P3 —
+    # MEASURED). The scanner needs the quotes to know that a `)` is LITERAL: after stripping,
+    # `$(echo "res)olve")` becomes `$(echo res)olve)`, whose span ends at the first `)` and
+    # emits `res` — and the leftover `olve)` then CONCATENATES with it into `resolve`, a
+    # FALSE BLOCK on a word bash really emits as `res)olve`. Folding here, where the quotes
+    # are still visible, gets both the span and the emitted word right. The fold inside
+    # `_expand_bindings` is still needed for a substitution that arrives through a binding.
+    flat = _QUOTES_AND_ESCAPES_RE.sub(
+        "", _DOLLAR_QUOTE_RE.sub(r"\1", _fold_substitutions(norm)))
     # ⛔ THE VARIABLE AND TRIVIAL-SUBSTITUTION CLASSES ARE RESOLVED HERE, NOT DECLARED AWAY
     # (#15023). `"$v"` flattens to `$v` above and read GREEN even with `v=resolve` bound one
     # line up (MEASURED: 40 passed on `origin/main`, 52 on this branch's library-route cut,
@@ -4308,7 +4411,8 @@ class TestARedReadingStillFailsLoudly:
         # P2 — the `bookkeep` lesson). A binding this row invents could already exist in the
         # step, and the crafted input would then grade a shape it does not describe.
         for _n in ("verb_probe", "path_probe", "chain_probe", "link_probe",
-                   "helper_probe", "benign_probe", "prose_probe"):
+                   "helper_probe", "benign_probe", "prose_probe", "route_probe",
+                   "cmd_probe"):
             assert not re.search(rf"\b{_n}\b", script), (
                 f"the crafted variable name {_n!r} already occurs in the step — the input "
                 "this row grades would not be the shape it claims")
@@ -4360,6 +4464,17 @@ class TestARedReadingStillFailsLoudly:
             'verb_probe=`echo resolve`\n'
             'bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x --why y',
             'bash .github/scripts/auto-file-issue.sh `printf %s resolve` --title x',
+            # ⛔ THE SELF-REFERENTIAL REBIND AND THE APPEND IDIOM (#15023 review cycle 2,
+            # P2 — MEASURED). Storing the value RAW left both GREEN: a value naming its own
+            # variable can never converge through a bounded expansion on the CALL line, and
+            # `+=` was not matched by `_ASSIGNMENT_RE` at all. Both are ordinary bash.
+            'route_probe=af_; route_probe="${route_probe}resolve"; "$route_probe" t w',
+            'cmd_probe=af_; cmd_probe+="resolve"; "$cmd_probe" t w',
+            # an `echo` whose leading OPTION is consumed before the emitted word
+            'bash .github/scripts/auto-file-issue.sh $(echo -n resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(echo -ne resolve) --title x',
+            # a substitution nested inside the emitting one
+            'bash .github/scripts/auto-file-issue.sh $(echo "$(echo resolve)") --title x',
         ):
             _, v_outside = _ledger_resolve_scan(script + "\n" + var_mutant + "\n")
             assert v_outside, (
@@ -4408,6 +4523,11 @@ class TestARedReadingStillFailsLoudly:
             # a DEFAULT must not fire when the variable is already bound to something else
             'benign_probe=file\n'
             'bash .github/scripts/auto-file-issue.sh "${benign_probe:-resolve}" --title x',
+            # ⛔ TWO FOLD EDGES THAT MUST NOT BECOME FALSE BLOCKS (#15023 review cycle 2,
+            # P3 — MEASURED). `echo -- resolve` PRINTS `-- resolve`, so `--` is not an option
+            # to skip; and a `)` inside quotes is LITERAL, so the span must not end there.
+            'bash .github/scripts/auto-file-issue.sh $(echo -- resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(echo "res)olve") --title x',
         ):
             _, benign_outside = _ledger_resolve_scan(script + "\n" + benign + "\n")
             assert benign_outside == [], (
@@ -4672,11 +4792,24 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         'bash .github/scripts/auto-file-issue.sh "$link_probe" --title x',
         # …and the library ROUTE assembled from two bindings, so the route needle cannot
         # match the source text — only the expanded value names `af_resolve`
-        'route_probe=af_; "route_probe=${route_probe}resolve"; "$route_probe" "$drift_title" x',
         # the BACKTICK spelling of the decidable substitution: `cmd` is $(cmd) to bash, so
         # this is the same close as the `$(echo resolve)` row above, in the older spelling
         'verb_probe=`echo resolve`; bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x',
         'bash .github/scripts/auto-file-issue.sh `printf %s resolve` --title x',
+        # ⛔ VALID BASH ON PURPOSE (#15023 review cycle 2, P2 — MEASURED). The earlier cut
+        # wrote `"route_probe=${route_probe}resolve"`, which is a fully-quoted word — a
+        # COMMAND WORD, not an assignment: bash answers `route_probe=af_resolve: command
+        # not found`, leaves the variable `af_`, and the row's RED came from folding inside
+        # a word that never executes. This form is the shape the comment describes, and the
+        # pin now refuses it because `_collect_bindings` resolves each assignment against
+        # the bindings that exist WHEN IT RUNS, as bash does.
+        'route_probe=af_; route_probe="${route_probe}resolve"; "$route_probe" "$drift_title" x',
+        # …and the APPEND idiom, which `_ASSIGNMENT_RE` did not match at all
+        'cmd_probe=af_; cmd_probe+="resolve"; "$cmd_probe" "$drift_title" x',
+        # …and a substitution whose verb is echoed THROUGH an option
+        'bash .github/scripts/auto-file-issue.sh $(echo -n resolve) --title x',
+        # …and the nested substitution that emits the verb
+        'bash .github/scripts/auto-file-issue.sh $(echo "$(echo resolve)") --title x',
     ])
     def test_the_pin_refuses_it(self, mutant, tmp_path, monkeypatch):
         body = WORKFLOW.read_text(encoding="utf-8")
