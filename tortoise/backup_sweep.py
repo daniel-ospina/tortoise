@@ -1084,20 +1084,27 @@ def _certified_org_rows(source, *, select: list[str],
       and this reads through the sweep's single seam, so refusing would turn
       every double and rollback host into a sweep that backs up nothing.
 
-    ⚠️ RESIDUAL — the walk's certificate is scoped to the MOMENT of the walk,
-    and #5388's keyset is sound only for an IMMUTABLE predicate (the
-    ``_iter_registered_orgs`` caller filters on ``created_at``). These two
-    censuses do not: ``tier`` and ``backup_enabled`` are mutable, and the cursor
-    advances past rows already served. An org whose membership flips **behind**
-    the cursor mid-walk is therefore missed by THAT walk while the page-1 total
+    ⚠️ RESIDUAL — the walk's certificate is scoped to the MOMENT of the walk.
+    #5388's keyset moves past rows already served, so it cannot certify a
+    population that changes under it — the reference walker
+    (``_iter_registered_orgs``) has a MUTABLE predicate too (``deleted_at is
+    None``) and handles it the same way this module does: it refuses to certify
+    when the walk came up short against the store's own total, which is exactly
+    what the retry above discriminates. These two censuses add one more mutable
+    input, ``tier`` / ``backup_enabled``: an org whose membership flips
+    **behind** the cursor mid-walk is missed by THAT walk while the page-1 total
     still matches, so it is published as absent from the population it just
-    joined. Bounded to ONE reading by construction: neither the watcher's
-    ``_eligible_set`` nor a sweep keeps a census between polls — each re-reads
-    the whole population — so the next poll corrects it. Closing it needs a
-    snapshot the store cannot give through PostgREST; moving the predicate into
-    Python over an unfiltered walk would trade it for the
-    literal-beside-predicate drift this repo has been burned by (#8040's own
-    ``census_peak_source`` records that hazard), so it is recorded, not
+    joined. Bounded to one CONFIRMED reading — a sweep re-reads the whole
+    population every run, and the watcher re-reads it every POLL, but
+    ``_eligible_set`` falls back to its last CONFIRMED set (``_known_eligible``)
+    while eligibility reads keep failing, so an omission that lands in a
+    confirmed read survives that degraded streak. That is what
+    ``eligible_degraded`` discloses, and why the flag is published rather than
+    inferred. Closing the window itself needs a snapshot the store cannot give
+    through PostgREST; moving the predicate into Python over an unfiltered walk
+    would trade it for the literal-beside-predicate drift this repo has been
+    burned by (#8040's own ``census_peak_source`` records that hazard), so it is
+    recorded, not
     half-fixed. The direction is a single ``not_eligible`` reading, never a
     permanent classification.
     """
