@@ -19731,8 +19731,9 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     # `--output/--write-out` (the long forms) and options written AFTER the URL.
     # Both are ordinary rewrites a reviewer called the kind of false RED that
     # gets a pin deleted, so the shape these bodies use is not the shape graded:
-    # short or long, `=`-joined or space-separated, in any order, with the URL
-    # recognised by its scheme and required to be present.
+    # short or long, space-separated, in any order, with the URL recognised by
+    # its scheme and required to be present. ⬛ `=`-JOINED IS NOT ON THAT LIST
+    # and must not be — curl has no such form (see the `--*=*` arm below).
     here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     stub_file="$here/stub.txt"; probe_log="$here/probes.txt"
     # …and the DELIVERED record is found the same way. It is behavioural evidence
@@ -19746,9 +19747,21 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
       a="${args[$i]}"
       case "$a" in
         --write-out) i=$((i + 1)); fmt="${args[$i]}" ;;
-        --write-out=*) fmt="${a#*=}" ;;
         --output) i=$((i + 1)); out="${args[$i]}" ;;
-        --output=*) out="${a#*=}" ;;
+        # ⛔ CURL HAS NO `=`-JOINED LONG OPTION, SO NEITHER DOES THIS STUB, and it
+        # aborts with curl's own message. The manual: "If the option is specified
+        # with one or two dashes, there can be no colon or equals character
+        # between the option and its parameter." MEASURED on curl 8.5.0, every one
+        # of `--write-out=…`, `--output=…`, `--max-time=…`, `--referer=…` exits 2
+        # with `option …: is unknown` and sends NO request.
+        # ⛔ ACCEPTING THEM WAS A FAIL-OPEN IN THIS HARNESS (measured): with
+        # `--max-time=20` written into both gate bodies the class stayed 9 passed
+        # and the whole file 293 passed, while the same body inside
+        # `deploy-pages.yml` fetches NOTHING — `TARGET_CODE` comes back empty, the
+        # `!= 200` guard reds the deploy, and nothing pre-merge notices because
+        # that workflow is `on: push`, so `verify-legal` never runs on a PR. This
+        # is the same rule the anchor applies to `--url=<REF>`.
+        --*=*) echo "curl: option $a: is unknown" >&2; exit 2 ;;
         # Any other LONG flag is not modelled (and must NOT be walked as a
         # cluster: `--location` would hand its own `o` the rest of the word).
         --*) ;;
@@ -19774,13 +19787,15 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 else i=$((i + 1)); fmt="${args[$i]}"; fi ;;
             esac
           done ;;
-        # ⛔ FUSED SHORT FORMS. `-o"$FILE"` and `-w'%{http_code}'` are the SAME
-        # argv as the space-separated spellings (curl accepts the value glued to
-        # the flag), and this stub used to fall through them — so the marker file
-        # was never written and a HEALTHY deploy redded (measured: 3 failed). That
-        # is the false-RED class this class exists to remove, so it is parsed.
-        -o?*) out="${a#-o}" ;;
-        -w?*) fmt="${a#-w}" ;;
+        # ⛔ THE FUSED SHORT FORMS ARE PARSED BY THE CLUSTER WALK ABOVE, not by
+        # the `-o?*`/`-w?*` arms that used to sit here: `-?*` matches every
+        # single-dash word FIRST, so those two arms were unreachable dead code
+        # (measured: replacing them with `exit 77` left the class green, so the
+        # arms guarded nothing). The walk is what retires the false RED —
+        # `-o"$FILE"` and `-w'%{http_code}'` are the SAME argv as the
+        # space-separated spellings (curl accepts the value glued to the flag),
+        # and the stub used to fall through them, so the marker file was never
+        # written and a HEALTHY deploy redded (measured: 3 failed).
         http://*|https://*) url="$a" ;;
       esac
       i=$((i + 1))
@@ -19890,20 +19905,65 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     fi
     # (the write-out below appends to whatever was already printed — a body with
     # `-w` AND no `-o` gets the document and then the format, as real curl does)
-    # ⛔ THE FORMAT IS RENDERED, NOT GUESSED FROM (round 14, MEASURED against
-    # curl 8.5.0). This used to print the code (or code+location) and DROP
-    # everything else the format carries — its literal text and its escapes — so a
-    # body written the way this repo already writes one (a leading-newline
-    # write-out, as `.github/workflows/deploy-pages.yml:598` spells it) got the
-    # document GLUED to the code where curl separates them, and the arm false-REDed
-    # a CORRECT body: measured, a body splitting on that newline read
-    # the whole document as the status and red the healthy AND the stale arm.
+    # ⛔ THE FORMAT IS RENDERED, NOT GUESSED FROM (MEASURED against curl 8.5.0).
+    # This used to print the code (or code+location) and DROP everything else the
+    # format carries — its literal text and its escapes — so a body that captures
+    # the document from STDOUT with a leading-newline write-out (the shape the
+    # repo's own guards use: `.github/scripts/check-migration-drift:91` and
+    # `check-migration-append-only:274` both write `-w` with a leading newline and
+    # `sed '$d'` the body back off) got the document GLUED to the code where curl
+    # separates them, and the arm false-REDed a CORRECT body: measured, a body
+    # splitting on that newline read the whole document as the status and red the
+    # healthy AND the stale arm. (`deploy-pages.yml:598` spells the same write-out
+    # idiom but passes `-o /dev/null`, so ITS document never reaches stdout.)
     # %{http_code} and %{redirect_url} are curl's whole surface HERE, so both are
-    # substituted and the result is printed with printf %b so the format's escapes
-    # behave as curl's do. A missing location is curl's EMPTY redirect_url, not a
+    # substituted and the result is printed with printf %b, which reproduces the
+    # format's escapes for the ones a body here writes (a leading-newline write-out)
+    # — NOT for every escape curl knows. MEASURED, the same format through both:
+    # curl and `%b` AGREE on backslash-`n`, backslash-`t`, backslash-`r` and
+    # backslash-`d`, and DIVERGE on backslash-backslash, backslash-`c`,
+    # backslash-`x41`, backslash-`0101`, backslash-`e` and backslash-`u0041` —
+    # curl prints every one of those LITERALLY, while `%b` collapses, truncates or
+    # interprets it. The three formats the driven bodies pass carry none of the
+    # diverging escapes. A missing location is curl's EMPTY redirect_url, not a
     # literal dash.
-    printf '%b' "$(printf '%s' "$fmt" \
-      | sed -e "s|%{http_code}|$code|g" -e "s|%{redirect_url}|$location_for_fmt|g")"
+    # ⛔ SUBSTITUTED BY PARAMETER EXPANSION, NOT BY sed (MEASURED). A `sed`
+    # replacement re-reads the VALUE: `&` splices the whole match in, the `|`
+    # delimiter truncates, and `printf %b` then re-interprets a backslash inside a
+    # substituted url — so a contract location carrying a query string came back
+    # mangled (`?a=1%{redirect_url}b=2`) and would red a body that compares the
+    # target exactly. Expansion has no metacharacter semantics and no delimiter.
+    # ⛔ AND `&` IS SPECIAL IN A REPLACEMENT EVEN HERE: bash 5.2's
+    # `patsub_replacement` splices the MATCH for an `&` in the replacement, the
+    # same defect `sed` has (MEASURED: `?a=1&b=2` came back
+    # `?a=1%{redirect_url}b=2`). It is turned OFF for this substitution, and the
+    # shell is old-bash tolerant about the option name.
+    # ⛔ AND `%b` MUST NOT SEE A BACKSLASH THAT CAME FROM THE VALUE (MEASURED).
+    # `printf %b` interprets escapes in the WHOLE string it is handed, and curl
+    # interprets them ONLY in the format — a substituted value comes back
+    # byte-for-byte. So `-w '%{http_code} %{redirect_url}'` over a location
+    # carrying a backslash-`n` escape printed a real NEWLINE, backslash-`t` a
+    # real TAB and a doubled backslash a single one: a body comparing the target
+    # exactly false-REDed. Both values are therefore backslash-escaped BEFORE
+    # substitution, so `%b` collapses the doubling back to the exact bytes curl
+    # returns; the format keeps its own escapes. (Checked a backslash-`d`
+    # escape: an UNRECOGNISED escape survives `%b` by accident, which is why a
+    # sample ending in one cannot see this defect at all — the drive in this
+    # class carries a backslash-`n`, a backslash-`t` and a doubled backslash for
+    # that reason.)
+    shopt -u patsub_replacement 2>/dev/null || true
+    esc_code="${code//\\\\/\\\\\\\\}"
+    esc_loc="${location_for_fmt//\\\\/\\\\\\\\}"
+    # ⛔ `%%` IS CURL'S OWN ESCAPE FOR A LITERAL `%`, and it is resolved FIRST, to a
+    # placeholder, because a `%` left in the format is otherwise eaten by the
+    # substitutions below (MEASURED against curl 8.5.0: `100%% %{http_code}` is
+    # `100% 301`, and `%%{http_code}` is the LITERAL `%{http_code}` — curl does not
+    # expand it, so resolving `%%` AFTER the substitutions would wrongly expand it).
+    rendered="${fmt//%%/$'\x02'}"
+    rendered="${rendered//%\\{http_code\\}/$esc_code}"
+    rendered="${rendered//%\\{redirect_url\\}/$esc_loc}"
+    rendered="${rendered//$'\x02'/%}"
+    printf '%b' "$rendered"
     """
 
     def _run_step(
@@ -20414,6 +20474,1815 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         assert "TORTISE_HOST_CHECK=1" not in env_text, (
             "the tortoise half was enabled off a host map that was never "
             "compared (no answer from the subdomain)")
+
+    # ⛔ THE STATUS READ'S *SHAPE*, NOT ITS SPELLING. This pins only WHERE the
+    # substitution OPENS (`<NAME>=[optional "]$( optional-ws curl`); where it
+    # CLOSES is found by `_closing_paren`, which scans with quote and NESTING
+    # state. An argument RUN cannot decide that: `(?:\\[\s\S]|[^\\\n])*?` has to
+    # guess which `)` ends the substitution, so a line carrying a SECOND command
+    # after it matched WHOLE and the drive replaced the compound line, silently
+    # DELETING the other read instead of refusing a body it cannot model
+    # (measured at PR #15044's review). See `_status_read_span` for the correct
+    # spellings the token this replaced refused.
+    _STATUS_READ = re.compile(
+        r'(?m)^(?P<indent>[ \t]*)'
+        # The assignment may carry a shell DECLARATION WORD — `export`, `readonly`
+        # or `declare` (with or without flags) all bind the same variable to the
+        # same value, and a body that spells one of them drives the step exactly
+        # as the bare spelling does. Without this the anchor sees no assignment at
+        # all and refuses with a message saying the URL "is not a whole argument
+        # on any of them" — a claim about the workflow that is UNTRUE (measured at
+        # PR #15044's review: `export TARGET_CODE=$(curl … "$CANONICAL_PRODUCT_URL"
+        # || true)` drives the step GREEN under `_run_step` and was refused by this
+        # opener).
+        # ⛔ `local` IS DELIBERATELY NOT ADMITTED, and this time the refusal SAYS
+        # so (measured, review round 16). A `run:` body is not a function, so
+        # `local X=…` prints "can only be used in a function" and ABORTS the step
+        # under `-e`. Letting the EXECUTED guard check speak did NOT produce a true
+        # message: that check discards the child's stderr, so it blamed a failing
+        # `curl` and the retry loop, neither of which is involved (`local` exits 1
+        # even with a SUCCEEDING curl — measured). The shape is recognised below
+        # and refused with its own message.
+        # `typeset` is bash's documented SYNONYM for `declare` (this file
+        # already treats them as one elsewhere), so a body spelling it is
+        # CORRECT and must be admitted: `bash -e` leaves the step at 0 there,
+        # because the builtin returns ITS status, not the substitution's
+        # (measured, review round 17).
+        r'(?:(?:export|readonly)[ \t]+|(?:declare|typeset)'
+        r'(?:[ \t]+-[A-Za-z]+)*[ \t]+)?'
+        r'(?P<name>[A-Za-z_][A-Za-z0-9_]*)='
+        # ⛔ AND THE COMMAND MAY OPEN WITH A COMMENT OR A NEWLINE. `X=$(  # note`
+        # followed by a newline then `echo "$REF")` is legal bash that captures the
+        # URL, and `$(\n  curl …)` is the same request; neither is a different
+        # read, so neither may be refused — the refusal would assert, about a
+        # CORRECT body, that no assignment "NAMES the canonical URL", which is the
+        # send-the-next-reader-hunting message this anchor exists to remove
+        # (measured, review round 14).
+        r'(?P<quote>"?)(?P<open>\$\()[ \t\n]*(?:#[^\n]*\n[ \t\n]*)*'
+        r'curl(?=[ \t\n\\])')
+
+    def _status_read_span(self, body: str) -> tuple[str, str, str]:
+        """(the substitution's span, its indent, its variable name) for the status read.
+
+        ⛔ A PRECONDITION MAY REFUSE A BODY IT CANNOT READ; IT MAY NOT REFUSE ONE
+        THAT IS CORRECT. Measured at PR #15044's review, each of the three
+        spellings accepted here redded the previous anchor — whose message claims
+        the body "grades nothing" — while the class's other four drives graded the
+        SAME body GREEN:
+
+          - the assignment renamed consistently (`TARGET_CODE` → `PRODUCT_CODE`);
+          - the substitution QUOTED, `TARGET_CODE="$(curl …)"`, which is the shape
+            shellcheck prefers;
+          - the arguments broken over a backslash+newline CONTINUATION (this file
+            flattens those wherever else it reads a body).
+
+        None of them changes what the line IS — a `$(curl …)` capturing the
+        product page's status — so the anchor matches the SHAPE and the caller
+        re-uses the NAME and INDENT it found. What is GRADED is unchanged: the
+        drive still rewrites exactly one such line and still refuses a body whose
+        URL or whose success guard moved.
+
+        ⛔ WHICH LINE: the step carries MORE THAN ONE `$(curl …)` assignment
+        (`HOP=` reads the tortoise host, and that is a different question), so the
+        span is selected by the PROPERTY — the one that TARGETS THE CANONICAL URL —
+        not by document order. At this head document order happens to agree (the
+        product-page read is the FIRST `$(curl …)` assignment in the step), so
+        order is deliberately NOT the reason: the property is what keeps grading
+        the product-page read if the step is reordered or a read is added above
+        it, and an unfiltered anchor would rewrite whichever `$(curl …)` came
+        first — `HOP=` is equally a candidate.
+
+        ⛔ A TRAILING COMMENT IS PART OF A CORRECT LINE, so it is excluded from the
+        span rather than refused (measured: `… || true) # note (see above)` red
+        the no-op-guard assertion, whose message then claimed the guard was
+        gone). A SECOND COMMAND on the same line is NOT modelled — the drive
+        rewrites one read — so it is refused with a message that says the TEST
+        cannot span the line, never one that says the workflow is wrong.
+        """
+        opens = list(self._STATUS_READ.finditer(body))
+        assert opens, (
+            "the `Host preflight` status read is no longer a `<NAME>=$(curl …)` "
+            "assignment (any curl-legal spelling, quoted or continued), so this "
+            "test cannot find what it must rewrite — it would otherwise patch a "
+            f"body it does not understand and grade nothing: "
+            f"{[ln for ln in body.splitlines() if 'curl' in ln]!r}")
+
+        # (the open-match, the whole span, what follows it on its last line, and
+        # the substitution text ALONE — from `$(` to `)`, without the `NAME="`
+        # wrapper, which is not part of the command and whose quotes unbalance a
+        # tokeniser: `shlex` reads `NAME="$(curl -o "$F" "$URL")"` as ONE quoted
+        # word, because the inner quotes close the outer one).
+        spans: list[tuple[re.Match[str], str, str, str]] = []
+        for opened in opens:
+            end = self._closing_paren(body, opened.end())
+            if end is None:
+                continue  # unterminated — not a candidate, and never a crash
+            paren_end = end
+            if opened.group("quote"):
+                if not body.startswith(opened.group("quote"), end):
+                    continue
+                end += 1
+            spans.append(
+                (opened, body[opened.start():end],
+                 body[end:].split("\n", 1)[0],
+                 body[opened.start("open") + 2:
+                      max(opened.start("open") + 2, paren_end - 1)]))
+        spanned = [entry for entry in spans
+                   if re.fullmatch(r"[ \t]*(?:#.*)?",
+                                   entry[2].rstrip("\r"))]
+        # ⛔ THE REST OF THE PRECONDITION IS SEMANTIC, NOT SPELLING. The variant body
+        # below hardcodes this URL and relies on the retry loop's success guard, so
+        # both are asserted on the MATCHED line — and NOT the rest of its spelling,
+        # or a curl-legal re-spelling of the same request (`-oFILE`, `-soFILE`,
+        # options after the URL, a deeper indent, `${VAR}` quoting) would red a
+        # drive that grades a CORRECT body: measured, all six of those spellings
+        # redded the exact-line pin this replaced while the body took the healthy
+        # path. ⛔ `--output=FILE` USED TO BE LISTED HERE AND IS NOT CURL-LEGAL —
+        # curl rejects every `=`-joined long option (see the stub's `--*=*` arm).
+        #
+        # ⛔ AND THE SAME RULE APPLIES TO THE TWO NAMES BELOW (measured, round 3):
+        # pinning the *token* refused a correct body twice more — the URL written as
+        # the identical literal it is bound to above ("would fetch a different "
+        # "URL" — untrue, it is the same URL), and an equivalent `|| :` no-op
+        # ("one failed attempt ends the step under `bash -e`" — untrue, `:` also
+        # exits 0). Grade the PROPERTY: the fetch TARGETS the canonical URL, and the
+        # substitution cannot fail under `-e`.
+        canonical = re.search(
+            r'''(?m)^\s*CANONICAL_PRODUCT_URL=(?P<q>["'])(?P<url>https://[^"']+)(?P=q)\s*$''',
+            body)
+        # ⛔ "NAMES THE URL" IS A QUESTION ABOUT AN ARGUMENT, SO IT IS ANSWERED BY
+        # SPLITTING THE ARGUMENTS — not by a substring test, and not by a
+        # lookahead for a quote/space/`)`.
+        #
+        # A substring test accepts `"$CANONICAL_PRODUCT_URL/other"`,
+        # `"$CANONICAL_PRODUCT_URL?x=1"` and `$CANONICAL_PRODUCT_URL_ALT` — a read
+        # that fetches a DIFFERENT path or a DIFFERENT variable. The lookahead was
+        # meant to close that and DOES NOT: shell words CONCATENATE across a quote,
+        # so `"$CANONICAL_PRODUCT_URL"/other` is ONE word that fetches
+        # `…/tortoise/other`, and the lookahead fires on the `"` that merely ends a
+        # quoted SEGMENT. Measured on the previous revision of this helper:
+        # `"$CANONICAL_PRODUCT_URL"/other`, `"${CANONICAL_PRODUCT_URL}"/other` and
+        # `"https://premiselabs.co/tortoise"/other` were all SELECTED. That is a
+        # fail-OPEN, the one direction this precondition must never take: it
+        # asserts "this is the product-page read" about the wrong line and the
+        # property the helper exists to grade is then graded by nothing while the
+        # class stays green.
+        #
+        # The same lookahead's `#`/`%`/`:offset:len`/`:+` arms made that comment
+        # false in the other direction: `${NAME:+alt}`, `${NAME#prefix}`,
+        # `${NAME%suffix}` and `${NAME:0:5}` each REPLACE the value, so an argument
+        # carrying one does not name the canonical URL — and all four were
+        # SELECTED, while the comment beside them claimed only value-KEEPING forms
+        # were admitted. `_kept_expansion` below is that rule, applied to one WORD.
+        #
+        # And the raw span includes `#` comment text, which `_closing_paren`
+        # deliberately skips as "not command" — so matching on the raw span let a
+        # read of `$OTHER_URL` that merely MENTIONS `$CANONICAL_PRODUCT_URL` in a
+        # comment be selected (measured). `_shell_words` drops comments.
+        # ⛔ AND THE REFERENCE MUST OCCUPY curl's URL ARGUMENT — not merely appear
+        # somewhere on the line. That is the last and largest form of the same
+        # fail-open (measured): a word-list membership test accepts
+        # `curl -s "$PRODUCT_PAGE_URL" --referer "$CANONICAL_PRODUCT_URL"`, where
+        # the request fetches a DIFFERENT page and the reference is a header
+        # value — the anchor then tells every drive "this is the product-page
+        # read" about a read of another URL, and the whole class reports green.
+        # `_curl_url_words` walks the arguments and answers the actual question.
+        literal = canonical.group("url") if canonical else None
+
+        def _names_the_url(entry: tuple[re.Match[str], str, str, str]) -> bool:
+            return any(
+                word == "$CANONICAL_PRODUCT_URL"
+                or (literal is not None and word == literal)
+                or self._kept_expansion(word) == "${CANONICAL_PRODUCT_URL}"
+                for word in self._curl_url_words(entry[3]))
+
+        chosen = next((entry for entry in spanned if _names_the_url(entry)), None)
+        if chosen is None:
+            # ⛔ A `local` DECLARATION IS REFUSED FOR ITS OWN REASON. A `run:` body
+            # is not a function, so `local X=$(curl …)` ABORTS the step under `-e`
+            # regardless of `curl` — it is a defect in the WORKFLOW, and the message
+            # must name it instead of claiming the reference is missing.
+            declared_local = re.search(
+                r"(?m)^[ \t]*local(?:[ \t]+-[A-Za-z]+)*[ \t]+"
+                r"[A-Za-z_][A-Za-z0-9_]*=[ \t]*"
+                r'\"?\$\(', body)
+            if declared_local is not None:
+                raise AssertionError(
+                    "the step declares its status read with `local`, and a `run:` "
+                    "body is NOT a function — `local` there prints 'can only be "
+                    "used in a function' and ABORTS the step under `-e`, so this "
+                    "drive cannot grade it as a status read (the line itself is "
+                    f"the defect): {declared_local.group(0)!r}")
+            # A read that targets the URL but whose line carries MORE THAN ONE
+            # command is refused for what THE TEST cannot do — never with a message
+            # that asserts a defect in a correct workflow.
+            trailing = next((entry for entry in spans
+                             if _names_the_url(entry)), None)
+            if trailing is not None:
+                raise AssertionError(
+                    "the `Host preflight` status read that targets the canonical "
+                    "URL has TEXT AFTER its substitution on the same line, and this "
+                    "drive rewrites exactly one status read — it does not parse "
+                    "shell, so it cannot tell a success guard (`|| true`) or a "
+                    "redirect (`2>/dev/null`) from a SECOND read, and "
+                    "replacing the substitution alone would re-scope that text "
+                    f"rather than grade it: {trailing[1]!r} + {trailing[2]!r}")
+            raise AssertionError(
+                "no `$(curl …)` assignment in `Host preflight` NAMES the canonical "
+                "URL — neither `$CANONICAL_PRODUCT_URL` nor the identical literal "
+                f"that step binds{f' ({literal})' if literal else ''} appears as a "
+                "whole argument on any of them. This test SELECTS the line it "
+                "rewrites by that reference, so it cannot proceed on a body whose "
+                "read reaches the URL some other way (an intermediate variable, a "
+                "helper) — the read would not be the one the drive grades: "
+                f"{[entry[1] for entry in spans]!r}")
+        opened, old, _rest, _cmd = chosen
+        # ⛔ THE GUARD IS A PROPERTY OF EXECUTION, NOT A SPELLING LEXICON. Two
+        # attempts to decide it with a regex failed in BOTH directions (measured,
+        # review rounds 7 and 8), and each failure was invisible: a pattern that
+        # admits "`|| true` followed by a redirect" also admits
+        # `|| true 2>/dev/null && false)`, which EXITS NON-ZERO under `bash -e` —
+        # the drive then treats a body that can fail as correct (fail-open) —
+        # while the same pattern refuses `|| (true)` and `|| { echo x >&2; exit 0; })`,
+        # which cannot (false RED). Shell has no finite list of no-op arms, so the
+        # assertion RUNS the thing it is asserting: the substitution, under
+        # `bash -e` (the shell mode `deploy-pages.yml` records), with `curl` as a
+        # command that FAILS. It must still leave the step exit 0.
+        assert self._cannot_fail_under_e(old, body), (
+            "the `Host preflight` status read CAN FAIL under `bash -e`: driven "
+            "with a failing `curl` the assignment exits non-zero, so one failed "
+            "attempt ends the step instead of reaching the retry loop (measured "
+            "by EXECUTING it, not by matching a spelling): "
+            f"{old!r}")
+        return old, opened.group("indent"), opened.group("name")
+
+    @staticmethod
+    def _cannot_fail_under_e(span: str, body: str = "") -> bool:
+        """Does this assignment leave the step's status 0 when `curl` fails?
+
+        ⛔ EXECUTED, DELIBERATELY. The property the retry loop depends on is
+        "a failed attempt does not end the step under `bash -e`", and shell
+        offers no finite list of spellings that provide it (`|| true`, `|| :`,
+        a redirect, a `;`, a brace group, a subshell … and, for each, tails that
+        silently UNDO it). Two regex attempts at that list were fail-open in one
+        direction and false-RED in the other, each invisibly (measured, review
+        rounds 7-8). `curl` is bound to a function that returns non-zero, which is
+        what a failed attempt looks like; nothing else about the line changes.
+        """
+        # ⛔ BIND EVERY VARIABLE THE STEP DECLARES, non-empty, BEFORE THE LINE RUNS.
+        # The property under test is the GUARD's, not this process's environment:
+        # run in the test's own environment, `${ROOT_MARKER_FILE:?unset}` (correct —
+        # the step binds it a few lines above) exits non-zero and was REFUSED with a
+        # message saying it "CAN FAIL under `bash -e`", while
+        # `|| [ -z "$ROOT_MARKER_FILE" ]` was ACCEPTED because an empty variable made
+        # the guard's arm succeed — both decisions taken from a variable state the
+        # workflow never has (measured, review round 11).
+        #
+        # ⛔ BUT THE BINDING SET IS THE STEP'S, NOT THE SPAN'S. Binding every name the
+        # SPAN mentions invites a name the step NEVER declares: a body whose guard is
+        # `|| [ -n "$TYPO_OR_UNDECLARED" ]` genuinely ABORTS the step on the first
+        # failed attempt (measured: `bash -e` rc=1 with the step's real bindings), yet
+        # the invented `TYPO_OR_UNDECLARED=stub-value` made the arm succeed and the
+        # guard was graded CORRECT — a fail-OPEN in the one direction this drive must
+        # never take, and a regression against the previous head, which refused that
+        # same body by leaving the name unset. Deriving the set from `body` is what
+        # makes the placeholder mean "the step declared it" instead of "the span
+        # mentioned it": a name the step does not assign stays UNSET, so a guard that
+        # depends on it failing still fails, and is judged able-to-fail.
+        # (This also keeps `$UID`/`$EUID`/`$PPID` out of the prelude — assigning those
+        # aborts under `-e` before the span runs, which read as a false RED.)
+        # ⛔ AND THE PLACEHOLDER MUST REPRODUCE THE VALUE THE STEP DECLARES, NOT JUST ITS
+        # NAME. A `||` guard is evaluated with the variable's PRIOR value — the RHS
+        # command substitution is expanded before the assignment lands — so a guard such
+        # as `|| : "${TARGET_CODE:?curl produced no status}"` sees whatever the step left
+        # there. The step declares `TARGET_CODE=""` (EMPTY), and the `: "${X:?}"` idiom
+        # is one this workflow already uses, so a NON-EMPTY placeholder made that guard
+        # succeed and graded a body that really aborts the step as unable-to-fail — the
+        # same fail-OPEN as the span-derived one below, one level down (measured:
+        # `bash -e` rc=1 with the step's own bindings; review round 13).
+        # ⛔ AND ONLY THE TEXT BEFORE THE READ IS VISIBLE TO IT. A `||` guard reads the
+        # variable's PRIOR value, so a name the step declares LATER is UNSET where the
+        # guard looks. Scanning the whole body bound such a name anyway, and a guard
+        # like `|| : "${LATER_NAME:?curl produced no status}"` — which genuinely aborts
+        # the step on the first failed attempt, because `LATER_NAME` is still unset at
+        # the read — was graded unable-to-fail: the same fail-OPEN as the span-derived
+        # binding, reached through POSITION rather than through the name list
+        # (measured, review round 14). Only declarations above the span are collected.
+        # The span may have been REWRITTEN by a caller (the metatests hand in a
+        # guard variant), so it is located by the ASSIGNMENT it opens on — the part
+        # every variant keeps — and never by the span text itself, which a variant
+        # is not.
+        opener = span.find("$(")
+        key = span[:opener] if opener > 0 else span[:40]
+        start = body.find(key)
+        preamble = body if start < 0 else body[:start]
+        names = sorted(set(re.findall(
+            r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", span)))
+        declared: dict[str, str] = {}
+        for name, rhs in re.findall(
+                r"(?m)^[ \t]*(?:export|declare|local|typeset|readonly)?[ \t]*"
+                r"([A-Za-z_][A-Za-z0-9_]*)=(.*)$", preamble):
+            # The LAST declaration above the span is what a guard inside a later
+            # assignment sees (measured, review round 20). A shell expands the
+            # READ's right-hand side and its `||` arm BEFORE the assignment lands,
+            # so the guard is evaluated against the value the MOST RECENT preceding
+            # assignment bound — not the first. Taking the first graded the
+            # opposite of truth in both directions: with `TARGET_CODE="stale"` then
+            # `TARGET_CODE=""` above the read, `${TARGET_CODE:?…}` really DOES abort
+            # the step (rc=1) while `setdefault` bound the stale non-empty value and
+            # the span was ACCEPTED (fail-OPEN); with the two swapped the correctly
+            # non-failing body was REFUSED (false RED).
+            # Residual, not modelled: a declaration inside an UNTAKEN branch or a
+            # body whose assignments are not top-level — neither shape appears in
+            # the gate steps this class drives.
+            declared[name] = rhs.strip()
+        for name in re.findall(
+                r"(?m)^[ \t]*(?:export|declare|local|typeset)?[ \t]*for[ \t]+"
+                r"([A-Za-z_][A-Za-z0-9_]*)[ \t]+in\b", preamble):
+            declared.setdefault(name, "stub-value")
+        for name in re.findall(
+                r"(?m)^[ \t]*read[ \t]+(?:-[a-zA-Z]+[ \t]+)*"
+                r"([A-Za-z_][A-Za-z0-9_]*)", preamble):
+            declared.setdefault(name, "stub-value")
+
+        def _declared_values(replayed: dict[str, str]) -> dict[str, str]:
+            """The value each declaration ACTUALLY PRODUCES with `curl` failing.
+
+            ⛔ EXECUTED, NOT INFERRED (measured, review rounds 13-17). The property
+            is the declaration's, and every attempt to infer it from the TEXT was
+            wrong in one direction or the other: a non-empty placeholder graded
+            `TARGET_CODE=""` (empty in the step) unable-to-fail; then a `$(curl …)`
+            special case graded `X='$(curl …)'` (a literal, NON-empty) empty; then
+            character scans for `;`/`&` graded `$(curl … || echo unreachable)` and
+            `$(curl … | echo hi)` (both PRINT) empty while grading `$(curl … &)`
+            (prints nothing) non-empty. Each was a fail-OPEN one way and a false RED
+            the other. Shell has no finite list of operators, so the line is RUN: the
+            declarations are replayed under the same failing `curl` and each value is
+            read back. Quotes, `||`, `|`, `&`, suffixes, second commands and `:?`
+            idioms then reproduce themselves with no lexicon at all.
+            """
+            script = "curl() { return 7; }\n" + "".join(
+                f"{name}={rhs}\n" for name, rhs in replayed.items())
+            script += "".join(
+                f'printf "%s\\0" "${{{name}-}}"\n' for name in replayed)
+            try:
+                proc = subprocess.run(
+                    ["bash", "-c", script], capture_output=True, text=True,
+                    timeout=30,
+                    # the declarations may redirect too; keep it out of the checkout
+                    cwd=tempfile.mkdtemp(prefix="preflight-decl-"))
+            except (OSError, subprocess.SubprocessError):
+                return {}
+            return dict(zip(replayed, proc.stdout.split("\0"), strict=False))
+
+        known = {name: rhs for name, rhs in declared.items() if name in names}
+        actual = _declared_values(known)
+        prelude = "".join(
+            f"{name}={shlex.quote(actual[name])}\n"
+            for name in names if name in actual and name in declared)
+        script = prelude + "curl() { return 7; }\n" + span + "\n"
+        try:
+            proc = subprocess.run(
+                ["bash", "-e", "-c", script],
+                capture_output=True, text=True, timeout=30,
+                # ⛔ NOT IN THE CHECKOUT. This EXECUTES a line lifted from a
+                # workflow, so a literal redirect in it (`> out.html`) creates
+                # that path wherever the process runs — measured: the witness a
+                # few lines up left an untracked `preflight-guard-litter.html`
+                # AT THE WORKTREE ROOT, which a lane's clean-tree check then reds
+                # on. A throwaway cwd costs nothing and removes the class.
+                cwd=tempfile.mkdtemp(prefix="preflight-guard-"))
+        except (OSError, subprocess.SubprocessError):
+            return False  # no shell to check with is not a pass
+        return proc.returncode == 0
+
+    #: A `${NAME…}` expansion that KEEPS `NAME`'s value, so the argument still
+    #: fetches the canonical URL — `${NAME}`, `${NAME:?msg}`, `${NAME:-default}`,
+    #: `${NAME?msg}`, `${NAME-default}`. Deliberately NOT `:+` (substitutes an
+    #: ALTERNATE value), `#` / `%` (strip a prefix / suffix), `:offset:len`
+    #: (substring) or `/pat/rep` (replace): every one of those yields a different
+    #: value, so an argument carrying it does not name the canonical URL. The
+    #: previous revision's lookahead `[:\-+=?%#]` admitted all of them while the
+    #: comment beside it said it did not — measured, each was SELECTED.
+    _KEPT_EXPANSION = re.compile(
+        r"\$\{(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?::?[-?][^{}]*)?\}")
+
+    @classmethod
+    def _kept_expansion(cls, word: str) -> str | None:
+        """`word` normalised to `${NAME}` when it is a value-KEEPING expansion."""
+        match = cls._KEPT_EXPANSION.fullmatch(word)
+        return f"${{{match.group('name')}}}" if match else None
+
+    #: Marks a `$` a shell would NOT expand (inside `'…'` / `$'…'`, or
+    #: backslash-escaped), so the literal string `'$CANONICAL_PRODUCT_URL'` cannot
+    #: compare equal to the variable reference. Measured: bash prints `$V` for
+    #: `'$V'`, `\\$V` and `$'$V'` — none of them expands, and all three were
+    #: SELECTED before the marker existed.
+    _INERT = "\x01"
+
+    #: curl options that CONSUME THE NEXT WORD as a value, so a reference there is
+    #: a header / referer / output path — NOT the URL the request fetches.
+    #: ⚠️ A LEXICON, therefore never complete — and the residual is NOT symmetric.
+    #: A name listed here that in fact takes no value SKIPS a real URL argument, so
+    #: the line is REFUSED (the safe direction). A real value-taking option MISSING
+    #: from here is walked as a boolean, its value becomes a URL position, and the
+    #: line can be SELECTED over a body that fetches a different page — the UNSAFE
+    #: direction (measured: `-D`/`-C`/`-Q`/`--data-ascii`/`--unix-socket` each let
+    #: `-D "$REF" "$PRODUCT_PAGE_URL"` be SELECTED). The list is therefore kept
+    #: broad; it cannot be closed, because curl keeps growing options.
+    _VALUE_LONG = frozenset({
+        "--output", "--write-out", "--referer", "--header", "--user-agent",
+        "--data", "--data-raw", "--data-binary", "--data-urlencode", "--json",
+        "--data-ascii", "--form", "--form-string", "--request", "--max-time",
+        "--connect-timeout", "--retry",
+        "--retry-delay", "--retry-max-time", "--cookie", "--cookie-jar",
+        "--user", "--proxy", "--proxy-user", "--upload-file", "--cert",
+        "--cacert", "--capath", "--key", "--pubkey", "--config", "--resolve",
+        "--connect-to", "--range", "--continue-at", "--max-filesize",
+        "--limit-rate",
+        "--speed-time", "--speed-limit", "--time-cond", "--url-query",
+        "--oauth2-bearer", "--interface", "--local-port", "--dns-servers",
+        "--trace", "--trace-ascii", "--stderr", "--output-dir", "--max-redirs",
+        "--netrc-file", "--noproxy", "--proto", "--proto-redir",
+        "--unix-socket", "--doh-url", "--hsts", "--etag-save", "--mail-from",
+        "--keepalive-time", "--dump-header", "--quote", "--ftp-port",
+        "--telnet-option",
+        "--proxy-header", "--socks4", "--socks4a", "--socks5",
+        "--socks5-hostname", "--tls-max", "--ciphers", "--crlfile",
+        "--pinnedpubkey", "--aws-sigv4", "--expect100-timeout",
+    })
+
+    #: The SHORT forms of the same, walked one character at a time because curl
+    #: clusters them and lets the value glue on (`-soFILE`, `-oFILE`, `-swFMT`) —
+    #: the same rule the stub above applies to `o` and `w`.
+    #: (`-D`, `-C`, `-Q`, `-P`, `-t` are value-taking too and were MISSING, which
+    #: is the unsafe direction: measured, `-D "$REF" "$OTHER"` was SELECTED.)
+    #: The boolean short flags (`-s -S -f -L -k -i -I -v -g -N -n -p -q -R -j
+    #: -O -G -l -M -4 -6`) are deliberately absent — an unknown short char is
+    #: already treated as a boolean.
+    _VALUE_SHORT = "oweEHdXmAbcuxTFEKUrzYytDCQP"
+
+    @classmethod
+    def _inert(cls, char: str) -> str:
+        """`char`, marked unexpandable when it is a `$` a shell would not expand."""
+        return cls._INERT + char if char == "$" else char
+
+    @classmethod
+    def _curl_url_words(cls, command: str) -> list[str]:
+        """The words that occupy curl's URL ARGUMENT in `command`.
+
+        "Does this line fetch the canonical URL" is a question about ONE argument
+        — curl's URL — not about whether the reference appears anywhere on the
+        line. Measured: with the reference moved to `--referer` and the real URL
+        left as another variable, a word-list membership test SELECTED the line
+        and the whole class reported a green body that fetches a different page.
+        So the value-taking options are walked and only an UNCONSUMED word (or
+        `--url`'s own value) is a URL position.
+
+        `$( … )` is NOT evaluated: the lexer emits its `(`/`)` as words and the
+        depth test excludes everything inside them, so a reference inside a
+        substitution is never a URL position. That refuses `$(dirname "$REF")/x`
+        (a DIFFERENT path) and, in the same honest refusal, `$(printf %s "$REF")`
+        — the selection cannot evaluate either, and the message says so rather
+        than claiming the workflow is wrong.
+        """
+        words = cls._shell_words(command)
+        if "curl" in words:
+            words = words[words.index("curl") + 1:]
+        url_words: list[str] = []
+        depth = 0
+        index = 0
+        while index < len(words):
+            word = words[index]
+            if word == "(":
+                depth += 1
+            elif word == ")":
+                depth = max(0, depth - 1)
+            elif depth == 0:
+                if word == "--url":
+                    if index + 1 < len(words):
+                        url_words.append(words[index + 1])
+                    index += 2
+                    continue
+                # ⛔ THERE IS DELIBERATELY NO `--url=<REF>` ARM HERE. curl
+                # does NOT accept an `=`-joined long option, so `--url=$REF` is
+                # not another spelling of this read — it is a line that fetches
+                # NOTHING (curl aborts with `option --url=…: is unknown`, rc=2;
+                # the manual states "there can be no colon or equals character
+                # between the option and its parameter"). An arm that read the
+                # `=`-value as the URL position admitted that broken spelling as
+                # the product-page read — a FAIL-OPEN, measured at review round
+                # 16, whose only way to run green end-to-end would have been to
+                # teach the stub to accept a call real curl refuses. The
+                # SPACE-separated form is handled above and IS legal.
+                if word.startswith("--"):
+                    if word.partition("=")[0] in cls._VALUE_LONG:
+                        index += 2 if "=" not in word else 1
+                        continue
+                elif word.startswith("-") and len(word) > 1:
+                    rest = word[1:]
+                    consume_next = False
+                    while rest:
+                        char, rest = rest[0], rest[1:]
+                        if char in cls._VALUE_SHORT:
+                            consume_next = not rest
+                            rest = ""
+                    if consume_next:
+                        index += 2
+                        continue
+                elif word:
+                    url_words.append(word)
+            index += 1
+        return url_words
+
+    @classmethod
+    def _shell_words(cls, text: str) -> list[str]:
+        """The WORDS of a shell fragment, unquoted — what a shell would pass on.
+
+        Used only to answer "which ARGUMENT names this URL", so it needs word
+        BOUNDARIES rather than semantics — but the boundaries are exactly where a
+        library tokeniser goes wrong, so they are spelled out here.
+
+        `shlex` cannot do this job. It has no notion of `${…}`, so it splits the
+        space in `${NAME:?must be set}`, which a shell does not. Add its
+        `punctuation_chars` and it then splits `${` from its BODY. And it glues a
+        nested substitution's `)` onto the word before it, so
+        `$(printf %s "$URL")` hands back `$URL)` and never compares equal to
+        `$URL` — which redded a CORRECT body (measured). So: quote state, `${…}`
+        state, and the shell's word delimiters are modelled directly.
+
+          - Quoted segments concatenate, so `"$V"/other` is ONE word `$V/other`
+            and does NOT name the canonical URL. This is the case `shlex` gets
+            right and a substring/lookahead test cannot: a quote ends a quoted
+            SEGMENT, not a word.
+          - Unquoted `;`, `&`, `|`, `<`, `>` and whitespace END a word; `(` and
+            `)` are emitted as their OWN words, because they delimit a
+            substitution and its depth is what tells a top-level argument from
+            one inside `$( … )`.
+          - A word beginning with `#` is a comment to end-of-line and is DROPPED —
+            the same rule `_closing_paren` applies. This is what keeps a comment
+            that merely MENTIONS the URL from selecting the line.
+          - Inside `${…}` nothing splits: `${NAME:?must be set}` is one word.
+          - A `$` that a shell would NOT expand — inside `'…'`, inside `$'…'`, or
+            backslash-escaped (INCLUDING `\\$` inside `"…"`, where a backslash
+            does escape `$`) — is marked INERT, so `'$CANONICAL_PRODUCT_URL'`,
+            `"\\$CANONICAL_PRODUCT_URL"` and `"$"CANONICAL_PRODUCT_URL` hand curl
+            a literal string and must not compare equal to the variable
+            reference (measured: bash prints `$V` for each). `$"…"` is bash's
+            locale quoting and DOES expand, so it is lexed as a plain `"…"`.
+        """
+        words: list[str] = []
+        word: list[str] = []
+        quote = ""
+        in_expansion = False
+        index = 0
+
+        def flush() -> None:
+            if word:
+                words.append("".join(word))
+                word.clear()
+
+        while index < len(text):
+            char = text[index]
+            if quote == "'":
+                if char == "'":
+                    quote = ""
+                else:
+                    word.append(cls._inert(char))
+            elif quote == "ansi":
+                # `$'…'`: a backslash DOES escape the quote here, unlike in `'…'`
+                if char == "\\" and index + 1 < len(text):
+                    index += 1
+                    word.append(cls._inert(text[index]))
+                elif char == "'":
+                    quote = ""
+                else:
+                    word.append(cls._inert(char))
+            elif quote == '"':
+                if char == "\\" and index + 1 < len(text):
+                    index += 1
+                    # ⛔ A BACKSLASH INSIDE `"…"` DOES ESCAPE `$` (measured: bash
+                    # prints `$V` for `"\$V"`), so the escaped character is
+                    # INERT — the escaped form hands curl a literal string and
+                    # was SELECTED before this was marked.
+                    word.append(cls._inert(text[index]))
+                elif char == '"':
+                    quote = ""
+                else:
+                    # ⛔ AND A `$` BEFORE THE CLOSING QUOTE IS LITERAL TOO:
+                    # `"$"NAME` is a QUOTED `$` followed by a bare word, so bash
+                    # expands nothing and curl receives `$NAME` (measured).
+                    word.append(cls._inert(char)
+                                if char == "$" and text.startswith('"', index + 1)
+                                else char)
+            elif char == "\\" and index + 1 < len(text):
+                index += 1
+                if text[index] != "\n":
+                    word.append(cls._inert(text[index]))
+            elif text.startswith("$'", index):
+                quote = "ansi"
+                index += 1
+            elif text.startswith('$"', index):
+                # `$"…"` is bash locale quoting: the string is still subject to
+                # normal double-quote EXPANSION, so it lexes as a plain `"…"`.
+                quote = '"'
+                index += 1
+            elif char in "'\"":
+                quote = char
+            elif text.startswith("${", index):
+                in_expansion = True
+                word.append("$")
+                word.append("{")
+                index += 1
+            elif char == "}" and in_expansion:
+                in_expansion = False
+                word.append(char)
+            elif char == "#" and not in_expansion and not word and (
+                    index == 0 or text[index - 1] in " \t\n;&|()"):
+                newline = text.find("\n", index)
+                index = len(text) if newline < 0 else newline
+                continue
+            elif not in_expansion and char in "()":
+                flush()
+                words.append(char)
+            elif not in_expansion and (char.isspace()
+                                       or char in ";&|<>"):
+                flush()
+            else:
+                word.append(char)
+            index += 1
+        flush()
+        return words
+
+    @staticmethod
+    def _closing_paren(body: str, start: int) -> int | None:
+        """Index just past the `)` that CLOSES the `$(` opened before `start`.
+
+        Quote- and nesting-aware, so a `)` inside a quoted argument (a `-w`
+        format, a URL) or inside a nested `$( … )` does not end the substitution
+        early — the two shapes a flat argument RUN gets wrong in opposite
+        directions: it stops at the first `)` (truncating the span) or, with an
+        end-of-line anchor, runs to the LAST one (swallowing a second command).
+        Returns None when the substitution is unterminated.
+        """
+        depth = 1
+        quote = ""
+        index = start
+        while index < len(body):
+            char = body[index]
+            if quote == "'":
+                if char == "'":
+                    quote = ""
+            elif quote == "ansi":
+                # `$'…'`: here a backslash DOES escape the quote, unlike in `'…'`
+                if char == "\\":
+                    index += 1
+                elif char == "'":
+                    quote = ""
+            elif quote == '"':
+                if char == "\\":
+                    index += 1
+                elif char == '"':
+                    quote = ""
+            elif char == "\\":
+                index += 1
+            elif char == "$" and body.startswith("$'", index):
+                quote = "ansi"
+                index += 1
+            elif char in "'\"":
+                quote = char
+            elif char == "#" and (index == 0
+                                  or body[index - 1] in " \t\n;&|("):
+                # ⛔ A WORD BEGINNING WITH `#` IS A COMMENT TO END-OF-LINE, and the
+                # scan has to skip it: a `)` inside a comment otherwise CLOSES the
+                # substitution, so a correct multi-line body was mis-spanned and
+                # refused — and, worse, a comment whose text happened to end
+                # guard-shaped produced a span that was not the line and that the
+                # drive then rewrote (measured, review round 8). `${V#pat}` is not a
+                # comment: the `#` there does not begin a word.
+                newline = body.find("\n", index)
+                if newline < 0:
+                    return None
+                index = newline
+            elif char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    return index + 1
+            index += 1
+        return None
+
+    def test_the_status_read_anchor_accepts_every_correct_spelling(self) -> None:
+        """The anchor above pins the PROPERTY; it must not be re-narrowed to a token.
+
+        ⛔ EVERY VARIANT BELOW IS A CORRECT BODY, and every one of them redded the
+        token-pinned anchor this replaced (measured, PR #15044 review round 3) with
+        a message asserting the body "would otherwise patch a body it does not
+        understand and grade nothing" — false: the class's other four drives grade
+        each of these bodies GREEN. A false RED on a required check is not harmless
+        here; the cheapest way to clear it is to weaken the guard, which is how the
+        finding was produced in the first place.
+
+        This assertion is what keeps the anchor widened: re-pin ANY of these
+        spellings and it reds. (Deliberately no count — one written here had already
+        drifted from the table below it.) The block below the variant table is the
+        complement: two more CORRECT spellings it must still SPAN, then the one
+        shape it must REFUSE — and with a message about the DRIVE's limit, never
+        an untrue claim about the workflow.
+        """
+        body = _deploy_step("Host preflight").get("run") or ""
+        old, indent, name = self._status_read_span(body)
+        assert name == "TARGET_CODE", (
+            "the committed status read's variable name moved, so the variants below "
+            f"would exercise a line this file no longer drives: {old!r}")
+        args = old[len(indent) + len(name) + 1:]
+        quoted_line = f'{indent}{name}="{args}"'
+        continued_line = f"{indent}{name}=" + args.replace(
+            "curl", "curl \\\n" + indent + "  ", 1)
+        literal_line = f'{indent}{name}=' + args.replace(
+            '"$CANONICAL_PRODUCT_URL"', '"https://premiselabs.co/tortoise"')
+        noop_line = f"{indent}{name}=" + args.replace("|| true)", "|| :)")
+        # (body, the status-read line that body should present to the anchor)
+        cases = {
+            # a CONSISTENT rename of the whole body, not just the assignment line
+            "renamed": (body.replace(name, "PRODUCT_CODE"),
+                        f"{indent}PRODUCT_CODE={args}"),
+            "quoted": (body.replace(old, quoted_line), quoted_line),
+            "continued": (body.replace(old, continued_line), continued_line),
+            "url-as-literal": (body.replace(old, literal_line), literal_line),
+            "no-op-guard": (body.replace(old, noop_line), noop_line),
+            # a DECLARATION WORD in front of the assignment: same variable, same
+            # value, same read — the anchor must see through it
+            "exported": (body.replace(old, f"{indent}export {name}={args}"),
+                         f"{indent}export {name}={args}"),
+            "declared": (body.replace(old, f"{indent}declare -g {name}={args}"),
+                         f"{indent}declare -g {name}={args}"),
+            # `typeset` is bash's documented SYNONYM for `declare`, so a body
+            # spelling it is CORRECT: `bash -e` leaves the step at 0 there, because
+            # the builtin returns ITS status, not the substitution's (measured,
+            # review round 17). Refusing it reds a required check with a message
+            # claiming the reference is not a whole argument — and this file already
+            # treats the two words as one elsewhere.
+            "typeset": (body.replace(old, f"{indent}typeset {name}={args}"),
+                        f"{indent}typeset {name}={args}"),
+        }
+        for label, (variant_body, expected) in cases.items():
+            assert expected != old, f"the {label} variant changed nothing — fix the test"
+            assert variant_body != body
+            got_old, got_indent, got_name = self._status_read_span(variant_body)
+            assert (got_old, got_indent) == (expected, indent), (
+                f"the {label} spelling of a CORRECT status read is refused or "
+                f"mis-span: expected {expected!r}, got {got_old!r} — the anchor has "
+                "been re-narrowed to a token, so a correct re-spelling of this "
+                "workflow would red a required check with an untrue message")
+            assert got_name == ("PRODUCT_CODE" if label == "renamed" else name)
+
+        # ⛔ TWO MORE CORRECT SPELLINGS, measured at PR #15044's review, and one
+        # shape that is OUTSIDE the drive's model. The first two must SPAN, and the
+        # second one's span must EXCLUDE the comment the drive does not own; the
+        # third must refuse for what the TEST cannot do, never with a message that
+        # asserts a defect in a workflow that is correct.
+        spaced = f"{indent}{name}=" + args.replace("$(curl", "$( curl", 1)
+        assert self._status_read_span(body.replace(old, spaced)) == (
+            spaced, indent, name), (
+            "`$( curl … )` — a space after the substitution's opening paren, which "
+            "bash accepts — is refused: the anchor is still pinned to the `$(curl` "
+            "TOKEN, and its message claims it takes 'any curl-legal spelling'")
+        commented = f"{old}  # note (see above)"
+        assert self._status_read_span(body.replace(old, commented)) == (
+            old, indent, name), (
+            "a TRAILING COMMENT on the status-read line breaks the span or the "
+            "no-op-guard assertion — the comment is not part of the command, and "
+            "the guard message must not claim `|| true` was removed")
+        # ⛔ THE SCANNER ITSELF, PINNED. `_closing_paren` exists because a flat
+        # `find(")")` truncates the span; without the cases below, REVERTING it to
+        # exactly that (or dropping its quote state) left all nine tests green —
+        # the mechanism was unpinned code (measured by mutation, review round 5).
+        paren_in_arg = old.replace("-w '%{http_code}'",
+                                   "-w '%{http_code} (%{redirect_url})'")
+        assert paren_in_arg != old
+        assert self._status_read_span(body.replace(old, paren_in_arg)) == (
+            paren_in_arg, indent, name), (
+            "a `)` inside a QUOTED curl argument ended the substitution early: the "
+            "span is being closed at the first `)` instead of at the one that "
+            "balances `$(`, so the drive would replace half a command")
+        # ⛔ A `)` INSIDE QUOTES WITH NO MATCHING `(` — depth alone cannot save this
+        # one, so it is what pins the scan's QUOTE STATE (measured: disabling the
+        # quote state left the class 9/9 green until this case existed).
+        lone_paren = old.replace("-w '%{http_code}'", "-w '%{http_code})'")
+        assert lone_paren != old
+        assert self._status_read_span(body.replace(old, lone_paren)) == (
+            lone_paren, indent, name), (
+            "a `)` inside a QUOTED curl argument was taken for the substitution's "
+            "closing paren: the scan is not tracking quote state, so a correct body "
+            "spans a fragment")
+        # ⛔ UNQUOTED ON PURPOSE. A double-quoted nested `$( … )` is delimited by
+        # the quote state alone, so pinning THAT left the `depth` counter deletable
+        # with the class still 9/9 green (measured by mutation, review round 6). The
+        # nesting counter is only consulted for an UNQUOTED `$( … )`.
+        #
+        # ⛔ AND IT SITS IN A NON-URL ARGUMENT ON PURPOSE. The anchor selects the
+        # line by curl's URL ARGUMENT, and a substitution in that position is not
+        # evaluated — so a nested `$( … )` carrying the reference is REFUSED (the
+        # refusal cases below pin that) rather than silently accepted. Depth is
+        # pinned where a CORRECT body can carry it: a nested `$(…)` in `-o`'s value.
+        nested = old.replace('-o "$ROOT_MARKER_FILE"', '-o "$(mktemp -d)/marker"')
+        assert nested != old
+        assert self._status_read_span(body.replace(old, nested)) == (
+            nested, indent, name), (
+            "a NESTED `$( … )` inside the status read ended the substitution at the "
+            "inner `)` — the scan is counting characters, not depth, so a correct "
+            "body is spanning half a command and the drive would grade a fragment")
+        ansi = old.replace("-w '%{http_code}'", r"-w $'%{http_code}\''")
+        assert ansi != old
+        assert self._status_read_span(body.replace(old, ansi)) == (
+            ansi, indent, name), (
+            "a `$'…'` ANSI-C quoted argument closed the substitution early: inside "
+            "ANSI-C quoting a backslash DOES escape the quote, and the scan models "
+            "only plain `'…'`")
+        # ⛔ A `$(` OPENED ON ITS OWN LINE. Legal bash, `_closing_paren` already spans
+        # it, and the harness grades the resulting body GREEN — but the open's
+        # whitespace class was `[ \t]`, which cannot cross a newline, so this was
+        # REFUSED with "would fetch a different URL and grade nothing" (measured,
+        # review round 5). MEASURED now: with `[ \t\n]*` the span equals the
+        # substitution exactly and narrowing the class back reds here (1 failed).
+        multiline = f"{indent}{name}=$(\n" + indent + "  " + args[2:]
+        assert multiline != old
+        assert self._status_read_span(body.replace(old, multiline)) == (
+            multiline, indent, name), (
+            "a status read whose `$(` is opened on its OWN LINE — legal bash, and a "
+            "body this harness grades GREEN — is refused: the open's whitespace "
+            "class cannot cross a newline, so a correct body reds a required check "
+            "with a message claiming it would grade nothing")
+
+        # ⛔ A NEWLINE RIGHT AFTER `curl`. Legal bash inside `$( )` and the very
+        # same request; the open's lookahead class was `[ \t\\]`, which cannot
+        # cross a newline, so this CORRECT body was REFUSED (measured). Narrowing
+        # the class back to exclude `\n` reds here.
+        curl_then_newline = old.replace("curl ", "curl\n    ", 1)
+        assert curl_then_newline != old
+        assert self._status_read_span(body.replace(old, curl_then_newline)) == (
+            curl_then_newline, indent, name), (
+            "a status read whose `curl` is followed by a NEWLINE — legal bash, and "
+            "the same request — is refused: the open's lookahead cannot cross a "
+            "newline, so a correct body reds with a message claiming it grades "
+            "nothing")
+
+        # ⛔ `--url=<REF>` IS *NOT* THE SAME REQUEST — CURL REJECTS IT (measured,
+        # review round 16, P1). curl requires a SPACE between a long option and
+        # its parameter:
+        #
+        #     $ curl -s -o /dev/null -w '%{http_code}\n' --url=https://example.com
+        #     curl: option --url=https://example.com: is unknown        (rc=2)
+        #
+        # and its manual says so outright: "If the option is specified with one or
+        # two dashes, there can be no colon or equals character between the option
+        # and its parameter." So this spelling fetches NOTHING, and admitting it as
+        # the product-page read is a FAIL-OPEN — the previous revision asserted
+        # exactly that (on the strength of a `--url=` arm in the walk) and the
+        # drive/stub disagreed with it, refusing the same body with
+        # `harness-error: no URL argument`. The arm is gone; the space-separated
+        # spelling below IS legal and is still accepted, so the difference pinned
+        # here is CURL's, not the walk's preference.
+        #
+        # ⚠️ The refusal necessarily carries the generic "NAMES the canonical URL"
+        # message, because a walk that discards `=`-joined options has no word to
+        # blame. That wording is imperfect for this one spelling, and it is
+        # ACCEPTABLE HERE for the reason the class's own principle gives: a red is
+        # wrong only when the body it refuses is CORRECT, and this body is
+        # defective — curl aborts before it sends anything.
+        url_option_joined = old.replace('"$CANONICAL_PRODUCT_URL"',
+                                        '"--url=$CANONICAL_PRODUCT_URL"')
+        assert url_option_joined != old
+        refused_joined = ""
+        try:
+            self._status_read_span(body.replace(old, url_option_joined))
+        except AssertionError as error:
+            refused_joined = str(error)
+        assert refused_joined, (
+            "`--url=$CANONICAL_PRODUCT_URL` is not a legal curl spelling — curl "
+            "aborts on an `=`-joined long option, so the line fetches NOTHING — "
+            "and it must not be admitted as the product-page read: a `--url=` arm "
+            "in the walk did exactly that (measured, review round 16)")
+        # …and its SPACE-SEPARATED spelling, which is a different code path in the
+        # walk: `--url` consumes the NEXT word as the URL position rather than
+        # reading its own `=`-value. It is the same request, so it is accepted.
+        url_option_spaced = old.replace('"$CANONICAL_PRODUCT_URL"',
+                                        '"--url" "$CANONICAL_PRODUCT_URL"')
+        assert url_option_spaced != old
+        assert self._status_read_span(body.replace(old, url_option_spaced)) == (
+            url_option_spaced, indent, name), (
+            '`--url "$CANONICAL_PRODUCT_URL"` — the space-separated spelling of '
+            "the same option, and the ONLY one curl accepts — is refused while "
+            "the positional form is accepted")
+
+        # ⛔ `$"…"` IS BASH'S LOCALE QUOTING, and it still EXPANDS `$REF` — so it
+        # is the same request and must be accepted. Lexed as a plain `"…"`, it is.
+        locale_quoted = old.replace('"$CANONICAL_PRODUCT_URL"',
+                                    '$"$CANONICAL_PRODUCT_URL"')
+        assert locale_quoted != old
+        assert self._status_read_span(body.replace(old, locale_quoted)) == (
+            locale_quoted, indent, name), (
+            '`$"$CANONICAL_PRODUCT_URL"` — locale quoting, which still expands '
+            "the reference and so fetches the same URL — is refused while the "
+            "plain quoted spelling is accepted")
+
+        # ⛔ AN UNQUOTED `${…}` IS ONE WORD, AND ONLY THE UNQUOTED FORM REACHES
+        # THAT STATE (measured, review round 22). `_shell_words` documents the
+        # rule — "Inside `${…}` nothing splits: `${NAME:?must be set}` is one
+        # word" — and the `in_expansion` branch implements it. Inside `"…"` the
+        # quote branch consumes the text BEFORE that branch is reached, and every
+        # `${CANONICAL_PRODUCT_URL…}` case in this test was quoted, so the state
+        # was asserted by NOTHING: flipping `in_expansion` to always-False, or
+        # dropping the `}` reset, left the class green while an unquoted
+        # `${…}` spelling — the same request — was REFUSED with the untrue "no
+        # assignment NAMES the canonical URL" message. That is the
+        # false-RED-with-a-wrong-message defect this PR exists to remove.
+        for label, braced in (
+                ("a braced reference", "${CANONICAL_PRODUCT_URL}"),
+                ("a `:?` braced reference",
+                 "${CANONICAL_PRODUCT_URL:?must be set}")):
+            unquoted = old.replace('"$CANONICAL_PRODUCT_URL"', braced)
+            assert unquoted != old, (
+                f"the witness is void: the `{label}` rewrite changed nothing")
+            assert self._status_read_span(body.replace(old, unquoted)) == (
+                unquoted, indent, name), (
+                f"`{braced}` — UNQUOTED, so the shell splits on nothing inside "
+                "the braces and this is byte-for-byte the same request — is "
+                "refused while the quoted spelling is accepted: the lexer's "
+                "`${…}` state is not reached outside quotes")
+
+        # ⛔ A COMMENT BETWEEN `$(` AND `curl` IS LEGAL BASH and the same read
+        # (measured: `X=$(  # note` + newline + `echo "$REF")` captures the URL).
+        # The anchor could not cross it, and the refusal then asserted about a
+        # CORRECT body that no read "NAMES the canonical URL" — the very
+        # send-the-next-reader-hunting message this PR exists to remove.
+        comment_before_curl = old.replace(
+            "$(curl", "$(  # note (x)\n    curl", 1)
+        assert comment_before_curl != old
+        assert self._status_read_span(body.replace(old, comment_before_curl)) == (
+            comment_before_curl, indent, name), (
+            "a status read with a COMMENT between `$(` and `curl` — legal bash, "
+            "the same request — is refused with a message claiming no assignment "
+            "NAMES the canonical URL")
+
+        # ⛔ `local` IN A `run:` BODY IS A REAL DEFECT — a `run:` body is not a
+        # function, so it aborts the step under `-e` — and it must be refused FOR
+        # THAT REASON. Excluding `local` from the opener instead refused it with
+        # "no assignment NAMES the canonical URL", which is UNTRUE of a body where
+        # the reference plainly IS a whole argument, and it never mentioned the
+        # real cause (measured, review round 15).
+        local_line = f"{indent}local {name}={args}"
+        # ⛔ AND EVERY FLAGGED SPELLING OF IT. `local -a X=$(…)` is the same defect
+        # (measured: `bash -ec 'local -a X=1'` → "can only be used in a function",
+        # rc=1), and a matcher pinned to `local NAME=` sent it to the GENERIC
+        # refusal, which claims the reference is not a whole argument (measured,
+        # review round 17). Both spellings are pinned.
+        for shaped in (local_line, f"{indent}local -a {name}={args}"):
+            refused = ""
+            try:
+                self._status_read_span(body.replace(old, shaped))
+            except AssertionError as error:
+                refused = str(error)
+            assert "function" in refused and "ABORTS" in refused, (
+                f"`{shaped.strip()[:40]}` was refused with a message that does not "
+                "name the real cause (a `run:` body is not a function, so `local` "
+                f"aborts the step under `-e`): {refused!r}")
+        refused = ""
+        try:
+            self._status_read_span(body.replace(old, local_line))
+        except AssertionError as error:
+            refused = str(error)
+        assert "NAMES the canonical URL" not in refused, (
+            "a `local` declaration reads a whole canonical-URL argument and was "
+            f"refused with the untrue 'NAMES the canonical URL' message: {refused!r}")
+        assert "function" in refused and "ABORTS" in refused, (
+            "a `local` declaration in a `run:` body was refused, but the message "
+            "does not name the real cause: a `run:` body is not a function, so "
+            "`local` aborts the step under `-e` regardless of `curl` (measured: "
+            "rc=1 even with a SUCCEEDING curl). Refusing it as a guard that can "
+            f"fail blames `curl` and the retry loop, which are not involved: {refused!r}")
+
+        # ⛔ THE URL PROPERTY ITSELF, PINNED — it had NO witness (measured, review
+        # round 6): widening the reference to a bare substring left the class green
+        # while a read fetching `…/other`, `…?x=1` or a DIFFERENT variable was
+        # ACCEPTED and graded as the product-page read. Each variant below is a
+        # correct body that must NOT be selected, and the message must say the URL
+        # is what disqualified it (it is a limit of the SELECTION, and the workflow
+        # it refuses is a different read rather than a defective one).
+        for label, moved in (
+                ("a longer path", '"$CANONICAL_PRODUCT_URL/other"'),
+                ("a query string", '"$CANONICAL_PRODUCT_URL?x=1"'),
+                ("a braced reference with a suffix", '"${CANONICAL_PRODUCT_URL}/admin"'),
+                ("a DIFFERENT variable", '"$CANONICAL_PRODUCT_URL_ALT"'),
+                # ⛔ CONCATENATION ACROSS A CLOSING QUOTE. A quote ends a quoted
+                # SEGMENT, not a word, so this is ONE argument fetching
+                # `…/tortoise/other` — and a lookahead for the closing quote
+                # happily fires on it (measured: SELECTED on the previous
+                # revision, which is why the words are SPLIT rather than
+                # pattern-matched).
+                ("a quoted reference concatenated with a path",
+                 '"$CANONICAL_PRODUCT_URL"/other'),
+                ("a braced reference concatenated with a path",
+                 '"${CANONICAL_PRODUCT_URL}"/other'),
+                ("the literal concatenated with a path",
+                 '"https://premiselabs.co/tortoise"/other'),
+                # ⛔ AND A VALUE-REPLACING EXPANSION. `${NAME:+alt}` substitutes an
+                # ALTERNATE value, `#`/`%` strip a prefix/suffix and `:offset:len`
+                # takes a substring — none of them fetches the canonical URL, and
+                # all four were SELECTED by the old lookahead `[:\-+=?%#]` while
+                # the comment beside it claimed only value-keeping forms passed.
+                ("a `:+` alternate",
+                 '"${CANONICAL_PRODUCT_URL:+https://evil.example/x}"'),
+                ("a `#` prefix strip",
+                 '"${CANONICAL_PRODUCT_URL#https://premiselabs.co}"'),
+                ("a `%` suffix strip", '"${CANONICAL_PRODUCT_URL%/*}"'),
+                ("a `:offset:len` substring",
+                 '"${CANONICAL_PRODUCT_URL:0:5}"')):
+            body_moved = body.replace(old, old.replace(
+                '"$CANONICAL_PRODUCT_URL"', moved))
+            refused = ""
+            try:
+                self._status_read_span(body_moved)
+            except AssertionError as error:
+                refused = str(error)
+            assert "NAMES the canonical URL" in refused, (
+                f"a status read fetching {label} ({moved}) was SELECTED as the "
+                "product-page read — the reference is matched as a PREFIX, so the "
+                "URL property this precondition exists to grade is graded by "
+                f"nothing: {refused!r}")
+
+        # ⛔ EVERY ENTRY IN `_VALUE_LONG` IS PINNED, AND THE INVENTORY MUST BE
+        # LITERAL HERE — a loop over `_VALUE_LONG` ITSELF cannot detect a deletion,
+        # because deleting an entry removes it from the loop the witness iterates:
+        # the witness shrinks with the thing it watches. Measured, review round
+        # 23: the first cut of this witness iterated the set and stayed `12
+        # passed` with `--data` deleted. That matters because the direction of the
+        # loss is the UNSAFE one: an unlisted option is walked as a BOOLEAN, its
+        # value becomes a URL position, and `"$PRODUCT_PAGE_URL" --data
+        # "$CANONICAL_PRODUCT_URL"` is then SELECTED as the product-page read — a
+        # body fetching a DIFFERENT page graded as this one. `--data-ascii`, which
+        # the lexicon's own comment cites as a measured case, had no assertion at
+        # all. This is the same rule the short forms already follow, one per
+        # letter, because their walk is per character.
+        value_long_inventory = (
+            "--output", "--write-out", "--referer", "--header", "--user-agent",
+            "--data", "--data-raw", "--data-binary", "--data-urlencode",
+            "--json", "--data-ascii", "--form", "--form-string", "--request",
+            "--max-time", "--connect-timeout", "--retry", "--retry-delay",
+            "--retry-max-time", "--cookie", "--cookie-jar", "--user",
+            "--proxy", "--proxy-user", "--proxy-header", "--upload-file",
+            "--cert", "--cacert", "--capath", "--key", "--pubkey", "--config",
+            "--resolve", "--connect-to", "--range", "--continue-at",
+            "--max-filesize", "--limit-rate", "--speed-time", "--speed-limit",
+            "--time-cond", "--url-query", "--oauth2-bearer", "--interface",
+            "--local-port", "--dns-servers", "--trace", "--trace-ascii",
+            "--stderr", "--output-dir", "--max-redirs", "--netrc-file",
+            "--noproxy", "--proto", "--proto-redir", "--unix-socket",
+            "--doh-url", "--hsts", "--etag-save", "--mail-from",
+            "--keepalive-time", "--dump-header", "--quote", "--ftp-port",
+            "--telnet-option", "--socks4", "--socks4a", "--socks5",
+            "--socks5-hostname", "--tls-max", "--ciphers", "--crlfile",
+            "--pinnedpubkey", "--aws-sigv4", "--expect100-timeout")
+        missing = sorted(set(value_long_inventory) - self._VALUE_LONG)
+        assert not missing, (
+            f"`_VALUE_LONG` no longer lists {missing} as VALUE-TAKING. The walk "
+            "then treats the flag as a BOOLEAN, its value becomes a positional "
+            "URL, and a body fetching a DIFFERENT page can be SELECTED as the "
+            "product-page read — the UNSAFE direction this lexicon exists to "
+            "prevent. The inventory is written out literally above because a "
+            "loop over the set cannot detect a deletion from the set")
+        for flag in value_long_inventory:
+            body_flag = body.replace(old, old.replace(
+                '"$CANONICAL_PRODUCT_URL"',
+                f'"$PRODUCT_PAGE_URL" {flag} "$CANONICAL_PRODUCT_URL"'))
+            assert body_flag != body, (
+                f"the witness for `{flag}` is void: the rewrite changed nothing")
+            refused = ""
+            try:
+                self._status_read_span(body_flag)
+            except AssertionError as error:
+                refused = str(error)
+            assert "NAMES the canonical URL" in refused, (
+                f"`{flag}` is listed in `_VALUE_LONG` as VALUE-TAKING, but its "
+                "value was not walked past: the canonical URL was taken as a "
+                "positional URL argument and the line was SELECTED over a body "
+                "that fetches a different page — the UNSAFE direction this "
+                f"lexicon exists to prevent: {refused!r}")
+
+        # ⛔ A COMMENT IS NOT PART OF THE COMMAND, so a read that MENTIONS the URL
+        # in a comment while its ARGUMENT is some other variable must not be
+        # selected. `_closing_paren` already skips comments when it locates the
+        # `)`, so matching the target on the RAW span counted text the scan had
+        # just declared non-command — and this body was ACCEPTED and then
+        # REWRITTEN by the drive (measured).
+        mentioned = old.replace(
+            '"$CANONICAL_PRODUCT_URL"',
+            '# "$CANONICAL_PRODUCT_URL"\n    "$OTHER_URL"')
+        assert mentioned != old
+        refused = ""
+        try:
+            self._status_read_span(body.replace(old, mentioned))
+        except AssertionError as error:
+            refused = str(error)
+        assert "NAMES the canonical URL" in refused, (
+            "a status read whose only mention of the canonical URL is a COMMENT "
+            "was SELECTED as the product-page read — the target is matched on the "
+            "raw span, so text the scan already treats as non-command counts as "
+            f"evidence: {refused!r}")
+
+        # ⛔ AND THE REFERENCE MUST OCCUPY curl's URL ARGUMENT — not merely appear
+        # somewhere on the line. Measured: with the reference moved to `--referer`
+        # and the real URL left as another variable, EVERY test of the class stayed
+        # GREEN over a body that fetches a DIFFERENT page — the anchor selected it,
+        # told each drive "this is the product-page read", and the stub then
+        # fetched whichever url-shaped argument came last. A `$VAR` in an option's
+        # value is not the URL; nor is a reference a shell would never expand.
+        for label, rewritten in (
+                ("passed to `--referer` while another URL is fetched",
+                 '"$PRODUCT_PAGE_URL" --referer "$CANONICAL_PRODUCT_URL"'),
+                ("passed to `--referer=` while another URL is fetched",
+                 '"$PRODUCT_PAGE_URL" --referer="$CANONICAL_PRODUCT_URL"'),
+                ("passed to `-e` while another URL is fetched",
+                 '"$PRODUCT_PAGE_URL" -e "$CANONICAL_PRODUCT_URL"'),
+                ("inside a `-H` header while another URL is fetched",
+                 '"$PRODUCT_PAGE_URL" -H "Referer: $CANONICAL_PRODUCT_URL"'),
+                # ⛔ VALUE-TAKING OPTIONS ARE A LEXICON, SO THE MISSING ONES ARE
+                # THE UNSAFE DIRECTION — an unlisted option is walked as a boolean
+                # and then its VALUE looks like the positional URL (measured: `-D`,
+                # `--dump-header`, `-C`, `-Q`, `--data-ascii` and `--unix-socket`
+                # each let a read of `$PRODUCT_PAGE_URL` be SELECTED).
+                ("as `-D`'s value while another URL is fetched",
+                 '"$PRODUCT_PAGE_URL" -D "$CANONICAL_PRODUCT_URL"'),
+                ("as `--dump-header`'s value while another URL is fetched",
+                 '"$PRODUCT_PAGE_URL" --dump-header "$CANONICAL_PRODUCT_URL"'),
+                ("as `--unix-socket`'s value while another URL is fetched",
+                 '"$PRODUCT_PAGE_URL" --unix-socket "$CANONICAL_PRODUCT_URL"'),
+                # ⛔ ONE PER SHORT LETTER ADDED, because the walk is per CHARACTER:
+                # dropping any single letter from `_VALUE_SHORT` left the class
+                # 9/9 green while re-opening the same fail-open (measured, review
+                # round 16 — `D` was the only one pinned).
+                ("as `-P`'s value while another URL is fetched",
+                 '"$PRODUCT_PAGE_URL" -P "$CANONICAL_PRODUCT_URL"'),
+                ("as `-C`'s value while another URL is fetched",
+                 '"$PRODUCT_PAGE_URL" -C "$CANONICAL_PRODUCT_URL"'),
+                ("as `-Q`'s value while another URL is fetched",
+                 '"$PRODUCT_PAGE_URL" -Q "$CANONICAL_PRODUCT_URL"'),
+                ("as `-t`'s value while another URL is fetched",
+                 '"$PRODUCT_PAGE_URL" -t "$CANONICAL_PRODUCT_URL"'),
+                ("inside a nested substitution",
+                 '$(dirname "$CANONICAL_PRODUCT_URL")/other'),
+                ("single-quoted, so a shell never expands it",
+                 "'$CANONICAL_PRODUCT_URL'"),
+                ("backslash-escaped, so a shell never expands it",
+                 "\\$CANONICAL_PRODUCT_URL"),
+                ("in an ANSI-C quote, so a shell never expands it",
+                 "$'$CANONICAL_PRODUCT_URL'"),
+                # ⛔ A BACKSLASH INSIDE `"…"` DOES ESCAPE `$` (measured: bash
+                # prints `$V` for `"\$V"`), so curl receives the literal string
+                # and the line fetches nothing — it was SELECTED while the
+                # UNQUOTED `\$REF` was already refused.
+                ("backslash-escaped inside double quotes",
+                 '"\\$CANONICAL_PRODUCT_URL"'),
+                # ⛔ `"$"NAME` IS A QUOTED `$` plus a bare word: bash expands
+                # nothing and curl receives the literal `$NAME` (measured), which
+                # the lexer cannot see without marking a `$` that abuts the
+                # closing quote.
+                ("a `$` quoted away from its name",
+                 '"$"CANONICAL_PRODUCT_URL')):
+            variant = body.replace(old, old.replace(
+                '"$CANONICAL_PRODUCT_URL"', rewritten))
+            assert variant != body
+            refused = ""
+            try:
+                self._status_read_span(variant)
+            except AssertionError as error:
+                refused = str(error)
+            assert "NAMES the canonical URL" in refused, (
+                f"a status read with the reference {label} ({rewritten}) was "
+                "SELECTED as the product-page read — the anchor asks whether the "
+                "reference APPEARS on the line rather than whether it OCCUPIES "
+                f"curl's URL argument: {refused!r}")
+
+        # ⛔ A PARAMETER-EXPANSION OPERATOR IS THE SAME REFERENCE. `${NAME:?msg}`
+        # and `${NAME:-default}` name the same variable the bare `$NAME` does; the
+        # argument boundary could not see the `:`, so a correct body was refused by
+        # a message that printed that reference as its own evidence (measured,
+        # review round 11). `${NAME}/admin` is the opposite case — a DIFFERENT path
+        # — and must stay refused.
+        for label, reference in (
+            ("the `:?` operator", '"${CANONICAL_PRODUCT_URL:?unset}"'),
+            ("the `:-` operator", '"${CANONICAL_PRODUCT_URL:-fallback}"'),
+        ):
+            with_operator = old.replace('"$CANONICAL_PRODUCT_URL"', reference)
+            assert with_operator != old
+            assert self._status_read_span(body.replace(old, with_operator)) == (
+                with_operator, indent, name), (
+                f"a status read whose URL argument uses {label} ({reference}) was "
+                "refused, although it names the SAME variable the step binds — and "
+                "the refusal prints that reference as its own counter-evidence")
+
+        # ⛔ AND THE GUARD IS JUDGED WITH THE STEP'S VARIABLES BOUND. Run in this
+        # process's environment instead, `${ROOT_MARKER_FILE:?unset}` (which the
+        # step binds a few lines above) exited non-zero and the body was refused as
+        # one that "CAN FAIL under `bash -e`" — a decision taken from an empty
+        # variable the workflow never has (measured, review round 11).
+        with_required_var = old.replace(
+            '-o "$ROOT_MARKER_FILE"', '-o "${ROOT_MARKER_FILE:?unset}"')
+        assert with_required_var != old
+        assert self._status_read_span(body.replace(old, with_required_var)) == (
+            with_required_var, indent, name), (
+            "a status read that uses `${ROOT_MARKER_FILE:?unset}` — bound by the "
+            "step itself, so it cannot fail there — was refused as able to fail "
+            "under `bash -e`: the guard is being judged in an environment that "
+            "never binds the variables the line names")
+
+        # ⛔ AND THE BINDING SET IS THE STEP'S, NOT THE SPAN'S. A guard naming a
+        # variable the `Host preflight` step NEVER declares really does abort the
+        # step on the first failed attempt (measured: `bash -e` rc=1 with the step's
+        # own bindings). Binding every name the SPAN mentions instead INVENTED a
+        # value for it, so the arm succeeded and a body that ends the step was graded
+        # unable-to-fail — the one direction this drive must never take (measured,
+        # review round 12).
+        undeclared_guard = old.replace(
+            "|| true)", '|| [ -n "$HOST_PREFLIGHT_NEVER_DECLARES_THIS" ])')
+        assert undeclared_guard != old
+        assert "HOST_PREFLIGHT_NEVER_DECLARES_THIS" not in body, (
+            "the witness is void: the step now DECLARES the name this case uses to "
+            "prove the binding set comes from the step, not from the span")
+        assert not self._cannot_fail_under_e(undeclared_guard, body), (
+            "a guard that names a variable the step NEVER declares was judged "
+            "unable to fail under `bash -e`: the helper is binding names invented "
+            "from the SPAN, so a body that aborts the step on the first failed "
+            "attempt is graded CORRECT — a fail-OPEN. Bind only what the step "
+            "declares, so a name it does not assign stays unset and the guard "
+            "really does fail")
+
+        # ⛔ AND A NAME THE STEP DECLARES EMPTY MUST BE BOUND EMPTY. A `||` guard sees the
+        # variable's PRIOR value (the RHS substitution is expanded before the assignment
+        # lands), and the step declares `TARGET_CODE=""` before the read. A placeholder
+        # of `stub-value` made `|| : "${TARGET_CODE:?…}"` succeed, so a body that really
+        # ABORTS the step on the first failed attempt was graded unable-to-fail
+        # (measured: `bash -e` rc=1 with the step's own bindings, review round 13).
+        empty_declared_guard = old.replace(
+            "|| true)", '|| : "${TARGET_CODE:?curl produced no status}")')
+        assert empty_declared_guard != old
+        # ⛔ THE WITNESS MAY NOT PIN THE SPELLING OF EMPTINESS (measured, review round
+        # 18). `TARGET_CODE=""`, `TARGET_CODE=''` and the bare `TARGET_CODE=` all bind
+        # the SAME empty string, so a workflow edited from the quoted form to the bare
+        # one is IDENTICAL in meaning — and the substring pin below redded it with
+        # "the witness is void", i.e. a correct workflow edit false-redded the required
+        # check. What this witness needs is the DECLARATION and its (empty) value, not
+        # how the value is quoted.
+        assert re.search(r'''(?mx)^\s*TARGET_CODE=(?:''|"")?\s*$''', body), (
+            "the witness is void: the step no longer declares TARGET_CODE EMPTY, which "
+            "is the prior value this guard is evaluated against")
+        assert not self._cannot_fail_under_e(empty_declared_guard, body), (
+            "a guard over a name the step declares EMPTY (`TARGET_CODE=\"\"`) was judged "
+            "unable to fail under `bash -e`: the prelude is inventing a NON-EMPTY value, "
+            "so `${TARGET_CODE:?…}` succeeds here and a body that aborts the step on the "
+            "first failed attempt is graded CORRECT — a fail-OPEN. Bind the value the "
+            "step DECLARES, emptiness included")
+
+        # ⛔ AND IT IS THE **LAST** DECLARATION THAT COUNTS, NOT THE FIRST (measured,
+        # review round 20). The READ's right-hand side and its `||` arm are expanded
+        # before the assignment lands, so the guard sees whatever the MOST RECENT
+        # preceding assignment bound. Both directions are pinned, because taking the
+        # first was wrong in both: a fail-OPEN on the stepped-to-empty body and a
+        # false RED on its mirror.
+        shadowed_empty = body.replace(
+            'TARGET_CODE=""', 'TARGET_CODE="stale"\nTARGET_CODE=""', 1)
+        assert shadowed_empty != body, (
+            "the witness is void: the step no longer declares TARGET_CODE at all")
+        assert not self._cannot_fail_under_e(empty_declared_guard, shadowed_empty), (
+            "a read whose LAST preceding assignment is EMPTY (`TARGET_CODE=\"stale\"` "
+            "then `TARGET_CODE=\"\"`) was judged unable to fail under `bash -e`: the "
+            "helper keeps the FIRST declaration, so it binds the stale non-empty value "
+            "and grades a body that really ABORTS the step as CORRECT — a fail-OPEN "
+            "(measured: real rc=1 while the helper said the guard cannot fail)")
+        shadowed_present = body.replace(
+            'TARGET_CODE=""', 'TARGET_CODE=""\nTARGET_CODE="pending"', 1)
+        assert shadowed_present != body
+        assert self._cannot_fail_under_e(empty_declared_guard, shadowed_present), (
+            "a read whose LAST preceding assignment is NON-EMPTY "
+            "(`TARGET_CODE=\"\"` then `TARGET_CODE=\"pending\"`) was judged ABLE to "
+            "fail: the helper keeps the FIRST declaration (empty), so `${TARGET_CODE:?…}` "
+            "looks like it aborts — a false RED on a correct body (measured: real rc=0)")
+
+        # ⛔ AND THE COMPUTED HALF OF THE SAME RULE. `HOP` is assigned from
+        # `$(curl …)`, which produces NOTHING when `curl` fails, so
+        # `|| [ -n "$HOP" ]` really does end the step; a non-empty placeholder
+        # graded it unable to fail (measured). The mirror is pinned too:
+        # `|| [ -z "$TARGET_CODE" ]` really does NOT fail, while a non-empty
+        # placeholder refused it — a false RED on a correct body.
+        for label, guard, expected in (
+                ("a non-empty test on a variable the failed curl left empty",
+                 '|| [ -n "$HOP" ])', False),
+                ("an empty test on an EMPTY declared variable",
+                 '|| [ -z "$TARGET_CODE" ])', True)):
+            assert guard[:-1] not in body, (
+                "the witness is void: the step's own bindings changed and this "
+                f"case no longer describes them ({guard!r})")
+            assert self._cannot_fail_under_e(
+                old.replace("|| true)", guard), body) is expected, (
+                f"{label}: the step's own bindings make this guard "
+                f"{'unable' if expected else 'able'} to fail under `bash -e`, and "
+                "the helper disagreed — it is deciding the guard from a value the "
+                "workflow never has. Replay the step's literal and "
+                "command-substitution assignments")
+
+        # ⛔ AND THE DECLARATION HAS TO BE ABOVE THE READ. A `||` guard reads the
+        # variable's PRIOR value, so a name the step declares LATER is still UNSET
+        # where the guard looks and `|| : "${LATER:?…}"` really does abort the step.
+        # Scanning the WHOLE body bound it anyway, and that body was graded
+        # unable-to-fail — the same fail-OPEN as the span-derived binding, reached
+        # through POSITION (measured, review round 14). `HOP` is the step's own
+        # witness: it is declared AFTER the status read.
+        # ⛔ THE SPAN A METATEST HANDS IN IS REWRITTEN, so the position cannot be
+        # found by looking for the span's own text (that misses, falls back to the
+        # whole body, and restores the blindness being fixed). It is located by the
+        # ASSIGNMENT the span opens on, which every variant keeps.
+        later = "AFTER_THE_READ_PAGE_CODE"
+        later_body = body + f"\n          {later}=httpbin-200\n"
+        assert later_body.index(later + "=") > later_body.index(old)
+        later_guard = old.replace(
+            "|| true)", '|| : "${' + later + ':?curl produced no status}")')
+        assert not self._cannot_fail_under_e(later_guard, later_body), (
+            "a guard over a name the step declares AFTER the read was judged unable "
+            "to fail under `bash -e`: the binding set is collected from the whole "
+            "body, so a name that is still UNSET at the guard is bound anyway and a "
+            "body that aborts the step on the first failed attempt is graded "
+            "CORRECT — a fail-OPEN. Collect only the declarations ABOVE the span")
+
+        # ⛔ AND A COMPUTED DECLARATION IS EMPTY ONLY IN ONE NARROW SHAPE (measured,
+        # review rounds 15 and 16). `curl` is stubbed to FAIL, so a substitution
+        # that runs `curl` and nothing else produces NOTHING — but each shape below
+        # ALSO holds a `$(curl …)` and each leaves a NON-EMPTY value:
+        #   - single quotes SUPPRESS expansion, so `X='$(curl …)'` is that
+        #     literal TEXT;
+        #   - a trailing space inside the quotes survives (`"… "` is `" "`);
+        #   - a suffix after the `)` survives (`"…-x"` is `-x`);
+        #   - a second command in the substitution prints (`…; echo done` is
+        #     `done`).
+        # A rule that stripped quotes of EITHER kind and then PREFIX-matched
+        # `$(curl` graded all four EMPTY — fail-OPEN one way, false RED the other.
+        #
+        # ⛔ EACH DECLARATION GOES ABOVE THE READ, not next to `HOP`: the binding set
+        # is the declarations that PRECEDE the span (a `||` guard reads a name's
+        # PRIOR value), and `HOP` is declared after it — reusing `HOP` would leave
+        # the name UNSET and make these cases pass for the wrong reason.
+        substitution = '$(curl -s "$CANONICAL_PRODUCT_URL" || true)'
+        shapes = (
+            ("the EMPTY control: one curl command, double-quoted",
+             '"' + substitution + '"', True),
+            ("single-quoted, so the substitution never runs",
+             "'" + substitution + "'", False),
+            ("a trailing space inside the quotes",
+             '"' + substitution + ' "', False),
+            ("a suffix after the substitution",
+             '"' + substitution + '-x"', False),
+            ("a second command inside the substitution",
+             substitution.replace("|| true)", "|| true; echo done)"), False),
+            # \u26d4 THE OPERATOR DECIDES TOO, and a character scan cannot see it
+            # (measured, review round 17): `||` and `|` PRINT, `&&` does not run
+            # after a failing `curl`, and `&` captures nothing.
+            ("`||` falls through to an echo (prints)",
+             '"' + substitution.replace("|| true)", "|| echo unreachable)") + '"',
+             False),
+            ("a pipe into echo (prints)",
+             '"' + substitution.replace("|| true)", "| echo hi)") + '"', False),
+            ("`&&` after a failing curl (runs nothing)",
+             '"' + substitution.replace("|| true)", "&& echo d)") + '"', True),
+            ("`&` backgrounds the curl (captures nothing)",
+             substitution.replace("|| true)", "&"), True),
+        )
+        for label, written, empty in shapes:
+            # (NOT `name`: that is the status read's own variable, used by the
+            # assertions above and below — shadowing it reds a later case.)
+            declared_name = "SHAPED_TARGET"
+            variant_body = body.replace(
+                old, f"          {declared_name}={written}\n" + old)
+            assert variant_body != body, label
+            # `[ -n "$NAME" ]` SUCCEEDS on a non-empty value, so the span cannot
+            # fail; `[ -z "$NAME" ]` FAILS on one. An EMPTY value flips both.
+            assert self._cannot_fail_under_e(
+                old.replace("|| true)", f'|| [ -n "${declared_name}" ])'),
+                variant_body) is not empty, (
+                f"{label}: `{declared_name}={written}` was graded as an EMPTY-value "
+                "declaration, so a guard that SUCCEEDS on a non-empty value was "
+                "called able-to-fail — a false RED. Only a double-quoted, whole, "
+                "single-command substitution is empty")
+            assert self._cannot_fail_under_e(
+                old.replace("|| true)", f'|| [ -z "${declared_name}" ])'),
+                variant_body) is empty, (
+                f"{label}: `{declared_name}={written}` was graded as an EMPTY-value "
+                "declaration, so a guard that FAILS on it was called "
+                "unable-to-fail — a fail-OPEN. Only a double-quoted, whole, "
+                "single-command substitution is empty")
+
+        # ⛔ …AND THE SPAN IS NOT EXECUTED IN THE CHECKOUT. It is a line lifted
+        # from a workflow, so a literal redirect in it (`> out.html`) creates that
+        # path wherever the process runs — measured: the witness below left an
+        # untracked `preflight-guard-litter.html` at the WORKTREE ROOT, which a
+        # lane's clean-tree check then reds on.
+        # ⛔ AND THE WITNESS CLEANS UP AFTER ITSELF (measured, review round 15):
+        # without the throwaway cwd it LEAVES that file behind, so the NEXT run —
+        # unmutated — reds on "already exists" and the tree stays dirty until
+        # someone deletes it by hand. A witness may fail; it may not poison the
+        # suite.
+        litter = "preflight-guard-litter.html"
+        litter_path = os.path.join(os.getcwd(), litter)
+        assert not os.path.exists(litter_path), (
+            f"{litter_path} already exists before the case runs — remove it, the "
+            "witness below cannot distinguish this test's litter from a leftover")
+        try:
+            self._cannot_fail_under_e(
+                old.replace("|| true)", f'> "{litter}" || true)'), body)
+            assert not os.path.exists(litter_path), (
+                "a driven status read that REDIRECTS ran in the checkout: the file "
+                "it writes lands in the worktree, so a lane's clean-tree check "
+                "reds on litter the test itself created. Run it with a throwaway "
+                "cwd")
+        finally:
+            if os.path.exists(litter_path):
+                os.unlink(litter_path)
+
+        # ⛔ A `#` COMMENT INSIDE THE SUBSTITUTION IS PART OF A CORRECT LINE, and the
+        # scan must skip it: a `)` inside a comment otherwise CLOSES the substitution.
+        # Measured (review round 8) on a body the harness drives GREEN, the scan ran
+        # past the whole step and refused it as "TEXT AFTER its substitution", and a
+        # comment whose text ended guard-shaped produced a span that was NOT the line
+        # — which the drive then rewrote. Both are covered here.
+        for label, comment in (
+            ("a `)` in a comment on its own line", "\n  # caller's note (see above)"),
+            ("a guard-shaped comment", "\n  # disabled || true)"),
+            ("an inline comment", "  # note (see above)"),
+        ):
+            commented_subst = old[:-1] + comment + "\n)"
+            assert commented_subst != old
+            spanned_subst = body.replace(old, commented_subst)
+            got, got_indent, got_name = self._status_read_span(spanned_subst)
+            assert got == commented_subst and got_indent == indent, (
+                f"a status read carrying {label} was mis-spanned or refused, "
+                "although it is a correct body the harness grades GREEN \u2014 the "
+                "scan is not treating `#` as a comment, so a `)` inside it closed "
+                f"the substitution: got {got!r}")
+            assert got_name == name
+
+        # ⛔ THE GUARD IS GRADED BY EXECUTION, IN BOTH DIRECTIONS. Two regex
+        # attempts at "is this a no-op arm" failed the other way round each time
+        # (measured, review rounds 7-8): one admitted `|| true 2>/dev/null && false)`,
+        # which EXITS NON-ZERO under `bash -e` (fail-open — a body that can fail
+        # driven as correct), the other refused `|| (true)` and `|| { echo x >&2; exit
+        # 0; })`, which cannot. Each sample below is decided by RUNNING it, so this
+        # list only has to be representative, never exhaustive.
+        for label, guard, cannot_fail in (
+            ("colon", " || :)", True),
+            ("redirect", " || true 2>/dev/null)", True),
+            ("stdout redirect", " || true &>/dev/null)", True),
+            ("input redirect", " || true < /dev/null)", True),
+            ("two redirects", " || true >/dev/null 2>&1)", True),
+            # (a shape the regex arm refused as over-block, and which cannot fail)
+            ("quoted redirect target", ' || true 2>"/dev/null")', True),
+            ("semicolon", " || true;)", True),
+            ("brace group", " || { true; })", True),
+            ("brace group that reports and exits 0", " || { echo x >&2; exit 0; })", True),
+            ("subshell", " || (true))", True),
+            ("nothing", ")", False),
+            ("arm undone by a later command", " || true; false)", False),
+            ("arm undone by &&", " || true 2>/dev/null && false)", False),
+            ("arm undone by a pipe", " || true >/dev/null | false)", False),
+            ("arm undone by a background operator",
+             " || true >/dev/null & false)", False),
+            ("arm undone after a fd merge", " || true 2>&1 && false)", False),
+            # ⛔ THE SEPARATOR THE REGEX ROUNDS KEPT MISSING, one per round: a
+            # raw newline, then `\r`, `\v`, `\f` — each ADMITTED by the deny-list
+            # and each making the substitution fail under `-e` (`2>/dev/null<FF>false`
+            # is `bash: /dev/nullfalse: Permission denied` while `|| true` is
+            # textually present). That treadmill is why this check executes instead
+            # of matching: a character class over an open space cannot converge.
+            ("arm undone across a raw newline", " || true 2>/dev/null\nfalse)", False),
+            ("arm undone by a form feed",
+             " || true 2>/dev/null\x0cfalse)", False),
+            ("arm undone by a carriage return",
+             " || true 2>/dev/null\rfalse)", False),
+            ("arm undone by a vertical tab",
+             " || true 2>/dev/null\x0bfalse)", False),
+        ):
+            guarded = old.replace(" || true)", guard)
+            assert guarded != old, f"the {label} variant changed nothing"
+            if cannot_fail:
+                assert self._status_read_span(body.replace(old, guarded)) == (
+                    guarded, indent, name), (
+                    f"a no-op success guard spelled as {label} ({guard!r}) was "
+                    "refused, although EXECUTING it under `bash -e` with a failing "
+                    "`curl` exits 0 — it provides the property this precondition "
+                    "exists to check, and the refusal claims it does not")
+                continue
+            try:
+                self._status_read_span(body.replace(old, guarded))
+            except AssertionError:
+                pass
+            else:
+                raise AssertionError(
+                    f"a status read with {label} ({guarded!r}) was ACCEPTED, "
+                    "although EXECUTING it under `bash -e` with a failing `curl` "
+                    "exits non-zero — a body that really can fail is driven as "
+                    "correct, which is the fail-open direction this check must "
+                    "never take")
+
+        compound_line = (
+            f"{old}; SECOND=$(curl -s -o /dev/null -w '%{{http_code}}' "
+            '"$CANONICAL_PRODUCT_URL" || true)')
+        # (`pytest` is deliberately not imported — see the module's import block.)
+        refusal = ""
+        try:
+            self._status_read_span(body.replace(old, compound_line))
+        except AssertionError as error:
+            refusal = str(error)
+        assert "TEXT AFTER its substitution" in refusal, (
+            "a line carrying a SECOND command after the status read was not "
+            "refused for the limit of this drive — the drive rewrites one read, so "
+            "it must say so rather than assert a defect in a correct workflow: "
+            f"{refusal!r}")
+        # ⛔ AND THE MESSAGE MUST NOT CLAIM A SECOND COMMAND. `|| true` and
+        # `2>/dev/null` are ONE command each, so a body with either outside the
+        # substitution is not "more than one command" — an earlier wording said it
+        # was, about a correct workflow (measured, review round 5). The drive still
+        # refuses them (replacing the substitution alone would re-scope the tail),
+        # and what is pinned here is that it says WHICH of the two it is doing.
+        for label, tail in (("success guard", " || true"),
+                            ("redirect", " 2>/dev/null || true")):
+            try:
+                self._status_read_span(
+                    body.replace(old, old.replace(" || true)", ")" + tail)))
+            except AssertionError as error:
+                message = str(error)
+                assert "MORE THAN ONE" not in message, (
+                    f"the refusal for a {label} after the substitution claims the "
+                    "line carries more than one command, which is false — it is "
+                    f"ONE command the drive declines to re-scope: {message}")
+                assert "TEXT AFTER its substitution" in message, (
+                    f"the refusal for a {label} after the substitution does not say "
+                    f"what the drive actually cannot do: {message}")
+            else:
+                raise AssertionError(
+                    f"a {label} after the substitution was ACCEPTED, so the drive "
+                    "replaced the substitution and silently re-scoped that text "
+                    "onto the wrong command")
+
+    def test_the_stub_models_curls_write_out_so_a_stdout_capture_body_passes(
+        self, tmp_path: Path,
+    ) -> None:
+        """⛔ THE HARNESS'S OWN BOUND IS DRIVEN HERE, because nothing else does.
+
+        The stub renders curl's `-w` format — its LITERAL text and its escapes.
+        A committed body DOES pass literal text in the format
+        (`deploy-pages.yml`'s `Poll deploy completion` polls
+        `-w '%{http_code} %{redirect_url}'`, and the `Host preflight` HOP read
+        spells the same), but none of those drives can tell the RENDER from the
+        guess it replaced: the stub that guessed printed
+        `printf '%s %s' "$code" "$loc"` for a redirect, which emits the same
+        single space, so they stayed green with the render deleted. Without this
+        test the render can be deleted and the class stays green, while a
+        body that captures the document from STDOUT with a leading-newline
+        write-out — the shape this repo's own guards use
+        (`.github/scripts/check-migration-drift:91`) — false-REDs a correct deploy:
+        measured, `TARGET_CODE` then reads the whole document.
+
+        The variant body below is the committed one with ONLY its status read
+        rewritten to that shape. It is CORRECT, so it must take the healthy path.
+        """
+        body = _deploy_step("Host preflight").get("run") or ""
+        # ⛔ ANCHORED ON WHAT THE LINE **IS**, NOT ON HOW IT IS SPELLED — see
+        # `_status_read_span`, which carries the measurements for the six curl-legal
+        # argument spellings AND the three correct-body spellings (renamed, quoted,
+        # continued) the token-pinned anchor refused. The precondition is semantic,
+        # and what gets rewritten is the span it matched — with the NAME and INDENT
+        # it found, so a consistently renamed body is still driven rather than
+        # patched into a body whose variable nothing reads.
+        old, indent, name = self._status_read_span(body)
+        stdout_capture = (
+            f"{indent}_write_out_raw=$(curl -s --max-time 20 "
+            "-w '\\n%{http_code}' \"$CANONICAL_PRODUCT_URL\" || true)\n"
+            f"{indent}{name}=\"${{_write_out_raw##*$'\\n'}}\"\n"
+            f"{indent}printf '%s' \"${{_write_out_raw%$'\\n'*}}\" "
+            "> \"$ROOT_MARKER_FILE\"")
+        (tmp_path / "stdout-capture").mkdir()
+        rc, out, env_text, _probes = self._run_step(
+            body.replace(old, stdout_capture), self.PREFLIGHT_CONTRACT,
+            tmp_path / "stdout-capture")
+        assert (rc, "TORTISE_HOST_CHECK=1" in env_text) == (0, True), (
+            "a CORRECT body that captures the document from stdout with a "
+            "leading-newline write-out did not take the healthy path "
+            f"(rc={rc}, export={'TORTISE_HOST_CHECK=1' in env_text}) — the stub "
+            "did not render the format's literal text, so the document was glued "
+            f"to the status: out={out[-400:]!r}")
+
+    def test_the_stub_parses_every_fused_short_form_curl_accepts(
+        self, tmp_path: Path,
+    ) -> None:
+        """⛔ THE CLUSTER WALK'S GLUED-VALUE BRANCHES ARE LOAD-BEARING, so they are driven.
+
+        curl accepts the value GLUED to the flag: `-o"$FILE"`, `-w'%{http_code}'`,
+        and clustered as in `-so"$FILE"`. These are ordinary rewrites of a correct
+        body, and the branches that parse them (`[ -n "$rest" ]` -> `out="$rest"`
+        / `fmt="$rest"` in the `-?*` walk) are the ONLY thing that keeps such a
+        body from a false RED: a body spelled either way must take the healthy
+        path, not be redded because the stub could not see its marker file.
+
+        ⛔ WHY THIS IS A PIN AND NOT A NIT (measured, review round 21). No
+        committed body and no other drive in this class uses a fused spelling, so
+        mutating ONLY those two branches (`out="$rest"` -> `out=""`, likewise
+        `fmt`) left the class `11 passed` and the whole file `299 passed`. The
+        fused leg was therefore unpinned: exactly the kind of tidy-up that would
+        delete them — the `-o?*`/`-w?*` arms below them were deleted as dead code
+        for the same reason — would silently restore the false RED this class
+        exists to remove, with the suite green. Deleting the WHOLE `-?*` walk reds
+        six tests; only the fused leg was unguarded.
+        """
+        body = _deploy_step("Host preflight").get("run") or ""
+        spaced_o = '-o "$ROOT_MARKER_FILE"'
+        spaced_w = "-w '%{http_code}'"
+        assert spaced_o in body, (
+            "the witness is void: the committed read no longer spells the output "
+            f"flag as {spaced_o!r}, so this drive rewrites nothing")
+        assert spaced_w in body, (
+            "the witness is void: the committed read no longer spells the "
+            f"write-out flag as {spaced_w!r}, so this drive rewrites nothing")
+        for label, spelling in (
+                ("fused-o", body.replace(spaced_o, '-o"$ROOT_MARKER_FILE"', 1)),
+                ("clustered-so", body.replace(spaced_o, '-so"$ROOT_MARKER_FILE"', 1)),
+                ("fused-w", body.replace(spaced_w, "-w'%{http_code}'", 1))):
+            assert spelling != body, (
+                f"the witness is void: the `{label}` rewrite changed nothing")
+            (tmp_path / label).mkdir()
+            rc, out, env_text, _probes = self._run_step(
+                spelling, self.PREFLIGHT_CONTRACT, tmp_path / label)
+            assert (rc, "TORTISE_HOST_CHECK=1" in env_text) == (0, True), (
+                f"a CORRECT body spelling the read as `{label}` did not take the "
+                f"healthy path (rc={rc}, "
+                f"export={'TORTISE_HOST_CHECK=1' in env_text}) — the stub did not "
+                "parse the value GLUED to the flag, so the marker file or the "
+                f"status was never read: out={out[-400:]!r}")
+
+    def test_the_stub_refuses_the_long_option_spellings_real_curl_rejects(
+        self, tmp_path: Path,
+    ) -> None:
+        """⛔ CURL HAS NO `=`-JOINED LONG OPTION, so accepting one is a FAIL-OPEN.
+
+        curl's manual: "If the option is specified with one or two dashes, there
+        can be no colon or equals character between the option and its
+        parameter." MEASURED on curl 8.5.0, `--max-time=20`, `--write-out=…`,
+        `--output=…` and `--referer=…` each exit 2 with
+        `option …: is unknown` and send NO request.
+
+        ⛔ WHY THIS IS A PIN AND NOT A NIT. A stub that accepted the form graded
+        such a body GREEN: MEASURED before this witness, rewriting BOTH committed
+        gate bodies' `--max-time 20` to `--max-time=20` left the class `9 passed`
+        and the whole file `293 passed`. The same body inside `deploy-pages.yml`
+        fetches NOTHING — `TARGET_CODE` comes back empty, the `!= 200` guard reds
+        the deploy, and nothing pre-merge notices, because that workflow is
+        `on: push branches: [main]` so `verify-legal` never runs on a PR. A
+        spelling the harness accepts and curl aborts is the exact false-PASS this
+        class exists to retire.
+
+        The pair below is the discrimination: the `=`-joined spelling must abort
+        with curl's OWN message and make ZERO requests, while the space-separated
+        spelling — the one every committed body uses — must make exactly one.
+        """
+        url = "https://premiselabs.co/tortoise"
+        for index, (label, spelling) in enumerate((
+                ("--max-time=", "--max-time=20"),
+                ("--write-out=", "--write-out='%{http_code}'"),
+                ("--output=", "--output=/dev/null"),
+                ("--referer=", "--referer='https://x.example/'"),
+        )):
+            case = tmp_path / f"joined-{index}"
+            body = f"code=$(curl -s {spelling} '{url}' || true)\n"
+            rc, out, _env_text, probes = self._run_step(
+                body, self.PREFLIGHT_CONTRACT, case)
+            assert probes == [], (
+                f"`{label}…` is not a curl spelling — curl exits 2 with "
+                "`option …: is unknown` and sends NOTHING — yet the stub "
+                f"SERVED the request ({probes!r}): a body that cannot run in "
+                "production is graded green here (measured: `--max-time=20` in "
+                "both gate bodies left the class and the whole file green)")
+            assert "is unknown" in out, (
+                f"the stub did not refuse `{label}…` the way curl does: "
+                f"out={out[-400:]!r}")
+        # …and the legal spelling is still driven, so the arm above cannot be
+        # satisfied by a stub that refuses everything.
+        spaced = tmp_path / "spaced"
+        rc, out, _env_text, probes = self._run_step(
+            f"code=$(curl -s --max-time 20 --write-out '%{{http_code}}' "
+            f"'{url}' || true)\n",
+            self.PREFLIGHT_CONTRACT, spaced)
+        assert (rc, probes) == (0, [url]), (
+            "the SPACE-separated spelling — the only one curl accepts, and the "
+            "one every committed body uses — was not driven "
+            f"(rc={rc}, probes={probes!r}): out={out[-400:]!r}")
+
+    def test_the_stub_renders_a_write_out_value_without_mangling_it(
+        self, tmp_path: Path,
+    ) -> None:
+        """A substituted value must come back VERBATIM, metacharacters included.
+
+        Curl interprets escapes in the FORMAT only, never in a value it
+        substitutes, so a `redirect_url` carrying `&`, `|` or a backslash must
+        survive untouched. A `sed` replacement re-reads it (`&` splices the
+        match, the delimiter truncates) and `printf %b` re-interprets a backslash
+        — measured: a query string came back as `?a=1%{redirect_url}b=2`, and a
+        location carrying a `\\n` escape came back with a real NEWLINE in it,
+        which reds a body that compares an exact target. Driven against the stub
+        directly, because that is the surface that broke.
+
+        ⛔ THE FIRST THREE SAMPLES ARE ONES `%b` WOULD CHANGE; the last is
+        deliberately NOT, and is kept because it still discriminates the `sed`/`&`
+        re-read, which is a different defect. A location that merely ends in a
+        backslash-`d` escape survives `%b` by accident (an unrecognised escape is
+        emitted verbatim), so an assertion built on that one ALONE could not see
+        the `%b` defect at all. Measured on the escaping-removed stub: a
+        backslash-`n` became a real newline, a backslash-`t` a real tab, a doubled
+        backslash a single one, and the backslash-`d` sample was UNCHANGED.
+        """
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        stub = bin_dir / "curl"
+        stub.write_text(textwrap.dedent(self.CURL_STUB))
+        stub.chmod(0o755)
+        # `&`/`|` are sed's re-read and its delimiter; the rest are the escapes
+        # `%b` WOULD interpret inside a value, plus a doubled backslash, whose
+        # two must not collapse to one. The `\\d` sample is last: it is the one
+        # that survives `%b` either way, kept so the discriminating samples are
+        # visible next to the non-discriminating one.
+        locations = [
+            "https://premiselabs.co/tortoise?a=1&b=2|c\\d\\necho",
+            "https://premiselabs.co/tortoise?a=1&b=2|c\\d\\techo",
+            "https://premiselabs.co/tortoise?a=1&b=2|c\\\\d",
+            "https://premiselabs.co/tortoise?a=1&b=2|c\\d",
+        ]
+        for index, location in enumerate(locations):
+            # ⛔ THE CONTRACT IS FOUND RELATIVE TO THE STUB, NOT VIA AN EXPORTED
+            # VARIABLE (main's rule, merged here): the stub derives
+            # `$here/stub.txt` from `$(dirname "${BASH_SOURCE[0]}")/..`, so a
+            # graded shell cannot see `STUB_FILE`/`PROBE_LOG`/`STUB_DELIVERED` and
+            # cannot branch on them. `bin_dir` is `tmp_path/bin`, so `here` is
+            # `tmp_path` and the contract is rewritten there each round.
+            stub_file = tmp_path / "stub.txt"
+            stub_file.write_text(f"https://x.example/ {301} {location} -\n")
+            # A dict literal, never `dict()` + `.update()`: `update` is one of the
+            # swept SDK names, so an untyped `.update(` receiver raises
+            # `tools/sdk_privatise.py --check`'s residue count and reds
+            # `surface-guard` (the ratchet reds when the count rises). `_run_step`
+            # above builds its own environment the same way, for the same reason.
+            env = {
+                **os.environ,
+                "GITHUB_ENV": str(tmp_path / f"env-{index}.txt"),
+                "RUNNER_TEMP": str(tmp_path),
+            }
+            proc = subprocess.run(
+                [str(stub), "-s", "-o", "/dev/null",
+                 "-w", "%{http_code} %{redirect_url}", "https://x.example/"],
+                capture_output=True, text=True, env=env, timeout=30)
+            assert proc.stdout == f"301 {location}", (
+                "the stub mangled a substituted write-out value — curl returns "
+                "it verbatim, interpreting escapes in the FORMAT only: "
+                f"expected {f'301 {location}'!r}, got {proc.stdout!r}")
+
+        # ⛔ `%%` IS CURL'S OWN ESCAPE FOR A LITERAL `%` (measured against curl
+        # 8.5.0). The ORDER of the substitutions is what gets the second case
+        # right: `%%` must be resolved FIRST, to a placeholder, because a `%` left
+        # in the format is eaten by the `%{…}` substitutions — and `%%{http_code}`
+        # must NOT expand, because curl leaves it as the literal `%{http_code}`.
+        # Resolving `%%` afterwards yields `200%%` and `%200` instead of `200%`
+        # and `%{http_code}`.
+        for written, expected in (
+                ("100%% %{http_code}", "100% 301"),
+                ("%{http_code}%%", "301%"),
+                ("%%{http_code}", "%{http_code}")):
+            # ⛔ THE CONTRACT IS `tmp_path/stub.txt`, the file the stub derives
+            # from its own path — NOT a `percent.txt` handed over as `STUB_FILE`.
+            # This round used to write `percent.txt` and export
+            # `STUB_FILE`/`PROBE_LOG`/`STUB_DELIVERED`, which the stub reads
+            # NOWHERE (see its header: those variables must never be usable, or a
+            # graded shell can branch on being graded). The loop therefore graded
+            # against the `stub.txt` LEFT BEHIND by the previous round's last
+            # sample — measured: rewriting `percent.txt` to an unrequested URL
+            # left this test green, i.e. the declared fixture was a fiction.
+            # A dict literal, never `dict()` + `.update()` — see the reason above.
+            stub_file = tmp_path / "stub.txt"
+            stub_file.write_text("https://x.example/ 301 https://y.example/ -\n")
+            env = {**os.environ}
+            proc = subprocess.run(
+                [str(stub), "-s", "-o", "/dev/null",
+                 "-w", written, "https://x.example/"],
+                capture_output=True, text=True, env=env, timeout=30)
+            assert proc.stdout == expected, (
+                f"the stub rendered `{written}` as {proc.stdout!r}; curl 8.5.0 "
+                f"returns {expected!r} — `%%` is a literal `%` and is resolved "
+                "BEFORE the `%{…}` substitutions, so `%%{http_code}` stays literal")
 
     def test_the_poll_confirms_a_healthy_deploy_and_reds_an_unsatisfiable_one(
         self, tmp_path: Path,
