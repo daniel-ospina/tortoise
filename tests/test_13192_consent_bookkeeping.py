@@ -208,7 +208,8 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
     as a whole. A shape this cannot read raises an ASSERTION naming what it measured, never
     a bare `StopIteration` (#15022 review, P3).
     """
-    starts = [i for i, ln in enumerate(lines) if ln.strip() == _GREEN_ARM_GUARD]
+    starts = [i for i, ln in enumerate(lines)
+              if ln.strip().startswith(_GREEN_ARM_GUARD)]
     assert len(starts) == 1, (
         f"expected exactly ONE `{_GREEN_ARM_GUARD}` guard in the step, found "
         f"{len(starts)} at {starts!r} — with the green arm's gate unrecognisable nothing "
@@ -240,7 +241,14 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
     for i, ln in enumerate(lines):
         if start is None:
             start = i
-        if ln.rstrip().endswith("\\"):
+        # ⛔ A COMMENT ENDS AT THE NEWLINE, SO ITS TRAILING `\` CONTINUES NOTHING
+        # (#15022 review cycle 7, P2 — MEASURED). Buffering on that backslash joined the
+        # NEXT physical line into the comment, so `# … \` + a live substrate call became
+        # ONE logical line starting with `#` — which the comment skip in
+        # `_ledger_resolve_scan` then dropped, making a REAL red-arm resolve invisible: a
+        # false PASS in the pin that exists to see it. `printf '# c \\\necho LIVE\n' |
+        # bash` prints LIVE, which is the whole point.
+        if ln.rstrip().endswith("\\") and not ln.lstrip().startswith("#"):
             buf += ln.rstrip()[:-1] + " "
             continue
         out.append((start, buf + ln))
@@ -2672,7 +2680,7 @@ class TestARedReadingStillFailsLoudly:
         if guard_start < def_first < guard_end:
             hoisted_lines = lines[:def_first] + lines[def_last + 1:]
             guard_at = [i for i, ln in enumerate(hoisted_lines)
-                        if ln.strip() == _GREEN_ARM_GUARD]
+                        if ln.strip().startswith(_GREEN_ARM_GUARD)]
             assert len(guard_at) == 1, (
                 "the crafted hoist could not locate the green arm's guard — the input "
                 "this row grades is not the shape it claims, so a pass would be vacuous")
@@ -2883,33 +2891,39 @@ class TestARedReadingStillFailsLoudly:
             "the crafted inner brace group does not fool the PRE-FIX indent rule — this "
             f"row grades nothing, so it cannot protect the walk. Got: {g1_legacy!r}")
 
-        # (g2) TOO LONG — hoist the definition to the step's TOP and de-indent ONLY the
+        # (g2) TOO LONG — move the definition to the step's TOP, then de-indent ONLY the
         # signature, DOWN TO THE INDENT OF THE FIRST `}` THAT FOLLOWS the definition (the
         # block close the PRE-FIX rule would land on). Deriving that indent from the text
-        # is what keeps the leg discriminating under any uniform re-indent of the step;
-        # a literal column 0 stopped discriminating the moment the step was shifted.
+        # keeps the leg discriminating under any uniform re-indent of the step.
         # Measured pre-fix on the pristine step: a 207-line span ending on `} > "$body"`,
         # after which the pin reddened with "NO ledger-resolve entry point sits inside the
         # green arm" — FALSE about that artifact.
-        # A leg that cannot be constructed is GUARDED, not skipped: a mid-test
-        # `pytest.skip` would disable rows (h1)/(h2)/(f) and read as green.
+        # ⛔ ALWAYS CONSTRUCTIBLE (#15022 review cycle 7, P3 — MEASURED). The previous cut
+        # guarded on `out_ind < sig_ind` and was SILENTLY false on a hoisted, fully
+        # dedented definition (sig_ind == out_ind == 0), so the walk's TOO-LONG direction
+        # went ungraded with no signal. The definition's block is re-indented by +2 first,
+        # which makes the signature strictly deeper than `out_ind` on EVERY artifact.
         sig_ind = len(lines[def_first]) - len(lines[def_first].lstrip())
         out_ind = next((len(lines[j]) - len(lines[j].lstrip())
                         for j in range(def_last + 1, len(lines))
                         if lines[j].lstrip().startswith("}")), None)
-        if out_ind is not None and out_ind < sig_ind:
-            g2_body = list(lines[def_first:def_last + 1])
-            g2_body[0] = " " * out_ind + g2_body[0].lstrip()
-            g2_rest = lines[:def_first] + lines[def_last + 1:]
-            g2_text = "\n".join(g2_body + g2_rest) + "\n"
-            assert g2_text != script, "crafted (g2) produced the original step"
-            g2_lines = g2_text.splitlines()
-            _walk_covers(g2_text, g2_lines, width)
-            g2_legacy = _indent_rule_line_span(g2_lines)
-            assert g2_legacy is not None and g2_legacy[1] > _bash_fn_line_span(
-                g2_lines, "resolve_ledger")[1], (
-                "the crafted de-indented-signature hoist does not fool the PRE-FIX indent "
-                f"rule — this row grades nothing. Got: {g2_legacy!r}")
+        if out_ind is None:
+            out_ind = 0
+        g2_body = [("  " + ln if ln.strip() else ln)
+                   for ln in lines[def_first:def_last + 1]]
+        g2_body[0] = " " * out_ind + g2_body[0].lstrip()
+        g2_rest = lines[:def_first] + lines[def_last + 1:]
+        g2_text = "\n".join(g2_body + g2_rest) + "\n"
+        assert g2_text != script, (
+            f"crafted (g2) produced the original step — the leg cannot be constructed "
+            f"(sig_ind={sig_ind}, out_ind={out_ind})")
+        g2_lines = g2_text.splitlines()
+        _walk_covers(g2_text, g2_lines, width)
+        g2_legacy = _indent_rule_line_span(g2_lines)
+        assert g2_legacy is not None and g2_legacy[1] > _bash_fn_line_span(
+            g2_lines, "resolve_ledger")[1], (
+            "the crafted de-indented-signature hoist does not fool the PRE-FIX indent "
+            f"rule — this row grades nothing. Got: {g2_legacy!r}")
 
         # ---- (h) the two OTHER scan tolerances, graded (#15022 review cycle 5, P3) -----
         # The docstring of this test used to claim both were graded while NEITHER was
@@ -2959,6 +2973,53 @@ class TestARedReadingStillFailsLoudly:
             "a COMMENT naming the helper was counted as a resolve ENTRY POINT — a comment "
             f"resolves nothing, so this is a false BLOCK. Got: {i_outside!r}")
 
+        # ---- (j) but a `\`-continued COMMENT must NOT swallow the next line ------------
+        # bash ends a comment AT THE NEWLINE, so `# … \` followed by a live substrate call
+        # EXECUTES that call (measured: `printf '# c \\\necho LIVE\n' | bash` prints
+        # LIVE). Joining the two physical lines into one logical line made it start with
+        # `#`, and the skip above then dropped a REAL red-arm resolve — a false PASS in the
+        # pin whose entire purpose is to see it (#2140, #13192). This row is the non-vacuity
+        # leg of (i): over-skipping is worse than the false BLOCK (i) closes.
+        cont = ["        # alert-path bookkeeping (kept for the red reading) \\",
+                "        bash .github/scripts/auto-file-issue.sh resolve --title x --why y"]
+        cont_text = "\n".join(lines[:guard_start] + cont + lines[guard_start:]) + "\n"
+        _, j_outside = _ledger_resolve_scan(cont_text)
+        assert any("auto-file-issue.sh resolve" in t for _, t in j_outside), (
+            "a LIVE resolve written under a `\\`-continued COMMENT was swallowed — bash "
+            "ends a comment at the newline, so the next line executes. Over-skipping "
+            f"comments is a false PASS, not a fix. Got: {j_outside!r}")
+
+        # ---- (k) the arm's closing `fi` is matched as a KEYWORD, not a whole line ------
+        # `fi  # end of the green arm` is legal bash and semantics-free, but an exact-line
+        # match reddens it — the same false BLOCK this file closes for the definition's `}`
+        # in row (e). Ungraded until now: reverting the keyword match left `40 passed`.
+        fi_comment = list(lines)
+        fi_comment[guard_end] = fi_comment[guard_end].rstrip() + "  # end of the green arm"
+        assert _green_arm_line_span(fi_comment) == (guard_start, guard_end), (
+            "a trailing COMMENT on the arm's closing `fi` moved the derived arm span — the "
+            f"keyword match is gone: {_green_arm_line_span(fi_comment)} != "
+            f"{(guard_start, guard_end)}")
+        guard_indent = len(lines[guard_start]) - len(lines[guard_start].lstrip())
+        whole_line_fi = next(
+            (j for j in range(guard_start + 1, len(fi_comment))
+             if fi_comment[j].strip() == "fi"
+             and len(fi_comment[j]) - len(fi_comment[j].lstrip()) == guard_indent), None)
+        assert whole_line_fi is None, (
+            "the crafted `fi` comment does not fool the PRE-FIX whole-line rule — this "
+            f"row grades nothing. Got: {whole_line_fi!r}")
+
+        # ---- (l) the GUARD is matched as a keyword too --------------------------------
+        # A comment on the conditional line is semantics-free and this step is dense with
+        # them. An exact-line match reddened it with "found 0 guards" — the third construct
+        # of the same false BLOCK (#15022 review cycle 7, P2).
+        guard_comment = list(lines)
+        guard_comment[guard_start] = (guard_comment[guard_start].rstrip()
+                                      + "  # the GREEN arm")
+        assert _green_arm_line_span(guard_comment) == (guard_start, guard_end), (
+            "a trailing COMMENT on the green arm's guard moved the derived arm span — the "
+            f"keyword match is gone: {_green_arm_line_span(guard_comment)} != "
+            f"{(guard_start, guard_end)}")
+
         # ---- (f) the arms keep using the shared extraction ---------------------------
         # Rows (a)-(e) are BEHAVIOURAL, so they cannot see a revert that inlines the legacy
         # hard-coded span back into an arm while leaving this module's helpers defined and
@@ -2975,29 +3036,33 @@ class TestARedReadingStillFailsLoudly:
         # hard-coded newline-plus-closing-brace span, so assert it is ABSENT; the needle is
         # assembled so this assertion cannot match its own source line.
         own = Path(__file__).read_text()
-        # ⛔ GRADE THE HAZARD IN CODE, NOT AS TEXT (#15022 review cycle 6, P2 — MEASURED).
-        # A text needle is both too wide and too narrow: it matched prose and the
-        # crafted-input test's DELIBERATE in-row evaluation of the PRE-FIX spelling, while
-        # the single-quote and `.find()` respellings of the identical revert each left
-        # `40 passed`. The hazard is a real CALL — `.index("\n  }\n")` — so AST finds it in
-        # code only, and the crafted test's own lines are excluded because it spells the
-        # legacy form ON PURPOSE to prove the input discriminates.
+        # ⛔ GRADE THE HAZARD, KEYED ON THE RECEIVER (#15022 review cycle 7, P2 —
+        # MEASURED). Every earlier cut graded the NEEDLE, and every needle has a hole:
+        # a text search matched prose and the crafted test's deliberate in-row evaluation
+        # while missing the single-quote and `.find()` respellings; an ARGUMENT-shape test
+        # missed `index("\n  " + "}\n")` and `index(_needle)` and accused an unrelated
+        # helper that merely spelled `text.find("}\n")`. The hazard is an ARM extracting
+        # the definition with a hard-coded span, so it is keyed on BOTH facts that make it
+        # an arm — a `test_*` method, and a `.index`/`.find` on the step text
+        # (`script`/`reindented`/`own`). No argument inspection, so concatenation and
+        # variables are caught; helpers are module-level and use `text`, so they are not.
+        # The crafted test is excluded because it spells the legacy form ON PURPOSE.
         import ast as _ast
         crafted_at = own.split(
             "def test_the_red_arm_scan_is_graded_on_crafted_inputs")[0].count("\n") + 1
-        legacy_calls = [
-            node.lineno
-            for node in _ast.walk(_ast.parse(own))
-            if isinstance(node, _ast.Call)
-            and isinstance(node.func, _ast.Attribute)
-            and node.func.attr in {"index", "find"}
-            and node.args
-            and isinstance(node.args[0], _ast.Constant)
-            and isinstance(node.args[0].value, str)
-            and "}" in node.args[0].value
-            and "\n" in node.args[0].value
-            and node.lineno < crafted_at]
+        legacy_calls: list[tuple[int, str]] = []
+        for fn in _ast.walk(_ast.parse(own)):
+            if not isinstance(fn, _ast.FunctionDef) or not fn.name.startswith("test_"):
+                continue
+            for node in _ast.walk(fn):
+                if (isinstance(node, _ast.Call)
+                        and isinstance(node.func, _ast.Attribute)
+                        and node.func.attr in {"index", "find", "rindex", "rfind"}
+                        and isinstance(node.func.value, _ast.Name)
+                        and node.func.value.id in {"script", "reindented"}
+                        and node.lineno < crafted_at):
+                    legacy_calls.append((node.lineno, node.func.attr))
         assert not legacy_calls, (
-            "an arm restates a hard-coded newline-plus-closing-brace span instead of using "
+            "a test arm restates a hard-coded span over the step text instead of using "
             "the shared extraction — that restores false BLOCK #15022 (b) with no "
-            f"behavioural signal. Offending call(s) at line(s) {legacy_calls}")
+            f"behavioural signal. Offending call(s): {legacy_calls}")
