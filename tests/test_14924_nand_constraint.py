@@ -821,7 +821,8 @@ class TestCandidatesAreAnchoredOnIdentity:
         """
         batch = _batch(first, second, entities=(e_first, e_second))
         ents = [{"name": name, "kind": kind}
-                for names, kind in zip((e_first, e_second), kinds) for name in names]
+                for names, kind in zip((e_first, e_second), kinds, strict=True)
+                for name in names]
         verdicts, _stats = triage_pairs(
             nand_candidates(batch, ents, constraints=[CAPACITY]),
             constraints=[CAPACITY])
