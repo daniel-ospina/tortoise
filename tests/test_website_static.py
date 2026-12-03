@@ -30140,11 +30140,28 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     def _strip_trailing_comments(text: str) -> str:
         """Drop shell COMMENTS from a `run:` body, honouring quotes.
 
-        ⛔ WORD-START, LIKE BASH: a `#` that begins a word — preceded by whitespace or the start of
-        the line — opens a comment whatever FOLLOWS it, so `#was sleep 45` is a comment, not a word.
-        Requiring a space after the `#` (the first revision of this normalisation) missed that
-        spelling and counted 45s of a comment as real waiting: measured 570s reported as 855s
-        (#15069 review round 2).
+        ⛔ WORD-START, LIKE BASH: a `#` that begins a word — preceded by the start of the line, by
+        whitespace, or by a word-DELIMITING metacharacter — opens a comment whatever FOLLOWS it, so
+        `#was sleep 45` is a comment, not a word. Requiring a space after the `#` (the first
+        revision of this normalisation) missed that spelling and counted 45s of a comment as real
+        waiting: measured 570s reported as 855s (#15069 review round 2).
+
+        The metacharacters are the ones bash itself delimits a word on, MEASURED with `bash -c`
+        rather than assumed (#15106 review round 5, P3 — the set was `" \\t"` while this docstring
+        claimed bash's rule). `;`, `&`, `|`, `(`, `<` and `>` are comment openers: `echo hi;#x`,
+        `echo hi&#x` print `hi` and exit 0; `echo hi|#x`, `echo hi<#x`, `echo hi>#x` fail with
+        "unexpected end of file"/"unexpected token newline" because the `#` consumed the rest of the
+        line and left the operator dangling; and `echo hi; (#x` runs, so `(#` is a comment.
+
+        ⛔ TWO DELIMITERS ARE DELIBERATELY **ABSENT**, and both were measured, because widening this
+        set past bash's rule is the UNDER-report direction (it deletes a real `sleep` and makes a
+        cap look safer than it is):
+          * `)` — `bash -c 'echo $(echo a)#x'` prints `a#x`, so a `)` from a command substitution
+            does NOT start a comment; the `#` is part of the same word.
+          * `=` — `a=#b` assigns the word `#b` (`bash -c 'a=#b; echo $a'` prints `#b`).
+
+        Omitting a real opener charged `sleep 30;# was sleep 45` as 45s — a false RED, measured
+        570s reported as 855s.
 
         ⛔ AND QUOTE-AWARE, because a `#` inside `'…'`/`"…"` is TEXT: deleting it deletes the rest of
         the line, including a `sleep` and its guard, and UNDER-reports — the one direction this
@@ -30178,7 +30195,7 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
                 elif char in ("'", '"'):
                     quote = char
                     ansi = char == "'" and index > 0 and line[index - 1] == "$"
-                elif char == "#" and (index == 0 or line[index - 1] in " \t"):
+                elif char == "#" and (index == 0 or line[index - 1] in " \t;&|(<>"):
                     cut = index
                     break
                 index += 1
@@ -30374,6 +30391,22 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
         # first revision required one and charged 45s of comment as waiting (measured: 855s).
         assert self._step_wait_seconds(
             loop('[ "$i" -lt 20 ] && sleep 30  #was sleep 45')) == 570
+
+        # …and word-start includes bash's word-DELIMITING metacharacters, measured with `bash -c`:
+        # `echo hi;#x` prints `hi` and exits 0, so `;#` opens a comment (the predecessor set was
+        # `" \t"` and charged the comment's 45s: measured 855s where the shell runs 570s). One row
+        # per delimiter, because a set is only as wide as its narrowest member.
+        for delim in (";", "&", "|", "(", "<", ">"):
+            assert self._step_wait_seconds(
+                loop(f'[ "$i" -lt 20 ] && sleep 30{delim}# was sleep 45')) == 570, delim
+
+        # ⛔ AND `)` / `=` are NOT openers — widening past bash's rule is the UNDER-report
+        # direction. `bash -c 'echo $(echo a)#x'` prints `a#x`, so a `)` closing a command
+        # substitution does not start a comment; if `)` were in the set this line's 45s would
+        # vanish from the census instead of being charged.
+        assert self._step_wait_seconds(loop('echo $(echo a)# sleep 45')) == 900
+        # `a=#b` assigns the word `#b` (`bash -c 'a=#b; echo $a'` prints `#b`).
+        assert self._step_wait_seconds("a=#b sleep 45") == 45
 
         # `-le` holds on the FINAL attempt, so that sleep runs there too: BARE, 20 x 30.
         assert self._step_wait_seconds(loop('[ "$i" -le 20 ] && sleep 30')) == 600
