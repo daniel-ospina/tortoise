@@ -5638,7 +5638,11 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         """The left bound must not be a blanket refusal — `reserved, as the ceiling` grants."""
         demand = "Thirty-five people need access to the Acme licence."
         for ceiling in ("The Acme licence has 30 seats reserved, as the ceiling on headcount.",
-                        "The Acme licence has 30 seats reserved as the ceiling on headcount."):
+                        "The Acme licence has 30 seats reserved as the ceiling on headcount.",
+                        # ⛔ A BRACKETED COMPLEMENT IS THE COMPLEMENT OF THE GRANT (#15045
+                        # review, P2): `(as the ceiling)` states the ceiling, and refusing it
+                        # lost a real `12 > 8` that base recorded.
+                        "The Acme licence has 30 seats reserved (as the ceiling on headcount)."):
             assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
                 f"the exemption stopped working for its own shape: {ceiling!r}")
 
@@ -5705,6 +5709,27 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         "The Acme licence has 8 seats reserved as the ceiling agreed in the master services agreement for the northern region and the southern region and the eastern region, and the vendor's schedule states 250 seats.",
         "The Acme licence has 8 seats reserved as the ceiling agreed by Acme Ltd. does not apply to the pool.",
         "The Acme licence has 8 seats reserved as the ceiling agreed by Acme Inc., which the vendor withdrew.",
+        # ⛔ A CAPITALISED DESIGNATOR IS NOT A SENTENCE START (#15045 review, P1). Narrowing the
+        # stop to "a period followed by an uppercase letter" fixed `Ltd.`/`Inc.` and left the
+        # class open, because a contract exhibit label is an uppercase letter too. All four are
+        # silent on base `de39a8bba55` and wrote `12 > 8` before this row existed.
+        "The Acme licence has 8 seats reserved as the ceiling per Sched. A, which the vendor withdrew.",
+        "The Acme licence has 8 seats reserved as the ceiling per Ex. A, which the vendor withdrew.",
+        "The Acme licence has 8 seats reserved as the ceiling per Sched. A, which does not apply.",
+        "The Acme licence has 8 seats reserved as the ceiling per Sched. A which the vendor withdrew.",
+        # ⛔ A VALUE THE ARMS DO NOT ENUMERATE IS STILL A VALUE (#15045 review, P1). The number
+        # nouns were a closed list, so `a gross` (=144) walked through; `\d` covers Unicode
+        # decimal digits only, so roman numerals and superscripts did too. Each states a ceiling
+        # ABOVE 12, so `12 > 8` is fabricated; all three are silent on base.
+        "The Acme licence has 8 seats reserved as the ceiling agreed at a gross of seats.",
+        "The Acme licence has 8 seats reserved as the ceiling agreed at \u2169\u2169 seats.",
+        "The Acme licence has 8 seats reserved as the ceiling agreed at \u00b2\u2070 seats.",
+        # ⛔ A FINITE PAST-TENSE VERB IS NOT A PARTICIPLE (#15045 review, P1). The `-ed` arm was
+        # open, so a TEMPORAL `as` (`as the ceiling increased with the team` = "while it grew")
+        # granted the exemption and the allocation became a capacity of 8. Silent on base.
+        "The Acme licence has 8 seats reserved as the ceiling increased with the team.",
+        "The Acme licence has 8 seats reserved as the ceiling doubled last year.",
+        "The Acme licence has 8 seats reserved as the ceiling expanded over the period.",
     )
 
     def test_the_value_arms_do_not_fire_on_an_article_or_a_roman_looking_word(self) -> None:

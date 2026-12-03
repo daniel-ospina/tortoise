@@ -573,16 +573,27 @@ _CEILING_POSTMODIFIER = re.compile(
     # a prepositional postmodifier
     r"(?:on|for|of|in|under|per|at|to|by|with|from|across|within|about|over|between"
     r"|during|through|throughout)\b"
-    # …or a reduced relative: a participle. `-ed` is genuinely ambiguous between participle
-    # and past tense, and the postmodifier reading is the commoner one in licensing prose
-    # (`the ceiling agreed in the contract`), so it is admitted — the residual is recorded
-    # in the class docstring rather than guessed.
+    # …or a reduced relative: a PARTICIPLE FROM A CLOSED LIST (#15045 review, P1). `-ed` was
+    # open (`\w+(?:ed|ing)\b`), so it admitted a FINITE PAST-TENSE verb wherever the `as` was
+    # TEMPORAL rather than a complement — measured, `as the ceiling increased with the team` /
+    # `doubled last year` / `expanded over the period` all granted the exemption and wrote
+    # `12 > 8` where base `de39a8bba55` is silent, because from a human's reading the ceiling is
+    # now LARGER than 8. A closed list inverts the default to fail-closed for `-ed`: a
+    # participle this list does not name loses the ceiling (silence) instead of promoting an
+    # allocation. ⚠️ RESIDUAL: a participle outside the list is not read.
     # ⛔ `set` / `put` ARE PARTICIPLES WITH NO `-ed`/`-ing` ENDING (#15045 review round 2,
     # P2). They are among the commonest ways a ceiling is stated as ATTACHED, and leaving
     # them out made *"30 seats reserved as the ceiling set by the contract"* SILENT while its
     # `agreed` / `fixed` siblings fired — so a real `35 > 30` was recorded NOWHERE, measured
     # on this branch at `884cf8fb921`.
-    r"|\w+(?:ed|ing)\b|set\b|put\b"
+    r"|(?:agreed|accepted|set|put|stated|fixed|documented|quoted|written|listed|recorded|described"
+    r"|specified|noted|shown|given|contained|provided|applied|imposed|reserved|allocated"
+    r"|granted|allowed|permitted|required|signed|dated|issued|established|declared|indicated"
+    r"|mentioned|defined|certified|confirmed|approved|authorised|authorized|referenced|cited"
+    r"|enumerated|calculated|determined|derived|assessed|estimated|measured)\b"
+    # …or a PRESENT participle, which is unambiguously a modifier in this position
+    # (`the ceiling growing with the team`), so it stays open.
+    r"|\w+(?:ing)\b"
     # …or an ADJECTIVE postmodifier (`as the ceiling applicable to us`), which the two
     # classes above missed — #15045 review. It is admitted because it names no VALUE: the
     # `_CEILING_CARRIES_A_VALUE` test above refuses any marker whose statement carries one.
@@ -623,16 +634,17 @@ _CEILING_ADJECTIVAL = re.compile(
 #: role and the exemption is refused. This also settles the version-number truncation a
 #: narrower sentence split would have fixed (`as the ceiling for version 2.0 IS separate`,
 #: `as the cap on v2.0 WAS set at 20`) by not depending on the split at all.
-#: ⛔ AND IT MUST NOT DEPEND ON A SENTENCE SPLIT (#15045 re-review, P2). The first cut ran the
-#: value test on the sentence-split tail, so EVERY ABBREVIATION in contract prose — `Acme Inc.`,
-#: `Ltd.`, `per Sched. 2` — truncated the tail BEFORE the digit and the fabrication walked
-#: straight back in:
+#: ⛔ AND IT MUST NOT DEPEND ON AN ABBREVIATION LEXICON (#15045 re-review, P2). The first cut
+#: ran the value test on a tail split at the FIRST `[.!?]`, so EVERY ABBREVIATION in contract
+#: prose — `Acme Inc.`, `Ltd.`, `per Sched. 2` — truncated the tail BEFORE the digit and the
+#: fabrication walked straight back in:
 #:
 #:     "The Acme licence has 8 seats reserved as the ceiling agreed by Acme Inc. at 20."
 #:     -> wrote `12 > 8`, on a sentence that states the ceiling is 20
 #:
-#: The test now reads a bounded window from the marker with NO split at all, which is why the
-#: version/abbreviation class can be closed without a second abbreviation lexicon.
+#: The test now reads the statement bounded by `_SENTENCE_END`, whose stop rule refuses an
+#: abbreviation period and a contract designator (`Sched. A`) structurally — so the
+#: version/abbreviation class is closed without a second abbreviation lexicon.
 #:
 #: ⛔ AND A VALUE IS NOT ALWAYS DIGITS (#15045 re-review, P2): `at a hundred seats`, `agreed at a
 #: score`, `at a dozen seats`, `at XX seats`, `agreed at half the pool` all state a DIFFERENT
@@ -654,21 +666,42 @@ _CEILING_CARRIES_A_VALUE = re.compile(
     r"|\b(?:a|an)\s+(?:hundred|thousand|million|dozen|score|half|quarter|third)\b"
     r"|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|dozen|score"
     r"|hundred|thousand|million|half|quarter|third)\b"
+    # ⛔ A VALUE INTRODUCED BY `at`/`to` IS A VALUE, WHATEVER NOUN IT USES (#15045 review, P1).
+    # The closed number-noun lists above are an enumeration, so an amount named by a word they
+    # do not carry walked straight through: `as the ceiling agreed at a gross of seats` states
+    # 144 and wrote `12 > 8` where base is silent. `at`/`to` are the prepositions that INTRODUCE
+    # a ceiling's amount, so an article after them is a value context regardless of the noun.
+    # ⛔ …and NOT a bare `a|an` arm (that was the P2 over-refusal this cannot repeat): `for a new
+    # team` has no `at`/`to`, so a stated ceiling of 8 is still read.
+    r"|\b(?:at|to)\s+(?:a|an)\b"
     # …or a roman numeral (`at XX seats`). ⛔ CASE-SENSITIVE (#15045 review, P2): read
     # case-insensitively, `[IVXLC]{1,6}` matches ordinary words — `civil` is `cIVIL` over
     # that set — so `as the ceiling agreed for civil works` refused a stated ceiling.
-    r"|(?-i:\b[IVXLCDM]{2,}\b)",
+    r"|(?-i:\b[IVXLCDM]{2,}\b)"
+    # …or a NON-ASCII numeral (#15045 review, P1). `\d` matches Unicode decimal digits only, so
+    # roman numerals (ⅩⅩ), superscripts (²⁰) and circled digits are number characters it does
+    # not see — and each states a value exactly as `20` does. Measured: three rows granted and
+    # wrote `12 > 8` where base is silent.
+    r"|[\u00b2\u00b3\u00b9\u2070-\u2079\u2160-\u2188\u2460-\u24ff\u2776-\u2793]",
     re.IGNORECASE)
-#: ⛔ THE STATEMENT ABOUT THE MARKER ENDS AT A SENTENCE STOP, AND A PERIOD AFTER AN
-#: ABBREVIATION IS NOT ONE (#15045 review, P1). The first cut split on the FIRST `[.!?]`, so
-#: `Acme Ltd. does not apply` / `Acme Inc., which the vendor withdrew` truncated the segment
-#: BEFORE the finite verb and `_CEILING_PREDICATE` — the guard that exists to refuse exactly
-#: that — never saw it. Both rows wrote `12 > 8` at `eb1ed69f571` and are silent on base
-#: `de39a8bba55`. The stop is therefore a `.`/`!`/`?` followed by the END of the text or by
-#: whitespace and an UPPERCASE letter, which is what makes `Ltd. does` continue the sentence
-#: while `as the ceiling. The team is growing` and the OCR spelling
-#: `as the ceiling.The team is growing` both end it. No abbreviation lexicon; one rule.
-_SENTENCE_END = re.compile(r"[.!?](?=\s*[A-Z]|\s*$)")
+#: ⛔ THE STATEMENT ABOUT THE MARKER ENDS AT A SENTENCE STOP, AND NEITHER AN ABBREVIATION
+#: NOR A CAPITALISED DESIGNATOR IS ONE (#15045 review, P1). The first cut split on the FIRST
+#: `[.!?]`, so `Acme Ltd. does not apply` / `Acme Inc., which the vendor withdrew` truncated
+#: the segment BEFORE the finite verb and `_CEILING_PREDICATE` — the guard that exists to
+#: refuse exactly that — never saw it. Narrowing the stop to "followed by an uppercase letter"
+#: fixed those two and left the rest of the class wide open: a contract DESIGNATOR is a
+#: capital letter too, so `per Sched. A, which the vendor withdrew` / `per Ex. A, which does
+#: not apply` still split and still wrote `12 > 8` (four measured rows, all silent on base).
+#:
+#: The stop is therefore a `.`/`!`/`?` followed by the END of the text or by a word that
+#: actually STARTS a sentence — an uppercase letter followed by a lowercase one. That is what
+#: makes `Sched. A,` and `Ltd. does` and `Inc., which` continue the statement, while
+#: `as the ceiling. The team is growing` and the OCR spelling `as the ceiling.The team is
+#: growing` both end it. No abbreviation lexicon, no designator lexicon; one rule.
+#: ⚠️ RESIDUAL, fail-closed: a sentence that begins with an ALL-CAPS acronym (`EU rules apply`)
+#: or a numeral is not detected as a stop, so the statement continues and a ceiling in it may
+#: be refused. Silence, not a wrong answer.
+_SENTENCE_END = re.compile(r"[.!?](?=\s*(?:$|[A-Z][a-z]))")
 
 #: How many words the marker's own phrase may run to before the sentence must resolve.
 #: ⛔ A POSTMODIFIER IS A PHRASE, NOT A CLAUSE (#15045 review, P1). `_CEILING_PREDICATE` is a
@@ -689,10 +722,13 @@ _SENTENCE_END = re.compile(r"[.!?](?=\s*[A-Z]|\s*$)")
 #: read. Silence, not a wrong answer — the module's stated preference.
 _CEILING_TAIL_MAX_TOKENS = 5
 
-#: ⛔ NOTHING BUT WHITESPACE AND COMMAS MAY SIT BETWEEN THE GRANT AND THE MARKER (#15045
-#: review, P1). See `_ceiling_marker_governs` — this is the LEFT bound the first cut lacked,
-#: and it is the same contiguity rule `_PASSIVE_GRANT_AFTER` already states.
-_CEILING_MARKER_ADJACENT = re.compile(r"[\s,]*")
+#: ⛔ NOTHING BUT WHITESPACE, COMMAS AND PARENTHESES MAY SIT BETWEEN THE GRANT AND THE MARKER
+#: (#15045 review, P1). See `_ceiling_marker_governs` — this is the LEFT bound the first cut
+#: lacked, and it is the same contiguity rule `_PASSIVE_GRANT_AFTER` already states.
+#: ⛔ THE PARENTHESES ARE NOT COSMETIC (P2): `8 seats reserved (as the ceiling)` is a real stated
+#: ceiling, and refusing it lost a `12 > 8` that base recorded. A bracketed complement is the
+#: complement of the grant, not "a marker separated by a real phrase".
+_CEILING_MARKER_ADJACENT = re.compile(r"[\s,()]*")
 
 _CEILING_PREDICATE = re.compile(
     r"\b(?:"
@@ -780,11 +816,14 @@ def _ceiling_marker_governs(after: str) -> bool:
     # sentence: it cannot cut a statement short, and a value stated late in its own sentence is
     # still its own value.
     tail = _SENTENCE_END.split(rest, maxsplit=1)[0]
-    # ⛔ AND IT IS ONE UNSLIT WINDOW FOR THE VALUE TEST (#15045 re-review, P2): an abbreviation
-    # (`Acme Inc.`, `Ltd.`, `per Sched. 2`) ends the statement at the wrong place if the value
-    # test splits, which re-opened the fabrication through the spelling contract prose is full
-    # of. `_SENTENCE_END` refuses to treat those periods as stops, so `tail` already carries the
-    # digit past them.
+    # ⛔ THE VALUE TEST READS THAT SAME SENTENCE-BOUNDED TAIL, NOT A CHARACTER WINDOW AND NOT AN
+    # UNSLIT SLICE (#15045 review, P1 — and the earlier comment here claimed "one unsplit
+    # window" while the code read the split product, which is the kind of doc/code divergence
+    # that reads as coverage). An abbreviation (`Acme Inc.`, `Ltd.`, `per Sched. 2`) must not end
+    # the statement early, and it does not: `_SENTENCE_END` refuses to treat those periods — or a
+    # contract designator like `Sched. A` — as stops, so `tail` already carries the digit and the
+    # predicate past them. A value stated late in its OWN sentence is therefore visible, and a
+    # value in a LATER sentence is not, which is the correct cut in both directions.
     if _CEILING_CARRIES_A_VALUE.search(tail):
         # The marker is being given its OWN value here, so it is not describing the figure.
         return False
