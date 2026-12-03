@@ -5424,7 +5424,7 @@ class TestALookbehindMayRefuseAnInteriorButNotAPunctuationNeighbour:
                           "Sales takes 99.9% of the advertising budget.") is not None
 
     def test_a_trailing_stop_run_is_not_a_decimal_point(self) -> None:
-        """#15045 re-review, P1 — the SAME wrong-number class, one character to the left.
+        r"""#15045 re-review, P1 — the SAME wrong-number class, one character to the left.
 
         The leading-dot arm guarded only the LEFT-INTERIOR case (`\d[.,]`), so the LAST dot
         of a stop run was read as a decimal point and the share was typed ten times too
