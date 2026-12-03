@@ -737,7 +737,7 @@ def test_a_fan_in_page_can_never_hand_two_rows_the_same_order_key():
     next test, and the relabel's OWN effect by the unit pin after it.)
     """
     n = 200
-    for hub_at in (n // 2, n - 1):
+    for hub_at, label in ((n // 2, "mid-page"), (n - 1, "as the list tail")):
         rows = [r for r in _page(n, shape="fan_in") if r["id"] != "pt_hub"]
         rows.insert(hub_at, _row("pt_hub", 1.0))
         assert next(i for i, r in enumerate(rows) if r["id"] == "pt_hub") == hub_at
@@ -745,7 +745,7 @@ def test_a_fan_in_page_can_never_hand_two_rows_the_same_order_key():
         seen: list[list[int]] = []
         entered: list[int] = []
         at_tail: list[int] = []
-        ranking._tag_between = _tag_between_spy(real, seen, entered, at_tail, hub_at)
+        ranking._tag_between = _tag_between_spy(real, seen, entered, at_tail, label)
         try:
             out = ranking._superseded_below_successor([dict(r) for r in rows])
         finally:
