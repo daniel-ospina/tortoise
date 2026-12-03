@@ -3319,6 +3319,31 @@ def _deploy_preflight_marker() -> str:
     return match.group(2)
 
 
+def _poll_echo_lines(body: str) -> list[str]:
+    """The `echo` lines of a step body, keyed on the COMMAND, not on its spacing.
+
+    `str.strip()` removes only LEADING whitespace, so the naive
+    `line.strip().startswith('echo "')` key MISSES `echo  "…"` (two spaces).
+    For a CLOSED-SET pin that miss is a false PASS: the set reports itself closed
+    while a second concluding line prints (#15046 review round 9, measured — an
+    appended `echo  "generation live but this commit is not yet served"` left the
+    poll's echo set at `11 passed`, and the same line with ONE space red it).
+    Normalising the key is what makes "the set is CLOSED" a property of the step
+    rather than of a spelling nobody happens to use today.
+
+    The line is returned RAW (stripped), so a deliberately re-spaced line is still
+    captured and therefore still has to be declared in the pinned set — the fix
+    removes the blind spot, not the discipline.
+
+    Out of scope, declared rather than overlooked: a `printf` line is a different
+    construct and is not enumerated here; no step in this workflow uses one.
+    """
+    return [
+        line.strip() for line in body.splitlines()
+        if " ".join(line.split()).startswith('echo "')
+    ]
+
+
 def _deploy_preflight_body() -> str:
     """The `verify-legal` host-preflight step's source, verbatim.
 
@@ -5006,8 +5031,7 @@ class TestProductRootMarkerContract:
         # $SHA_STATE"` below the progress line left `pytest -k poll` at 6 passed.
         # Enumerating the set is what makes "only observed state is printed" a
         # property of the STEP rather than of the lines someone remembered to pin.
-        echoes = [ln.strip() for ln in poll_code.splitlines()
-                  if ln.strip().startswith('echo "')]
+        echoes = _poll_echo_lines(poll_code)
         assert sorted(echoes) == sorted([
             'echo "::warning::company hop live, but the tortoise host answered '
             "'$T' (expected '301 https://premiselabs.co/privacy'; stale DNS?) — "
@@ -5043,7 +5067,6 @@ class TestProductRootMarkerContract:
             "the poll's retry tail labels `$D` (an HTTP status) as `deploy-sha` — "
             "an operator grepping the run for the deploy sha then gets "
             "`deploy-sha:'503'` (review round 7, measured). Name it for what it is.")
-
 
         # ── The DEPLOY side, and the ORDER that makes it a guard ──────────────
         deploy_run = str(
@@ -5115,6 +5138,39 @@ class TestProductRootMarkerContract:
             "must be the same expression the poll compares against, and an "
             "empty sha must fail the deploy rather than upload an unassertable "
             "document")
+
+    def test_the_echo_set_key_cannot_be_evaded_by_reformatting(self) -> None:
+        """The closed set's KEY is a command, not a spelling (#15046 round 9).
+
+        The set equality above is only as closed as its key. Measured on the
+        shipped step: appending `echo  "… not yet served"` with TWO spaces left
+        the pin at `11 passed`, because `strip()` removes leading whitespace only
+        and the prefix test then misses the line — a second concluding `echo`
+        printing exactly the defect round 7 closed. One space red it, which is why
+        the gap was invisible: the pin worked for the spelling it was written
+        against. This pins the KEY itself, so a future simplification back to
+        `ln.strip().startswith('echo "')` reds here instead of silently reopening
+        the hole.
+        """
+        body = "\n".join([
+            'echo "one space"',
+            'echo  "two spaces"',
+            '\techo   "tab then three"',
+            '# echo "commented out"',
+            'printf "different construct\\n"',
+        ])
+        assert _poll_echo_lines(body) == [
+            'echo "one space"',
+            'echo  "two spaces"',
+            'echo   "tab then three"',  # `strip()` drops the tab, not the spacing
+        ], (
+            "the poll's `echo`-set key is whitespace-sensitive again — "
+            "`echo  \"…\"` (two spaces) is invisible to a prefix test on "
+            "`line.strip()`, and a CLOSED-SET pin that misses a line reports the "
+            "set as closed while a second concluding line prints (#15046 round 9, "
+            "measured: that line stayed at 11 passed)."
+        )
+
 
     def test_no_guarded_operand_can_be_forced_by_an_inserted_line(self):
         """Every guarded operand is what its PROBE wrote — not what a line forced.
