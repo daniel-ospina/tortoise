@@ -15768,6 +15768,14 @@ _HERO_VIDEO_ID_RE = re.compile(r"#video(?![\w-])")
 #: green. The lookbehind keeps `.video` (the component's CLASS) out.
 _HERO_VIDEO_TYPE_RE = re.compile(r"(?<![\w.#-])video(?![\w-])")
 
+#: The FOUR legacy one-colon pseudo-elements CSS still accepts (`::before` and
+#: `:before` are the same thing). A rule whose subject ends in one styles a
+#: GENERATED box, not the element, so `object-fit` on it is inert — measured
+#: GREEN for `#video:fullscreen:before` before this existed (#15049 review
+#: cycle 6, finding 3).
+_LEGACY_PSEUDO_ELEMENT_RE = re.compile(
+    r":(?:before|after|first-line|first-letter)(?![\w-])", re.IGNORECASE)
+
 
 def _selector_subject(selector: str) -> str:
     """The RIGHTMOST compound of `selector` — the element the rule styles.
@@ -15814,6 +15822,15 @@ def _targets_hero_video(selector: str) -> bool:
     subject = _selector_subject(selector)
     if "::" in subject:
         return False                       # a pseudo-element, not the element
+    # ⛔ THE LEGACY ONE-COLON PSEUDO-ELEMENTS ARE PSEUDO-ELEMENTS TOO (#15049
+    # review cycle 6, finding 3, measured). The `::` test caught only the
+    # double-colon spelling, so `#video:fullscreen:before { object-fit:
+    # contain }` was credited — a browser parses it, `object-fit` is INERT on
+    # `::before`, the video still centre-crops, and every row passed.
+    # `:before`/`:after`/`:first-line`/`:first-letter` are the four legacy
+    # one-colon spellings CSS still accepts, so they are rejected here too.
+    if _LEGACY_PSEUDO_ELEMENT_RE.search(subject):
+        return False
     subject = _fn_args_blanked(subject, _HAS_FN_RE)
     return bool(_HERO_VIDEO_ID_RE.search(subject)
                 or _HERO_VIDEO_TYPE_RE.search(subject))
@@ -15921,6 +15938,7 @@ def _fullscreen_specificity(selector: str) -> tuple[int, int, int] | None:
 
 
 def _fullscreen_rule_members(text: str, pseudo: str,
+                             include_merged: bool = False,
                              ) -> list[tuple[int, tuple[int, int, int], str, str | None]]:
     """`(rule index, specificity, body, blocked_by)` for every rule an engine
     knowing ONLY `pseudo` can apply.
@@ -15994,14 +16012,27 @@ def _fullscreen_rule_members(text: str, pseudo: str,
         candidates = naming + inert
         if not candidates:
             continue
-        parseable = [_forgiving_selectors_blanked(m).lower() for m in members]
-        if any(
-            other.lower() in part
-            for other in FULLSCREEN_PSEUDO_CLASSES
-            if other.lower() != pseudo.lower()
-            for part in parseable
-        ):
-            continue
+        # ⛔ THE MERGED-PRELUDE FILTER ANSWERS "COVERAGE", NOT "WHO WINS"
+        # (#15049 review cycle 6, finding 1, measured). A prelude naming BOTH
+        # spellings is unparseable to an engine that knows only ONE of them, so
+        # it is not coverage for either — `combined` alone must read `{}`.
+        # But it is NOT dead everywhere: `:-webkit-full-screen` is an ALIAS of
+        # `:fullscreen` in Blink and WebKit (MDN *Webkit extensions*; BCD lists
+        # it as Chrome's alternative name), so a dual-spelling engine DOES apply
+        # it and, being later, WINS. Excluding it from the ranking made the
+        # guard read `contain` off the shipped pair while Chromium painted the
+        # later merged `cover` — the 64.8%-height crop, every row green, for the
+        # exact prelude shape this PR's own F1 says not to write. Callers that
+        # want the VALUE a real browser shows pass `include_merged=True`.
+        if not include_merged:
+            parseable = [_forgiving_selectors_blanked(m).lower() for m in members]
+            if any(
+                other.lower() in part
+                for other in FULLSCREEN_PSEUDO_CLASSES
+                if other.lower() != pseudo.lower()
+                for part in parseable
+            ):
+                continue
         specificity = max(
             (_fullscreen_specificity(member) or _MOST_SPECIFIC)
             for member in candidates)
@@ -16026,7 +16057,7 @@ def _last_decl_index(body: str, prop: str) -> int | None:
 
 
 def _winning_fullscreen_decl_ranked(
-        text: str, pseudo: str, prop: str,
+        text: str, pseudo: str, prop: str, include_merged: bool = False,
 ) -> tuple[tuple[int, tuple[int, int, int], int], str, str | None] | None:
     """`(rank, value, blocked_by)` for the winning `prop`, `!important` stripped.
 
@@ -16040,7 +16071,7 @@ def _winning_fullscreen_decl_ranked(
         tuple[tuple[int, tuple[int, int, int], int, int], str, str | None] | None
     ) = None
     for index, specificity, body, blocked_by in _fullscreen_rule_members(
-            text, pseudo):
+            text, pseudo, include_merged=include_merged):
         raw = _effective_decl(body, prop)
         if raw is None:
             continue
@@ -16060,6 +16091,7 @@ def _winning_fullscreen_decl_ranked(
 
 
 def _winning_fullscreen_decl(text: str, pseudo: str, prop: str,
+                            include_merged: bool = False,
                             ) -> tuple[str, str | None] | None:
     """The declaration of `prop` an engine knowing ONLY `pseudo` will apply.
 
@@ -16086,8 +16118,18 @@ def _winning_fullscreen_decl(text: str, pseudo: str, prop: str,
     is REPORTED (`blocked_by`) rather than resolved — the caller asserts it is
     base scope, because the crop is not viewport- or support-conditional.
     """
-    winner = _winning_fullscreen_decl_ranked(text, pseudo, prop)
+    winner = _winning_fullscreen_decl_ranked(
+        text, pseudo, prop, include_merged=include_merged)
     return None if winner is None else (winner[1], winner[2])
+
+
+#: Anything that makes a `background` shorthand paint an IMAGE over the box
+#: (`url(…)`, any gradient, `image-set()`). Such a value may still carry a black
+#: colour token, but the bars are the image, not the colour (#15049 review
+#: cycle 6, finding 5).
+_BACKGROUND_IMAGE_RE = re.compile(
+    r"\burl\(|\bimage-set\(|(?:repeating-)?(?:linear|radial|conic)-gradient\(",
+    re.IGNORECASE)
 
 
 def _is_black_colour(value: str | None) -> bool:
@@ -16115,6 +16157,13 @@ def _is_black_colour(value: str | None) -> bool:
     let the page behind through, so they stay rejected.
     """
     if not value:
+        return False
+    # ⛔ AN IMAGE IS NOT A FLAT BAR (#15049 review cycle 6, finding 5, measured).
+    # A `background` shorthand carrying `url(…)` or a gradient paints that image
+    # across the element box, and with `contain` the footage is inset — so the
+    # pillar bars are exactly where the image shows. Matching the colour token
+    # inside such a value certified bars that are a texture, not the letterbox.
+    if _BACKGROUND_IMAGE_RE.search(value):
         return False
     return bool(re.search(
         # hex: 3/4/6/8 digits, the alpha digits opaque only
@@ -16148,7 +16197,8 @@ _COLOUR_TOKEN_RE = re.compile(
 
 
 def _winning_fullscreen_bar_colour(
-        text: str, pseudo: str) -> tuple[str, str | None] | None:
+        text: str, pseudo: str, include_merged: bool = True,
+) -> tuple[str, str | None] | None:
     """The letterbox bar's colour for an engine knowing ONLY `pseudo`.
 
     `background` and `background-color` are RANKED AGAINST EACH OTHER, not tried
@@ -16170,7 +16220,8 @@ def _winning_fullscreen_bar_colour(
     """
     winner: tuple[tuple[int, tuple[int, int, int], int], str, str | None] | None = None
     for prop in ("background", "background-color"):
-        found = _winning_fullscreen_decl_ranked(text, pseudo, prop)
+        found = _winning_fullscreen_decl_ranked(
+            text, pseudo, prop, include_merged=include_merged)
         if found is None:
             continue
         rank, value, blocked_by = found
@@ -16205,14 +16256,37 @@ def _hero_video_inline_object_fit(html: str) -> str | None:
     must strip markup comments, because a rule quoted in prose is genuine
     dead text that any scanner reads as live.
     """
-    tag = _VIDEO_TAG_RE.search(_css_blanked(html))
+    tag = _hero_video_tag(html)
     if tag is None:
         return None
-    for attribute in _inline_style_attributes(tag.group(0)):
+    for attribute in _inline_style_attributes(tag):
         declarations = attribute.partition("=")[2].strip().strip("\"'")
         value = _effective_decl(declarations, "object-fit")
         if value is not None:
             return value.strip()
+    return None
+
+
+def _hero_video_tag(html: str) -> str | None:
+    """The ONE `<video>` tag that carries `id="video"`, or `None`.
+
+    ⛔ THE SUBJECT MUST BE BOUND TO THE DOM (#15049 review cycle 6, finding 2,
+    measured). Every other reader in this class asks the STYLESHEET a question —
+    "does a rule reach `#video`?" — and none of them checks that the page still
+    HAS `<video id="video">`. Renaming the tag to `id="hero"` therefore left all
+    four rows green while `#video:fullscreen` matched nothing, the inline
+    `.video .frame video { cover }` applied, and the crop was live: the row's own
+    declared subject ("if the hero video's declaration block moved or was
+    renamed, this gate's subject is gone") was only half checked.
+
+    `_hero_video_inline_object_fit` had the mirror-image defect: it took the
+    FIRST `<video>` in the document, so a second one above the hero shadowed the
+    real tag and its `style=` attribute was read off the wrong element.
+    """
+    for match in re.finditer(r"<video\b[^>]*>", _css_blanked(html),
+                             re.IGNORECASE):
+        if re.search(r"\bid\s*=\s*[\"']?video[\"']?(?![\w-])", match.group(0)):
+            return html[match.start():match.end()]
     return None
 
 
@@ -16304,9 +16378,24 @@ def _fullscreen_object_fit_declarations(text: str) -> dict[str, tuple[str, str |
     """
     found: dict[str, tuple[str, str | None]] = {}
     for pseudo in FULLSCREEN_PSEUDO_CLASSES:
-        winner = _winning_fullscreen_decl(text, pseudo, "object-fit")
-        if winner is not None:
-            found[pseudo] = winner
+        # Two questions, and they must stay apart (#15049 review cycle 6,
+        # finding 1, measured).
+        #
+        # COVERAGE — is there a rule an engine that knows ONLY this spelling
+        # will apply? A prelude naming both spellings fails this, which is why
+        # the merged form alone reports `{}`.
+        coverage = _winning_fullscreen_decl_ranked(text, pseudo, "object-fit")
+        if coverage is None:
+            continue
+        # VALUE — what a real browser actually paints. A dual-spelling engine
+        # (Blink/WebKit, where `:-webkit-full-screen` is an alias) DOES apply
+        # the merged prelude, so it has to compete in the cascade; reporting
+        # `contain` off the shipped pair while Chromium paints a later merged
+        # `cover` is the false PASS this split closes.
+        resolved = _winning_fullscreen_decl_ranked(
+            text, pseudo, "object-fit", include_merged=True)
+        _rank, value, blocked_by = resolved or coverage
+        found[pseudo] = (value, blocked_by)
     return found
 
 
@@ -16462,8 +16551,7 @@ class TestHeroVideoFullscreenLetterboxes:
         # these leaves the bars exactly as black as the shipped `#000`.
         for spelling in ("#000", "#000000", "#000f", "#000000ff", "black",
                          "rgb(0 0 0)", "rgb(0, 0, 0)", "rgb(0% 0% 0%)",
-                         "rgba(0 0 0 / 1)", "hsl(0 0% 0%)",
-                         "#000 url(v.mp4) no-repeat"):
+                         "rgba(0 0 0 / 1)", "hsl(0 0% 0%)"):
             assert _is_black_colour(spelling), (
                 f"`{spelling}` sets a black bar and was graded as not-black — "
                 "grading the literal `#000` false-REDs a correct page.")
@@ -16480,6 +16568,21 @@ class TestHeroVideoFullscreenLetterboxes:
             assert _is_black_colour(modern), (
                 f"`{modern}` is opaque black and was graded as not-black.")
 
+        # ⛔ ...BUT A BLACK *AND AN IMAGE* IS NOT A BLACK BAR (#15049 review
+        # cycle 6, finding 5, measured). A `background` shorthand carrying a
+        # `background-image` paints that image across the element box; with
+        # `contain` the footage is inset, so the pillar bars are exactly where
+        # the image shows. This row used to bless `#000 url(…)` as black, which
+        # green-lights bar bars that are a texture rather than the letterbox.
+        for imaged in ("#000 url(v.mp4) no-repeat",
+                       "#000 linear-gradient(red, blue)",
+                       "url(v.mp4) #000"):
+            assert not _is_black_colour(imaged), (
+                f"`{imaged}` was graded a flat black bar. The shorthand paints "
+                "an IMAGE over the element box, and with `contain` the pillar "
+                "bars are exactly where that image shows — so the letterbox is "
+                "whatever the image is, not `#000` (#15049 review cycle 6, "
+                "finding 5).")
         # Semi-transparent black is NOT an opaque bar — the page behind shows
         # through — and a near-miss token is how the smudge slips back in.
         for not_black in ("#00000080", "#0008", "blacklist", "#fff",
@@ -16514,9 +16617,20 @@ class TestHeroVideoFullscreenLetterboxes:
           ASCII case-insensitive) and was read as base scope by the lowercase
           scan the other rows use.
 
-        The four GREEN rows at the end are as load-bearing as the reds: a guard
-        that rejects `video:fullscreen` or the documented `:is()` form is a
-        guard a maintainer deletes, and both are correct CSS.
+        The GREEN rows at the end are as load-bearing as the reds: a guard that
+        rejects the documented `:is()` form, `.video .frame video:fullscreen`,
+        `contain !important` or the equivalent black spellings is a guard a
+        maintainer deletes, and each of those is correct CSS.
+
+        ⛔ `video:fullscreen` IS NOT ONE OF THEM — it is a RED CONTROL, and the
+        distinction is measured (#15049 review cycle 6, finding 4). This
+        docstring used to list the bare type selector among the correct forms
+        a guard must not reject, while the row below asserts it resolves to
+        `cover`. Both cannot be true: `video:fullscreen` is `(0,1,1)` and the
+        inline `.video .frame video { object-fit: cover }` is `(0,2,1)`, so a
+        browser keeps `cover` and the crop is live — the "fix" reads as present
+        and changes nothing. `.video .frame video:fullscreen` `(0,3,1)` is the
+        type-selector spelling that actually wins, and it stays green.
         """
         split = ("#video:fullscreen { object-fit: contain; background: #000 }\n"
                  "#video:-webkit-full-screen "
@@ -16736,6 +16850,18 @@ class TestHeroVideoFullscreenLetterboxes:
         for page in HERO_VIDEO_PAGES:
             name = _relative(page)
             css = page.read_text(encoding="utf-8")
+            # ⛔ BIND THE SUBJECT TO THE DOM (#15049 review cycle 6, finding 2,
+            # measured). Everything above asks the STYLESHEET whether a rule
+            # reaches `#video`; none of it checked that the page still HAS
+            # `<video id="video">`. Renaming the tag left all four rows green
+            # while `#video:fullscreen` matched nothing, the inline `cover`
+            # applied, and the crop was live.
+            assert _hero_video_tag(css) is not None, (
+                f"{name} has no `<video id=\"video\">` tag. Every rule this "
+                "gate reads is keyed on that id, so without the tag the "
+                "fullscreen override matches nothing and the 9/16 clip keeps "
+                "the inline `cover` — centre-cropped on a landscape screen, "
+                "with every other row still green.")
             found = _fullscreen_object_fit_declarations(css)
             missing = [p for p in FULLSCREEN_PSEUDO_CLASSES if p not in found]
             assert not missing, (
