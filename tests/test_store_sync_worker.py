@@ -1061,10 +1061,13 @@ def test_the_pass_AFTER_a_crash_cannot_erase_it(tmp_path):
     Silence is not evidence of health: a pass that attempted NOTHING may not clear
     a standing failure.
 
-    MUTATION THAT REDS THIS: delete the `filed` guard before the write in
-    `write_sweep_status` → the second call overwrites the failure. Suppressing the
-    WRITE instead of carrying the verdict also reds it, on the `at` assertion: the
-    record must keep advancing while it holds a red.
+    MUTATION THAT REDS THIS: drop `+ int(spool_half.get("held_by_backoff") or 0)`
+    from the `waiting` sum → the second call overwrites the failure (measured; this
+    row's second pass is `filed=0, attempted=0, held_by_backoff=1`, so the `filed`
+    term is a no-op HERE and deleting it does NOT red this row — the `filed` term is
+    pinned by `test_a_pass_that_FILED_clears_a_red_even_while_others_wait`).
+    Suppressing the WRITE instead of carrying the verdict also reds it, on the `at`
+    assertion: the record must keep advancing while it holds a red.
     """
     from tortoise.store_sync import write_sweep_status
 
@@ -1108,8 +1111,10 @@ def test_an_EMPTY_spool_clears_a_held_verdict(tmp_path):
     exactly the box that has been repaired and has no work left: the false-BLOCK
     direction. The hold therefore requires WORK STILL WAITING.
 
-    MUTATION THAT REDS THIS: drop the `waiting > 0` condition → the empty-spool
-    sweep keeps the old red.
+    MUTATION THAT REDS THIS: key the hold on `filed == 0` ALONE — `if no_evidence or
+    waiting > 0:` → `if True:` → the empty-spool sweep keeps the old red (measured;
+    dropping only the `waiting > 0` term does NOT red it, because an empty-spool pass
+    has `no_evidence == False` and the hold would not fire either way).
     """
     from tortoise.store_sync import write_sweep_status
 
@@ -1199,7 +1204,8 @@ def test_a_TERMINAL_only_spool_clears_the_hold(tmp_path):
     box keeps them), which makes it permanent in exactly the way `terminal` is —
     measured below by `test_a_SPOOL_of_already_filed_entries_clears_the_hold`.
     `deferred` is deliberately NOT in that class: it is waiting work and it IS in
-    the `waiting` sum (`store_sync.py:1046`) — an outage defers every POST without
+    the `waiting` sum of `write_sweep_status` (the `waiting = (` expression) — an
+    outage defers every POST without
     raising (#15053), so counting it is what keeps the crash verdict alive there.
 
     MUTATION THAT REDS THIS: put `"terminal"` back into the `waiting` tuple → the
@@ -1241,8 +1247,8 @@ def test_a_SPOOL_of_already_filed_entries_clears_the_hold(tmp_path):
     second write keeps the old red.
 
     ⛔ AND THE PRIOR RECORD MUST BE `entry_failed`, or the row is VACUOUS: the hold
-    is gated on the prior reason being a spool token (`_SPOOL_HOLD_REASONS`,
-    `store_sync.py:628`) BEFORE `waiting` is consulted, so a `node_unavailable` prior
+    is gated on the prior reason being a spool token (the `_SPOOL_HOLD_REASONS`
+    constant in `store_sync.py`) BEFORE `waiting` is consulted, so a `node_unavailable` prior
     cannot hold whatever `waiting` says and the `skipped` mutant would stay GREEN
     (measured, review round 3). The log-half case this row used to carry has its own
     row (`test_a_LOG_half_reason_is_not_carried_forward`).
