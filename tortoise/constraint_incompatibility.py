@@ -758,7 +758,22 @@ def _statement_prefix(text: str) -> str:
 #:
 #: Growing the verb list is the failure mode this module's own docstrings name, so EXTENT is the
 #: structural test instead: a marker still naming words five tokens on is introducing a clause
-#: about something else, and that is true whatever verb the clause happens to use.
+#: about something else, whatever verb that clause uses.
+#: ⛔ AND THAT IS A BOUND, NOT A PROOF — AN EARLIER CUT OF THIS COMMENT OVERSTATED IT (#15045
+#: re-review, P1). A clause that RESOLVES INSIDE the five-token budget is never seen by the extent
+#: bound, and if its finite verb is also outside the closed `_CEILING_PREDICATE` list, the
+#: exemption is granted. Measured on `3e9d3e1ef4b`, all SILENT on base `de39a8bba55`, all minting
+#: `12 > 8` (8 + 12 = 20 <= 20):
+#: `as the ceiling on headcount varies.` · `… for contractors varies by site.` · `… per the
+#: contract differs.` · `… on headcount needs approval.` · `… for contractors includes the pool.`
+#: ⛔ NOT CLOSED HERE, AND THE REASON IS RECORDED RATHER THAN HIDDEN. Every such row is
+#: UNGRAMMATICAL as a continuation of `as the ceiling` — a finite verb cannot directly follow a
+#: noun phrase there — so real English always supplies a relative pronoun (`which varies`), a
+#: conjunction (`and … varies`), a comma or a semicolon, and each of those IS refused. Closing the
+#: last hole needs part-of-speech tagging to know where the noun phrase ENDS; a shape rule
+#: (`\w+s`) was tried and refused a pinned real ceiling (`agreed for civil works`). The rows are
+#: pinned as `xfail(strict=True)` in `tests/test_14924_nand_constraint.py` so the gap stays
+#: VISIBLE and a real fix fails the pin — it is not asserted away in prose.
 #: ⚠️ RESIDUAL, fail-closed: a legitimate postmodifier longer than five tokens
 #: (`as the ceiling on the total number of named users`) is refused and that ceiling is not
 #: read. Silence, not a wrong answer — the module's stated preference.

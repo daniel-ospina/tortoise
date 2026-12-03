@@ -6079,3 +6079,39 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         dot = extract_quantities("Between .5% and 2% of the budget.")
         zero = extract_quantities("Between 0.5% and 2% of the budget.")
         assert [(q.value, q.unit) for q in dot] == [(q.value, q.unit) for q in zero]
+
+    #: ⛔ A KNOWN FAIL-OPEN, PINNED AS `xfail` RATHER THAN ASSERTED AWAY (#15045 re-review, P1).
+    #:
+    #: `_CEILING_TAIL_MAX_TOKENS` is a BOUND and `_CEILING_PREDICATE` is a CLOSED verb list, and a
+    #: clause that RESOLVES INSIDE the five-token budget with a verb outside the list is seen by
+    #: NEITHER. All five rows below are SILENT on base `de39a8bba55` and MINT `12 > 8` on this
+    #: branch (8 + 12 = 20 <= 20), so they are a regression of the class this change exists to
+    #: close — and they are pinned so the gap cannot quietly become permanent.
+    #:
+    #: ⛔ CLOSING IT NEEDS PART-OF-SPEECH TAGGING. The rows are UNGRAMMATICAL as a continuation of
+    #: `as the ceiling`: a finite verb cannot directly follow a noun phrase there, so real English
+    #: always supplies a relative pronoun (`which varies`), a conjunction (`and … varies`), a comma
+    #: or a semicolon — each of which IS refused. Distinguishing `on headcount varies` (verb) from
+    #: `for the northern region` (prepositional phrase) requires knowing where the noun phrase
+    #: ends, which this module has no tagger for. A shape rule (`\w+s`) was tried and REFUSED a
+    #: pinned real ceiling (`agreed for civil works`), which is the measured reason it is not the
+    #: fix. `xfail(strict=True)` means a real fix FAILS this pin and must delete it.
+    @pytest.mark.xfail(
+        strict=True,
+        reason="known fail-open: a clause resolving inside the 5-token extent budget whose verb "
+               "is outside _CEILING_PREDICATE; closing it needs POS tagging "
+               "(see the _CEILING_TAIL_MAX_TOKENS docstring)",
+    )
+    def test_a_clause_that_resolves_inside_the_extent_budget_is_a_known_gap(self) -> None:
+        demand = "Twelve people need access to the Acme licence."
+        gap = (
+            "The Acme licence has 8 seats reserved as the ceiling on headcount varies.",
+            "The Acme licence has 8 seats reserved as the ceiling for contractors varies by site.",
+            "The Acme licence has 8 seats reserved as the ceiling per the contract differs.",
+            "The Acme licence has 8 seats reserved as the ceiling on headcount needs approval.",
+            "The Acme licence has 8 seats reserved as the ceiling for contractors includes the pool.",
+        )
+        for ceiling in gap:
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                f"a clause resolving inside the extent budget was read as a postmodifier: "
+                f"{ceiling!r}")
