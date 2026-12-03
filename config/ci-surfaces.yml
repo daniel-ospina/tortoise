@@ -122,6 +122,10 @@ version: 1
 # `ceil(792.6/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
 # (1620 / 792.6 = 2.0439) on every one of the twelve shards, so the two agree by construction
+# packs ten shards at 792.4 s (a, b, d, f, g, h, i, j, k, l) and two at 792.5 s (c, e), so
+# `ceil(792.5/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
+# (1620 / 792.5 = 2.0442) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
@@ -3557,7 +3561,28 @@ surfaces:
   - test_13192_consent_bookkeeping.py
   - test_13094_graphevent_record_home.py
   - test_13989_projection_eviction.py
+  # #13989: the ARMED-vs-NOT measurement's pins. `core` for the same reason as
+  # `test_13989_projection_eviction.py` beside it: every subject it reads
+  # (`tortoise/projection_eviction.py`, `read_ledger`, `usage_signal`,
+  # `graph_storage`, `projection.FalkorProjection`) is a `core`-selecting path, so
+  # a diff that can make one of the four pinned facts untrue selects `core`.
+  # It pins the UNIT BRIDGE (`shed_target_mb`'s refusal case — the production
+  # shape #13989 measured: 48 MB excess against a 23 MB graph), the HANDLE
+  # CONTRACT on a REAL projection (a `FalkorProjection` resolves nothing, so the
+  # pass is a permanent silent no-op; `proj.g` evicts — the non-vacuity arm), and
+  # that a DEFAULT deployment ranks nothing at all. Hermetic on the fake handle;
+  # the two real-handle cases are `skipif`-guarded on redislite.
+  - test_13989_eviction_arming.py
   - test_14853_search_door.py
+  # #15097/#15119: two test modules landed on `main` WITHOUT a registration and
+  # reddened `manifest-integrity` for every open PR (`--integrity` drifted on
+  # exactly these two names). Registered here — `core` is where their subjects
+  # select (`tortoise/navigation.py`, `lifecycle_vocabulary.py`,
+  # `pack_registry.py`, `status_folds.py`, `pipeline.py` are all `core`), so the
+  # registration also makes them RUN on the diffs that can break them rather than
+  # only silencing the drift gate.
+  - test_15097_one_walk.py
+  - test_core_state_decls_11927.py
   # #14858: the e2e org teardown. DUAL-REGISTERED with `api` below, and BOTH rows
   # are needed — the subject is `tortoise/hosted_api.py`'s org doors (`/v1/register`'s
   # owner-membership seed, `/internal/provision`, `/v1/organizations`,
