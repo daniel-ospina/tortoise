@@ -86,6 +86,34 @@ def _live_call_names(src: str) -> set[str]:
     return names
 
 
+def _assigned_subscript_keys(src: str) -> set[tuple[str, str]]:
+    """Every ``base["literal"] = …`` STORE `src` performs — parsed, never grepped.
+
+    The companion of `_live_call_names` for a channel whose evidence is an
+    ASSIGNMENT rather than a call. Both exist for the same measured reason: a text
+    match is satisfied by a COMMENT, so a commented-out hop reads as a live one
+    (#14978 review round 21, finding 4). """
+    import ast
+
+    out: set[tuple[str, str]] = set()
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, ast.Assign):
+            targets = list(node.targets)
+        elif isinstance(node, ast.AugAssign | ast.AnnAssign):
+            targets = [node.target]
+        else:
+            continue
+        for target in targets:
+            if not isinstance(target, ast.Subscript):
+                continue
+            if not isinstance(target.value, ast.Name):
+                continue
+            key = target.slice
+            if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                out.add((target.value.id, key.value))
+    return out
+
+
 # ── T-NAND-2: the quantitative class is COMPUTED, and names its constraint ──
 class TestTheNumbersDecide:
     def test_two_shares_of_one_budget_cannot_both_be_spent(self) -> None:
@@ -2575,69 +2603,110 @@ class TestTheVerbMustOwnTheNumber:
                           "We need 25 people max for the new office.",
                           constraints=[CAPACITY]) is None
 
-    def test_the_guards_stay_linear_in_the_length_of_a_row(self) -> None:
+    def test_every_window_is_bounded_however_long_the_row_is(self) -> None:
         """#14978 review (P2) — two windows were UNBOUNDED, so the walk was quadratic.
 
-        `_imprecise` sliced `text[:match.start()]` and `text[match.end():]` per quantity
-        and `_COUNT`'s unbounded digit-run pattern backtracked at every offset of a long
-        number run, so
-        `extract_quantities` cost O(quantities x row length) on capture text this module
-        does not own. Measured on the unbounded form, with a comma-joined numeric list
-        (the shape a pasted spreadsheet column has): 5.5 KB 249 ms, 11.7 KB 1.08 s,
-        24.5 KB 4.43 s — 4x the input, ~16x the time — and `check_pair` walks this once
-        per row AND once per pair, so one such row stalls a capture inside a regex.
+        `_imprecise` sliced `text[:match.start()]` and `text[match.end():]` per quantity,
+        so `extract_quantities` cost O(quantities x row length) on capture text this
+        module does not own, and `check_pair` walks it once per row AND once per pair.
 
-        ⛔ THE PIN IS A WALL-CLOCK BUDGET WITH A LARGE MARGIN, and it is deliberately the
-        only form that can grade this: the defect is a cost, not a value, so no assertion
-        about an ANSWER can red it. The budget is ~50x the measured post-fix time and
-        ~2x under the measured PRE-fix time, so it discriminates in the direction that
-        matters (a return to an unbounded window reds) without turning into a flaky
-        canary for a slow box. The windows themselves are also asserted bounded, so a
-        rewrite that widens one to `len(text)` is caught without needing the clock.
+        ⛔ **COUNT COPIED CHARACTERS, NOT SECONDS.** This pin was first written as a
+        wall-clock budget and then as a scaling RATIO; both red-flag linear code on a
+        loaded box — the ratio form measured 2.6x..13.3x over nine fresh processes on a
+        healthy tree, exceeding its own threshold three times. A timer cannot separate
+        this signal from load, so the assertion is on the WINDOW SIZE the code asks for,
+        which is exactly the defect: unbounded ⇒ the window grows with the row; bounded
+        ⇒ it does not, at any size.
         """
-        import time as _time
-
         from tortoise import constraint_incompatibility as ci
-        assert ci._RANGE_LOOKBEHIND <= 512, (
-            "the left context is no longer a window — an unbounded prefix slice restores "
-            "the quadratic scan `test_the_guards_stay_linear_in_the_length_of_a_row` "
-            "exists to red")
+
         assert ci._TAIL_LOOKAHEAD <= 1024, (
             "the tail is no longer a window — an unbounded `text[match.end():]` per "
             "quantity restores the quadratic scan")
-        # A dense numeric run: the pattern that backtracked at every offset.
-        row = ",".join(str(i * 1000) for i in range(8000)) + " of the budget"
-        start = _time.perf_counter()
-        extract_quantities(row)
-        elapsed = _time.perf_counter() - start
-        assert elapsed < 3.0, (
-            f"`extract_quantities` took {elapsed:.2f} s on a {len(row)}-character row — "
-            "the unbounded-window cost is back (it was 4.43 s at 24.5 KB before the fix "
-            "and is ~0.1 s now)")
-        # …and the many-quantities shape, which is where the per-quantity slices landed.
-        many = " or ".join(f"fund {i} takes {i}% of the budget" for i in range(2000))
-        start = _time.perf_counter()
-        assert ci._alternatives_joined(many) is True
-        elapsed = _time.perf_counter() - start
-        # ⛔ AND THE VERB THE CLAIM IS ACTUALLY ABOUT (#14978 review, P2). The pins above
-        # covered `extract_quantities` and `_alternatives_joined`, so the module could be
-        # linear there and still be quadratic in `check_pair` — which is the one a capture
-        # calls per PAIR. Measured at the head this pin was written for: 39.8 s on a 61 KB
-        # share-dense row, because `_digitise` and `period_tokens` were recomputed per
-        # quantity and per pair. Both are pure functions of ONE side, so they are memoised
-        # and this pin now walks the real entry point.
-        # ⛔ A SENTENCE ROW, NOT AN `or` ROW (#14978 review, P2): the `or` form makes
-        # `_alternatives_joined` TRUE, so `check_pair` returned BEFORE
-        # `_asserted_quantities` ran and the pin measured 0 calls to the per-quantity walk
-        # it was written for — it stayed green on the tree that still took 8.41 s.
-        pair_row = " ".join(f"Fund {i} takes {i}% of the 2027 budget." for i in range(1600))
-        start = _time.perf_counter()
-        check_pair(pair_row, "Sales takes 70% of the budget.")
-        elapsed = _time.perf_counter() - start
-        assert elapsed < 3.0, (
-            f"`check_pair` took {elapsed:.2f} s over {len(pair_row)} characters — the "
-            "per-quantity prefix slice/split is back (it was 8.41 s at 158 KB / 2.10 s at "
-            "78 KB before the fix, and this row is the shape that reaches the walk)")
+        assert ci._RANGE_LOOKBEHIND <= 512, (
+            "the look-behind is no longer a window — an unbounded `text[:start]` per "
+            "quantity restores the quadratic scan")
+
+        widest: list[int] = []
+        keeps: list[int] = []
+        original = ci._content_window
+
+        def spy(text: str, start_at: int, end_at: int, *, keep: int) -> str:
+            keeps.append(keep)
+            widest.append(max(0, end_at - start_at))
+            return original(text, start_at, end_at, keep=keep)
+
+        def observed(call) -> tuple[int, int, int]:
+            """(widest characters requested, look-behind calls, tail calls)."""
+            widest.clear()
+            keeps.clear()
+            ci._content_window = spy
+            try:
+                call()
+            finally:
+                ci._content_window = original
+            # ⛔ NO `or [0]` DEFAULT (#15075 review, P2). `max(widest or [0])` turned
+            # "the helper was never called" into the number 0, which is ≤ every bound
+            # below — a refactor that stops calling `_content_window` read as "bounded".
+            assert widest, (
+                "`_content_window` was never called at all, so this pin measured nothing "
+                "and every bound below would have passed vacuously")
+            return max(widest), keeps.count(ci._RANGE_LOOKBEHIND), keeps.count(
+                ci._TAIL_LOOKAHEAD)
+
+        def extract(n: int) -> None:
+            # ⛔ THE ROWS MUST BE MATCHED BY THE EXTRACTOR (#15075 review, P2). The
+            # previous spelling was a bare comma-separated integer list with no `%` and
+            # no count unit, so `_SHARE`/`_COUNT` matched NOTHING and `_imprecise` — the
+            # only caller of `_content_window` — never ran: this half of the pin was
+            # vacuous on the pre-fix code AND on the fixed code.
+            extract_quantities(", ".join(f"{i}% of the budget" for i in range(n)))
+
+        def pair(n: int) -> None:
+            row = " ".join(f"Fund {i} takes {i}% of the 2027 budget." for i in range(n))
+            check_pair(row, "Sales takes 70% of the budget.")
+
+        # ⚠️ The comparison must be taken where the window has SATURATED: a short row
+        # has less text left after its last match, so its widest request is smaller for
+        # a reason that has nothing to do with complexity (measured 716 at 20 sentences
+        # vs 1024 at 80). Both sizes below are long enough to reach the cap.
+        small_extract = observed(lambda: extract(800))
+        large_extract = observed(lambda: extract(3200))
+        small_pair = observed(lambda: pair(80))
+        large_pair = observed(lambda: pair(320))
+
+        # ⛔ **BOTH CALL SITES MUST HAVE BEEN WALKED** (#15075 review, P2). `_imprecise`
+        # has exactly two callers of `_content_window` (`:2695` look-behind, `:2707`
+        # tail) and an UNBOUNDED slice calls NEITHER — it slices `text` directly. So a
+        # size-only assertion is satisfied by whichever site survived: restoring the
+        # unbounded tail leaves the look-behind reporting its own 1024 at both sizes, and
+        # the pin stays green on the very regression it replaces the wall-clock budget
+        # for. Counting the `keep=` each site asks for is what makes each single-site
+        # revert red, and it stays load-proof because nothing here reads a clock.
+        for shape, (_, look_behind_calls, tail_calls), need in (
+                ("extract", small_extract, 800), ("extract", large_extract, 3200),
+                ("pair", small_pair, 80), ("pair", large_pair, 320)):
+            assert look_behind_calls >= need and tail_calls >= need, (
+                f"{shape}({need}) reached the look-behind window {look_behind_calls} "
+                f"time(s) and the tail window {tail_calls} time(s) — a call site that "
+                f"stopped calling `_content_window` has gone UNBOUNDED, and the sizes "
+                f"below would then report only the surviving site's own cap")
+
+        small_extract = small_extract[0]
+        large_extract = large_extract[0]
+        small_pair = small_pair[0]
+        large_pair = large_pair[0]
+        # ⛔ INDEPENDENT OF THE ROW: a 4x row must not widen a single window by a
+        # character. An unbounded slice grows by the row's whole delta.
+        assert large_extract == small_extract, (
+            f"the widest window grew {small_extract} -> {large_extract} characters for a "
+            "4x row — an unbounded slice is back")
+        assert large_pair == small_pair, (
+            f"the widest window grew {small_pair} -> {large_pair} characters for a 4x "
+            "row — an unbounded slice is back")
+        assert large_extract <= 1200 and large_pair <= 1200, (
+            f"a window of {max(large_extract, large_pair)} characters is wider than any "
+            "phrase this module reads")
 
     def test_a_range_that_repeats_its_unit_is_still_a_range(self) -> None:
         """Round 19, finding 3 (P1) — the connector had to touch the NUMBER.
@@ -6864,3 +6933,634 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
             assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
                 f"a possessive or multi-word back-reference was not read, so the allocation "
                 f"became a capacity: {ceiling!r}")
+
+
+class TestASingleValuedSlotIsNotATwoValueStore:
+    """The packs declare a relation's `cardinality`; until this change nothing read it,
+    so "Priya owns the account" and "Marcus owns the account" both landed as edges and a
+    disagreement looked exactly like two independent facts."""
+
+    @staticmethod
+    def _edge(dst_id: str, dst_name: str):
+        from tortoise.relation_write import RELATION_STRUCTURAL, RelationEdge
+
+        return RelationEdge(
+            src_id="acc", dst_id=dst_id, predicate="ownedBy",
+            write_path=RELATION_STRUCTURAL, declared_by=None,
+            stated_predicate="owns", src_name="Acme account", dst_name=dst_name)
+
+    def test_a_second_owner_is_refused_and_named(self) -> None:
+        from tortoise.relation_write import _single_valued_violations
+
+        kept, drops = _single_valued_violations(
+            [self._edge("priya", "Priya"), self._edge("marcus", "Marcus")], [])
+        assert len(kept) == 1 and kept[0].dst_name == "Priya"
+        assert len(drops) == 1
+        # ⛔ refused, NAMED, and explained — never a silent replace and never a
+        # conflict edge between the two PEOPLE, who both exist.
+        assert "ownedBy" in drops[0].reason and "many_to_one" in drops[0].reason
+        assert "DISAGREEMENT" in drops[0].reason
+
+    def test_the_same_owner_twice_is_not_a_violation(self) -> None:
+        from tortoise.relation_write import _single_valued_violations
+
+        kept, drops = _single_valued_violations(
+            [self._edge("priya", "Priya"), self._edge("priya", "Priya")], [])
+        assert len(kept) == 2 and drops == []
+
+    def test_a_many_valued_relation_is_untouched(self) -> None:
+        """`hasPart` is declared one_to_many — a parent really can have many parts, and a
+        guard that refused the second one would delete true facts."""
+        from tortoise.relation_write import (
+            RELATION_STRUCTURAL,
+            RelationEdge,
+            _single_valued_violations,
+        )
+
+        def part(dst: str):
+            return RelationEdge(
+                src_id="epic", dst_id=dst, predicate="hasPart",
+                write_path=RELATION_STRUCTURAL, declared_by=None,
+                stated_predicate="hasPart", src_name="Epic", dst_name=dst)
+
+        kept, drops = _single_valued_violations([part("a"), part("b")], [])
+        assert len(kept) == 2 and drops == []
+
+    def test_conflicting_declarations_abstain_in_BOTH_orders(self, monkeypatch) -> None:
+        """⛔ The shipped packs declare `addresses` twice with DIFFERENT cardinalities
+        (`dev:epic -> core:goal many_to_many`, `dev:indicator -> core:goal many_to_one`).
+        A guard that collapsed declarations into one map per predicate let registry ORDER
+        decide — and a permutation of the same list then dropped a true many-valued edge.
+        Two declarations disagreeing is a question this guard cannot answer."""
+        from tortoise import declared_relations as dr
+        from tortoise.relation_write import _single_valued_violations
+
+        # ⛔ the predicate must be the one the EDGES carry, or the declaration never
+        # matches and the test asserts nothing (the first version of this test named a
+        # different verb and passed against the very defect it was written for).
+        def decl(card: str):
+            return dr.RelationDeclaration(predicate="ownedBy", cardinality=card)
+
+        for order in ((decl("many_to_many"), decl("many_to_one")),
+                      (decl("many_to_one"), decl("many_to_many"))):
+            monkeypatch.setattr(dr, "declared_relations",
+                                lambda *a, _o=order, **k: list(_o))
+            kept, drops = _single_valued_violations(
+                [self._edge("priya", "Priya"), self._edge("marcus", "Marcus")], [])
+            assert len(kept) == 2 and drops == [], (
+                f"a disagreeing catalog dropped an edge in order {[d.cardinality for d in order]}")
+
+    def test_the_verdict_survives_a_shuffled_catalog(self, monkeypatch) -> None:
+        """The rule must not depend on the order the registry happens to emit.
+
+        ⛔ DRIVEN THROUGH `addresses`, not `ownedBy`: the real catalog declares `ownedBy`
+        ONCE, so shuffling it could never change an `ownedBy` verdict and the first
+        version of this pin was green-only. `addresses` is the predicate the packs
+        declare TWICE with different cardinalities, which is the shape that made the
+        original per-predicate collapse order-dependent.
+        """
+        import random
+
+        from tortoise import declared_relations as dr
+        from tortoise.relation_write import _single_valued_violations
+
+        catalog = list(dr.declared_relations() or ())
+        # ⛔ the subject-guard must check the SHAPE the pin depends on — two declarations
+        # for `addresses` with DIFFERENT cardinalities — not merely that the verb exists
+        # (`addresses` appears 8 times, 6 of them with no cardinality at all).
+        pairs = {(r.from_kind, r.to_kind, r.cardinality) for r in catalog
+                 if r.predicate == "addresses" and r.cardinality}
+        assert ("dev:epic", "core:goal", "many_to_many") in pairs, (
+            f"the catalog no longer declares `addresses` many_to_many for dev:epic -> "
+            f"core:goal — this pin's subject is gone: {sorted(pairs)}")
+        index = {"Epic": [("e1", "dev:epic")],
+                 "Goal One": [("g1", "core:goal")], "Goal Two": [("g2", "core:goal")]}
+        # ⛔ TWO DIFFERENT TARGETS. The first version of this pin used the SAME edge
+        # twice, so no single-valued rule could drop one and the pin was green under
+        # every mutation, including a constant `return "many_to_one"`.
+        edges = [self._address_edge("e1", "g1"), self._address_edge("e1", "g2")]
+        rng = random.Random(14924)
+        verdicts = set()
+        for _ in range(20):
+            rng.shuffle(catalog)
+            monkeypatch.setattr(dr, "declared_relations", lambda *a, _c=catalog, **k: list(_c))
+            kept, drops = _single_valued_violations(list(edges), [], index)
+            verdicts.add((len(kept), len(drops)))
+        assert verdicts == {(2, 0)}, f"order changed the verdict: {verdicts}"
+
+    @staticmethod
+    def _address_edge(src_id: str, dst_id: str):
+        from tortoise.relation_write import RELATION_STRUCTURAL, RelationEdge
+
+        return RelationEdge(src_id=src_id, dst_id=dst_id, predicate="addresses",
+                            write_path=RELATION_STRUCTURAL, declared_by=None,
+                            stated_predicate="addresses", src_name=src_id,
+                            dst_name=dst_id)
+
+    def test_the_REAL_entry_point_refuses_a_second_value(self) -> None:
+        """⛔ THROUGH `plan_relation_edges`, not the helper. Deleting the guard's call
+        from `plan_relation_edges` — i.e. restoring the pre-fix state where nothing read
+        the declared cardinality — left the whole suite green, because every other pin
+        calls `_single_valued_violations` by hand."""
+        from tortoise.relation_write import plan_relation_edges
+
+        entity_index = {"Acme account": [("acc", "core:goal")],
+                        "Priya": [("priya", "Subject")],
+                        "Marcus": [("marcus", "Subject")]}
+        relations = [
+            {"src": "Acme account", "dst": "Priya", "predicate": "ownedBy"},
+            {"src": "Acme account", "dst": "Marcus", "predicate": "ownedBy"},
+        ]
+        edges, drops = plan_relation_edges(relations, entity_index)
+        owned = [e for e in edges if e.predicate == "ownedBy"]
+        assert len(owned) == 1, [e.predicate for e in edges]
+        assert any("DISAGREEMENT" in d.reason and "many_to_one" in d.reason for d in drops), (
+            [d.reason for d in drops])
+
+    def test_one_to_one_guards_the_TARGET_end_too(self, monkeypatch) -> None:
+        """⛔ An `elif` chain that claimed `one_to_one` in the source branch left the
+        target end unguarded — measured, and green for a whole review round because no
+        pack declares `one_to_one` today."""
+        from tortoise import declared_relations as dr
+        from tortoise.relation_write import (
+            RELATION_STRUCTURAL,
+            RelationEdge,
+            _single_valued_violations,
+        )
+
+        monkeypatch.setattr(
+            dr, "declared_relations",
+            lambda *a, **k: [dr.RelationDeclaration(predicate="ownedBy",
+                                                    cardinality="one_to_one")])
+
+        def edge(src: str, dst: str):
+            return RelationEdge(src_id=src, dst_id=dst, predicate="ownedBy",
+                                write_path=RELATION_STRUCTURAL, declared_by=None,
+                                stated_predicate="ownedBy", src_name=src, dst_name=dst)
+
+        # two sources into ONE target: the TARGET end is the violation
+        kept, drops = _single_valued_violations([edge("a", "x"), edge("b", "x")], [])
+        assert len(kept) == 1 and len(drops) == 1, "the target end was not guarded"
+        # two targets from ONE source: the SOURCE end is the violation
+        kept, drops = _single_valued_violations([edge("a", "x"), edge("a", "y")], [])
+        assert len(kept) == 1 and len(drops) == 1, "the source end was not guarded"
+
+    def test_the_kind_pair_decides_which_declaration_applies(self, monkeypatch) -> None:
+        """One verb's rule must not be applied to every pair that shares the verb: the
+        same predicate is `many_to_many` between one kind pair and `many_to_one` between
+        another, and only the matching declaration may speak."""
+        from tortoise import declared_relations as dr
+        from tortoise.relation_write import (
+            RELATION_STRUCTURAL,
+            RelationEdge,
+            _single_valued_violations,
+        )
+
+        monkeypatch.setattr(dr, "declared_relations", lambda *a, **k: [
+            dr.RelationDeclaration(predicate="addresses", from_kind="dev:epic",
+                                   to_kind="core:goal", cardinality="many_to_many"),
+            dr.RelationDeclaration(predicate="addresses", from_kind="dev:indicator",
+                                   to_kind="core:goal", cardinality="many_to_one")])
+
+        def edge(src: str, src_kind: str, dst: str):
+            return RelationEdge(src_id=src, dst_id=dst, predicate="addresses",
+                                write_path=RELATION_STRUCTURAL, declared_by=None,
+                                stated_predicate="addresses", src_name=src, dst_name=dst)
+
+        index = {"Epic One": [("e1", "dev:epic")], "Epic Two": [("e2", "dev:epic")],
+                 "Indicator": [("i1", "dev:indicator")],
+                 "Goal": [("g1", "core:goal")], "Goal Two": [("g2", "core:goal")]}
+
+        # two EPICS into one goal: many_to_many, so BOTH stand
+        kept, drops = _single_valued_violations(
+            [edge("e1", "dev:epic", "g1"), edge("e2", "dev:epic", "g1")], [], index)
+        assert len(kept) == 2 and drops == [], "a many_to_many pair was narrowed"
+
+        # the INDICATOR's own rule is many_to_one: a second goal for it is a violation
+        kept, drops = _single_valued_violations(
+            [edge("i1", "dev:indicator", "g1"), edge("i1", "dev:indicator", "g2")], [], index)
+        assert len(kept) == 1 and len(drops) == 1, "the kind-pair rule did not apply"
+        assert "many_to_one" in drops[0].reason
+
+    def test_two_IMPL_verbs_out_of_one_source_are_not_one_slot(self) -> None:
+        """⛔ THE MECHANISM IS NOT THE RELATION (#15075 review, P1).
+
+        On the DIRECT arm `create_direct_edge` writes `predicate="IMPL"` and the story's
+        verb rides `stated_predicate` alone. Keying the single-valued slot on
+        `edge.predicate` therefore gave EVERY IMPL-bound verb out of one source ONE slot,
+        so two independent true facts collapsed into a disagreement — and the refusal
+        named a declaration that does not exist ("the packs declare 'IMPL' many_to_one").
+
+        `protects` and `producedBy` are two rows of `packs/venture/manifest.yaml`
+        (`venture:asset → venture:program`, both `mechanism: IMPL`, both `many_to_one`),
+        so neither is in `_VALID_EDGE_PREDICATES` and both take the direct arm.
+
+        ⛔ MUTANT: key the slot on `edge.predicate` again — the second edge is dropped
+        with a DISAGREEMENT against the first, and the reason names 'IMPL'.
+        """
+        from tortoise.relation_write import plan_relation_edges
+
+        index = {"Asset A": [("a1", "venture:asset")],
+                 "Program P": [("p1", "venture:program")],
+                 "Program Q": [("q1", "venture:program")]}
+        edges, drops = plan_relation_edges([
+            {"src": "Asset A", "dst": "Program P", "predicate": "protects"},
+            {"src": "Asset A", "dst": "Program Q", "predicate": "producedBy"},
+        ], index)
+        assert [(e.stated_predicate, e.dst_name) for e in edges] == [
+            ("protects", "Program P"), ("producedBy", "Program Q")], (
+            f"two true facts out of one source were collapsed into one slot: {drops}")
+        assert drops == [], [d.reason for d in drops]
+
+    def test_the_refusal_names_the_DECLARED_verb_not_the_mechanism(self) -> None:
+        """…and when a real single-valued violation DOES fire on the direct arm, the
+        reason must name the pack's own relation, not the written mechanism.
+
+        The merged review's mutation table recorded this as a gap: nothing red.
+        A refusal that names `'IMPL'` sends the pack author to fix a declaration that no
+        pack makes (`relation_write.py:1029-1047`, round-14 note), which is the same
+        false-record failure the guard exists to remove.
+
+        ⛔ MUTANT: render the reason from `edge.predicate` — `'IMPL'` appears and
+        `'protects'` does not.
+        """
+        from tortoise.relation_write import plan_relation_edges
+
+        index = {"Asset A": [("a1", "venture:asset")],
+                 "Program P": [("p1", "venture:program")],
+                 "Program Q": [("q1", "venture:program")]}
+        edges, drops = plan_relation_edges([
+            {"src": "Asset A", "dst": "Program P", "predicate": "protects"},
+            {"src": "Asset A", "dst": "Program Q", "predicate": "protects"},
+        ], index)
+        assert len(edges) == 1 and len(drops) == 1, (
+            f"a genuine second value of one IMPL verb must still be refused: "
+            f"{[e.dst_name for e in edges]}")
+        reason = drops[0].reason
+        assert "'protects'" in reason and "many_to_one" in reason, reason
+        assert "IMPL" not in reason, (
+            f"the refusal names the WRITTEN mechanism instead of the pack's relation, so "
+            f"it sends the reader to a declaration made by no pack: {reason!r}")
+
+    def test_an_edge_no_declaration_covers_cannot_be_the_first_that_refuses(
+            self, monkeypatch) -> None:
+        """⛔ ONLY A GUARDED EDGE MAY OCCUPY A SLOT (#15075 review, P1).
+
+        Every kept edge used to be registered in `seen_src`/`seen_dst`, including ones
+        no declaration spoke about (`many_to_many`, or a kind pair the catalog does not
+        cover). Such an edge then became the `first` that a LATER, genuinely
+        single-valued edge was said to DISAGREE with — a conflict invented against an
+        edge that carries no rule at all.
+
+        ⛔ MUTANT: register unconditionally — the second (covered) edge is refused, and
+        the reason claims a disagreement with the first, which no declaration reaches.
+        """
+        from tortoise import declared_relations as dr
+        from tortoise.relation_write import (
+            RELATION_STRUCTURAL,
+            RelationEdge,
+            _single_valued_violations,
+        )
+
+        # ONE declaration, for ONE kind pair: `core:account -> core:subject`.
+        monkeypatch.setattr(dr, "declared_relations", lambda *a, **k: [
+            dr.RelationDeclaration(predicate="ownedBy", from_kind="core:account",
+                                   to_kind="core:subject", cardinality="many_to_one")])
+
+        def edge(dst: str, dst_name: str):
+            return RelationEdge(src_id="acc", dst_id=dst, predicate="ownedBy",
+                                write_path=RELATION_STRUCTURAL, declared_by=None,
+                                stated_predicate="ownedBy", src_name="Acme account",
+                                dst_name=dst_name)
+
+        index = {"Acme account": [("acc", "core:account")],
+                 "Goal": [("g1", "core:goal")],
+                 "Priya": [("priya", "core:subject")]}
+        # The FIRST edge goes to a kind the declaration does not cover, so this guard has
+        # NO answer for it; the SECOND is the one the declaration really constrains.
+        kept, drops = _single_valued_violations(
+            [edge("g1", "Goal"), edge("priya", "Priya")], [], index)
+        assert len(kept) == 2 and drops == [], (
+            f"an edge no declaration covers occupied the slot and refused a true one: "
+            f"{[d.reason for d in drops]}")
+
+    def test_a_refusal_names_the_folded_meaning_the_edge_was_carrying(self) -> None:
+        """⛔ A GUARD REFUSAL MUST ACCOUNT FOR EVERY MEANING IT LOSES (#15075 review, P2).
+
+        The cardinality guard runs AFTER planning, and planning has already folded a
+        second stated verb of the same pair onto the kept edge (`_fold_onto`). The guard
+        named only the STATED verb and `continue`d, so the folded verb appeared in no edge
+        and in no drop row: `written + dropped + folded` recounted the stated population
+        as 3 → 2, on the arm the ACCOUNTING docstring promises reconciles.
+
+        Reached with SHIPPED pack data, no graph: `packs/venture/manifest.yaml` declares
+        `protects` and `producedBy` both `venture:asset → venture:program`, both
+        `many_to_one`, and neither is a structural predicate — so both take the direct
+        arm, where they share one `(IMPL, src, dst)` identity and the second FOLDS onto
+        the first, which is then the edge the guard refuses.
+
+        ⛔ MUTANTS: (a) drop the `_folded_meaning_drops` call in the guard's refusal arm —
+        `producedBy` is named nowhere and the three statements reconcile as 2; (b) name
+        the folded verb but let it stay in a landed edge — impossible here, the carrier is
+        refused, which is why the drop row is the only place the meaning can be counted.
+        """
+        from tortoise.relation_write import plan_relation_edges
+
+        index = {"Asset A": [("a1", "venture:asset")],
+                 "Program P": [("p1", "venture:program")],
+                 "Program Q": [("q1", "venture:program")]}
+        edges, drops = plan_relation_edges([
+            {"src": "Asset A", "dst": "Program P", "predicate": "protects"},
+            # refused by the guard: a second program for one asset, many_to_one
+            {"src": "Asset A", "dst": "Program Q", "predicate": "protects"},
+            # folded onto THAT refused edge at planning time
+            {"src": "Asset A", "dst": "Program Q", "predicate": "producedBy"},
+        ], index)
+
+        assert [(e.stated_predicate, e.dst_name) for e in edges] == [
+            ("protects", "Program P")], f"a second value landed: {edges}"
+        named = [d.predicate for d in drops]
+        assert sorted(named) == ["producedBy", "protects"], (
+            f"a meaning the refused edge was carrying went nowhere: drops={named}")
+        # the DISAGREEMENT row, and the fold-loss row beside it
+        assert "DISAGREEMENT" in drops[0].reason, drops[0].reason
+        assert drops[1].predicate == "producedBy", (
+            f"the fold-loss row must name the LOST MEANING as its predicate "
+            f"(that is the field `folded` is reconciled against): {drops[1]!r}")
+        assert "protects" in drops[1].reason, (
+            f"the fold-loss row must name the carrier it rode: {drops[1].reason!r}")
+        # ⛔ THE INVARIANT ITSELF: three stated relations, three accounted outcomes.
+        assert len(edges) + len(drops) == 3, (
+            f"written+dropped does not reconcile with the stated population: "
+            f"written={len(edges)} dropped={len(drops)}")
+
+    def test_one_to_many_guards_the_TARGET_end(self, monkeypatch) -> None:
+        """⛔ `one_to_many` IS A LIVE, SHIPPED RULE AND HAD NO PIN (#15075 review, P3).
+
+        `guard_dst = card in ("one_to_many", "one_to_one")` — only the `one_to_one` half
+        was pinned, so mutating the tuple to `("one_to_one",)` left every test in this
+        class green while the target-end guard on four shipped relations
+        (`decomposesInto`, `hasPart`, `contains`, `funds`) stopped refusing. A second epic
+        claiming the same issue is refused by this branch today; deleting it reds nothing
+        without this pin.
+
+        The other half is asserted too, because the asymmetry IS the rule: `one_to_many`
+        lets the SOURCE reach many targets (a parent really can have many parts) and
+        constrains only the TARGET.
+
+        ⛔ MUTANT: `guard_dst = card in ("one_to_one",)` — both `one_to_many` cases keep 2.
+        """
+        from tortoise import declared_relations as dr
+        from tortoise.relation_write import (
+            RELATION_STRUCTURAL,
+            RelationEdge,
+            _single_valued_violations,
+        )
+
+        # the shipped shape: `packs/dev/manifest.yaml:147` declares
+        # `decomposesInto: dev:epic -> dev:issue` one_to_many
+        monkeypatch.setattr(
+            dr, "declared_relations",
+            lambda *a, **k: [dr.RelationDeclaration(
+                predicate="decomposesInto", cardinality="one_to_many")])
+
+        def edge(src: str, dst: str):
+            return RelationEdge(src_id=src, dst_id=dst, predicate="decomposesInto",
+                                write_path=RELATION_STRUCTURAL, declared_by=None,
+                                stated_predicate="decomposesInto",
+                                src_name=src, dst_name=dst)
+
+        # two SOURCES into ONE target: each issue has one epic, so the TARGET end refuses
+        kept, drops = _single_valued_violations(
+            [edge("e1", "i1"), edge("e2", "i1")], [])
+        assert len(kept) == 1 and len(drops) == 1, (
+            f"the one_to_many TARGET end is unguarded: kept={[e.src_id for e in kept]}")
+        assert "one_to_many" in drops[0].reason, (
+            f"the refusal must name the pack's rule: {drops[0].reason!r}")
+
+        # one SOURCE into MANY targets: still legal — the source end is not guarded
+        kept, drops = _single_valued_violations(
+            [edge("e1", "i1"), edge("e1", "i2")], [])
+        assert len(kept) == 2 and drops == [], (
+            f"one_to_many narrowed the SOURCE end and deleted true facts: "
+            f"{[d.reason for d in drops]}")
+
+
+class TestTheStateChannelIsWiredEndToEnd:
+    """⛔ The first version of this change emitted `supersede_pairs` from the dispatch and
+    read `embed_list["supersede_pairs"]` in the payload builder — with NO HOP BETWEEN
+    THEM. A state change wrote no NAND (correct) and no CORRECTS (wrong), dropped with no
+    warning: strictly worse than before. Both halves are pinned here."""
+
+    def test_the_dispatch_output_is_merged_onto_the_capture_batch(self) -> None:
+        """⛔ PARSED, NOT GREPPED — the same rule this file already pins at
+        `test_extract_session_v2_actually_calls_the_veto` (#14978 round 21 finding 4).
+
+        This pin first asserted on `inspect.getsource(extractor_v2)` CONTAINING two
+        strings, and `getsource` returns the COMMENTS too — so the exact mutation the
+        pin exists to catch (comment the hop out, or leave the literal in a note about
+        it) satisfied it, and a commented-out hop read as a live one. Both halves are
+        now read from the AST: the STORE from `extract_session_v2`'s body, the CONSUMER
+        from the call graph of `execute_embed`.
+        """
+        import inspect
+        import textwrap
+
+        from tortoise import extractor_v2
+
+        producer = textwrap.dedent(inspect.getsource(extractor_v2.extract_session_v2))
+        assert ("complete_list", "supersede_pairs") in _assigned_subscript_keys(
+            producer), (
+            "the merge hop is missing — the dispatch decides on content and the payload "
+            "builder reads the merged list, so without it the channel is dead")
+
+        consumer = textwrap.dedent(inspect.getsource(extractor_v2.execute_embed))
+        assert "_resolve_dispatch_supersessions" in _live_call_names(consumer), (
+            "nothing CALLS the resolution in the payload builder — the channel is dead "
+            "even with the merge hop present")
+
+        # ⛔ NON-VACUITY on the one shape a text pin cannot see: a COMMENTED-OUT hop.
+        assert ("complete_list", "supersede_pairs") not in _assigned_subscript_keys(
+            textwrap.dedent('''
+                def dead():
+                    # complete_list["supersede_pairs"] = list(
+                    #     complete_list.get("supersede_pairs") or ()) + new
+                    pass
+            ''')), "a commented-out hop satisfied the detector"
+        assert "_resolve_dispatch_supersessions" not in _live_call_names(
+            textwrap.dedent('''
+                def dead():
+                    # supersessions.extend(_resolve_dispatch_supersessions(
+                    #     payload_points, pairs, seen, warnings))
+                    pass
+            ''')), "a commented-out call satisfied the detector"
+
+    def test_the_payload_resolution_maps_contents_to_this_captures_points(self) -> None:
+        from tortoise.extractor_v2 import _resolve_dispatch_supersessions
+
+        points = [{"id": "pt_old", "content": "The office is in Lisbon."},
+                  {"id": "pt_new", "content": "We moved the office to Porto."}]
+        pairs = [{"superseded_content": "The office is in Lisbon.",
+                  "supersedes_by_content": "We moved the office to Porto.",
+                  "reason": "state change"}]
+        warnings: list[str] = []
+        records = _resolve_dispatch_supersessions(points, pairs, set(), warnings)
+        assert records == [{"superseded": "pt_old", "supersedes_by": "pt_new",
+                            "evidence": "state change"}], records
+        assert warnings == []
+
+    def test_an_unresolvable_side_is_reported_and_never_minted(self) -> None:
+        from tortoise.extractor_v2 import _resolve_dispatch_supersessions
+
+        points = [{"id": "pt_old", "content": "The office is in Lisbon."}]
+        pairs = [{"superseded_content": "The office is in Lisbon.",
+                  "supersedes_by_content": "We moved the office to Porto."}]
+        warnings: list[str] = []
+        assert _resolve_dispatch_supersessions(points, pairs, set(), warnings) == []
+        assert warnings and "could not be resolved" in warnings[0]
+
+class TestAConstraintDerivedNANDFinallyNamesItsConstraintInTheGraph:
+    """Class (d) is defined as *must record WHICH constraint*, and the operator's
+    `label` is the only graph-visible slot for it. Without this the audit could not
+    credit a correct constraint-derived NAND from the graph at all."""
+
+    def test_the_operator_row_carries_the_constraint_label(self) -> None:
+        from tortoise.connection_dispatch import dispatch_connections
+
+        batch = {"points": [
+            {"content": "Fund A takes 60% of the 2027 budget.",
+             "about_entities": ["2027 budget"]},
+            {"content": "Fund B takes 70% of the 2027 budget.",
+             "about_entities": ["2027 budget"]},
+        ], "events": [], "entities": [{"name": "2027 budget", "kind": ""}],
+            "operators": [], "relations": []}
+        out = dispatch_connections(batch)
+        nands = [o for o in out["operators"] if o["op_type"] == "NAND"]
+        assert len(nands) == 1, out["operators"]
+        assert nands[0]["label"] == "constraint:implicit:share_of_one_whole"
+        # ⛔ a STATED contradiction carries NO label — the write key stays as it was for
+        # every row that is not constraint-derived. (The first version of this line
+        # compared two constants and could never fail.)
+        stated = {"points": [
+            {"content": "The battery is replaceable.", "about_entities": ["battery"]},
+            {"content": "The battery is not replaceable.",
+             "about_entities": ["battery"]},
+        ], "events": [], "entities": [{"name": "battery", "kind": ""}],
+            "operators": [], "relations": []}
+        stated_nands = [o for o in dispatch_connections(stated)["operators"]
+                        if o["op_type"] == "NAND"]
+        assert stated_nands, "the stated contradiction did not write"
+        assert "label" not in stated_nands[0], stated_nands[0]
+
+    def test_the_scorer_reads_the_label_as_class_d(self) -> None:
+        import importlib.util
+        from pathlib import Path
+
+        path = (Path(__file__).resolve().parent.parent
+                / "docs/evidence/14911-layered-eval/score_tiers.py")
+        spec = importlib.util.spec_from_file_location("score_tiers_under_test", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        assert module._constraint_label(
+            {"label": "constraint:implicit:share_of_one_whole"}) == \
+            "implicit:share_of_one_whole"
+        assert module._constraint_label({"label": ""}) == ""
+        assert module._constraint_label({}) == ""
+
+    def test_the_marker_must_be_on_the_REPLACING_side(self) -> None:
+        """⛔ DIRECTION IS EVIDENCE, NOT LIST ORDER. Searching both sides for the marker
+        made "b replaces a" positional: with the marker only on the FIRST statement the
+        pair still recorded a supersession, the evidence sentence said "the second … carries
+        …" (false), and the record closed the interval the wrong way — the FRESH value
+        marked superseded and the STALE one left live. No downstream guard can see that
+        (both points share one session window)."""
+        from tortoise.connection_dispatch import dispatch_connections
+
+        def pairs(first: str, second: str) -> list:
+            batch = {"points": [
+                {"content": first, "about_entities": ["office"]},
+                {"content": second, "about_entities": ["office"]},
+            ], "events": [], "entities": [{"name": "office", "kind": ""}],
+                "operators": [], "relations": []}
+            return dispatch_connections(batch)["supersede_pairs"]
+
+        assert len(pairs("The office is in Lisbon.",
+                         "We moved the office to Porto.")) == 1
+        assert pairs("We moved the office to Porto.",
+                     "The office is in Lisbon.") == []
+
+class TestAStateChangeSupersedesAndIsNotANAND:
+    """#14924 owner ruling — *logic contradicts, state supersedes*. "The office is in
+    Lisbon" then "we moved to Porto" leaves the first TRUE and stops it being the
+    CURRENT value, so a NAND there drags a claim nobody refuted."""
+
+    @staticmethod
+    def _batch(old: str, new: str) -> dict:
+        return {"points": [
+            {"content": old, "about_entities": ["office"]},
+            {"content": new, "about_entities": ["office"]},
+        ], "events": [], "entities": [{"name": "office", "kind": ""}],
+            "operators": [], "relations": []}
+
+    def test_a_change_marker_supersedes_and_writes_no_nand(self) -> None:
+        from tortoise.connection_dispatch import dispatch_connections
+
+        out = dispatch_connections(self._batch(
+            "The office is in Lisbon.", "We moved the office to Porto."))
+        assert len(out["supersede_pairs"]) == 1, out["supersede_pairs"]
+        assert out["supersede_pairs"][0]["superseded_content"].startswith("The office")
+        assert [op for op in out["operators"] if op["op_type"] == "NAND"] == []
+        assert out["stats"]["bands"]["nand"]["supersede"] == 1
+
+    def test_two_values_with_no_change_marker_are_NOT_a_replacement(self) -> None:
+        """Arrival order is never an argument: without a marker the pair is a plain
+        disagreement about one value, which is a conflict — and the token band decides
+        that, not the state leg."""
+        from tortoise.connection_dispatch import dispatch_connections
+
+        out = dispatch_connections(self._batch(
+            "The office is in Lisbon.", "The office is in Porto."))
+        assert out["supersede_pairs"] == []
+
+    def test_a_different_author_cannot_replace(self) -> None:
+        """⛔ Inside one capture every assertion shares a source. Where the caller KNOWS
+        the two sides come from different sources, the state leg must stay silent: two
+        sources disagreeing is a conflict, never a replacement."""
+        from tortoise.connection_dispatch import nand_candidates, triage_pairs
+
+        batch = self._batch("The office is in Lisbon.", "We moved the office to Porto.")
+
+        def decider(items):
+            return {items[0][0]: "neutral"}, {}
+
+        scopes = nand_candidates(batch, batch["entities"])
+        for scope in scopes:
+            scope["same_author"] = False
+        verdicts, _ = triage_pairs(scopes, decider=decider)
+        assert all(v["verdict"] != "supersedes" for v in verdicts), verdicts
+
+    def test_the_supersession_record_carries_the_reason(self) -> None:
+        from tortoise.connection_dispatch import NLI_SUPERSEDE, nand_candidates, triage_pairs
+
+        batch = self._batch("The office is in Lisbon.", "We moved the office to Porto.")
+        verdicts, _ = triage_pairs(nand_candidates(batch, batch["entities"]),
+                                   decider=lambda items: ({items[0][0]: "neutral"}, {}))
+        assert verdicts[0]["verdict"] == NLI_SUPERSEDE
+        assert "STATE CHANGE" in verdicts[0]["evidence"]
+        assert verdicts[0]["band"] == "change"
+
+    def test_a_genuine_denial_outranks_a_change_word(self) -> None:
+        """⛔ ORDERING PIN. The state leg was first placed BEFORE the stated-denial band,
+        and it turned a genuine reversal (*"retries 5xx"* / *"no longer retries 5xx"*)
+        into a supersession — a real contradiction downgraded because the sentence also
+        carried a change word. A denial is evidence; the state leg is an inference."""
+        from tortoise.connection_dispatch import NLI_CONTRADICTION, nand_candidates, triage_pairs
+
+        batch = {"points": [
+            {"content": "The retry policy retries 5xx responses.",
+             "about_entities": ["retry policy"]},
+            {"content": "The retry policy no longer retries 5xx responses.",
+             "about_entities": ["retry policy"]},
+        ], "events": [], "entities": [{"name": "retry policy", "kind": ""}]}
+        verdicts, _ = triage_pairs(nand_candidates(batch, batch["entities"]))
+        assert verdicts[0]["verdict"] == NLI_CONTRADICTION, verdicts[0]

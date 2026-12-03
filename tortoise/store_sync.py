@@ -1174,6 +1174,37 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
             # `at`-age 0.00 h at every step. So the first held write freezes the
             # prior `at` into `held_at`, and every later held write carries it.
             payload["held_at"] = held.get("held_at") or held.get("at") or payload["at"]
+            # ⛔ AND THE CLASS MARKER MUST BE CARRIED WITH IT. `spool_raised` above is
+            # computed from THIS receipt's spool half, which is quiet by construction on
+            # a held pass (`filed: 0, attempted: 0, held_by_backoff: 1` carries no
+            # `raised`), so the first held write published `spool_raised: false` — and
+            # because the next pass reads the marker off the PRIOR RECORD, the hold could
+            # not fire a second time. The raise's red therefore survived exactly two
+            # passes: enough for the one-following-pass row to look green, not enough for
+            # the bounded (6 h) hold the docs describe. Measured on the PRE-FIX tree with
+            # the raise armed, reading the `ok` column of `sweep-status.json` across
+            # successive writes — THE ARM, then three quiet passes: `[False, False, True,
+            # True]`. The red is gone at the SECOND quiet pass. ⛔ TWO WAYS TO MISREAD THAT
+            # ARRAY, and an earlier draft of this very comment got both wrong: its first
+            # element is the ARM, not a quiet pass (so the three quiet passes alone are the
+            # last three elements), and it is the `ok` column, NOT `spool_raised` — which
+            # for that same run reads `[True, False, False, False]`, because the arm is the
+            # one write that records `raised`. ⛔ AND `[False, True, True, True]` is NOT this
+            # array minus its arm: it is a DIFFERENT run (an already-armed record followed
+            # by four quiet passes). Against the `entry_failed` control's `[False, False,
+            # False, False]`. Carrying it here makes a held record a faithful copy of the
+            # class it holds.
+            #
+            # ⛔ AND THE CARRY MUST NOT OUTLIVE THE BOUND: it is inside `held is not None`,
+            # so it only ever runs on a pass that is ALREADY holding, and the hold is
+            # bounded by `_hold_is_fresh` against `held_at`. Measured with a fake clock on
+            # the fixed tree: held through t+5h59, and at t+6h1 the pass publishes
+            # `{ok: true, spool_raised: false}` — with NO `held_at` key at all, because that
+            # key is assigned only inside the hold branch, so do not read its absence as a
+            # `null` that a test can compare against. The marker is cleared once the bound
+            # expires, so a recovered box cannot inherit a permanent red.
+            payload["spool_raised"] = bool(payload["spool_raised"]
+                                          or held.get("spool_raised"))
         tmp = _status_tmp_path(target)
         tmp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
         # `write_text` uses the umask (0644), while the extension writes the

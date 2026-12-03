@@ -1326,6 +1326,17 @@ def test_no_redirect_stems_registry_exact():
         # config/ci-surfaces.yml `carve_out:`, TEST_NO_REDIRECT_STEMS and this
         # declaration.
         "test_13528_read_never_blocks_on_embedder",
+        # #14853: the search door's supersede-order proof, which builds its OWN
+        # embedded SDK per test (`tempfile.mkdtemp` + `TortoiseSDK(<that db_path>, …)`).
+        # The module carries module-level `pytestmark = pytest.mark.embedded_only`, so
+        # the load-bearing reason is BOTH the SKIP (a URI-set lane skips every case
+        # while the run reports green) and the REDIRECT (its fixtures build embedded
+        # SDKs by path, which a server lane would discard). The third leg of the
+        # three-way mirror: config/ci-surfaces.yml:carve_out and
+        # TEST_NO_REDIRECT_STEMS were NOT registered with that PR — only its `core`
+        # row and its timing weight — so a full selection red this pin. Declared here
+        # because the pin reding on the addition is the pin working as designed.
+        "test_14853_search_door",
     })
     assert frozenset(TEST_NO_REDIRECT_STEMS) == expected, (
         "TEST_NO_REDIRECT_STEMS drifted from the pinned carve-out stems "
