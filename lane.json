@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-fix-14370-1796310311-p482308-91615357",
+  "_sha": "3a4fbddcfbde82ef5417de6f8a650e5ef27fb7d8",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-14370.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix-14370-land"
+    },
+    {
+      "kind": "sha",
+      "value": "afadcaf94c51c7ca43d1c2b16039c64217bdf511"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-14370"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1112,
+  "ended_at": 1796311423,
+  "exit_code": 0,
+  "heartbeat_at": 1796311423,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-fix-14370-1796310311-p482308-91615357",
+  "lease_until": 1796348023,
+  "pid": 482308,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796310311,
+  "state": "DONE",
+  "tag": "fix-14370",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-14370"
+}
