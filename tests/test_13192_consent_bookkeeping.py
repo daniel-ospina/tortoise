@@ -129,8 +129,21 @@ def _bash_fn_char_span(text: str, name: str) -> tuple[int, int]:
     loudly: a mis-derived span makes the extraction arms fail `bash -n` rather than pass
     silently.
     """
-    start = text.find(f"{name}() {{")
-    assert start != -1, (
+    # ⛔ THE DEFINITION IS NOT FOUND ON A COMMENT LINE (#15022 review cycle 8, P2 —
+    # MEASURED). `text.find(f"{name}() {{")` matched a doc COMMENT naming the signature
+    # (`# resolve_ledger() { } wraps the substrate call`) and extracted `resolve_ledger()
+    # { }` instead of the function, so five pins reddened with "the guard is gone" — a
+    # diagnosis measurably false about the artifact. Documenting a bash function as
+    # `name() { … }` is the natural spelling and this file's own style.
+    lines_kept = text.splitlines(keepends=True)
+    offsets, _acc = [], 0
+    for _ln in lines_kept:
+        offsets.append(_acc)
+        _acc += len(_ln)
+    start = next((offsets[i] for i, ln in enumerate(lines_kept)
+                  if not ln.lstrip().startswith("#")
+                  and ln.strip().startswith(f"{name}() {{")), None)
+    assert start is not None, (
         f"the step defines no `{name}() {{` shell function — the span this helper derives "
         "is unreadable, so no verdict resting on it is evidence")
     depth, i = 0, text.index("{", start)
@@ -264,6 +277,12 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
     return out
 
 
+# The two spellings of a ledger-resolve entry point. The script path may be QUOTED
+# (`"…/auto-file-issue.sh" resolve`), so the needle is a PATTERN, not a substring (#15022
+# review cycle 8, P1 — MEASURED: the substring form missed a live red-arm resolve).
+_RESOLVE_NEEDLE = re.compile(r"""auto-file-issue\.sh["']?\s+resolve|resolve_ledger""")
+
+
 def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str]]]:
     r"""(inside, outside) ledger-resolve ENTRY POINTS relative to the green arm.
 
@@ -316,7 +335,15 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         # file's own style is dense with comments naming `resolve_ledger`.
         if norm.startswith("#"):
             continue
-        if "auto-file-issue.sh resolve" not in norm and "resolve_ledger" not in norm:
+        # ⛔ A QUOTED SCRIPT PATH IS THE SAME INVOCATION (#15022 review cycle 8, P1 —
+        # MEASURED). `bash ".github/scripts/auto-file-issue.sh" resolve` closes the quote
+        # before the space, so a LITERAL `auto-file-issue.sh resolve` substring missed a
+        # live red-arm resolve: the artifact resolved the ledger while a MISMATCH was live
+        # and the pin reported GREEN — the exact #2140 hazard it exists to refuse.
+        # Residual, stated rather than hidden: a path held in a VARIABLE (`bash "$S"
+        # resolve`) carries no `auto-file-issue.sh` text on the call line, so only a
+        # dataflow analysis would see it. The literal and quoted forms are covered.
+        if not _RESOLVE_NEEDLE.search(norm):
             continue
         if def_first <= i < def_last or (i == def_last and close_line_inert):
             continue
@@ -3022,6 +3049,18 @@ class TestARedReadingStillFailsLoudly:
             "ends a comment at the newline, so the next line executes. Over-skipping "
             f"comments is a false PASS, not a fix. Got: {j_outside!r}")
 
+        # ---- (m) a QUOTED script path is the same invocation ----------------------------
+        # `bash ".github/scripts/auto-file-issue.sh" resolve` closes the quote before the
+        # space, so the literal substring needle missed a LIVE red-arm resolve and the pin
+        # reported GREEN while the ledger was resolved under a MISMATCH — the exact #2140
+        # hazard it exists to refuse (#15022 review cycle 8, P1).
+        quoted = script + (
+            '\nbash ".github/scripts/auto-file-issue.sh" resolve --title x --why y\n')
+        _, m_outside = _ledger_resolve_scan(quoted)
+        assert any("auto-file-issue.sh" in t for _, t in m_outside), (
+            "a LIVE resolve with a QUOTED script path was not recognised — a literal "
+            f"substring needle is hidden by the closing quote. Got: {m_outside!r}")
+
         # ---- (k) the arm's closing `fi` is matched as a KEYWORD, not a whole line ------
         # `fi  # end of the green arm` is legal bash and semantics-free, but an exact-line
         # match reddens it — the same false BLOCK this file closes for the definition's `}`
@@ -3033,13 +3072,17 @@ class TestARedReadingStillFailsLoudly:
             f"keyword match is gone: {_green_arm_line_span(fi_comment)} != "
             f"{(guard_start, guard_end)}")
         guard_indent = len(lines[guard_start]) - len(lines[guard_start].lstrip())
-        whole_line_fi = next(
-            (j for j in range(guard_start + 1, len(fi_comment))
-             if fi_comment[j].strip() == "fi"
-             and len(fi_comment[j]) - len(fi_comment[j].lstrip()) == guard_indent), None)
-        assert whole_line_fi is None, (
+        assert not (fi_comment[guard_end].strip() == "fi"
+                    and len(fi_comment[guard_end])
+                    - len(fi_comment[guard_end].lstrip()) == guard_indent), (
             "the crafted `fi` comment does not fool the PRE-FIX whole-line rule — this "
-            f"row grades nothing. Got: {whole_line_fi!r}")
+            "row grades nothing")
+        # ⛔ SCOPE THE DISCRIMINATION TO THE CRAFTED LINE (#15022 review cycle 8, P2 —
+        # MEASURED). Scanning the WHOLE step for any `fi` at the guard's indent false-
+        # blocked `arm re-indented +2`: an unrelated `  fi` then coincides with the guard's
+        # indent, `whole_line_fi` is not None, and the row reds a semantics-free edit it
+        # is supposed to certify. The property is "THIS line no longer satisfies the old
+        # rule", not "no `fi` exists at that indent anywhere".
 
         # ---- (l) the GUARD is matched as a keyword too --------------------------------
         # A comment on the conditional line is semantics-free and this step is dense with
@@ -3069,17 +3112,19 @@ class TestARedReadingStillFailsLoudly:
         # hard-coded newline-plus-closing-brace span, so assert it is ABSENT; the needle is
         # assembled so this assertion cannot match its own source line.
         own = Path(__file__).read_text()
-        # ⛔ GRADE THE HAZARD, KEYED ON THE RECEIVER (#15022 review cycle 7, P2 —
-        # MEASURED). Every earlier cut graded the NEEDLE, and every needle has a hole:
-        # a text search matched prose and the crafted test's deliberate in-row evaluation
+        # ⛔ GRADE THE HAZARD, KEYED ON THE RECEIVER (#15022 review cycles 7 and 8, P2 —
+        # MEASURED). Every earlier cut graded the NEEDLE, and every needle has a hole: a
+        # text search matched prose and the crafted test's deliberate in-row evaluation
         # while missing the single-quote and `.find()` respellings; an ARGUMENT-shape test
-        # missed `index("\n  " + "}\n")` and `index(_needle)` and accused an unrelated
-        # helper that merely spelled `text.find("}\n")`. The hazard is an ARM extracting
-        # the definition with a hard-coded span, so it is keyed on BOTH facts that make it
-        # an arm — a `test_*` method, and a `.index`/`.find` on the step text
-        # (`script`/`reindented`/`own`). No argument inspection, so concatenation and
-        # variables are caught; helpers are module-level and use `text`, so they are not.
-        # The crafted test is excluded because it spells the legacy form ON PURPOSE.
+        # missed `index("\n  " + "}\n")` and `index(_needle)`, accused an unrelated helper
+        # that merely spelled `text.find("}\n")`, and still missed `own.find`, `s =
+        # _script(); s.find` and `_script().find` because it allow-listed two NAMES. The
+        # hazard is an ARM searching the STEP TEXT for a brace, so the driver is the
+        # receiver: `script`, `reindented`, any local bound to `_script()`, or a direct
+        # `_script()` call. A deny-list over every non-`text` receiver was tried and is too
+        # wide — it accused `_pfx.rfind(")")`, a clause-boundary scan unrelated to span
+        # extraction. The crafted test is excluded because it spells the legacy form ON
+        # PURPOSE to prove the input discriminates.
         import ast as _ast
         crafted_at = own.split(
             "def test_the_red_arm_scan_is_graded_on_crafted_inputs")[0].count("\n") + 1
@@ -3087,13 +3132,28 @@ class TestARedReadingStillFailsLoudly:
         for fn in _ast.walk(_ast.parse(own)):
             if not isinstance(fn, _ast.FunctionDef) or not fn.name.startswith("test_"):
                 continue
+            # Names that hold the STEP TEXT: the two literals plus any local bound to
+            # `_script()`. Aliasing the source is how the previous allow-list was escaped.
+            step_names = {"script", "reindented"}
             for node in _ast.walk(fn):
-                if (isinstance(node, _ast.Call)
+                if (isinstance(node, _ast.Assign)
+                        and isinstance(node.value, _ast.Call)
+                        and isinstance(node.value.func, _ast.Name)
+                        and node.value.func.id == "_script"):
+                    step_names |= {t.id for t in node.targets
+                                   if isinstance(t, _ast.Name)}
+            for node in _ast.walk(fn):
+                if not (isinstance(node, _ast.Call)
                         and isinstance(node.func, _ast.Attribute)
                         and node.func.attr in {"index", "find", "rindex", "rfind"}
-                        and isinstance(node.func.value, _ast.Name)
-                        and node.func.value.id in {"script", "reindented"}
                         and node.lineno < crafted_at):
+                    continue
+                recv = node.func.value
+                is_step = ((isinstance(recv, _ast.Name) and recv.id in step_names)
+                           or (isinstance(recv, _ast.Call)
+                               and isinstance(recv.func, _ast.Name)
+                               and recv.func.id == "_script"))
+                if is_step:
                     legacy_calls.append((node.lineno, node.func.attr))
         assert not legacy_calls, (
             "a test arm restates a hard-coded span over the step text instead of using "
