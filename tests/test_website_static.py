@@ -16876,8 +16876,10 @@ def _base_scope_winners(text: str, pseudo: str) -> dict[str, str]:
     """Per property, the value that wins WITHOUT any conditional wrapper.
 
     Same rank as `_winning_fullscreen_decl_ranked` (importance, specificity,
-    rule index) but restricted to `blocked_by is None` members, so it answers
-    "what applies unconditionally" rather than "what applies overall".
+    rule index, **declaration index** — the fourth element that helper carries
+    and this one's docstring used to omit, #15049 review 14, finding 4) but
+    restricted to `blocked_by is None` members, so it answers "what applies
+    unconditionally" rather than "what applies overall".
     """
     winners: dict[str, tuple[tuple[int, tuple[int, int, int], int], str]] = {}
     for prop in ("object-fit",):
@@ -17627,6 +17629,23 @@ class TestHeroVideoFullscreenLetterboxes:
             # `<video id="video">`. Renaming the tag left all four rows green
             # while `#video:fullscreen` matched nothing, the inline `cover`
             # applied, and the crop was live.
+            # ⛔ A `<style>` ELEMENT'S `media` ATTRIBUTE IS THE SAME CONDITION
+            # ONE LEVEL UP (#15049 review 14, finding 2, measured). Every
+            # reader in this class pairs a rule with `_conditional_at_rule_spans`
+            # — CSS-level conditions — and never asks whether the STYLESHEET
+            # holding it can apply at all. Measured: moving the shipped pair
+            # into `<style media="print"> … </style>` kept all six rows GREEN
+            # while the sheet has no fullscreen rule on screen, `cover` lives,
+            # and 64.8% of the height is cropped. No shipped page carries a
+            # `media` attribute on its `<style>` (measured), so this cannot
+            # false-RED them.
+            assert not re.search(r"<style\b[^>]*\bmedia\s*=", css,
+                                 re.IGNORECASE), (
+                f"{name}: a `<style>` element carries a `media` attribute."
+                "Every row here reads each `<style>` block as if it applied, so "
+                "a non-`screen` value (`media=\"print\"`) parks the fix in a "
+                "sheet the browser never applies while the guard reports the "
+                "letterbox as shipped.")
             assert _hero_video_tag(css) is not None, (
                 f"{name} has no `<video id=\"video\">` tag. Every rule this "
                 "gate reads is keyed on that id, so without the tag the "
@@ -17950,6 +17969,36 @@ class TestHeroVideoFullscreenLetterboxes:
             base_black
             + "\n@media (min-width: 900px) {\n"
             "#video:fullscreen { background: #000 }\n}", ":fullscreen")
+        # ⛔ THE CONDITIONAL FILTER ITSELF, PINNED (#15049 review 14, finding
+        # 1, measured). The assertion above cannot grade it — the conditional
+        # restatement carries the SAME value, so it is `True` whether or not
+        # `blocked_by` is filtered. Deleting the filter left all six rows GREEN
+        # while a bar colour that applies only inside a media query was credited
+        # as unconditional: outside it the bars revert to the inline `#060b14`
+        # smudge. A value that EXISTS only conditionally is not coverage.
+        assert not _has_base_scope_black(
+            "@media (min-width: 900px) {\n"
+            "#video:fullscreen { background: #000 }\n}", ":fullscreen"), (
+            "a bar colour that only applies inside a media query was credited "
+            "as UNCONDITIONAL coverage — outside the condition the pillar bars "
+            "revert to the inline `#060b14` smudge.")
+        # ⛔ AND A MERGED BASE PRELUDE IS NOT UNCONDITIONAL COVERAGE (#15049
+        # review 14, finding 4, measured). `_base_scope_winners` passes
+        # `include_merged=False` for that reason (review cycle 10): Gecko drops
+        # a prelude naming both spellings WHOLE, so it is coverage for NEITHER.
+        # Flipping it to `True` left all six rows GREEN while a merged base
+        # prelude plus a never-matching `@media` restatement read
+        # `blocked_by=None` — the round-10 false PASS, unpinned.
+        assert "object-fit" not in _base_scope_winners(
+            "#video:fullscreen, #video:-webkit-full-screen "
+            "{ object-fit: contain }\n"
+            "@media (min-width: 99999px) {\n"
+            "#video:fullscreen { object-fit: contain }\n}", ":fullscreen"), (
+            "a MERGED comma-list prelude was credited as unconditional "
+            "`contain` coverage. Gecko drops that rule WHOLE (Selectors 4 "
+            "\u00a73.9), so it is coverage for neither spelling — counting it "
+            "suppresses the conditional-scope verdict this helper exists to "
+            "emit.")
 
     def test_the_hero_video_population_is_pinned(self):
         """`HERO_VIDEO_PAGES` must be every page that carries the component.
