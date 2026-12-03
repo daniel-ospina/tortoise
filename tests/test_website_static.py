@@ -27220,6 +27220,99 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
     return sorted(disarms, key=lambda item: item[0])
 
 
+class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
+    """The JOB bound that decides whether a stalled POST step can park the deploy pipeline.
+
+    ⛔ WHY THIS CLASS EXISTS (measured, 2026-12-03, run 47126056579 / sha b1a861a30ad4).
+    `deploy` finished every real step by 14:36:33Z, then `Post Run actions/setup-node@v4` — the
+    npm-cache save — started at 14:36:52Z and was still `in_progress` **14m34s** later, against
+    **2 seconds** for that same step in run 47125547296 six minutes earlier under the identical
+    `cache: npm` config. A manual `gh run cancel` did eventually bite (submitted ~14:50:04Z, job
+    `cancelled` 14:51:26Z), so the recovery exists — it is just manual and has a latency nobody
+    controls.
+
+    Nothing in this file could have said a word about it, and the reason is structural rather than
+    a gap in any one pin:
+
+      * an ACTION'S POST STEP HAS NO STEP-LEVEL `timeout-minutes` — `timeout-minutes` on a step
+        only applies to a `run:` step, so the cache save is bounded by the JOB key or by nothing;
+      * the workflow's `concurrency` group is `deploy-pages` with `cancel-in-progress: false`, so a
+        parked run HOLDS THE GROUP and the next website push's deploy queues behind it;
+      * `verify-legal` / `verify-blog` are `needs: deploy` + `if: always()`, and `always()` releases
+        a dependent from a dependency that **CONCLUDED** (failed, cancelled), never from one that
+        is still INCOMPLETE — measured on that run, while the deploy job was parked `jobs` came back
+        as `deploy, deploy-dashboard` and neither verify job existed; the moment it concluded, both
+        were created 2 seconds later and both passed. So an unbounded park withholds BOTH
+        production-verification gates, silently, until GitHub's 360-minute default kills the job.
+
+    With the bound the job concludes at a known deadline and `always()` runs the two gates against
+    live production — a verdict instead of silence. That is the whole claim this class grades; it is
+    a bound on SILENCE, not a claim that the stall itself is fixed (it is GitHub-side, root #11063).
+
+    The band is TWO-SIDED on purpose and both directions are real:
+      * no bound / a bound near 360 min leaves the park effectively unbounded (the defect above);
+      * a bound below the job's real work is a FALSE RED on a deploy that is progressing — this job
+        runs in 40-85s normally but took 10 min of real work in the stalled run (a 3m12s checkout
+        on a degraded runner), so a 1-5 minute "fix" would kill ordinary deploys.
+    """
+
+    #: A legitimately slow deploy must never be killed: 10 min of REAL work was measured (3m12s
+    #: checkout included), and this is the floor that keeps a future "tighten it" edit honest.
+    FLOOR_MINUTES = 10
+
+    #: Well under GitHub's 360-minute default, so a park cannot hold the `deploy-pages` group (and
+    #: withhold both verify jobs) for hours.
+    CEILING_MINUTES = 30
+
+    #: Both jobs run in the workflow's single `deploy-pages` concurrency group, so either one
+    #: parking queues the next website push's deploy. `deploy-dashboard` carries no `needs:` pointing
+    #: at it, which is why it needs its own bound rather than inheriting `deploy`'s.
+    TIMED_JOBS = ("deploy", "deploy-dashboard")
+
+    def _timeouts(self) -> dict[str, object]:
+        workflow = _deploy_workflow()
+        jobs = workflow.get("jobs")
+        assert isinstance(jobs, dict), (
+            ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
+        found: dict[str, object] = {}
+        for job_name in self.TIMED_JOBS:
+            job = jobs.get(job_name)
+            assert isinstance(job, dict), (
+                f"`jobs.{job_name}` is gone from .github/workflows/deploy-pages.yml — this pin "
+                "grades that job's bound against a hung post step (#11063); if the job was renamed, "
+                "update the pin, do not delete it")
+            found[job_name] = job.get("timeout-minutes")
+        return found
+
+    def test_each_deploy_job_declares_a_bound_well_under_the_360_minute_default(self) -> None:
+        for job_name, timeout in self._timeouts().items():
+            assert isinstance(timeout, int) and not isinstance(timeout, bool), (
+                f"`jobs.{job_name}.timeout-minutes` is {timeout!r} — it must be an INT. An "
+                "action's post step (the npm cache save) has no step-level timeout, so without a "
+                "job bound a stalled save parks the job — and, because this workflow's "
+                "`deploy-pages` concurrency group is `cancel-in-progress: false`, it holds the "
+                "group and withholds `verify-legal` and `verify-blog` (`needs: deploy` + "
+                "`if: always()` releases a FAILED dependency, never an incomplete one) until "
+                "GitHub's 360-minute default. Measured 2026-12-03, run 47126056579: parked 13+ min "
+                "where the same step took 2s six minutes earlier (#11063)")
+            assert timeout <= self.CEILING_MINUTES, (
+                f"`jobs.{job_name}.timeout-minutes` is {timeout} — above the "
+                f"{self.CEILING_MINUTES} minute ceiling a stalled post step can still hold the "
+                "`deploy-pages` group far longer than the stall needs to be bounded for, and both "
+                "verify jobs stay uncreated while it does")
+
+    def test_the_bound_is_high_enough_not_to_kill_a_slow_deploy(self) -> None:
+        for job_name, timeout in self._timeouts().items():
+            assert isinstance(timeout, int) and not isinstance(timeout, bool), (
+                f"`jobs.{job_name}.timeout-minutes` is {timeout!r} — it must be an INT")
+            assert timeout >= self.FLOOR_MINUTES, (
+                f"`jobs.{job_name}.timeout-minutes` is {timeout}, below the "
+                f"{self.FLOOR_MINUTES} minute floor — a bound TIGHTER than the job's real work is "
+                "a false RED on a deploy that is progressing (measured: 10 min of real work in "
+                "the stalled run, a 3m12s checkout among it; 40-85s on an ordinary run). Bound the "
+                "SILENCE, do not race the deploy")
+
+
 class TestGatedStepsAreReachable:
     """PRESENCE IS NOT REACHABILITY: the gated steps can be killed above the arms.
 
