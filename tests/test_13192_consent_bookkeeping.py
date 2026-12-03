@@ -577,6 +577,98 @@ def _fi_closes(code: str, m: re.Match[str]) -> bool:
 
 
 
+def _parameter_expansion_end(line: str, i: int) -> int | None:
+    r"""Index one past the `}` that ENDS the `${…}` starting at `line[i]`, or `None`.
+
+    ⛔ THIS IS BASH'S EXTENT, NOT A BRACE COUNTER (#15067 review round 38, P1/A — MEASURED
+    with `bash -c` as the primary source). bash ends a parameter expansion at the first `}`
+    that is not escaped, not inside a quoted span, and not inside a nested `$(…)`/`${…}`:
+
+        : ${x:-a{b}; fi; : }            -> bash ends at the `}` after `b`, so `fi` IS a closer
+        : ${x:-$(echo }); fi; : }       -> bash ends at the LAST `}`, so `fi` is NOT code
+        : ${x:-"}"}                     -> a quoted `}` does not end it
+        : ${x:-${y:-}}                  -> the nested expansion ends first
+
+    A bare `{` does NOT nest (the first line above). A brace counter gets both of the first
+    two wrong, in OPPOSITE directions — one blanks a closer bash honours (widening the arm:
+    the false PASS this pin exists to refuse), the other synthesises a closer (truncating).
+    Anything this cannot resolve returns `None`, which the caller treats as UNREADABLE.
+    """
+    assert line.startswith("${", i), (line, i)
+    j, n = i + 2, len(line)
+    while j < n:
+        ch = line[j]
+        if ch == "\\":                      # outside quotes an escape hides one character
+            j += 2
+            continue
+        if ch in "'\"":
+            k = j + 1
+            while k < n:
+                if line[k] == "\\" and ch == '"':
+                    k += 2
+                    continue
+                if line[k] == ch:
+                    break
+                k += 1
+            if k >= n:
+                return None
+            j = k + 1
+            continue
+        if ch == "`":
+            k = j + 1
+            while k < n:
+                if line[k] == "\\":
+                    k += 2
+                    continue
+                if line[k] == "`":
+                    break
+                k += 1
+            if k >= n:
+                return None
+            j = k + 1
+            continue
+        if line.startswith("${", j):
+            _inner = _parameter_expansion_end(line, j)
+            if _inner is None:
+                return None
+            j = _inner
+            continue
+        if line.startswith("$(", j) or ch == "(":
+            k = j + 2 if ch == "$" else j + 1
+            _depth = 1
+            while k < n and _depth:
+                c = line[k]
+                if c == "\\":
+                    k += 2
+                    continue
+                if c in "'\"":
+                    m = k + 1
+                    while m < n:
+                        if line[m] == "\\" and c == '"':
+                            m += 2
+                            continue
+                        if line[m] == c:
+                            break
+                        m += 1
+                    if m >= n:
+                        return None
+                    k = m + 1
+                    continue
+                if c == "(":
+                    _depth += 1
+                elif c == ")":
+                    _depth -= 1
+                k += 1
+            if _depth:
+                return None
+            j = k
+            continue
+        if ch == "}":
+            return j + 1
+        j += 1
+    return None
+
+
 def _bash_code_text(line: str) -> str | None:
     r"""`line` with `#` comments and quoted spans blanked out — the text bash TOKENIZES.
 
@@ -597,32 +689,28 @@ def _bash_code_text(line: str) -> str | None:
             out.append("  " if i + 1 < n else " ")
             i += 2
             continue
-        if ch == "$" and i + 1 < n and line[i + 1] == "{":
+        if ch == "$" and line.startswith("${", i):
             # ⛔ `${…}` IS PARAMETER EXPANSION, AND ITS CONTENT IS A NAME AND A PATTERN, NOT
             # CODE (#15067 review round 37, P1/A — MEASURED, end-to-end). `${x%;fi;}` and
             # `${x%;if }` are PATTERNS: bash tokenizes neither `if` nor `fi` there, but this
-            # function passed them through, so `_arm_line_tokens` counted them — a `+1` on an
-            # arm one-liner (`if true; then :; fi; : ${drift_title%;if }` -> net +1 against
-            # bash's 0) and a `-1` on the red arm (`: ${drift_title%;fi;}`). The arm then ran
-            # onto the RED arm: `outside == []` GREEN, `bash -n` rc 0, the RC=1 run's stub
-            # receiving `resolve --title t --why w`, and the whole suite `163 passed`.
-            # ⚠️ The blanking is deliberately TOTAL inside the braces: a `$( … )` nested in an
-            # expansion is real code this scan then cannot see, which UNDER-counts — the
-            # fail-closed direction. Declared rather than guessed.
-            _depth_b, _j = 1, i + 2
-            while _j < n and _depth_b:
-                if line[_j] == "\\":
-                    _j += 2
-                    continue
-                if line[_j] == "{":
-                    _depth_b += 1
-                elif line[_j] == "}":
-                    _depth_b -= 1
-                _j += 1
-            if _depth_b:
+            # function passed them through, so the arm's depth was counted from them — a `+1`
+            # on an arm one-liner (`if true; then :; fi; : ${drift_title%;if }` -> net +1
+            # against bash's 0) and a `-1` on the red arm (`: ${drift_title%;fi;}`). The arm
+            # then ran onto the RED arm: `outside == []` GREEN, `bash -n` rc 0, the RC=1 run's
+            # stub receiving `resolve --title t --why w`, and the whole suite `163 passed`.
+            # ⛔ AND THE EXTENT MUST BE BASH'S EXTENT (#15067 review round 38, P1/A — MEASURED).
+            # A brace counter that nests on every `{` blanked a closer bash HONOURS
+            # (`${x:-a{b}; fi; : }` — bash ends the expansion at the FIRST unmatched `}`, so
+            # `fi` closes a block) and one that ends at a `}` inside `$(…)` synthesised a
+            # closer bash never tokenizes (`${x:-$(echo }); fi; : }`). Both were demonstrated
+            # end-to-end with a stub receiving `resolve` and `164 passed`. The extent is now
+            # computed by `_parameter_expansion_end`, which follows the same shapes bash does;
+            # an expansion it cannot resolve returns None (refuse), never a guess.
+            _exp_end = _parameter_expansion_end(line, i)
+            if _exp_end is None:
                 return None                 # unreadable: the expansion never closes
-            out.append(" " * (_j - i))
-            i = _j
+            out.append(" " * (_exp_end - i))
+            i = _exp_end
             continue
         if ch in "'\"":
             # `$'…'` is ANSI-C quoting: a backslash escapes INSIDE it, so `$'it\'s'` is one
@@ -9283,6 +9371,44 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
                     f"valid artifact: {exc}") from exc
             assert _e3 == _end + 1, (
                 f"a legal `#` spelling ({_legal!r}) moved the arm's end")
+
+    def test_a_parameter_expansion_ends_where_bash_ends_it(self):
+        r"""⛔ THE EXTENT IS BASH'S EXTENT, NOT A BRACE COUNT (#15067 review round 38, P1/A).
+
+        The round-37 fix counted `{`/`}` blindly, which is wrong in BOTH directions — and
+        both halves were demonstrated end-to-end with the RC=1 stub receiving `resolve` and
+        the whole suite green (`164 passed`):
+
+            : ${x:-a{b}; fi; : }        bash ends the expansion at the `}` after `b`, so `fi`
+                                        IS a closer — a brace counter blanked it away (the
+                                        arm WIDENED: the false PASS this pin refuses)
+            : ${x:-$(echo }); fi; : }   bash ends it at the LAST `}` — a counter stopped at the
+                                        `}` inside `$(…)` and SYNTHESISED a closer
+            : ${x:-"}"}                 a quoted `}` does not end it
+            : ${x:-${y:-}}              the nested expansion ends first
+
+        Measured with `bash -c` as the primary source; each expectation below is what bash
+        itself does with the line.
+        """
+        assert _bash_code_text("  : ${x:-a{b}; fi; : }") == "  :          ; fi; : }", (
+            "bash ends `${…}` at the FIRST unmatched `}`: a bare `{` does not nest, so the "
+            "`fi` after it is CODE and must stay readable")
+        assert _bash_code_text("  : ${x:-$(echo }); fi; : }") == "  :                        ", (
+            "a `}` inside `$(…)` does not end the expansion — bash ends it at the last `}`, "
+            "so the `fi` is NOT code and must not be read as a closer")
+        assert _bash_code_text('  : ${x:-"}"}') == "  :          ", (
+            "a QUOTED `}` does not end the expansion")
+        assert _bash_code_text("  : ${x:-${y:-}}") == "  :             ", (
+            "the NESTED `${…}` ends first, then the outer one")
+        assert _bash_code_text("  : ${x:-}") == "  :       ", "the plain spelling"
+        assert _bash_code_text("  : ${x:-a\\}b}") == "  :           ", (
+            "an ESCAPED `}` does not end the expansion")
+        assert _bash_code_text("  : ${x:-$(printf '}')}") is not None, (
+            "a QUOTED `}` inside `$(…)` is not the end — the line is readable, and claiming "
+            "an unmatched quote here is a false diagnosis about a `bash -n`-clean line")
+        assert _bash_code_text("  : ${x:-unclosed") is None, (
+            "an expansion that never closes is UNREADABLE — refusing is the fail-closed "
+            "direction, and the caller raises rather than guessing an extent")
 
     def test_a_parameter_expansion_pattern_is_not_a_keyword(self):
         r"""⛔ `${…}` IS A NAME AND A PATTERN, NOT CODE, AND BASH TOKENIZES NEITHER `if` NOR
