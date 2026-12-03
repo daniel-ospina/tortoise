@@ -779,18 +779,68 @@ def _emitted_word(body: str) -> str | None:
         # `echo "-n" resolve` is still an option.
         while words and _ECHO_OPTION_RE.fullmatch(_unquoted(words[0])):
             words = words[1:]
+        # ⛔ AN EMPTY WORD IS DROPPED BY BASH, NOT EMITTED (#15023 review, P2 — MEASURED):
+        # `$(echo '' resolve)` hands the substrate `resolve`, but taking `words[0]` folded
+        # the empty string and read GREEN.
+        while words and _unquoted(words[0]) == "":
+            words = words[1:]
         return words[0] if words else None
-    # printf: the FORMAT is the first argument. A directive (`%s`, `%s\n`, `%d`, …) takes
-    # its output from the NEXT argument; a format with no directive IS the output. A
-    # directive with no operand is not folded (`printf '100%'`), which is the conservative
-    # choice rather than a guess.
+    # printf: ⛔ IT CONSUMES `--` AND `-v` (unlike `echo`, where `--` is PRINTED — the two
+    # differ and the difference was measured). `$(printf -- '%s\n' resolve)` emits
+    # `resolve`; a `-v NAME` assignment emits NOTHING, so it must not be folded
+    # (#15023 review, P2 — MEASURED: both read GREEN before this).
+    while words and _unquoted(words[0]) == "--":
+        words = words[1:]
+    if words and (_unquoted(words[0]) == "-v"
+                  or _unquoted(words[0]).startswith("-v")):
+        return None
+    if not words:
+        return None
+    # The FORMAT is the first argument. A directive (`%s`, `%s\n`, `%d`, …) takes its
+    # output from the NEXT argument; a format with no directive IS the output. A directive
+    # with no operand is not folded (`printf '100%'`) — the conservative choice.
     if "%" in _unquoted(words[0]):
         return words[1] if len(words) > 1 else None
     return words[0]
 
 
+def _first_command(body: str) -> str:
+    """The FIRST command in `body`, split at an UNQUOTED separator.
+
+    ⛔ A MULTI-COMMAND BODY STILL EMITS ITS FIRST COMMAND'S OUTPUT FIRST (#15023 review,
+    P1 — MEASURED). `$(echo resolve; echo x)` prints `resolve` then `x`, so bash hands the
+    substrate `resolve` as `$1`; `$(echo x; echo resolve)` hands it `x`. Leaving such a span
+    wholly unfolded hid the verb behind `$(`, which is why the pin read GREEN on it.
+    """
+    quote = None
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "\\":
+            i += 1
+        elif ch in ";\n|&":
+            return body[:i]
+        i += 1
+    return body
+
+
 def _fold_substitutions(text: str) -> str:
-    """Replace each decidable command substitution with the word it would emit."""
+    """Replace each decidable command substitution with the word it would emit.
+
+    ⛔ THE REPLACEMENT IS ADDITIVE WHEN THE BODY IS NOT A SINGLE COMMAND (#15023 review,
+    P1 — MEASURED, and a REGRESSION the first cut of this guard introduced). Replacing a
+    multi-command span with one word DELETES the rest of it, so
+    `x=$(echo hi; …auto-file-issue.sh resolve …)` lost the live resolve; leaving it wholly
+    unfolded hides the verb behind `$(`, so `$(echo resolve; echo x)` read GREEN. Both
+    directions are now covered: the FIRST command's emitted word is PREPENDED and the
+    original span is kept, so nothing is deleted and the verb position sees what bash will
+    dispatch.
+    """
     # ⛔ `` `cmd` `` IS `$(cmd)` TO BASH — normalise the SPELLING so ONE decider serves
     # both (#15023 review — MEASURED: folding only the modern spelling left a backtick close
     # GREEN on the real step, through BOTH the binding and the command-position routes).
@@ -798,9 +848,16 @@ def _fold_substitutions(text: str) -> str:
     out: list[str] = []
     last = 0
     for start, end, body in _substitution_spans(text):
-        word = _emitted_word(body)
         out.append(text[last:start])
-        out.append(word if word is not None else text[start:end])
+        word = _emitted_word(body)
+        if word is not None:
+            out.append(word)
+        elif not _body_is_single_command(body):
+            first = _emitted_word(_first_command(body))
+            out.append((first + " " + text[start:end]) if first is not None
+                       else text[start:end])
+        else:
+            out.append(text[start:end])
         last = end
     out.append(text[last:])
     return "".join(out)
@@ -933,7 +990,7 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
 
     ⛔ THE OVER-BLOCKS THIS CREATES ARE DELIBERATE AND LISTED (#15023 review, P3 —
     RE-MEASURED at this head, because the list itself went stale and two earlier cuts
-    disagreed on its LENGTH). SIX channels, each MEASURED RED while bash resolves nothing
+    disagreed on its LENGTH). SEVEN channels, each MEASURED RED while bash resolves nothing
     on that line:
 
         verb_probe=resolve; … \\$verb_probe …            # an ESCAPED reference is literal
@@ -4686,6 +4743,23 @@ class TestARedReadingStillFailsLoudly:
             'bash .github/scripts/auto-file-issue.sh $(echo -ne resolve) --title x',
             # a substitution nested inside the emitting one
             'bash .github/scripts/auto-file-issue.sh $(echo "$(echo resolve)") --title x',
+            # ⛔ A MULTI-COMMAND BODY IN THE VERB POSITION (#15023 review, P1 — MEASURED,
+            # a REGRESSION the first cut of the multi-command guard introduced). Leaving the
+            # span wholly unfolded hid the verb behind `$(`, so these read GREEN while bash
+            # dispatched `resolve`. The fold is now ADDITIVE: the first command's emitted
+            # word is PREPENDED and the body kept, so nothing is deleted and the verb is
+            # visible.
+            'bash .github/scripts/auto-file-issue.sh $(echo resolve; echo x) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(echo resolve && true) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(echo resolve;) --title x',
+            # ⛔ `printf` CONSUMES `--` (unlike `echo`, which PRINTS it) (#15023 review,
+            # P2 — MEASURED): `$(printf -- '%s\n' resolve)` emits `resolve`.
+            'bash .github/scripts/auto-file-issue.sh $(printf -- \'%s\\n\' resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(printf -- resolve) --title x',
+            # ⛔ BASH DROPS AN EMPTY WORD (#15023 review, P2 — MEASURED): `$(echo ''
+            # resolve)` hands the substrate `resolve`.
+            'bash .github/scripts/auto-file-issue.sh $(echo \'\' resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(echo "" resolve) --title x',
         ):
             _, v_outside = _ledger_resolve_scan(script + "\n" + var_mutant + "\n")
             assert v_outside, (
@@ -4741,6 +4815,11 @@ class TestARedReadingStillFailsLoudly:
             'bash .github/scripts/auto-file-issue.sh $(echo "res)olve") --title x',
             # a `printf` directive with NO operand, and one that is not `resolve`
             'bash .github/scripts/auto-file-issue.sh $(printf \'%d\' 42) --title x',
+            # ⛔ THE OTHER DIRECTION OF THE MULTI-COMMAND FOLD (#15023 review, P1): bash's
+            # FIRST word here is `x`, not `resolve`, so counting it would be a false BLOCK.
+            'bash .github/scripts/auto-file-issue.sh $(echo x; echo resolve) --title x',
+            # `printf -v NAME` assigns instead of emitting, so it must not be folded
+            'bash .github/scripts/auto-file-issue.sh $(printf -v v %s resolve) --title x',
         ):
             _, benign_outside = _ledger_resolve_scan(script + "\n" + benign + "\n")
             assert benign_outside == [], (
