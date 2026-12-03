@@ -19738,7 +19738,7 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # assertion RUNS the thing it is asserting: the substitution, under
         # `bash -e` (the shell mode `deploy-pages.yml` records), with `curl` as a
         # command that FAILS. It must still leave the step exit 0.
-        assert self._cannot_fail_under_e(old), (
+        assert self._cannot_fail_under_e(old, body), (
             "the `Host preflight` status read CAN FAIL under `bash -e`: driven "
             "with a failing `curl` the assignment exits non-zero, so one failed "
             "attempt ends the step instead of reaching the retry loop (measured "
@@ -19747,7 +19747,7 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         return old, opened.group("indent"), opened.group("name")
 
     @staticmethod
-    def _cannot_fail_under_e(span: str) -> bool:
+    def _cannot_fail_under_e(span: str, body: str = "") -> bool:
         """Does this assignment leave the step's status 0 when `curl` fails?
 
         ⛔ EXECUTED, DELIBERATELY. The property the retry loop depends on is
@@ -19759,18 +19759,41 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         rounds 7-8). `curl` is bound to a function that returns non-zero, which is
         what a failed attempt looks like; nothing else about the line changes.
         """
-        # ⛔ BIND EVERY VARIABLE THE LINE NAMES, non-empty, BEFORE IT RUNS. The
-        # property under test is the GUARD's, not the environment's: run in this
-        # process's environment, `${ROOT_MARKER_FILE:?unset}` (correct — the step
-        # binds it a few lines above) exits non-zero and was REFUSED with a message
-        # saying it "CAN FAIL under `bash -e`", while `|| [ -z "$ROOT_MARKER_FILE" ]`
-        # was ACCEPTED because an empty variable made the guard's arm succeed —
-        # both decisions taken from a variable state the workflow never has
-        # (measured, review round 11). A placeholder is what "the step declared it"
-        # looks like to the line.
+        # ⛔ BIND EVERY VARIABLE THE STEP DECLARES, non-empty, BEFORE THE LINE RUNS.
+        # The property under test is the GUARD's, not this process's environment:
+        # run in the test's own environment, `${ROOT_MARKER_FILE:?unset}` (correct —
+        # the step binds it a few lines above) exits non-zero and was REFUSED with a
+        # message saying it "CAN FAIL under `bash -e`", while
+        # `|| [ -z "$ROOT_MARKER_FILE" ]` was ACCEPTED because an empty variable made
+        # the guard's arm succeed — both decisions taken from a variable state the
+        # workflow never has (measured, review round 11).
+        #
+        # ⛔ BUT THE BINDING SET IS THE STEP'S, NOT THE SPAN'S. Binding every name the
+        # SPAN mentions invites a name the step NEVER declares: a body whose guard is
+        # `|| [ -n "$TYPO_OR_UNDECLARED" ]` genuinely ABORTS the step on the first
+        # failed attempt (measured: `bash -e` rc=1 with the step's real bindings), yet
+        # the invented `TYPO_OR_UNDECLARED=stub-value` made the arm succeed and the
+        # guard was graded CORRECT — a fail-OPEN in the one direction this drive must
+        # never take, and a regression against the previous head, which refused that
+        # same body by leaving the name unset. Deriving the set from `body` is what
+        # makes the placeholder mean "the step declared it" instead of "the span
+        # mentioned it": a name the step does not assign stays UNSET, so a guard that
+        # depends on it failing still fails, and is judged able-to-fail.
+        # (This also keeps `$UID`/`$EUID`/`$PPID` out of the prelude — assigning those
+        # aborts under `-e` before the span runs, which read as a false RED.)
         names = sorted(set(re.findall(
             r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", span)))
-        prelude = "".join(f"{name}=stub-value\n" for name in names)
+        declared = set(re.findall(
+            r"(?m)^[ \t]*(?:export|declare|local|typeset|readonly)?[ \t]*"
+            r"([A-Za-z_][A-Za-z0-9_]*)=", body))
+        declared.update(re.findall(
+            r"(?m)^[ \t]*(?:export|declare|local|typeset)?[ \t]*for[ \t]+"
+            r"([A-Za-z_][A-Za-z0-9_]*)[ \t]+in\b", body))
+        declared.update(re.findall(
+            r"(?m)^[ \t]*read[ \t]+(?:-[a-zA-Z]+[ \t]+)*"
+            r"([A-Za-z_][A-Za-z0-9_]*)", body))
+        prelude = "".join(f"{name}=stub-value\n" for name in names
+                          if name in declared)
         script = prelude + "curl() { return 7; }\n" + span + "\n"
         try:
             proc = subprocess.run(
@@ -20174,6 +20197,27 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "step itself, so it cannot fail there — was refused as able to fail "
             "under `bash -e`: the guard is being judged in an environment that "
             "never binds the variables the line names")
+
+        # ⛔ AND THE BINDING SET IS THE STEP'S, NOT THE SPAN'S. A guard naming a
+        # variable the `Host preflight` step NEVER declares really does abort the
+        # step on the first failed attempt (measured: `bash -e` rc=1 with the step's
+        # own bindings). Binding every name the SPAN mentions instead INVENTED a
+        # value for it, so the arm succeeded and a body that ends the step was graded
+        # unable-to-fail — the one direction this drive must never take (measured,
+        # review round 12).
+        undeclared_guard = old.replace(
+            "|| true)", '|| [ -n "$HOST_PREFLIGHT_NEVER_DECLARES_THIS" ])')
+        assert undeclared_guard != old
+        assert "HOST_PREFLIGHT_NEVER_DECLARES_THIS" not in body, (
+            "the witness is void: the step now DECLARES the name this case uses to "
+            "prove the binding set comes from the step, not from the span")
+        assert not self._cannot_fail_under_e(undeclared_guard, body), (
+            "a guard that names a variable the step NEVER declares was judged "
+            "unable to fail under `bash -e`: the helper is binding names invented "
+            "from the SPAN, so a body that aborts the step on the first failed "
+            "attempt is graded CORRECT — a fail-OPEN. Bind only what the step "
+            "declares, so a name it does not assign stays unset and the guard "
+            "really does fail")
 
         # ⛔ A `#` COMMENT INSIDE THE SUBSTITUTION IS PART OF A CORRECT LINE, and the
         # scan must skip it: a `)` inside a comment otherwise CLOSES the substitution.
