@@ -19191,6 +19191,73 @@ class TestHeroVideoFullscreenLetterboxes:
             finally:
                 monkeypatch.setattr(module, "HERO_VIDEO_PAGES", [benign])
 
+    def test_the_row_names_the_condition_not_the_missing_holder(
+            self, tmp_path, monkeypatch):
+        r"""The row must speak about the `@media` wrapper, not about a holder.
+
+        ⛔ ASSERTION ORDER IS PART OF THE GUARD (#15049 review 24, finding 1,
+        measured). The holder questions used to run at the TOP of the row, and
+        `_style_elements_holding_hero_fullscreen` counts only BASE-SCOPE rules
+        — so the single most likely way the fix regresses, the shipped pair
+        wrapped in `@media (min-width: 900px)`, red at "no `<style>` element
+        holds it": a message about a linked sheet, an inert container and a
+        markup-logged block, NONE of which the page has. Two asserts further
+        down, `blocked_by` on the same text already knew the answer
+        (`('contain', '@media (min-width: 900px)')`).
+
+        ⛔ BOTH ORDERS RED THE PAGE, so "it reds" cannot pin this — only the
+        MESSAGE can. Measured by the cycle-24 reviewer: with the holder
+        question restored to the row's top and the new predicate kept,
+        `0 of 10` rows reddened; the revert is invisible to every assertion in
+        this class. So this drives the REAL row over a mutated real page and
+        grades the text it names.
+        """
+        module = sys.modules[__name__]
+        original = HERO_VIDEO_PAGES[0].read_text(encoding="utf-8")
+        monkeypatch.setattr(module, "_relative", lambda path: str(path))
+        spans = _base_scope_hero_fullscreen_rule_spans(original)
+        assert spans, (
+            f"{_relative(HERO_VIDEO_PAGES[0])} has no base-scope fullscreen "
+            "rule to wrap — the mutation cannot apply and this row would be "
+            "vacuous.")
+        # ⛔ EVERY base-scope rule, not just the first: wrapping ONE leaves the
+        # other spelling at base scope, so a `<style>` still HOLDS a hero rule
+        # and the holder question is answered — the misleading-message shape
+        # only exists when NO base-scope rule remains (measured: 2 spans, and
+        # `holders` is `['']` after one wrap but `[]` after both).
+        wrapped = original
+        for start, end in reversed(spans):
+            wrapped = (wrapped[:start] + "@media (min-width: 900px){"
+                       + wrapped[start:end] + "}" + wrapped[end:])
+        assert wrapped != original, "the `@media` wrap mutation did not apply."
+        assert not _base_scope_hero_fullscreen_rule_spans(wrapped), (
+            "the wrap did not remove every base-scope hero rule, so the row "
+            "would still answer the holder question and this row would not "
+            "reach the shape it grades.")
+        conditional = tmp_path / "conditional-wrapper.html"
+        conditional.write_text(wrapped, encoding="utf-8")
+        monkeypatch.setattr(module, "HERO_VIDEO_PAGES", [conditional])
+        try:
+            self.test_every_hero_video_page_letterboxes_for_both_pseudo_classes()
+        except AssertionError as exc:
+            message = str(exc)
+            assert "sits inside `@media`" in message, (
+                "the row red for the wrong reason when the fix is wrapped in "
+                "`@media`: the `blocked_by` assert names the condition, and "
+                f"this message does not — got: {message}")
+            assert "no `<style>` element holds it" not in message, (
+                "the row asked the HOLDER question before the rule question, "
+                "so the fix wrapped in `@media (min-width: 900px)` reports "
+                "'no `<style>` element holds it' — a message naming a linked "
+                "sheet, an inert container and a markup-logged block, none of "
+                "which the page has. The precise `blocked_by` assert must run "
+                f"first (#15049 review 20, finding 5) — got: {message}")
+        else:
+            raise AssertionError(
+                "the row PASSED with a base-scope hero rule wrapped in "
+                "`@media (min-width: 900px)` — a conditional override leaves "
+                "the crop live wherever the condition fails.")
+
     def test_every_hero_video_page_letterboxes_for_both_pseudo_classes(self):
         """Both spellings must resolve `object-fit` to `contain` at base scope.
 
