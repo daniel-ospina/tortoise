@@ -260,9 +260,17 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
         stripped = lines[j].strip()
         if not stripped or stripped.startswith("#"):
             continue
+        # A ONE-LINE `if …; fi` opens and closes on the same physical line, so it is
+        # neutral; counting its `if` without its `fi` made the arm unreadable (#15022
+        # review cycle 13, P3 — MEASURED: a named assertion, never a wrong span).
+        # `fi)` is a `case` PATTERN, not the keyword (#15022 review cycle 13, P3 —
+        # MEASURED: it truncated the arm and red the pin with a diagnosis that was false
+        # about the artifact).
+        if re.search(r"\bif\b", stripped) and re.search(r"\bfi\b", stripped):
+            continue
         if re.match(r"if\b", stripped):
             depth += 1
-        elif re.match(r"fi\b", stripped):
+        elif re.match(r"fi(?!\w|\))", stripped):
             if depth == 0:
                 end = j
                 break
@@ -342,7 +350,7 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
 # losing game; the token is extracted and stripped of quotes and escapes instead, then
 # compared to `resolve`. The verb must still be the FIRST argument after the script path,
 # which is what keeps a `file --title "resolve the drift"` prose mention out (row m3).
-_SUBSTRATE_CALL_RE = re.compile(r"""auto-file-issue\.sh["']?\s+(\S+)""")
+_SUBSTRATE_CALL_RE = re.compile(r"""auto-file-issue\.sh\s+(\S+)""")
 _QUOTES_AND_ESCAPES_RE = re.compile(r"""["'\\]""")
 # ⛔ `resolve_ledger` IS MATCHED AS A CALL, NOT A MENTION (#15022 review cycle 12, P3).
 # A bare substring red `echo "resolve_ledger: no ledger on a red reading"` — a prose
@@ -353,15 +361,34 @@ _RESOLVE_HELPER_RE = re.compile(r"\bresolve_ledger\b(?!\s*[:=])")
 
 
 def _is_ledger_resolve(norm: str) -> bool:
-    """Is this logical line a ledger-RESOLVE entry point?"""
-    # The helper NAME is checked with quotes/escapes removed too: `resolve_"ledger"` is
-    # `resolve_ledger` to bash (#15022 review cycle 12, P2 — MEASURED).
-    if _RESOLVE_HELPER_RE.search(_QUOTES_AND_ESCAPES_RE.sub("", norm)):
+    """Is this logical line a ledger-RESOLVE entry point?
+
+    ⛔ EVERY invocation on the line is judged, and the TEXT is flattened first
+    (#15022 review cycle 13, P2 — MEASURED). Two holes were measured here:
+
+    * only the FIRST substrate call on a logical line was inspected, so
+      `auto-file-issue.sh file … && auto-file-issue.sh resolve …` — an ordinary second
+      command with a literal path — read GREEN. `finditer` now judges every one.
+    * the script PATH was matched character-for-character, so a literal `auto-file-issue\\.sh`
+      or `auto-file-issue.s"h"` — both the same path to bash — read GREEN. The line is
+      flattened (quotes and escapes removed) before the path is matched, which is also how
+      `resolve_"ledger"` is recognised.
+
+    Declared residuals, not claimed closed: a verb built by COMMAND SUBSTITUTION
+    (`$(echo resolve)`, which needs the substituted output) and a verb or path held in a
+    VARIABLE need dataflow analysis, which is #15023's scope. `$'resolve'` IS caught —
+    flattening leaves `$resolve`, which is stripped. A quoted prose MENTION that flattens into
+    `auto-file-issue.sh resolve` (e.g. inside a `file --why "…"` argument) is counted —
+    fail-closed, and ungraded.
+    """
+    flat = _QUOTES_AND_ESCAPES_RE.sub("", norm)
+    if _RESOLVE_HELPER_RE.search(flat):
         return True
-    m = _SUBSTRATE_CALL_RE.search(norm)
-    if not m:
-        return False
-    return _QUOTES_AND_ESCAPES_RE.sub("", m.group(1)).rstrip(";|&)") == "resolve"
+    for m in _SUBSTRATE_CALL_RE.finditer(flat):
+        token = m.group(1).lstrip("$").rstrip(";|&)")
+        if token == "resolve":
+            return True
+    return False
 
 
 def _passthrough_candidates(streams: str) -> list[str]:
@@ -2857,8 +2884,9 @@ class TestARedReadingStillFailsLoudly:
         outside that guard reds here — in any spelling of the LITERAL script path,
         INCLUDING the `\\`-continuation
         wrapping this file uses for every long substrate call. The block's extent is read
-        from the guard's own indentation, which is what makes this robust to the arm being
-        re-indented as a whole. The helper's own DEFINITION is excluded from the count: a
+        from `if`/`fi` DEPTH, which is what makes it robust to the guard line, the `fi` line,
+        the body or the whole arm being re-indented. The helper's own DEFINITION is excluded
+        from the count: a
         shell function resolves nothing until it is CALLED, so hoisting the inert
         `resolve_ledger() { … }` above the guard is behaviourally identical and stays green
         (#14969 review, P2 — the first cut excluded only the signature line and false-blocked
@@ -3334,6 +3362,27 @@ class TestARedReadingStillFailsLoudly:
         ):
             assert not legacy_needle.search(spelling), (
                 f"the PRE-FIX needle also matches {spelling!r} — this row grades nothing")
+
+        # ---- (m2b) a SECOND invocation on the same line, and a respelled PATH ----------
+        # ⛔ ONLY THE FIRST SUBSTRATE CALL ON A LOGICAL LINE WAS JUDGED (#15022 review
+        # cycle 13, P2 — MEASURED): `… file --title x && … resolve --title x` is an
+        # ordinary second command with a literal path, and it read GREEN. The PATH was also
+        # matched character-for-character, so an escaped or partially quoted path — the
+        # same path to bash — read GREEN.
+        _B = "bash .github/scripts/auto-file-issue.sh"
+        for second in (
+            f"{_B} file --title x && {_B} resolve --title x",
+            f"{_B} file --title x; {_B} resolve --title x",
+            f"{_B} file --title x | {_B} resolve --title x",
+            "bash .github/scripts/auto-file-issue\\.sh resolve --title x",
+            'bash .github/scripts/auto-file-issue.s"h" resolve --title x',
+            f"{_B} $'resolve' --title x",
+        ):
+            _, m2b_outside = _ledger_resolve_scan(script + "\n" + second + "\n")
+            assert m2b_outside, (
+                "a live red-arm resolve went ungraded because only the FIRST substrate call "
+                f"on the line (or the exact path spelling) was judged: {second!r}. "
+                f"Got: {m2b_outside!r}")
 
         # ---- (m3) the RED arm's own `file` call is NOT an entry point ----------------
         # The needle's verb must be the FIRST argument. A `.*?resolve` shape matched
