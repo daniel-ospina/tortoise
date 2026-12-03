@@ -17840,8 +17840,116 @@ def _base_scope_hero_fullscreen_rule_spans(text: str) -> list[tuple[int, int]]:
 
 #: A `<style …>` element: group 1 is the opening tag's attributes, group 2 its
 #: contents. Used to ask the `media` question about the RIGHT stylesheet.
-_STYLE_ELEMENT_RE = re.compile(r"<style\b([^>]*)>(.*?)</style\s*>",
-                               re.IGNORECASE | re.DOTALL)
+#:
+#: ⛔ THE ATTRIBUTE GROUP IS QUOTE-AWARE (#15049 review 20, finding 4, measured).
+#: `([^>]*)` cannot hold a `>` inside a quoted value, and a RANGE query spells
+#: one: `<style media="(width > 900px)">` was captured as ` media="(width `,
+#: truncated at the `>`, and read as an unparseable query — a false BLOCK on a
+#: spec-valid Media Queries 4 §2.4.3 range, with the mangled attribute quoted
+#: back in the failure message.
+_STYLE_ELEMENT_RE = re.compile(
+    r"<style\b((?:\"[^\"]*\"|'[^']*'|[^>\"'])*)>(.*?)</style\s*>",
+    re.IGNORECASE | re.DOTALL)
+
+
+#: One `name=value` (or bare `name`) token in an opening tag. Group 1 is the
+#: NAME, group 2 the quoted-or-bare value. A real attribute parser rather than a
+#: name search, so `data-media="print"` is not the `media` attribute.
+_ATTR_TOKEN_RE = re.compile(
+    r"([^\s=/>\"']+)(?:\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]*))?")
+
+
+def _attribute_value(attrs: str, name: str) -> str | None:
+    r"""The value of attribute `name` in `attrs`, unquoted, or `None` if absent.
+
+    ⛔ A NAME BOUNDARY, NOT A `\b` (#15049 review 20, finding 3, measured).
+    `re.search(r"\bmedia\s*=")` matches inside `data-media="print"` (a word
+    boundary exists between `-` and `m`), and even inside another attribute's
+    VALUE — `data-note="media=print"` — so a page whose fix is intact and live
+    was REDed for an attribute the browser does not treat as `media`. Walking
+    real name/value tokens answers "is this THE `media` attribute".
+    """
+    for token in _ATTR_TOKEN_RE.finditer(attrs):
+        if token.group(1).strip().lower() != name:
+            continue
+        value = (token.group(2) or "").strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        return value
+    return None
+
+
+#: The ONLY `media` values that leave the sheet unconditionally live for a
+#: screen visitor. Anything else — a feature test, a negation, a range, another
+#: media type — makes the sheet CONDITIONAL or dead, and the crop is not
+#: conditional.
+_UNCONDITIONAL_MEDIA = frozenset({"", "all", "screen"})
+
+
+def _media_attribute_value_if_conditional(attrs: str) -> str | None:
+    """The `media` value if it makes the sheet conditional or dead, else `None`.
+
+    ⛔ THIS IS NOT A MEDIA-QUERY ENGINE, AND THAT IS THE FIX (#15049 review 20,
+    findings 1 and 2, both measured). Two review cycles tried to EVALUATE the
+    query and each was wrong in both directions:
+
+    * `media="(max-weight: 3kg)"`, `media="(min-width: 5000px)"` and
+      `media="screen and (max-weight: 3kg)"` all read GREEN. Media Queries 4
+      §3.2: *"A media query that does not match the grammar … must be replaced
+      by `not all` during parsing"* and *"A `<media-query>` whose value is
+      'unknown' must be replaced with `not all`"* — so the sheet never applies,
+      `contain` never applies, the 64.8% crop is live, and the guard certified
+      the letterbox. A FALSE PASS on a dead sheet is the worst direction here,
+      and no open-ended feature evaluator can close it: an unknown feature is
+      `unknown`, and `unknown` is false.
+    * `media="not (min-width: 900px)"` read FALSE, because the `not` was applied
+      to the media TYPE instead of the query. Media Queries 4 §2.2.1 says so
+      verbatim — *"the entire media query is negated, not just the media type"*
+      — which is exactly what the code did.
+
+    Both disappear if the guard stops asking "does this query evaluate true on
+    the screen you are imagining?" (a question with no static answer — it
+    depends on the viewport, the pointer, the colour scheme, and on whether the
+    feature name even exists) and asks the question the ROW already asks one
+    assertion away: **is the sheet unconditional?** The adjacent `blocked_by`
+    row reds an `@media`-wrapped rule for precisely this reason — "the crop is
+    not viewport- or support-dependent — a landscape screen of ANY size
+    centre-crops the clip" — and a `media` attribute is the same condition one
+    level up. Accepting `all` / `screen` / an empty list (Media Queries 4 §2.1:
+    *"An empty media query list evaluates to true"*) and reding every condition
+    keeps the guard's own answer CONSISTENT, and it fails CLOSED on anything it
+    cannot parse.
+    """
+    value = _attribute_value(attrs, "media")
+    if value is None:
+        return None                       # no attribute: initial value `all`
+    for query in value.split(","):
+        words = " ".join(query.split()).lower()
+        if not words:
+            continue                      # an empty member is not a condition
+        if words.startswith("only "):
+            words = words[5:].strip()
+        if words not in _UNCONDITIONAL_MEDIA:
+            return value.strip()
+    return None
+
+
+def _conditional_hero_style_holder(page: str) -> tuple[str, str] | None:
+    """`(opening-tag attributes, media value)` of a hero-fullscreen `<style>`
+    holder that is conditional or cannot apply, or `None` when every holder is
+    unconditional.
+
+    The row DELEGATES to this rather than inlining the predicate, so the pin in
+    `test_the_page_row_accepts_an_unrelated_media_sheet` can drive the row
+    itself: a predicate the row no longer calls is a predicate no row enforces
+    (#15049 review 19, finding 4, measured — reverting the call site to the
+    page-global regex left every row green).
+    """
+    for attrs in _style_elements_holding_hero_fullscreen(page):
+        value = _media_attribute_value_if_conditional(attrs)
+        if value is not None:
+            return (attrs, value)
+    return None
 
 
 def _style_elements_holding_hero_fullscreen(page: str) -> list[str]:
@@ -17892,79 +18000,7 @@ def _style_elements_holding_hero_fullscreen(page: str) -> list[str]:
     return holders
 
 
-#: A `media` attribute's VALUE on an element — quoted or bare.
-_MEDIA_ATTR_RE = re.compile(
-    r"\bmedia\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.IGNORECASE)
 
-#: Media types under which a sheet CAN style what a screen shows. The `media`
-#: attribute's INITIAL VALUE is `all`, and a feature-only query
-#: (`(min-width: 900px)`) implies `all` — hence the empty string.
-_SCREEN_MEDIA_TYPES = frozenset({"", "all", "screen"})
-
-
-def _media_attribute_applies_on_screen(attrs: str) -> bool:
-    """Can `<style …attrs>` apply on a screen?
-
-    ⛔ DENY ON THE VALUE, NOT ON THE ATTRIBUTE'S PRESENCE (#15049 review 19,
-    finding 2, measured). `media="screen"` and `media="all"` are legitimate —
-    `all` is the attribute's initial value — and refusing the attribute outright
-    RED a correct page while the message named `media="print"` as the problem.
-    A media-query LIST applies when ANY member applies, so `not print` does and
-    `not screen` does not.
-
-    Fails CLOSED: a media type this function does not know (`tv`, `speech`) is
-    not a screen medium, so the row reds and NAMES the attribute rather than
-    assuming it applies.
-    """
-    found = _MEDIA_ATTR_RE.search(attrs)
-    if found is None:
-        return True                      # no attribute: initial value `all`
-    value = found.group(1).strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-        value = value[1:-1]
-    if not value.strip():
-        # ⛔ AN EMPTY LIST EVALUATES TO TRUE — Media Queries 4 §3.1, verbatim:
-        # "An empty media query list evaluates to true." `<style media="">`
-        # therefore applies, and a guard that reds it reds a correct page.
-        return True
-    for query in value.split(","):
-        words = query.strip().lower()
-        if not words:
-            continue                     # an empty list member is not a match
-        negated = words.startswith("not ")
-        if negated:
-            words = words[4:]
-        elif words.startswith("only "):
-            words = words[5:]
-        kind = re.split(r"[\s(]", words, maxsplit=1)[0]
-        rest = words[len(kind):].strip()
-        if rest and "(" not in rest:
-            # e.g. `screen and print`: `and` must introduce a media FEATURE, so
-            # this is not a valid query. MQ4 makes an invalid query `not all`
-            # — false — and it must not be read as its leading media type.
-            continue
-        applies = kind in _SCREEN_MEDIA_TYPES
-        if negated:
-            applies = not applies
-        if applies:
-            return True
-    return False
-
-
-def _conditional_hero_style_holder(page: str) -> str | None:
-    """The opening attributes of a hero-fullscreen `<style>` holder that cannot
-    apply on screen, or `None` when every holder applies.
-
-    The row DELEGATES to this rather than inlining the predicate, so the pin in
-    `test_the_page_row_accepts_an_unrelated_media_sheet` can drive the row
-    itself: a predicate the row no longer calls is a predicate no row enforces
-    (#15049 review 19, finding 4, measured — reverting the call site to the
-    page-global regex left every row green).
-    """
-    for attrs in _style_elements_holding_hero_fullscreen(page):
-        if not _media_attribute_applies_on_screen(attrs):
-            return attrs
-    return None
 
 
 def _relative(path) -> str:
@@ -18688,26 +18724,58 @@ class TestHeroVideoFullscreenLetterboxes:
             "rule because the rule's prelude starts on the newline inside the "
             "print block. The pairing must use the rule's own brace — got "
             f"{_style_elements_holding_hero_fullscreen(gap)}.")
-        # ⛔ A `media` QUERY THAT DOES APPLY ON SCREEN IS NOT A DEFECT.
-        for benign in (' media="screen"', ' media="all"', ' media=""',
-                       ' media="all, print"', ' media="not print"'):
-            assert _media_attribute_applies_on_screen(benign), (
-                f"`{benign.strip()}` applies on a screen — refusing it REDs a "
-                "correct page while naming `media=\"print\"` as the problem.")
-        for blocked in (' media="print"', ' media="speech"',
-                        ' media="screen and print"', ' media="not screen"',
-                        ' media="print, speech"', " media='print'"):
-            assert not _media_attribute_applies_on_screen(blocked), (
-                f"`{blocked.strip()}` cannot style a screen — the sheet "
-                "holding the fix is parked behind it and the crop is live.")
+        # ⛔ AN UNCONDITIONAL SHEET IS NOT A DEFECT — and this is the ONLY set
+        # of values that is accepted (#15049 review 20, findings 1-2). The
+        # predicate is a CONDITIONALITY test, not a media-query evaluation: any
+        # condition is the `blocked_by` defect one level up, and an unknown
+        # feature is `not all` (Media Queries 4 §3.2), i.e. dead.
+        for unconditional in (' media="screen"', ' media="all"', ' media=""',
+                              ' media="",' , ' MEDIA="SCREEN"',
+                              ' media="only screen"'):
+            assert _media_attribute_value_if_conditional(unconditional) is None, (
+                f"`{unconditional.strip()}` leaves the sheet unconditional for "
+                "a screen visitor, so reding it REDs a correct page. An empty "
+                "list evaluates to true — Media Queries 4 §2.1, verbatim: "
+                "\"An empty media query list evaluates to true.\"")
+        assert _media_attribute_value_if_conditional("") is None, (
+            "no `media` attribute at all is the initial value `all`.")
+        # ⛔ EVERY one of these leaves the crop live somewhere (or everywhere) —
+        # including the two that the previous, evaluator-shaped predicate read
+        # GREEN: an UNKNOWN FEATURE and an impossible range. MQ4 §3.2: "A media
+        # query that does not match the grammar … must be replaced by `not all`
+        # during parsing", and "A <media-query> whose value is 'unknown' must be
+        # replaced with `not all`".
+        for conditional_value in (
+                ' media="print"', ' media="speech"', ' media="not screen"',
+                ' media="print, speech"', " media='print'",
+                ' media="(max-weight: 3kg)"',
+                ' media="screen and (max-weight: 3kg)"',
+                ' media="(min-width: 5000px)"',
+                ' media="screen and (min-width: 900px)"',
+                ' media="not (prefers-color-scheme: dark)"',
+                ' media="(width > 900px)"'):
+            assert _media_attribute_value_if_conditional(conditional_value) is not None, (
+                f"`{conditional_value.strip()}` makes the sheet conditional or "
+                "dead, so the sheet holding the fix does not apply where the "
+                "condition fails — or never, for an unknown feature (`not "
+                "all`) — while the crop stays live. Read as a defect.")
+        # …but a `media`-LOOKALIKE attribute is not the `media` attribute.
+        for impostor in (' data-media="print"', ' data-note="media=print"',
+                         ' media-x="print"'):
+            assert _media_attribute_value_if_conditional(impostor) is None, (
+                f"`{impostor.strip()}` is not the `media` attribute — a "
+                "`\\b`-based search matched inside it and RED a page whose fix "
+                "is intact and live.")
         # The direction that must still RED: the holder itself is conditional.
         conditional = '<style media="print">' + fix + "</style>"
         holders = _style_elements_holding_hero_fullscreen(conditional)
         assert holders == [' media="print"'], (
             "a `<style media=\"print\">` holding the hero rule must be "
             f"reported as the holder — got {holders}.")
-        assert _conditional_hero_style_holder(conditional) == ' media="print"', (
-            "the row's own predicate must name the conditional holder.")
+        assert _conditional_hero_style_holder(conditional) == (
+            ' media="print"', 'print'), (
+            "the row's own predicate must NAME the conditional holder and the "
+            "value that makes it conditional.")
         assert _conditional_hero_style_holder(page) is None, (
             "an unrelated conditional sheet must not be named as the defect.")
         # ⛔ AN INERT `<style>` IS NOT A HOLDER, so the row's "no holder"
@@ -18829,22 +18897,17 @@ class TestHeroVideoFullscreenLetterboxes:
             # sheet with nothing to do with the hero video — REDs the row with a
             # message blaming the crop. The holders list is what the question is
             # actually about.
-            _holders = _style_elements_holding_hero_fullscreen(css)
-            assert _holders, (
-                f"{name}: no `<style>` element holds a base-scope fullscreen "
-                "rule for the hero video. The rule is somewhere this row "
-                "cannot see (a linked sheet, an inert container, a markup-logged "
-                "block), so whether the sheet CARRYING the fix can apply at all "
-                "is unmeasured here.")
-            _conditional = _conditional_hero_style_holder(css)
-            assert _conditional is None, (
-                f"{name}: the `<style>` element holding the hero fullscreen "
-                f"rule carries a `media` query that cannot match a screen "
-                f"(`<style{_conditional}>`). Every row here reads that sheet as "
-                "if it applied, so the fix is parked in a sheet the browser "
-                "never applies while the guard reports the letterbox as "
-                "shipped. (`media=\"all\"` and `media=\"screen\"` are fine — "
-                "`all` is the attribute's initial value.)")
+            #
+            # ⛔ AND THE HOLDER QUESTIONS COME AFTER THE RULE QUESTIONS (#15049
+            # review 20, finding 5, measured). They used to run FIRST, so the
+            # most likely defect — the fix wrapped in `@media (min-width:
+            # 900px)` — red at the "no base-scope holder" assert with a message
+            # naming a linked sheet, an inert container and a markup-logged
+            # block, none of which the page has, while `_fullscreen_object_fit_
+            # declarations` on the same text already knew the answer
+            # (`('contain', '@media')`). The precise `blocked_by` row below now
+            # speaks first; these speak only when the rule IS base scope and
+            # still cannot reach a visitor.
             assert _hero_video_tag(css) is not None, (
                 f"{name} has no `<video id=\"video\">` tag. Every rule this "
                 "gate reads is keyed on that id, so without the tag the "
@@ -18881,6 +18944,30 @@ class TestHeroVideoFullscreenLetterboxes:
                     "(object-fit: nonsense)` and `@container (min-width: "
                     "5000px)` never hold at all, so the rule is dead while "
                     "reading as the fix.")
+                # ⛔ THE STYLESHEET HOLDING THE RULE MUST BE UNCONDITIONAL TOO
+                # (#15049 review 14, finding 2, then 19/20 — see
+                # `_media_attribute_value_if_conditional` for why this is a
+                # CONDITIONALITY test and not a media-query evaluation). It runs
+                # HERE, after `blocked_by`, so a CSS-level wrapper is named by
+                # the row that knows its condition.
+                _holder = _conditional_hero_style_holder(css)
+                assert _holder is None, (
+                    f"{name}: the `<style>` element holding the hero fullscreen "
+                    f"rule is CONDITIONAL — `<style{_holder[0]}>`, media "
+                    f"{_holder[1]!r}. Same defect as the `blocked_by` row "
+                    "above: the crop is not viewport-, pointer- or capability- "
+                    "dependent, so `contain` only while the condition holds "
+                    "leaves the crop live everywhere else — and a condition "
+                    "this reader cannot evaluate (an unknown media feature is "
+                    "`not all`, Media Queries 4 §3.2) is dead everywhere. "
+                    "Leave the sheet unconditional (`media` absent, \"\", "
+                    "`all` or `screen`).")
+                assert _style_elements_holding_hero_fullscreen(css), (
+                    f"{name}: a base-scope fullscreen rule for the hero video "
+                    "was read from this page, but no `<style>` element holds "
+                    "it — so whether the sheet carrying it can apply at all "
+                    "is unmeasured here, and this row passed on a question it "
+                    "never asked.")
                 colour = _winning_fullscreen_bar_colour(css, pseudo)
                 # ⛔ AN INLINE `object-fit` ON THE TAG OUT-RANKS THE RULE
                 # (#15049 review cycle 7, finding 2, measured). A
