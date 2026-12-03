@@ -27319,6 +27319,11 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         checkout alone took 3m12s. The floor is **15** — that measurement plus margin — and it is
         derived from the JOB clock, not the step clock: this job's real work took 11m35s of job
         clock (11m54s to the post step) in the stalled run.
+
+    The headroom threshold (300s) is held the same way, and it is the one measured going the other
+    way: `deploy-dashboard: 25` — the value this PR exists to reject — plus
+    `MINUTES_LEFT_FOR_THE_WORK = 2` left the headroom pin GREEN, because both sides of the
+    comparison moved together (#15069 review).
     """
 
     #: Both jobs run in the workflow's single `deploy-pages` concurrency group, so either one
@@ -27455,21 +27460,6 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
                 "the post steps come after that figure) and a "
                 "10-minute bound would have expired one second after `Deploy to Cloudflare Pages` "
                 "ended. Bound the SILENCE, do not race the deploy")
-
-    #: How much of a job's bound must be left for the WORK, once the steps' own documented SLEEP
-    #: waiting is subtracted. A cap that the healthy path's retry budgets nearly consume is not a
-    #: bound on a stall — it is a deadline for the deploy, and on the job whose gates are steps inside
-    #: it (and which nothing `needs:`) firing it DELETES those gates while concluding `cancelled`,
-    #: which reads non-red. 5 minutes clears twice the largest 90th-percentile CANDIDATE (97s →
-    #: 194s, still under 300s) — not "twice the slowest sample", which would be 2 × 932s and is
-    #: refuted by the constant below; neither candidate is quoted as THE p90, for the reason in the
-    #: workflow comment. It
-    #: covers the checkout, two `npm ci`, two vite builds and the `npx wrangler` download/upload.
-    #: It is a JUDGEMENT, not a measurement of a saturated run — no such run of `deploy-dashboard` is
-    #: available on this box, recorded as residual 2 on #15069 rather than papered over here.
-    #: ⛔ It is the SLEEP budget, not the worst case: every poll attempt also spends up to 20s per
-    #: request (`curl -m 20`), which this census does not count — recorded as residual 3 on #15069.
-    MINUTES_LEFT_FOR_THE_WORK = 5
 
     #: The measured REAL work each job does on top of the waiting its steps declare, in seconds, used
     #: by the joint pin. `deploy` 695s = 11m35s of JOB clock on run 47126056579 (the run this bound is
@@ -27661,11 +27651,23 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
             headroom = timeout * 60 - waiting
             largest = sorted(waits.items(), key=lambda item: item[1], reverse=True)[:3]
             detail = ", ".join(f"`{name}` {secs}s" for name, secs in largest)
-            assert headroom >= self.MINUTES_LEFT_FOR_THE_WORK * 60, (
+            # 300 is a LITERAL, not a class constant, for the reason the class docstring gives about
+            # the band: a constant here is a one-line revert for whoever wants to tighten the bound.
+            # Measured in review — `deploy-dashboard: 25` plus `MINUTES_LEFT_FOR_THE_WORK = 2` left
+            # THIS assertion GREEN, because both sides of the comparison moved together. The
+            # judgement and its basis live in the message below, where a reviewer reads them.
+            assert headroom >= 300, (
                 f"`jobs.{job_name}.timeout-minutes` is {timeout} ({timeout * 60}s), but this job's "
                 f"own steps declare {waiting}s ({waiting // 60}m{waiting % 60:02d}s) of waiting "
                 f"across {len(waits)} step(s) — the largest being {detail} — which leaves only "
-                f"{headroom}s for the work itself. A cap that the healthy path's retry budgets "
+                f"{headroom}s for the work itself (this pin requires 300s, i.e. 5 minutes: a "
+                "JUDGEMENT rather than a measured optimum, clearing twice the largest "
+                "90th-percentile CANDIDATE (97s → 194s) — NOT 'twice the slowest sample', which "
+                "would be 2 × 932s and is refuted by the measured-real-work entry below — and "
+                "covering the checkout, two `npm ci`, two vite builds and the `npx wrangler` "
+                "download/upload; it is a SLEEP budget, not the worst case, since every poll "
+                "attempt also spends up to 20s per request — residuals 2 and 3 on #15069). A cap "
+                "that the healthy path's retry budgets "
                 "nearly consume is a deadline for the deploy, not a bound on a stall. It matters "
                 "most on `deploy-dashboard`, which nothing `needs:` and which carries its four "
                 "post-deploy gates as steps INSIDE it: a job-level cancel runs no further step, so "
