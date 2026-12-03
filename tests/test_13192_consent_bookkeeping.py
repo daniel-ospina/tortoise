@@ -4426,8 +4426,9 @@ class TestARedReadingStillFailsLoudly:
         #     AUTO_FILE_LIB_ONLY=1 source .github/scripts/auto-file-issue.sh
         #     af_resolve "$drift_title" "closing on a red reading" || true
         # Every row asserts the OUTSIDE list is non-empty, i.e. the scan SEES it — the
-        # fail-open direction. Restoring the pre-fix `_RESOLVE_HELPER_RE`-only test reds
-        # eight of them, so the section is not vacuous.
+        # fail-open direction. The `_RESOLVE_HELPER_RE`-only reading (the one that
+        # certified ALL of these GREEN, and what `main`'s landed scan still does) is
+        # asserted per row below, so this section cannot silently go vacuous.
         for library_route in (
             'echo "$(af_resolve "$drift_title" "red")"',
             'x="$(af_close_issue 5)"',
@@ -4444,6 +4445,14 @@ class TestARedReadingStillFailsLoudly:
                 "a ledger close written through the substrate's OWN LIBRARY ROUTE went "
                 "ungraded — it runs on the RED arm and closes the standing ledger issue on "
                 f"the reading that says the drift is real: {library_route!r}")
+            # ⛔ NON-VACUITY, asserted rather than claimed: the helper-name-only reading
+            # cannot see a single one of these rows, which is why each of them read GREEN
+            # before `_LIBRARY_ROUTE_RE` existed.
+            _flat = _QUOTES_AND_ESCAPES_RE.sub(
+                "", _DOLLAR_QUOTE_RE.sub(r"\1", library_route))
+            assert not _RESOLVE_HELPER_RE.search(_flat), (
+                "the helper-name-only reading already SEES this library route, so the row "
+                f"grades nothing: {library_route!r}")
         # …and the label/merchant boundaries still hold, so the route needle did not turn
         # every prose mention into a call: `af_close_issue:331` is how this step's own
         # comment block LABELS the route, and `af_main file` is the dispatcher's SAFE arm.
@@ -4473,6 +4482,11 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
     The eleven spellings below were MEASURED GREEN against #15022's landed scan before
     `_LIBRARY_ROUTE_RE` existed, so this class grades the same artifacts against the
     derivation that actually merged, not against the one this branch had proposed.
+
+    ⛔ THE LAST THREE ROWS ARE THE OTHER DECLARED RESIDUAL (#15023: "a verb or path held in a
+    VARIABLE"), and they are here for the same reason — a binding `_collect_bindings`
+    resolves is worthless if the pin cannot reach it. Each is ONE logical line so the row
+    grades the scan, not the insertion's indentation.
     """
 
     #: The RED arm begins at the first line FOLLOWING the green arm's closing `fi`.
@@ -4491,6 +4505,14 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         "command eval 'af_resolve \"$t\" \"$w\"'",
         "exec bash -c 'af_resolve \"$t\" \"$w\"'",
         'af_main resolve --title "$drift_title" --why "$why"',
+        # the VARIABLE residual — the verb bound on the same line, so bash runs the resolve
+        'verb_probe=resolve; bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x',
+        # …a two-link chain, so a depth-1 expansion is not enough to see the verb
+        'chain_probe=resolve; link_probe="$chain_probe"; '
+        'bash .github/scripts/auto-file-issue.sh "$link_probe" --title x',
+        # …and the library ROUTE assembled from two bindings, so the route needle cannot
+        # match the source text — only the expanded value names `af_resolve`
+        'route_probe=af_; "route_probe=${route_probe}resolve"; "$route_probe" "$drift_title" x',
     ])
     def test_the_pin_refuses_it(self, mutant, tmp_path, monkeypatch):
         body = WORKFLOW.read_text(encoding="utf-8")
