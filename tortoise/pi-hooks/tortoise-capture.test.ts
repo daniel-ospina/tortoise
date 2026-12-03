@@ -28,7 +28,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { join, dirname } from "node:path";
 import { createHash } from "node:crypto";
@@ -51,6 +51,7 @@ import {
   RETRY_MAX_MS,
   FLUSH_MAX_ATTEMPTS,
   FLUSH_MAX_CHAIN,
+  SPOOL_DIR,
   SPOOL_MAX_ENTRIES,
   SPOOL_MAX_TOTAL_BYTES,
   SPOOL_STATUS_FILE,
@@ -84,6 +85,15 @@ import {
   normaliseLane,
   normaliseSessionId,
   postInstallProbe,
+  bindStatusUi,
+  _resetStatusRouting,
+  _setStatusMinInterval,
+  setStatusLogPath,
+  log,
+  resolveTortoiseCli,
+  STATUS_LOG_MAX_BYTES,
+  STATUS_LOG_NAME,
+  warn,
   pruneSpool,
   acquireDrainClaim,
   capacityRefusal,
@@ -175,7 +185,20 @@ function mockFetch(responses: Array<{ ok: boolean; status?: number }>): {
 // "no capture happened" assertions passed VACUOUSLY (#3721). Inject the
 // resolver's two INPUTS, never a stubbed config: the shipped co-source chain
 // stays in the tested path (its own unit tests above pin its semantics).
-const TEST_ENV = { TORTOISE_API_KEY: "tt_test", TORTOISE_API_URL: "https://h" };
+//: ⛔ SEALED against the CLI resolver too (#15019 review, cycle 4). The sweep
+//: resolves `{...process.env, ...deps.env}`, so an operator who exports the very
+//: remedy this change documents — `TORTOISE_SRC_DIR`, `TORTOISE_CLI`,
+//: `PYTHON_BIN` — would otherwise make the suite read the MACHINE and spawn a
+//: real `tortoise store-sync`, which is the one thing `hermeticDeps` forbids. A
+//: blank value is "unset" to `resolveTortoiseCli`, so these rows pin the
+//: absent-candidate path; rows that want a candidate inject it themselves.
+const TEST_ENV = {
+  TORTOISE_API_KEY: "tt_test",
+  TORTOISE_API_URL: "https://h",
+  TORTOISE_CLI: "",
+  TORTOISE_SRC_DIR: "",
+  PYTHON_BIN: "",
+};
 const NO_CONFIG_PATH = "/nonexistent/tortoise-config.json";
 
 /**
@@ -219,6 +242,9 @@ function hermeticDeps(fetchImpl: unknown, spoolDir: string = tmpSpool()) {
     env: TEST_ENV,
     configPath: NO_CONFIG_PATH,
     spoolDir,
+    // The developer's real `~/.tortoise/hook-src-dir` must never be an input, or
+    // an installed checkout on this machine becomes a candidate the suite runs.
+    home: mkdtempSync(join(tmpdir(), `captnoise-home-${process.pid}-${spoolSeq++}-`)),
     // Sealed, not merely quiet: no test may reach a real CLI process.
     sweepImpl: () => {},
   };
@@ -8982,4 +9008,664 @@ test("#14350: an OCCUPIED path plus a refused link PRESERVES the displaced claim
   assert.equal(readFileSync(quarantine, "utf8"), displaced);
   assert.equal(readFileSync(path, "utf8"), occupied,
     "the newer holder's claim is undisturbed");
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// #15002 — the two defects the owner reported from his own pane.
+//
+// (1) A capture STATUS line landed in the editor he was typing into. Pi's TUI
+//     redirects `process.stdout.write` onto stderr while it owns the terminal
+//     (`dist/core/output-guard.js::takeOverStdout`), so `console.log` is not an
+//     inert log channel there — it interleaves with the editor. With an
+//     interactive UI bound, this extension must write NOTHING to the console.
+// (2) `store-sync FAILED (cli_missing)` never cleared, because the sweep ran a
+//     bare PATH lookup (`spawn("tortoise")`) on a box whose CLI is only
+//     `python -m tortoise`. The resolution chain the repo's own shell hooks
+//     already implement is now ported here.
+// ══════════════════════════════════════════════════════════════════════════
+
+/** Capture EVERYTHING the console sees while `fn` runs. */
+async function consoleLines<T>(fn: () => Promise<T>): Promise<{ value: T; out: string[] }> {
+  const out: string[] = [];
+  const origLog = console.log;
+  const origWarn = console.warn;
+  console.log = (...a: unknown[]) => { out.push(`log ${a.map(String).join(" ")}`); };
+  console.warn = (...a: unknown[]) => { out.push(`warn ${a.map(String).join(" ")}`); };
+  try {
+    return { value: await fn(), out };
+  } finally {
+    console.log = origLog;
+    console.warn = origWarn;
+  }
+}
+
+/** An env with NO credential at all, so the factory's keyless warning fires.
+ *  `hermeticDeps().configPath` is `NO_CONFIG_PATH`, so the file arm is empty too. */
+function fullyKeylessEnv(): Record<string, string | undefined> {
+  return {};
+}
+
+/** A Pi ctx that can hold a footer status line (an interactive session).
+ *  `hasUI: true` is Pi's OWN discriminator and the extension reads it — a mock
+ *  that only supplies a `setStatus` function models nothing Pi ever sends. */
+function uiCtx(sessionId = "sess-ui"): { ctx: Record<string, unknown>; statuses: string[] } {
+  const statuses: string[] = [];
+  const ctx = {
+    ...mockCtx({ entries: [], sessionId }),
+    hasUI: true,
+    ui: {
+      setStatus: (_key: string, text?: string) => { if (text !== undefined) statuses.push(text); },
+    },
+  };
+  return { ctx, statuses };
+}
+
+/** Pi's PRINT-mode ctx (`pi -p`): `hasUI: false` with a NO-OP `setStatus`.
+ *  Reading the shape instead of the flag silenced every lane's log (#15019). */function printModeCtx(sessionId = "sess-print"): Record<string, unknown> {
+  return {
+    ...mockCtx({ entries: [], sessionId }),
+    hasUI: false,
+    ui: { setStatus: () => {} },
+  };
+}
+
+test("#15002 (defect 1): with a UI bound the status path writes NOTHING to the console", async () => {
+  // MUTATION THAT REDS THIS: return to `console.log` in `log()`/`warn()`, or
+  // bind the UI anywhere but the handler's own `ctx` → the owner's pane is
+  // polluted again, which is the whole defect.
+  _resetStatusRouting();
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-quiet"));
+  const pi = mockPi();
+  // A WORKING probe: `mockFetch([])` returns `undefined` and throws, which skips
+  // the `log("install probe recorded…")` that production emits FIRST. With that
+  // line missing, the rate limit is never armed in this row and the assertion
+  // below passes over a footer the health line never reached (review finding 4).
+  const { fetchImpl } = mockFetch([{ ok: true, status: 200 }]);
+  tortoiseCapture(pi as never, hermeticDeps(fetchImpl, spool));
+  const { ctx, statuses } = uiCtx("live");
+
+  const { out } = await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, ctx as never);
+    await settle();
+    await pi.handlers.agent_end(undefined, ctx as never);
+    await settle();
+  });
+
+  assert.deepEqual(out, [],
+    `an interactive session must not write a single byte to the pane: ${JSON.stringify(out)}`);
+  assert.ok(statuses.length > 0, "the line still has to be SHOWN — in the footer");
+  assert.ok(statuses.some((s) => s.includes("capture: DRAINING (1 queued)")),
+    `the health line is the FIRST thing the footer says: ${JSON.stringify(statuses)}`);
+  // The probe receipt is telemetry: it belongs in the record, not in the footer
+  // (emitting it there spent the rate-limit window on a one-off line).
+  assert.ok(readFileSync(join(dirname(spool), STATUS_LOG_NAME), "utf8")
+    .includes("install probe recorded"),
+  "the probe receipt is still recorded on disk");
+
+  // ...and the durable record exists beside the spool, so nothing was deleted.
+  const logPath = join(dirname(spool), STATUS_LOG_NAME);
+  assert.ok(existsSync(logPath), "the line is also written to the status log");
+  // The record carries `spool DISCARD <session_id>` lines, so its mode is not the
+  // umask's decision (review finding 1 on the final pass of #15019).
+  // MUTATION THAT REDS THIS: drop BOTH `{ mode: 0o600 }` and the chmod in
+  // `appendStatusLog` (they are a belt and braces on one guarantee, so either
+  // alone still holds it).
+  assert.equal(statSync(logPath).mode & 0o777, 0o600,
+    `the status log is 0600, not ${(statSync(logPath).mode & 0o777).toString(8)}`);
+  const logged = readFileSync(logPath, "utf8");
+  assert.ok(logged.includes("capture: DRAINING (1 queued)"),
+    `the log carries the status line: ${logged.slice(-400)}`);
+  _resetStatusRouting();
+});
+
+test("#15002 (defect 1): a HEADLESS run keeps the console channel — `hasUI:false` is not a UI", async () => {
+  // Pi hands print mode (`pi -p`, every orchestrator lane) a NO-OP `setStatus`
+  // whose presence alone looks like a footer. Absorbing lines into it empties
+  // every lane log with no error at all — the failure this row exists to catch.
+  // MUTATION THAT REDS THIS: drop the `hasUI !== true` guard in `statusUiOf`.
+  _resetStatusRouting();
+  const spool = tmpSpool();
+  writeSpoolEntry(spool, snapshot("sess-print"));
+  const pi = mockPi();
+  const { fetchImpl } = mockFetch([{ ok: true, status: 200 }]);
+  tortoiseCapture(pi as never, hermeticDeps(fetchImpl, spool));
+
+  const { out } = await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, printModeCtx() as never);
+    await settle();
+  });
+  assert.ok(out.some((l) => l.includes("capture: DRAINING (1 queued)")),
+    `a headless run must still say what it is doing on stdout: ${JSON.stringify(out)}`);
+  _resetStatusRouting();
+});
+
+test("#15002 (defect 1): an UNCHANGED line is reported once — a change, not a repeat", async () => {
+  // The owner's complaint is volume. `agent_end` fires on every run, so a
+  // status line printed unconditionally is a line per run.
+  _resetStatusRouting();
+  const spool = tmpSpool();
+  const pi = mockPi();
+  const { fetchImpl } = mockFetch([{ ok: true, status: 200 }]);
+  tortoiseCapture(pi as never, hermeticDeps(fetchImpl, spool));
+  const { ctx, statuses } = uiCtx();
+  await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, ctx as never);
+    await settle();
+  });
+  const afterStart = statuses.length;
+  assert.ok(afterStart > 0, "the first pass has to say something");
+
+  // Four idle passes over an EMPTY spool produce no line at all, so asserting
+  // "no new line" here would pass with the dedupe DELETED — the passes measure
+  // nothing (review finding 5). The discriminating half is below, and the
+  // coalesce-then-SHOW behaviour is its own row after it.
+  for (let i = 0; i < 4; i += 1) {
+    await consoleLines(async () => {
+      await pi.handlers.agent_end(undefined, ctx as never);
+      await settle();
+    });
+  }
+  assert.equal(statuses.length, afterStart,
+    `an idle pass has nothing to report: ${JSON.stringify(statuses)}`);
+
+  // The dedupe itself, directly: the same text twice is one footer write.
+  _resetStatusRouting();
+  const seen: string[] = [];
+  bindStatusUi({ setStatus: (_k, text) => { if (text !== undefined) seen.push(text); } });
+  setStatusLogPath(join(mkdtempSync(join(tmpdir(), "captnoise-log-")), STATUS_LOG_NAME));
+  log("capture: OK (0 queued)");
+  log("capture: OK (0 queued)");
+  assert.deepEqual(seen, ["capture: OK (0 queued)"], "a repeat is not a report");
+  _resetStatusRouting();
+});
+
+test("#15002 (defect 1): a rate-limited line is DELAYED, never dropped", async () => {
+  // The footer is a status bar, not a transcript — but "coalesced" must mean
+  // "shown later", not "discarded". The earlier shape marked the suppressed
+  // text as already-shown, so a one-off line (the install probe's) permanently
+  // occupied the footer while the box was DRAINING (review finding 2).
+  // MUTATION THAT REDS THIS: assign the shown-memo before the rate-limit check,
+  // or drop `schedulePendingFlush`.
+  _resetStatusRouting();
+  _setStatusMinInterval(20);
+  const statuses: string[] = [];
+  bindStatusUi({ setStatus: (_k, text) => { if (text !== undefined) statuses.push(text); } });
+  setStatusLogPath(join(mkdtempSync(join(tmpdir(), "captnoise-log-")), STATUS_LOG_NAME));
+  log("capture: OK (0 queued)");
+  log("capture: DRAINING (2 queued)");     // rate-limited → pending
+  assert.deepEqual(statuses, ["capture: OK (0 queued)"],
+    "the second line is held back by the interval");
+  await new Promise((r) => setTimeout(r, 80));
+  assert.deepEqual(statuses, ["capture: OK (0 queued)", "capture: DRAINING (2 queued)"],
+    "the held-back line is SHOWN once the interval elapses — not thrown away");
+  _resetStatusRouting();
+});
+
+test("#15002 (defect 1): a failure is never held back by the rate limit", async () => {
+  _resetStatusRouting();
+  const statuses: string[] = [];
+  bindStatusUi({ setStatus: (_k, text) => { if (text !== undefined) statuses.push(text); } });
+  setStatusLogPath(join(mkdtempSync(join(tmpdir(), "captnoise-log-")), STATUS_LOG_NAME));
+  log("capture: OK (0 queued)");
+  log("capture: DRAINING (2 queued)");   // inside STATUS_MIN_INTERVAL_MS
+  warn("store-sync sweep FAILED (exit 1)"); // must NOT be coalesced away
+  assert.deepEqual(statuses, ["capture: OK (0 queued)", "store-sync sweep FAILED (exit 1)"],
+    "a plain update coalesces; a failure is shown immediately");
+  _resetStatusRouting();
+});
+
+// ── defect 2: the CLI resolution chain ────────────────────────────────────
+function cliFixture(): { dir: string; bin: string } {
+  const dir = mkdtempSync(join(tmpdir(), "captnoise-cli-"));
+  const bin = join(dir, "bin");
+  mkdirSync(bin, { recursive: true });
+  return { dir, bin };
+}
+
+test("#15002 (defect 2): an explicit, USABLE TORTOISE_CLI wins over PATH", () => {
+  const { dir, bin } = cliFixture();
+  const shim = join(bin, "tortoise");
+  writeFileSync(shim, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const custom = join(dir, "custom-tortoise");
+  writeFileSync(custom, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const cli = resolveTortoiseCli(
+    { TORTOISE_CLI: custom, PATH: bin },
+    { home: join(bin, "nohome") },
+  );
+  assert.equal(cli?.argv[0], custom);
+  assert.equal(cli?.source, "$TORTOISE_CLI");
+});
+
+test("#15002 (defect 2): the console script on PATH is found (pre-existing behaviour kept)", () => {
+  const { bin } = cliFixture();
+  const shim = join(bin, "tortoise");
+  writeFileSync(shim, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const cli = resolveTortoiseCli({ PATH: bin }, { home: join(bin, "nohome") });
+  assert.equal(cli?.argv[0], shim);
+  assert.equal(cli?.kind, "path");
+});
+
+test("#15002 (defect 2): THE CASE THAT WAS BROKEN — a recorded checkout resolves to `python -m tortoise`", () => {
+  // No console script anywhere (the real box: `which tortoise` → not found), so
+  // the OLD code spawned `tortoise`, got ENOENT, and recorded `cli_missing` on
+  // every session start for as long as the box lived.
+  const { dir, bin } = cliFixture();
+  const checkout = join(dir, "checkout");
+  mkdirSync(join(checkout, "tortoise"), { recursive: true });
+  writeFileSync(join(checkout, "tortoise", "__init__.py"), "");
+  const python = join(bin, "python3");
+  writeFileSync(python, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const home = join(dir, "home");
+  mkdirSync(join(home, ".tortoise"), { recursive: true });
+  writeFileSync(join(home, ".tortoise", "hook-src-dir"), `${checkout}\n`);
+
+  const cli = resolveTortoiseCli({ PATH: bin }, { home });
+  assert.ok(cli, "a recorded checkout MUST resolve — this is the cli_missing defect");
+  assert.equal(cli.kind, "module");
+  assert.deepEqual(cli.argv, [python, "-m", "tortoise"]);
+  assert.equal(cli.cwd, checkout, "`-m` needs the checkout as its working directory");
+  assert.equal(cli.source, `module-dir:${checkout}`);
+});
+
+test("#15002 (defect 2): a checkout's own venv console script beats the interpreter", () => {
+  const { dir, bin } = cliFixture();
+  const checkout = join(dir, "checkout");
+  mkdirSync(join(checkout, "tortoise"), { recursive: true });
+  writeFileSync(join(checkout, "tortoise", "__init__.py"), "");
+  mkdirSync(join(checkout, ".venv", "bin"), { recursive: true });
+  const venvBin = join(checkout, ".venv", "bin", "tortoise");
+  writeFileSync(venvBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const cli = resolveTortoiseCli(
+    { PATH: bin, TORTOISE_SRC_DIR: checkout },
+    { home: join(dir, "home") },
+  );
+  assert.equal(cli?.argv[0], venvBin);
+  assert.equal(cli?.kind, "path");
+  assert.equal(cli?.cwd, undefined, "a console script needs no cwd");
+});
+
+test("#15002 (defect 2): nothing resolvable stays `cli_missing` — never a guess", () => {
+  const { dir, bin } = cliFixture();
+  const cli = resolveTortoiseCli({ PATH: bin }, { home: join(dir, "home") });
+  assert.equal(cli, null, "an unresolvable box must report, not invent a command");
+});
+
+test("#15002 (defect 2): the sweep RUNS the resolved CLI end-to-end (a fixture, no network)", async () => {
+  // The resolution is only worth anything if the sweep spawns IT. A shim placed
+  // at the resolved path records its argv; the sweep must reach it, with the
+  // store it was told to write.
+  _resetStatusRouting();
+  const { dir, bin } = cliFixture();
+  const checkout = join(dir, "checkout");
+  mkdirSync(join(checkout, "tortoise"), { recursive: true });
+  writeFileSync(join(checkout, "tortoise", "__init__.py"), "");
+  mkdirSync(join(checkout, ".venv", "bin"), { recursive: true });
+  const marker = join(dir, "spawned.txt");
+  const venvBin = join(checkout, ".venv", "bin", "tortoise");
+  writeFileSync(venvBin, `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(marker)}\n`, { mode: 0o755 });
+  const home = join(dir, "home");
+  mkdirSync(join(home, ".tortoise"), { recursive: true });
+  writeFileSync(join(home, ".tortoise", "hook-src-dir"), `${checkout}\n`);
+
+  const spool = tmpSpool();
+  const storeDir = join(dirname(spool), "store-sync");
+  const pi = mockPi();
+  const { fetchImpl } = mockFetch([]);
+  tortoiseCapture(pi as never, {
+    ...hermeticDeps(fetchImpl, spool),
+    sweepImpl: undefined,          // the REAL spawn, resolved through the fixture
+    home,
+    env: { ...TEST_ENV, PATH: bin },
+  });
+  await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, mockCtx({ entries: [], sessionId: "sid-live" }) as never);
+    await settle();
+  });
+  for (let i = 0; i < 50 && !existsSync(marker); i += 1) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(existsSync(marker), "the sweep never ran the resolved CLI — cli_missing again");
+  const argv = readFileSync(marker, "utf8").trim().split("\n");
+  assert.equal(argv[0], "store-sync", "the subcommand the backstop needs");
+  assert.ok(argv.includes("--cursor-dir"), `--cursor-dir is explicit: ${argv.join(" ")}`);
+  assert.ok(argv.includes(storeDir), `it names the SAME store the health line reads: ${argv.join(" ")}`);
+  // The resolution is what an operator debugs `cli_missing` with, and the runbook
+  // points at this exact line (review finding 2 on the final pass of #15019).
+  // MUTATION THAT REDS THIS: drop the `noteDiagnostic(\`store-sync CLI resolved via…\`)`.
+  const log = readFileSync(join(dirname(spool), STATUS_LOG_NAME), "utf8");
+  assert.match(log, /store-sync CLI resolved via module-dir:/,
+    `the resolution is recorded for the operator: ${log.slice(-400)}`);
+  assert.ok(log.includes(venvBin), `the record names the command, not just the rung: ${log.slice(-400)}`);
+});
+
+test("#15002 (defect 2): an UNRESOLVABLE box records `cli_missing` and spawns nothing", async () => {
+  // The other half of the chain: when nothing resolves, the reason the health
+  // line renders must be `cli_missing` and NOTHING may be spawned. Without this
+  // row, an implementation that silently spawned nothing and recorded a success
+  // would be green everywhere else.
+  _resetStatusRouting();
+  const { dir, bin } = cliFixture();
+  const spool = tmpSpool();
+  const storeDir = join(dirname(spool), "store-sync");
+  const pi = mockPi();
+  const { fetchImpl } = mockFetch([]);
+  tortoiseCapture(pi as never, {
+    ...hermeticDeps(fetchImpl, spool),
+    sweepImpl: undefined,
+    home: join(dir, "home"),
+    env: { ...TEST_ENV, PATH: bin },   // an empty PATH: nothing to find
+  });
+  await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, mockCtx({ entries: [], sessionId: "sid-live" }) as never);
+    await settle();
+  });
+  let status: { ok?: boolean; reason?: string } | undefined;
+  for (let i = 0; i < 30; i += 1) {
+    status = readSweepStatus(storeDir) as { ok?: boolean; reason?: string } | undefined;
+    if (status) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(status, "an unresolvable CLI must still leave a record, never silence");
+  assert.equal(status?.ok, false);
+  assert.equal(status?.reason, "cli_missing",
+    "the reason the operator acts on: install the CLI, or point us at the checkout");
+});
+
+test("#15002 (defect 2): a CLI that RESOLVED but cannot start records `cli_unrunnable`", async () => {
+  // `cli_missing` tells the operator to install a console script. When they set
+  // `$TORTOISE_CLI` and it cannot exec, that advice is wrong — and the `[diag]`
+  // line three lines earlier says the CLI DID resolve, so the health line would
+  // contradict the record. MUTATION THAT REDS THIS: restore
+  // `noteFailure("cli_missing")` in the spawn `error` arm.
+  _resetStatusRouting();
+  const { dir, bin } = cliFixture();
+  const spool = tmpSpool();
+  const storeDir = join(dirname(spool), "store-sync");
+  const pi = mockPi();
+  const { fetchImpl } = mockFetch([]);
+  // A DIRECTORY that passes the executable-bit test: the resolver accepts it and
+  // the spawn fails EACCES. That is the "resolved but cannot start" shape a
+  // nonexistent override no longer produces — such an override is now IGNORED
+  // and falls through to PATH.
+  const notAProgram = join(dir, "tortoise-dir");
+  mkdirSync(notAProgram, { recursive: true, mode: 0o755 });
+  tortoiseCapture(pi as never, {
+    ...hermeticDeps(fetchImpl, spool),
+    sweepImpl: undefined,
+    home: join(dir, "home"),
+    env: { ...TEST_ENV, PATH: bin, TORTOISE_CLI: notAProgram },
+  });
+  await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, mockCtx({ entries: [], sessionId: "sid-live" }) as never);
+    await settle();
+  });
+  let status: { ok?: boolean; reason?: string } | undefined;
+  for (let i = 0; i < 30; i += 1) {
+    status = readSweepStatus(storeDir) as { ok?: boolean; reason?: string } | undefined;
+    if (status) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(status, "a failed start must still leave a record");
+  assert.equal(status?.ok, false);
+  assert.equal(status?.reason, "cli_unrunnable",
+    "a CLI that RESOLVED and cannot start is not `cli_missing` — the remedy is different");
+});
+
+test("#15002 (defect 1): the factory's own warning never reaches the pane, but IS recorded once", async () => {
+  // The factory warns about a missing key BEFORE any handler has a `ctx`. That
+  // line used to go straight to the console — the exact defect this fixes — and
+  // a buffered replay that re-files it double-writes the only durable record.
+  // MUTATION THAT REDS THIS: delete `deferToBind` (console at factory time), or
+  // replay the buffer through `reportStatus` without `alreadyLogged`.
+  _resetStatusRouting();
+  const spool = tmpSpool();
+  const pi = mockPi();
+  const { fetchImpl } = mockFetch([]);
+  const keyless = { ...fullyKeylessEnv() };
+  tortoiseCapture(pi as never, { ...hermeticDeps(fetchImpl, spool), env: keyless });
+  const { ctx, statuses } = uiCtx();
+  const { out } = await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, ctx as never);
+    await settle();
+  });
+  assert.deepEqual(out, [], `the factory warning must not reach the pane: ${JSON.stringify(out)}`);
+  assert.ok(statuses.some((s) => s.includes("capture is INACTIVE")),
+    `it reaches the footer instead: ${JSON.stringify(statuses)}`);
+
+  const logged = readFileSync(join(dirname(spool), STATUS_LOG_NAME), "utf8")
+    .split("\n")
+    .filter((l) => l.includes("capture is INACTIVE"));
+  assert.equal(logged.length, 1, `recorded exactly ONCE: ${JSON.stringify(logged)}`);
+  assert.ok(logged[0]?.includes("[warn]"),
+    `recorded as the warning it is, not as info: ${logged[0]}`);
+  _resetStatusRouting();
+});
+
+test("#15002 (defect 1): a HEADLESS factory warning still reaches the log stream", async () => {
+  _resetStatusRouting();
+  const spool = tmpSpool();
+  const pi = mockPi();
+  const { fetchImpl } = mockFetch([]);
+  tortoiseCapture(pi as never, { ...hermeticDeps(fetchImpl, spool), env: fullyKeylessEnv() });
+  const { out } = await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, printModeCtx() as never);
+    await settle();
+  });
+  assert.ok(out.some((l) => l.startsWith("warn ") && l.includes("capture is INACTIVE")),
+    `a lane captures it on its console channel, with its kind intact: ${JSON.stringify(out)}`);
+  _resetStatusRouting();
+});
+
+test("#15002 (defect 1): a repeat is not logged N times — the record stays readable", async () => {
+  // A backlogged box re-emits the same flush line every pass; the record is what
+  // the runbook now tells an operator to read, so copies of one line rotate the
+  // distinct evidence out early. MUTATION THAT REDS THIS: append unconditionally.
+  _resetStatusRouting();
+  _setStatusMinInterval(0);
+  const dir = mkdtempSync(join(tmpdir(), "captnoise-log-"));
+  const statuses: string[] = [];
+  bindStatusUi({ setStatus: (_k, text) => { if (text !== undefined) statuses.push(text); } });
+  setStatusLogPath(join(dir, STATUS_LOG_NAME));
+  log("capture: OK (0 queued)");
+  log("capture: OK (0 queued)");
+  log("capture: OK (0 queued)");
+  const filed = readFileSync(join(dir, STATUS_LOG_NAME), "utf8")
+    .split("\n").filter((l) => l.includes("capture: OK (0 queued)"));
+  assert.equal(filed.length, 1, `one production of one line is one entry: ${JSON.stringify(filed)}`);
+  // And it is still said once on the footer, not three times.
+  assert.deepEqual(statuses, ["capture: OK (0 queued)"]);
+  _resetStatusRouting();
+});
+
+test("#15002 (defect 1): a held-back line can never overwrite a shown failure", async () => {
+  // The cycle-2 P2: `_pendingText` survived a newer show, so its timer later
+  // replaced the newer text — including replacing a `warn` with an older `info`.
+  // MUTATION THAT REDS THIS: keep `_pendingText` in `showStatus` when it differs,
+  // or drop the timer's `_pendingText !== text` guard.
+  _resetStatusRouting();
+  _setStatusMinInterval(20);
+  const statuses: string[] = [];
+  bindStatusUi({ setStatus: (_k, text) => { if (text !== undefined) statuses.push(text); } });
+  setStatusLogPath(join(mkdtempSync(join(tmpdir(), "captnoise-log-")), STATUS_LOG_NAME));
+  log("capture: OK (0 queued)");            // shown
+  log("capture: DRAINING (2 queued)");      // held back → pending
+  warn("store-sync sweep FAILED (exit 1)"); // shown immediately
+  await new Promise((r) => setTimeout(r, 90));
+  assert.deepEqual(statuses, ["capture: OK (0 queued)", "store-sync sweep FAILED (exit 1)"],
+    `the stale pending line must never appear after the failure: ${JSON.stringify(statuses)}`);
+  _resetStatusRouting();
+});
+
+test("#15002 (defect 2): an unusable $TORTOISE_CLI is IGNORED, not obeyed", () => {
+  // A stale or typo'd override that shadowed a working CLI would turn a healthy
+  // box's backstop inert (cycle-3 finding 1). It must fall through to PATH, and
+  // the rejection must be reported.
+  const { dir, bin } = cliFixture();
+  const shim = join(bin, "tortoise");
+  writeFileSync(shim, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const rejected: string[] = [];
+  const cli = resolveTortoiseCli(
+    { PATH: bin, TORTOISE_CLI: join(dir, "does-not-exist") },
+    { home: join(dir, "home"), onReject: (k, v) => rejected.push(`${k}=${v}`) },
+  );
+  assert.equal(cli?.argv[0], shim, "the usable CLI on PATH wins over an unusable override");
+  assert.equal(rejected.length, 1, "the ignored override is reported, not silently dropped");
+});
+
+test("#15002 (defect 2): the rejection is FILED for the operator, not just the seam's array", async () => {
+  // cycle-3 finding 1's fix is only useful if it reaches the durable record: an
+  // ignored override that says nothing on disk looks identical to no override at
+  // all — the runbook tells the operator to read it there (final-pass finding 2).
+  // MUTATION THAT REDS THIS: `onReject: () => {}` in the factory's sweep wiring.
+  _resetStatusRouting();
+  const { dir, bin } = cliFixture();
+  writeFileSync(join(bin, "tortoise"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const spool = tmpSpool();
+  const pi = mockPi();
+  const { fetchImpl } = mockFetch([]);
+  tortoiseCapture(pi as never, {
+    ...hermeticDeps(fetchImpl, spool),
+    sweepImpl: undefined,
+    env: { ...TEST_ENV, PATH: bin, TORTOISE_CLI: join(dir, "does-not-exist") },
+  });
+  await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, mockCtx({ entries: [], sessionId: "sid-reject" }) as never);
+    await settle();
+  });
+  const log = readFileSync(join(dirname(spool), STATUS_LOG_NAME), "utf8");
+  assert.match(log, /is not executable — IGNORED/,
+    `the ignored override is recorded: ${log.slice(-400)}`);
+  _resetStatusRouting();
+});
+
+test("#15002 (defect 1): a rotated status log is re-pinned to 0600", async () => {
+  // `renameSync` carries the OLD mode to `.1`, so a pre-fix 0644 log would keep
+  // the session ids it holds readable to every user on the box (review suspicion
+  // 2 on cycle 3, made a finding on the final pass).
+  // MUTATION THAT REDS THIS: drop the rotated-file `chmodSync(rotated, 0o600)`.
+  _resetStatusRouting();
+  const dir = mkdtempSync(join(tmpdir(), "captnoise-rot-"));
+  const logPath = join(dir, STATUS_LOG_NAME);
+  writeFileSync(logPath, "x".repeat(STATUS_LOG_MAX_BYTES + 1), { mode: 0o644 });
+  chmodSync(logPath, 0o644);
+  assert.equal(statSync(logPath).mode & 0o777, 0o644, "the fixture really is permissive");
+  setStatusLogPath(logPath);
+  await consoleLines(async () => { log("rotate me"); });
+  const rotated = `${logPath}.1`;
+  assert.ok(existsSync(rotated), "the oversized log was rotated, not lost or overwritten");
+  assert.equal(statSync(rotated).mode & 0o777, 0o600,
+    `the rotated record is 0600 too, not ${(statSync(rotated).mode & 0o777).toString(8)}`);
+  assert.equal(statSync(logPath).mode & 0o777, 0o600, "the fresh log is created 0600");
+  _resetStatusRouting();
+});
+
+test("#15002 (defect 2): $TORTOISE_BIN is NOT an input — the shell hooks assign it", () => {
+  // Honouring an ambient `TORTOISE_BIN` would let some other shell's leftover
+  // shadow a working CLI. The chain must ignore it — and the leftover must be a
+  // REAL EXECUTABLE here, or this row only re-tests the exec-bit rejection that
+  // the `$TORTOISE_CLI` row already covers and stays green with `TORTOISE_BIN`
+  // put back in the chain (review finding 2 on cycle 4 of #15019).
+  const { dir, bin } = cliFixture();
+  const shim = join(bin, "tortoise");
+  writeFileSync(shim, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const stale = join(dir, "stale-tortoise");
+  writeFileSync(stale, "#!/bin/sh\nexit 0\n", { mode: 0o755 }); // usable, still not an input
+  const cli = resolveTortoiseCli(
+    { PATH: bin, TORTOISE_BIN: stale },
+    { home: join(dir, "home") },
+  );
+  assert.equal(cli?.argv[0], shim, "a leftover $TORTOISE_BIN must not shadow PATH");
+  assert.equal(cli?.source, `PATH:${shim}`);
+});
+
+test("#15002 (defect 2): $PYTHON_BIN is honoured, and only when it is executable", () => {
+  const { dir, bin } = cliFixture();
+  const checkout = join(dir, "checkout");
+  mkdirSync(join(checkout, "tortoise"), { recursive: true });
+  writeFileSync(join(checkout, "tortoise", "__init__.py"), "");
+  const pathPy = join(bin, "python3");
+  writeFileSync(pathPy, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const custom = join(dir, "py312");
+  writeFileSync(custom, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+  const honoured = resolveTortoiseCli(
+    { PATH: bin, TORTOISE_SRC_DIR: checkout, PYTHON_BIN: custom },
+    { home: join(dir, "home") },
+  );
+  assert.deepEqual(honoured?.argv, [custom, "-m", "tortoise"],
+    "the documented interpreter remedy must be the one that runs");
+
+  const notExec = join(dir, "py-not-exec");
+  writeFileSync(notExec, "#!/bin/sh\nexit 0\n");   // no exec bit
+  const fellThrough = resolveTortoiseCli(
+    { PATH: bin, TORTOISE_SRC_DIR: checkout, PYTHON_BIN: notExec },
+    { home: join(dir, "home") },
+  );
+  assert.deepEqual(fellThrough?.argv, [pathPy, "-m", "tortoise"],
+    "an unusable $PYTHON_BIN falls through to PATH, never gets spawned");
+});
+
+test("#15002 (defect 1): re-producing the SHOWN line must not drop the held-back one", async () => {
+  // `A` (shown) → `B` (held) → `A` again. Without the "already on the footer"
+  // guard, the second `A` re-shows and CLEARS the pending `B` — the cycle-2
+  // defect reached by a different sequence, and silently.
+  // MUTATION THAT REDS THIS: delete `if (text === _lastShownText) return true;`.
+  _resetStatusRouting();
+  _setStatusMinInterval(20);
+  const statuses: string[] = [];
+  bindStatusUi({ setStatus: (_k, text) => { if (text !== undefined) statuses.push(text); } });
+  setStatusLogPath(join(mkdtempSync(join(tmpdir(), "captnoise-log-")), STATUS_LOG_NAME));
+  log("A");
+  log("B");            // held back → pending
+  log("A");            // the SAME text the footer already shows
+  await new Promise((r) => setTimeout(r, 90));
+  assert.deepEqual(statuses, ["A", "B"],
+    `B is still the current state and must not be lost: ${JSON.stringify(statuses)}`);
+  _resetStatusRouting();
+});
+
+test("#15002: the real-spool isolation guard fires BEFORE the log path is installed", async () => {
+  // The order is load-bearing: installing the status-log path first let a
+  // `resolveConfig` warning file into the developer machine's real
+  // `~/.tortoise/capture-status.log` from under `node --test` — the exact write
+  // the guard below refuses. Nothing else in the suite exercises the guard at
+  // all (review finding 1 on cycle 5 of #15019).
+  // MUTATION THAT REDS THIS: move `setStatusLogPath(...)` back above the guard
+  // (the module state then survives the throw and the sentinel write lands), or
+  // delete the guard.
+  const realLog = join(dirname(SPOOL_DIR), STATUS_LOG_NAME);
+  const before = existsSync(realLog);
+  let threw: Error | null = null;
+  await consoleLines(async () => {
+    try {
+      // deliberately NO `spoolDir`: this is the shape the guard exists to refuse.
+      tortoiseCapture(mockPi() as never, {
+        env: TEST_ENV,
+        configPath: NO_CONFIG_PATH,
+      } as never);
+    } catch (err) {
+      threw = err as Error;
+    }
+    assert.ok(threw, "a test context with no injected spool must refuse to start");
+    assert.match(threw!.message, /refusing to touch the real capture spool/);
+    // If the log path had been installed before the refusal it is still set now,
+    // and this write lands in the developer's real ~/.tortoise.
+    warn("isolation-guard sentinel — must not be filed");
+  });
+  assert.equal(existsSync(realLog), before,
+    `the refused instance must leave no log path behind: ${realLog}`);
+  _resetStatusRouting();
+});
+
+test("#15002: hermeticDeps seals the resolver's home against the developer's box", () => {
+  // The sweep merges `{...process.env, ...deps.env}`, so a developer who exports
+  // the documented remedy would otherwise make these rows read the MACHINE and
+  // spawn a real CLI. The seal is `home`: a temp dir, never `homedir()`.
+  // MUTATION THAT REDS THIS: drop `home:` from `hermeticDeps`.
+  const deps = hermeticDeps(mockFetch([]).fetchImpl);
+  assert.equal(typeof deps.home, "string", "the helper must supply a home");
+  assert.notEqual(deps.home, homedir(), "the developer's home must never be the input");
+  assert.equal(existsSync(join(deps.home, ".tortoise", "hook-src-dir")), false,
+    "a recorded checkout from this box must not be reachable through the fixture");
 });

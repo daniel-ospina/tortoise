@@ -1,4 +1,4 @@
-// tortoise-hook-version: 34
+// tortoise-hook-version: 35
 // Tortoise volunteering-memory seam for Pi — the per-turn READ half
 // (epic #2080, issue #2119).
 //
@@ -10,6 +10,13 @@
 // `hook_install.contract_version_for("pi")` reads both markers and refuses to
 // answer when they disagree, so a half-upgraded pair is a repo defect the
 // tests catch rather than an install that silently half-works.
+//
+// Generation 35 (#15002): the capture half's bytes move ONLY so the pair can
+// share one contract number — the behaviour change is entirely in
+// `tortoise-capture.ts` (its own status lines no longer reach the console, and
+// the store-sync sweep resolves a CLI instead of a bare PATH lookup). A
+// marker-only edit still changes the sha256, so this is a NEW generation, not a
+// re-pin: an installed generation-34 pair must read STALE ("reinstall").
 // `hook_install._grade_optional_artifact` grades an INSTALLED copy of this
 // file whenever it is present (absent is not drift — a capture-only install
 // never opted into injection), so a stale read seam reads as `stale-artifact`:

@@ -661,11 +661,42 @@ divergence from `tortoise-capture.ts` is recorded, not an oversight: a bare env
 key must never authorize transmitting prompt text from a per-turn seam.
 
 The **store-sync backstop** is different: it is run by `tortoise store-sync`, so it
-needs the `tortoise` CLI on `PATH`. On a machine with the Pi extension but no Python
-install the hook lane works and the backstop is **inert** — the SIGKILL/crash recovery
-in this document does not happen there, and the only signal is one warning per process
-(`store-sync sweep: no … CLI on PATH` — see `tortoise-capture.ts`). Install the CLI if
-you want the backstop.
+needs to *resolve* the `tortoise` CLI. It does not need a console script on `PATH`;
+the chain (#15002), in order, is:
+
+1. `$TORTOISE_CLI` — **only if it is executable**; a stale or typo'd value is
+   IGNORED (and the log says so) rather than allowed to shadow a working CLI.
+   `$TORTOISE_BIN` is deliberately not an input: the shell hooks *assign* it, so
+   an ambient value is a leftover from another shell, not a request.
+2. `tortoise` on `PATH`.
+3. The checkout the installer recorded in `~/.tortoise/hook-src-dir`, then
+   `$TORTOISE_SRC_DIR` — running that checkout's `.venv/bin/tortoise` if it has
+   one, else `python -m tortoise` with the checkout as its working directory and
+   an interpreter chosen as: the checkout's `.venv/bin/python`, then
+   `$PYTHON_BIN` (the remedy the shell hooks' own recovery text prescribes), then
+   `python3`/`python` from `PATH`.
+
+The resolution it chose is recorded in `~/.tortoise/capture-status.log`. Only
+when **none** of those resolve is the backstop **inert** — the SIGKILL/crash
+recovery in this document does not happen then, and the signal is one warning per
+process (`store-sync sweep: no `tortoise` CLI resolved` — see
+`tortoise-capture.ts`).
+
+This is the same SHAPE as the shell hooks' chain, not a port: `$TORTOISE_CLI` is
+an input here only (no hook reads it), and the recorded `hook-src-dir` is tried
+before `$TORTOISE_SRC_DIR` because this seam installs under
+`~/.pi/agent/extensions/`, where `$HOME` is not a checkout.
+
+It resolves a candidate that EXISTS and is EXECUTABLE; it does not run a probe (a
+blocking python spawn on the `session_start` path is what the `setImmediate` here
+exists to avoid). So a candidate that starts and then cannot import reports its own
+non-zero exit, and one that cannot exec at all reports `cli_unrunnable` — never
+`cli_missing`, which would send you to install a script you already have.
+
+Recognising the CLI is not the same as being able to FILE: a stored credential
+the server rejects, or capture consent that was never given, leaves the spool
+backed up with the resolver working perfectly. `tortoise store-sync --json` names
+both (an `HTTP 401` on the first POST, or the spool leg's `declined`).
 
 ## Relation to the other capture surfaces
 
@@ -757,8 +788,21 @@ Three properties close that, and they are all pinned in the suite:
   the marker — a stale `BLOCKED` would be its own lie — and so does observing
   nothing pending at all (see below).
 
-Every `session_start` prints exactly one health line, which is the per-box
-surface an operator (or a lane log that produced 259 B) reads:
+Every `session_start` reports exactly one health line, which is the per-box
+surface an operator (or a lane log that produced 259 B) reads. Where it is
+reported depends on the session (#15002): with an interactive UI it goes to the
+terminal's **status bar** (`ctx.ui.setStatus`) and to
+`<spool-parent>/capture-status.log` — never to the console. Pi takes stdout over
+in every **non-interactive** mode (`dist/main.js::shouldTakeOverStdout`) and
+`dist/core/output-guard.js::takeOverStdout()` rewrites `process.stdout.write`
+onto **stderr**, which is why an extension's `console.log` landed in the middle
+of what the user was typing. A headless run (`pi -p`) has no UI to bind, so it
+keeps its normal console channel — which in that mode is **stderr**, the log
+stream a lane captures — and there, as everywhere, no line is rate-limited (the
+rate limit exists to keep a FOOTER from strobing).
+With a UI bound, the line is reported on a CHANGE only, and a plain update held
+back by `STATUS_MIN_INTERVAL_MS` is **shown** when the interval elapses, not
+dropped; a failure is never held back.
 
 ```text
 capture: OK (0 queued)

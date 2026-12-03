@@ -1,4 +1,4 @@
-// tortoise-hook-version: 34
+// tortoise-hook-version: 35
 // tortoise-capture — the in-repo Pi capture extension (#3575, #1727 T1).
 //
 // The `tortoise-hook-version` marker above is the install-contract generation
@@ -53,6 +53,31 @@
 // ("reinstall"), never as `modified-artifact` ("local edit"). Both halves of the
 // Pi seam move together — `contract_version_for("pi")` grades them as ONE
 // contract.
+// Generation 35 (#15002): the two defects the owner read off his own pane.
+// (1) STATUS AND DIAGNOSTIC LINES NO LONGER GO TO THE CONSOLE when an
+// interactive UI is bound — every `log()`/`warn()` now routes to
+// `ctx.ui.setStatus` (the footer) plus `<spool-parent>/capture-status.log`, on a
+// CHANGE only and rate-limited. `console.log` was never an inert log channel
+// here: Pi takes stdout over in every NON-interactive mode
+// (`dist/main.js::shouldTakeOverStdout`) and `dist/core/output-guard.js::
+// takeOverStdout()` rewrites `process.stdout.write` onto **stderr** — which is
+// why an extension's console lines interleaved with the editor in an interactive
+// session, and why a headless run's log channel is stderr, not stdout. No
+// message is deleted — failures are shown in the footer and recorded on disk;
+// headless runs (`pi -p`) bind no UI, so they get their normal (stderr) channel.
+// (2) THE RECOVERY SWEEP RESOLVES THE CLI — `spawn("tortoise")` was a bare PATH
+// lookup, so on a box whose CLI is only `python -m tortoise` (no console script)
+// it raised ENOENT and recorded `cli_missing` forever, leaving the crash/kill
+// recovery backstop INERT. `resolveTortoiseCli` resolves through the same SHAPE
+// of chain the repo's own shell hooks use (`tortoise/claude-hooks/session-turn.sh`),
+// adapted for a seam installed at `<home>/.pi/agent/extensions/`: a usable
+// `$TORTOISE_CLI` → `tortoise` on PATH → the checkout recorded in
+// `<home>/.tortoise/hook-src-dir` / `$TORTOISE_SRC_DIR` (its `.venv/bin/tortoise`
+// first, then `$PYTHON_BIN` / `python3` / `python` with `-m tortoise` and that
+// checkout as cwd). It resolves a candidate that EXISTS and is EXECUTABLE — it
+// does not run a probe (see the boxed contract on the function), so a candidate
+// that starts and cannot run reports its own non-zero exit and one that cannot
+// exec reports `cli_unrunnable`. It never marks a spool entry terminal.
 // Generation 24 (#13039): the capture half's bytes move ONLY so the pair can
 // share one contract number — the behaviour change is entirely in
 // `tortoise-volunteer.ts` (the per-turn READ seam), which `contract_version_for
@@ -300,7 +325,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
-import { basename, dirname, join, resolve as resolvePath } from "node:path";
+import { basename, delimiter, dirname, join, resolve as resolvePath } from "node:path";
 import { spawn } from "node:child_process";
 
 // ── Constants ─────────────────────────────────────────────────────────────
@@ -586,6 +611,178 @@ export const _CREDENTIAL_MODE_WARNED = new Set<string>();
  *  machine without it warns ONE time instead of on every session start. */
 export const CANDIDATE_CLIS = ["tortoise"];
 let _SWEEP_UNAVAILABLE_WARNED = false;
+
+// ── The CLI the sweep runs (#15002, defect 2) ─────────────────────────────
+//
+// `spawn("tortoise")` is a PATH lookup and nothing else. On a box where the
+// `tortoise` console script was never installed — a repo checkout, a `uv run`,
+// any developer machine whose CLI is `python -m tortoise` — the spawn raises
+// ENOENT, the seam records `cli_missing`, and the crash/kill recovery backstop
+// is INERT while the health line keeps saying so. That is the standing state
+// this resolver closes.
+//
+// ⛔ IT IS NOT A PORT OF THE SHELL HOOKS' CHAIN, and saying so would be a lie a
+// maintainer would act on. It is the same SHAPE, with two deliberate
+// divergences, both stated at the rung they apply to:
+//   * `$TORTOISE_CLI` is an input HERE ONLY — no shell hook reads it (they all
+//     ASSIGN `$TORTOISE_BIN`, which is why that name is not an input here), and
+//   * the recorded `hook-src-dir` is tried BEFORE `$TORTOISE_SRC_DIR`, the
+//     reverse of `session-turn.sh`, because this seam is installed under
+//     `~/.pi/agent/extensions/` where `$HOME` is not a checkout.
+// `$PYTHON_BIN` is honoured because the hooks honour it as an interpreter
+// override.
+//
+// ⛔ WHAT IT DOES AND DOES NOT MEASURE. It resolves a candidate that EXISTS and
+// is EXECUTABLE; it does not run the candidate. Probing "does this interpreter
+// import the package" (`tortoise/claude-hooks/session-start.sh`'s
+// `_tortoise_py_qualifies`, the #4848 rule "EXISTENCE IS NOT USABILITY") would
+// mean a blocking python spawn on the `session_start` path this seam is careful
+// to keep cheap (see the `setImmediate` in the handler) — so the probe is NOT
+// done here, and the honest consequence is named instead: a candidate that
+// starts and then cannot import reports its own non-zero exit, and one that
+// cannot exec at all reports `cli_unrunnable` (never `cli_missing`, which would
+// send the operator to install a script they already have).
+//
+// ⛔ It never marks spool entries terminal to make the numbers look better.
+// Nothing here touches the spool.
+export const TORTOISE_CLI_ENV_KEYS = ["TORTOISE_CLI"] as const;
+export const TORTOISE_SRC_DIR_ENV = "TORTOISE_SRC_DIR";
+/** The interpreter override the shell hooks honour as `PYTHON_BIN`; supported
+ *  here too, so one escape hatch works for both seams. */
+export const PYTHON_BIN_ENV = "PYTHON_BIN";
+/** The installer's record of the checkout this hook came from
+ *  (`hook_install.record_hook_src_dir_for_install`). */
+export const HOOK_SRC_DIR_RELPATH = join(".tortoise", "hook-src-dir");
+
+/** A CLI invocation the sweep can spawn: `argv[0]` plus any prefix args. */
+export interface TortoiseCli {
+  argv: string[];
+  /** Working directory for a `-m` invocation (the checkout the package is in). */
+  cwd?: string;
+  kind: "path" | "module";
+  /** Which candidate won — recorded so a diagnosis names the resolution. */
+  source: string;
+}
+
+interface ResolveCliSeams {
+  home?: string;
+  /** `PATH` split on the platform delimiter. */
+  pathVar?: string;
+  isExecutable?: (p: string) => boolean;
+  /** Overrides the existence check for `<dir>/tortoise/__init__.py`. */
+  isModuleDir?: (p: string) => boolean;
+  /** Called when an explicit override was set but is not usable, so the caller
+   *  can record that it was IGNORED rather than silently obeyed or dropped. */
+  onReject?: (key: string, value: string) => void;
+}
+
+function _defaultExecutable(p: string): boolean {
+  try {
+    return (statSync(p).mode & 0o111) !== 0;
+  } catch {
+    return false;
+  }
+}
+
+function _which(name: string, pathVar: string, isExecutable: (p: string) => boolean): string | null {
+  for (const dir of pathVar.split(delimiter)) {
+    if (!dir) continue;
+    const candidate = join(dir, name);
+    if (isExecutable(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Resolve the `tortoise` CLI the recovery sweep should run, or `null`.
+ *
+ * Pure apart from the filesystem probes the seams inject, so the whole chain is
+ * testable on a fixture without spawning anything.
+ */
+export function resolveTortoiseCli(
+  env: Env = typeof process === "undefined" ? {} : process.env,
+  seams: ResolveCliSeams = {},
+): TortoiseCli | null {
+  const home = seams.home ?? homedir();
+  // `deps.env` is the CREDENTIAL seam (`resolveConfig`'s input), and the suite
+  // injects it hermetically — without PATH. The CLI lookup is about the actual
+  // machine, so an injected env that carries no PATH must not blind it.
+  const pathVar = seams.pathVar
+    ?? (String(env.PATH ?? "") || String(process.env.PATH ?? ""));
+  const isExecutable = seams.isExecutable ?? _defaultExecutable;
+  const isModuleDir = seams.isModuleDir
+    ?? ((p: string) => existsSync(join(p, "tortoise", "__init__.py")));
+
+
+  // 1. An EXPLICIT override wins WHEN IT IS USABLE. It is validated, not taken
+  //    at its word: a stale or typo'd value that shadowed a perfectly good
+  //    `tortoise` on PATH would turn a working box's backstop inert (review
+  //    finding 1 on cycle 3 of #15019). A value that fails the check falls
+  //    THROUGH to PATH, so the operator's override can never be worse than not
+  //    setting it — and the rejection is recorded so the resolution says why.
+  //
+  //    ⛔ `TORTOISE_BIN` is NOT an input. Every shell hook ASSIGNS it
+  //    (`TORTOISE_BIN="$(command -v tortoise || true)"` then re-resolves), so an
+  //    ambient value is a leftover from some other shell, not a request; the
+  //    only override this seam honours is `TORTOISE_CLI`.
+  for (const key of TORTOISE_CLI_ENV_KEYS) {
+    const explicit = String(env[key] ?? "").trim();
+    if (!explicit) continue;
+    if (isExecutable(explicit)) return { argv: [explicit], kind: "path", source: `$${key}` };
+    // Ignored, not obeyed: say so where the operator will look.
+    seams.onReject?.(key, explicit);
+  }
+
+  // 2. The console script on PATH — the pre-existing behaviour, unchanged.
+  for (const name of CANDIDATE_CLIS) {
+    const found = _which(name, pathVar, isExecutable);
+    if (found) return { argv: [found], kind: "path", source: `PATH:${found}` };
+  }
+
+  // 3. The checkout the installer recorded, then `$TORTOISE_SRC_DIR` LAST —
+  //    the reverse of the shell hooks' order on purpose: from an installed
+  //    extension `../..` is `$HOME`, so an ambient `TORTOISE_SRC_DIR` pointing
+  //    at a half-built tree must not shadow the checkout that installed us.
+  const recorded = (() => {
+    try {
+      const text = readFileSync(join(home, HOOK_SRC_DIR_RELPATH), "utf-8").trim();
+      return text || "";
+    } catch {
+      return "";
+    }
+  })();
+  const dirs = [recorded, String(env[TORTOISE_SRC_DIR_ENV] ?? "").trim()];
+  for (const dir of dirs) {
+    if (!dir || !isModuleDir(dir)) continue;
+    // 3a. A venv console script inside the checkout still beats an interpreter.
+    const venvBin = join(dir, ".venv", "bin", "tortoise");
+    if (isExecutable(venvBin)) {
+      return { argv: [venvBin], kind: "path", source: `module-dir:${venvBin}` };
+    }
+    // 3b. `python -m tortoise` from the checkout: `-m` puts the CWD on
+    //     `sys.path`, so no PYTHONPATH is needed.
+    //     The interpreter order is the venv's own, then `$PYTHON_BIN` (the
+    //     remedy the shell hooks' recovery text prescribes), then PATH — so a
+    //     box whose `python3` is too old has a documented way out that does not
+    //     require a console script.
+    const venvPy = join(dir, ".venv", "bin", "python");
+    const envPy = String(env[PYTHON_BIN_ENV] ?? "").trim();
+    const python = isExecutable(venvPy)
+      ? venvPy
+      : envPy && isExecutable(envPy)
+        ? envPy
+        : _which("python3", pathVar, isExecutable) ?? _which("python", pathVar, isExecutable);
+    if (python) {
+      return {
+        argv: [python, "-m", "tortoise"],
+        cwd: dir,
+        kind: "module",
+        source: `module-dir:${dir}`,
+      };
+    }
+  }
+  return null;
+}
 
 /**
  * #5109 (the capture-hook half): say so when a credential store is
@@ -6828,14 +7025,280 @@ export interface CaptureDeps {
    * detached spawn.
    */
   sweepImpl?: (excludeSessionId?: string) => void;
+  /** Home directory the CLI resolver reads `<home>/.tortoise/hook-src-dir` from.
+   *  Omitted in production (`homedir()`); injected by the behavioral suite so a
+   *  resolver test never reads the developer machine's install record. */
+  home?: string;
 }
 
-function log(message: string): void {
-  // Pi surfaces extension stdout in its session log.
+// ── Where this extension's own words go (#15002) ──────────────────────────
+//
+// A capture STATUS line belongs in the footer or a log file — never in the pane
+// the user is typing into. `console.log` is not inert here: Pi takes stdout over
+// in every NON-interactive mode (`dist/main.js::shouldTakeOverStdout`) and
+// `dist/core/output-guard.js::takeOverStdout()` rewrites `process.stdout.write`
+// onto **stderr**, so an extension's `console.log` interleaves with the editor
+// exactly where the owner is writing. The comment this block replaced claimed
+// stdout was "surfaced in Pi's session log"; nothing in Pi patches `console`,
+// and the owner's pane is the proof.
+//
+// The contract: when an interactive UI is bound, every status/diagnostic line
+// goes to `ctx.ui.setStatus` (the footer) AND to a log file beside the spool,
+// and the console is not touched. Headless runs (`pi -p`) bind no UI (`hasUI:
+// false`), so they keep `console.*` — which in that mode is stderr, the stream a
+// lane captures. That is also what keeps the behavioral suite's console
+// assertions meaningful.
+export const STATUS_KEY = "tortoise-capture";
+/** Durable record of every line the interactive footer was shown. */
+export const STATUS_LOG_NAME = "capture-status.log";
+export const STATUS_LOG_MAX_BYTES = 1_000_000;
+/** Minimum gap between two footer updates: a status bar is not a transcript. */
+export const STATUS_MIN_INTERVAL_MS = 10_000;
+
+export interface StatusUi {
+  setStatus: (key: string, text?: string) => void;
+}
+
+let _statusUi: StatusUi | null = null;
+let _statusLogPath: string | null = null;
+/** The text the FOOTER currently shows (never a text that was only produced). */
+let _lastShownText = "";
+/** The last text produced at all — the CHANGE test, for both surfaces. */
+let _lastProducedText = "";
+/** Produced while the rate limit held it back, so it can still be shown. */
+let _pendingText: string | null = null;
+let _lastShownAt = 0;
+/** Live value of `STATUS_MIN_INTERVAL_MS`; a test seam, so a row can prove the
+ *  coalesced line is SHOWN later without waiting the production 10 s. */
+let _minIntervalMs = STATUS_MIN_INTERVAL_MS;
+/** The armed pending-flush timer, so a reset can cancel it. */
+let _pendingTimer: ReturnType<typeof setTimeout> | null = null;
+/** Lines produced before any `ctx` existed (the factory's own warnings).
+ *  The KIND travels with the text: replaying a `warn` as an `info` line makes
+ *  the durable record (the only surface a headless run leaves) claim a warning
+ *  was informational. */
+let _preBind: Array<{ text: string; kind: "info" | "warn" }> = [];
+/** Whether a handler has bound a surface yet this instance. */
+let _bindSeen = false;
+
+/**
+ * Bind the interactive surface for this session — `null` in a headless run.
+ *
+ * Also the point at which lines produced before a `ctx` existed are delivered:
+ * the factory warns about a missing key (and about a readable credential store)
+ * BEFORE any handler has run, and those warnings used to go straight to the
+ * console — the very pane this fix exists to keep clear. They are recorded on
+ * disk the moment they are produced, then replayed: to the footer when a UI
+ * binds, to the console when it does not (so `pi -p` loses nothing).
+ */
+export function bindStatusUi(ui: StatusUi | null): void {
+  _statusUi = ui;
+  if (_bindSeen) return;
+  _bindSeen = true;
+  const buffered = _preBind;
+  _preBind = [];
+  if (ui) {
+    // `alreadyLogged`: `deferToBind` filed each line when it was produced, so
+    // the replay must deliver it without filing it a second time.
+    for (const line of buffered) reportStatus(line.text, line.kind, true);
+    return;
+  }
+  // No UI: this IS the log channel (`pi -p`; Pi routes the extension's stdout
+  // onto stderr in every non-interactive mode, and stderr is that mode's log).
+  for (const line of buffered) {
+    if (line.kind === "warn") console.warn(`[tortoise-capture] ${line.text}`);
+    else console.log(`[tortoise-capture] ${line.text}`);
+  }
+}
+/** The file the interactive footer's lines are mirrored into. */
+export function setStatusLogPath(path: string | null): void {
+  _statusLogPath = path;
+}
+/** Test seam for the footer's rate limit (`STATUS_MIN_INTERVAL_MS`). */
+export function _setStatusMinInterval(ms: number): void {
+  _minIntervalMs = Math.max(0, ms);
+}
+/** Test seam: forget both bindings and the change/rate-limit memory. */
+export function _resetStatusRouting(): void {
+  if (_pendingTimer) {
+    clearTimeout(_pendingTimer);
+    _pendingTimer = null;
+  }
+  _minIntervalMs = STATUS_MIN_INTERVAL_MS;
+  _statusUi = null;
+  _statusLogPath = null;
+  _lastShownText = "";
+  _lastProducedText = "";
+  _pendingText = null;
+  _lastShownAt = 0;
+  _preBind = [];
+  _bindSeen = false;
+}
+/**
+ * The status surface of a Pi handler, when it is genuinely interactive.
+ *
+ * ⛔ The test is `ctx.hasUI`, NOT `typeof ctx.ui.setStatus === "function"`: Pi
+ * hands a headless run (`pi -p`, every orchestrator lane) a **no-op UI context**
+ * whose `setStatus` is a function that discards its argument
+ * (`dist/core/extensions/runner.js::noOpUIContext`), and `hasUI()` is the
+ * discriminator Pi ships for exactly this question (`docs/extensions.md`).
+ * Reading the shape instead of the flag turns every lane's log silently empty —
+ * no error, nothing to see (review finding 1 on #15019).
+ */
+export function statusUiOf(ctx: unknown): StatusUi | null {
+  const maybe = ctx as
+    | { hasUI?: unknown; ui?: { setStatus?: unknown } }
+    | undefined;
+  if (maybe?.hasUI !== true) return null;
+  const ui = maybe.ui;
+  return ui && typeof ui.setStatus === "function" ? (ui as StatusUi) : null;
+}
+
+/** Append one line to the durable record. Best-effort: a log that cannot be
+ *  written must never fail a capture — the same rule the spool's bookkeeping
+ *  files follow. */
+function appendStatusLog(line: string): void {
+  if (!_statusLogPath) return;
+  try {
+    // The parent is the spool's, which a first-run install may not have created
+    // yet — a factory-time warning must not be lost to ENOENT.
+    mkdirSync(dirname(_statusLogPath), { recursive: true, mode: 0o700 });
+    try {
+      if (statSync(_statusLogPath).size >= STATUS_LOG_MAX_BYTES) {
+        const rotated = `${_statusLogPath}.1`;
+        renameSync(_statusLogPath, rotated);
+        // The rotated file carries the session ids the 0o600 rule is about, so a
+        // pre-fix 0644 log must not survive at its old mode under `.1` (review
+        // suspicion 2 on cycle 3 of #15019).
+        try {
+          chmodSync(rotated, 0o600);
+        } catch {
+          // best-effort, like every other mode this tree pins
+        }
+      }
+    } catch {
+      // absent, or unusable for rotation — the append below decides
+    }
+    // `0o600`, like every other file this tree writes under `~/.tortoise` — the
+    // record carries `spool DISCARD <session_id>` lines and session ids are
+    // identifiers, so the umask must not decide their exposure (the 0700 parent
+    // is a second layer, not the only one). `mode` applies on CREATION only, so
+    // an already-existing file is pinned too, best-effort.
+    appendFileSync(_statusLogPath, `${new Date().toISOString()} ${line}\n`, { mode: 0o600 });
+    try {
+      chmodSync(_statusLogPath, 0o600);
+    } catch {
+      // a mode we cannot pin is not a reason to lose the record
+    }
+  } catch {
+    // never throw: the owner's capture outranks its own log
+  }
+}
+
+/**
+ * Route one line to the surfaces that are not the typing pane.
+ *
+ * Returns `true` when an interactive UI absorbed it (so the caller must NOT
+ * fall through to the console), `false` when there is no UI and the caller's
+ * normal console channel applies.
+ *
+ * Three distinct facts, deliberately kept apart (review finding 2 on #15019):
+ *  - a REPEAT (`text === _lastProducedText`) is neither logged nor shown;
+ *  - every other CHANGE reaches the durable record, always;
+ *  - the FOOTER is rate-limited, and a line held back is **pending**, not lost —
+ *    it is shown when the interval elapses. Treating "not shown yet" as "shown"
+ *    is how the footer ends up permanently displaying an unrelated one-off line
+ *    while the box is DRAINING.
+ */
+function reportStatus(
+  text: string,
+  kind: "info" | "warn",
+  /** `true` when the caller already wrote this line to the durable record (the
+   *  pre-bind buffer does), so the replay must not file it a second time. */
+  alreadyLogged = false,
+): boolean {
+  if (!_statusUi) return false;
+  if (!alreadyLogged && text === _lastProducedText) return true; // a repeat: neither logged nor shown
+  _lastProducedText = text;
+  // The durable record takes EVERY change: a file cannot pollute a pane.
+  if (!alreadyLogged) appendStatusLog(`[${kind}] ${text}`);
+  if (text === _lastShownText) return true; // already on the footer
+  const now = Date.now();
+  // A failure is never held back: it is the one line worth interrupting for —
+  // and it must not ARM the timer either, or the health line that follows it
+  // would be swallowed on a box whose first word was a warning.
+  if (kind === "info" && now - _lastShownAt < _minIntervalMs) {
+    _pendingText = text;
+    schedulePendingFlush(text, _minIntervalMs - (now - _lastShownAt));
+    return true;
+  }
+  showStatus(text, now);
+  return true;
+}
+
+/** Put `text` on the footer now. `at` is the wall clock the caller measured. */
+function showStatus(text: string, at: number): void {
+  _lastShownText = text;
+  _lastShownAt = at;
+  // ⛔ CLEARED UNCONDITIONALLY. Starting a newer line means the held-back one is
+  // superseded: leaving it pending let its timer fire LATER and overwrite the
+  // newer footer text — including overwriting a `warn` failure with an older
+  // `info` line (review finding 1 on cycle 2 of #15019).
+  _pendingText = null;
+  try {
+    _statusUi?.setStatus(STATUS_KEY, text);
+  } catch {
+    // a footer write must never break capture
+  }
+}
+
+/**
+ * Show whatever the rate limit held back, once the interval has elapsed.
+ *
+ * The timer carries the text it was scheduled for, so it can only ever show
+ * THAT line: if anything newer was shown in the meantime, this is a no-op.
+ *
+ * `unref()`d: a pending footer update must never keep a finished Pi process
+ * alive — the same rule the spool's follow-up pass follows.
+ */
+function schedulePendingFlush(text: string, delayMs: number): void {
+  if (_pendingTimer) clearTimeout(_pendingTimer);
+  _pendingTimer = setTimeout(() => {
+    _pendingTimer = null;
+    if (_pendingText !== text || !_statusUi) return; // superseded, or unbound
+    showStatus(text, Date.now());
+  }, Math.max(delayMs, 0) + 10);
+  _pendingTimer.unref?.();
+}
+
+/** A line for the durable record ONLY — never the footer, never the console. */
+export function noteDiagnostic(text: string): void {
+  appendStatusLog(`[diag] ${text}`);
+}
+
+/**
+ * Before any handler has bound a surface there is nowhere inert to put a line
+ * and no way to know whether this run is interactive — so buffer it (recorded
+ * on disk immediately, WITH its kind) instead of writing to the console, which
+ * in an interactive session IS the pane. `bindStatusUi` delivers the buffer and
+ * does not file it again.
+ */
+function deferToBind(message: string, kind: "info" | "warn"): boolean {
+  if (_bindSeen || !_statusLogPath) return false;
+  _preBind.push({ text: message, kind });
+  appendStatusLog(`[${kind}] ${message}`);
+  return true;
+}
+
+export function log(message: string): void {
+  if (deferToBind(message, "info")) return;
+  if (reportStatus(message, "info")) return;
   console.log(`[tortoise-capture] ${message}`);
 }
 
-function warn(message: string): void {
+export function warn(message: string): void {
+  if (deferToBind(message, "warn")) return;
+  if (reportStatus(message, "warn")) return;
   console.warn(`[tortoise-capture] ${message}`);
 }
 
@@ -6914,13 +7377,28 @@ function reportFlush(
 }
 
 export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}): void {
-  const cfg = resolveConfig(deps.env, deps.configPath ?? CONFIG_PATH);
   const doFetch: FetchLike = deps.fetchImpl ?? (fetch as unknown as FetchLike);
   const spoolDir =
     deps.spoolDir ?? process.env.TORTOISE_CAPTURE_SPOOL_DIR ?? SPOOL_DIR;
+  // #15002 (defect 1): every status/diagnostic line this instance emits goes to
+  // the footer and to this file — never to the pane the user is typing into.
+  // The routing is reset per instance so a `/reload` can never keep a dead
+  // session's UI object OR its last-shown memo (an unreset memo swallowed the
+  // new session's identical first health line), and the log path follows the
+  // spool it describes. Installed before `resolveConfig`, because that call can
+  // warn (a group/other-readable credential store) and the factory below warns
+  // again (no API key) — both before any handler has a `ctx` to bind.
+  _resetStatusRouting();
   // Fail-closed isolation guard (#3721 trap, one layer deeper): an extension
   // under `node --test` that reaches the DEFAULT spool would write — and FILE —
   // the developer machine's real captures. Tests must inject `spoolDir`.
+  //
+  // ⛔ The guard runs BEFORE the log path is installed, and that order is
+  // load-bearing: `setStatusLogPath` is what lets `log()`/`warn()` file to disk,
+  // and the path is derived from the SPOOL — so installing it first let the
+  // `resolveConfig` warning below write into the developer machine's real
+  // `~/.tortoise/capture-status.log` on the exact path this guard refuses
+  // (review finding 4 on cycle 4 of #15019).
   if (
     !deps.spoolDir &&
     !process.env.TORTOISE_CAPTURE_SPOOL_DIR &&
@@ -6931,6 +7409,8 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
         "TORTOISE_CAPTURE_SPOOL_DIR) — refusing to touch the real capture spool",
     );
   }
+  setStatusLogPath(join(dirname(spoolDir), STATUS_LOG_NAME));
+  const cfg = resolveConfig(deps.env, deps.configPath ?? CONFIG_PATH);
   const bounds = deps.bounds ?? DEFAULT_BOUNDS;
   const clock = (): number => (deps.now ? deps.now() : Date.now());
   const inFlight = new Set<string>();
@@ -7189,6 +7669,27 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
       recordSweepFailure(storeDir, reason);
     };
     try {
+      // #15002: resolve the CLI through the chain the repo's shell hooks already
+      // use, instead of a bare PATH lookup. A checkout whose CLI is only
+      // `python -m tortoise` reported `cli_missing` forever and left the
+      // crash/kill recovery backstop inert (see `resolveTortoiseCli`).
+      const cli = resolveTortoiseCli({ ...process.env, ...(deps.env ?? {}) }, {
+        home: deps.home,
+        onReject: (key, value) => noteDiagnostic(
+          `${key}=${value} is not executable — IGNORED; resolving the CLI without it`),
+      });
+      if (!cli) {
+        noteFailure("cli_missing");
+        if (!_SWEEP_UNAVAILABLE_WARNED) {
+          _SWEEP_UNAVAILABLE_WARNED = true;
+          warn("store-sync sweep: no `tortoise` CLI resolved (PATH, $TORTOISE_CLI, "
+            + "or a checkout in ~/.tortoise/hook-src-dir) — killed/crashed sessions "
+            + "are only caught when it is installed (`tortoise store-sync`)");
+        }
+        return;
+      }
+      noteDiagnostic(`store-sync CLI resolved via ${cli.source} → ${cli.argv.join(" ")}`
+        + (cli.cwd ? ` (cwd ${cli.cwd})` : ""));
       // `--cursor-dir` is EXPLICIT on purpose: the CLI otherwise defaults to
       // `$HOME/.tortoise/store-sync` while both legs of the line read
       // `<spool-parent>/store-sync`, so under the documented
@@ -7196,15 +7697,27 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
       // silently disagreed (the dead-letter count read 0, the failure degraded
       // to `exit_N`). Naming it makes them agree by construction — and it is a
       // no-op under the default, where the two paths are the same.
-      const args = ["store-sync", "--no-spool", "--cursor-dir", storeDir];
+      const args = [...cli.argv.slice(1), "store-sync", "--no-spool", "--cursor-dir", storeDir];
       if (excludeSessionId) args.push("--exclude-session-id", excludeSessionId);
-      const child = spawn(CANDIDATE_CLIS[0], args, { detached: true, stdio: "ignore" });
-      child.on("error", () => {
-        noteFailure("cli_missing");
+      const child = spawn(cli.argv[0], args, {
+        detached: true,
+        stdio: "ignore",
+        ...(cli.cwd ? { cwd: cli.cwd } : {}),
+      });
+      child.on("error", (err) => {
+        // A CLI that RESOLVED and then could not be STARTED is not `cli_missing`.
+        // That token tells the operator to install a console script, while the
+        // real fault is the override they set, or an interpreter that cannot
+        // exec. The reason token is what the health line renders, so it has to
+        // name the right remedy (review finding 7 on #15019). `cli_missing` is
+        // reserved for the case where NOTHING resolved, above.
+        const e = err as NodeJS.ErrnoException;
+        noteFailure("cli_unrunnable");
         if (_SWEEP_UNAVAILABLE_WARNED) return;
         _SWEEP_UNAVAILABLE_WARNED = true;
-        warn("store-sync sweep: no `tortoise` CLI on PATH — killed/crashed sessions "
-          + "are only caught when it is installed (`tortoise store-sync`)");
+        warn(`store-sync sweep: the resolved CLI could not start (${cli.source} → `
+          + `${cli.argv.join(" ")}: ${e?.code ?? String(err)}) — killed/crashed sessions `
+          + "are not being recovered");
       });
       // `close` (not `exit`) is the listener that covers EVERY end: it fires for
       // a child that ran and failed (`node` too old for the shipped `.ts` worker,
@@ -7283,10 +7796,16 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
   // makes "never blocks turn start" true for the SYNC half too, not just for
   // the network half.
   pi.on("session_start", (_event, ctx) => {
+    bindStatusUi(statusUiOf(ctx));
     void postInstallProbe(cfg, doFetch)
       .then((res) => {
         if (res.ok) {
-          log(`install probe recorded (harness=${HARNESS})`);
+          // Telemetry, not a status the owner is waiting on: it goes to the log
+          // file only. Emitting it to the footer spent the rate-limit window on
+          // a one-off line, so the health line that follows milliseconds later
+          // was held back — and the operator's first view of the box was a
+          // probe receipt instead of `capture: DRAINING`.
+          noteDiagnostic(`install probe recorded (harness=${HARNESS})`);
         } else if (res.detail === "no TORTOISE_API_KEY configured") {
           // Already warned at load; the probe is best-effort install telemetry.
         } else {
@@ -7323,6 +7842,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
   // is what survives an interrupt — the turn is durable before the next one
   // starts, so a kill can lose at most the in-flight turn.
   pi.on("turn_end", (_event, ctx) => {
+    bindStatusUi(statusUiOf(ctx));
     spoolSnapshot(ctx as never);
   });
 
@@ -7339,6 +7859,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
   // 320-entry spool). The snapshot above stays INLINE — that is the durability
   // guarantee this handler exists for.
   pi.on("agent_end", (_event, ctx) => {
+    bindStatusUi(statusUiOf(ctx));
     spoolSnapshot(ctx as never);
     const current = (ctx.sessionManager?.getSessionId?.() ?? "") as string;
     setImmediate(() => drain("agent_end", { excludeSessionId: current || undefined }));
@@ -7353,6 +7874,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
   // the pass where the bounds matter most — an unbounded drain here held a
   // finishing process open for one POST timeout per queued entry.
   pi.on("session_shutdown", async (event, ctx) => {
+    bindStatusUi(statusUiOf(ctx));
     spoolSnapshot(ctx as never);
     if (event.reason === "reload") return;
     try {
