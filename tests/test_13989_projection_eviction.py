@@ -187,7 +187,7 @@ class FakeGraph:
     # The two statements `_resolver` and `_delete_nodes` issue, nothing else.
     def query(self, statement: str, params: dict) -> object:
         class _R:
-            result_set: list[list[object]] = []
+            result_set = []  # noqa: RUF012 — a throwaway fake, not a real class
 
         if "DETACH DELETE" in statement:
             removed = 0
@@ -462,7 +462,7 @@ class _StrictGraph:
 
     def query(self, statement: str, params: dict) -> object:
         class _R:
-            result_set: list[list[object]] = []
+            result_set = []  # noqa: RUF012 — a throwaway fake, not a real class
 
         self.statements.append(statement)
         if "DETACH DELETE" in statement:

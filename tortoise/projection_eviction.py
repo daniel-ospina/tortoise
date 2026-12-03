@@ -49,10 +49,10 @@ no second `DETACH DELETE` in this file and there must never be one.
 from __future__ import annotations
 
 import logging
-import math
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from datetime import UTC, datetime
+from typing import Any
 
 from .cache_evictor import Candidate, evict_selected
 from .read_ledger import KEY_FIELDS, LedgerFold, fold
@@ -191,7 +191,7 @@ def _parse_stamp(value: Any) -> datetime | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
     return parsed
 
 
@@ -210,9 +210,9 @@ def heat(last_read_at: Any, now: datetime | None = None, *,
     when = _parse_stamp(last_read_at)
     if when is None:
         return 0.0
-    reference = now or datetime.now(timezone.utc)
+    reference = now or datetime.now(UTC)
     if reference.tzinfo is None:
-        reference = reference.replace(tzinfo=timezone.utc)
+        reference = reference.replace(tzinfo=UTC)
     age_days = (reference - when).total_seconds() / 86400.0
     if age_days < 0:
         # A FUTURE stamp is a clock skew, not an infinite heat. Clamp to "just
@@ -278,7 +278,7 @@ def rank(folded: LedgerFold, *, now: datetime | None = None,
     hosted caller passes its org.
     """
     scored: list[ScoredKey] = []
-    for (row_tenant, label, key), row in folded.rows.items():
+    for (row_tenant, label, _key), row in folded.rows.items():
         if row_tenant != tenant:
             continue
         family = _family(label)
@@ -590,7 +590,7 @@ def _resolver(graph: Any, chosen: Sequence[ScoredKey]) -> Callable[[Candidate], 
                 f"MATCH (n:{label}) WHERE n.{quoted} = $key RETURN id(n) LIMIT 1",
                 {"key": candidate.key},
             )
-        except Exception:  # noqa: BLE001 — an unreadable id is "cannot evict"
+        except Exception:
             _logger.warning(
                 "projection eviction: cannot resolve %s/%s to a node id",
                 item.label, item.key, exc_info=True)
