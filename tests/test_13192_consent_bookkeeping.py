@@ -356,6 +356,42 @@ def _bash_fn_char_start(text: str, name: str) -> int:
 _METACHAR_AFTER = (" ", "\t", "|", "&", ";", "(", ")", "<", ">")
 
 
+def _quote_state_after(text: str, quote: str | None = None,
+                       escaped: bool = False) -> tuple[str | None, bool]:
+    r"""The `(open quote, live escape)` state after reading `text`, starting from `state`.
+
+    ONE authority for the quote register (#15023 review, P1 — MEASURED). Bash's `#` rule and
+    its word rules are decided by whether the character is INSIDE a quote — and a quote can
+    be opened on one physical line and closed on another, so the register has to survive the
+    line break, not just a `\` continuation:
+
+        say="ledger state:
+        # "; bash …/auto-file-issue.sh resolve …     # bash: `#` is inside the string, RUNS
+
+    Lexical, like every other reader here: heredocs and `$'…'` are not modelled, and the
+    direction of a miss is stated at each call site.
+    """
+    for ch in text:
+        if escaped:
+            escaped = False
+            continue
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            continue
+        if quote == '"':
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                quote = None
+            continue
+        if ch == "\\":
+            escaped = True
+        elif ch in "'\"":
+            quote = ch
+    return quote, escaped
+
+
 def _final_char_is_unquoted(pending: str) -> bool:
     r"""True when `pending`'s LAST character sits outside quotes and is not escaped.
 
@@ -374,7 +410,18 @@ def _final_char_is_unquoted(pending: str) -> bool:
     """
     quote: str | None = None
     escaped = False
-    final_unquoted = True
+    #: ⛔ A `)` THAT CLOSES A SUBSTITUTION DOES **NOT** END THE WORD (#15023 review, P1 —
+    #: MEASURED). `_METACHAR_AFTER` carries `)` so that `(cmd)` + `#` reads as a comment,
+    #: which is right for a bare subshell close — but the `)` of `$( )`, `$(( ))`, `<( )`
+    #: and `>( )` continues the word, so bash GLUES the `#` and RUNS the rest:
+    #:
+    #:     bash -e -c 'echo $(date)\ \n#; printf RAN; echo'   ->  "…2026#" then "RAN"
+    #:
+    #: With no paren state the pin dropped the line and certified GREEN a red-arm resolve
+    #: (MEASURED, with a recording `gh` stub showing the real search on the red arm). The
+    #: stack records, per open paren, whether closing it continues the word; a `(` inside
+    #: a substitution inherits that (so `$((1))` is word-continuing at BOTH closes).
+    paren: list[bool] = []
     for idx, ch in enumerate(pending):
         final = idx == len(pending) - 1
         if escaped:
@@ -409,12 +456,27 @@ def _final_char_is_unquoted(pending: str) -> bool:
             if final:
                 final_unquoted = False
             continue
+        if ch == "(":
+            prev = pending[idx - 1] if idx else ""
+            # ⛔ TUPLE MEMBERSHIP, NOT `in` ON A STRING: `"" in "$<>("` is TRUE, so a
+            # `(` at index 0 would be misread as a substitution open and `(echo hi)` +
+            # `#` would stop being a comment — a false RED on the case this table
+            # already graded correctly (MEASURED: one existing case failed).
+            paren.append(bool(paren and paren[-1]) or prev in ("$", "<", ">", "("))
+            if final:
+                final_unquoted = False
+            continue
+        if ch == ")":
+            was_substitution = paren.pop() if paren else False
+            if final:
+                final_unquoted = not was_substitution
+            continue
         if final:
             final_unquoted = True
     return final_unquoted
 
 
-def _hash_begins_a_word(pending: str, line: str) -> bool:
+def _hash_begins_a_word(pending: str, line: str, in_quote: bool = False) -> bool:
     """True when `line`'s leading `#` starts a WORD — i.e. bash reads it as a comment.
 
     ⛔ BASH'S RULE IS PER-WORD, NOT PER-LINE (#15023 review, P1 — MEASURED, a FALSE
@@ -432,6 +494,14 @@ def _hash_begins_a_word(pending: str, line: str) -> bool:
     over-RED (category B), while dropping a line hides a resolve (category A).
     """
     if not line.strip().startswith("#"):
+        return False
+    if in_quote:
+        # ⛔ A `#` INSIDE A QUOTE OPENED ON AN EARLIER LINE IS NOT A COMMENT (#15023
+        # review, P1 — MEASURED). `pending == ""` used to answer "the `#` opens its own
+        # line" BEFORE the quote state was consulted, so an unterminated string carried
+        # across a line break made the rest of that line disappear — and a resolve after
+        # the closing quote really ran (bash: `echo "x` ⏎ `# "; echo RAN` → `x`, `# `,
+        # `RAN`). The register is passed in from `_step_logical_lines`, which owns it.
         return False
     if pending == "":
         return True                          # the `#` opens its own line
@@ -455,8 +525,13 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
     """
     out: list[tuple[int, str]] = []
     buf, start = "", None
+    #: The quote register, carried across EVERY physical line — not only the `\`-continued
+    #: ones (#15023 review, P1 — MEASURED). A string opened on line N and closed on line
+    #: N+1 makes a `#` at the start of N+1 literal text, and bash runs whatever follows it.
+    quote: str | None = None
+    escaped = False
     for i, ln in enumerate(lines):
-        if _hash_begins_a_word(buf, ln):
+        if _hash_begins_a_word(buf, ln, in_quote=quote is not None):
             # ⛔ A BASH COMMENT ENDS AT ITS OWN LINE even with a trailing `\\`,
             # so it must not swallow the next physical line — that is the P2
             # false PASS this branch exists to close. Flush any pending join
@@ -484,8 +559,24 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
             # its separating space because that space sits BEFORE the backslash, and
             # `" ".join(text.split())` normalises it; only the pair is dropped.
             buf += ln[:-1]
+            quote, escaped = _quote_state_after(ln[:-1], quote, escaped)
             continue
-        out.append((start, buf + ln))
+        combined = buf + ln
+        quote, escaped = _quote_state_after(ln, quote, escaped)
+        if quote is not None:
+            # ⛔ AN OPEN QUOTE CARRIES THE LINE BREAK (#15023 review, P1 — MEASURED). Inside
+            # a string a newline is literal and the command CONTINUES, so flushing here
+            # emitted the next physical line on its own — where a leading `#` was read as a
+            # comment and the resolve after the closing quote silently ran:
+            #     say="ledger state:
+            #     # "; bash …/auto-file-issue.sh resolve …    (bash: `#` is string text)
+            # Keeping the buffer open makes the two lines ONE logical line, which is what
+            # bash reads. `start` stays on the line the logical line BEGAN, so a failure
+            # still names it. An UNTERMINATED quote therefore swallows the rest of the
+            # script into one line — over-RED (category B), never a hidden resolve (A).
+            buf = combined
+            continue
+        out.append((start, combined))
         buf, start = "", None
     if start is not None:
         out.append((start, buf))
@@ -3518,3 +3609,40 @@ class TestTheStepScanIsReadLikeBash:
         assert len(joined) == 2, (
             f"{label}: a `#` after this begins a word, so it IS a comment and must stay "
             "its own line — joining it would over-RED a genuine comment")
+
+    #: ⛔ A `)` THAT CLOSES A SUBSTITUTION IS WORD-CONTINUING (#15023 review, P1 —
+    #: MEASURED). `_METACHAR_AFTER` carries `)` so the bare-subshell control above reads
+    #: as a comment — correct — but `$( )`, `$(( ))`, `<( )` and `>( )` continue the word,
+    #: so bash GLUES the `#` and runs the rest (`bash -e -c 'echo $(date)\<NL>#; printf
+    #: RAN'` prints "…2026#" then "RAN"). Without paren state the pin dropped the line and
+    #: certified GREEN a red-arm ledger resolve — measured, with a recording `gh` stub
+    #: showing the real search on the red arm.
+    @pytest.mark.parametrize("pending, label", [
+        ("echo $(date)", "`)` closing a command substitution"),
+        ("x=$((1))", "`)` closing an arithmetic expansion"),
+        ("cat <(ls)", "`)` closing a process substitution"),
+    ])
+    def test_a_hash_after_a_SUBSTITUTION_CLOSE_is_not_a_comment(self, pending, label):
+        joined = _step_logical_lines([pending + "\\", "#; resolve_ledger t"])
+        assert len(joined) == 1, (
+            f"{label} continues the word, so bash does not read the `#` as a comment and "
+            "the rest of the line RUNS — discarding it hides a live red-arm resolve")
+        assert joined[0][1].endswith("#; resolve_ledger t")
+
+    #: ⛔ A `#` INSIDE A QUOTE OPENED ON AN EARLIER LINE IS NOT A COMMENT (#15023 review,
+    #: P1 — MEASURED). `bash -e -c 'echo "x` ⏎ `# "; echo RAN'` prints `x`, `# `, `RAN`. The
+    #: scan only carried the quote state across `\`-continuations, so the second physical
+    #: line was read alone — `#` at its start, treated as a comment, and the resolve after
+    #: the closing quote never graded (measured GREEN on the red arm).
+    @pytest.mark.parametrize("opener, closer", [
+        ('say="ledger state:', '# ";'),
+        ("say='ledger state:", "# ';"),
+    ])
+    def test_a_hash_inside_a_cross_line_quote_is_not_a_comment(self, opener, closer):
+        joined = _step_logical_lines(
+            [opener, "  " + closer + " resolve_ledger t"])
+        assert len(joined) == 1, (
+            "an open quote carries the line break, so these are ONE logical line — read "
+            "separately, the `#` looked like a comment and the resolve was never graded")
+        assert "resolve_ledger t" in joined[0][1]
+        assert joined[0][0] == 0, "the logical line must still name the line it BEGAN on"
