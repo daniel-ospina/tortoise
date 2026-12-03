@@ -1032,83 +1032,99 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
         # every candidate is undelivered), so a lingering probe would pin the red
         # for ever (measured).
         #
-        # ⛔ AND THE HELD VERDICT MUST BE ONE THIS HALF CAN VOUCH FOR. The hold is
-        # only reachable when `receipt["ok"]` is true, and `run_sweep` sets `ok` false
-        # whenever the LOG half failed — so a held LOG-half reason (`node_unavailable`,
-        # `no_header_id`, `http_401`) is by construction a cause this very pass just
-        # CLEARED, and repeating it tells the operator to chase something that is
-        # fixed while the condition actually pending is named nowhere (measured:
-        # `node_unavailable` re-persisted with a healthy log half and one entry in
-        # backoff). The spool half's own crash token needs the hold because a quiet
-        # pass is no evidence about it; a log-half reason needs none, because a
-        # healthy `ok` receipt IS evidence about the log half.
+        # ⛔ AND THE HELD VERDICT MUST BE ONE THIS HALF CAN VOUCH FOR — only the
+        # spool's own token. A held LOG-half reason (`node_unavailable`,
+        # `no_header_id`, `http_401`) is by construction a cause the same sweep
+        # re-derives for itself, and repeating a stale one tells the operator to
+        # chase something already fixed while the condition actually pending is
+        # named nowhere (measured: `node_unavailable` re-persisted with a healthy log
+        # half and one entry in backoff). The spool half's own crash token needs the
+        # hold because a quiet pass is no evidence about it; a log-half reason needs
+        # none, because the log half reports itself on every sweep.
         held = None
-        if bool(receipt.get("ok")):
-            # ⛔ A PASS THAT DID NOT RUN THE SPOOL HALF IS NO EVIDENCE EITHER, and
-            # leaving those shapes out was the largest hole in the first version of
-            # this rule: `store-sync --no-spool` (the Pi extension's detached
-            # backstop, spawned on EVERY session start against the SAME
-            # `--cursor-dir` the health line reads) carries `spool: None`, and a
-            # consent `declined` pass carries a dict with no `attempted` key. Both
-            # arrive with `ok: true`, both used to fail the `isinstance`/`in` test
-            # above and overwrite the record. Measured: a whole-spool sweep armed
-            # `store-sync FAILED (entry_failed)`, the next `--no-spool` receipt
-            # wrote `{ok: true, reason: null}` with the crashing entries still on the
-            # spool — the false PASS this change exists to close, on the cadence that
-            # runs most often.
-            spool_ran = isinstance(spool_half, dict) and "attempted" in spool_half
-            no_evidence = not spool_ran
-            waiting = 0
-            # ⛔ KEYED ON `filed`, NOT ON `attempted`. The question is "did this pass
-            # PRODUCE EVIDENCE about the spool?" and only a FILING answers it: a pass
-            # that attempted four entries and filed none (every POST deferred by a
-            # transport outage — #15053's class, which lands in `deferred` and never
-            # raises) observed exactly as little about the crash as a pass that
-            # attempted nothing. Gating on `attempted` let it through, so the standing
-            # `entry_failed` was replaced by `ok: true` with the crashing entries still
-            # on the spool and no prior left for the next pass to hold — the false PASS
-            # this file's hold exists to close. Measured (real writer, prior crash
-            # armed, one following pass): `attempted=4, deferred=4, filed=0` →
-            # `{ok: true, reason: null}`, and a `--file` pass that tried its one due
-            # entry (`attempted=1, targeted=True`) did the same — contradicting the
-            # documented behaviour of the targeted shape.
-            targeted = spool_ran and bool(spool_half.get("targeted"))
-            if spool_ran and (targeted or not spool_half.get("filed")):
-                # ⛔ A TARGETED PASS IS NO EVIDENCE WHATEVER IT FILED. `--file
-                # <one session>` computes a verdict for THAT session only, so it
-                # proves nothing about the rest of the spool — that is what the
-                # REACH table promises, and gating on `filed` alone broke the
-                # promise for the shape an operator actually uses WHILE
-                # investigating the red: measured, a targeted pass that FILED its
-                # one target (`{attempted: 1, filed: 1, targeted: true}`) cleared a
-                # standing whole-spool `entry_failed`, with the crashing entry still
-                # unfiled on the spool. Forced here rather than left to the
-                # `any(...)` arm below, because that arm is only consulted when
-                # nothing was FILED — and this is precisely the pass that DID file.
-                if targeted:
-                    no_evidence = True
-                else:
-                    no_evidence = any(bool(spool_half.get(key)) for key in (
-                        "held_by_claim", "lost_claim"))
-                # ...and a pass that could not READ the spool has no evidence
-                # either: `_scan_spool` returns no metas, so every counter above is
-                # zero on a pass that examined nothing at all.
-                if int(spool_half.get("spool_unreadable") or 0) > 0:
-                    no_evidence = True
-                probes = int(spool_half.get("probe_refusals") or 0)
-                # `deferred` belongs here: that entry is still on the spool and can
-                # still be filed, so it is waiting work however it failed. `terminal`
-                # and `skipped` deliberately do NOT (neither can ever be retried —
-                # counting them pinned the red for ever).
-                waiting = (int(spool_half.get("deferred") or 0)
-                           + int(spool_half.get("held_by_backoff") or 0)
-                           + max(int(spool_half.get("held_back") or 0) - probes, 0))
-            if no_evidence or waiting > 0:
-                prior = _prior_failure(target)
-                if (prior is not None
-                        and str(prior.get("reason")) in _SPOOL_HOLD_REASONS
-                        and _hold_is_fresh(prior)):
-                    held = prior
+        # ⛔ THE HOLD IS NOT GATED ON `receipt["ok"]` ANY MORE. It used to be, on the
+        # reasoning that an `ok` receipt is the only pass that can "disprove" the
+        # earlier verdict. That is true of the LOG half and false of the spool half:
+        # a sweep whose log half failed AND whose spool half crashed used to
+        # overwrite the arming record with the log reason (`node_unavailable`), and
+        # because `_SPOOL_HOLD_REASONS` correctly refuses to carry a log token, the
+        # next healed sweep wrote `{ok: true, reason: null}` over a crash-looping
+        # spool. Measured with three real `run_sweep` passes: arm `entry_failed` ->
+        # `node_unavailable` (log half down) -> `ok: true` with the crashed entry
+        # still unfiled. So the hold runs on EVERY pass, and the spool-token +
+        # freshness test below is what decides; a non-spool reason is still never
+        # carried (the LOG half does not need the hold: its own reason is re-derived
+        # on the next sweep, and a healthy `ok` receipt is evidence about it).
+        #
+        # Masking a LIVE log failure with the earlier crash token is deliberate and
+        # consistent with the hoist above: the log condition survives on stderr and
+        # in `--json` on its own sweep, while the crash is the thing a later pass can
+        # no longer see at all.
+        # ⛔ A PASS THAT DID NOT RUN THE SPOOL HALF IS NO EVIDENCE EITHER, and
+        # leaving those shapes out was the largest hole in the first version of
+        # this rule: `store-sync --no-spool` (the Pi extension's detached
+        # backstop, spawned on EVERY session start against the SAME
+        # `--cursor-dir` the health line reads) carries `spool: None`, and a
+        # consent `declined` pass carries a dict with no `attempted` key. Both
+        # arrive with `ok: true`, both used to fail the `isinstance`/`in` test
+        # above and overwrite the record. Measured: a whole-spool sweep armed
+        # `store-sync FAILED (entry_failed)`, the next `--no-spool` receipt
+        # wrote `{ok: true, reason: null}` with the crashing entries still on the
+        # spool — the false PASS this change exists to close, on the cadence that
+        # runs most often.
+        spool_ran = isinstance(spool_half, dict) and "attempted" in spool_half
+        no_evidence = not spool_ran
+        waiting = 0
+        # ⛔ KEYED ON `filed`, NOT ON `attempted`. The question is "did this pass
+        # PRODUCE EVIDENCE about the spool?" and only a FILING answers it: a pass
+        # that attempted four entries and filed none (every POST deferred by a
+        # transport outage — #15053's class, which lands in `deferred` and never
+        # raises) observed exactly as little about the crash as a pass that
+        # attempted nothing. Gating on `attempted` let it through, so the standing
+        # `entry_failed` was replaced by `ok: true` with the crashing entries still
+        # on the spool and no prior left for the next pass to hold — the false PASS
+        # this file's hold exists to close. Measured (real writer, prior crash
+        # armed, one following pass): `attempted=4, deferred=4, filed=0` →
+        # `{ok: true, reason: null}`, and a `--file` pass that tried its one due
+        # entry (`attempted=1, targeted=True`) did the same — contradicting the
+        # documented behaviour of the targeted shape.
+        targeted = spool_ran and bool(spool_half.get("targeted"))
+        if spool_ran and (targeted or not spool_half.get("filed")):
+            # ⛔ A TARGETED PASS IS NO EVIDENCE WHATEVER IT FILED. `--file
+            # <one session>` computes a verdict for THAT session only, so it
+            # proves nothing about the rest of the spool — that is what the
+            # REACH table promises, and gating on `filed` alone broke the
+            # promise for the shape an operator actually uses WHILE
+            # investigating the red: measured, a targeted pass that FILED its
+            # one target (`{attempted: 1, filed: 1, targeted: true}`) cleared a
+            # standing whole-spool `entry_failed`, with the crashing entry still
+            # unfiled on the spool. Forced here rather than left to the
+            # `any(...)` arm below, because that arm is only consulted when
+            # nothing was FILED — and this is precisely the pass that DID file.
+            if targeted:
+                no_evidence = True
+            else:
+                no_evidence = any(bool(spool_half.get(key)) for key in (
+                    "held_by_claim", "lost_claim"))
+            # ...and a pass that could not READ the spool has no evidence
+            # either: `_scan_spool` returns no metas, so every counter above is
+            # zero on a pass that examined nothing at all.
+            if int(spool_half.get("spool_unreadable") or 0) > 0:
+                no_evidence = True
+            probes = int(spool_half.get("probe_refusals") or 0)
+            # `deferred` belongs here: that entry is still on the spool and can
+            # still be filed, so it is waiting work however it failed. `terminal`
+            # and `skipped` deliberately do NOT (neither can ever be retried —
+            # counting them pinned the red for ever).
+            waiting = (int(spool_half.get("deferred") or 0)
+                       + int(spool_half.get("held_by_backoff") or 0)
+                       + max(int(spool_half.get("held_back") or 0) - probes, 0))
+        if no_evidence or waiting > 0:
+            prior = _prior_failure(target)
+            if (prior is not None
+                    and str(prior.get("reason")) in _SPOOL_HOLD_REASONS
+                    and _hold_is_fresh(prior)):
+                held = prior
         if held is not None:
             payload["ok"] = False
             payload["reason"] = held.get("reason")

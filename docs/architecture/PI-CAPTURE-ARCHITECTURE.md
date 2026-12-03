@@ -285,10 +285,12 @@ verdict never implies data loss and never blocks a retry; it only stops the
     drain), `lost_claim` (entries existed; the pass stopped before touching them),
     `targeted` (`--file <one>` examines one session and returns for every other
     entry with **no counter at all** — the pass an operator runs while
-    investigating the red), and `spool_unreadable` (the scan could not LIST the
-    spool: it records that discard and returns no metas, so every counter reads
-    "nothing is due" on a pass that examined nothing — measured with `entries` as a
-    regular file, ENOTDIR). A receipt whose spool half never ran at all
+    investigating the red), and the scan's TWO read refusals — `spool_unreadable`
+    (could not LIST the spool) and `meta_unreadable` (the listing worked but the
+    entry metas could not be read). Either one records a discard and returns no
+    metas, so every counter reads "nothing is due" on a pass that examined nothing —
+    measured with `entries` as a regular file (ENOTDIR), and with two real entries
+    whose `.meta.json` were undecodable. A receipt whose spool half never ran at all
     (`--no-spool`, a consent `declined`) is the same no-evidence case and is covered
     by the same rule.
 
@@ -296,10 +298,22 @@ verdict never implies data loss and never blocks a retry; it only stops the
   clear is the false-BLOCK direction. The write itself is never suppressed: the
   record must keep advancing `at` and its counts while it holds a verdict, or the
   line reports a stale backlog for ever. And the held verdict must be one THIS half
-  can vouch for: only the spool's own `entry_failed` is carried, because the hold is
-  reachable only when the receipt is `ok` — which means the LOG half just succeeded,
-  so a held log-half reason (`node_unavailable`, `no_header_id`) is a cause the same
-  sweep disproved.
+  can vouch for: only the spool's own `entry_failed` is carried. A log-half reason
+  (`node_unavailable`, `no_header_id`) is never held — the log half reports itself on
+  every sweep, so repeating a stale one tells the operator to chase a cause already
+  fixed.
+
+  ⛔ The hold is **not** gated on `receipt["ok"]`. It used to be, on the reasoning
+  that only a successful pass can "disprove" the earlier verdict — true of the log
+  half and false of the spool half. A sweep whose log half failed skipped the hold
+  entirely and overwrote the arming record with its own reason (`node_unavailable`),
+  and since a log token is never carried the next healed sweep wrote
+  `{ok: true, reason: null}` over a crash-looping spool. Measured with three real
+  sweeps: `entry_failed` → `node_unavailable` (log half down) → `ok: true`, with the
+  crashed entry still unfiled. So the spool-token + freshness test decides on every
+  pass, and a co-occurring log failure is deliberately masked in `sweep-status.json`
+  — it survives on that sweep's stderr and in `--json`, while the crash is the thing
+  a later pass can no longer see at all.
 - a **transport outage does not raise** — `_session_post` converts every transport
   failure into a `PostOutcome` with `ok=false` — so those entries land in
   `deferred` and this verdict does not fire for them. ⛔ That case is **not

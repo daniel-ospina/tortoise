@@ -1928,6 +1928,61 @@ def test_a_scan_that_could_not_READ_the_metas_is_no_evidence(tmp_path, monkeypat
     assert status["reason"] == "entry_failed", status
 
 
+def test_an_INTERVENING_log_failure_cannot_unseat_the_crash_token(tmp_path):
+    """The hoist only fixed the sweep that ARMS the verdict; later sweeps still lost it.
+
+    The hold block used to be gated on `receipt["ok"]`, so a sweep whose LOG half
+    failed skipped it entirely and re-resolved `reason` from the log arms — replacing
+    the arming record's `entry_failed` with `node_unavailable`. `_SPOOL_HOLD_REASONS`
+    correctly refuses to carry a log token, so once the log half healed the next
+    quiet pass wrote `{ok: true, reason: null}` over a crash-looping spool.
+
+    Measured with three real `run_sweep` passes over one spool (the shape the hoist's
+    own comment names — a box whose `node` never resolves fails the log half on EVERY
+    sweep): arm `entry_failed` -> `node_unavailable` -> `ok: true`, with the crashed
+    entry still unfiled. The rows around this one cannot see it: the hoist row stops
+    at the arming sweep, and the log-reason row only covers a log reason that is
+    ALREADY the persisted one.
+
+    MUTATION THAT REDS THIS: re-gate the hold on `receipt["ok"]`
+    (`if bool(receipt.get("ok")):` before
+    `spool_ran = isinstance(spool_half, dict) ...`) -> the middle sweep overwrites
+    the verdict and the last one reports `ok: true`.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    log_ok = {"ok": True, "errors": [], "shipped": 0}
+    # pass 1 — the crash, with a healthy log half: the verdict is armed.
+    write_sweep_status({"ok": False, "log": log_ok,
+                        "spool": {"filed": 0, "attempted": 3,
+                                  "error": "entry_failed"}}, cursor)
+    armed = json.loads((cursor / "sweep-status.json").read_text())
+    assert armed["ok"] is False and armed["reason"] == "entry_failed", armed
+
+    # pass 2 — the LOG half fails on its own. The spool observed nothing (the crashed
+    # entry is inside its backoff), so it is no evidence about the crash.
+    write_sweep_status({"ok": False,
+                        "log": {"ok": False, "errors": [], "shipped": 0,
+                                "worker_status": "node_unavailable"},
+                        "spool": {"filed": 0, "attempted": 0,
+                                  "held_by_backoff": 1}}, cursor)
+    middle = json.loads((cursor / "sweep-status.json").read_text())
+    assert middle["ok"] is False, "an intervening log failure cleared the crash verdict"
+    assert middle["reason"] == "entry_failed", (
+        "the intervening sweep replaced the crash token with the log reason, so no "
+        f"later pass can hold it: {middle}")
+
+    # pass 3 — the log half heals and the entry is still in backoff. Nothing filed,
+    # so this pass is still no evidence: the verdict must survive.
+    write_sweep_status({"ok": True, "log": log_ok,
+                        "spool": {"filed": 0, "attempted": 0,
+                                  "held_by_backoff": 1}}, cursor)
+    late = json.loads((cursor / "sweep-status.json").read_text())
+    assert late["ok"] is False, f"a healed log half reported OK over a crash: {late}"
+    assert late["reason"] == "entry_failed", late
+
+
 def test_a_LOG_half_failure_does_not_DISPLACE_the_crash_token(tmp_path):
     """A whole-pass crash outranks a log/pre-file condition on the SAME sweep.
 
