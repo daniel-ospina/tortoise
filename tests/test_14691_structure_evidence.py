@@ -388,10 +388,17 @@ def test_a5_reports_the_text_leg_and_the_structure_leg_separately():
 
 # ── the door findings ────────────────────────────────────────────────────
 def test_expand_relationships_reads_a_connected_entity_as_isolated():
-    """D2/D4: the door returns [] for a node `explore_connections` reaches.
+    """D2/D4: the RECORDED readback shows `[]` for a node `explore_connections` reaches.
 
-    Reds if the expand door ever gains the structural predicates — at which
-    point D2 must come out of REPORT.md and the orientation story improves.
+    ⛔ THIS GRADES A FROZEN BUNDLE, NOT THE LIVE DOOR. It re-derives the finding
+    from `out/readback.json` — the measurement taken at this bundle's head — so it
+    stays true of that measurement after the product is fixed, and it cannot red
+    for a live behaviour change. The live door WAS fixed: **#15097** made
+    `explore_connections(include_content=True)` walk the structural edges as well
+    as the epistemic ones (provenance, containment, entity links), and
+    `tests/test_15097_one_walk.py` is where the CURRENT behaviour is pinned —
+    `REPORT.md`'s D4 row records the same closure. Do not read this arm as a
+    statement about today's `include_content=True`.
     """
     witness = _readback()["link_witness"]
     silent = {name: w for name, w in witness.items()

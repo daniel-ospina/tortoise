@@ -36,9 +36,11 @@ from .live import ACCEPTED_DIRECTION_VALUES as _ACCEPTED_DIRECTION_VALUES
 from .live import canonical_direction, is_default_direction
 from .source_credibility import SOURCE_KIND_DEFAULTS
 from .status_folds import (
+    CORE_KIND_STATE_DECLS,
     StatusFoldIndex,
     bare_lifecycle_kind_collisions,
     build_status_fold_index,
+    validate_core_state_decls,
     validate_status_decl,
 )
 
@@ -70,7 +72,7 @@ CANONICAL_OBJECT_KINDS = frozenset({
     # objects commitments produce (lifecycle + derived confidence). Lowercase,
     # like the rest of the §5 object vocabulary. #2727 aligned this set with
     # ONTOLOGY §5 and extractor_v2.CORE_OBJECT_KEYS — the three-way diff is now
-    # empty (16 kinds each). `tag` was the other silent omission; both were
+    # empty (17 kinds each). `tag` was the other silent omission; both were
     # missing while the §5 doc + extractor already carried them, which is why a
     # pack could not declare `subclassOf: target`.
     # `document` was removed from all three by D10 (#5013, ONTOLOGY v3.15, #5022):
@@ -81,7 +83,16 @@ CANONICAL_OBJECT_KINDS = frozenset({
     # valid `subclassOf` parent (this set is the parent allowlist). Kinds the
     # ontology does NOT declare (e.g. `aggregate`/`cluster`) are deliberately
     # absent — the canonical set mirrors §5, it does not invent.
-    "strategy", "plan", "goal", "target",
+    # `indicator` (17th): promoted to core by #7860 step 1 (epic #11934) under the
+    # owner ruling "promote `indicator` to a core Object kind" (2026-10-13, D1).
+    # Before this, the kind existed ONLY as a `packs/dev` objectKind scoped to
+    # DORA/DRIVE metrics, so a product-strategy goal could not reach a
+    # measurement surface at all without installing the engineering pack — the
+    # inversion #7860 exists to remove. `dev` keeps its scoping as a SUBCLASS
+    # (`doraMetric: indicator`), because a pack that *declares* a core-owned name
+    # is refused by the #2786 collision guard below and would take the whole pack
+    # with it. Owner also ruled `metric` ≡ `indicator`, so no `metric` kind exists.
+    "strategy", "plan", "goal", "target", "indicator",
 })
 
 CANONICAL_EVENT_KINDS = frozenset({
@@ -280,6 +291,40 @@ CORE_SUBCLASSES: dict[str, tuple[str, ...]] = {
 CORE_ALIASED_KINDS: frozenset[str] = frozenset(CORE_KINDS).union(
     *(frozenset(children) for children in CORE_SUBCLASSES.values())
 )
+
+
+def validate_core_kind_state_decls():
+    """#11927 — validate the CORE-OWNED state declaration table.
+
+    Returns ``(errors, warnings)``; an empty ``errors`` is the whole contract.
+
+    WHY THIS FUNCTION EXISTS AND LIVES HERE. A pack may not declare a core kind
+    (the ``objectKinds`` guard above: *"already in canonical vocabulary — no need
+    to register (core owns it …)"*), and ``validate_status_decl`` correctly
+    refuses a pack's ``statuses``/``folds``/``pipeline`` on a kind that is not in
+    that pack's ``objectKinds`` — because the fold would dispatch on
+    ``acme:goal``, a kind that does not exist. So a core kind could not declare a
+    change→state effect AT ALL by construction, which is the gap #11927 closes.
+    ``status_folds.CORE_KIND_STATE_DECLS`` is the core-owned home for that
+    declaration; this module holds the two vocabularies it must be checked
+    against (``CANONICAL_OBJECT_KINDS`` for ownership, ``CANONICAL_EVENT_KINDS``
+    for a fold's event), and ``status_folds`` cannot import them — it may not
+    import this module (this module imports IT). This function is the joint.
+
+    ⛔ THE GATE IS A TEST, and that is stated rather than implied: the table is
+    only ever changed by a code edit in ``status_folds``, so the load-time
+    manifest gate has no equivalent here. ``tests/test_core_state_decls_11927.py``
+    asserts this returns no errors, and that test is what a bad declaration has
+    to get past. ``build_status_fold_index`` compiles the table without
+    re-validating (it cannot, for the same import reason), so an invalid entry
+    would compile into the index rather than being skipped — the test is the
+    only gate, and it is a real one because it runs in CI.
+    """
+    return validate_core_state_decls(
+        CORE_KIND_STATE_DECLS,
+        declared_object_kinds=CANONICAL_OBJECT_KINDS,
+        declared_event_kinds=CANONICAL_EVENT_KINDS,
+    )
 
 # Kinds that persist in STORED graphs but are no longer DECLARED by any pack, so
 # they cannot ride `equivalentTo` (whose targets must resolve to a declared

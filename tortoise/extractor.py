@@ -379,6 +379,12 @@ _ISSUE_REF_RE = re.compile(r"([a-zA-Z0-9_-]+)#(\d+)")
 _OBJECT_KIND_VOCAB = frozenset({
     "project", "workitem", "problem", "tag", "user", "skill", "tool",
     "agent", "workflow", "agreement", "standard", "other",
+    # #7860: `indicator` is a core Object kind AND part of this narrower subset.
+    # The legacy stage's gap is pinned to exactly the four commitment-state kinds
+    # (`strategy`/`plan`/`goal`/`target`), so a newly-promoted core kind belongs
+    # HERE too — leaving it out would silently widen the documented gap and red
+    # `test_legacy_extractor_vocab_is_a_documented_subset`.
+    "indicator",
 })
 
 

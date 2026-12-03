@@ -700,6 +700,12 @@ CORE_OBJECT_KEYS = (
     "core:user", "core:skill", "core:tool", "core:agent",
     "core:workflow", "core:agreement", "core:standard", "core:other",
     "core:strategy", "core:plan", "core:goal", "core:target",
+    # #7860 step 1: `indicator` is a core Object kind — the DEFINITION a goal is
+    # measured by (unit, source, cadence, owner), carrying no pass/fail. It is in
+    # the extraction master because a definition is an entity the extractor can
+    # name; its description lives in ``value_extractor`` (a kind in the master
+    # with an EMPTY description is a prompt instruction with no instruction).
+    "core:indicator",
 )
 
 
