@@ -19587,15 +19587,30 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # stub already paid for once (measured there: `-o"$FILE"` redded three
         # rows before the fused forms were parsed). The precondition is therefore
         # semantic, and what gets rewritten is the span it matched.
-        match = re.search(
-            r"(?m)^  TARGET_CODE=\$\(curl[^\n]*\"\$CANONICAL_PRODUCT_URL\" \|\| true\)$",
-            body)
+        match = re.search(r"(?m)^[ \t]*TARGET_CODE=\$\(curl[^\n]*\)[ \t]*$", body)
         assert match is not None, (
             "the `Host preflight` status read is no longer a `TARGET_CODE=$(curl "
-            "… \"$CANONICAL_PRODUCT_URL\" || true)` assignment, so this test "
-            "would grade nothing: "
-            f"{[ln for ln in body.splitlines() if 'TARGET_CODE=$(curl' in ln]!r}")
+            "…)` assignment, so this test cannot find what it must rewrite — it "
+            "would otherwise patch a body it does not understand and grade "
+            f"nothing: {[ln for ln in body.splitlines() if 'TARGET_CODE' in ln or 'curl' in ln]!r}")
         old = match.group(0)
+        # ⛔ THE REST OF THE PRECONDITION IS SEMANTIC, NOT SPELLING. The variant body
+        # below hardcodes this URL and relies on the retry loop's `|| true`, so both
+        # are asserted on the MATCHED line — and NOT the rest of its spelling, or a
+        # curl-legal re-spelling of the same request (`-oFILE`, `-soFILE`,
+        # `--output=FILE`, options after the URL, a deeper indent, `${VAR}`
+        # quoting) would red a drive that grades a CORRECT body: measured, all six
+        # of those spellings redded the exact-line pin this replaced while the body
+        # took the healthy path.
+        assert ('"$CANONICAL_PRODUCT_URL"' in old
+                or '"${CANONICAL_PRODUCT_URL}"' in old), (
+            "the `Host preflight` status read no longer names "
+            "`$CANONICAL_PRODUCT_URL`, so the variant body this test substitutes "
+            f"would fetch a different URL and grade nothing: {old!r}")
+        assert old.rstrip().endswith("|| true)"), (
+            "the `Host preflight` status read no longer ends in `|| true)`, which "
+            "the retry loop depends on — without it one failed attempt ends the "
+            f"step under `bash -e`: {old!r}")
         stdout_capture = (
             "  _raw=$(curl -s --max-time 20 -w '\\n%{http_code}' "
             "\"$CANONICAL_PRODUCT_URL\" || true)\n"
