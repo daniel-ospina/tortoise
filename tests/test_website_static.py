@@ -19174,8 +19174,15 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     # healthy AND the stale arm. (`deploy-pages.yml:598` spells the same write-out
     # idiom but passes `-o /dev/null`, so ITS document never reaches stdout.)
     # %{http_code} and %{redirect_url} are curl's whole surface HERE, so both are
-    # substituted and the result is printed with printf %b so the FORMAT's escapes
-    # behave as curl's do. A missing location is curl's EMPTY redirect_url, not a
+    # substituted and the result is printed with printf %b, which reproduces the
+    # format's escapes for the ones a body here writes (a leading-newline write-out)
+    # — NOT for every escape curl knows. MEASURED, the same format through both:
+    # curl and `%b` AGREE on backslash-`n`, backslash-`t`, backslash-`r` and
+    # backslash-`d`, and DIVERGE on backslash-backslash, backslash-`c`,
+    # backslash-`x41`, backslash-`0101`, backslash-`e` and backslash-`u0041` —
+    # curl prints every one of those LITERALLY, while `%b` collapses, truncates or
+    # interprets it. The three formats the driven bodies pass carry none of the
+    # diverging escapes. A missing location is curl's EMPTY redirect_url, not a
     # literal dash.
     # ⛔ SUBSTITUTED BY PARAMETER EXPANSION, NOT BY sed (MEASURED). A `sed`
     # replacement re-reads the VALUE: `&` splices the whole match in, the `|`
@@ -19641,11 +19648,14 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         which reds a body that compares an exact target. Driven against the stub
         directly, because that is the surface that broke.
 
-        ⛔ EVERY SAMPLE BELOW IS ONE `%b` WOULD CHANGE. A location that merely
-        ends in `\\d` survives `%b` by accident (an unrecognised escape is
-        emitted verbatim), so an assertion built on one cannot see this defect at
-        all — measured on the pre-fix stub: `\\n` → a newline, `\\t` → a tab,
-        `\\\\` → a single backslash, `\\d` → unchanged.
+        ⛔ THE FIRST THREE SAMPLES ARE ONES `%b` WOULD CHANGE; the last is
+        deliberately NOT, and is kept because it still discriminates the `sed`/`&`
+        re-read, which is a different defect. A location that merely ends in a
+        backslash-`d` escape survives `%b` by accident (an unrecognised escape is
+        emitted verbatim), so an assertion built on that one ALONE could not see
+        the `%b` defect at all. Measured on the escaping-removed stub: a
+        backslash-`n` became a real newline, a backslash-`t` a real tab, a doubled
+        backslash a single one, and the backslash-`d` sample was UNCHANGED.
         """
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
