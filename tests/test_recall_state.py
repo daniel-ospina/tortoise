@@ -252,6 +252,19 @@ def test_a_non_integral_limit_is_refused_not_truncated(monkeypatch):
         sdk._recall_state("anything", limit=2.5)
 
 
+def test_a_non_integral_limit_is_refused_at_the_recall_gaps_door():
+    """`_recall_gaps` has the SAME `[:limit]` cut, so it shares `_whole_limit`.
+
+    No stub container is needed: the door gate runs BEFORE `_get_proj()`, so a
+    bare `__new__` container is enough — and that ordering is the point. Before
+    the gate, `limit=2.5` fell through to storage and failed there (or, on a
+    float that got past `_get_proj`, died as a slice bound).
+    """
+    sdk = TortoiseSDK.__new__(TortoiseSDK)
+    with pytest.raises(ValueError, match="whole number"):
+        sdk._recall_gaps(None, kind="statement", limit=2.5)
+
+
 # ── Unit: #2598 draft honesty (no DB) ──────────────────────────────────────
 
 def test_draft_at_equal_relevance_sorts_after_low_confidence_live():

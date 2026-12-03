@@ -151,8 +151,11 @@ first design got wrong.
    `_recall_state` and `_recall_gaps` (which has the identical `[:limit]` cut), so `pool`,
    `page_limit=limit` and the slice all receive a real `int` by construction. A **non-integral** value
    is refused rather than truncated (`limit=2.5` asks for two-and-a-half rows and no rounding of it is
-   that page). Pinned by `tests/test_recall_state.py::test_a_float_limit_serves_its_page_at_the_recall_state_door`
-   — measured to red with the door normalisation removed.
+   that page). Pinned by three tests in `tests/test_recall_state.py` — the float door
+   (`test_a_float_limit_serves_its_page_at_the_recall_state_door`), the non-integral refusal
+   (`test_a_non_integral_limit_is_refused_not_truncated`) and the sibling `recall_gaps` door
+   (`test_a_non_integral_limit_is_refused_at_the_recall_gaps_door`) — each measured to red with the
+   door normalisation removed.
 5. **Correction (#15109 review F1) — the non-finite claim was half wrong, and `±inf` is now FIXED,
    not merely recorded.** The earlier text said `main` *"already raises `TypeError` for those inputs,
    so this PR changes no behaviour there"*. That is true for `NaN` and **false for `±inf`**: on
