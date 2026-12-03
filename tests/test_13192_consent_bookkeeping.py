@@ -695,6 +695,89 @@ def _bash_fn_def_spans(lines: list[str]) -> list[tuple[str, int, int]]:
     return spans
 
 
+def _unquoted_mask(text: str) -> list[bool]:
+    r"""Per-index: True when that character sits OUTSIDE every quote (lexical).
+
+    The same quote register `_quote_state_after` keeps, exposed positionally so a token
+    search can ask WHERE a match sat rather than only whether one exists.
+    """
+    mask: list[bool] = []
+    quote: str | None = None
+    escaped = False
+    for ch in text:
+        mask.append(quote is None and not escaped)
+        if escaped:
+            escaped = False
+            continue
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            continue
+        if quote == '"':
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                quote = None
+            continue
+        if ch == "\\":
+            escaped = True
+        elif ch in "'\"":
+            quote = ch
+    return mask
+
+
+#: ⛔ A QUOTED STRING HANDED TO AN EXECUTOR IS CODE, NOT PROSE (#15023 review, P1 —
+#: MEASURED). `eval 'af_resolve "$t" "$w"'` and `bash -c 'af_resolve …'` run the quoted
+#: text, so a quote-only rule certified GREEN while the ledger was really closed. When one
+#: of these constructs appears UNQUOTED on the line, the whole line is graded quote-blind.
+_EXEC_STRING_RE = (
+    r"(?:^|[;&|(\n]|\bthen\b|\bdo\b|\belse\b)\s*"
+    r"(?:eval|(?:ba|z|k|da)?sh\s+-c)\b")
+
+
+def _code_mask(text: str) -> list[bool]:
+    r"""Per-index: True when that character is CODE the step can execute.
+
+    Outside a quote is the default answer — and it is the WRONG one for an executor, whose
+    quoted argument bash runs. `eval 'af_resolve "$t" "$w"'` and
+    `bash -c 'af_resolve "$1" "$2"' _ "$t" "$w"` were both MEASURED GREEN (the ledger
+    really closed) under a quote-only rule, so a line carrying an unquoted executor is
+    graded quote-blind.
+
+    DISCLOSED residual: a string executed some OTHER way (a here-doc into `bash`, `xargs`,
+    `find -exec`, `at`) is still read as prose. Each needs the same deliberate
+    construction rather than an accidental edit — the class this pin already lists.
+    """
+    mask = _unquoted_mask(text)
+    for m in re.finditer(_EXEC_STRING_RE, text):
+        if all(mask[k] for k in range(m.start(), m.end()) if not text[k].isspace()):
+            return [True] * len(text)
+    return mask
+
+
+def _matches_unquoted(pattern: str, text: str) -> bool:
+    r"""True when `pattern` matches at least once wholly OUTSIDE quotes.
+
+    ⛔ POSITION IS NOT THE DISCRIMINATOR — QUOTING IS (#15023 review, P1 — MEASURED). The
+    command-position class (`^`, `;`, `&`, `|`, `(`, newline, `{`) was a SUBSET of bash's
+    command positions: `then`, `do`, `else`, `!`, `env X=1`, `exec`, `eval` and a backtick
+    are all command positions the class cannot see. MEASURED functionally, with the real
+    substrate and a recording `gh` stub, `if [ "${VERDICT:-}" = "MISMATCH" ]; then
+    af_resolve …; fi` on the RED arm issued a real `PATCH … state=closed` while all 89
+    pins passed — a close on the reading that says the drift is real, which is the exact
+    behaviour this whole file forbids. The pre-fix substring form caught it.
+
+    So the token is matched ANYWHERE, and the only thing that disqualifies it is being
+    inside a quote — which is what makes `af_main file --title "resolve the drift …"` and
+    `echo "… af_close_issue:331 …"` prose rather than calls.
+    """
+    mask = _code_mask(text)
+    for m in re.finditer(pattern, text):
+        if all(mask[k] for k in range(m.start(), m.end()) if not text[k].isspace()):
+            return True
+    return False
+
+
 def _mentions_a_ledger_resolve(text: str) -> bool:
     """True when `text` carries an ENTRY POINT that resolves the consent ledger.
 
@@ -728,29 +811,33 @@ def _mentions_a_ledger_resolve(text: str) -> bool:
     the deliberate obfuscation the disclosed residuals do. `af_main` is qualified by
     `\bresolve\b` because the same dispatcher also runs `file`, which is the SAFE arm.
 
-    ⛔ EVERY TOKEN IS MATCHED AT A COMMAND POSITION, NOT AS A BARE SUBSTRING (#15023
-    review, P3 — MEASURED). The bare-substring form false-blocked ordinary, non-obfuscated
-    lines on the RED arm — which is mostly `echo`s:
+    ⛔ THE DISCRIMINATOR IS QUOTING, NOT POSITION (#15023 review, P1 and P3 — MEASURED).
+    Two shapes on the RED arm — which is mostly `echo`s — are PROSE and must stay GREEN:
 
         af_main file --title "resolve the drift when it clears" --body-file /tmp/x
         echo "the PATCH is sent by af_close_issue:331, which discards the status" >&2
 
-    BOTH redirected to RED (MEASURED) with the substring form, on lines that resolve
-    nothing. So a token must be COMMAND-INITIAL — at the start of the (whitespace-collapsed)
-    line, or after `;` `&` `|` `(` or a newline — and `af_main` must carry `resolve` as its
-    OWN argument. A bare substring anywhere in a string is prose, not a call.
+    An earlier cut made that true by requiring a COMMAND POSITION, and paid for it with a
+    measured category-A false PASS: `then`, `do`, `!`, `env X=1`, `eval`, `exec` and a
+    backtick are all command positions that a character class misses, so
+    `if [ … ]; then af_resolve "$t" "$w"; fi` on the RED arm issued a real
+    `PATCH … state=closed` while all 89 pins passed. A token is therefore matched at ANY
+    position, and the ONLY thing that disqualifies it is sitting inside a quote — which is
+    exactly what makes the two lines above prose. `af_main` still has to carry `resolve` as
+    its own argument, so the SAFE `file` arm cannot be reddened by its own title text.
     """
     return bool(
-        re.search(r"\bresolve_ledger\b", text)
-        # the two af_* close routes are matched at a COMMAND POSITION — a `{` group
-        # opener counts, and so does a newline in a multi-line body.
-        or re.search(r"(?:^|[;&|(\n{]\s*)(?:af_resolve|af_close_issue)\b", text)
+        _matches_unquoted(r"\bresolve_ledger\b", text)
+        or _matches_unquoted(r"\baf_resolve\b", text)
+        or _matches_unquoted(r"\baf_close_issue\b", text)
         # `resolve` must be af_main's OWN argument, not merely somewhere on the line.
-        or re.search(r"af_main\s+resolve\b", text)
-        # DELIBERATELY PERMISSIVE, and unchanged from the cut that fixed the quoted verb
-        # (`auto-file-issue.sh "resolve"`) and the same-line variable script path — both
-        # measured false PASSes. Tightening this is a separate, measured decision.
-        or ("auto-file-issue.sh" in text
+        or _matches_unquoted(r"af_main\s+resolve\b", text)
+        # ⛔ THE SCRIPT PATH IS THE QUALIFIER, THE VERB IS NOT — and that asymmetry is
+        # DELIBERATE. `auto-file-issue.sh "resolve" …` quotes the verb and is a measured
+        # false PASS the pin must still see; an `echo` naming both has the PATH inside
+        # the echo's quotes, which is what disqualifies it. Requiring the verb to be
+        # unquoted too would re-open the quoted-verb hole.
+        or (_matches_unquoted(r"auto-file-issue\.sh", text)
             and re.search(r"\bresolve\b", text) is not None))
 
 
@@ -3113,9 +3200,12 @@ class TestARedReadingStillFailsLoudly:
         logging stub and assert the ledger titles are never searched), which this diff
         does NOT attempt; the lexical alternative in Python is an AST read of the step
         (`bashlex`, a port of bash's own parser, or `tree-sitter-bash`), which would
-        close the first two at the cost of a new dependency. Every readable single-line
-        spelling is measured RED, and the substrate's own library route (`af_resolve`, see
-        `_mentions_a_ledger_resolve`) is now covered rather than residual.
+        close the first two at the cost of a new dependency. Every entry point named in
+        `_mentions_a_ledger_resolve` is measured RED at EVERY command position the file
+        exercises — `^`, `;`, `&&`, `||`, `(`, `$(`, `then`, `do`, `!`, `env X=1`, `exec`,
+        `eval` and a backtick — and the substrate's own library routes (`af_resolve`,
+        `af_main resolve`, `af_close_issue`, see `_mentions_a_ledger_resolve`) are covered
+        rather than residual. The residual list above is the class this pin does NOT see.
         """
         lines = _script().splitlines()
 
@@ -3448,15 +3538,36 @@ class TestAFunctionDefinitionIsReadInEverySpellingBashAccepts:
 
     #: ⛔ A TOKEN IN PROSE OR IN AN ARGUMENT IS NOT A CALL (#15023 review, P3 —
     #: MEASURED: both of these redirected the pin RED on the RED arm, which is mostly
-    #: `echo`s, while resolving nothing). The token must be COMMAND-INITIAL, and
-    #: `af_main` must carry `resolve` as its OWN argument.
+    #: `echo`s, while resolving nothing). The disqualifier is the QUOTE, not the position,
+    #: and `af_main` must carry `resolve` as its OWN argument.
     @pytest.mark.parametrize("line", [
         'af_main file --title "resolve the drift when it clears" --body-file /tmp/x',
         'echo "the PATCH is sent by af_close_issue:331, which discards the status" >&2',
         'note="see af_resolve in the substrate"; af_note "$note"',
+        'echo "::warning::the ledger could not be resolved — run af_main resolve by hand"',
+        'echo "auto-file-issue.sh resolves nothing here"',
     ])
     def test_a_token_in_prose_or_an_argument_is_not_an_entry_point(self, line):
         assert _mentions_a_ledger_resolve(line) is False
+
+    #: ⛔ EVERY COMMAND POSITION COUNTS (#15023 review, P1 — MEASURED: a
+    #: character-class position rule lost `then`/`do`/`!`/`env`/`eval`/backtick, and
+    #: `then af_resolve …` on the RED arm issued a REAL `state=closed` PATCH while all 89
+    #: pins passed). One row per position, each of which FAILS under a position rule.
+    @pytest.mark.parametrize("line", [
+        'if [ "${VERDICT:-}" = "MISMATCH" ]; then af_resolve "$t" "$w"; fi',
+        'for n in 1; do af_close_issue "$n"; done',
+        'if ! af_resolve "$t" "$w"; then :; fi',
+        'X=1 af_resolve "$t" "$w"',
+        'env X=1 af_resolve "$t" "$w"',
+        'exec af_resolve "$t" "$w"',
+        "eval 'af_resolve $t $w'",
+        '_x=`af_resolve "$t" "$w"`',
+        'bash -c \'af_resolve "$1" "$2"\' _ "$t" "$w"',
+        'then af_close_issue "$n"',
+    ])
+    def test_every_command_position_is_still_an_entry_point(self, line):
+        assert _mentions_a_ledger_resolve(line) is True
 
     #: ⛔ A REJECTED CLOSE MUST STOP THE SCAN (#15023 review, P1 — MEASURED).
     #: `_bash_fn_closes_here` refuses `}; <command>`, but the tolerant closer search kept
