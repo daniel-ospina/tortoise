@@ -142,8 +142,10 @@ version: 1
 # ONCE CREDITED `tests/test_record_verb.py`, which was FALSE: that
 # registration is in BOTH parents' pools (`set(fast_pool(...))` on `origin/main` and on the
 # pre-fold head both contain it) and joined neither, so it moved no bin at this delta. The
-# previous spellings of this sentence were `six at 791.7 / six at 791.8` (`main`'s, before this
-# PR's `tests/test_14853_search_door.py` registration re-packed the bins), `six at 791.5 / six at 791.4` (`main`'s, without this
+# previous spellings of this sentence were `six at 791.7 / six at 791.8` (`main`'s, before
+# `main`'s own `tests/test_14853_search_door.py` registration re-packed the bins — ⛔ NOT "this
+# PR's": that file and its registration arrived on `main` (`f5987d5db9` added it, `bbd0ce7c25`
+# registered it) and this branch never touched them), `six at 791.5 / six at 791.4` (`main`'s, without this
 # PR's retirements), `six at 791.3 / six at 791.2` (this branch before `main`'s
 # `#14986` row landed), `six at 790.9 / six at 791.0` (the pre-`#14938` fold),
 # the pre-registration `two at 790.7 / ten at 790.8`, this branch's
