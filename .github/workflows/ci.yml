@@ -786,7 +786,7 @@ jobs:
         # setup-python, the `pip-wedge` heal, `pricing.json present` and the parity
         # step. This job's measured whole-job max is 0.73 min / 44 s (`:697`), and this
         # repo's own recorded worst single checkout is 192 s, so the fail-closed path
-        # is guaranteed only while those other steps stay under ~2 min 20 s. Charging
+        # is guaranteed only while those other steps stay under ~2 min 40 s (160 s). Charging
         # them as a pinned term is a new constant — a decision, not this pin's business.
         #
         # ⛔ 137 IS ALSO WHAT A FOREIGN SIGKILL PRODUCES (#15106 review round 8, P2): an

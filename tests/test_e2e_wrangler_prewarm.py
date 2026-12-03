@@ -2045,10 +2045,18 @@ MEASURED_PIP_TIMEOUT = (
     "'ReadTimeoutError(\"HTTPSConnectionPool(host='pypi.org', port=443): Read timed out. "
     "(read timeout=15)\")': /simple/falkordblite/"
 )
+# ⛔ THE LINES AND THEIR ORDER ARE THE JOB'S, not a paraphrase (#15106 review round 10,
+# P2). Job 138208901025 (`legal-e2e`, 2026-11-24T04:09:32Z) prints `error:
+# uninstall-no-record-file` FIRST and then the pip-vs-pip `× Cannot uninstall …` line; it
+# does not print an `ERROR: Cannot uninstall` line at all (measured `grep -c` -> 0 in both
+# cited jobs). The step greps only `uninstall-no-record-file`, so this is provenance
+# rather than behaviour — which is exactly why it must not claim to be quoted.
 MEASURED_PIP_WEDGED = (
-    "ERROR: Cannot uninstall tortoise-graph None\n"
+    "Found existing installation: tortoise-graph None\n"
     "error: uninstall-no-record-file\n"
-    "  × Cannot uninstall tortoise-graph None"
+    "\n"
+    "  × Cannot uninstall tortoise-graph None\n"
+    "  ╰─> The package's contents are unknown: no RECORD file was found for tortoise-graph."
 )
 
 
@@ -2177,12 +2185,16 @@ def test_the_retry_budget_fits_inside_the_job_cap() -> None:
     P2): the 900 s job cap is SHARED with checkout, setup-python, the `pip-wedge` heal,
     `pricing.json present` and the parity step, and this model charges only the install
     step. `740 + 192` (this repo's recorded worst checkout) `= 932 > 900`, so the
-    fail-closed path holds only while those other steps stay under ~2 min 20 s — against
+    fail-closed path holds only while those other steps stay under ~2 min 40 s (160 s) — against
     a measured whole-job max of 44 s. Over-reporting the budget would be the wrong fix
     (it would false-red a healthy step); the honest fix is a pinned allowance constant,
     which is a decision, so it is declared instead.
     """
     run = _pricing_artifact_install_run()
+    # ⛔ A CONTINUATION REWRAP IS SHELL-IDENTICAL, and the structural matchers below must
+    # not red on it while claiming the construct is ABSENT (#15106 review round 10, P2).
+    # The arithmetic matchers keep using `run`, because they are line-anchored by design.
+    norm = re.sub(r"[ \t]*\\\r?\n[ \t]*", " ", run)
     job = (_load(WORKFLOWS / "ci.yml").get("jobs") or {})[PRICING_ARTIFACT_JOB]
     cap_minutes = job["timeout-minutes"]
     budgets = [int(b) for b in re.findall(r"attempt_budget=(\d+)", run)]
@@ -2196,19 +2208,23 @@ def test_the_retry_budget_fits_inside_the_job_cap() -> None:
     # beside `[ "$rc" -lt 1 ]` parsed as `[1, 6]`, modelled `attempts = 1`, and returned
     # GREEN over a 7 x 150 + 50 = 1100 s budget against a 900 s cap — a false PASS in the
     # one pin that exists to reject an over-budget loop.
-    attempt_bounds = [int(t) for t in re.findall(r'"\$attempt"\s+-lt\s+(\d+)', run)]
+    # `[ "$attempt" -le 2 ]` is `-lt 3`; both spell the same loop.
+    attempt_bounds = [
+        int(t) for t in re.findall(r'"\$attempt"\s+-lt\s+(\d+)', run)
+    ] + [int(t) + 1 for t in re.findall(r'"\$attempt"\s+-le\s+(\d+)', run)]
     backoffs = [int(s) for s in re.findall(r"^\s*sleep\s+(\d+)", run, re.M)]
-    retries = [int(t) for t in re.findall(r"--retries\s+(\d+)", run)]
-    timeouts = [int(t) for t in re.findall(r"--timeout\s+(\d+)", run)]
+    retries = [int(t) for t in re.findall(r"--retries[=\s]+(\d+)", run)]
+    timeouts = [int(t) for t in re.findall(r"--timeout[=\s]+(\d+)", run)]
     # The KILL grace is part of every install's worst case, not decoration (#15106 review
     # round 7): `timeout` sends the signal at the deadline and only KILLS at deadline + N.
     # ⛔ EVERY EQUIVALENT SPELLING (#15106 review round 8, P2): the grace is either an
     # assignment or inline on the `timeout` call, and `--kill-after=$v` / a literal are both
     # the same shell. Parsing only `kill_after=<digits>` made a shell-identical rewrite RED
     # with a message claiming the flag was ABSENT.
-    # The set is DISTINCT values: the grace legitimately appears twice (the assignment and
-    # the `timeout` call), so "exactly one" must mean one VALUE, not one occurrence — and a
-    # disagreement between the two is a real defect worth reddening.
+    # The set is DISTINCT values, so "exactly one" means one VALUE rather than one textual
+    # occurrence: an inline literal (`--kill-after=30`) adds a second match for the same
+    # number and must not red, while a real disagreement (assignment `30`, inline `45`) must:
+    # measured -> `the --kill-after grace is declared inconsistently … [30, 45]`.
     kill_afters = sorted(
         {
             int(a or b)
@@ -2225,9 +2241,9 @@ def test_the_retry_budget_fits_inside_the_job_cap() -> None:
         "before `cat \"$log\"` — the fail-closed path becomes unreachable"
     )
     deadline = re.search(
-        r'timeout\s+--signal=TERM\s+--kill-after=(?:"\$kill_after"|\$kill_after|\d+)\s+'
-        r'(?:"\$attempt_budget"|\d+)\s+pip\s+install',
-        run,
+        r'timeout\s+--signal=TERM\s+--kill-after=(?:"\$\{?kill_after\}?"|\$\{?kill_after\}?|\d+)\s+'
+        r'(?:"\$\{?attempt_budget\}?"|\d+)\s+pip\s+install',
+        norm,
     )
     # ⛔ THE CLOCK MUST BE PER-ATTEMPT (#15106 review round 9, P3): both SIGKILL arms
     # exercise attempt 1 only, and BOTH stay GREEN if `started=$SECONDS` is hoisted out
@@ -2235,11 +2251,11 @@ def test_the_retry_budget_fits_inside_the_job_cap() -> None:
     # a foreign SIGKILL is re-classified as egress, re-opening the round-8 defect for
     # attempts 2-3 with no red. A behavioural row cannot see it (the stub's attempts are
     # instantaneous), so the SHAPE is asserted.
-    starts = [m.start() for m in re.finditer(r"^\s*started=\$SECONDS\s*$", run, re.M)]
+    starts = [m.start() for m in re.finditer(r"^\s*started=\$\{?SECONDS\}?\s*$", norm, re.M)]
     assert len(starts) == 1, (
         f"`started=$SECONDS` must appear exactly once (it is the per-attempt clock): {run[:400]}"
     )
-    loop_body = re.search(r"while :; do\n(.*?)\ndone", run, re.S)
+    loop_body = re.search(r"while :; do\n(.*?)\ndone", norm, re.S)
     assert loop_body, f"the retry loop is not a `while :; do ... done`: {run[:400]}"
     assert loop_body.start(1) <= starts[0] < loop_body.end(1), (
         "`started=$SECONDS` must be INSIDE the retry loop body — hoisted out, `elapsed` spans the "
@@ -2253,7 +2269,9 @@ def test_the_retry_budget_fits_inside_the_job_cap() -> None:
         "at all, pip's flags bound READS, not the attempt, and a slow-but-never-silent transfer is "
         f"bounded by nothing: {run[:400]}"
     )
-    assert "started=$SECONDS" in run and "elapsed=$((SECONDS - started))" in run, (
+    assert re.search(r"started=\$\{?SECONDS\}?", norm) and re.search(
+        r"elapsed=\$\(\(\s*SECONDS\s*-\s*started\s*\)\)", norm
+    ), (
         "the elapsed stamp is gone, so `137` cannot be told apart from a foreign SIGKILL: "
         "unset `started` makes `elapsed` the whole shell's uptime, which reads a peer's KILL on "
         f"a later attempt as the deadline: {run[:400]}"
@@ -2269,15 +2287,15 @@ def test_the_retry_budget_fits_inside_the_job_cap() -> None:
         "second (or a re-anchored) comparison the arithmetic grades the wrong number and an "
         f"over-budget loop can pass GREEN: {attempt_bounds}"
     )
+    assert kill_afters, (
+        f"the install's `--kill-after=<n>` grace is gone, so the deadline only SENDS a signal: {run[:400]}"
+    )
     assert kill_afters[0] >= 1, (
         f"`kill_after=0` DISABLES the escalation instead of bounding it — that IS \"without "
         "it\", the round-7 defect: `timeout` then only SENDS TERM at the deadline and WAITS, so "
         "a child that ignores the signal outlives its budget. Measured (coreutils 9.4, 2 s "
         "budget): kill_after=0 -> rc=124 after 25 s; kill_after=1 -> rc=137 after 3 s. The "
         f"arithmetic is a CEILING check and cannot see this: {kill_afters}"
-    )
-    assert kill_afters, (
-        f"the install's `--kill-after=<n>` grace is gone, so the deadline only SENDS a signal: {run[:400]}"
     )
     assert len(kill_afters) == 1, (
         f"the `--kill-after` grace is declared inconsistently — one number, or the arithmetic below "

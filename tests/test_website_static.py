@@ -30102,6 +30102,24 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         self._grade_step_bounds(
             {**jobs_with(checkout), "verify-legal": {"steps": [python_uncached]}})
 
+        # ⛔ AND A `jobs.<id>.uses:` REUSABLE-WORKFLOW JOB IS GREEN, not refused (#15106
+        # review round 10, P2). It is valid YAML with NO `steps`, and the sibling
+        # classification pin tells an author to "decide about" any new job — so before the
+        # skip existed, the demanded remedy led into "`steps` is not a list" with no way to
+        # satisfy it. Measured to be REACHABLE only from here: every job in the real
+        # `deploy-pages.yml` has `steps`, so without this row deleting the skip left both
+        # pins GREEN.
+        self._grade_step_bounds(
+            {**jobs_with(checkout),
+             "reuse": {"uses": "o/r/.github/workflows/w.yml@v1", "with": {"x": 1}}})
+        # …while a genuinely malformed `steps` is still graded, so the skip is narrow.
+        try:
+            self._grade_step_bounds({**jobs_with(checkout), "broken": {"steps": "nope"}})
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("a non-list `steps` must still be refused")
+
         # AND the REAL workflow passes the same closure. Deliberately duplicated in this test: the
         # structural test above is one line of delegation, so its body alone cannot prove the real
         # file is still being graded (measured: emptying it left BOTH tests GREEN, #15069 review
