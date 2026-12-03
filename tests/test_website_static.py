@@ -19998,9 +19998,18 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                         url_words.append(words[index + 1])
                     index += 2
                     continue
-                if word.startswith("--url="):
-                    url_words.append(word[len("--url="):])
-                elif word.startswith("--"):
+                # ⛔ THERE IS DELIBERATELY NO `--url=<REF>` ARM HERE. curl
+                # does NOT accept an `=`-joined long option, so `--url=$REF` is
+                # not another spelling of this read — it is a line that fetches
+                # NOTHING (curl aborts with `option --url=…: is unknown`, rc=2;
+                # the manual states "there can be no colon or equals character
+                # between the option and its parameter"). An arm that read the
+                # `=`-value as the URL position admitted that broken spelling as
+                # the product-page read — a FAIL-OPEN, measured at review round
+                # 16, whose only way to run green end-to-end would have been to
+                # teach the stub to accept a call real curl refuses. The
+                # SPACE-separated form is handled above and IS legal.
+                if word.startswith("--"):
                     if word.partition("=")[0] in cls._VALUE_LONG:
                         index += 2 if "=" not in word else 1
                         continue
@@ -20346,18 +20355,42 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "newline, so a correct body reds with a message claiming it grades "
             "nothing")
 
-        # ⛔ `--url=<REF>` IS THE SAME REQUEST as `--url "$REF"` and as the bare
-        # positional. It was refused while the space-separated form was ACCEPTED —
-        # a spelling-dependent false RED (measured). Dropping the `--url=` arm of
-        # the walk reds here.
-        url_option = old.replace('"$CANONICAL_PRODUCT_URL"',
-                                 '"--url=$CANONICAL_PRODUCT_URL"')
-        assert url_option != old
-        assert self._status_read_span(body.replace(old, url_option)) == (
-            url_option, indent, name), (
-            '`--url="$CANONICAL_PRODUCT_URL"` — curl\'s own explicit URL option, '
-            "the same request as the positional form — is refused while the "
-            "positional spelling is accepted")
+        # ⛔ `--url=<REF>` IS *NOT* THE SAME REQUEST — CURL REJECTS IT (measured,
+        # review round 16, P1). curl requires a SPACE between a long option and
+        # its parameter:
+        #
+        #     $ curl -s -o /dev/null -w '%{http_code}\n' --url=https://example.com
+        #     curl: option --url=https://example.com: is unknown        (rc=2)
+        #
+        # and its manual says so outright: "If the option is specified with one or
+        # two dashes, there can be no colon or equals character between the option
+        # and its parameter." So this spelling fetches NOTHING, and admitting it as
+        # the product-page read is a FAIL-OPEN — the previous revision asserted
+        # exactly that (on the strength of a `--url=` arm in the walk) and the
+        # drive/stub disagreed with it, refusing the same body with
+        # `harness-error: no URL argument`. The arm is gone; the space-separated
+        # spelling below IS legal and is still accepted, so the difference pinned
+        # here is CURL's, not the walk's preference.
+        #
+        # ⚠️ The refusal necessarily carries the generic "NAMES the canonical URL"
+        # message, because a walk that discards `=`-joined options has no word to
+        # blame. That wording is imperfect for this one spelling, and it is
+        # ACCEPTABLE HERE for the reason the class's own principle gives: a red is
+        # wrong only when the body it refuses is CORRECT, and this body is
+        # defective — curl aborts before it sends anything.
+        url_option_joined = old.replace('"$CANONICAL_PRODUCT_URL"',
+                                        '"--url=$CANONICAL_PRODUCT_URL"')
+        assert url_option_joined != old
+        refused_joined = ""
+        try:
+            self._status_read_span(body.replace(old, url_option_joined))
+        except AssertionError as error:
+            refused_joined = str(error)
+        assert refused_joined, (
+            "`--url=$CANONICAL_PRODUCT_URL` is not a legal curl spelling — curl "
+            "aborts on an `=`-joined long option, so the line fetches NOTHING — "
+            "and it must not be admitted as the product-page read: a `--url=` arm "
+            "in the walk did exactly that (measured, review round 16)")
         # …and its SPACE-SEPARATED spelling, which is a different code path in the
         # walk: `--url` consumes the NEXT word as the URL position rather than
         # reading its own `=`-value. It is the same request, so it is accepted.
@@ -20367,8 +20400,8 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         assert self._status_read_span(body.replace(old, url_option_spaced)) == (
             url_option_spaced, indent, name), (
             '`--url "$CANONICAL_PRODUCT_URL"` — the space-separated spelling of '
-            "the same option — is refused while `--url=` and the positional form "
-            "are accepted")
+            "the same option, and the ONLY one curl accepts — is refused while "
+            "the positional form is accepted")
 
         # ⛔ `$"…"` IS BASH'S LOCALE QUOTING, and it still EXPANDS `$REF` — so it
         # is the same request and must be accepted. Lexed as a plain `"…"`, it is.
