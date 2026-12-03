@@ -656,11 +656,23 @@ def test_the_new_placement_is_order_identical_on_random_pages():
     assert beyond_the_edge > 50, beyond_the_edge
 
 
-def _tag_between_spy(real, seen: list, entered: list, at_tail: list):
+def _tag_between_spy(real, seen: list, entered: list, at_tail: list, label: str):
     """A passthrough around `_tag_between` that records the LIVE tag list.
 
     Defined outside the loop that installs it: a closure built inside the loop
     closes over the loop variables, which `ruff` (B023) reads as late binding.
+    `label` is a PARAMETER for the same reason — read from the failure message
+    below, it would otherwise be an unbound loop name.
+
+    ⛔ THE TAIL BRANCH IS GRADED HERE, AT THE CALL THAT TAKES IT — and the
+    final key set CANNOT do this job. The tail cause is TRANSIENT: `tag[-1]`
+    equals `tag[s]`, the duplicate trips the next bisection into that slot
+    (which answers `None`), `_relabel_tags` re-spaces the list, and the
+    collision is erased — so a final-state uniqueness check stays GREEN under a
+    literal `return tag[-1]` mutant (measured on THIS fixture at hub_at = n - 1:
+    the final-set check passes; only the assertion below reds). Grading it here
+    also makes the message name the branch that actually produced the value,
+    instead of sending the next debugger at code the fixture never entered.
     """
 
     def spy(tag: list[int], s: int, nx: int) -> int | None:
@@ -668,7 +680,16 @@ def _tag_between_spy(real, seen: list, entered: list, at_tail: list):
         entered.append(1)
         if nx == -1:
             at_tail.append(1)
-        return real(tag, s, nx)
+        new = real(tag, s, nx)
+        if nx == -1:
+            # `tag[-1]` answers `tag[s]` (a duplicate) and a skipped tail branch
+            # answers `None`; both fail HERE and nowhere else.
+            assert new is not None and new > tag[s], (
+                f"a tail insertion ({label}) answered {new!r} for tag[s] = "
+                f"{tag[s]}, not tag[s] + SPACE — reading tag[-1] re-uses the "
+                "LAST row's key, and None means the tail branch was exhausted "
+                "instead of taken")
+        return new
 
     return spy
 
@@ -681,7 +702,27 @@ def test_a_fan_in_page_can_never_hand_two_rows_the_same_order_key():
     copy, that defect changes NO order (0 mismatches over 2 000 generated
     pages) — it raises instead on ~19% of them, when the exhausted retry trips
     the fail-closed guard. So the differential above cannot be relied on to pin
-    it; the set of order keys can: after the pass, no two rows may share one.
+    it; the two checks below can, and each is placed where it can SEE its cause:
+
+      * the TAIL branch is checked AT THE CALL THAT TAKES IT (`nx == -1`, in
+        `_tag_between_spy`): the key it returns must be strictly greater than
+        `tag[s]`. Reading `tag[-1]` returns `tag[s]` itself and an exhausted gap
+        returns `None`, so both fail THERE, with a message naming the branch.
+        THE FINAL KEY SET CANNOT PIN THIS: the tail duplicate is TRANSIENT —
+        `_relabel_tags` re-spaces the list and erases the collision — so a
+        literal `return tag[-1]` mutant leaves the final-set check GREEN
+        (measured on this fixture).
+      * the RELABEL response is checked on the FINAL key set: neutralising it
+        emits a duplicate key that survives to the end.
+
+    ⛔ WHY NOT CHECK GLOBAL UNIQUENESS AT EVERY INSTANT — it is a FALSE RED on
+    correct code, measured then reverted: a row being moved is UNLINKED before
+    it is re-tagged, so while `_relabel_tags` re-spaces the list that row still
+    holds its stale key and can collide with a node the relabel re-spaced onto
+    it (measured: duplicate at indices 35/64 after 65 placements on the
+    unmutated code, gone by the next call). The transient is legitimate; the
+    invariant is "unique once the placement COMPLETES", which is what the final
+    check reads.
 
     ⛔ The fixture is PARAMETERISED over the successor's position, because with
     the successor mid-page the tail branch is NEVER REACHED (measured: 0 of 101
@@ -704,7 +745,7 @@ def test_a_fan_in_page_can_never_hand_two_rows_the_same_order_key():
         seen: list[list[int]] = []
         entered: list[int] = []
         at_tail: list[int] = []
-        ranking._tag_between = _tag_between_spy(real, seen, entered, at_tail)
+        ranking._tag_between = _tag_between_spy(real, seen, entered, at_tail, hub_at)
         try:
             out = ranking._superseded_below_successor([dict(r) for r in rows])
         finally:
@@ -716,12 +757,12 @@ def test_a_fan_in_page_can_never_hand_two_rows_the_same_order_key():
         keys = seen[-1]
         assert len(keys) == n, keys
         assert len(set(keys)) == n, (
-            f"two rows share an order key with the successor at {hub_at} — either "
-            "a tail insertion read tag[-1] instead of adding SPACE, or the "
-            "relabel re-spaced in ARRAY order instead of list order (measured: "
-            "the array-order relabel is what reds THIS row at hub_at = n - 1; "
-            "the tail mutant alone reds it by raising in the exhausted retry "
-            f"). Duplicates: {sorted(k for k in set(keys) if keys.count(k) > 1)}")
+            f"two rows share an order key with the successor at {hub_at} — the "
+            "final key set is unique only if the gap-exhaustion signal reaches "
+            "`_relabel_tags` (measured: an ARRAY-order relabel is what reds THIS "
+            "check), so a duplicate here means that signal was ignored rather "
+            "than acted on. The TAIL branch is graded at its own call, above. "
+            f"Duplicates: {sorted(k for k in set(keys) if keys.count(k) > 1)}")
         if hub_at == n - 1:
             assert at_tail, (
                 "the tail branch was never entered even with the successor LAST — "
