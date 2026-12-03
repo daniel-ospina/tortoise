@@ -19207,7 +19207,14 @@ _REACH_PREFIX_WORDS = {"time", "command", "builtin", "exec", "env", "nohup", "se
 _REACH_REDIRECTION = re.compile(r"(?:\d+|&)?[<>]\S*$")
 # bash drops a leading `NAME=value` before the command word, so `X=1 exit 0`
 # runs the exit; shlex already hands back `X=1` and `exit` as separate tokens.
-_REACH_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
+#
+# ⛔ `+=` and a SUBSCRIPT are assignments too, and the narrower `NAME=` form was
+# measured fail-OPEN: `x+=1 && exit 0`, `a[0]=1 && exit 0`, `x[0]+=1 && exit 0`
+# and `x+=1 exit 0` all return status 0 under bash (so the `&&` fires and the
+# exit runs — measured, anchor never printed) while the walk did not recognise
+# the token as an assignment, left the operand unknown and reported no disarm.
+# Same premise as the append/subscript-free rule above, so it is one regex.
+_REACH_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]\n]*\])?\+?=.*")
 
 
 # Characters a bash WORD can begin after: a `#` right after one of these starts
@@ -19557,8 +19564,10 @@ def _reach_operand_constant(tokens: list[str]) -> bool | None:
 
     ⛔ AN ASSIGNMENT'S STATUS IS NOT ITS VALUE. `NAME=value` returns 0 (or the
     status of its last command substitution), so a bare assignment is the
-    constant TRUE whatever its right-hand side says. Resolving the value's own
-    tokens as the operand was measured wrong in BOTH directions:
+    constant TRUE whatever its right-hand side says. `NAME+=value` and
+    `NAME[i]=value` are assignments by the same rule (measured fail-OPEN through
+    a `NAME=`-only match: `x+=1 && exit 0` runs the exit). Resolving the value's
+    own tokens as the operand was measured wrong in BOTH directions:
     `x=1 && exit 0`, `MAX=$(( 0 + 0 )) && exit 0` and `x=$(( 0 )) && exit 0` all
     run the exit under bash (status 0, so `&&` fires) while the walk read the
     value and reported no disarm — FAIL-OPEN; and `x=$(( 0 )) || exit 0` never
@@ -20150,8 +20159,7 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                 # to delete a correct line.
                 finish(background=(token == "&"))
                 operand = _reach_operand_constant(previous)
-                list_value = _reach_and_or_value(
-                    list_value, pending_op, _reach_operand_constant(previous))
+                list_value = _reach_and_or_value(list_value, pending_op, operand)
                 # A condition joined by `&&`/`||` is a LIST, and its operands never
                 # reach `cond` whole (the operators are statement separators), so
                 # `if true && true` looked like an unresolved condition and its arm
@@ -20527,15 +20535,22 @@ class TestGatedStepsAreReachable:
         # walk cannot resolve, so it stays green (pinned in
         # `test_the_declared_residuals_stay_green`).
         for assignment in ("x=1 && exit 0", "MAX=$(( 0 + 0 )) && exit 0",
-                           "x=$(( 0 )) && exit 0"):
+                           "x=$(( 0 )) && exit 0",
+                           # `+=` and a SUBSCRIPT are assignments by the same
+                           # rule, and `NAME=` alone missed them (measured
+                           # fail-OPEN: all four run the exit under bash).
+                           "x+=1 && exit 0", "a[0]=1 && exit 0",
+                           "x[0]+=1 && exit 0", "x+=1 exit 0"):
             assert self._reach_disarms("MAX_ATTEMPTS=3\n" + assignment) == [
                 (1, assignment)], (
                 f"{assignment!r}: bash runs the exit — an assignment returns 0 "
                 "and an arithmetic expansion leaves it 0 — but the walk "
                 "reported no disarm (the FAIL-OPEN the assignment rule closes).")
-        assert self._reach_disarms("MAX_ATTEMPTS=3\nx=$(( 0 )) || exit 0") == [], (
-            "`x=$(( 0 )) || exit 0` never runs the exit (status 0 ⇒ `||` is "
-            "skipped), so grading it is a false RED.")
+        for never in ("x=$(( 0 )) || exit 0", "x+=1 || exit 0",
+                      "x[0]+=1 || exit 0"):
+            assert self._reach_disarms("MAX_ATTEMPTS=3\n" + never) == [], (
+                f"`{never}` never runs the exit (status 0 ⇒ `||` is skipped), so "
+                "grading it is a false RED.")
         # A SPACED redirection is the same fail-open as the attached one: `>` and
         # `/dev/null` arrive as two tokens, and breaking on the target reported no
         # disarm while bash ran the exit.
@@ -20575,10 +20590,22 @@ class TestGatedStepsAreReachable:
             'echo "usage: run <<true when done"\nexit 0\ntrue') == [
             (1, "exit 0")]
         # …and a `<<` that is an ARITHMETIC shift is not a redirection either:
-        # `n=$(( 1 << 2 )); exit 0` runs the exit. Skipping the rest of the line
-        # when the delimiter did not parse would have dropped it.
+        # `n=$(( 1 << 2 )); exit 0` runs the exit.
         assert self._reach_disarms('n=$(( 1 << 2 )); exit 0') == [
             (0, 'n=$(( 1 << 2 )); exit 0')]
+        # ⛔ THE CONTROL for `_heredoc_delimiter`'s unparseable-`<<` arm
+        # (`i += 1; continue`, i.e. skip ONE character and keep scanning). The
+        # row above does NOT control it: `_heredoc_delimiter` runs after the line
+        # is appended, so abandoning its scan can no longer drop a `;`-separated
+        # `exit 0`, and the row above returns the SAME verdict with the arm
+        # reverted (`return delimiters`) — an assertion that cannot fail, which a
+        # review round measured and `agent-infra#3442` rule 3 calls a finding.
+        # What the arm still decides is a heredoc LATER ON THE SAME LINE: with it
+        # reverted, `exit 0` here is graded (a false RED telling a maintainer to
+        # delete the heredoc's own BODY line), while bash reaches the anchor —
+        # `cat` only ever sees the text. Measured: this row is `[]` at the head and
+        # `[(1, 'exit 0')]` under exactly that revert.
+        assert self._reach_disarms('n=$(( 1 << 2 )); cat <<EOF\nexit 0\nEOF') == []
         # A HERE-STRING is not a heredoc. Skipping one `<` of a `<<<` landed on
         # the second and read `<< "1 2"` as a heredoc opener, so
         # `read -r a b <<< "1 2"` swallowed the rest of the step (measured: the
