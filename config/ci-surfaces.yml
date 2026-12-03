@@ -123,10 +123,10 @@ version: 1
 # (1620 / 792.5 = 2.0442) on every one of the twelve shards, so the two agree by construction
 # measured by the set difference below, not this PR's — beside
 # `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
-# packs ten shards at 791.9 s (a, d, e, f, g, h, i, j, k, l) and two at 792.0 s (b, c), so
-# `ceil(792.0/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs two shards at 792.0 s (a, i) and ten at 792.1 s (b, c, d, e, f, g, h, j, k, l), so
+# `ceil(792.1/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 792.0 = 2.0455) on every one of the twelve shards, so the two agree by construction
+# (1620 / 792.1 = 2.0452) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
