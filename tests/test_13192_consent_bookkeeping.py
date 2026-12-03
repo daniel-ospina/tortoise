@@ -5308,6 +5308,14 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
     """
 
     #: The RED arm begins at the first line FOLLOWING the green arm's closing `fi`.
+    #: ⛔ THE INSERTION POINT IS DERIVED FROM THE ARM, NOT FROM A LITERAL (#15023 review
+    #: cycle 5, P2 — MEASURED). This was `'\n          body="$(mktemp)"\n'` — the red arm's
+    #: first line hard-coded at EXACTLY 10 spaces — so a pure re-indent of the step, which
+    #: leaves the parsed `run:` script BYTE-IDENTICAL (`yaml.safe_load` compares equal, both
+    #: 20313 chars), red all 28 rows of this class with "the RED arm's start line is not
+    #: identifiable" and nothing else: `28 failed, 41 passed`. That is the identical
+    #: indentation-sensitivity row (o) records as a MEASURED false BLOCK. The index now comes
+    #: from `_green_arm_line_span`, which is what row (o) already does.
     ARM_MARKER = '\n          body="$(mktemp)"\n'
 
     @pytest.mark.parametrize("mutant", [
@@ -5376,13 +5384,19 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
     ])
     def test_the_pin_refuses_it(self, mutant, tmp_path, monkeypatch):
         body = WORKFLOW.read_text(encoding="utf-8")
-        assert body.count(self.ARM_MARKER) == 1, (
+        lines = body.splitlines(keepends=True)
+        # ⛔ THE RED ARM'S FIRST LINE IS DERIVED, NOT SPELLED (#15023 review cycle 5, P2).
+        # The arm's `fi` is found by `if`/`fi` depth; the mutant goes on the line AFTER it,
+        # preserving that line's own indentation so a re-indented step still works.
+        _start, _end = _green_arm_line_span(lines)
+        assert _end + 1 < len(lines), (
             "the RED arm's start line is not identifiable, so this row cannot say where "
             "it inserted the mutant — the evidence would be about a different line")
+        _target = lines[_end + 1]
+        _indent = _target[: len(_target) - len(_target.lstrip())]
         mutated = tmp_path / "consent-key-drift.yml"
-        mutated.write_text(
-            body.replace(self.ARM_MARKER, f"\n          {mutant}" + self.ARM_MARKER),
-            encoding="utf-8")
+        lines.insert(_end + 1, f"{_indent}{mutant}\n")
+        mutated.write_text("".join(lines), encoding="utf-8")
         monkeypatch.setitem(globals(), "WORKFLOW", mutated)
         with pytest.raises(AssertionError, match="RED reading"):
             TestARedReadingStillFailsLoudly().test_no_ledger_resolve_is_reachable_from_a_red_reading()
