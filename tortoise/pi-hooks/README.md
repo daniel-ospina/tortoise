@@ -661,11 +661,66 @@ divergence from `tortoise-capture.ts` is recorded, not an oversight: a bare env
 key must never authorize transmitting prompt text from a per-turn seam.
 
 The **store-sync backstop** is different: it is run by `tortoise store-sync`, so it
-needs the `tortoise` CLI on `PATH`. On a machine with the Pi extension but no Python
-install the hook lane works and the backstop is **inert** — the SIGKILL/crash recovery
-in this document does not happen there, and the only signal is one warning per process
-(`store-sync sweep: no … CLI on PATH` — see `tortoise-capture.ts`). Install the CLI if
-you want the backstop.
+needs to *resolve* the `tortoise` CLI. It does not need a console script on `PATH`;
+the chain (#15002), in order, is:
+
+1. `$TORTOISE_CLI` — **only if it is executable**; a stale or typo'd value is
+   IGNORED (and the log says so) rather than allowed to shadow a working CLI.
+   `$TORTOISE_BIN` is deliberately not an input: the shell hooks *assign* it, so
+   an ambient value is a leftover from another shell, not a request.
+2. `tortoise` on `PATH`.
+3. The checkout a **shell-hook** install recorded in `~/.tortoise/hook-src-dir`,
+   then `$TORTOISE_SRC_DIR` — running that checkout's `.venv/bin/tortoise` if it
+   has one, else `python -m tortoise` with the checkout as its working directory
+   and an interpreter chosen as: the checkout's `.venv/bin/python`, then
+   `$PYTHON_BIN` (the remedy the shell hooks' own recovery text prescribes), then
+   `python3`/`python` from `PATH`.
+
+Rung 3's first source needs an owner: it is written by the **shell-hook**
+installer (Claude/Cursor/Codex), and a **Pi-only install writes no record at all**
+— `get_layout_optional("pi")` is `None` by design, so
+`hook_install.record_hook_src_dir_for_install` returns `False` without writing
+anything (#4680). On such a box the record is simply absent and
+`$TORTOISE_SRC_DIR` is the way to hand the sweep a checkout without installing
+`tortoise` on `PATH`.
+
+On **Windows** every rung follows the platform's shape instead of the POSIX one:
+`tortoise` and `tortoise.exe` are probed (a `pip` console script carries the
+extension), "executable" means the file **exists** — libuv reports `0o666`/`0o444`
+for a runnable `tortoise.exe`, so an exec-bit test would reject every candidate and
+recreate `cli_missing` — `PATH` is split on `;`, and a checkout's venv script is
+`.venv\Scripts\tortoise.exe` with `.venv\Scripts\python.exe` as the interpreter.
+An `npm`-style `tortoise.cmd`/`.bat` is a **second** rung, run through `ComSpec`
+(`/d /s /c`), because `spawn` refuses a batch target outright (`UV_EINVAL`) —
+finding one and then handing it to `spawn` would record `cli_unrunnable` and leave
+the backstop inert. (This resolver replaced a bare `spawn("tortoise")`, which let
+libuv resolve through `PATHEXT`; keeping that working is why the platform, not the
+host, decides what a console script is and how it must be started.)
+
+The resolution it chose is recorded in `<spool-parent>/capture-status.log` —
+`~/.tortoise/capture-status.log` under the default spool, and NOT that path under
+`TORTOISE_CAPTURE_SPOOL_DIR` (the log sits beside the spool it describes, which is
+the same rule the health lines below follow). Only
+when **none** of those resolve is the backstop **inert** — the SIGKILL/crash
+recovery in this document does not happen then, and the signal is one warning per
+process (``store-sync sweep: no `tortoise` CLI resolved …`` — see
+`tortoise-capture.ts`).
+
+This is the same SHAPE as the shell hooks' chain, not a port: `$TORTOISE_CLI` is
+an input here only (no hook reads it), and the recorded `hook-src-dir` — where it
+exists — is tried before `$TORTOISE_SRC_DIR` because this seam installs under
+`~/.pi/agent/extensions/`, where `$HOME` is not a checkout.
+
+It resolves a candidate that EXISTS and is EXECUTABLE; it does not run a probe (a
+blocking python spawn on the `session_start` path is what the `setImmediate` here
+exists to avoid). So a candidate that starts and then cannot import reports its own
+non-zero exit, and one that cannot exec at all reports `cli_unrunnable` — never
+`cli_missing`, which would send you to install a script you already have.
+
+Recognising the CLI is not the same as being able to FILE: a stored credential
+the server rejects, or capture consent that was never given, leaves the spool
+backed up with the resolver working perfectly. `tortoise store-sync --json` names
+both (an `HTTP 401` on the first POST, or the spool leg's `declined`).
 
 ## Relation to the other capture surfaces
 
@@ -757,8 +812,25 @@ Three properties close that, and they are all pinned in the suite:
   the marker — a stale `BLOCKED` would be its own lie — and so does observing
   nothing pending at all (see below).
 
-Every `session_start` prints exactly one health line, which is the per-box
-surface an operator (or a lane log that produced 259 B) reads:
+Every `session_start` reports exactly one health line, which is the per-box
+surface an operator (or a lane log that produced 259 B) reads. Where it is
+reported depends on the session (#15002): with an interactive UI it goes to the
+terminal's **status bar** (`ctx.ui.setStatus`) and to
+`<spool-parent>/capture-status.log` — never to the console. `console.log` was
+never an inert log channel here: in an **interactive** session nothing redirects
+it — `dist/main.js` calls `takeOverStdout()` only when
+`appMode !== "interactive"` — so the write goes straight to the terminal Pi's TUI
+is drawing on, which is how an extension's line landed in the middle of what the
+user was typing. The core API behind the redirect
+(`dist/core/output-guard.js::takeOverStdout()`, which rewrites
+`process.stdout.write` onto **stderr**) is what governs the OTHER mode: a
+headless run (`pi -p`) has no UI to bind, so its console output is **stderr**, the
+log stream a lane captures — and there the rate limit does not apply, because it
+exists to keep a FOOTER from strobing and no footer is bound.
+With a UI bound, the line is reported on a CHANGE only, and a plain update held
+back by `STATUS_MIN_INTERVAL_MS` is **shown** when the interval elapses, not
+dropped; a failure is never held back and does not open the window, so the health
+line that follows it is shown too.
 
 ```text
 capture: OK (0 queued)
