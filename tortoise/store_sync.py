@@ -211,6 +211,39 @@ def run_worker(
     return receipt
 
 
+def _record_spool_outcome(receipt: dict[str, Any], summary_obj) -> None:
+    """Store the spool half's receipt — and let a CRASHED pass say so.
+
+    ``FlushSummary.filing_crashed`` is the pass verdict for "attempts were made,
+    nothing filed, and every attempt raised an unclassified failure". Until this
+    seam existed the summary was stored as-is, so such a pass kept the receipt's
+    initial ``ok: true`` and :func:`write_sweep_status` persisted ``ok: true,
+    reason: null`` — and the health line then read ``capture: OK`` over a drain
+    that could file NOTHING. That is the false PASS the status file exists to
+    prevent (its own docstring: a worker that RAN AND FAILED must not be
+    indistinguishable from one that never ran), so the crash is folded into the
+    receipt here, at the one place both spool call sites go through.
+
+    ``spool.error`` is the reason source :func:`write_sweep_status` already
+    consults on a not-ok receipt, and ``entry_failed`` is the ledger's own token
+    (:data:`tortoise.capture_spool.DISCARD_ENTRY_FAILED`) — so the line says
+    ``store-sync FAILED (entry_failed)`` and the exception text stays one grep
+    away in ``<spool>/discarded.jsonl``. No new token: the vocabulary the
+    operator needs already exists.
+
+    ⛔ A pass that filed something is NOT a crash, however many entries failed —
+    partial progress is progress, and inflating it would make the line red on
+    every box with one bad entry (the fail-open direction is louder, not
+    stricter).
+    """
+    from tortoise.capture_spool import DISCARD_ENTRY_FAILED
+
+    receipt["spool"] = _summary_dict(summary_obj)
+    if summary_obj.filing_crashed:
+        receipt["spool"]["error"] = DISCARD_ENTRY_FAILED
+        receipt["ok"] = False
+
+
 def run_sweep(
     *,
     api_key: str | None = None,
@@ -297,7 +330,7 @@ def run_sweep(
                         only_session_id=only_session_id,
                         exclude_session_id=exclude_session_id,
                     )
-                    receipt["spool"] = _summary_dict(summary_obj)
+                    _record_spool_outcome(receipt, summary_obj)
             else:
                 summary_obj = flush_spool(
                     spool_dir(),
@@ -305,7 +338,7 @@ def run_sweep(
                     only_session_id=only_session_id,
                     exclude_session_id=exclude_session_id,
                 )
-                receipt["spool"] = _summary_dict(summary_obj)
+                _record_spool_outcome(receipt, summary_obj)
         except Exception as exc:  # a broken spool must not kill the log half
             receipt["spool"] = {"error": f"{type(exc).__name__}: {exc}"}
             receipt["ok"] = False
@@ -522,6 +555,12 @@ def _summary_dict(summary) -> dict[str, Any]:
         "held_by_backoff": getattr(summary, "held_by_backoff", 0),
         "terminal": getattr(summary, "terminal", 0),
         "discarded": len(getattr(summary, "discarded", []) or []),
+        # #15020 follow-up: how many POST EVENTS this pass attempted. The writer
+        # needs it to tell "nothing was due" (an entry inside its backoff) from
+        # "everything was tried and it went fine", because only the second may
+        # CLEAR a recorded failure — see `write_sweep_status`. Not a count anyone
+        # reads from the health line; it is a predicate input.
+        "attempted": getattr(summary, "attempted", 0),
         # #14350 (D1): this leg drains the WHOLE spool, so it takes the same claim
         # the SessionStart drain does — and when that drain is already running,
         # this leg files nothing. Without these two keys the receipt would say
@@ -597,14 +636,48 @@ def _events_failure_reason(events: Any) -> str | None:
 
 
 def _reason_token(errors: list[Any]) -> str | None:
-    """The first error, as a known-class TOKEN or as its raw text (sanitised later)."""
+    """The first ACTIONABLE error, as a known-class TOKEN or as its raw text.
+
+    Non-actionable refusals (``_NON_ACTIONABLE_REFUSALS``) are skipped here for
+    the same reason :func:`_withheld_token` skips them: they are PER-FILE and
+    reported already, so returning one would mask an actionable cause resolved
+    further down the chain. Measured: a healthy spool leg that had crashed, beside
+    one header-less session file, persisted ``reason: "no_header_id"`` — the
+    ``entry_failed`` verdict dropped from the only surface the operator reads.
+
+    ⛔ Skipped here is not DROPPED: :func:`_non_actionable_token` is consulted as
+    the LAST resort, after every actionable source, so a sweep whose only problem
+    is a benign per-file refusal still names it instead of falling through to the
+    generic "worker exited non-zero".
+    """
     if not errors:
         return None
-    text = str(errors[0])
-    for needle, token in _REASON_TOKENS:
-        if needle in text:
-            return token
-    return text
+    for error in errors:
+        text = str(error)
+        for needle, token in _REASON_TOKENS:
+            if needle in text:
+                if token in _NON_ACTIONABLE_REFUSALS:
+                    break            # keep looking at the next error
+                return token
+    first = str(errors[0])
+    if _non_actionable_token(errors) is not None:
+        return None
+    return first
+
+
+def _non_actionable_token(errors: list[Any]) -> str | None:
+    """A KNOWN-BENIGN per-file refusal in ``errors[]``, or ``None``.
+
+    The last resort in the reason chain: it may name the sweep's condition only
+    when nothing actionable was found, which is exactly what the pre-existing
+    behaviour reported for a lone ``no_header_id`` box.
+    """
+    for error in errors:
+        text = str(error)
+        for needle, token in _REASON_TOKENS:
+            if needle in text and token in _NON_ACTIONABLE_REFUSALS:
+                return token
+    return None
 
 
 def _status_tmp_path(target: Path) -> Path:
@@ -623,6 +696,20 @@ def _status_tmp_path(target: Path) -> Path:
     ``cursor.json``.
     """
     return target / f"sweep-status.json.tmp.{os.getpid()}"
+
+
+def _prior_record_is_failed(target: Path) -> bool:
+    """Whether the record already on disk says a sweep FAILED.
+
+    Best-effort by contract, like every writer in this module: an unreadable or
+    absent prior record is not a failure (and must never fail a sweep), so it
+    answers ``False`` — which leaves the ordinary write path to replace it.
+    """
+    try:
+        prior = json.loads((Path(target) / "sweep-status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(prior, dict) and prior.get("ok") is False
 
 
 def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
@@ -662,6 +749,14 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
         if not reason and receipt.get("ok") is False:
             spool = receipt.get("spool") or {}
             reason = spool.get("error") if isinstance(spool, dict) else None
+        # ⛔ BEFORE the events arm, not after it. The benign token must keep the
+        # precedence it already had over the events leg's NOT-DRAINED verdicts
+        # (`declined`, `no_credential` — normal states on a box without consent),
+        # or a header-less sweep that used to say `no_header_id` would start saying
+        # `declined`. The ONLY precedence this changes is the spool arm above it,
+        # which is the masking this exists to fix.
+        if not reason and receipt.get("ok") is False:
+            reason = _non_actionable_token(errors)
         if not reason and receipt.get("ok") is False:
             # #6388: the third leg, BEFORE the generic fallback — otherwise an
             # events-only failure is persisted as a worker crash it is not.
@@ -711,6 +806,34 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
             "shipped": log.get("shipped", 0),
             "at": time.time(),
         }
+        # ⛔ A PASS THAT ATTEMPTED NOTHING CANNOT CLEAR A RECORDED FAILURE.
+        #
+        # The crash verdict is armed by the pass that CRASHED, and the very next
+        # pass sees every entry inside its new backoff window — `attempted == 0`,
+        # nothing filed, nothing failed — and used to overwrite the record with
+        # `{ok: true, reason: null}`. So the failure survived at most one sweep
+        # interval and the line went back to silence. Measured before this guard:
+        # sweep #1 `reason: entry_failed`, sweep #2 `ok: true, reason: null`.
+        #
+        # Same rule `_record_capture_status` already applies to the spool's own
+        # record ("an empty spool must not erase a recorded refusal"), and the same
+        # shape `main` applies to `--dry-run`. It is SELF-HEALING, not sticky: the
+        # next pass that actually attempts and succeeds writes `ok` as usual, so a
+        # repaired box clears its own record — the record is only held while there
+        # is no evidence either way.
+        #
+        # Narrow on purpose: only when the spool half RAN and attempted nothing
+        # (`attempted` present means a real drain ran — the `declined` /
+        # `no_credential` / `dry_run` arms carry no such key, and `--no-spool`
+        # leaves `spool` None). A log-only cadence must keep being able to clear a
+        # standing failure; it is the spool's silence that proves nothing.
+        spool_half = receipt.get("spool")
+        if (bool(receipt.get("ok"))
+                and isinstance(spool_half, dict)
+                and "attempted" in spool_half
+                and not spool_half.get("attempted")
+                and _prior_record_is_failed(target)):
+            return
         tmp = _status_tmp_path(target)
         tmp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
         # `write_text` uses the umask (0644), while the extension writes the

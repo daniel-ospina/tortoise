@@ -663,6 +663,55 @@ class FlushSummary:
         """
         return [d for d in self.discarded if is_lost_discard(d)]
 
+    @property
+    def filing_crashed(self) -> bool:
+        """Every filing attempt in this pass raised an UNCLASSIFIED failure.
+
+        ``entry_failed`` is a DEFERRAL, not a loss (:attr:`lost`), so it must not
+        raise: one bad entry may not wedge the drain. But when it is the ONLY
+        thing that happened — attempts were made, nothing was filed, and every
+        attempt ended in ``entry_failed`` — the pass did not make progress, it
+        crashed on every entry it touched, and the cause is a WHOLE-PASS fact
+        (a missing dependency) that a per-entry backoff will retry forever. So it
+        is also a pass verdict, and the writer the backstop's health line reads
+        (``store_sync._record_spool_outcome``) takes it from here: without it a
+        crashed pass kept ``{ok: true}`` and the line carried NO ``store-sync
+        FAILED`` term at all. Measured on a box whose CLI resolution fell back to
+        a `python3` without the CLI's own dependencies: 3,993 attempts, 0 filed,
+        and a stored `ok: true`.
+
+        ``attempted`` counts EVENTS, not entries, and a CAPACITY yield retries the
+        SAME entry (`continue`, same index), so every yield adds one to
+        ``attempted`` without adding a filing attempt. Subtracting
+        ``capacity_yields`` is what makes the two comparable — without it a pass
+        that yielded on a 429 and THEN crashed reports `failures=1,
+        attempted=2` and the crash is missed (measured).
+
+        ⚠️ The ``filed > 0`` arm is DEFENCE IN DEPTH against the comparison AS
+        WRITTEN: a pass with any success cannot reach the failure comparison while
+        it is ``failures >= attempted - capacity_yields``, so removing that arm
+        alone reds no row (measured). It is the counterweight to a WIDENED
+        comparison (``failures > 0``) — the over-reporting change a future reader
+        is most likely to make — and that pair reds the partial-drain row in one
+        measurement. A partial drain is progress, never a crash verdict about the
+        box.
+
+        ⚠️ This is the RAISING case only. A transport outage does not raise —
+        `_session_post` turns every transport failure into a ``PostOutcome`` with
+        ``ok=False`` — so those entries land in ``deferred`` and this flag stays
+        false BY DESIGN; that verdict belongs to the outcome-classification path,
+        not here. And a pass can be both a crash and a LOSS (an unlinked
+        ``transcript_empty`` entry beside a raising one): this flag says nothing
+        about losses — ``lost`` is the axis to read for that.
+        """
+        if self.attempted <= 0 or self.filed > 0:
+            return False
+        failures = sum(1 for d in self.discarded
+                       if d.get("reason") == DISCARD_ENTRY_FAILED)
+        if failures <= 0:
+            return False
+        return failures >= self.attempted - self.capacity_yields
+
 
 # ── Paths ──────────────────────────────────────────────────────────────────
 

@@ -888,6 +888,239 @@ def test_the_spool_half_reports_no_credential_without_posting(monkeypatch, tmp_p
     assert receipt["ok"] is False, "a substrate that was NOT drained is not a success"
 
 
+def test_a_pass_that_CRASHED_on_every_entry_is_not_ok(monkeypatch, tmp_path):
+    """A drain that filed NOTHING because every attempt raised is a FAILED sweep.
+
+    Measured on a live box whose CLI resolution fell back to a `python3` without
+    the CLI's own dependencies: 3,993 attempts, 0 filed, every one recorded as
+    `entry_failed` with `ModuleNotFoundError("No module named
+    'prometheus_client'")`, and the persisted status read `{ok: true, reason:
+    null}` — so the health line said `capture: OK` over a drain that could not
+    file anything. That is the false PASS `write_sweep_status`'s own docstring
+    exists to prevent ("a worker that RAN AND FAILED is indistinguishable from
+    one that never ran"), and it is worse than the line it replaced: `FAILED
+    (cli_missing)` at least named a cause.
+
+    MUTATION THAT REDS THIS: delete the `summary_obj.filing_crashed` arm in
+    `_record_spool_outcome` (or make `FlushSummary.filing_crashed` return `False`
+    unconditionally — measured) → `ok` stays true and `reason` stays null.
+    """
+    from tortoise import store_sync
+    from tortoise.store_sync import run_sweep
+
+    def post(payload):
+        raise ModuleNotFoundError("No module named 'prometheus_client'")
+
+    monkeypatch.setenv("TORTOISE_CAPTURE", "1")
+    _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-crash", "sess-crash2"))
+    receipt = run_sweep(spool=True, post=post, node="/nonexistent/node")
+
+    assert receipt["spool"]["filed"] == 0
+    assert receipt["spool"]["discarded"] == 2, receipt["spool"]
+    # ⛔ NOT `receipt["ok"] is False` — this run's LOG half also fails
+    # (`node="/nonexistent/node"`), which sets `ok` on its own and would make the
+    # assertion pass without the fix. The discriminating fact is the SPOOL
+    # verdict: before the fix this key does not exist at all.
+    assert receipt["spool"]["error"] == "entry_failed", receipt["spool"]
+
+    # And the CALL's durable half carries it, because the extension discards
+    # `main`'s output: the status file is the ONLY thing the operator sees. The
+    # LOG half is set healthy here ON PURPOSE: `write_sweep_status` resolves its
+    # reason from the log leg FIRST, so `node="/nonexistent/node"` above would
+    # mask the spool verdict with `node_unavailable` and this assertion would
+    # never reach the arm it is pinning. Production's log half is healthy on the
+    # box this was measured on; the spool half was not.
+    cursor = tmp_path / "store-sync"
+    receipt["log"] = {"ok": True, "errors": [], "shipped": 0, "requests": 0}
+    store_sync.write_sweep_status(receipt, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False
+    assert status["reason"] == "entry_failed", status
+
+    # ⛔ Nothing was destroyed: `entry_failed` is a DEFERRAL. Both entries are
+    # still on the spool, so the next pass can file them.
+    spool = tmp_path / "spool" / "entries"
+    assert len(list(spool.glob("*.turns.jsonl"))) == 2
+
+
+def test_a_partial_drain_is_never_a_crash(monkeypatch, tmp_path):
+    """One crashed entry out of two, one filed: the sweep is a SUCCESS with a loss-free deferral.
+
+    The counterweight to the row above. `filing_crashed` must not fire on partial
+    progress — otherwise every box with a single bad entry reports a failed sweep
+    forever, and the status file becomes noise an operator learns to ignore. The
+    entry that failed is still deferred with a backoff and still on the spool.
+
+    MUTATION THAT REDS THIS (measured, and it takes TWO lines): drop the
+    `filed > 0` guard from `filing_crashed` AND widen the comparison to
+    `failures > 0`. Either alone survives — `failures >= attempted - capacity_yields`
+    already fails on a partial pass, and the guard alone stops the widened
+    comparison — so this row is the counterweight to the PAIR, which is what an
+    over-reporting fix would change. The `filed > 0` arm is therefore no longer
+    purely documentary once the comparison moves.
+    """
+    from tortoise.store_sync import run_sweep
+
+    def post(payload):
+        from tortoise.capture_spool import PostOutcome
+        if payload["session_id"] == "sess-okay":
+            return PostOutcome(ok=True, status=200, body={"session_id": "sess-okay"})
+        raise ModuleNotFoundError("No module named 'prometheus_client'")
+
+    monkeypatch.setenv("TORTOISE_CAPTURE", "1")
+    _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-okay", "sess-crash"))
+    receipt = run_sweep(spool=True, post=post, node="/nonexistent/node")
+
+    assert receipt["spool"]["filed"] == 1, receipt["spool"]
+    assert receipt["spool"]["discarded"] == 1, receipt["spool"]
+    # The spool verdict is what the arm controls, and the log half fails on its
+    # own here (`node="/nonexistent/node"`), so `receipt["ok"]` cannot speak for
+    # the spool half inside this fixture.
+    assert "error" not in receipt["spool"], receipt["spool"]
+
+
+def test_the_crash_verdict_reaches_ok_with_a_HEALTHY_log_half(monkeypatch, tmp_path):
+    """The whole fix depends on ONE line, and the rows above cannot see it.
+
+    `_record_spool_outcome`'s `receipt["ok"] = False` is what makes the persisted
+    reason reach `spool.error` at all (`write_sweep_status` consults that source
+    only when `ok` is already false). Every row above passes
+    `node="/nonexistent/node"`, so the LOG half fails and sets `ok` on its own —
+    delete the line and they all stay green (measured: 202 passed). That is a
+    vacuous-pin defect of exactly the kind this file's other rows call out.
+
+    So the log half is stubbed HEALTHY here, which is production's shape on the
+    box this was found on, and the assertion is on `ok` itself.
+
+    MUTATION THAT REDS THIS: delete `receipt["ok"] = False` from
+    `_record_spool_outcome` → this row fails, the ones above do not.
+    """
+    from tortoise import store_sync
+    from tortoise.store_sync import run_sweep
+
+    def post(payload):
+        raise ModuleNotFoundError("No module named 'prometheus_client'")
+
+    monkeypatch.setenv("TORTOISE_CAPTURE", "1")
+    monkeypatch.setattr(store_sync, "run_worker", lambda **kw: {
+        "ok": True, "errors": [], "files": [], "shipped": 0, "skipped": 0})
+    _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-crash",))
+    receipt = run_sweep(spool=True, post=post, node="/nonexistent/node")
+
+    assert receipt["log"]["ok"] is True, "the premise: the log half is healthy"
+    assert receipt["spool"]["error"] == "entry_failed", receipt["spool"]
+    assert receipt["ok"] is False, "a crashed spool leg over a healthy log leg is not a success"
+
+
+def test_a_CAPACITY_YIELD_does_not_hide_the_crash_that_followed_it(monkeypatch, tmp_path):
+    """`attempted` counts EVENTS, so a 429 yield inflates it above the failure count.
+
+    A capacity refusal does not fail the entry — the pass yields and retries the
+    SAME entry (`continue`, same index), and each yield increments `attempted`
+    without adding a filing attempt. So a pass that yielded once and THEN raised
+    reports `attempted=2, capacity_yields=1, failures=1`, and the un-adjusted
+    comparison (`failures >= attempted`) misses a crash that crashed on every
+    entry it actually tried (measured).
+
+    MUTATION THAT REDS THIS: drop `- self.capacity_yields` from
+    `FlushSummary.filing_crashed` → this row reports a healthy sweep.
+    """
+    from tortoise.capture_spool import PostOutcome
+    from tortoise.store_sync import run_sweep
+
+    calls: list[int] = []
+
+    def post(payload):
+        calls.append(1)
+        if len(calls) == 1:
+            return PostOutcome(ok=False, status=429,
+                               body={"code": "capture_capacity_saturated"})
+        raise ModuleNotFoundError("No module named 'prometheus_client'")
+
+    monkeypatch.setenv("TORTOISE_CAPTURE", "1")
+    _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-yield",))
+    receipt = run_sweep(spool=True, post=post, node="/nonexistent/node")
+
+    assert receipt["spool"]["filed"] == 0, receipt["spool"]
+    assert receipt["spool"]["error"] == "entry_failed", receipt["spool"]
+
+
+def test_the_pass_AFTER_a_crash_cannot_erase_it(tmp_path):
+    """The crash is armed by one pass and the NEXT one attempts nothing at all.
+
+    The crashed entry is now inside its backoff, so the following sweep reports
+    `attempted: 0, filed: 0, failed: 0` — and used to overwrite the record with
+    `{ok: true, reason: null}`, so `store-sync FAILED (entry_failed)` survived at
+    most one sweep interval (measured: sweep #1 REASON, sweep #2 `ok: true`).
+    Silence is not evidence of health: a pass that attempted NOTHING may not clear
+    a standing failure.
+
+    MUTATION THAT REDS THIS: delete the `attempted` guard before the write in
+    `write_sweep_status` → the second call overwrites the failure.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    failed = {"ok": False,
+              "log": {"ok": True, "errors": [], "shipped": 0},
+              "spool": {"filed": 0, "attempted": 3, "error": "entry_failed"}}
+    write_sweep_status(failed, cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["reason"] == "entry_failed"
+
+    # The next pass: the entry is on backoff, nothing is attempted, nothing is wrong.
+    quiet = {"ok": True,
+             "log": {"ok": True, "errors": [], "shipped": 0},
+             "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 1}}
+    write_sweep_status(quiet, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, "a pass that attempted nothing cleared a recorded failure"
+    assert status["reason"] == "entry_failed", status
+
+    # ...and a pass that DID attempt something and succeeded clears it, so a
+    # repaired box cannot inherit a permanent red.
+    healed = {"ok": True,
+              "log": {"ok": True, "errors": [], "shipped": 0},
+              "spool": {"filed": 1, "attempted": 1}}
+    write_sweep_status(healed, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is True, status
+    assert status["reason"] is None, status
+
+
+def test_a_benign_per_file_refusal_cannot_MASK_the_crash(tmp_path):
+    """`errors[0]` used to win over `spool.error` for a routine, unactionable refusal.
+
+    `no_header_id` is per-file and already counted; `_withheld_token` skips it
+    precisely so it cannot hide an actionable cause. `_reason_token` did not, so a
+    crashed spool leg on a normal box persisted `reason: "no_header_id"` and the
+    crash was dropped from the only surface the operator reads (measured).
+
+    ⛔ The benign token is not DROPPED, just demoted to LAST resort — the control
+    row below proves a box whose only problem is the header-less file still names it
+    rather than falling through to "worker exited non-zero".
+
+    MUTATION THAT REDS THIS: delete the `_NON_ACTIONABLE_REFUSALS` skip in
+    `_reason_token` → the reason becomes `no_header_id`.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    receipt = {"ok": False,
+               "log": {"ok": False, "shipped": 0, "withheld": None,
+                       "errors": ["/s/f.jsonl: no session header id — refused (never invented)"]},
+               "spool": {"filed": 0, "attempted": 2, "error": "entry_failed"}}
+    write_sweep_status(receipt, cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["reason"] == "entry_failed"
+
+    # Control: nothing actionable anywhere → the benign token is still reported.
+    cursor2 = tmp_path / "store-sync2"
+    only_benign = {"ok": False,
+                   "log": {"ok": False, "shipped": 0, "withheld": None,
+                           "errors": ["/s/f.jsonl: no session header id — refused (never invented)"]}}
+    write_sweep_status(only_benign, cursor2)
+    assert json.loads((cursor2 / "sweep-status.json").read_text())["reason"] == "no_header_id"
+
+
 def test_a_dry_run_drains_NO_spool_entry_and_stamps_NOTHING(monkeypatch, tmp_path):
     """`--dry-run` is "Plan only — POST nothing, move no cursor" (`--help`).
 

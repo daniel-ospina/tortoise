@@ -189,7 +189,8 @@ run", and the line read `capture: OK` over a backstop a rotated key, an exhauste
 quota or a 429/5xx outage had silently dead-ended. The turns were safe (the cursor
 did not move); the only user-visible surface was lying.
 
-So the verdict is composed from what the log half actually did:
+So the verdict is composed from what the log half actually did (the SPOOL half's
+own verdict is the section after this one):
 
 | Condition | `ok` | `withheld` token | Where it lands |
 |---|---|---|---|
@@ -211,6 +212,50 @@ still told. `--dry-run` writes **no** status (a plan is not an outcome, and
 overwriting a real failure with a plan was a bug once) and its exit code still
 follows the verdict — but a plan never POSTs, so it cannot observe a retained batch:
 its verdict covers only the structural failures (`worker_status`, `errors[]`).
+
+### The SPOOL half's verdict — a pass that FILED NOTHING is never `OK`
+
+The log half above is one of two substrates. The spool half carried the same lie
+from the other side: `_record_capture_status` marked a pass `ok` whenever it
+**attempted** anything (`summary.attempted > 0`), and `store_sync` flipped its own
+`ok` only on a missing credential or an exception escaping `flush_spool`. So a
+pass in which EVERY attempt raised an unclassified failure — and nothing was filed
+— stored `{ok: true, reason: null}` and the health line carried no `store-sync
+FAILED` term at all.
+
+Measured on a box whose CLI resolution fell back to a `python3` without the CLI's
+own dependencies (`ModuleNotFoundError: No module named 'prometheus_client'`):
+
+| | |
+|---|---|
+| attempts | 3,993 |
+| filed | 0 |
+| ledger | `discarded.jsonl` 1.23 MB, every record `entry_failed` |
+| stored status | `{ok: true, reason: null}` |
+
+| Condition | `ok` | `reason` | Where it lands |
+|---|---|---|---|
+| every attempt raised, nothing filed (`FlushSummary.filing_crashed`) | `false` | `entry_failed` | `capture: DRAINING (n queued), store-sync FAILED (entry_failed)` |
+| a pass that ATTEMPTED NOTHING over a recorded failure | holds the prior record | prior | the failure is not erased by silence |
+| a benign per-file refusal beside an actionable one | `false` | the ACTIONABLE one | `no_header_id` cannot mask a crash |
+
+The rule is `attempted > 0`, `filed == 0`, and the `entry_failed` ledger count at
+least the attempt count **less `capacity_yields`** (a capacity refusal retries the
+SAME entry and adds an attempt without adding a filing attempt, so a 429 yield
+before a crash would otherwise hide it). `entry_failed` is a DEFERRAL — the entry
+stays on the spool with a backoff (`FlushSummary.lost` excludes it) — so this
+verdict never implies data loss and never blocks a retry; it only stops the
+*report*. Two corollaries the code states in situ:
+
+* a pass that **attempted nothing** may not CLEAR a recorded failure (the next
+  sweep after a crash sees only entries inside their backoff, and used to
+  overwrite the verdict with `ok: true`). Self-healing, not sticky: the next pass
+  that attempts and succeeds writes `ok` again.
+* a **transport outage does not raise** — `_session_post` converts every transport
+  failure into a `PostOutcome` with `ok=false` — so those entries land in
+  `deferred` and this verdict does not fire for them. That case has its own
+  verdict on the log half (see the table above); it is named here so the spool
+  rule is not read as covering it.
 
 **One refusal is deliberately NOT a failure, and the skip is PER FILE.**
 `window_shrunk` refuses ONE dead file by design (shipping the shorter window would
