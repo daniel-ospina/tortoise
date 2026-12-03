@@ -113,6 +113,7 @@ abandoned worker can touch (a per-call SDK closed in a `finally`).
 
 **Class:** code
 **Risk surface** — what this change can break, each with the check that would catch it:
+
 - R1 A worker still running after the caller returns (dangling thread / use-after-close on the graph) → **the handle is NOT process-lifetime, and this contract says so**: the hosted search route builds a FRESH SDK per call (`hosted_api.py:17362` `_data_sdk_offloaded(org, attach_projection=True)`) and closes it in a `finally` (`:17414` `sdk.close()` → `self._proj.close()`), so an abandoned worker's remaining round trip CAN be cut short by the caller's own teardown. That is INERT: its rows are discarded either way (this path exists because the read declined them), a failed query there cannot reach the caller's result, and its outcome is RETRIEVED by `search_engine._discard_abandoned_leg_outcome` — **defensive, not load-bearing**: on CPython ≥3.12 a `concurrent.futures` future has no `__del__`, the stdlib has no "never retrieved" path (that one is asyncio's) and `Future.exception()` clears no traceback, so the callback exists only to make an abandoned leg OBSERVABLE (a debug line); it is pinned so it cannot rot. Caught by `test_the_censored_read_does_not_wait_out_a_straggler`, which also pins that the released worker's thread EXITS — abandoning the join must not become a leak.
 - R2 A leg that finished by the rescan is wrongly discarded → `test_post_deadline_rescan_collects_a_late_leg` (unchanged, green; the trace merge happens inside the block, before the shutdown).
 - R3 The join decision drifts in EITHER direction → two boolean pins on `ThreadPoolExecutor.shutdown(wait=…)`: `test_the_censored_read_does_not_wait_out_a_straggler` requires `wait=False` for a read that abandoned a leg, and `test_a_read_that_abandoned_nothing_still_joins_its_workers` requires `wait=True` for one that abandoned nothing. Mutation-verified in both directions.
@@ -121,6 +122,7 @@ abandoned worker can touch (a per-call SDK closed in a `finally`).
 - R5 The `leg_trace` verdict changes → the new pin asserts the abandoned leg is still recorded `reason="timeout"` (not absent) and its rows are still absent from the fused result.
 
 **Out of scope — must NOT be raised** (note, file, do not chase):
+
 - the store-side queue (`/v1/points?limit=1` = 6.27 s; capture saturation) — a separate, larger cause, reported on the issue with evidence, not fixed here
 - `VECTOR_LEG_BUDGET_MS` and any budget arithmetic (`#11691`)
 - the embedder's thread pin / coalescing (`#10296`) and any capture concurrency decision

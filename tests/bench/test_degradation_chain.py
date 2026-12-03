@@ -36,7 +36,11 @@ import time
 
 import pytest
 
-from tortoise.search_engine import degradation_chain, reset_circuit_breakers
+from tortoise.search_engine import (
+    BELOW_RELEVANCE_FLOOR,
+    degradation_chain,
+    reset_circuit_breakers,
+)
 
 pytestmark = pytest.mark.bench
 
@@ -490,10 +494,18 @@ def test_a_leg_the_collector_never_saw_is_sealed_not_absent(monkeypatch):
     RED if the sealing is removed: the vector leg then contributes no
     ``timeout`` entry, so ``lost_leg_owners`` has no evidence it never answered.
 
-    ⚠️ ``floored_legs`` is UNCHANGED either way, and is asserted below only to
-    record that: a leg sealed as ``timeout`` is absent from it exactly as an
-    unsealed one is, and the search surface takes the #4028 TF-IDF fallback for
-    both. This pin is about the TRACE, not about that channel.
+    ⚠️ ``floored_legs`` is the OTHER half of the same rule, and it is a REAL pin
+    (review round 4, P3 — this assertion used to be dead weight: no mutation of
+    this diff could redden it). The gated leg records a
+    ``BELOW_RELEVANCE_FLOOR`` verdict in its PRIVATE trace BEFORE it blocks, so
+    the floor loop would report ``vector`` as FLOORED if it did not skip a leg
+    the collector already discarded as ``timed_out``. The assertion below is RED
+    when that skip is removed.
+
+    It does NOT claim the seal keeps the search surface off the #4028 TF-IDF
+    fallback: a sealed leg is absent from ``floored_legs`` exactly like an
+    unsealed one, and both take the fallback. Keeping the two channels apart is
+    the TRACE's job, asserted above.
     """
     release = threading.Event()
     started = threading.Event()
@@ -502,6 +514,15 @@ def test_a_leg_the_collector_never_saw_is_sealed_not_absent(monkeypatch):
                      is_embedded=True, entity_type="point",
                      vector_index_api=None, excluded_statuses=None,
                      leg_trace=None, **kwargs):
+        # Record a FLOOR verdict in the leg's PRIVATE trace and THEN block, so
+        # ``private["vector"]`` already says "floored" when the read's floor
+        # loop runs. That is what makes the ``floored_legs`` assertion below a
+        # pin rather than dead weight: with the ``timed_out`` skip removed, the
+        # loop reads this entry and reports the leg floored.
+        assert leg_trace is not None, (
+            "the read is not tracing private leg entries — harness fault")
+        leg_trace.append({"leg": "vector", "ran": True, "degraded": False,
+                          "reason": BELOW_RELEVANCE_FLOOR, "count": 0})
         started.set()
         assert release.wait(timeout=_GATE_GUARD_S), (
             "the vector gate was never opened — the harness is at fault")
@@ -533,8 +554,9 @@ def test_a_leg_the_collector_never_saw_is_sealed_not_absent(monkeypatch):
         # The leg the collector never saw finished is SEALED as a timeout, not
         # absent — that is #8450's rule holding on the second arm.
         assert [e["leg"] for e in trace if e.get("reason") == "timeout"] == ["vector"], trace
-        # …while floored_legs is unchanged by the seal (see the docstring):
-        # recorded here, not relied on, so nobody mistakes this for a #4028 fix.
+        # …and a leg the collector DISCARDED as ``timed_out`` is not a floor
+        # verdict, however its private trace reads: RED when the floor loop's
+        # ``timed_out`` skip is removed (see the docstring).
         assert "vector" not in floored, floored
         # The leg that HAD finished is still collected.
         assert "structural" in results, results
