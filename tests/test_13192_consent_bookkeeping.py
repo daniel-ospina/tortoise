@@ -97,6 +97,49 @@ def _script() -> str:
     raise AssertionError(f"no run step starting with {STEP_PREFIX!r}")
 
 
+#: EVERY legal bash function-definition opener, as ONE alternation. The `kw` arm needs the
+#: `function` keyword, the `bare` arm needs a `()` pair — so a `do {`-shaped line is still not
+#: read as a definition.
+_FN_DEF_RE = (r"(?m)^[ \t]*(?:function[ \t]+(?P<kw>[A-Za-z_][A-Za-z0-9_]*)"
+              r"[ \t]*(?:\([ \t]*\))?[ \t]*\{"
+              r"|(?P<bare>[A-Za-z_][A-Za-z0-9_]*)[ \t]*\([ \t]*\)[ \t]*\{)")
+
+
+def _fn_opener(name: str) -> re.Pattern[str]:
+    """A regex matching ANY of bash's legal `name` function-definition spellings.
+
+    ⛔ ONE IMPLEMENTATION, ALL FOUR SPELLINGS (#15022 review cycle 13, P1 — MEASURED).
+    Bash accepts `name() {`, `name () {`, `name(){`, `function name {` and
+    `function name() {`; a literal `startswith(f"{name}() {{")` recognises ONE. MEASURED:
+    respelling the real definition as `resolve_ledger () {` or `resolve_ledger(){` — both
+    `bash -n` clean and behaviourally identical — red FIVE pins with "the step defines no
+    `resolve_ledger() {` shell function". That is a false BLOCK on a semantics-free edit,
+    the direction this file names as unacceptable, and it is the same class the pin closes
+    for `}  # comment`, `fi  # comment` and a re-indented arm.
+    """
+    return re.compile(
+        rf"(?:function\s+)?{re.escape(name)}\s*(?:\(\s*\))?\s*\{{")
+
+
+def _fn_definitions(text: str):
+    """Yield `(name, match)` for every bash function definition, in ANY legal spelling.
+
+    ⛔ THE SPELLING SET IS SINGLE-SOURCED (#15022 review cycle 13, P1 — MEASURED). Two
+    other `re.finditer(r"^name() {")` enumerations existed besides `_fn_opener` and carried
+    the same hole, with two different severities:
+
+    * the definition-span exclusion skipped the `function …` spellings, so the helper's own
+      body call counted as an entry point — a false BLOCK;
+    * the RESOLVER-NAME tracker skipped them too, so a call to such a helper from outside
+      the green arm went unreported — a false PASS, the fail-open direction.
+
+    Yielding from one enumerator makes a future spelling fix impossible to land in one site
+    and miss another.
+    """
+    for m in re.finditer(_FN_DEF_RE, text):
+        yield (m.group("kw") or m.group("bare")), m
+
+
 def _bash_fn_char_span(text: str, name: str) -> tuple[int, int]:
     """The [start, end) CHARACTER span of a `name() { … }` function in the step text.
 
@@ -147,9 +190,11 @@ def _bash_fn_char_span(text: str, name: str) -> tuple[int, int]:
         offsets.append(_acc)
         _acc += len(_ln)
     start = next((offsets[i] for i, ln in enumerate(lines_kept)
-                  if ln.strip().startswith(f"{name}() {{")), None)
+                  if _fn_opener(name).match(ln.strip())), None)
     assert start is not None, (
-        f"the step defines no `{name}() {{` shell function — the span this helper derives "
+        f"the step defines no `{name}()` shell function in ANY of bash's legal spellings "
+        f"(`{name}() {{`, `{name} () {{`, `{name}(){{`, `function {name} {{`, "
+        f"`function {name}() {{`) — the span this helper derives "
         "is unreadable, so no verdict resting on it is evidence")
     depth, i = 0, text.index("{", start)
     while i < len(text):
@@ -234,7 +279,9 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
     cannot observe can move it (#15022 review cycle 12, P1). A shape this cannot read raises
     an ASSERTION naming what it measured, never a bare `StopIteration`. The previous
     indentation-derived rule is the defect this replaces: it silently widened over the red
-    reading on a dead re-indent of the guard line alone.
+    reading on a dead re-indent of the guard line alone. `if`/`fi` are counted as KEYWORDS
+    anywhere on a line (after blanking `#` comments and quoted strings), so bash's one-line
+    `if …; then …; fi` counts as a balanced pair.
 
     """
     starts = [i for i, ln in enumerate(lines)
@@ -254,6 +301,18 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
     # read here: the arm ends at the `fi` that closes the guard's own `if`, whatever the
     # indentation of either line. Only `if`/`fi` are counted (a nested `case`/`for` block does
     # not close an `if`), at line start and outside comments — the only shape this step uses.
+    # ⛔ KEYWORDS ARE COUNTED PER LINE, NOT PER LINE-START (#15022 review cycle 13, P1 —
+    # MEASURED). Counting `if`/`fi` only when they BEGIN a line cannot read bash's ordinary
+    # one-line form: `if [ -n "${VERDICT:-}" ]; then echo tick; fi` inside the arm increments
+    # the depth and never decrements it — the `fi` is mid-line — so `end` stayed None and TWO
+    # pins red with "the green arm's … has no closing `fi` at its own nesting depth". MEASURED
+    # on that insertion, with `bash -n` on the extracted step returning 0, and the pre-fix
+    # INDENT rule read the arm as unmoved: a false BLOCK, and a REGRESSION this diff
+    # introduced (origin/main tolerated the edit). The offset that a dangling `if` leaves is
+    # also what would WIDEN the arm over the red reading in another artifact, which is the
+    # #2140 false PASS the depth rule exists to prevent — so the counting has to be exact in
+    # both directions, not merely loud. A `#` comment is stripped first: a commented `fi`
+    # closes nothing.
     depth = 0
     end = None
     for j in range(start + 1, len(lines)):
@@ -283,7 +342,10 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
             if depth == 0:
                 end = j
                 break
-            depth -= 1
+            else:
+                depth -= 1
+        if end is not None:
+            break
     assert end is not None, (
         f"the green arm's `{_GREEN_ARM_GUARD}` at line {start + 1} has no closing `fi` at "
         f"its own nesting depth (depth was {depth} at the end of the step) — the block this "
@@ -435,12 +497,38 @@ def _hardcoded_span_calls(source: str) -> list[tuple[int, str]]:
     """
     import ast as _ast
 
+    def _const_str(node) -> str | None:
+        """The constant string an AST node evaluates to, or None when not constant."""
+        if isinstance(node, _ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, _ast.BinOp) and isinstance(node.op, _ast.Add):
+            left, right = _const_str(node.left), _const_str(node.right)
+            if left is None or right is None:
+                return None
+            return left + right
+        return None
+
     calls: list[tuple[int, str]] = []
     for fn in _ast.walk(_ast.parse(source)):
-        if not isinstance(fn, _ast.FunctionDef) or not fn.name.startswith("test_"):
+        # ⛔ EVERY FUNCTION, NOT ONLY THE `test_*` ONES (#15022 review cycle 13, P2 —
+        # MEASURED). The receiver rule visited only `test_*`, so lifting the legacy span into
+        # a module helper — the natural refactor — hid it completely: a module-level
+        # `def _legacy_span(text): … text.index("\n  }\n") …` called from an arm gave
+        # `41 passed`. `_is_step_expr` deliberately does not follow the step text through a
+        # helper's PARAMETER, so the argument check below is what catches it.
+        if not isinstance(fn, _ast.FunctionDef):
             continue
         if fn.name == "test_the_red_arm_scan_is_graded_on_crafted_inputs":
             continue
+        # Constant strings bound in this scope, so a needle held in a local
+        # (`_needle = "\n  }\n"`) is graded too, not only an inline literal.
+        const_strs: dict[str, str] = {}
+        for node in _ast.walk(fn):
+            if (isinstance(node, _ast.Assign) and len(node.targets) == 1
+                    and isinstance(node.targets[0], _ast.Name)):
+                value = _const_str(node.value)
+                if value is not None:
+                    const_strs[node.targets[0].id] = value
         # Names that hold the STEP TEXT. `_script` is seeded so a direct call's
         # projections (`_script().splitlines()`) are derivations too.
         step_names = {"script", "reindented", "_script"}
@@ -479,12 +567,36 @@ def _hardcoded_span_calls(source: str) -> list[tuple[int, str]]:
                         step_names.add(t.id)
                         changed = True
         for node in _ast.walk(fn):
-            if not (isinstance(node, _ast.Call)
-                    and isinstance(node.func, _ast.Attribute)
-                    and node.func.attr in {"index", "find", "rindex", "rfind"}):
+            if not isinstance(node, _ast.Call):
                 continue
-            if _is_step_expr(node.func.value):
-                calls.append((node.lineno, node.func.attr))
+            _attr = node.func.attr if isinstance(node.func, _ast.Attribute) else None
+            # HAZARD A — a span search on a receiver that still CARRIES the step text.
+            if _attr in {"index", "find", "rindex", "rfind"} and _is_step_expr(
+                    node.func.value):
+                calls.append((node.lineno, _attr))
+                continue
+            # ⛔ HAZARD B IS CALLEE-BLIND (#15022 review cycle 13, P2 — MEASURED). Requiring an
+            # ATTRIBUTE callee let an aliased bound method through untouched:
+            # `idx = script.index; a = idx("resolve_ledger() {"); … idx("\n  }\n")` gave
+            # `41 passed`. A hard-coded newline-plus-brace literal is the hazard whatever it is
+            # passed to, so it is graded on the ARGUMENT for ANY call. The legitimate
+            # `text.index("{")` / `text.find("\n")` helpers carry only ONE of the two
+            # properties, so they are not accused.
+            # ⛔ SECOND, RECEIVER-BLIND ROUTE TO THE SAME HAZARD (#15022 review cycle 13,
+            # P2 — MEASURED). The hazard is a needle that hard-codes a NEWLINE-plus-BRACE
+            # span, and that is visible in the ARGUMENT without knowing anything about the
+            # receiver — which is what catches a helper's parameter, an aliased bound method
+            # (`idx = script.index; idx("\n  }")`) and a needle held in a variable. The
+            # legitimate `text.index("{")` / `text.find("\n")` helpers carry only ONE of
+            # the two properties, so they are not accused.
+            _arg = node.args[0] if node.args else None
+            _needle = (const_strs.get(_arg.id) if isinstance(_arg, _ast.Name)
+                       else _const_str(_arg))
+            if (_needle is not None and "\n" in _needle
+                    and ("{" in _needle or "}" in _needle)):
+                _label = _attr or (node.func.id
+                                   if isinstance(node.func, _ast.Name) else "<call>")
+                calls.append((node.lineno, _label))
     return calls
 
 
@@ -526,9 +638,7 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
     # message states ("a shell function resolves nothing until it is CALLED") is general, so
     # the exclusion is too.
     def_spans: list[tuple[int, int, bool]] = []
-    for _m in re.finditer(r"(?m)^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(\s*\)[ \t]*\{",
-                          step_text):
-        _name = _m.group(1)
+    for _name, _m in _fn_definitions(step_text):
         # An unrelated helper spelled `name () {` / `name()  {` must not red this pin with
         # "the step defines no `name() {`" — the scan does not care about that function, so
         # a spelling it cannot span-read is SKIPPED rather than raised (#15022 review
@@ -558,17 +668,36 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
     # implemented: a name whose body resolves the ledger is tracked, and any line outside the
     # arm that INVOKES it is an entry point.
     _norm_lines = [(i, " ".join(t.split())) for i, t in _step_logical_lines(lines)]
-    resolver_names: set[str] = set()
-    for _m in re.finditer(r"(?m)^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(\s*\)[ \t]*\{",
-                          step_text):
-        _name = _m.group(1)
+    def _calls_any(norm: str, names: set[str]) -> bool:
+        return any(re.search(rf"(?<![\w.-]){re.escape(nm)}(?![\w-])", norm)
+                   for nm in names)
+
+    _defs: list[tuple[str, list[tuple[int, str]]]] = []
+    for _name, _m in _fn_definitions(step_text):
         _first_line = step_text.count("\n", 0, _m.start())
         _span = next(((f, l_) for f, l_, _i in def_spans if f == _first_line), None)
         if _span is None:
             continue
         _f, _l = _span
-        if any(_is_ledger_resolve(t) for i, t in _norm_lines if _f <= i <= _l):
-            resolver_names.add(_name)
+        _defs.append((_name, [(i, t) for i, t in _norm_lines if _f <= i <= _l]))
+
+    resolver_names: set[str] = set()
+    # ⛔ THE TRACKING IS TRANSITIVE, NOT DEPTH-1 (#15022 review cycle 14, P2 — MEASURED).
+    # A body that only CALLS another resolver is itself a resolver to bash: with
+    # `inner(){ …resolve…; }` and `outer(){ inner "$1"; }`, calling `outer` outside the arm
+    # resolved the ledger while this scan read GREEN — the fail-open direction. The closure
+    # therefore runs to a FIXPOINT: a def is a resolver if its body resolves the ledger OR
+    # calls a name already known to. A one-pass build missed depth 2 and deeper.
+    _changed = True
+    while _changed:
+        _changed = False
+        for _name, _body in _defs:
+            if _name in resolver_names:
+                continue
+            if (any(_is_ledger_resolve(t) for _i, t in _body)
+                    or any(_calls_any(t, resolver_names) for _i, t in _body)):
+                resolver_names.add(_name)
+                _changed = True
     calls: list[tuple[int, str]] = []
     for i, text in _step_logical_lines(lines):
         norm = " ".join(text.split())
@@ -600,8 +729,28 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         if any(f <= i < l_ or (i == l_ and inert) for f, l_, inert in def_spans):
             continue
         calls.append((i, norm))
-    inside = [i for i, _ in calls if guard_start < i < guard_end]
-    outside = [(i, t) for i, t in calls if not guard_start < i < guard_end]
+    # ⛔ THE GUARD LINE IS THE ARM'S OWN OPENING, AND ONLY ITS `then` TAIL IS GATED
+    # (#15022 review cycle 13, P3 — MEASURED). The strict open interval reported a resolve
+    # written on the guard line after its `then` as "reachable from a RED reading", by a
+    # message that contradicted itself — it named the same line as the block's start. Such a
+    # call runs ONLY when `RC == 0`, so it is inside the arm. A resolve BEFORE the `then`
+    # (`if resolve_ledger …; then`) runs unconditionally and stays OUTSIDE: that is the
+    # fail-open direction, which is why this is not simply `guard_start <= i`. The `fi` line
+    # stays excluded — a resolve after `fi` on that line is genuinely outside the block.
+    def _inside(i: int, text: str) -> bool:
+        if guard_start < i < guard_end:
+            return True
+        if i != guard_start:
+            return False
+        _head, _sep, _tail = text.partition("then")
+        if not _sep:
+            return False
+        # The resolve must be ENTIRELY after the `then`; a resolve in the condition runs
+        # unconditionally, so it stays OUTSIDE (fail-closed on a line carrying both).
+        return _is_ledger_resolve(_tail) and not _is_ledger_resolve(_head)
+
+    inside = [i for i, t in calls if _inside(i, t)]
+    outside = [(i, t) for i, t in calls if not _inside(i, t)]
     return inside, outside
 
 
@@ -2953,9 +3102,19 @@ class TestARedReadingStillFailsLoudly:
 
         So the derivation is graded HERE, on crafted copies of the real step — the same
         remedy `test_the_normalisation_reaches_what_it_claims_to_close` applies to
-        `_plain()`. Each crafted input reds the PRE-FIX derivation and greens the shipped
-        one; the per-row notes mark where the PRE-FIX expression IS evaluated in-row, so
-        the discrimination is demonstrated rather than asserted.
+        `_plain()`.
+
+        ⛔ NOT EVERY ROW IS A DISCRIMINATION ROW, AND SAYING WHICH IS IS PART OF THE GRADE
+        (#15022 review cycle 13, P3 — MEASURED). This docstring used to say "each crafted
+        input reds the PRE-FIX derivation and greens the shipped one". Several rows evaluate
+        no pre-fix expression at all and grade a DIFFERENT property instead — that the
+        shipped derivation SEES the hazard (non-vacuity, so the pin cannot pass on a step
+        that resolves the ledger nowhere) or that a semantics-free edit does not move a
+        derived span. A legacy evaluation would not strengthen those, and claiming one is a
+        claim with nothing behind it — the class this file's round-28/29 P2s name. The
+        per-row notes mark which is which; only the rows carrying an explicitly evaluated
+        legacy expression (or a `does not fool the PRE-FIX …` guard) demonstrate
+        discrimination.
         """
         script = _script()
         lines = script.splitlines()
@@ -3051,7 +3210,11 @@ class TestARedReadingStillFailsLoudly:
 
         fn = _resolve_ledger_fn_text(reindented)
         span_end = reindented.index(fn) + len(fn)
-        assert fn.lstrip().startswith("resolve_ledger() {"), (
+        # ⛔ THE PROPERTY, NOT THE SPELLING (#15022 review cycle 13, P1 — MEASURED). A literal
+        # `startswith("resolve_ledger() {")` red a semantics-free respelling here even after
+        # the span walker learned all four forms, so this row re-introduced the false BLOCK
+        # one level up.
+        assert _fn_opener("resolve_ledger").match(fn.lstrip().splitlines()[0].strip()), (
             f"the re-indent moved the derived span off the definition: {fn[:60]!r}")
         closing = fn.rstrip("\n").splitlines()[-1]
         assert closing.strip().startswith("}"), (
@@ -3068,8 +3231,15 @@ class TestARedReadingStillFailsLoudly:
         # …and the PRE-FIX spelling cannot land on that span: the hard-coded two-space
         # closing brace needs a `}` at TWO spaces, which the re-indented arm no longer has.
         # Evaluate it, don't assume.
-        legacy_start = reindented.index("resolve_ledger() {")
-        legacy_end = reindented.find("\n  }\n", legacy_start)
+        # ⛔ THE PRE-FIX DERIVATION IS ITSELF SPELLING-BOUND (#15022 review cycle 13, P1 —
+        # MEASURED). It anchors on the literal `name() {`, so on a workflow spelled
+        # `function name {` it raised `ValueError` instead of landing elsewhere — and a
+        # derivation that cannot even find the definition certainly does not land on the
+        # shipped span. Both outcomes satisfy this row; only "it lands on the SAME span"
+        # fails it, so the row grades a property rather than the spelling.
+        legacy_start = reindented.find("resolve_ledger() {")
+        legacy_end = (reindented.find("\n  }\n", legacy_start)
+                      if legacy_start != -1 else -1)
         if legacy_end != -1:
             legacy_end += len("\n  }\n")
         assert legacy_end == -1 or legacy_end != span_end, (
@@ -3168,7 +3338,7 @@ class TestARedReadingStillFailsLoudly:
             """The PRE-FIX indentation rule, evaluated in-row so each input PROVES it
             discriminates rather than asserting that it does. None = unreadable."""
             head = next((i for i, ln in enumerate(ls)
-                         if ln.strip().startswith("resolve_ledger() {")), None)
+                         if _fn_opener("resolve_ledger").match(ln.strip())), None)
             if head is None:
                 return None
             ind = len(ls[head]) - len(ls[head].lstrip())
