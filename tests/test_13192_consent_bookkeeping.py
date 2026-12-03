@@ -1840,9 +1840,23 @@ def _pass_through(stage: str) -> bool:
 #: A stage that CONSUMES its input and prints none of it. Falling back to an earlier stage's
 #: word for one of these puts a word in verb position that bash never passes — which is exactly
 #: how round 19 hid a later live `echo resolve` (`$(printf %s hi | grep -q .; echo resolve)`).
-#: Every OTHER unmodelled tail is treated as FORWARDING, because `tee`, `head`, `sed`, `awk`,
-#: `tr`, `sort`, `uniq`, `cut`, `expand` and a pattern `grep` all emit something derived from
-#: what they read — see `_first_word_of`.
+#: Every OTHER unmodelled tail is assumed to FORWARD. ⛔ THAT IS AN ASSUMPTION, NOT A FACT, and
+#: the first cut of this comment stated it as one (#15023 review round 23, P1/A — MEASURED): a
+#: pattern `grep` that matches NOTHING, `sed 1d`, `head -0`, `tail -n +N` and `awk '{exit}'`
+#: all emit nothing, so the fallback to an earlier stage's word puts a word in verb position
+#: bash never passes — and a live `echo resolve` behind them goes unseen:
+#:
+#:     $(echo hi | sed 1d; echo resolve)        pin GREEN · bash $1 = resolve
+#:     $(echo hi | grep resolve; echo resolve)  pin GREEN · bash $1 = resolve
+#:     $(echo hi | head -0; echo resolve)       pin GREEN · bash $1 = resolve
+#:     $(echo hi | awk '{exit}'; echo resolve)  pin GREEN · bash $1 = resolve
+#:     $(echo hi | tail -n +99; echo resolve)   pin GREEN · bash $1 = resolve
+#:
+#: `sed 1d` and `tail -n +N` are ordinary idioms. Telling a filter that FORWARDS from one that
+#: emits nothing needs data flow — whether the filter MATCHED — which is the scope increase this
+#: file declines elsewhere. So the class is DECLARED at that measured width in
+#: `_expand_bindings`' residual list rather than claimed closed, and the fail-closed direction
+#: still holds for the enumerated consumers.
 _DISCARDING_STAGES = frozenset({"true", ":", "logger"})
 
 
@@ -1916,7 +1930,9 @@ def _first_word_of(body: str, env: dict[str, str] | None = None) -> str | None:
         _d = len(_stages) - 1
         while _d > 0 and _pass_through(_stages[_d]):
             _d -= 1
-        # ⛔ A TAIL THAT PRINTS NOTHING STOPS THE STATEMENT; ANY OTHER UNMODELLED TAIL FORWARDS
+        # ⛔ A KNOWN DISCARD STOPS THE STATEMENT; ANY OTHER UNMODELLED TAIL IS ASSUMED TO
+        # FORWARD (#15023 review round 23 — the assumption is DECLARED, not proven: see
+        # `_DISCARDING_STAGES`).
         # (#15023 review round 21, P1/A — MEASURED). The round-20 walk abandoned the statement
         # whenever the deciding stage produced no modelled word, so a FORWARDING filter hid the
         # verb: `$(echo resolve | tee)`, `| tee /dev/null`, `| head -1`, `| grep resolve`,
@@ -2300,8 +2316,11 @@ decides whether a backslash is decoded, this lexical reader does not model it �
 
     ⛔ THE OVER-BLOCKS THIS CREATES ARE DELIBERATE AND LISTED (#15023 review, P3 —
     RE-MEASURED at this head, because the list itself went stale and two earlier cuts
-    disagreed on its LENGTH). FOURTEEN channels, each MEASURED RED while bash resolves nothing
-    on that line:
+    disagreed on its LENGTH FOUR TIMES, so ⛔ NO NUMBER IS WRITTEN HERE ANY MORE. The entries
+    below are the authority and each one is MEASURED RED while bash resolves nothing on that
+    line; a prose total is a claim that nothing can red and it has been wrong every time it was
+    written (EIGHT → NINE → TEN → ELEVEN → TWELVE → FOURTEEN, each time beside a list of a
+    different length). `grep -c` on the list is the only honest way to count it:
 
         verb_probe=resolve; … \\$verb_probe …            # an ESCAPED reference is literal
         verb_probe=resolve; … "$verb_probe"             # … after an `unset verb_probe`
@@ -2401,7 +2420,7 @@ decides whether a backslash is decoded, this lexical reader does not model it �
                                                        # MEASURED (#15023 review round 22,
                                                        # P3/B)
 
-    The count moved EIGHT → ELEVEN → TWELVE → FOURTEEN as channels were added (the double-quoted
+    Channels were added one review round at a time (the double-quoted
     `$'…'` one, the single-quoted verb one, the quoted-binding-value one, and the `echo`-arm one
     that round 14 re-measured and had to reclassify), and it had moved NINE → EIGHT earlier,
     when a
@@ -2410,7 +2429,7 @@ decides whether a backslash is decoded, this lexical reader does not model it �
     ⛔ THE `echo`-ARM ENTRY COUNTS, AND ITS OWN HEADER SAID IT DID NOT (#15023 review round
     15, P3 — MEASURED). It satisfies the list's admission test — RED while bash resolves
     nothing on that line, because `set -u` ABORTS the substitution — so it is a channel like
-    the other thirteen, and the header above now says so. A list whose disputed item is
+    the others, and the header above no longer states a total. A list whose disputed item is
     classified two ways in two adjacent sentences is how this list's length went stale three
     times.
     Every move is recorded rather than re-counted silently: the list is the authority, and
@@ -2422,7 +2441,7 @@ decides whether a backslash is decoded, this lexical reader does not model it �
     line. They are added above rather than declared away, because "the list is the authority"
     is only true while the list is complete.
 
-    All fourteen are category B and all are accepted rather than left unstated — the
+    Every one is category B and all are accepted rather than left unstated — the
     alternative is full quote-state tracking, and a false BLOCK costs a re-read while a
     false PASS ships a monitor that closes its own alert.
     """
@@ -2543,8 +2562,21 @@ def _is_ledger_resolve(norm: str, env: dict[str, str] | None = None) -> bool:
 
         read -r v <<< resolve    ·  printf -v v resolve  ·  arrays (`a=(resolve)`, `${a[0]}`)
         set -- resolve; … "$1"   ·  `for v in resolve` loop variance
-        `$(<cmd> <<< resolve)` — a HERE-STRING fed to a command inside a substitution
-        (`$(cat <<< resolve)` hands `resolve` to `$1`)  ·  `{resolve,}` BRACE EXPANSION
+        ⛔ A TAIL THAT EMITS NOTHING YET IS NOT DETECTED AS A DISCARD (#15023 review round 23,
+        P1/A — MEASURED, and this is the sibling of the round-19/20/21 defects): an unmodelled
+        tail is ASSUMED to forward, so when it in fact prints nothing the fallback puts an
+        earlier stage's word in verb position and a later live `echo resolve` goes unseen —
+        `$(echo hi | sed 1d; echo resolve)`, `| grep resolve`, `| head -0`, `| tail -n +99`,
+        `| awk '{exit}'` each read GREEN with a recording stub receiving `resolve`. `sed 1d`
+        and `tail -n +N` are ordinary idioms. Telling the two apart needs whether the filter
+        MATCHED — data flow, which this lexical scan declines — so the class is declared here
+        rather than claimed closed  ·
+        a STDIN REDIRECT WHOSE CONTENT IS THE VERB — `$(cat <<< resolve)` (here-string),
+        a heredoc, or `cat </tmp/f` where `f` holds `resolve`: the content becomes `$1`
+        (`$(cat <<< resolve)` measured GREEN while the stub received `resolve`; the
+        `<file` and heredoc spellings are the same mechanism, named here rather than
+        declared once and implied for its siblings — #15023 review round 23)  ·
+        `{resolve,}` BRACE EXPANSION
         (`{resolve,}` is the word `resolve` to bash)  ·  `auto-file-issue.s?` PATHNAME
         (GLOB) EXPANSION of the PATH word — bash reads the DIRECTORY and the stub receives
         `resolve` (#15023 review round 22, P2/A — MEASURED)
