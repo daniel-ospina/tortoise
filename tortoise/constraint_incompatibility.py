@@ -630,25 +630,32 @@ _CEILING_POSTMODIFIER = re.compile(
 _CEILING_ADJECTIVAL = re.compile(
     r"\w+(?:able|ible|al|ive|ous|ary|ant|ent)\b", re.IGNORECASE)
 
-#: ⛔ AN ADJECTIVE-SUFFIX WORD IS NOT THEREBY AN ADJECTIVE — THE SET IS CLOSED INSTEAD (#15045
-#: re-review, P1). The suffix regex above cannot tell `applicable` (an ADJECTIVE, whose
-#: complement follows: `applicable to us`) from `total` (a NOUN that merely ends in `-al`:
-#: `as the ceiling total`), and the "does anything follow it?" test that tried to separate them
-#: was defeated by ANY trailing phrase — including `, as amended`, the very postmodifier this
-#: PR added for recall. Every pinned `ADJECTIVE_SUFFIX_NOUN` row fabricated `12 > 8` the moment
-#: a qualifier followed it, on text base `de39a8bba55` is silent on:
+#: ⛔ THE NOUN ADJUNCTS, NAMED — NOT "EVERY ADJECTIVE-SUFFIX WORD THAT IS NOT ONE OF THEM"
+#: (#15045 re-review, P1, and this replaces a CLOSED-ADJECTIVE-SET cut that was WORSE).
 #:
-#:     "…as the ceiling total, as amended."        base silent -> `12 > 8`
-#:     "…as the ceiling summary in the contract."  base silent -> `12 > 8`
+#: The suffix regex above cannot tell `applicable` (an ADJECTIVE whose complement follows:
+#: `applicable to us`) from `total` (a NOUN that merely ends in `-al`: `as the ceiling total`),
+#: and the "does anything follow it?" test that tried to separate them was defeated by ANY
+#: trailing phrase — including `, as amended`, the very postmodifier this PR added for recall,
+#: so every pinned `ADJECTIVE_SUFFIX_NOUN` row fabricated again the moment a qualifier followed.
 #:
-#: Growing the NOUN list is the wrong direction (the file says so twice: a lexicon that must be
-#: complete to be correct is the wrong instrument). This is the inverse and it fails CLOSED: an
-#: adjective this set does not name LOSES the ceiling (silence) instead of promoting an
-#: allocation to a capacity. ⚠️ RESIDUAL, fail-closed: an unlisted adjective postmodifier is not
-#: read — add it here, which is a reviewable one-line change, rather than widening a shape rule.
-_CEILING_ADJECTIVE = frozenset({
-    "applicable", "effective", "current", "available", "valid", "binding", "payable",
-    "renewable", "adjustable", "transferable", "additional", "proportional",
+#: ⛔ THE FIRST FIX FOR THAT WAS A CLOSED SET OF ADMITTED ADJECTIVES, AND IT COST MORE THAN IT
+#: BOUGHT. Base `de39a8bba55` granted ANY comma-separated tail, so a real stated ceiling with a
+#: comma-separated adjective postmodifier was a conflict it RECORDED. A closed adjective set
+#: SILENCED those — measured, all `base=FIRES / this-branch=silent`, i.e. a real 35 > 30 recorded
+#: NOWHERE: `, consistent with the master agreement` / `, significant for all staff` /
+#: `, relevant …` / `, equivalent …` / `, sufficient …` / `, comparable …` / `, reasonable …` /
+#: `, contractual …` / `, nominal …` / `, annual …`. (It also left `valid` inert: `valid` matches
+#: no suffix in `_CEILING_ADJECTIVAL`, so its entry was unreachable.)
+#:
+#: So the set below names only the NOUNS MEASURED to be read as attachment, and every other
+#: word keeps the recall base had. ⚠️ RESIDUAL: a noun adjunct this list does not carry is read
+#: as an adjective (fabrication direction). That is the direction this file calls worse — but the
+#: previous cut traded it for a SILENCED CONFLICT ON TEN MEASURED SPELLINGS, which is the same
+#: error on the other side and the larger loss. A POS tagger is the real fix (see the
+#: `_CEILING_TAIL_MAX_TOKENS` residual); this is the fail-closed-minimal stopgap.
+_CEILING_NOUN_ADJUNCT = frozenset({
+    "total", "summary", "objective", "approval", "document", "proposal",
 })
 
 #: What turns the marker into the SUBJECT of a following clause, or predicates a DIFFERENT
@@ -1102,12 +1109,9 @@ def _ceiling_marker_governs(after: str) -> bool:
     #: (`total, as amended`). So a comma after the suffix-word means the word is the HEAD and
     #: the marker is not attachment — which is the rule the comment above already stated
     #: ("an adjectival token must GOVERN something"); the old test only approximated it.
-    adjectival_word = postmodifier.group(0).strip(" \t,)")
-    if (_CEILING_ADJECTIVAL.match(adjectival_word)
-            and adjectival_word.lower() not in _CEILING_ADJECTIVE):
-        # An adjective-SUFFIX word that is not an adjective in this position: the statement says
-        # that NOUN is the ceiling, not the figure. Refused whatever follows it — the "does
-        # anything follow?" approximation is what let `, as amended` restore the fabrication.
+    if postmodifier.group(0).strip(" \t,)").lower() in _CEILING_NOUN_ADJUNCT:
+        # The statement says that NOUN is the ceiling, not the figure — refused whatever follows
+        # it, which is what the old "does anything follow the word?" test could not do.
         return False
     if len(re.findall(r"[\w'’]+", tail)) > _CEILING_TAIL_MAX_TOKENS:
         # ⛔ THE PHRASE MUST RESOLVE (#15045 review, P1). `_CEILING_PREDICATE` is a closed verb

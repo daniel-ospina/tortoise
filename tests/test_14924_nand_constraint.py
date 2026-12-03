@@ -6187,6 +6187,36 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         "total", "summary", "objective", "approval", "document", "proposal",
     )
 
+    #: ⛔ THE COST SIDE OF THE SAME GATE (#15045 re-review, P1). A CLOSED SET OF ADMITTED
+    #: ADJECTIVES was tried here and it was WORSE than the bug: base `de39a8bba55` grants any
+    #: comma-separated tail, so a stated ceiling with a comma-separated adjective postmodifier
+    #: is a conflict base RECORDED, and the closed set silenced every one of the rows below —
+    #: a real `35 > 30` recorded NOWHERE, which this file calls the worse direction. The set is
+    #: now the six NOUN adjuncts only; every other word keeps base's recall.
+    #: ⛔ MUTANT: replace `_CEILING_NOUN_ADJUNCT` with a closed set of ADMITTED adjectives and
+    #: these rows go silent while the noun-adjunct rows stay green — the swap a future lane would
+    #: make, which is why it is pinned rather than described.
+    COMMA_SEPARATED_ADJECTIVE = (
+        ", consistent with the master agreement.",
+        ", significant for all staff.",
+        ", relevant to this order.",
+        ", equivalent to the standard.",
+        ", sufficient for now.",
+        ", comparable to last year.",
+        ", reasonable in the circumstances.",
+        ", contractual in nature.",
+        ", nominal in this period.",
+        ", annual in this period.",
+    )
+
+    def test_a_comma_separated_adjective_still_states_the_ceiling(self) -> None:
+        demand = "Thirty-five people need access to the Acme licence."
+        for tail in self.COMMA_SEPARATED_ADJECTIVE:
+            ceiling = "The Acme licence has 30 seats reserved as the ceiling" + tail
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
+                f"a comma-separated adjective postmodifier was refused, so a real 35 > 30 is "
+                f"recorded nowhere: {ceiling!r}")
+
     def test_a_sentence_final_adjective_suffix_noun_is_not_attachment(self) -> None:
         """⛔ AN ADJECTIVAL TOKEN MUST GOVERN SOMETHING (P1).
 
