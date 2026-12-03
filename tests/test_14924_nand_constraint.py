@@ -5722,7 +5722,10 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         """
         demand = "Twelve people need access to the Acme licence."
         for ceiling in (
-            "The Acme licence has 8 seats reserved as the cap on headcount for a new team.",
+            # ⚠️ FIVE TOKENS, not six (`for a new team`) — the extent bound refuses a longer
+            # postmodifier by design (`_CEILING_TAIL_MAX_TOKENS`), which would make this row
+            # abstain for the WRONG reason and stop pinning the article arm it exists for.
+            "The Acme licence has 8 seats reserved as the cap on headcount for a team.",
             "The Acme licence has 8 seats reserved as the cap on headcount for our team.",
             "The Acme licence has 8 seats reserved as the ceiling agreed for civil works.",
             "The Acme licence has 8 seats reserved as the ceiling agreed for building works.",
@@ -5799,6 +5802,41 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
             assert check_pair(row, demand, constraints=[self.CAP20]) is None, (
                 f"a FOREIGN marker {offset} chars from the figure granted the exemption")
         assert landed >= 20, f"the rows never reached the 161-200 band (landed={landed})"
+
+    def test_a_trailing_clause_after_the_marker_never_promotes_the_figure(self) -> None:
+        """⛔ A CLOSED VERB LIST CANNOT BE A BOUND (#15045 review, P1).
+
+        `_CEILING_PREDICATE` enumerates the finite verbs that make the marker a SUBJECT, so every
+        verb NOT in it read as "no predicate" and GRANTED the exemption — fail-open by
+        construction, and it survived the sentence bound: these six spellings are silent on base
+        `de39a8bba55` and each wrote `12 > 8` at `935c299f48` on a sentence that states the ceiling
+        is 20 (`8 + 12 = 20 <= 20`, so the NAND is invented).
+
+        The bound is EXTENT (`_CEILING_TAIL_MAX_TOKENS`), because a postmodifier is a phrase and a
+        phrase still naming words five tokens on is a clause about something else — true whatever
+        verb that clause uses, which is the property a verb list cannot have.
+
+        ⚠️ STATED RESIDUAL, fail-closed: a legitimate postmodifier longer than five tokens
+        (`as the ceiling on headcount for a new team`) is refused and that ceiling is not read.
+        That is why `test_the_value_arms_do_not_fire_on_an_article_or_a_roman_looking_word`'s
+        first row is spelled `for a team` and not `for a new team` — a longer row would abstain
+        for the extent reason and stop pinning the article arm it exists for.
+
+        ⛔ MUTANT: delete the `_CEILING_TAIL_MAX_TOKENS` arm and all six mint again.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for tail in (
+            "for contractors, and the vendor disagrees.",
+            "in the contract needs the vendor's signature.",
+            "for contractors, while the vendor varies the estimate.",
+            "in the agreement depends on the audit.",
+            "on headcount, but the buyer exceeds it.",
+            "for the period, and the licence includes the option.",
+        ):
+            row = f"The Acme licence has 8 seats reserved as the ceiling {tail}"
+            assert check_pair(row, demand, constraints=[self.CAP20]) is None, (
+                f"a trailing clause after the marker granted the exemption on a sentence that "
+                f"states the ceiling is 20: {row!r}")
 
     def test_a_missing_space_after_the_stop_does_not_silence_the_ceiling(self) -> None:
         r"""⛔ EXTRACTED AND OCR TEXT DROP THE SPACE AFTER A FULL STOP (#15045 re-review, P3).
