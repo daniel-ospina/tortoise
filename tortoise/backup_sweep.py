@@ -2675,6 +2675,7 @@ _OPS_STATE_LOCK = threading.Lock()
 def _noop_ops_state_write(storage, now: datetime,
                           *, source: str | None = None,
                           census_peak: int | None = None,
+                          census_reseed: bool = False,
                           census_floor: int | None = None,
                           census_source: str | None = None) -> None:
     """#2560: write the merge-preserving no-op roll-up AFTER re-reading the
@@ -2707,6 +2708,7 @@ def _noop_ops_state_write(storage, now: datetime,
         _write_json(storage, OPS_STATE_KEY,
                     _noop_ops_state(ops_state, now, source=source,
                                     census_peak=census_peak,
+                                    census_reseed=census_reseed,
                                     census_floor=census_floor,
                                     census_source=census_source))
 
@@ -2714,6 +2716,7 @@ def _noop_ops_state_write(storage, now: datetime,
 def _noop_ops_state(ops_state: Any, now: datetime,
                     *, source: str | None = None,
                     census_peak: int | None = None,
+                    census_reseed: bool = False,
                     census_floor: int | None = None,
                     census_source: str | None = None) -> dict[str, Any]:
     """#2412: a no-op run (0 eligible / 0 orgs) must NOT erase the last real
@@ -2750,6 +2753,19 @@ def _noop_ops_state(ops_state: Any, now: datetime,
         out[_CENSUS_PEAK_KEY] = census_peak
         if census_source is not None:
             out[_CENSUS_PEAK_SOURCE_KEY] = census_source
+    elif census_reseed:
+        # A population-DEFINITION change re-seeds the watermark. ⛔ Applied only
+        # while the on-disk value still carries the OTHER definition's stamp:
+        # `_noop_ops_state_write` re-reads this object under `_OPS_STATE_LOCK`,
+        # and a peer that wrote under THIS definition in the window must win —
+        # otherwise the re-seed lowers a legitimate peak to 0, which is the
+        # last-writer-wins shape the under-lock re-read exists to close (and it
+        # fails toward SILENCE, the wrong direction).
+        prior_stamp = prev.get(_CENSUS_PEAK_SOURCE_KEY)
+        if not (isinstance(prior_stamp, str) and prior_stamp == census_source):
+            out[_CENSUS_PEAK_KEY] = 0
+            if census_source is not None:
+                out[_CENSUS_PEAK_SOURCE_KEY] = census_source
     elif census_floor is not None and _census_peak(prev) == 0:
         # ⛔ The gate is what the value READS AS, not whether the key is present:
         # `_census_peak` coerces an unusable value (non-numeric, `null`,
@@ -3033,11 +3049,11 @@ def run_backup_sweep(
         census_peak = accepted_peak
 
     # What a no-op return writes as the OVERRIDE: an acceptance, or a persisted
-    # definition re-seed (`census_peak` was zeroed above). `census_source` is
-    # passed separately at the call sites and stamped by either branch.
-    noop_peak = accepted_peak
-    if noop_peak is None and definition_reseeded:
-        noop_peak = 0
+    # definition re-seed (`census_peak` was zeroed above). They are passed as
+    # SEPARATE signals because they are not the same permission: an acceptance
+    # may lower the mark unconditionally, while a re-seed may only lower it
+    # while the on-disk value is still the foreign definition's (see
+    # `_noop_ops_state`, which decides that against the under-lock re-read).
 
     if org_ids:
         collapse = _enumeration_collapse(census_peak, len(org_ids))
@@ -3069,7 +3085,8 @@ def run_backup_sweep(
             )
             _noop_ops_state_write(
                 storage, now, source=resolved_source,
-                census_peak=noop_peak,
+                census_peak=accepted_peak,
+                census_reseed=definition_reseeded,
                 census_floor=census_peak,
                 census_source=this_source)
             out: dict[str, Any] = {
@@ -3087,7 +3104,17 @@ def run_backup_sweep(
                 out["census_definition_reseeded"] = True
             return out
         # ── Legacy path: 0 ALL orgs ──
-        if prev_team_count > 0 and not _enum_delta_suppressed():
+        if (prev_team_count > 0 and not _enum_delta_suppressed()
+                # #8040: a DIFFERENT population definition is not a wipe
+                # either — the same contract the ratio arm honours by
+                # re-seeding. `prev_team_count` came from `last_team_count`,
+                # which the PREVIOUS run wrote under the OTHER definition,
+                # so comparing it is exactly the cross-definition compare
+                # the stamp exists to prevent (measured: the Builder filter
+                # enabled on a fleet with 0 eligible orgs paged
+                # "previous: 112, now: 0"). The re-seed is published on the
+                # result, so the run is not silent.
+                and not definition_reseeded):
                 # A wiped enumeration source must not degrade silently to the
                 # chronic NO_ORGS state — this is an incident, not a signal.
                 # (#669 flip window P3-4: suppressed while the operator sets
@@ -3103,7 +3130,8 @@ def run_backup_sweep(
             )
         _noop_ops_state_write(
             storage, now, source=resolved_source,
-            census_peak=noop_peak,
+            census_peak=accepted_peak,
+            census_reseed=definition_reseeded,
             census_floor=census_peak,
             census_source=this_source)
         out = {

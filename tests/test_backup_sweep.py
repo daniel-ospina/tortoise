@@ -5709,6 +5709,80 @@ def test_sweep_real_run_write_keeps_a_concurrently_raised_peak(shared_proj):
     assert read_ops_state(store)["census_peak"] == 200, read_ops_state(store)
 
 
+def test_sweep_definition_change_on_a_zero_org_run_files_nothing(shared_proj):
+    """#8040: a definition change is not a wipe — on the ZERO arm either.
+
+    `prev_team_count` comes from `last_team_count`, which the PREVIOUS run wrote
+    under the OTHER definition, so comparing it across a change is exactly the
+    cross-definition compare the stamp exists to prevent. Measured shape: the
+    Builder filter enabled on a fleet with 0 eligible orgs paged
+    "previous: 112, now: 0" — a wipe alarm for a definition change.
+    """
+    proj = shared_proj
+    if proj is None:
+        return
+    wipe(proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    store = MemoryStorage()
+    store.upload(OPS_STATE_KEY, json.dumps({
+        "last_team_count": 112, "census_peak": 112,
+        "census_peak_source": _stamp(reg, eligible=True),
+    }).encode())
+    res = run_backup_sweep(
+        db=proj.db, registry=reg, storage=store, config=_config(), org_ids=[],
+    )
+    assert res.get("census_definition_reseeded") is True, res
+    assert not [i for i in res["incidents"] if i["kind"] == "ENUM_DELTA"], res["incidents"]
+    # The re-seed is still persisted, so the next run compares within the new
+    # definition instead of re-detecting the change.
+    assert read_ops_state(store)["census_peak"] == 0, read_ops_state(store)
+    assert read_ops_state(store)["census_peak_source"] == _stamp(reg), read_ops_state(store)
+
+
+def test_sweep_reseed_does_not_lower_a_peak_written_under_the_new_definition(shared_proj):
+    """#8040: the re-seed yields to a peer that already wrote under THIS definition.
+
+    A re-seed to 0 is decided from the START-OF-RUN read, but the write re-reads
+    the roll-up under the lock. If a peer wrote a peak under the CURRENT
+    definition in that window, zeroing it would be last-writer-wins — and it
+    fails toward SILENCE, the wrong direction, unlike the acceptance lever.
+    """
+    proj = shared_proj
+    if proj is None:
+        return
+    wipe(proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    foreign = json.dumps({
+        "last_team_count": 112, "census_peak": 112,
+        "census_peak_source": _stamp(reg, eligible=True),
+    }).encode()
+
+    class _RacingStorage(MemoryStorage):
+        def __init__(self) -> None:
+            super().__init__()
+            # The peer's write, under the CURRENT definition.
+            self.upload(OPS_STATE_KEY, json.dumps({
+                "last_team_count": 112, "census_peak": 112,
+                "census_peak_source": _stamp(reg),
+            }).encode())
+            self._served = 0
+
+        def download(self, key):
+            if key == OPS_STATE_KEY:
+                self._served += 1
+                if self._served == 1:   # start-of-run: still the foreign stamp
+                    return foreign
+            return super().download(key)
+
+    store = _RacingStorage()
+    run_backup_sweep(
+        db=proj.db, registry=reg, storage=store, config=_config(), org_ids=[],
+    )
+    state = read_ops_state(store)
+    assert state["census_peak"] == 112, state
+    assert state["census_peak_source"] == _stamp(reg), state
+
+
 def test_noop_ops_state_does_not_lower_a_concurrent_peak():
     """#8040: the no-op write may only override the peak on an ACCEPTANCE.
 
