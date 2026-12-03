@@ -3105,6 +3105,60 @@ class TestADisjunctionWithANonShareBranchIsAStatedLimit:
                           "instead.", "Sales takes 70% of the budget.") is None
 
 
+class TestTheEleventhReviewRound:
+    """#14978 round-35 review — the round-34 fix's own blind spots, both directions.
+
+    Two P1s and two P2s, all in the role test one round old: a FLOOR on a ceiling was read
+    as the exact ceiling, a per-unit RATE whose beneficiary is the sentence's subject was
+    promoted to the pool, four capacity spellings were demoted to demand (silent loss), and
+    the search ran on the RAW text while the `verbatim` came from the DIGITISED one."""
+
+    CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                         bound=20, unit="seat", capacity_by_unit={"seat": "person"})
+    DEMAND = "Twenty-five people need access to the vendor licence."
+
+    def test_a_floor_on_a_ceiling_is_not_the_ceiling(self) -> None:
+        """P1 — `at least 20 seats` is satisfiable at 30, so 25 people is not impossible.
+
+        The share leg keeps a lower-bounded quantity on purpose (`>= 60 + 70` is certainly
+        `>= 130 %`); that rationale INVERTS for a capacity, and reusing it wrote a NAND.
+        """
+        for capacity in ("The vendor licence is at least 20 seats.",
+                         "Our vendor licence has a minimum of 20 seats.",
+                         "The vendor licence is at least twenty seats.",
+                         "The vendor licence holds more than 20 seats."):
+            assert check_pair(capacity, self.DEMAND, constraints=[self.CAP]) is None, capacity
+        # ⛔ and a DEMAND floor must still decide (the sumBound rationale's real home)
+        assert check_pair("No less than 25 people need access.",
+                          "We hold 20 seats.", constraints=[self.CAP]) is not None
+
+    def test_a_per_unit_rate_whose_beneficiary_is_the_subject_is_not_a_pool(self) -> None:
+        """P1 — `Each auditor is allocated 5 seats` satisfied `are` and displaced `bound`."""
+        for rate in ("Each auditor is allocated 5 seats.",
+                     "The plan provides 5 seats, one for each auditor.",
+                     "5 seats per auditor are provided."):
+            assert check_pair(rate, "Six people need access to the vendor licence.",
+                              constraints=[self.CAP]) is None, rate
+
+    def test_a_capacity_spelled_with_its_noun_or_its_subject_still_fires(self) -> None:
+        """P2 — four spellings the evidence rule demoted, losing a real `25 > 20` in silence."""
+        for capacity in ("The vendor licence caps at 20 seats.",
+                         "Vendor licence capacity: 20 seats.",
+                         "The vendor licence (20 seats).",
+                         "A vendor licence of 20 seats.",
+                         "For the vendor licence, 20 seats.",
+                         "The vendor licence is capped at 20 seats.",
+                         "The vendor licence is limited to 20 seats."):
+            assert check_pair(capacity, self.DEMAND, constraints=[self.CAP]) is not None, capacity
+
+    def test_the_role_survives_a_number_spelled_in_words(self) -> None:
+        """P2 — the search ran on the RAW text for a `verbatim` built from `_digitise`."""
+        for spelled in ("holds 20 seats", "holds twenty seats", "has twenty seats",
+                        "is twenty seats", "is 20 seats"):
+            capacity = f"The vendor licence {spelled}."
+            assert check_pair(capacity, self.DEMAND, constraints=[self.CAP]) is not None, capacity
+
+
 class TestTheTenthReviewRound:
     """#14978 round-34 review — the capacity ROLE needs evidence, not unit membership.
 

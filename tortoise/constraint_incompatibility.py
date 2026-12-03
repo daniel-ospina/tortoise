@@ -357,7 +357,40 @@ _DEMAND_BEFORE = re.compile(
 #: ⛔ *"2 seats FOR AUDITORS"* is an ALLOCATION of the pool, not its ceiling — the same
 #: one-fact-two-spellings trap `_quantity_is_allocation` exists for, one role over.
 _BENEFICIARY_AFTER = re.compile(
-    r"^\s*(?:\w+\s+){0,2}(?:for|to|per|between|across|among)\s+\w+", re.IGNORECASE)
+    r"^[\s,;:(\[\"']*(?:\w+\s+){0,2}(?:for|to|per|between|across|among)\s+\w+",
+    re.IGNORECASE)
+#: ⛔ …and the beneficiary can be the SUBJECT of the sentence, one position over
+#: (#14978 review round 35, P1): *"Each auditor is allocated 5 seats."* satisfied the
+#: `are` branch of `_CAPACITY_BEFORE` and was promoted to the pool's ceiling, so a per-unit
+#: RATE displaced the declared `bound` — the same class as the fix one round earlier.
+_BENEFICIARY_BEFORE = re.compile(
+    r"\b(?:each|every|per)\s+\w+\s*(?:\w+\s*){0,3}$|\b(?:apiece|one\s+each)\b",
+    re.IGNORECASE)
+#: ⛔ A FLOOR ON A CEILING IS NOT A CEILING (#14978 review round 35, P1). The share leg
+#: keeps a lower-bounded quantity on purpose (`>= 60 + 70` is certainly `>= 130 %`), and
+#: that rationale INVERTS for a capacity: *"the licence is at least 20 seats"* is
+#: satisfiable at 30, so 25 people is not impossible and the NAND would be fabricated.
+_LOWER_BOUND_MARK = re.compile(
+    r"\b(?:at\s+least|minimum\s+of|minimum|more\s+than|greater\s+than|no\s+fewer\s+than"
+    r"|over|in\s+excess\s+of|starting\s+at)\b", re.IGNORECASE)
+#: ⛔ A CAPACITY NOUN SETTLES THE ROLE WHATEVER THE VERB (#14978 review round 35, P2).
+#: `caps at 20 seats` / `capacity: 20 seats` / `licence (20 seats)` were DEMOTED to demand
+#: by the round-34 evidence rule and the real `25 > 20` conflict was silently lost, while
+#: the same idiom's other tense (`is capped at`) fell through to the declared bound and
+#: fired. Growing the VERB list is the failure mode the module's own docstrings name, so
+#: the noun closes it instead.
+_CAPACITY_NOUN = re.compile(
+    r"\b(?:capacity|ceiling|caps?|maximum|max|headcount|seat[\s-]?count|quota|allowance"
+    r"|licen[cs]e|licences)\b",
+    re.IGNORECASE)
+#: ⛔ A FIGURE GOVERNED BY ITS SUBJECT AND NO VERB IS STILL THE CEILING (#14978 review round
+#: 35, P2): *"The vendor licence (20 seats)."*, *"A vendor licence of 20 seats."*, *"For the
+#: vendor licence, 20 seats."* — an appositive, a `of`-genitive and a fronted topic all state
+#: the same 20 seats the verbs above state, and all three were demoted to demand (silent).
+_SUBJECT_BEFORE = re.compile(
+    r"(?:\b(?:licen[cs]es?|contract|plan|tier|allotment|seating|agreement)\b|[(,;:]|\bof\b)"
+    r"\s*$",
+    re.IGNORECASE)
 
 
 def _quantity_is_capacity(text: str, quantity: Quantity) -> bool:
@@ -373,16 +406,28 @@ def _quantity_is_capacity(text: str, quantity: Quantity) -> bool:
     makes it an allocation of the pool. Only then does capacity evidence decide, so a
     sentence cannot be read as a ceiling just because a permission verb is somewhere in it.
     """
-    start = text.find(quantity.verbatim)
+    # ⛔ IT READS THE DIGITISED TEXT (#14978 review round 35, P2). A `verbatim` is produced
+    # from `_digitise(text)`, so a search of the RAW text cannot locate *"twenty seats"* —
+    # and the role was then silently lost, one token away from its own digit twin. This is
+    # the identical defect `_quantity_is_allocation` records as fixed in round 9.
+    haystack = _digitise(text or "")
+    start = haystack.find(quantity.verbatim)
     if start < 0:
         return False
-    before = text[:start]
-    after = text[start + len(quantity.verbatim):]
+    before = haystack[:start]
+    after = haystack[start + len(quantity.verbatim):]
+    # A FLOOR bounds the ceiling from BELOW, so it can never be exceeded by a demand.
+    if _LOWER_BOUND_MARK.search(before[-96:]) or _LOWER_BOUND_MARK.search(after[:48]):
+        return False
     if _DEMAND_BEFORE.search(before[-96:]):
         return False
-    if _BENEFICIARY_AFTER.match(after[:64]):
+    if _BENEFICIARY_BEFORE.search(before[-96:]) or _BENEFICIARY_AFTER.match(after[:64]):
         return False
-    return bool(_CAPACITY_BEFORE.search(before[-96:]) or _CAPACITY_AFTER.match(after[:64]))
+    return bool(_CAPACITY_BEFORE.search(before[-96:])
+                or _CAPACITY_AFTER.match(after[:64])
+                or _CAPACITY_NOUN.search(before[-96:])
+                or _CAPACITY_NOUN.match(after[:64])
+                or _SUBJECT_BEFORE.search(before[-96:]))
 
 
 def _quantity_is_allocation(text: str, quantity: Quantity) -> bool:
