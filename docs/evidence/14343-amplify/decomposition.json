@@ -23,10 +23,10 @@
  },
  "levers_offline": {
   "compact_master_render": {
-   "compact_tokens": 2335,
+   "compact_tokens": 2366,
    "quality_risk": "compact mode story-filters the pack kinds, so a document that misses every trigger word drops to the all-packs fallback and a document that hits one drops the others \u2014 not quality-neutral",
    "saved_per_doc": 1959.6,
-   "verbose_tokens": 3187
+   "verbose_tokens": 3218
   },
   "s1_second_send": {
    "cause": "S1's narrative cap is 1500 tokens; a story that hits it escalates and re-sends the SAME prompt, so the document is paid for twice",
@@ -72,12 +72,12 @@
   }
  },
  "regions": {
-  "**S1's story, re-sent to S2 and S4**": 5065.8,
+  "**S1's story, re-sent to S2 and S4**": 4994.4,
   "**S2's embed list, re-sent to S4**": 14149.1,
   "chains": 547.4,
   "date anchor": 653.1,
   "graph search results (S4)": 128.8,
-  "kind vocabulary (`master_list`)": 7330.1,
+  "kind vocabulary (`master_list`)": 7401.4,
   "mapping rules (`anti_routine`)": 4466.6,
   "memory granularity (S1 only)": 1550.6,
   "output schema (`output_contract`)": 2187.3,
@@ -226,7 +226,7 @@
  "solved": {
   "embed_list_tokens": 12411.5,
   "embed_over_emission": 1.23,
-  "story_tokens": 2109.5
+  "story_tokens": 2078.5
  },
  "source_transcript": {
   "documents": 50,
@@ -247,7 +247,7 @@
    "anti_routine": 1942,
    "chains_text": 238,
    "date_anchor": 227,
-   "master_list": 3187,
+   "master_list": 3218,
    "output_contract": 951,
    "pack_namespaces": 0,
    "template_prose": 2762
@@ -257,7 +257,7 @@
    "chains_text": 238,
    "date_anchor": 227,
    "embed_list_json": 1,
-   "master_list": 3187,
+   "master_list": 3218,
    "output_contract": 951,
    "search_results": 113,
    "story": 0,
