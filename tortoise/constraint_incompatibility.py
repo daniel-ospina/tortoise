@@ -214,6 +214,12 @@ _NEGATION_FILLER = frozenset({"longer", "any", "more", "at", "all", "ever", "yet
                               "currently", "presently", "anymore", "already", "actually",
                               "really", "always", "once", "necessarily", "entirely",
                               "fully", "quite", "still", "even", "remotely"})
+#: A head that makes `not <X>` a PREPOSITIONAL/ADVERBIAL phrase rather than a contrasted
+#: noun phrase — `not as planned`, `not in scope`, `not to plan`.
+_PREPOSITIONAL_HEADS = frozenset({"as", "in", "by", "to", "for", "with", "at", "on",
+                                 "under", "upon", "from", "within", "without"})
+
+
 #: The comment-adverbials that negate NOTHING — the same three `_NEGATION_BEFORE_SHARE`
 #: already refuses (`not only`, `not surprisingly`, `not unexpectedly`).
 _NON_NEGATING_ADVERBIALS = frozenset({"only", "surprisingly", "unexpectedly"})
@@ -447,6 +453,12 @@ def _strip_asides(text: str) -> str:
             return " not "
         # A bare `not <noun phrase>`: no verb, no modal, no adverb, no auxiliary.
         rest = [w for w in words[1:] if w not in _DETERMINERS]
+        # ⛔ `not AS PLANNED`, `not IN SCOPE`, `not TO PLAN` (#14978 review round 32, P1):
+        # a prepositional/adverbial head is none of the lexicon's classes, so it read as a
+        # `not <bare NP>` CONTRAST and the negation was deleted — *"Marketing was, not as
+        # planned, allocated 60 %"* wrote `130 %`.
+        if rest and rest[0] in _PREPOSITIONAL_HEADS:
+            return " not "
         if (words[0] == "not"
                 and rest and len(rest) <= 3
                 and not any(_is_predicate_word(w) for w in rest)):
@@ -564,6 +576,11 @@ def _is_boundary(text: str, match: re.Match[str], depths: list[int]) -> bool:
     # review round 29, P2). `for Team. Sales` IS a sentence end (the next word is
     # capitalised), while `the team. sales` is not — the left token alone made a
     # one-letter change flip the answer.
+    # ⛔ A SINGLE LETTER IS AN INITIAL (#14978 review round 32, P1): `per J. Smith` is
+    # ordinary attribution, and the "capitalised and short" rule read `J.` as a sentence
+    # end, discarded the negation before it and wrote `60 + 70 = 130 %`.
+    if len(bare) == 1:
+        return False
     if bare[:1].isupper() and len(bare) <= _ABBREV_MAX_CAPITALISED:
         following = _NEXT_WORD.match(text[match.end():].lstrip())
         return following is not None and following.group(0)[:1].isupper()
@@ -697,8 +714,12 @@ _YEAR_SPAN = re.compile(
     # round-21 defect reached through a different connective. `and` is admitted only in
     # the `between/across/over/from X and Y` framing, because *"in 2025 and 2026"* is a
     # genuine two-year LIST and must still compete with a one-year claim.
-    r"(?<!\d)(20\d\d|19\d\d)\s*(?:-|–|—|/|to|through|thru|across)\s*"
-    r"(20\d\d|19\d\d|\d{2})\b"
+    # ⛔ A FISCAL PREFIX ON BOTH ENDS (#14978 review round 32, P1): `FY25-FY26` matched
+    # NOTHING, so its two `fy` tokens intersected a one-year `FY26` and a two-year
+    # denominator was summed with a one-year one. Each end may now carry its own prefix.
+    r"(?<!\d)(?:fy|cy|f\.y\.)?\s?(20\d\d|19\d\d|\d{2})\s*"
+    r"(?:-|–|—|/|to|through|thru|across)\s*"
+    r"(?:fy|cy|f\.y\.)?\s?(20\d\d|19\d\d|\d{2})\b"
     r"|\b(?:between|across|over|from)\s+(20\d\d|19\d\d)\s+and\s+(20\d\d|19\d\d)\b",
     re.IGNORECASE)
 
@@ -1081,12 +1102,56 @@ _RANGE_AFTER = re.compile(
 #: conflict into silence. A lower bound therefore participates exactly as a plain number
 #: does, and the accumulation it produces is a floor on the total, which is the direction
 #: that proves a conflict rather than inventing one.
+#: ⛔ ONE TABLE, THREE PATTERNS (#14978 review round 32, P1). The prefix table, the
+#: postfix table and the count's ahead-test were three hand-written lists of the same
+#: concept, so they drifted: `at best`/`at worst`/`at the most`/`at the outside` were
+#: postfix-only, and *"At best, marketing takes 60 %"* — the SAME two caps as the
+#: sentence-final spelling — was summed to `130 %` on the share, declared-`sumBound` and
+#: capacity legs. They are now derived from this tuple, so a member cannot exist in one
+#: position and not the other.
+_BOUND_PHRASES = (
+    r"up\s+to", r"at\s+most", r"at\s+the\s+most", r"at\s+the\s+very",
+    r"at\s+best", r"at\s+worst", r"at\s+the\s+outside", r"at\s+the\s+very\s+outside",
+    r"tops", r"capped\s+at", r"not\s+exceeding", r"maximum(?:\s+of)?", r"max\.?",
+    r"ceiling\s+of", r"limited\s+to",
+    r"no\s+more\s+than", r"not\s+more\s+than", r"no\s+greater\s+than",
+    r"no\s+fewer\s+than", r"fewer\s+than", r"less\s+than", r"below", r"under",
+)
+#: An APPROXIMATION is not an exact number, whichever side of it the word sits on
+#: (#14978 review round 31-32): the prefix list had `roughly` while the postfix list did
+#: not, and neither had `give or take` — so *"60 % of the budget, give or take"* was
+#: summed with `70 %` as if both were exact draws.
+_APPROX_PHRASES = (
+    r"or\s+so", r"or\s+less", r"or\s+thereabouts", r"give\s+or\s+take",
+    r"more\s+or\s+less", r"plus\s+or\s+minus",
+    r"around", r"about", r"roughly", r"approximately", r"approx\.?", r"nearly",
+    r"almost", r"circa", r"some", r"estimated", r"ballpark",
+)
+_BOUND_SYMBOL = re.compile(r"(?:≤|<=|≦|＜|<|~|≈|∼|—)\s*$")
+
+#: ⛔ A LOWER BOUND IS NOT A CAP (#14978 review round 16, finding 4). The cap rationale is
+#: about UPPER bounds — two caps are compatible, so a cap must not be summed. For a LOWER
+#: bound the total is at least the sum, so `>= 25` against a 20-seat licence IS a conflict.
+_LOWER_BOUND = re.compile(r"\b(?:no|not|never)\s+(?:less|fewer)\s+than\s*$", re.IGNORECASE)
+#: Whether a matched quantity is spelled as a PERCENTAGE (share) or as a COUNT. The two
+#: differ in how far their postfix modifier is looked for — see `_imprecise`.
+_PERCENT_SPELLED = re.compile(r"%|\bper\s?cent\b", re.IGNORECASE)
+
+_BOUND_ANY = "|".join(_BOUND_PHRASES)
+_APPROX_ANY = "|".join(_APPROX_PHRASES)
+#: A bound phrase in fronted adverbial position — it opens the clause segment and a comma
+#: closes it (`At best, …`). Anchored at the segment start, so a bound belonging to a
+#: LATER clause cannot reach the number.
+_FRONTED_BOUND = re.compile(rf"\s*(?:{_BOUND_ANY}|{_APPROX_ANY})\s*,", re.IGNORECASE)
+
+#: ⛔ THE TRUNCATED `at the very` IS NOT PART OF THE PREFIX TABLE (#14978 review round
+#: 32): it exists in `_BOUND_TRAILING` only so `_TRUNCATED_VERY` + `_CAP_CONTINUATION` can
+#: judge what FOLLOWS it. Deriving `_BOUND_WORD` from the whole tuple made
+#: *"60 % of the budget at the very least"* — a FLOOR — read as a cap inside the match and
+#: dropped the quantity, silencing a lower bound's total.
+_BOUND_MID = "|".join(p for p in _BOUND_PHRASES if p != r"at\s+the\s+very")
 _BOUND_WORD = re.compile(
-    r"\b(?:up\s+to|at\s+most|no\s+more\s+than|not\s+more\s+than|"
-    r"no\s+greater\s+than|no\s+fewer\s+than|capped\s+at|not\s+exceeding|"
-    r"maximum(?:\s+of)?|max\.?|below|"
-    r"fewer\s+than|less\s+than|under|"
-    r"around|about|roughly|approximately|approx\.?|nearly|almost|circa|some)"
+    rf"\b(?:{_BOUND_MID}|{_APPROX_ANY})"
     # ⛔ PUNCTUATION BEFORE THE NUMBER (#14978 review round 20, finding 2): the POSTFIX
     # path lstrips `" \t,;"`, the PREFIX path required nothing but whitespace — so
     # *"takes, at most, 60%"* and *"the max. 60%"* escaped the refusal and two compatible
@@ -1094,75 +1159,22 @@ _BOUND_WORD = re.compile(
     r"[\s,;:()\[\]]*$",
     re.IGNORECASE)
 
-#: ⛔ SYMBOLS ARE MATCHED SEPARATELY, WITHOUT `\b` (#14978 review round 17). A `\b`
-#: before a symbol alternative can never hold — `≤` and `<` are non-word characters, so
-#: there is no boundary between the space and them — and `"takes ≤ 60% of the budget"`
-#: beside `"≤ 70%"` was therefore summed to `60 + 70 = 130%` while the word spelling
-#: abstained. A cap is a cap whichever glyph states it, and the module already refuses
-#: `~`, so symbol coverage is in scope by its own design.
-_BOUND_SYMBOL = re.compile(r"(?:≤|<=|≦|＜|<|~|≈|∼|—)\s*$")
-
-#: ⛔ A LOWER BOUND IS NOT A CAP (#14978 review round 16, finding 4). The cap rationale
-#: is about UPPER bounds — two caps are compatible, so a cap must not be summed. For a
-#: LOWER bound the total is at least the sum, so `>= 25` against a 20-seat licence is
-#: impossible and the answer must FIRE. `no less than 25 people` abstained only because
-#: `less\s+than` matched INSIDE it; `at least` and `more than` were removed from the table
-#: for the same reason and `no fewer than`/`no less than` are protected here, by name,
-#: because a table cannot express "unless preceded by `no`".
-_LOWER_BOUND = re.compile(r"\b(?:no|not|never)\s+(?:less|fewer)\s+than\s*$", re.IGNORECASE)
-
-#: The postfix spellings. ⛔ These are matched against the MATCH and a SHORT window after
-#: it, never the whole clause (#14978 review round 16, finding 5): `_SHARE`'s greedy pool
-#: capture eats a postfix modifier, so it has to be looked for inside the match — but a
-#: clause-wide search then refused a share whose SENTENCE merely bounded something else
-#: (*"…, and the plan allows a maximum of three tranches"*), turning a real 130 % into
-#: silence. A modifier belongs to this number only when it is part of the share phrase or
-#: immediately after it.
-#: Whether a matched quantity is spelled as a PERCENTAGE (share) or as a COUNT. The two
-#: differ in how far their postfix modifier is looked for — see `_imprecise`.
-_PERCENT_SPELLED = re.compile(r"%|\bper\s?cent\b", re.IGNORECASE)
-#: Where a COUNT's postfix-modifier search stops. ⛔ NOT AT ANY COMMA (#14978 review,
-#: P1): `", at most"` is this number's own phrase, and cutting at the comma made
-#: *"25 people need access, at most."* write a capacity NAND while the comma-less
-#: spelling abstained — the very spelling the branch's docstring says it exists for. A
-#: comma only ends the search when it opens a NEW CLAUSE.
-#: A comma only ends the search when it opens a NEW CLAUSE — or when what follows it is
-#: NOT this number's own bound phrase. ⛔ AND `;` IS NOT A TERMINATOR HERE (#14978 review
-#: round 29): *"25 people need access; at most."* wrote a capacity NAND while the comma
-#: spelling abstained, so the delimiter alone decided. The negative lookahead keeps
-#: *"…, at most"* (this number's phrase) and still cuts *"…, the plan allows a maximum of
-#: three tranches"* (another clause's bound, which must not excuse the demand).
-_COUNT_BOUND_AHEAD = (r"\s*(?:at\s+most|at\s+the\s+most|at\s+the\s+very|at\s+best"
-                      r"|at\s+worst|at\s+the\s+outside|tops|max(?:imum)?|or\s+so"
-                      r"|or\s+less|or\s+thereabouts)\b")
+#: `at the very` is its own alternative because the greedy pool capture can cut it BEFORE
+#: `most` (`"60% of the budget at the very"`), so requiring the full phrase would leave
+#: the truncated form unmatched (#14978 review round 18, finding 1). What follows the
+#: truncated form is judged by `_TRUNCATED_VERY` in `_imprecise`, BEFORE this table runs.
+_BOUND_TRAILING = re.compile(
+    rf"\b(?:{_BOUND_ANY}|at\s+the\s+very|{_APPROX_ANY})\b",
+    re.IGNORECASE)
+#: A postfix approximator, anchored at the start of the tail (an approximator further
+#: away belongs to another phrase). Kept for the count/short forms.
+_APPROX_TRAILING = re.compile(rf"(?:{_APPROX_ANY})\b", re.IGNORECASE)
+#: The count's clause cut reads the same phrases, so it cannot disagree with the tail test.
+_COUNT_BOUND_AHEAD = rf"\s*(?:{_BOUND_ANY}|{_APPROX_ANY})\b"
+#: Where a COUNT's postfix-modifier search stops: `, at most` is this number's own phrase,
+#: while a comma that opens a NEW CLAUSE (or does not introduce a bound at all) ends it.
 _CLAUSE_TERMINATOR = re.compile(
     rf"[.!?]|;(?!{_COUNT_BOUND_AHEAD})|,\s*(?:and|but|while|although)\b|,(?!{_COUNT_BOUND_AHEAD})")
-_BOUND_TRAILING = re.compile(
-    # `at the very` is its own alternative because the greedy pool capture can cut it
-    # BEFORE `most` (`"60% of the budget at the very"`), so requiring the full phrase
-    # would leave the truncated form unmatched (#14978 review round 18, finding 1). What
-    # follows the truncated form is judged by `_TRUNCATED_VERY` in `_imprecise`, BEFORE
-    # this table runs (#14978 review round 20 — a floor, or a phrase that bounds something
-    # else entirely, must not be read as a cap here).
-    # ⛔ EVERY SPELLING OF "A CAP", NOT ONLY THE SHORT ONE (#14978 review round 30, P1):
-    # `at the most`, `at best`, `tops` and `at the outside` were absent, so the formal
-    # spelling of the same phrase was summed with its neighbour — *"60 % of the budget at
-    # the most"* + *"70 %"* wrote `130 %`, on the share, declared-sumBound AND capacity
-    # legs. Two caps are compatible; that is the fabrication this table exists to stop.
-    r"\b(?:at\s+most|at\s+the\s+most|at\s+the\s+very|at\s+best|at\s+worst"
-    r"|at\s+the\s+outside|tops|max(?:imum)?|or\s+so|or\s+less"
-    r"|or\s+thereabouts)\b",
-    re.IGNORECASE)
-
-
-#: ⛔ AN APPROXIMATION IS NOT AN EXACT NUMBER, whichever side of it the word sits on
-#: (#14978 review round 31, P1). `roughly 60 %` abstained (prefix, via `_BOUND_WORD`)
-#: while *"60 % of the budget, roughly."* — the same claim — was summed to 130 %, because
-#: the postfix table held only `or so`/`or less`. Anchored at the start of the tail: an
-#: approximator anywhere later belongs to another phrase.
-_APPROX_TRAILING = re.compile(
-    r"(?:roughly|approximately|approx\.?|about|around|circa|almost|nearly)\b",
-    re.IGNORECASE)
 
 
 def _is_cap_window(window: str) -> bool:
@@ -1199,6 +1211,17 @@ def _imprecise(text: str, match: re.Match[str]) -> bool:
     percentage at its own point (`"60.5% …"` → `"60"`), so the postfix cap stayed
     invisible for every decimal share.
     """
+    # ⛔ A FRONTED CAP (#14978 review round 32, P1): *"At best, marketing takes 60 %"* is
+    # the SAME two caps as the sentence-final spelling, but the prefix test requires the
+    # phrase to sit immediately before the number, so the fronted form was summed to
+    # `130 %` on the share, declared-`sumBound` AND capacity legs while its twin
+    # abstained. A bound phrase that OPENS the clause segment and is followed by a comma
+    # is fronted adverbial position, not a bound on a later clause.
+    _cut = max(match.start(), 0)
+    _starts = _clause_segments(text)
+    _seg = _starts[bisect.bisect_right(_starts, _cut) - 1]
+    if _FRONTED_BOUND.match(text[_seg:_cut]):
+        return True
     if _RANGE_BEFORE.search(_content_window(
             text, max(0, match.start() - _RANGE_LOOKBEHIND_RAW), match.start(),
             keep=_RANGE_LOOKBEHIND)):
@@ -1336,7 +1359,13 @@ def period_tokens(text: str) -> frozenset[str]:
         # ⛔ NORMALISED TO FOUR DIGITS (#14978 review round 31, P2): the marker carried
         # the RAW spelling, so `2025-26` and `2025-2026` — the same span — never
         # intersected, and two shares of the same two-year budget went silent.
-        if len(second) == 2 and len(first) == 4:
+        # `FY25-FY26` gives two two-digit years; expand from the century of the other end
+        # (or of `fy26`), which is the only reading a fiscal year has.
+        if len(first) == 2 and len(second) == 4:
+            first = second[:2] + first
+        elif len(first) == 2 and len(second) == 2:
+            first, second = "20" + first, "20" + second
+        elif len(second) == 2 and len(first) == 4:
             second = first[:2] + second
         tokens.add("span:" + first + "-" + second)
     for match in _ORDINAL_PERIOD.finditer(text):
@@ -1629,6 +1658,7 @@ def _canonical_number(token: str) -> str:
     return _fmt(value) if value.denominator != 1 else str(value.numerator)
 
 
+@functools.lru_cache(maxsize=64)
 def _comparable(text: str) -> str:
     """A text reduced to the form this module COMPARES: canonical numbers, one `%`.
 

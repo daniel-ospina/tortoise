@@ -3079,6 +3079,92 @@ class TestADisjunctionWithANonShareBranchIsAStatedLimit:
                           "instead.", "Sales takes 70% of the budget.") is None
 
 
+class TestTheEighthReviewRound:
+    """#14978 round-32 review — the tables that disagreed with each other.
+
+    The theme this round: three hand-written lists described ONE concept (a bound), so a
+    spelling present in one position was absent in another and the WORD ORDER decided the
+    answer. The tables are derived from `_BOUND_PHRASES` / `_APPROX_PHRASES` now, and
+    these pins hold the positions together."""
+
+    OTHER = "Sales takes 70% of the budget."
+
+    def test_a_bound_is_a_bound_in_prefix_and_postfix_position(self) -> None:
+        """P1 — `at best`/`at worst`/`at the most` were POSTFIX-only.
+
+        *"At best, marketing takes 60 %"* — the same two caps as the sentence-final
+        spelling — was summed to 130 % on the share, declared-`sumBound` and capacity
+        legs. A FRONTED bound (the phrase opens the clause and a comma closes it) is now
+        read too, anchored at the segment start so a later clause's bound cannot reach it.
+        """
+        for spelling in ("At best, marketing takes 60% of the budget.",
+                         "At worst, marketing takes 60% of the budget.",
+                         "Marketing takes 60% of the budget at best.",
+                         "Marketing takes 60% of the budget at worst.",
+                         "Marketing takes 60% of the budget, at the most."):
+            assert check_pair(spelling, self.OTHER) is None, spelling
+        for spelling in ("At the most, 25 people need access.",
+                         "At the very outside, 25 people need access.",
+                         "25 people need access, at the most."):
+            assert check_pair("The licence is 20 seats.", spelling,
+                              constraints=[CAPACITY]) is None, spelling
+        # ⛔ a FLOOR is not a cap and must still decide — the same phrase family
+        assert check_pair("Marketing takes 60% of the budget at the very least.",
+                          self.OTHER) is not None
+
+    def test_an_approximation_is_an_approximation_in_every_spelling(self) -> None:
+        """P1 — `give or take` / `more or less` / `plus or minus` were in neither table."""
+        for spelling in ("Marketing takes 60% of the budget, give or take.",
+                         "Marketing takes 60% of the budget, more or less.",
+                         "Marketing takes 60% of the budget, plus or minus.",
+                         "Marketing takes 60% of the budget, roughly."):
+            assert check_pair(spelling, self.OTHER) is None, spelling
+        assert check_pair("The licence is 20 seats.",
+                          "25 people need access, give or take.",
+                          constraints=[CAPACITY]) is None
+
+    def test_a_fiscal_prefix_on_both_ends_is_still_a_span(self) -> None:
+        """P1 — `FY25-FY26` matched no span, so its two `fy` tokens met a one-year claim."""
+        for spelling in ("Marketing takes 60% of the budget in FY25-FY26.",
+                         "Marketing takes 60% of the budget in FY2025-FY2026."):
+            assert check_pair(spelling,
+                              "Sales takes 70% of the budget in FY26.") is None, spelling
+            assert check_pair(spelling,
+                              "Sales takes 70% of the budget in 2026.") is None, spelling
+
+    def test_an_initial_is_not_a_sentence_boundary(self) -> None:
+        """P1 — `per J. Smith` split the clause and discarded the negation."""
+        for spelling in ("Marketing is not, per J. Smith, allocated 60% of the budget.",
+                         "Marketing is not, per A. Jones, allocated 60% of the budget."):
+            assert check_pair(spelling, self.OTHER) is None, spelling
+
+    def test_a_prepositional_head_negates(self) -> None:
+        """P1 — `not as planned` read as a `not <bare NP>` contrast and was deleted."""
+        for spelling in ("Marketing was, not as planned, allocated 60% of the budget.",
+                         "Marketing is (not as expected) allocated 60% of the budget.",
+                         "Marketing is (not in scope) allocated 60% of the budget."):
+            assert check_pair(spelling, self.OTHER) is None, spelling
+        # a genuine contrast still asserts
+        assert check_pair("Marketing (not sales) takes 60% of the budget.",
+                          self.OTHER) is not None
+
+    def test_pair_scoring_stays_linear(self) -> None:
+        """P2 — `check_pair` re-folded both rows per pair: 12 KB took 10 s, 50 KB 656 s.
+
+        `_comparable` is memoised now (bounded, 64 entries), so scoring a wide row is
+        linear rather than quadratic in the pair count.
+        """
+        import time as _time
+
+        row = " ".join(f"Fund {i} takes {i}% of the 2027 budget." for i in range(600))
+        start = _time.perf_counter()
+        check_pair(row, self.OTHER)
+        elapsed = _time.perf_counter() - start
+        assert elapsed < 5.0, (
+            f"`check_pair` took {elapsed:.2f} s on {len(row)} characters — the per-pair "
+            "re-fold is back (12 KB measured 10.0 s and 50 KB 656 s before the fix)")
+
+
 class TestTheSeventhReviewRound:
     """#14978 round-31 review — the allow-lists that were still deciding answers.
 
