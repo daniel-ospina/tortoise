@@ -218,6 +218,41 @@ class TestWritePathDeclaredness:
         assert self._codes(out) == [], out.get("warnings")
         assert out.get("id"), "the write must still land"
 
+    def test_a_constraint_label_is_exempt_only_on_a_NAND_carrying_an_id(self, sdk):
+        """#15108 review (P2): the EXEMPTION'S CALL SITE is pinned here, not only its
+        predicate.
+
+        `tests/test_14924_nand_constraint.py` drives `is_constraint_provenance_label`
+        directly, and a pure-function assertion cannot fail when the write path stops
+        CONSULTING it (agent-infra#3442: an assertion that encodes a fix gets its own
+        row at the site the fix wires). Both of these mutants leave that suite green
+        while the `IMPL`-wearing-`constraint:<invented>` forgery returns:
+
+        * `sdk.py` → `if label not in declared:` (the pre-#14978 rule), or
+        * `sdk.py` → `if label not in declared and label.startswith("constraint:")`
+          (the pre-fix predicate, re-inlined).
+
+        Each case therefore drives a real write and reads the warning the caller gets
+        back — the outcome, not the mechanism. Fresh points per case: the write path's
+        idempotency guard keys on `(op_type, src, dst)`, so a shared pair would have the
+        second write adopt the first operator and blur which call produced the codes.
+        """
+        label = "constraint:implicit:share_of_one_whole"
+        cases = (
+            # A NAND with a non-empty id: provenance, so no warning.
+            ("NAND", label, []),
+            # A constraint can only ever prove an INCOMPATIBILITY.
+            ("IMPL", label, ["undeclared_relation"]),
+            # `constraint:` alone names nothing.
+            ("NAND", "constraint:", ["undeclared_relation"]),
+        )
+        for op_type, op_label, expected in cases:
+            src = sdk._create_point("evidence", f"14924 {op_type} {op_label} src")["id"]
+            dst = sdk._create_point("statement", f"14924 {op_type} {op_label} dst")["id"]
+            out = sdk._create_operator(op_type, src, [dst], label=op_label)
+            assert self._codes(out) == expected, (op_type, op_label, out.get("warnings"))
+            assert out.get("id"), (op_type, op_label, "the write must still land")
+
 
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(pytest.main([__file__, "-v"]))

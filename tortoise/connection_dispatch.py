@@ -1708,14 +1708,26 @@ def nand_candidates(embed_list: Mapping,
             "no cardinality hint is recorded for this batch")
     if _decls is not None:
         for _scope in kept:
-            # ⛔ ONE CAPTURE IS ONE SOURCE, and the batch DOES carry the identity that
-            # says so: `extractor_v2` stamps every point and event it emits with
-            # `source_ref: "session.md"`, so both sides of a pair match and the
-            # replacement is allowed. The guard is still real for a caller that supplies
-            # DISTINCT sources — `_same_source` grades them and refuses a replacement
-            # (and refuses one stated on only one side) — which is what keeps "two
-            # different sources disagreeing is a conflict, never a replacement" true for
-            # a multi-document batch rather than only for a single-document capture.
+            # ⛔ ONE CAPTURE IS ONE SOURCE — but NOT because the batch carries the
+            # identity that proves it. The one production caller (`extractor_v2`'s
+            # `dispatch_connections(complete_list)`) hands this batch the OUTPUT_CONTRACT
+            # shape, whose `points` / `events` carry no `doc_id`, `source_id` or
+            # `source_ref`, so BOTH sides of a pair are unstated here and `_same_source`
+            # takes its last line (`return True`). The `source_ref: "session.md"` stamps
+            # live on the WRITE payload entries those points become — built later and
+            # separately — and never reach this batch. An earlier version of this comment
+            # said they did, which gave the right OUTCOME the wrong REASON (#15108 review,
+            # P3; asserting reachability the caller does not have is exactly what item 3
+            # of this PR is about).
+            # ⛔ The guard is real for a caller that SUPPLIES a source: `_same_source`
+            # grades the two SIDES, refusing a replacement when they differ and refusing
+            # one stated on only ONE side — that is what keeps "two different sources
+            # disagreeing is a conflict, never a replacement" true for a multi-document
+            # batch, rather than only for a single-document capture. ⚠️ The corollary is
+            # named, not hidden: a multi-document caller that labels NONE of its items is
+            # indistinguishable from a single capture and still replaces across documents.
+            # Threading an episode identity into this batch's items is the fix for that, and
+            # it is not done here.
             _scope.setdefault("same_author", True)
             _scope["cardinality"] = _cardinality_for_entities(
                 _scope.get("subject") or (), _kinds, _decls)

@@ -7606,11 +7606,18 @@ class TestAConstraintLabelIsProvenanceNotAVocabularyClaim:
     constrained write — noise that also trains a reader to ignore the violation stream."""
 
     def test_the_exemption_is_a_narrow_predicate(self) -> None:
-        """⛔ BEHAVIOURAL, and narrow. The exemption silences an
-        `undeclared_relation` warning, so it must apply ONLY to a NAND carrying a
-        non-empty id: otherwise any caller can dodge the warning — and mint forged
-        class-(d) provenance — by labelling an ordinary operator. Both holes were
-        measured against a live graph before the narrowing."""
+        """⛔ BEHAVIOURAL, and narrow — the PREDICATE half only. The exemption
+        silences an `undeclared_relation` warning, so it must apply ONLY to a NAND
+        carrying a non-empty id: otherwise any caller can dodge the warning — and mint
+        forged class-(d) provenance — by labelling an ordinary operator.
+
+        ⛔ What this measures is the pure function, NOT the write path: a mutant that
+        re-inlines the old rule at `sdk._create_operator`'s call site leaves every
+        assertion below green. The call site is pinned where the behaviour is —
+        `tests/test_operator_label_vocabulary.py::TestWritePathDeclaredness::
+        test_a_constraint_label_is_exempt_only_on_a_NAND_carrying_an_id` — so neither
+        half reads as covering the other (#15108 review, P2).
+        """
         from tortoise.sdk import is_constraint_provenance_label as exempt
 
         assert exempt("NAND", "constraint:implicit:share_of_one_whole") is True

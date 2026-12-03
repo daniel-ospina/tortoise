@@ -14269,6 +14269,13 @@ def is_constraint_provenance_label(op_type: str, label: str | None) -> bool:
       IMPL wearing this label is a forgery (it would be indistinguishable in the graph
       from a proved NAND, and scoring class (d) would credit it);
     * a non-empty id after the prefix — ``constraint:`` alone names nothing.
+
+    ⚠️ RESIDUAL, named rather than implied: this reads the LABEL, so it still cannot
+    tell a constraint-PROVED NAND from a caller that simply typed
+    ``constraint:<invented>`` — that caller still silences the warning. Closing it needs
+    caller PROVENANCE (a flag the arithmetic leg sets on the write), not a label
+    predicate, so it is left open deliberately rather than over-claimed: "both holes
+    closed" here means the two measured ones, not forgery-proofing.
     """
     if str(op_type or "").upper() != "NAND":
         return False
