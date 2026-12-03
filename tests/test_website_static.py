@@ -19274,8 +19274,24 @@ def _heredoc_delimiter(line: str) -> str | None:
                 j += 1
             while j < len(line) and line[j] in " \t":
                 j += 1
-            match = re.match(r"(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1", line[j:])
-            return match.group(2) if match is not None else None
+            match = re.match(
+                r"\\(?P<escaped>[A-Za-z_][A-Za-z0-9_]*)"
+                r"|'(?P<sq>[^']*)'"
+                r'|"(?P<dq>[^"]*)"'
+                r"|(?P<plain>[A-Za-z_][A-Za-z0-9_]*)", line[j:])
+            if match is None:
+                return None
+            # bash §3.6.6: when any part of the word is QUOTED the delimiter is
+            # the result of QUOTE REMOVAL on it — so `<<\EOF` (backslash-quoted),
+            # `<<'E O F'` and `<<"EOF"` all delimit on the unquoted text. Matching
+            # only the bare/quoted-with-word-chars forms graded a heredoc BODY as
+            # statements (`cat <<\EOF` / `exit 0` / `EOF` reported a disarm while
+            # bash printed the body and ran on) — the very false RED this rule
+            # exists to remove, one spelling further out.
+            for group in match.groupdict().values():
+                if group is not None:
+                    return group
+            return None
         i += 1
     return None
 
@@ -19295,6 +19311,11 @@ def _strip_bash_comment(line: str) -> str:
     behaviour, measured).
     """
     quote: str | None = None
+    # Index of the character a `\` escaped. An ESCAPED metacharacter is literal,
+    # so it is not a word boundary: `bash -c 'echo a\ #b; exit 7'` exits 7 (the
+    # `\ ` is part of the word), and reading the raw preceding character as a
+    # word start stripped at that `#` and reported no disarm (measured).
+    escaped_at = -1
     # The expected closer and whether the span came from `$(`/`${`. An expansion's
     # closing `)`/`}` does NOT end a word, so a `#` immediately after it is TEXT:
     # `bash -c 'echo a$(echo hi)#x; exit 7'` exits 7 (measured), while a `#` after
@@ -19311,18 +19332,19 @@ def _strip_bash_comment(line: str) -> str:
                 quote = None
             i += 1
             continue
-        if quote == '"':
+        if quote in ('"', "`"):
             if char == "\\":
                 i += 2
                 continue
-            if char == '"':
+            if char == quote:
                 quote = None
             i += 1
             continue
         if char == "\\":
+            escaped_at = i + 1
             i += 2
             continue
-        if char in "'\"":
+        if char in "'\"`":
             quote = char
             i += 1
             continue
@@ -19339,7 +19361,8 @@ def _strip_bash_comment(line: str) -> str:
             continue
         if (char == "#" and not (expansion_close >= 0
                                   and expansion_close == i - 1)
-                and (i == 0 or line[i - 1] in _REACH_WORD_START)):
+                and (i == 0 or (line[i - 1] in _REACH_WORD_START
+                                and i - 1 != escaped_at))):
             return line[:i]
         i += 1
     return line
@@ -19571,12 +19594,12 @@ def _reach_and_or_value(
     if op is None:
         return value
     if op == "&&":
-        if current is False:
+        if current is False or value is False:
             return False
         if current is True:
             return value
         return None
-    if current is True:
+    if current is True or value is True:
         return True
     if current is False:
         return value
@@ -19802,6 +19825,14 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
       preserved region;
     - `x=$(exit 0)` and `( exit 0 )`, which cannot end the step (both measured
       green, deliberately);
+    - the same SUBSHELL written across lines (`(` ⏎ `exit 0` ⏎ `)`), and an
+      `exit`/`break` that is one element of a PIPELINE (`exit 0 | cat`). Both run
+      the exit in a CHILD process, so the step carries on — measured: bash
+      reaches the anchor for each — but the walk has no subshell block and no
+      `|` rule, so it grades them. That is the fail-CLOSED direction (a false RED
+      on correct shell), and it is declared rather than modelled because the fix
+      is a construct no deploy step contains; the one-line spellings above are
+      the same residual, already declared;
     - a `do` body's SECOND-or-later statement (`for …; do` / `:` / `exit 0` /
       `done` is measured green) — only a `do` body's first statement is graded
       (a `{` group's and a constant-`true` `then`'s statements are ALL graded,
@@ -19943,14 +19974,16 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                 continue
             if token == "case":
                 finish()
-                pending = {"graded": _reach_graded_here(stack), "cond": [],
+                pending = {"graded": _reach_graded_here(stack)
+                           and stmt_unconditional, "cond": [],
                            "case": True}
                 if stack:
                     stack[-1].consumed_first = True
                 continue
             if token in _REACH_HEADER_KEYWORDS:
                 finish()
-                pending = {"graded": _reach_graded_here(stack), "cond": [],
+                pending = {"graded": _reach_graded_here(stack)
+                           and stmt_unconditional, "cond": [],
                            "case": False, "header": token}
                 if stack:
                     stack[-1].consumed_first = True
@@ -20286,6 +20319,16 @@ class TestGatedStepsAreReachable:
                 # the word began at `$`, so that closer does not end it —
                 # `bash -c 'echo a$(echo hi)#x; exit 7'` exits 7 (measured).
                 "echo a$(echo hi)#x; exit 0",
+                # An ESCAPED boundary is literal, so a `#` after it is TEXT —
+                # `bash -c 'echo a\\ #b; exit 7'` exits 7. Reading the raw
+                # preceding character as a word start stripped there and lost
+                # the `exit 0` (measured).
+                "echo a\\ #b; exit 0",
+                "echo a\\;#b; exit 0",
+                # A BACKTICK span is a command substitution: the `#` inside it
+                # belongs to the inner command, and bash continues the outer word
+                # (`bash -c 'echo `echo #hi`#x; exit 7'` exits 7).
+                'echo `echo #hi`#x; exit 0',
         ):
             disarms = self._reach_disarms(before)
             assert disarms, (
@@ -20385,6 +20428,11 @@ class TestGatedStepsAreReachable:
                 'command -v jq >/dev/null || exit 1',
                 'false && { exit 0; }',
                 '[ -z "$CANONICAL_PRODUCT_URL" ] || { exit 1; }',
+                # A compound command after a non-constant short-circuit never
+                # runs, so its body must not be graded — measured: bash reaches
+                # the anchor for both of these.
+                "unknown-cmd && if true; then exit 0; fi",
+                "false && for i in 1; do exit 0; done",
         ):
             assert not self._reach_disarms(before), (
                 f"{before!r} is a CONDITIONAL early-out above the anchor, so it "
@@ -20492,6 +20540,16 @@ class TestGatedStepsAreReachable:
                 "false && true || exit 0",
                 "true || false && exit 0",
                 "false &&\ntrue || exit 0",
+                # ABSORPTION. bash returns the status of the last command executed,
+                # so `X || true` is 0 whichever branch runs and a following `&&`
+                # ALWAYS fires; `X && false` is non-zero whichever branch runs and
+                # a following `||` ALWAYS fires. An earlier version of this control
+                # asserted these were NOT graded — measured false, and a control
+                # that pins a fail-open is worse than no control, because it tells
+                # the next fixer the gap is intended.
+                '[ -z "$X" ] || true && exit 0',
+                '[ -z "$X" ] && false || exit 0',
+                'curl -s x || true && exit 0',
         ):
             assert self._reach_disarms(before), (
                 f"{before!r} runs `exit 0` — bash evaluates the AND/OR list left "
@@ -20503,11 +20561,36 @@ class TestGatedStepsAreReachable:
         for before in (
                 "false && true && exit 0",
                 "true || exit 0",
-                '[ -z "$X" ] || true && exit 0',
+                '[ -z "$X" ] || exit 0',
+                'command -v jq >/dev/null || exit 0',
         ):
             assert not self._reach_disarms(before), (
                 f"{before!r} does NOT run `exit 0` on a correct deploy, but the "
                 "helper graded it — a false RED on a fail-closed guard.")
+
+    def test_a_child_process_exit_is_graded_and_the_docstring_says_so(self):
+        """Declared OVER-CATCH: a subshell/pipeline `exit` cannot end the step.
+
+        The one-line spellings (`( exit 0 )`, `x=$(exit 0)`) are handled by the
+        token rule, but the same subshell written ACROSS LINES and an `exit`
+        that is one element of a PIPELINE run in a CHILD process, so bash reaches
+        the anchor (measured: rc 0 and the following command runs) while the walk
+        grades them. That is the fail-CLOSED direction — a pin that cannot pass on
+        correct shell — and it is DECLARED in the docstring's out-of-scope list
+        rather than modelled, because it needs a construct no deploy step uses.
+        Pinned here so the over-catch is a decision with a control, and so a future
+        widening of the walk (a subshell block, a `|` rule) must update it
+        deliberately instead of drifting.
+        """
+        for before in (
+                "(\nexit 0\n)",
+                "exit 0 | cat",
+        ):
+            assert self._reach_disarms(before), (
+                f"{before!r} is a DECLARED over-catch (the exit runs in a child "
+                "process), so it is graded by design — if this now reports no "
+                "disarm, the walk grew a subshell/pipeline rule: say so in the "
+                "docstring's out-of-scope list and delete this control.")
 
     def test_an_arm_bash_cannot_skip_is_graded(self):
         """`if true` / `while true` cannot be skipped, so an `exit` there kills it.
@@ -20593,6 +20676,13 @@ class TestGatedStepsAreReachable:
                 # lines runs as a command, so grading one is a FALSE RED.
                 "cat <<'EOF'\nexit 0\nEOF",
                 'cat <<-EOF\n\texit 0\n\tEOF',
+                # …and the QUOTED-DELIMITER forms (bash §3.6.6: the delimiter is
+                # the result of quote removal), including a delimiter carrying a
+                # character a bare word cannot: `<<\EOF` and `<<'E O F'` both
+                # graded their body before this rule.
+                "cat <<\\EOF\nexit 0\nEOF",
+                "cat <<\"EOF\"\nexit 0\nEOF",
+                "cat <<'E O F'\nexit 0\nE O F",
         ):
             assert not self._reach_disarms(before), (
                 f"{before!r} is declared OUT OF SCOPE by the helper's docstring "
