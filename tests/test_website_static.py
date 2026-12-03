@@ -19732,6 +19732,18 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # review round 7) — a defect claim about a correct body. The pattern
         # is therefore anchored on the ARM, not on the adjacency it happens to have
         # in the committed line.
+        # ⛔ THE REDIRECT TARGET IS AN ALLOW-LIST, NOT A DENY-LIST (measured,
+        # review rounds 8-10). Rounds 8, 9 and 10 each found ONE MORE character that
+        # a deny-list admitted and that makes the substitution fail under `-e` —
+        # `&& false`, then a raw newline, then `\r` / `\v` / `\f` (which EXTEND the
+        # redirect target: `true 2>/dev/null<FF>false` is
+        # `bash: /dev/nullfalse: Permission denied`, rc=1 while `|| true` is textually
+        # present). A deny-list over an open character space cannot converge, so the
+        # target is now an ALLOW-LIST of the characters a device/path token can carry
+        # (`[A-Za-z0-9_./+-]`): a separator, a whitespace control character or any
+        # other character ends the match instead of being swallowed. A quoted target
+        # (`2>"/dev/null"`) is therefore REFUSED — over-block, never a false pass.
+        #
         # ⛔ AND THE TAIL MAY NOT CARRY AN OPERATOR (measured, review round 8 — a
         # fail-OPEN, caught on the round-7 spelling). Excluding only `;` and `)`
         # from the redirect body accepted `|| true 2>/dev/null && false)`,
@@ -19745,7 +19757,7 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # whitespace may sit between the arm and `)`.
         assert re.search(
             r"\|\|\s*(?:true|:)\s*"
-            r"(?:(?:[0-9]?>>?[^;&|)#\n]*|&>>?[^;&|)#\n]*|[0-9]?>&[0-9])"
+            r"(?:(?:[0-9]?>>?[A-Za-z0-9_./+-]*|&>>?[A-Za-z0-9_./+-]*|[0-9]?>&[0-9])"
             r"(?:\s+[0-9]?>&[0-9])?)?"
             r"\s*;?\s*\)$"
             r"|\|\|\s*\{\s*(?:true|:)\s*;\s*\}\s*\)$",
@@ -19983,6 +19995,15 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             ("a pipe after a redirect", " || true 2>/dev/null | false)"),
             ("a background operator after a redirect", " || true >/dev/null & false)"),
             ("an and-list after a fd merge", " || true 2>&1 && false)"),
+            # ⛔ THE CONTROL CHARACTERS THAT EXTEND THE REDIRECT TARGET (measured,
+            # review round 10): with a deny-list each was ACCEPTED and each makes the
+            # substitution fail under `-e` (`2>/dev/null<FF>false` -> `Permission
+            # denied`, rc=1). The allow-list refuses them by construction; these rows
+            # keep it that way. Space and tab are deliberately NOT here: they are
+            # accepted and rc=0 (`false` becomes an ARGUMENT to `true`).
+            ("a form-feed in the redirect target", " || true 2>/dev/null\x0cfalse)"),
+            ("a carriage return in the redirect target", " || true 2>/dev/null\rfalse)"),
+            ("a vertical tab in the redirect target", " || true 2>/dev/null\x0bfalse)"),
             # ⛔ A RAW NEWLINE IS A COMMAND SEPARATOR TOO (measured, review round 9):
             # `[^;&|)#]` matched `\n`, so `|| true 2>/dev/null` + newline + `false`
             # was ACCEPTED and fails under `-e` — the same fail-open as the operator
