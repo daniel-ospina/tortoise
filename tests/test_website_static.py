@@ -19692,6 +19692,18 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             re.compile(re.escape(spelling) + r"""(?=["'\s)])""")
             for spelling in spellings
         ]
+        # ⛔ AND THE BRACED FORM CARRYING A PARAMETER-EXPANSION OPERATOR. The
+        # boundary above is the end of the argument, which `${NAME:?unset}` does not
+        # have — it has `:` — so a CORRECT body was refused by a message that then
+        # printed that very reference as its evidence (measured, review round 11).
+        # `${NAME}`, `${NAME:?msg}`, `${NAME:-default}` and `${NAME/pat/rep}` are one
+        # reference to one variable.
+        # `/` is deliberately NOT in that class: `${NAME}/admin` is a DIFFERENT
+        # path (`}` ends the expansion), while `${NAME/pat/rep}` is a different
+        # value outright — neither names the canonical URL, and the prefix hole
+        # that let `${NAME}/admin` be SELECTED is closed by excluding it.
+        targets.append(re.compile(
+            re.escape("${CANONICAL_PRODUCT_URL") + r"(?=[:\-+=?%#])"))
 
         def _targets(entry: tuple[re.Match[str], str, str]) -> bool:
             text = entry[1]
@@ -19755,7 +19767,19 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         rounds 7-8). `curl` is bound to a function that returns non-zero, which is
         what a failed attempt looks like; nothing else about the line changes.
         """
-        script = "curl() { return 7; }\n" + span + "\n"
+        # ⛔ BIND EVERY VARIABLE THE LINE NAMES, non-empty, BEFORE IT RUNS. The
+        # property under test is the GUARD's, not the environment's: run in this
+        # process's environment, `${ROOT_MARKER_FILE:?unset}` (correct — the step
+        # binds it a few lines above) exits non-zero and was REFUSED with a message
+        # saying it "CAN FAIL under `bash -e`", while `|| [ -z "$ROOT_MARKER_FILE" ]`
+        # was ACCEPTED because an empty variable made the guard's arm succeed —
+        # both decisions taken from a variable state the workflow never has
+        # (measured, review round 11). A placeholder is what "the step declared it"
+        # looks like to the line.
+        names = sorted(set(re.findall(
+            r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", span)))
+        prelude = "".join(f"{name}=stub-value\n" for name in names)
+        script = prelude + "curl() { return 7; }\n" + span + "\n"
         try:
             proc = subprocess.run(
                 ["bash", "-e", "-c", script],
@@ -19971,6 +19995,39 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 "product-page read — the reference is matched as a PREFIX, so the "
                 "URL property this precondition exists to grade is graded by "
                 f"nothing: {refused!r}")
+
+        # ⛔ A PARAMETER-EXPANSION OPERATOR IS THE SAME REFERENCE. `${NAME:?msg}`
+        # and `${NAME:-default}` name the same variable the bare `$NAME` does; the
+        # argument boundary could not see the `:`, so a correct body was refused by
+        # a message that printed that reference as its own evidence (measured,
+        # review round 11). `${NAME}/admin` is the opposite case — a DIFFERENT path
+        # — and must stay refused.
+        for label, reference in (
+            ("the `:?` operator", '"${CANONICAL_PRODUCT_URL:?unset}"'),
+            ("the `:-` operator", '"${CANONICAL_PRODUCT_URL:-fallback}"'),
+        ):
+            with_operator = old.replace('"$CANONICAL_PRODUCT_URL"', reference)
+            assert with_operator != old
+            assert self._status_read_span(body.replace(old, with_operator)) == (
+                with_operator, indent, name), (
+                f"a status read whose URL argument uses {label} ({reference}) was "
+                "refused, although it names the SAME variable the step binds — and "
+                "the refusal prints that reference as its own counter-evidence")
+
+        # ⛔ AND THE GUARD IS JUDGED WITH THE STEP'S VARIABLES BOUND. Run in this
+        # process's environment instead, `${ROOT_MARKER_FILE:?unset}` (which the
+        # step binds a few lines above) exited non-zero and the body was refused as
+        # one that "CAN FAIL under `bash -e`" — a decision taken from an empty
+        # variable the workflow never has (measured, review round 11).
+        with_required_var = old.replace(
+            '-o "$ROOT_MARKER_FILE"', '-o "${ROOT_MARKER_FILE:?unset}"')
+        assert with_required_var != old
+        assert self._status_read_span(body.replace(old, with_required_var)) == (
+            with_required_var, indent, name), (
+            "a status read that uses `${ROOT_MARKER_FILE:?unset}` — bound by the "
+            "step itself, so it cannot fail there — was refused as able to fail "
+            "under `bash -e`: the guard is being judged in an environment that "
+            "never binds the variables the line names")
 
         # ⛔ A `#` COMMENT INSIDE THE SUBSTITUTION IS PART OF A CORRECT LINE, and the
         # scan must skip it: a `)` inside a comment otherwise CLOSES the substitution.
