@@ -15638,7 +15638,7 @@ class TestProductTeamsIdentity:
 #: `_fullscreen_object_fit_declarations` for the consequence (#15049 F1/F2).
 FULLSCREEN_PSEUDO_CLASSES = (":fullscreen", ":-webkit-full-screen")
 
-#: The two FORGIVING selector lists in Selectors 4 §18.1. An unknown member
+#: The two FORGIVING selector lists in Selectors 4 §16.1. An unknown member
 #: inside one is dropped on its own and the rest still match, which is the
 #: opposite of a plain comma list — the distinction the coverage reader below
 #: has to make, or it would false-red the `:is()` form of a correct fix.
@@ -15827,6 +15827,60 @@ def _hero_video_rules(text: str) -> list[tuple[str, str, str | None]]:
 #: silently losing to a rule the reader mistook for weaker.
 _MOST_SPECIFIC = (1 << 30, 1 << 30, 1 << 30)
 
+#: `:where()` takes ZERO specificity and `:is()`/`:matches()` the maximum of their
+#: arguments (Selectors 4 §4.4 and §4.2), so those two are MODELLED instead of
+#: ranked maximally. Ranking them maximally was a false pass (#15049 review
+#: cycle 3, finding 4, measured): a blessed `:is(:fullscreen,
+#: :-webkit-full-screen)` rule above a later `#video:fullscreen { object-fit:
+#: cover }` read as the winner, while `:is()` is `(1,1,0)` — the same specificity
+#: as the plain rule — so the LATER rule ties and wins in a browser, and the crop
+#: is live while the guard is green.
+_FORGIVING_SPECIFICITY_FN_RE = re.compile(r":(is|matches|where)\(", re.IGNORECASE)
+
+
+def _paren_close(text: str, open_index: int) -> int:
+    """Index of the `)` closing the `(` at `open_index`, or `len(text)`."""
+    depth = 0
+    for i in range(open_index, len(text)):
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+    return len(text)
+
+
+def _fullscreen_specificity(selector: str) -> tuple[int, int, int] | None:
+    """Specificity with `:where()` at ZERO and `:is()` at its arguments' max.
+
+    `None` (the caller's MAXIMAL rank, fail closed) for the functional
+    pseudo-classes this counter still does not model, `:not()`/`:has()`.
+    """
+    total = (0, 0, 0)
+    rest: list[str] = []
+    i = 0
+    while True:
+        found = _FORGIVING_SPECIFICITY_FN_RE.search(selector, i)
+        if not found:
+            break
+        open_index = found.end() - 1
+        close_index = _paren_close(selector, open_index)
+        rest.append(selector[i:found.start()])
+        i = close_index + 1
+        if found.group(1).lower() == "where":
+            continue
+        best = (0, 0, 0)
+        for alternative in _selector_list_members(
+                selector[open_index + 1:close_index]):
+            best = max(best, _fullscreen_specificity(alternative) or _MOST_SPECIFIC)
+        total = tuple(a + b for a, b in zip(total, best, strict=True))
+    rest.append(selector[i:])
+    base = _css_specificity("".join(rest))
+    if base is None:
+        return None
+    return tuple(a + b for a, b in zip(total, base, strict=True))
+
 
 def _fullscreen_rule_members(text: str, pseudo: str,
                              ) -> list[tuple[int, tuple[int, int, int], str, str | None]]:
@@ -15841,7 +15895,7 @@ def _fullscreen_rule_members(text: str, pseudo: str,
       `:not(…)` is the state the rule excludes (`_negations_blanked`);
     * can the prelude be parsed by an engine that knows only this spelling — a
       plain comma list is all-or-nothing (Selectors 4 §3), so ONE member naming
-      the other spelling removes the WHOLE rule (Selectors 4 §18.1 makes
+      the other spelling removes the WHOLE rule (Selectors 4 §16.1 makes
       `:is()`/`:where()` the exception; `_forgiving_selectors_blanked` blanks
       those).
 
@@ -15874,7 +15928,8 @@ def _fullscreen_rule_members(text: str, pseudo: str,
         ):
             continue
         specificity = max(
-            (_css_specificity(member) or _MOST_SPECIFIC) for member in naming)
+            (_fullscreen_specificity(member) or _MOST_SPECIFIC)
+            for member in naming)
         out.append((index, specificity, body, blocked_by))
     return out
 
@@ -15918,6 +15973,46 @@ def _winning_fullscreen_decl(text: str, pseudo: str, prop: str,
         if winner is None or rank > winner[0]:
             winner = (rank, value, blocked_by)
     return None if winner is None else (winner[1], winner[2])
+
+
+def _is_black_colour(value: str | None) -> bool:
+    """Is this `background` value black, in any spelling a page may use?
+
+    A colour recogniser for the letterbox bar, deliberately not a CSS parser.
+    All of `#000`, `#000000`, `black`, `rgb(0, 0, 0)`, `rgb(0 0 0)` and the
+    `rgba(0 0 0 / 1)` form leave the bars exactly as black as the shipped `#000`
+    does, so grading the literal string false-RED a correct page — the same
+    defect this row fixed for `object-fit !important` in #15049 review cycle 2,
+    re-shipped for the property it added (cycle 3, finding 2, measured:
+    `background-color: #000` and `background: black` both read RED).
+
+    A longer value may carry the colour among shorthand components
+    (`background: #000 url(…) no-repeat`), so the colour token is searched for
+    with boundaries rather than compared as the whole value. `#000000` must not
+    match inside `#000000ff`, and `black` must not match inside `blacklist`.
+    """
+    if not value:
+        return False
+    return bool(re.search(
+        r"(?<![\w#-])(?:#000|#000000|black"
+        r"|rgba?\(\s*0(?:\s*,\s*0){2}(?:\s*,\s*(?:1|1\.0|100%))?\s*\)"
+        r"|rgba?\(\s*0\s+0\s+0(?:\s*/\s*(?:1|1\.0|100%))?\s*\))(?![\w-])",
+        value, re.IGNORECASE))
+
+
+def _winning_fullscreen_bar_colour(
+        text: str, pseudo: str) -> tuple[str, str | None] | None:
+    """The letterbox bar's colour for an engine knowing ONLY `pseudo`.
+
+    `background` first — that is the shipped spelling and the shorthand — then
+    the `background-color` longhand, which sets the same bars. Reading only the
+    shorthand reported `None` for a correct `background-color: #000` page.
+    """
+    for prop in ("background", "background-color"):
+        winner = _winning_fullscreen_decl(text, pseudo, prop)
+        if winner is not None:
+            return winner
+    return None
 
 
 def _fullscreen_object_fit_declarations(text: str) -> dict[str, tuple[str, str | None]]:
@@ -16040,7 +16135,7 @@ class TestHeroVideoFullscreenLetterboxes:
         assert set(_fullscreen_object_fit_declarations(forgiving)) == set(
             FULLSCREEN_PSEUDO_CLASSES), (
             "`:is()`/`:where()` are FORGIVING selector lists (Selectors 4 "
-            "§18.1): each spelling still resolves through the alternatives "
+            "§16.1): each spelling still resolves through the alternatives "
             "the engine can parse, so this form is not the defect and must "
             "not be graded as one.")
 
@@ -16070,6 +16165,44 @@ class TestHeroVideoFullscreenLetterboxes:
             "against the inline `cover` — and is the ordinary hardening a "
             "maintainer reaches for. Grading the raw declaration text false-"
             "RED it, and a gate that reds a correct page gets deleted.")
+
+        # ⛔ A FORGIVING LIST IS NOT "MAXIMALLY SPECIFIC" (#15049 review cycle 3,
+        # finding 4, measured). `:is()` is (1,1,0) — the SAME specificity as the
+        # plain rule — so a later `#video:fullscreen { object-fit: cover }` ties
+        # and wins in a browser. Ranking `:is()` maximally let the blessed form
+        # MASK that rule and stay green over the live crop.
+        forgiven_then_cover = (
+            "#video:is(:fullscreen, :-webkit-full-screen) "
+            "{ object-fit: contain }\n"
+            "#video:fullscreen { object-fit: cover }")
+        assert _fullscreen_object_fit_declarations(
+            forgiven_then_cover)[":fullscreen"] == ("cover", None), (
+            "`#video:is(…)` is specificity (1,1,0) (Selectors 4 §4.2), so the "
+            "later `#video:fullscreen { object-fit: cover }` ties it and wins. "
+            "Treating an unmodellable prelude as maximally specific masked "
+            "that rule — green over a live 64.8%-height crop.")
+        # ⛔ THE BAR COLOUR'S SCOPE IS READ, NOT DISCARDED (#15049 review cycle
+        # 3, finding 1): a colour set only inside a media query leaves the bars
+        # `#060b14` outside it.
+        assert _winning_fullscreen_bar_colour(
+            "#video:fullscreen { object-fit: contain }\n"
+            "@media (min-width: 900px) { #video:fullscreen "
+            "{ background: #000 } }", ":fullscreen") == ("#000", "@media"), (
+            "a bar colour scoped to a media query was read as coverage for "
+            "every viewport; the `blocked_by` half of the pair has to be "
+            "consumed by the caller.")
+        # ⛔ AND THE COLOUR IS A COLOUR, NOT A STRING (finding 2): every one of
+        # these leaves the bars exactly as black as the shipped `#000`.
+        for spelling in ("#000", "#000000", "black", "rgb(0 0 0)",
+                         "rgb(0, 0, 0)", "rgba(0 0 0 / 1)",
+                         "#000 url(v.mp4) no-repeat"):
+            assert _is_black_colour(spelling), (
+                f"`{spelling}` sets a black bar and was graded as not-black — "
+                "grading the literal `#000` false-REDs a correct page.")
+        for not_black in ("#000000ff", "blacklist", "#fff", "#060b14", None):
+            assert not _is_black_colour(not_black), (
+                f"`{not_black!r}` is not a black bar colour and was graded as "
+                "one — a near-miss token is how the smudge slips back in.")
 
     def test_the_reader_only_credits_rules_that_apply_to_the_hero_video(self):
         """Three ways a rule can READ as coverage while cropping in a browser.
@@ -16214,16 +16347,22 @@ class TestHeroVideoFullscreenLetterboxes:
                     "(object-fit: nonsense)` and `@container (min-width: "
                     "5000px)` never hold at all, so the rule is dead while "
                     "reading as the fix.")
-                background, _ = _winning_fullscreen_decl(
-                    css, pseudo, "background")
-                assert background == "#000", (
+                background, background_blocked_by = _winning_fullscreen_bar_colour(
+                    css, pseudo)
+                assert _is_black_colour(background), (
                     f"{name}: the fullscreen rule for `{pseudo}` sets its "
-                    f"`background` to {background!r}, not `#000`. That colour "
-                    "IS the letterbox — the pillar bars are the element's own "
-                    "background, and the inline `#060b14` reads as a smudge "
-                    "rather than a bar (measured 467px each side at "
-                    "1440x900). Deleting it crops nothing, so the rows above "
+                    f"`background` to {background!r}, which is not black. That "
+                    "colour IS the letterbox — the pillar bars are the "
+                    "element's own background, and the inline `#060b14` reads "
+                    "as a smudge rather than a bar (measured 467px each side "
+                    "at 1440x900). Deleting it crops nothing, so the rows above "
                     "stay green while the fix stops being visible.")
+                assert background_blocked_by is None, (
+                    f"{name}: the fullscreen rule for `{pseudo}` sets its bar "
+                    f"colour inside `{background_blocked_by}`. The crop is not "
+                    "viewport-dependent, so neither are its bars: outside the "
+                    "condition they revert to the inline `#060b14` smudge — "
+                    "measured 75px top/bottom bars at 390x844.")
 
     def test_the_inline_frame_still_covers(self):
         """The owner's 2026-11-26 ruling: the inline appearance must not change.
@@ -16241,7 +16380,7 @@ class TestHeroVideoFullscreenLetterboxes:
             # ⛔ `_css_rules_with_scope(...)[-1]` would be the LAST rule whose
             # prelude names the selector, whether or not it declares
             # `object-fit` — the hazard `_css_last_declaring_body` documents at
-            # :5636 and :17866 (#14406 round 13), which false-REDs the moment a
+            # :5636 and :17826 (#14406 round 13), which false-REDs the moment a
             # later `.video .frame video { … }` rule is added for another
             # property. Read the last body that DECLARES the property.
             declaring = [
