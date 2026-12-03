@@ -1,0 +1,163 @@
+{
+  "cap_mb": 20.0,
+  "graph": "sha13989a",
+  "growth_points": 1200,
+  "live_graph_after_mb": 23.0,
+  "live_graph_grown_mb": 29.0,
+  "live_graph_mb": 25.0,
+  "measured_at": "2026-12-03T22:58:37.157060+00:00",
+  "nodes": 8240,
+  "org": "team-13989",
+  "stages": {
+    "A_seam_graph_handle": {
+      "after_mb": 23.0,
+      "before_mb": 29.0,
+      "evidence": {
+        "checked": 200,
+        "evicted": 200,
+        "missing_from_record": 0
+      },
+      "execute": true,
+      "freed_mb": 6.0,
+      "handle": "_GuardedGraph",
+      "non_vacuity": {
+        "checked": 1,
+        "key": "p02043",
+        "label": "Point",
+        "report_reason": "still over target after the pass bound (1); 0 node(s) removed",
+        "still_resident": true
+      },
+      "report": {
+        "after_mb": 23.0,
+        "before_mb": 29.0,
+        "considered": 8240,
+        "errors": [
+          "pass 1 [id]: EVICTED \u2014 1000 node(s) removed",
+          "pass 2 [id]: EVICTED \u2014 1000 node(s) removed"
+        ],
+        "freed_mb": 6.0,
+        "ok": true,
+        "passes": 2,
+        "reason": null,
+        "removed": 2000,
+        "skipped_unclassified": 0,
+        "target_mb": 23.0
+      }
+    },
+    "A_seam_projection_handle": {
+      "after_mb": 29.0,
+      "before_mb": 29.0,
+      "evidence": {
+        "checked": 0,
+        "evicted": 0,
+        "missing_from_record": 0
+      },
+      "execute": false,
+      "freed_mb": 0.0,
+      "handle": "FalkorProjection",
+      "non_vacuity": {
+        "checked": 0,
+        "held": 0
+      },
+      "report": {
+        "after_mb": 29.0,
+        "before_mb": 29.0,
+        "considered": 8240,
+        "errors": [
+          "pass 1 [id]: DRY_RUN \u2014 0 node(s) would be deleted; 0 held (record cannot serve), 0 pinned, 0 pin unanswerable, 1000 unresolvable"
+        ],
+        "freed_mb": 0.0,
+        "ok": false,
+        "passes": 1,
+        "reason": "dry run: candidates selected, nothing deleted",
+        "removed": 0,
+        "skipped_unclassified": 0,
+        "target_mb": 23.0
+      }
+    },
+    "B_reread": {
+      "cap_mb": 20.0,
+      "delta_refresh": {
+        "admitted": false,
+        "basis": "gauge \u2212 (live_now \u2212 live_after); the gauge predates the growth",
+        "error": "Team graph_storage allowance reached (20 MB on the Solo plan, used 64). Upgrade your plan to increase it, or reduce what you hold resident. The hard stop is 30 MB measured (1.5x the cap) because this figure is an ESTIMATE whose sampling err",
+        "meter_mb": 64.0,
+        "recorded_after": 64.0,
+        "true_org_now_mb": 68.0,
+        "understates_by_mb": 4.0
+      },
+      "freed_mb": 6.0,
+      "growth_since_sweep_mb": 4.0,
+      "live_graph_after_mb": 23.0,
+      "live_graph_at_sweep_mb": 25.0,
+      "live_graph_now_mb": 29.0,
+      "org_gauge_recorded_mb": 70.0,
+      "today_reader": {
+        "admitted": false,
+        "error": "Team graph_storage allowance reached (20 MB on the Solo plan, used 70). Upgrade your plan to increase it, or reduce what you hold resident. The hard stop is 30 MB measured (1.5x the cap) because this figure is an ESTIMATE whose sampling err",
+        "meter_mb": 70.0
+      }
+    },
+    "C_units": {
+      "cap_mb": 20.0,
+      "hard_stop_mb": 30.0,
+      "live_graph_mb": 23.0,
+      "note": "the live graph alone cannot bring the org under the cap \u2014 a pass over it deletes everything the executor allows and still refuses",
+      "org_excess_mb": 48.0,
+      "org_sum_mb": 68.0,
+      "per_graph_target_mb": null,
+      "reachable": false,
+      "retired_graph_mb": 45.0
+    },
+    "D_shadow": {
+      "default_deployment": {
+        "ranked_keys": 0,
+        "report": {
+          "after_mb": 23.0,
+          "before_mb": 23.0,
+          "considered": 0,
+          "errors": [],
+          "freed_mb": 0.0,
+          "ok": false,
+          "passes": 0,
+          "reason": "no evictable candidates left: every remaining key is in the working set, already attempted, or pinned",
+          "removed": 0,
+          "skipped_unclassified": 0,
+          "target_mb": 22.0
+        }
+      },
+      "instrumented": {
+        "by_label": {
+          "object": 200,
+          "point": 8000,
+          "source": 40
+        },
+        "never_read": 7997,
+        "ranked_keys": 8240,
+        "report": {
+          "after_mb": 23.0,
+          "before_mb": 23.0,
+          "considered": 8240,
+          "errors": [
+            "pass 1 [id]: DRY_RUN \u2014 0 node(s) would be deleted; 0 held (record cannot serve), 0 pinned, 0 pin unanswerable, 200 unresolvable"
+          ],
+          "freed_mb": 0.0,
+          "ok": false,
+          "passes": 1,
+          "reason": "dry run: candidates selected, nothing deleted",
+          "removed": 0,
+          "skipped_unclassified": 0,
+          "target_mb": 22.0
+        }
+      }
+    },
+    "E_usage_signal": {
+      "note": "coldest_first ranks SERVED coordinates only; the never-served mass \u2014 the population the current policy ranks first \u2014 is not ordered by this signal at all",
+      "orderable": true,
+      "pool": 8240,
+      "refusal_reason": null,
+      "served_coordinates": 243,
+      "unserved_of_pool": 7997
+    }
+  }
+}

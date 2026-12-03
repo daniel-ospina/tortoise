@@ -1,0 +1,712 @@
+#!/usr/bin/env python3
+"""Measure what arming `#13989`'s projection eviction would DO, before arming it.
+
+WHY THIS EXISTS
+---------------
+PR #15087 landed the eviction POLICY (`tortoise/projection_eviction.py`) and the
+gate SEAM (`allowance_gate.enforce_allowances(make_room=…)`), and deliberately
+left the production default inert:
+
+> *"Arming it is `#13103`'s decision and must be measured first — not a lane's
+> call."*  — #15087's header
+
+`#15087` also stated the three reasons it could not be armed from that PR:
+(1) a truthful eviction is invisible to the gate's re-read, (2) the meter is
+per-ORG while eviction is per-GRAPH, (3) arming needs a live per-graph
+measurement, which had only ever been run by hand inside the Fly app.
+
+This tool turns those three statements into **measurements**, on a lane-local
+FalkorDB (never production, never `live-v5`), in four stages:
+
+    A  the SEAM: does the eviction actually remove the coldest nodes from a real
+       graph, hold the hot/pinned ones back, and leave every evicted key
+       readable from the RECORD?  (the "prove the seam does what it says" leg)
+    B  the RE-READ: after a truthful eviction, does the gate's own meter move?
+       Measured both ways — a recorded gauge (today's reader) and a per-write
+       live re-measure — plus the error a subtract-the-delta refresh would make.
+    C  the UNITS: what a per-org budget means for a per-graph pass, on the shape
+       `#13989` measured in production (a data-rich live graph beside a retired
+       one whose bytes are still counted in the org's figure).
+    D  the SHADOW: with the policy's real inputs, what WOULD it evict — and what
+       does it see on a deployment with the defaults (no usage signal anywhere)?
+
+⛔ WHAT THIS TOOL NEVER DOES
+----------------------------
+* It never touches a production graph: the graph name is required and it refuses
+  `tortoise`/`live-v5`-style names unless `--i-mean-it` names that graph.
+* It does not decide anything. Stage D is a DRY RUN; stage A mutates only when
+  `--execute` is passed, because it is measuring whether mutation works at all.
+* It does not choose a budget. `--cap-mb` is an INPUT to the arithmetic so the
+  units can be exercised; the number that governs production is `#13989`'s
+  policy and `#14275`'s commercial surface, not this file's.
+
+    uv run python tools/projection_eviction_shadow.py \
+        --host 127.0.0.1 --port 16393 --graph sha13989 --org team-13989 \
+        --cap-mb 6 --retired-mb 12 --execute --out /tmp/shadow.json
+
+Exit codes: 0 measured · 2 usage · 3 could not measure (not a verdict).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+#: Graph names this tool must never address without an explicit override: the
+#: production graph and the ones the fleet documents as load-bearing.
+PROTECTED_GRAPHS = frozenset({
+    "tortoise", "live-v5", "live", "default", "production", "prod",
+})
+
+#: Per-node payload sizes, in the same order of magnitude the production graph
+#: carries (`#13083`'s census: a `:Point` renders ~1.3 KB of content + embedding).
+#: `poinTs` dominates the fixture so the measured MB is not one node's rounding.
+POINT_CONTENT_BYTES = 3000
+HUB_CONTENT_BYTES = 300
+
+
+# ── the fixture: a real graph + a real record ───────────────────────────────
+
+
+class FakeRecord:
+    """A record connection that answers the REAL record read path.
+
+    ⛔ THIS IS A TRANSPORT, NOT A RECORD. `record_serve.read_node` is the
+    production anchored read — it issues the same `SELECT * FROM public.<table>
+    WHERE org_id/graph_id/node_key` the hosted door issues — and this class only
+    supplies the rows a real Postgres would have. Using it keeps the "is the
+    evicted node still readable from the record?" leg honest: the probe the
+    EVICTOR asks is the real reader, not a dict lookup.
+
+    A row present here means "the record holds this node". `drop()` removes a row,
+    which is how stage A proves the probe is not vacuous: a node the record does
+    NOT hold must be HELD BACK by the executor.
+    """
+
+    def __init__(self, org_id: str, graph_id: str) -> None:
+        self.org_id = org_id
+        self.graph_id = graph_id
+        self.rows: dict[tuple[str, str], dict[str, Any]] = {}
+        self.statements: list[tuple[str, tuple]] = []
+
+    def put(self, label: str, key: str) -> None:
+        self.rows[(label, key)] = _row_for(label, key)
+
+    def drop(self, label: str, key: str) -> None:
+        self.rows.pop((label, key), None)
+
+    def cursor(self) -> "FakeRecord":
+        return self
+
+    def execute(self, sql: str, params: tuple = ()) -> None:
+        flat = " ".join(sql.split())
+        self.statements.append((flat, params))
+        self._params = params
+        if "set_config" in flat or "current_setting" in flat:
+            # The tenant GUC prologue / read-back `scope_connection` issues.
+            self._rows = [{"tenant": self.org_id, "bypassing": False}]
+            return
+        if "FROM public." in flat:
+            table = flat.split("FROM public.", 1)[1].split()[0]
+            label = _LABEL_BY_TABLE.get(table)
+            key = params[-1] if params else None
+            row = self.rows.get((label, key)) if label else None
+            self._rows = [dict(row)] if row else []
+            return
+        # Every other statement (the lifecycle-event folds) answers "no rows",
+        # which is the truthful answer for a fixture with no event stream.
+        self._rows = []
+
+    def fetchall(self) -> list[dict[str, Any]]:
+        return list(self._rows)
+
+    def fetchone(self) -> dict[str, Any] | None:
+        return self._rows[0] if self._rows else None
+
+    def close(self) -> None:
+        return None
+
+
+def _row_for(label: str, key: str) -> dict[str, Any]:
+    """A `public.<table>` row — the schema's columns, not the graph's names.
+
+    The KEY COLUMN differs per label and that is the point of this fixture: `Point`
+    and `Object` key on `id`, `Source` on `url` (`record_projection.NODE_TABLES`).
+    A single id-shaped row passed for every label is exactly the defect the
+    policy's own review found, so the fixture must not reproduce it.
+    """
+    base = {"node_key": key, "org_id": "", "graph_id": "", "props": {}}
+    if label == "Source":
+        return {**base, "url": key, "sourceKind": "web"}
+    if label == "Object":
+        return {**base, "id": key, "name": f"hub {key}", "objectKind": "entity"}
+    return {
+        **base,
+        "id": key,
+        "content": f"point {key}",
+        "point_kind": "claim",
+        "status": "live",
+        "created_at": "2026-12-03T00:00:00Z",
+    }
+
+
+#: record table -> graph label (the CACHE PROJECTION's own map, mirrored here only
+#: so the fake transport can route a statement; the reader still owns the names).
+_LABEL_BY_TABLE = {
+    "point": "Point", "object": "Object", "subject": "Subject",
+    "source": "Source", "event": "Event", "session": "Session",
+}
+
+
+def build_graph(proj: Any, *, points: int, hubs: int, sources: int,
+                start: int = 0) -> int:
+    """Create a fixture graph and return the node count. Real Cypher, real labels.
+
+    Batched through `UNWIND`: a per-node `CREATE` over thousands of nodes is minutes
+    of round trips, and a measurement tool that is slow enough to be killed does
+    not report anything.
+    """
+    content = "c" * POINT_CONTENT_BYTES
+    rows = [{"id": f"p{i:05d}", "content": content}
+            for i in range(start, start + points)]
+    _unwind_create(proj,
+                   "UNWIND $rows AS r "
+                   "CREATE (:Point {id: r.id, content: r.content, "
+                   "pointKind: 'claim', status: 'live'})", rows)
+    hub = "h" * HUB_CONTENT_BYTES
+    _unwind_create(proj,
+                   "UNWIND $rows AS r "
+                   "CREATE (:Object {id: r.id, name: r.name, description: r.d})",
+                   [{"id": f"o{i:05d}", "name": f"hub{i}", "d": hub}
+                    for i in range(hubs)])
+    _unwind_create(proj,
+                   "UNWIND $rows AS r "
+                   "CREATE (:Source {url: r.url, sourceKind: 'web'})",
+                   [{"url": f"https://example.test/s{i}"}
+                    for i in range(sources)])
+    return points + hubs + sources
+
+
+def _unwind_create(proj: Any, statement: str, rows: list[dict[str, Any]],
+                   *, chunk: int = 500) -> None:
+    for start in range(0, len(rows), chunk):
+        proj.g.query(statement, {"rows": rows[start:start + chunk]})
+
+
+def ledger_fold(*, points: int, hubs: int, sources: int,
+                hot: int = 3, warm: int = 40) -> Any:
+    """A synthetic usage fold: a few hot, some warm, the mass never read.
+
+    The distribution is stated rather than measured — it is a FIXTURE, and the
+    point of stage D is what the policy does with a given distribution, not to
+    claim this is the production one. `#13103` owns measuring that.
+    """
+    from tortoise.read_ledger import LedgerFold, StockRow
+
+    now = datetime.now(UTC)
+    folded = LedgerFold()
+
+    def stamp(days: float) -> str:
+        return (now - timedelta(days=days)).isoformat()
+
+    for i in range(points):
+        key = f"p{i:05d}"
+        if i < hot:
+            row = StockRow(label="Point", key=key, read_count=8,
+                           last_read_at=stamp(0.2), first_written_at=stamp(30))
+        elif i < hot + warm:
+            row = StockRow(label="Point", key=key, read_count=2,
+                           last_read_at=stamp(9.0), first_written_at=stamp(30))
+        else:
+            # NEVER READ — the population the policy ranks first by design, and
+            # the population `usage_signal` refuses to call "cold" (its
+            # `coldest_first` returns only SERVED coordinates).
+            row = StockRow(label="Point", key=key, read_count=0,
+                           last_read_at=None, first_written_at=stamp(30))
+        folded.rows[(None, "Point", key)] = row
+    for i in range(hubs):
+        key = f"o{i:05d}"
+        folded.rows[(None, "Object", key)] = StockRow(
+            label="Object", key=key, read_count=1, last_read_at=stamp(15.0),
+            first_written_at=stamp(30))
+    for i in range(sources):
+        key = f"https://example.test/s{i}"
+        folded.rows[(None, "Source", key)] = StockRow(
+            label="Source", key=key, read_count=0, last_read_at=None,
+            first_written_at=stamp(30))
+    return folded
+
+
+def record_probe(record: FakeRecord, org_id: str, graph_id: str):
+    """The executor's per-node record gate, backed by the REAL record reader."""
+    from tortoise import record_serve
+
+    def probe(candidate: Any) -> bool:
+        try:
+            row = record_serve.read_node(
+                record, org_id=org_id, graph_id=graph_id,
+                label=candidate.population, key=candidate.key or "")
+        except Exception:
+            # A probe that raises HOLDS the node (the executor's gate 3).
+            return False
+        return row is not None
+
+    return probe
+
+
+# ── the stages ─────────────────────────────────────────────────────────────
+
+
+def stage_a_seam(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
+                 graph_id: str, target_mb: float, execute: bool,
+                 handle: Any | None = None) -> dict[str, Any]:
+    """Does a real eviction remove the coldest, hold the hot, keep the record?
+
+    ``handle`` is what `make_room` is given as its graph. Two shapes exist in this
+    tree and they are NOT interchangeable — `FalkorProjection` takes
+    ``query(cypher, **params)`` while the eviction executor issues
+    ``query(statement, params)`` (`cache_evictor._delete_nodes`) — so the tool
+    measures both rather than assuming the one the fakes accept is the real one.
+    """
+    from tortoise.graph_storage import measure_projection_storage
+    from tortoise.projection_eviction import make_room
+
+    target_handle = proj if handle is None else handle
+    before = measure_projection_storage(proj)
+    report = make_room(
+        target_handle,
+        target_mb=target_mb,
+        measure=lambda: measure_projection_storage(proj),
+        record_probe=record_probe(record, org_id, graph_id),
+        folded=folded,
+        tenant=None,
+        batch=1000,
+        max_passes=6,
+        dry_run=not execute,
+    )
+    after = measure_projection_storage(proj)
+    # What actually left: ask the GRAPH, not the report. `_evicted_coordinates`
+    # re-runs the policy's own order and keeps the keys the graph no longer holds,
+    # so "the coldest left" is a measurement rather than a restatement of the plan.
+    from tortoise import record_serve
+
+    gone = _evicted_coordinates(proj, folded)
+    evicted_readable: dict[str, Any] = {
+        "evicted": len(gone),
+        "checked": 0,
+        "missing_from_record": 0,
+    }
+    for label, key in gone:
+        evicted_readable["checked"] += 1
+        row = record_serve.read_node(
+            record, org_id=org_id, graph_id=graph_id, label=label, key=key)
+        if row is None:
+            evicted_readable["missing_from_record"] += 1
+    # NON-VACUITY: a node the record does NOT hold must be HELD BACK. Measured,
+    # not asserted — the probe is the real `record_serve.read_node`.
+    held: dict[str, Any] = {"checked": 0, "held": 0}
+    if execute and gone:
+        label, key = _coldest_still_resident(proj, folded)
+        if key is not None:
+            record.drop(label, key)
+            sub = make_room(
+                proj, target_mb=0.0,
+                measure=lambda: measure_projection_storage(proj),
+                record_probe=record_probe(record, org_id, graph_id),
+                folded=folded, tenant=None, batch=1, max_passes=1,
+                dry_run=False)
+            still = proj.g.query(
+                f"MATCH (n:{label}) WHERE n.{_key_prop(label)} = $k "
+                f"RETURN n LIMIT 1", {"k": key}).result_set
+            held = {"checked": 1, "key": key, "label": label,
+                    "still_resident": bool(still),
+                    "report_reason": sub.reason}
+    return {
+        "handle": type(target_handle).__name__,
+        "execute": execute,
+        "before_mb": before.total_mb,
+        "after_mb": after.total_mb,
+        "freed_mb": round((before.total_mb or 0) - (after.total_mb or 0), 3),
+        "report": report.as_dict(),
+        "evidence": evicted_readable,
+        "non_vacuity": held,
+    }
+
+
+def _key_prop(label: str) -> str:
+    from tortoise.projection_eviction import key_prop_for
+
+    return key_prop_for(label)
+
+
+def _coldest_still_resident(proj: Any, folded: Any) -> tuple[str, str | None]:
+    from tortoise.projection_eviction import graph_label, key_prop_for, rank
+
+    for item in rank(folded):
+        label, prop = graph_label(item.label), key_prop_for(item.label)
+        rows = proj.g.query(
+            f"MATCH (n:{label}) WHERE n.{prop} = $k RETURN n LIMIT 1",
+            {"k": item.key}).result_set
+        if rows:
+            return label, item.key
+    return "", None
+
+
+def _evicted_coordinates(proj: Any, folded: Any,
+                         *, limit: int = 200) -> list[tuple[str, str]]:
+    """Ranked coordinates the graph no longer holds, searched coldest-first.
+
+    Bounded by *limit*: this is a per-key Cypher read, and a fixture of thousands
+    of nodes must not turn one measurement into thousands of round trips. The
+    coldest *limit* keys are exactly the population a cold-first pass reaches
+    first, which is what makes the sample the relevant one.
+    """
+    from tortoise.projection_eviction import graph_label, key_prop_for, rank
+
+    gone: list[tuple[str, str]] = []
+    for item in rank(folded)[:limit]:
+        label = graph_label(item.label)
+        prop = key_prop_for(item.label)
+        rows = proj.g.query(
+            f"MATCH (n:{label}) WHERE n.{prop} = $k RETURN n LIMIT 1",
+            {"k": item.key}).result_set
+        if not rows:
+            gone.append((label, item.key))
+    return gone
+
+
+def stage_b_reread(*, org_id: str, cap_mb: float, org_recorded_mb: float,
+                   sweep_live_mb: float, now_live_mb: float,
+                   after_live_mb: float) -> dict[str, Any]:
+    """Does the gate's re-read MOVE after a truthful eviction?
+
+    Two arms, and the second is the point:
+
+    * **today's reader** — the gate reads the metering ledger's org GAUGE
+      (`_graph_storage_mb` → `metering.get_graph_storage_reading`), which only
+      the backup sweep writes. The gauge is the figure recorded BEFORE the pass,
+      so the re-read is unchanged and the write is refused however much was freed.
+    * **subtract-the-delta** — a refresh that records `gauge − freed`. It is the
+      obvious cheap fix and it is FAIL-OPEN: the delta is measured on the LIVE
+      graph, while the gauge was measured at sweep time, so every byte the graph
+      GAINED between the two is subtracted from a figure that never included it.
+      The understatement is measured here, not asserted.
+    """
+    from unittest.mock import patch
+
+    from tortoise import allowance_gate
+    from tortoise.quota import QuotaExceededError
+
+    figure = float(org_recorded_mb)
+    gauge = {
+        "graph_storage_mb": figure,
+        "graph_storage_indices_mb": None,
+        "graph_storage_samples": 100,
+        "graph_storage_repeats": 1,
+        "graph_storage_min_mb": figure,
+        "graph_storage_max_mb": figure,
+        "graph_storage_spread_mb": 0.0,
+        "graph_storage_measured_at": datetime.now(UTC).isoformat(),
+        "measured": True,
+        "unmeasured_reason": None,
+    }
+    limits = {"org_id": org_id, "tier": "solo", "max_points": None,
+              "max_api_keys": None, "max_sessions": None, "max_users": None,
+              "max_graphs": None, "max_graph_storage_mb": cap_mb}
+
+    freed = max(0.0, float(now_live_mb) - float(after_live_mb))
+    growth = max(0.0, float(now_live_mb) - float(sweep_live_mb))
+    derived = max(0.0, figure - freed)
+    outcomes: dict[str, Any] = {
+        "cap_mb": cap_mb,
+        "org_gauge_recorded_mb": figure,
+        "live_graph_at_sweep_mb": sweep_live_mb,
+        "live_graph_now_mb": now_live_mb,
+        "live_graph_after_mb": after_live_mb,
+        "freed_mb": round(freed, 3),
+        "growth_since_sweep_mb": round(growth, 3),
+    }
+
+    def _arm(label: str, meter_mb: float) -> None:
+        with patch("tortoise.metering.get_graph_storage_reading",
+                   lambda _org: {**gauge, "graph_storage_mb": meter_mb,
+                                 "graph_storage_min_mb": meter_mb,
+                                 "graph_storage_max_mb": meter_mb}):
+            try:
+                allowance_gate.enforce_allowances(
+                    limits, org_id=org_id, resource="points",
+                    # The hook's word is worth nothing to the gate: it re-reads.
+                    make_room=lambda *a: True)
+                outcomes[label] = {"admitted": True, "meter_mb": meter_mb}
+            except QuotaExceededError as exc:
+                outcomes[label] = {"admitted": False, "meter_mb": meter_mb,
+                                   "error": str(exc)[:240]}
+
+    _arm("today_reader", figure)
+    _arm("delta_refresh", derived)
+    outcomes["delta_refresh"].update({
+        "recorded_after": derived,
+        "true_org_now_mb": round(figure + growth - freed, 3),
+        "understates_by_mb": round(growth, 3),
+        "basis": "gauge − (live_now − live_after); the gauge predates the growth",
+    })
+    return outcomes
+
+
+def stage_c_units(live_mb: float, *, cap_mb: float,
+                  retired_mb: float) -> dict[str, Any]:
+    """The org budget against the per-graph pass, on the measured shape."""
+    from tortoise.projection_eviction import shed_target_mb
+
+    org_mb = live_mb + retired_mb
+    stop = cap_mb * 1.5  # CapBand(warn_at=1.0, refuse_at=1.5) — the gate's own band
+    target = shed_target_mb(live_mb, org_mb, cap_mb)
+    return {
+        "live_graph_mb": live_mb,
+        "retired_graph_mb": retired_mb,
+        "org_sum_mb": org_mb,
+        "cap_mb": cap_mb,
+        "hard_stop_mb": stop,
+        "org_excess_mb": round(org_mb - cap_mb, 3),
+        "per_graph_target_mb": target,
+        "reachable": target is not None,
+        "note": (
+            "the live graph alone cannot bring the org under the cap — a pass "
+            "over it deletes everything the executor allows and still refuses"
+            if target is None else
+            "the live graph can reach the cap on its own"),
+    }
+
+
+def stage_d_shadow(proj: Any, folded: Any, *, graph_id: str, target_mb: float,
+                   record: FakeRecord, org_id: str) -> dict[str, Any]:
+    """What WOULD the policy evict — under a default deployment and instrumented."""
+    from tortoise.projection_eviction import make_room, rank
+    from tortoise.read_ledger import LedgerFold
+
+    ranked = rank(folded)
+    labels: dict[str, int] = {}
+    for item in ranked:
+        labels[item.label] = labels.get(item.label, 0) + 1
+    dry = make_room(
+        proj.g, target_mb=target_mb,
+        measure=lambda: _reading(proj),
+        record_probe=record_probe(record, org_id, graph_id),
+        folded=folded, batch=200, max_passes=6, dry_run=True)
+    # The DEFAULT deployment: `TORTOISE_READ_LEDGER` and `TORTOISE_USAGE_SIGNAL`
+    # are both off, so there is no usage signal at all.
+    empty = rank(LedgerFold())
+    default_dry = make_room(
+        proj.g, target_mb=target_mb,
+        measure=lambda: _reading(proj),
+        record_probe=record_probe(record, org_id, graph_id),
+        folded=LedgerFold(), batch=200, max_passes=6, dry_run=True)
+    never_read = sum(1 for c in ranked if c.heat == 0.0)
+    return {
+        "instrumented": {
+            "ranked_keys": len(ranked),
+            "by_label": labels,
+            "never_read": never_read,
+            # A DRY RUN removes nothing: `removed` is 0 and the report is the
+            # plan, not an outcome. The `errors` list is the executor's own
+            # per-pass verdicts (HELD / REFUSED …), which is where a silent
+            # no-op would surface.
+            "report": dry.as_dict(),
+        },
+        "default_deployment": {
+            "ranked_keys": len(empty),
+            "report": default_dry.as_dict(),
+        },
+    }
+
+
+def stage_e_signal(folded: Any, *, tmpdir: Path | None = None) -> dict[str, Any]:
+    """Can the SANCTIONED usage signal rank the population the policy ranks first?
+
+    `docs/architecture/SEARCH-ARCHITECTURE.md` §7 and `STORAGE-ARCHITECTURE.md`
+    §17.4.6 make `read_ledger` off-limits as a product input and name
+    `tortoise/usage_signal.py` (`#14011`) as the artifact that replaces it. This
+    stage measures what that substitution actually does to the policy's candidate
+    pool, because the two signals do NOT have the same opinion:
+
+    * the policy ranks a **never-read** key first (heat 0.0) — for a real corpus
+      that is most of it;
+    * `usage_signal.coldest_first()` returns **served coordinates only**, and says
+      why: an unserved key is "this signal has no opinion", not "cold" — folding
+      them in would evict brand-new data, i.e. creation recency by the back door.
+
+    Both sides are measured here (`served`, `unserved`, and what `coldest_first`
+    returns), so the size of the gap is a number rather than an argument.
+    """
+    import tempfile
+
+    from tortoise import usage_signal
+
+    served_rows: dict[str, list[dict[str, Any]]] = {}
+    for (tenant, label, key), row in folded.rows.items():
+        if (row.read_count or 0) > 0:
+            served_rows.setdefault(label, []).append({"id": key})
+    with tempfile.TemporaryDirectory(dir=str(tmpdir) if tmpdir else None) as td:
+        path = Path(td) / "usage.jsonl"
+        for label, rows in served_rows.items():
+            usage_signal.record_serves(label, rows, path=path, tenant_id=None)
+        reading = usage_signal.refresh(path=path)
+        ordered = reading.coldest_first()
+        all_keys = [row.key for row in folded.rows.values()]
+        unserved = reading.unserved_keys(all_keys)
+        reason = getattr(reading, "refusal_reason", None)
+        if callable(reason):
+            reason = reason()
+        return {
+            "orderable": bool(getattr(reading, "orderable", False)),
+            "refusal_reason": str(reason)[:200] if reason else None,
+            "served_coordinates": len(ordered),
+            "unserved_of_pool": len(unserved),
+            "pool": len(all_keys),
+            "note": (
+                "coldest_first ranks SERVED coordinates only; the never-served "
+                "mass — the population the current policy ranks first — is not "
+                "ordered by this signal at all"),
+        }
+
+
+def _reading(proj: Any) -> Any:
+    from tortoise.graph_storage import measure_projection_storage
+
+    return measure_projection_storage(proj)
+
+
+# ── entry point ────────────────────────────────────────────────────────────
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=16393,
+                    help="a LANE-LOCAL FalkorDB port (tools/test_lane.py)")
+    ap.add_argument("--password", default="")
+    ap.add_argument("--graph", required=True, help="the lane-local graph name")
+    ap.add_argument("--org", required=True, help="the org id this graph bills to")
+    ap.add_argument("--graph-id", default="g_lane", help="the record's graph_id")
+    ap.add_argument("--cap-mb", type=float, required=True,
+                    help="the allowance to exercise the arithmetic with")
+    ap.add_argument("--retired-mb", type=float, default=0.0,
+                    help="bytes in OTHER graphs of the org (the retired-graph shape)")
+    ap.add_argument("--points", type=int, default=8000)
+    ap.add_argument("--hubs", type=int, default=200)
+    ap.add_argument("--sources", type=int, default=40)
+    ap.add_argument("--shed-mb", type=float, default=6.0,
+                    help="how much stage A asks the pass to shed, in measured MB")
+    ap.add_argument("--growth-points", type=int, default=800,
+                    help="writes the graph accepts between the sweep and the refusal")
+    ap.add_argument("--execute", action="store_true",
+                    help="let stage A mutate the lane-local graph")
+    ap.add_argument("--i-mean-it", dest="mean_it", default=None,
+                    help="required when --graph names a protected graph")
+    ap.add_argument("--out", default=None, help="write the JSON report here")
+    args = ap.parse_args(argv)
+
+    if args.graph.strip().lower() in PROTECTED_GRAPHS and args.mean_it != args.graph:
+        print(f"refusing to address {args.graph!r} — it is a protected graph name "
+              f"({sorted(PROTECTED_GRAPHS)}); pass --i-mean-it {args.graph} only if "
+              f"you truly mean to measure THAT graph", file=sys.stderr)
+        return 2
+
+    from tortoise.projection import FalkorProjection
+
+    proj = FalkorProjection(host=args.host, port=args.port,
+                            password=args.password, graph_name=args.graph)
+    try:
+        proj.db.execute_command("GRAPH.DELETE", args.graph)
+    except Exception:
+        pass  # absent is fine
+    proj = FalkorProjection(host=args.host, port=args.port,
+                            password=args.password, graph_name=args.graph,
+                            skip_health_check=True)
+    nodes = build_graph(proj, points=args.points, hubs=args.hubs,
+                        sources=args.sources)
+    record = FakeRecord(args.org, args.graph_id)
+    folded = ledger_fold(points=args.points, hubs=args.hubs,
+                         sources=args.sources)
+    for (tenant, label, key) in list(folded.rows):
+        if label == "Source":
+            record.put("Source", key)
+        elif label == "Object":
+            record.put("Object", key)
+        else:
+            record.put("Point", key)
+
+    before = _reading(proj)
+    live_mb = before.total_mb or 0.0
+    report: dict[str, Any] = {
+        "measured_at": datetime.now(UTC).isoformat(),
+        "graph": args.graph, "org": args.org, "nodes": nodes,
+        "live_graph_mb": live_mb,
+        "cap_mb": args.cap_mb,
+        "stages": {},
+    }
+    try:
+        # GROWTH FIRST — the graph keeps accepting writes between the sweep and
+        # the refusal, and that gap is exactly what makes a delta-derived refresh
+        # understate the org. Measured with the same instrument, not assumed.
+        build_graph(proj, points=args.growth_points, hubs=0, sources=0,
+                    start=args.points)
+        grown = _reading(proj)
+        report["growth_points"] = args.growth_points
+        report["live_graph_grown_mb"] = grown.total_mb
+        grown_mb = grown.total_mb or 0.0
+
+        # A: the seam, on a real graph — BOTH handle shapes.
+        #
+        # A1 passes the PROJECTION itself, which is what `make_room`'s own
+        # docstring suggests (`measure=lambda: measure_projection_storage(proj)`),
+        # and is what the fakes in the test suite accept. A2 passes the guarded
+        # graph handle (`proj.g`), which is the shape the executor's statements
+        # are written against. Never `--execute` on A1: it cannot resolve anything,
+        # and a mutation there would be a mutation by accident.
+        report["stages"]["A_seam_projection_handle"] = stage_a_seam(
+            proj, record, folded, org_id=args.org, graph_id=args.graph_id,
+            target_mb=max(0.0, grown_mb - args.shed_mb), execute=False)
+        report["stages"]["A_seam_graph_handle"] = stage_a_seam(
+            proj, record, folded, org_id=args.org, graph_id=args.graph_id,
+            target_mb=max(0.0, grown_mb - args.shed_mb),
+            execute=args.execute, handle=proj.g)
+        after_a = _reading(proj)
+        report["live_graph_after_mb"] = after_a.total_mb
+        # B: the re-read, against the gauge recorded BEFORE the growth and the pass.
+        report["stages"]["B_reread"] = stage_b_reread(
+            org_id=args.org, cap_mb=args.cap_mb,
+            org_recorded_mb=live_mb + args.retired_mb,
+            sweep_live_mb=live_mb,
+            now_live_mb=grown_mb,
+            after_live_mb=after_a.total_mb or 0.0)
+        # C: the units, on the graph as it stands after the pass.
+        report["stages"]["C_units"] = stage_c_units(
+            after_a.total_mb or 0.0, cap_mb=args.cap_mb,
+            retired_mb=args.retired_mb)
+        # E: the sanctioned signal, and whether it can rank the same pool.
+        report["stages"]["E_usage_signal"] = stage_e_signal(folded)
+        # D: the shadow.
+        report["stages"]["D_shadow"] = stage_d_shadow(
+            proj, folded, graph_id=args.graph_id,
+            target_mb=max(0.0, (after_a.total_mb or 0.0) - 1.0),
+            record=record, org_id=args.org)
+    finally:
+        proj.close()
+
+    blob = json.dumps(report, indent=2, sort_keys=True, default=str)
+    if args.out:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(blob + "\n")
+        print(f"wrote {args.out}")
+    else:
+        print(blob)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
