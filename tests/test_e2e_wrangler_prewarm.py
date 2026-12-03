@@ -2004,3 +2004,203 @@ def test_every_repo_package_install_step_heals_the_pip_prefix_first() -> None:
                 )
                 healed += 1
     assert healed, f"no `pip install -e` step in any of {PIP_HEAL_WORKFLOWS} — the sweep is wrong"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# The `pricing-artifact` install step: a REQUIRED check must not blame the runner
+# for an egress failure, and a shell `echo` must never EXECUTE its own message
+# (#15106).
+#
+# MEASURED 2026-12-03, job 144557765597 — the required `pricing-artifact` context
+# at PR #15106's head. pip's index read for `/simple/falkordblite/` timed out five
+# times at pip's 15 s default; the step took the `--ignore-installed` FALLBACK, and
+# its own log shows what that fallback does:
+#
+#   WARNING: Retrying … ReadTimeoutError("…read timeout=15") … /simple/falkordblite/
+#   ERROR: Could not find a version that satisfies the requirement falkordblite>=0.10
+#   …/ca9b6e8d….sh: line 2: --ignore-installed: command not found
+#   ##[warning]pip could not uninstall the pre-existing tortoise-graph … its recovery hint is
+#   …the same five timeouts again…  ->  Process completed with exit code 1.
+#
+# Two defects on one line. The backticks around the recovery hint are bash COMMAND
+# SUBSTITUTION, so bash ran `--ignore-installed` as a program and the warning
+# printed the hint as an empty hole — agent-infra#672's class, in a workflow. And
+# the fallback fired on a NETWORK failure, so the diagnostic blamed a runner
+# corrupt-distribution that the `pip-wedge` heal in the step above had just
+# reported clean (`NO-STALE-STATE`), while re-running the same doomed install took
+# another 80 s against the same dead index.
+#
+# These arms EXECUTE the step's own shell against a stub `pip`, so they grade the
+# behaviour rather than the prose: the same script is run three ways, once per
+# failure class, and each way has one demanded outcome.
+# ─────────────────────────────────────────────────────────────────────────────
+
+PRICING_ARTIFACT_JOB = "pricing-artifact"
+PRICING_ARTIFACT_INSTALL_STEP = "Install package (parity check imports tortoise.pricing)"
+
+#: pip's own words for the two classes the step separates. Quoted from the log the
+#: failing job printed, so the fixtures are the measured shape.
+MEASURED_PIP_TIMEOUT = (
+    "WARNING: Retrying (Retry(total=4)) after connection broken by "
+    "'ReadTimeoutError(\"HTTPSConnectionPool(host='pypi.org', port=443): Read timed out. "
+    "(read timeout=15)\")': /simple/falkordblite/"
+)
+MEASURED_PIP_WEDGED = (
+    "ERROR: Cannot uninstall tortoise-graph None\n"
+    "error: uninstall-no-record-file\n"
+    "  × Cannot uninstall tortoise-graph None"
+)
+
+
+def _pricing_artifact_install_run() -> str:
+    doc = _load(WORKFLOWS / "ci.yml")
+    job = (doc.get("jobs") or {}).get(PRICING_ARTIFACT_JOB)
+    assert job, f"ci.yml has no `{PRICING_ARTIFACT_JOB}` job — this arm is aimed at the wrong tree"
+    for step in job.get("steps") or []:
+        if (step or {}).get("name") == PRICING_ARTIFACT_INSTALL_STEP:
+            return _run(step)
+    raise AssertionError(
+        f"the `{PRICING_ARTIFACT_JOB}` job has no `{PRICING_ARTIFACT_INSTALL_STEP}` step — "
+        "the parity check imports tortoise.pricing, so it needs the package installed and "
+        "this arm has nothing to execute"
+    )
+
+
+def _execute_install_step(
+    tmp_path: Path, pip_outcomes: list[str]
+) -> tuple[subprocess.CompletedProcess, list[str], str]:
+    """Run the step's OWN `run:` body with a stub `pip` and a no-op `sleep`.
+
+    `pip_outcomes[i]` is what the i-th `pip` invocation prints and fails with; the
+    empty string means "succeed". Returns the process, every argv the stub
+    received, and the script's combined output.
+    """
+    bin_dir = tmp_path / "stub-bin"
+    bin_dir.mkdir()
+    outcomes = tmp_path / "outcomes"
+    # One FILE per invocation: a stub message can be multi-line (pip's wedged failure
+    # is three lines), so a line-per-record file would silently truncate it.
+    outcomes.mkdir()
+    for index, message in enumerate(pip_outcomes, start=1):
+        (outcomes / str(index)).write_text(message, encoding="utf-8")
+    calls = tmp_path / "calls"
+    argv_log = tmp_path / "argv"
+    script = tmp_path / "step.sh"
+    script.write_text(_pricing_artifact_install_run(), encoding="utf-8")
+
+    pip_stub = bin_dir / "pip"
+    pip_stub.write_text(
+        "#!/usr/bin/env bash\n"
+        f'calls="{calls}"\n'
+        f'printf "%s :: %s\\n" "$*" >> "{argv_log}"\n'
+        'n=$(( $(cat "$calls" 2>/dev/null || echo 0) + 1 ))\n'
+        'printf "%s" "$n" > "$calls"\n'
+        f'[ -s "{outcomes}/$n" ] || exit 0\n'
+        f'cat "{outcomes}/$n" >&2\n'
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    pip_stub.chmod(0o755)
+    # A no-op `sleep`: the retry arm must not cost the suite the real backoff.
+    (bin_dir / "sleep").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    (bin_dir / "sleep").chmod(0o755)
+
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    env.pop("PYTHONPATH", None)
+    proc = subprocess.run(
+        ["bash", "-e", str(script)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=env,
+    )
+    argv = argv_log.read_text(encoding="utf-8").splitlines() if argv_log.exists() else []
+    return proc, argv, proc.stdout + proc.stderr
+
+
+def test_a_transient_index_failure_is_retried_and_never_called_a_corrupt_distribution(
+    tmp_path: Path,
+) -> None:
+    """The measured 2026-12-03 red: egress, not a runner defect, and not the fallback.
+
+    All three attempts time out, so the step must fail CLOSED — but with pip's own
+    words and a transient diagnosis, having NEVER run `--ignore-installed` (which
+    repairs a RECORD-less distribution and cannot repair a dead index).
+    """
+    proc, argv, output = _execute_install_step(
+        tmp_path, [MEASURED_PIP_TIMEOUT, MEASURED_PIP_TIMEOUT, MEASURED_PIP_TIMEOUT]
+    )
+    assert proc.returncode != 0, f"a step that never installed cannot exit 0\n{output}"
+    assert not any("--ignore-installed" in call for call in argv), (
+        "the fallback ran on a NETWORK failure — `--ignore-installed` repairs a "
+        f"RECORD-less distribution, not an unreachable index; calls: {argv}"
+    )
+    # The fallback's CLAIM, not the word: the transient warning itself says
+    # "not a corrupt distribution", and that sentence is the one we want.
+    assert "carries a corrupt distribution" not in output, (
+        f"a transient index failure was reported as a runner corrupt-distribution\n{output}"
+    )
+    assert "transient pip index/network failure" in output, output
+    assert "ReadTimeoutError" in output, f"pip's own words were swallowed\n{output}"
+    assert len(argv) == 3, f"expected the bounded 3 attempts, got {len(argv)}: {argv}"
+
+
+def test_the_wedged_prefix_still_takes_the_ignore_installed_fallback(tmp_path: Path) -> None:
+    """The state the fallback exists for (#14407) must keep behaving as documented.
+
+    `uninstall-no-record-file` is the only failure `--ignore-installed` repairs, and
+    gating on it must not have removed the recovery.
+    """
+    proc, argv, output = _execute_install_step(tmp_path, [MEASURED_PIP_WEDGED, ""])
+    assert proc.returncode == 0, f"the documented recovery no longer recovers\n{output}"
+    assert len(argv) == 2, f"expected a plain install then the fallback, got {argv}"
+    assert "--ignore-installed" not in argv[0], argv
+    assert "--ignore-installed" in argv[1], argv
+    assert "carries a corrupt distribution" in output, output
+
+
+def test_a_real_install_failure_is_surfaced_once_and_not_retried(tmp_path: Path) -> None:
+    """A deterministic resolve/build failure is not a flake.
+
+    It must reach the log unchanged (it is the only thing that explains the red) and
+    must not be retried or pushed through the fallback.
+    """
+    genuine = "ERROR: No matching distribution found for frobnicate>=1.0"
+    proc, argv, output = _execute_install_step(tmp_path, [genuine])
+    assert proc.returncode != 0, output
+    assert genuine in output, f"the real cause never reached the log\n{output}"
+    assert len(argv) == 1, f"a deterministic failure was retried: {argv}"
+    assert not any("--ignore-installed" in call for call in argv), argv
+
+
+def test_no_workflow_echo_executes_its_own_annotation_text() -> None:
+    """A `::warning::`/`::error::`/`::notice::` echoed in DOUBLE quotes is shell text.
+
+    An unescaped backtick inside it is COMMAND SUBSTITUTION: bash runs the span as a
+    program and prints the hole it left. Measured on this repo — ci.yml's
+    `pricing-artifact` warning printed `recovery hint is ` (empty) and logged
+    `--ignore-installed: command not found` (job 144557765597). The fix everywhere is
+    `\\`` — which every other annotation line here already does, so this arm has no
+    baseline to excuse.
+    """
+    offenders = []
+    for path in _workflow_paths():
+        doc = _load(path)
+        for job_name, step in _document_steps(doc):
+            for number, line in enumerate(_run(step).splitlines(), start=1):
+                match = re.search(r'echo "::(?:warning|error|notice)::', line)
+                if not match:
+                    continue
+                # The message is the rest of the double-quoted span: a backtick there
+                # is live shell, unless it is escaped as \`.
+                if re.search(r"(?<!\\)`", line[match.end() :]):
+                    offenders.append(
+                        f"{path.name}:{job_name}:{number}: unescaped backtick at "
+                        f"`{line.strip()[:160]}`"
+                    )
+    assert not offenders, (
+        "an annotation's own text is executed by the shell it is written in — escape the "
+        "backtick (\\`) or drop it:\n  " + "\n  ".join(offenders)
+    )

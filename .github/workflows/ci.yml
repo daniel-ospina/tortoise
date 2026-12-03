@@ -737,11 +737,58 @@ jobs:
         # default: the plain install stays the primary path, so a genuine uninstall
         # problem is still an error here. The warning names the runner so the state
         # gets cleaned instead of being absorbed silently.
+        #
+        # ⛔ THE FALLBACK IS GATED ON THE FAILURE IT REPAIRS, AND THE OTHER FAILURE
+        # CLASS IS RETRIED (#15106). Measured 2026-12-03 on THIS job (job
+        # 144557765597, required `pricing-artifact` at PR #15106's head): pip's index
+        # read timed out five times at pip's 15 s default —
+        #
+        #     WARNING: Retrying … ReadTimeoutError("…read timeout=15") … /simple/falkordblite/
+        #     ERROR: Could not find a version that satisfies the requirement falkordblite>=0.10
+        #
+        # — the `pip-wedge` heal above had just reported `NO-STALE-STATE`, and the
+        # fallback still fired: it blamed a runner corrupt-distribution for a pure
+        # egress failure, re-ran the same doomed install (80 s against the same dead
+        # index), and its own `echo` EXECUTED the message, because the backticks it
+        # set around the recovery hint are bash COMMAND SUBSTITUTION (agent-infra#672's
+        # class, in a workflow):
+        #
+        #     …/ca9b6e8d….sh: line 2: --ignore-installed: command not found
+        #     ##[warning]pip could not uninstall the pre-existing tortoise-graph … its recovery hint is
+        #
+        # So: only `uninstall-no-record-file` takes the fallback, a network class is
+        # retried (bounded, then fails CLOSED with pip's own words), and no `echo` in
+        # this step carries a backtick. `--timeout 60` is the pip-side half — the
+        # index page for one dependency is a single read, and 15 s is not enough on a
+        # runner whose egress is slow. `tests/test_e2e_wrangler_prewarm.py` executes
+        # this script against a stub `pip` and asserts all three behaviours.
         run: |
-          if ! pip install -e . --quiet; then
-            echo "::warning::pip could not uninstall the pre-existing tortoise-graph — the runner's shared tool-cache site-packages carries a corrupt distribution (no RECORD file; pip's own recovery hint is `--ignore-installed`). Installing over it so the parity check can run. This is a RUNNER defect (see this step's comment, job 138211937683), not a pricing drift."
-            pip install -e . --quiet --ignore-installed
-          fi
+          pip_install() { pip install -e . --quiet --timeout 60 "$@"; }
+          log="$(mktemp)"
+          attempt=1
+          while :; do
+            if pip_install >"$log" 2>&1; then
+              exit 0
+            fi
+            if grep -q 'uninstall-no-record-file' "$log"; then
+              echo "::warning::pip could not uninstall the pre-existing tortoise-graph — the runner's shared tool-cache site-packages carries a corrupt distribution (no RECORD file). Installing over it, pip's own documented recovery, so the parity check can run. This is a RUNNER defect (see this step's comment, job 138211937683), not a pricing drift."
+              if pip_install --ignore-installed >"$log" 2>&1; then
+                exit 0
+              fi
+              cat "$log"
+              exit 1
+            fi
+            if grep -qE 'ReadTimeoutError|Read timed out|ConnectTimeoutError|ConnectionError|Connection broken|RemoteDisconnected|Temporary failure in name resolution' "$log"; then
+              if [ "$attempt" -lt 3 ]; then
+                echo "::warning::transient pip index/network failure (attempt $attempt of 3) — retrying; this is runner egress, not a property of this tree and not a corrupt distribution"
+                attempt=$((attempt + 1))
+                sleep 10
+                continue
+              fi
+            fi
+            cat "$log"
+            exit 1
+          done
       - name: pricing.json present
         run: test -f product/pricing.json || { echo "product/pricing.json missing — canonical pricing artifact (#682)"; exit 1; }
       - name: parity (billing table == pricing.json)
