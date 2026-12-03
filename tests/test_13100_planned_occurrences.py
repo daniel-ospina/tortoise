@@ -1441,21 +1441,21 @@ class TestTheNonPlanHalfOfThePromotionGateIsPinned:
         op = "op-marker-closed-point"
         _operator_over(sdk, (point,), op)
         sdk.update_knowledge(point, isClosed=True)
-        row = sdk._get_proj().g.query(
-            "MATCH (s:Point {id:$s}) "
-            "RETURN s.status, coalesce(s.isClosed, false), "
-            "       coalesce(s.outdated, false)",
-            params={"s": point}).result_set
-        assert row == [["live", True, False]], (
+        # ⛔ THROUGH THE SDK'S READ DOOR, not `sdk._get_proj().g.query`: the raw
+        # receiver is the untyped residue `tools/sdk_privatise.py --check`
+        # RATCHETS, and these three sites were the only rise it reported on this
+        # branch's rebase (+3). `get_entity` is the same read, typed.
+        node = sdk.get_entity(point)
+        row = [node.get("status"), bool(node.get("isClosed")),
+               bool(node.get("outdated"))]
+        assert row == ["live", True, False], (
             "fixture drifted — the endpoint must be ended on the POSITION axis "
             f"alone, not the word: {row}")
 
         assert op not in _promote(sdk, point), (
             "a draft operator over a marker-closed :Point was promoted — the "
             "pollution the non-plan marker arm exists to stop")
-        assert sdk._get_proj().g.query(
-            "MATCH (o:Point {id:$o}) RETURN o.status",
-            params={"o": op}).result_set[0][0] == "draft"
+        assert sdk.get_entity(op).get("status") == "draft"
 
     def test_the_word_axis_controls_promote_and_suppress(self, sdk):
         """Controls, so the pin above cannot pass on a gate that never promotes.
@@ -1474,11 +1474,13 @@ class TestTheNonPlanHalfOfThePromotionGateIsPinned:
         ended_point = sdk._create_point("statement", "an ended point")["id"]
         ended_op = "op-word-ended"
         _operator_over(sdk, (ended_point,), ended_op)
-        # The word axis, written raw because every lifecycle door refuses a
-        # Point to a terminal status (the shape a pre-axis graph holds).
-        sdk._get_proj().g.query(
-            "MATCH (s:Point {id:$s}) SET s.status = 'retracted'",
-            params={"s": ended_point})
+        # The word axis, through the SDK's write door — `deprecated` is the
+        # terminal word that needs NO successor, so the apply-first door accepts
+        # it where a bare `superseded` is refused (ONTOLOGY §5). Written raw
+        # before, which cost one of the three untyped receivers the privatisation
+        # ratchet reds on; the shape under test (a terminal WORD alone, neither
+        # position marker set) is unchanged.
+        sdk._update_entity(ended_point, status="deprecated")
         assert ended_op not in _promote(sdk, ended_point), (
             "an endpoint ended by the WORD alone must still suppress")
 
