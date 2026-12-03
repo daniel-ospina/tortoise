@@ -576,12 +576,31 @@ _ANSI_C_QUOTE_RE = re.compile(r"\$'((?:[^'\\]|\\.)*)'")
 
 
 def _decode_ansi_c(text: str) -> str:
-    """The value bash's ANSI-C quoting (`$'…'`) gives ``text``, decoded.
+    r"""The value bash's ANSI-C quoting (`$'…'`) gives ``text``, decoded.
 
-    Only the escapes bash defines are translated; anything else keeps its backslash, which
-    is what bash does (`$'\\q'` is `\\q`). Over-decoding could only ever produce a FALSE
-    BLOCK (the tolerated direction), but it would also make the word differ from what bash
-    passes, so the table is bash's own rather than a permissive `\\(.)` collapse.
+    ⛔ THIS IS BYTE SEMANTICS, NOT A CHARACTER TABLE (#15023 review cycle 11, two P2/A +
+    two P3 — MEASURED against `bash -ec`). The first cut used the escape NAMES and got four
+    things wrong, each a live false PASS or a fabricated word:
+
+    * **A NUL TRUNCATES THE WORD.** bash holds the word in a C string, so `$'resolve\0x'`,
+      `$'resolve\x00'` and `$'resolve\u0000'` are all the word `resolve` — the stub
+      receives `resolve --title x`. Returning the decoded text verbatim read GREEN.
+    * **AN OCTAL ESCAPE IS A `char`, mod 256.** `$'\562esolve'` is `resolve`: 0o562 = 370,
+      and `370 & 0xFF` = 114 = `r` (verified with `od -An -c`). Wrapping it into a Unicode
+      codepoint produced a word that matched nothing.
+    * **`\cX` IS `TOUPPER(X) & 0x1f`, NOT `^ 0x40`.** The two agree for letters and diverge
+      for everything else: `$'\c2esolve'` is `\x12esolve` to bash, while `^ 0x40` FABRICATES
+      the word `resolve` — a false BLOCK this decoder manufactured out of nothing.
+    * **`\U` IS BOUNDED.** A codepoint above `0x10FFFF` (`\U00110000`) raised `ValueError`, so
+      a crafted input ERRORED the scan instead of being read. Such an escape is kept
+      verbatim: bash emits raw UTF-8 bytes there, which is not a word this scan can match,
+      and failing open to "undecided" beats raising.
+
+    An escape bash does not define keeps its backslash, which is what bash passes
+    (`$'\q'` is `\q`). ⚠️ It does NOT survive `_flatten`'s generic quote/escape strip, so
+    `$'re\solve'` reaches the needle as `resolve` while bash's word is `re\solve` — an
+    over-block (category B), measured, not a false PASS; this paragraph used to claim the
+    opposite and was wrong.
     """
     out: list[str] = []
     i = 0
@@ -600,23 +619,33 @@ def _decode_ansi_c(text: str) -> str:
             width = {"x": 2, "u": 4, "U": 8}[nxt]
             m = re.match(rf"[0-9A-Fa-f]{{1,{width}}}", text[i + 2:])
             if m:
-                out.append(chr(int(m.group(0), 16)))
+                code = int(m.group(0), 16)
+                # ⛔ BOUNDED: bash emits raw UTF-8 above 0x10FFFF; `chr` would raise and
+                # ERROR the scan. Keep the escape verbatim — undecided, never a crash.
+                if code > 0x10FFFF:
+                    out.append(ch)
+                    i += 1
+                    continue
+                out.append(chr(code))
                 i += 2 + len(m.group(0))
                 continue
         elif nxt in "01234567":
             m = re.match(r"[0-7]{1,3}", text[i + 1:])
             if m:
-                out.append(chr(int(m.group(0), 8)))
+                # ⛔ A `char`, mod 256 — `\562` is `r`, not U+0162.
+                out.append(chr(int(m.group(0), 8) & 0xFF))
                 i += 1 + len(m.group(0))
                 continue
         elif nxt == "c" and i + 2 < len(text):
-            out.append(chr(ord(text[i + 2].upper()) ^ 0x40))
+            # ⛔ `TOCTRL(x)` is `TOUPPER(x) & 0x1f` (bash's own macro), not `^ 0x40`.
+            out.append(chr(ord(text[i + 2].upper()) & 0x1F))
             i += 3
             continue
         out.append(ch)
         out.append(nxt)
         i += 2
-    return "".join(out)
+    # ⛔ A DECODED NUL TRUNCATES THE WORD, as bash's C strings do.
+    return "".join(out).split("\0", 1)[0]
 
 
 def _flatten(text: str, env: dict[str, str] | None = None) -> str:
@@ -1262,9 +1291,9 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
     state. All three read GREEN while bash hands the substrate `resolve` (ground truth: a
     recording stub substituted for the substrate, run under `bash -ec`):
 
-        $(printf 'resolve\n')      -> STUB GOT: resolve   ·  GREEN: printf decodes its FORMAT
-        $(printf '%b' 'resolve\n') -> STUB GOT: resolve   ·  GREEN: `%b` decodes the operand
-        $(echo -e 'resolve\n')     -> STUB GOT: resolve   ·  GREEN: `-e` decodes the operand
+        $(printf 'resolve\\n')      -> STUB GOT: resolve   ·  GREEN: printf decodes its FORMAT
+        $(printf '%b' 'resolve\\n') -> STUB GOT: resolve   ·  GREEN: `%b` decodes the operand
+        $(echo -e 'resolve\\n')     -> STUB GOT: resolve   ·  GREEN: `-e` decodes the operand
 
     Why declared rather than decoded: `echo` decodes ONLY under `-e` (and `-E` turns it
     back off), `printf` decodes its FORMAT and `%b` operands but NOT `%s` operands, and a
@@ -1273,6 +1302,18 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
     grammar knowledge this lexical reader declares out of scope elsewhere — and the only
     spellings that exploit it are deliberately constructed, since a plain `printf resolve`
     and a plain `echo resolve` are already RED.
+
+    ⛔ AND A FOURTH CONSUMER: `xargs` DECODES BACKSLASH ESCAPES TOO (#15023 review cycle 11,
+    P3 — MEASURED). This paragraph enumerated three and named none of the others, which is
+    the "declared narrower than the truth" defect it exists to avoid — the list is now the
+    CONSUMER CLASS, not an enumeration that pretends to be complete.
+
+        printf 're\\solve\\n' | xargs bash .github/scripts/auto-file-issue.sh
+            -> STUB GOT: resolve   ·  GREEN on the pin
+
+    The general rule this class stands for: whenever a command's own option or format state
+decides whether a backslash is decoded, this lexical reader does not model it — the
+    escape must be DECLARED here, not assumed handled by the `$'…'` decoder.
     ⛔ AND PARAMETER-EXPANSION MODIFIERS (#15023 review cycle 4, P3 — MEASURED): `${v%pat}`,
     `${v:off:len}`, `${!name}` and the case modifiers (`${V,,}`, `${V^^}`) are matched by
     NEITHER `_VAR_REF_RE` nor `_PARAM_DEFAULT_RE`, so the whole expansion stays a literal
