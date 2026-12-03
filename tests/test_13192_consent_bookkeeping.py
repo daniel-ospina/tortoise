@@ -1524,8 +1524,14 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
             # ⛔ AND `e(?:lse|li(?:f)?)` MATCHED THE BARE WORD `eli` (#15023 review, P3 —
             # MEASURED: `for eli in a; do :; done` was read as a branch line and red the pin
             # on a correct artifact). The alternatives are spelled out.
-            _else_m = re.search(r"(?<![\w.])e(?:lse|lif)(?=[\s;]|$)", _code)
-            if _else_m is not None:
+            # ⛔ EVERY `else`/`elif` ON THE LINE IS EXAMINED, NOT JUST THE FIRST (#15023
+            # review, P1 — MEASURED, and a REGRESSION against the parent). `re.search`
+            # finds only the first token; when that one is a NESTED one-liner's branch
+            # (`_d_pre == 2`) the loop fell through to whole-line depth accounting and never
+            # looked at the GUARD's `else` later on the same line, so
+            # `… ; fi; else resolve_ledger …` left the guard's branch INSIDE and the pin
+            # certified GREEN while bash ran it on a RED reading (parent refused it).
+            for _else_m in re.finditer(r"(?<![\w.])e(?:lse|lif)(?=[\s;]|$)", _code):
                 _pre = _code[:_else_m.start()]
                 _d_pre = _depth + len(_IF_OPENER_RE.findall(_pre)) - sum(
                     1 for _mm in re.finditer(r"\bfi\b", _pre)
@@ -5590,3 +5596,72 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             f"else at {_else_at}")
         with pytest.raises(AssertionError, match="RED reading"):
             TestARedReadingStillFailsLoudly().test_no_ledger_resolve_is_reachable_from_a_red_reading()
+
+    @pytest.mark.parametrize("branch", [
+        # the guard's own `else`, on its own line
+        ["  else"],
+        # ⛔ `fi; else` IS VALID BASH: that closer belongs to an INNER `if`, and the
+        # `else` after it is the GUARD's (#15023 review, P1 — MEASURED). Evaluating the
+        # depth at the LINE START read depth 2 and missed the branch entirely.
+        ["  if [ -n \"${VERDICT:-}\" ]; then", "    :", "  fi; else"],
+        # ⛔ …and ONLY THE FIRST `else` WAS EXAMINED (#15023 review, P1 — MEASURED, a
+        # REGRESSION against the parent): when the first one is a nested one-liner's
+        # branch, the guard's later `else` on the SAME line was never looked at.
+        ["  : ; if true; then :; else :; fi; else"],
+        ["  fi; elif :; then"],
+    ])
+    def test_every_spelling_of_the_guards_OWN_branch_is_refused(
+            self, branch, tmp_path, monkeypatch):
+        """⛔ THESE ROWS EXIST BECAUSE THE TOLERANCES WERE UNGRADED (#15023 review, P2 —
+        MEASURED). Reverting ONLY the spelled-out keyword alternation, or ONLY the
+        token-position depth, left `71 passed` — a claim in a comment with nothing that can
+        fail. Each row below reds on its own revert, and only on it.
+        """
+        body = WORKFLOW.read_text(encoding="utf-8")
+        lines = body.splitlines(keepends=True)
+        _start, _end = _green_arm_line_span(lines)
+        _ind = lines[_end][: len(lines[_end]) - len(lines[_end].lstrip())]
+        lines[_end:_end] = (
+            [f"{_ind}{_ln.strip()}\n" for _ln in branch]
+            + [f'{_ind}  resolve_ledger "$drift_title" "BRANCH-{len(branch)}" || true\n'])
+        mutated = tmp_path / "consent-key-drift.yml"
+        mutated.write_text("".join(lines), encoding="utf-8")
+        monkeypatch.setitem(globals(), "WORKFLOW", mutated)
+        with pytest.raises(AssertionError, match="RED reading"):
+            TestARedReadingStillFailsLoudly().test_no_ledger_resolve_is_reachable_from_a_red_reading()
+
+    def test_a_nested_one_line_else_INSIDE_the_arm_is_not_the_guards(self):
+        """⛔ A NESTED `if …; else resolve…; fi` INSIDE THE ARM RUNS ONLY WHEN `RC == 0`
+        (#15023 review, P2 — MEASURED). Judging the depth at the line start made it look
+        like the GUARD's branch and red the pin with "reachable from a RED reading" — a
+        diagnosis false about the artifact. This row is the false-BLOCK direction of the
+        same sequencing defect, and it reds on the revert.
+        """
+        lines = _script().splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        nested = 'if [ -z "${VERDICT:-}" ]; then :; else resolve_ledger "t" "w"; fi'
+        mutated = "\n".join([*lines[:_end], "  " + nested, *lines[_end:]]) + "\n"
+        _, outside = _ledger_resolve_scan(mutated)
+        assert outside == [], (
+            "a NESTED one-line `if …; else resolve_ledger …; fi` inside the green arm was "
+            "reported as reachable from a RED reading, but that branch runs only when "
+            f"`RC == 0` — a false BLOCK: {outside!r}")
+
+    def test_the_bare_word_eli_is_not_a_branch(self):
+        """⛔ `e(?:lse|li(?:f)?)` SPELLED `elif` AS `e`+`lif`, SO `li` ALONE MATCHED (#15023
+        review, P3 — MEASURED): `for eli in a; do :; done` was read as a branch line and red
+        the pin on a correct artifact. The alternation is spelled out; this row reds on the
+        revert.
+        """
+        # ⛔ INSERT IT BEFORE THE ARM's OWN RESOLVES, not after them (#15023 review —
+        # MEASURED). Placed at the arm's `fi` it moves nothing, so the row passed even with
+        # the over-matching alternation restored — it graded an empty set. At `_start + 1`
+        # a false branch start swallows the three legitimate resolves and the row reds.
+        lines = _script().splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        mutated = "\n".join([*lines[:_start + 1], "  for eli in a; do :; done",
+                             *lines[_start + 1:]]) + "\n"
+        _, outside = _ledger_resolve_scan(mutated)
+        assert outside == [], (
+            "the bare word `eli` in a `for` loop was read as the guard's `else`/`elif` "
+            f"branch — a false BLOCK: {outside!r}")
