@@ -359,6 +359,23 @@ def _quantity_is_asserted(text: str, quantity: Quantity, *, index: int | None = 
 #: support 5 people."* promoted the DEMAND `2` to the ceiling, discarded the declared
 #: `bound` of 20 entirely, and wrote a NAND on `5 > 2` for a state that is really `7 ≤ 20`.
 #: The bound is what the pack declares; a text number can only displace it with evidence.
+#: ⛔ DEMAND EVIDENCE IS PREFIX *AND* POSTFIX (#14978 review round 39, P1). `_DEMAND_BEFORE`
+#: only read backwards, so *"Under the current licence, 8 seats are required."* had `licence`
+#: in the window and a DEMAND of 8 became the pool's ceiling — `12 > 8` on a state of
+#: 8 + 12 = 20 <= the declared 20. This is the same prefix/postfix split the floor vocabulary
+#: already carries, one role over.
+#: ⛔ A RE-STATEMENT WRAPS ONE CLAIM IN ATTRIBUTION (#14978 review round 39, P1):
+#: *"…and according to the CFO 12 seats are needed"*. The capacity leg's restatement guard
+#: is keyed on this rather than on token containment, because the share leg's containment
+#: test does not fire on an attribution wrapper.
+_ATTRIBUTION = re.compile(
+    r"\b(?:according\s+to|per\s+the|as\s+(?:the\s+)?\w+\s+(?:said|noted|reported|stated)"
+    r"|reports?|states?|confirms?)\b",
+    re.IGNORECASE)
+_DEMAND_AFTER = re.compile(
+    r"^\s*(?:\w+\s+){0,2}(?:are|is|will\s+be|have\s+been|has\s+been|were|was)?\s*"
+    r"(?:required|needed|requested|demanded|consumed|used)\b",
+    re.IGNORECASE)
 _CAPACITY_BEFORE = re.compile(
     r"\b(?:is|are|was|were|has|have|holds?|carries|capacity\s+(?:of|is)|allows?|permits?|provides?"
     r"|covers?|includes?|entitles?|supports?|offers?|grants?|adds?|increases?|extends?"
@@ -482,7 +499,32 @@ _SUBJECT_BEFORE = re.compile(
     re.IGNORECASE)
 
 
-def _capacity_is_floor_bounded(text: str, quantity: Quantity) -> bool:
+def _reading_spans(text: str, quantities: list[Quantity]) -> list[int]:
+    """The offset of EACH quantity's own occurrence, in reading order.
+
+    ⛔ `find(verbatim)` RESOLVES EVERY COLLISION TO THE FIRST OCCURRENCE (#14978 review
+    round 39, P1). *"The auditors need 20 seats; the vendor licence allows 20 seats."* has a
+    demand and a ceiling spelled IDENTICALLY, so both resolved at the demand's offset, the
+    ceiling fell into the demand role, and the side was summed to `40 seat of demand against
+    a capacity of 20 seat` — a false NAND on `20 <= 20`. `_asserted_quantities` already fixed
+    exactly this for the negation test with a reading-order cursor; this is the same fix for
+    the role and floor tests, which never got it.
+    """
+    haystack = _digitise(text or "")
+    spans: list[int] = []
+    cursor = 0
+    for quantity in quantities:
+        start = haystack.find(quantity.verbatim, cursor)
+        if start < 0:
+            start = haystack.find(quantity.verbatim)
+        if start >= 0:
+            cursor = start + len(quantity.verbatim)
+        spans.append(start)
+    return spans
+
+
+def _capacity_is_floor_bounded(text: str, quantity: Quantity, *,
+                               index: int | None = None) -> bool:
     """Whether a quantity in the CAPACITY's unit is stated as a FLOOR, not a ceiling.
 
     ⛔ A FLOOR IS NOT A DEMAND EITHER (#14978 review round 36, P1). Demoting *"the licence
@@ -493,7 +535,7 @@ def _capacity_is_floor_bounded(text: str, quantity: Quantity) -> bool:
     pair, and the branch below keeps that behaviour without a second code path.
     """
     haystack = _digitise(text or "")
-    start = haystack.find(quantity.verbatim)
+    start = index if index is not None and index >= 0 else haystack.find(quantity.verbatim)
     if start < 0:
         return False
     return bool(_LOWER_BOUND_PREFIX.search(haystack[:start][-96:])
@@ -501,7 +543,7 @@ def _capacity_is_floor_bounded(text: str, quantity: Quantity) -> bool:
                     haystack[start + len(quantity.verbatim):][:48]))
 
 
-def _quantity_is_capacity(text: str, quantity: Quantity, *,
+def _quantity_is_capacity(text: str, quantity: Quantity, *, index: int | None = None,
                           ignore_floor: bool = False) -> bool:
     """Whether THIS quantity is the CEILING of a pool rather than a demand on one.
 
@@ -520,7 +562,7 @@ def _quantity_is_capacity(text: str, quantity: Quantity, *,
     # and the role was then silently lost, one token away from its own digit twin. This is
     # the identical defect `_quantity_is_allocation` records as fixed in round 9.
     haystack = _digitise(text or "")
-    start = haystack.find(quantity.verbatim)
+    start = index if index is not None and index >= 0 else haystack.find(quantity.verbatim)
     if start < 0:
         return False
     before = haystack[:start]
@@ -529,7 +571,7 @@ def _quantity_is_capacity(text: str, quantity: Quantity, *,
     if not ignore_floor and (_LOWER_BOUND_PREFIX.search(before[-96:])
                              or _LOWER_BOUND_POSTFIX.match(after[:48])):
         return False
-    if _DEMAND_BEFORE.search(before[-96:]):
+    if _DEMAND_BEFORE.search(before[-96:]) or _DEMAND_AFTER.match(after[:64]):
         return False
     # ⛔ THE POOL NOUN MUST BE THE PRE-COPULA SUBJECT (#14978 review round 38, P1). A
     # plain `search` over 96 characters found a pool noun in an UNRELATED clause —
@@ -540,7 +582,17 @@ def _quantity_is_capacity(text: str, quantity: Quantity, *,
     grant = _PASSIVE_GRANT_BEFORE.search(before[-96:])
     if grant:
         head = before[-96:][:grant.start()]
-        if not re.search(rf"\b(?:{_POOL_NOUN})\b(?:\s+\w+){{0,1}}\s*$", head, re.IGNORECASE):
+        # ⛔ A NOUN PHRASE, NOT A WORD BUDGET (#14978 review round 39, P2): `{0,1}` counted
+        # filler, so a POSTMODIFIED subject — *"The vendor licence held by the London office
+        # is allocated 20 seats."* — fell out of the veto and a real `25 > 20` was lost. The
+        # head is matched up to its end instead, which is the same lesson as the peer's
+        # copula-anchored trailing-noun fix one arm over.
+        _postmodified = (
+            rf"\b(?:{_POOL_NOUN})\b(?:\s+(?:held|owned|bought|purchased|licensed|granted"
+            rf"|issued|provided|supplied|reserved|allocated|of|with|for|at|in|from|by)\b"
+            rf"[\w\s,'\-]{{0,40}})??\s*$"
+        )
+        if not re.search(_postmodified, head, re.IGNORECASE):
             return False
     # ⛔ *"20 seats FOR THE WHOLE TEAM"* is not a per-beneficiary allocation (#14978 review
     # round 36, P2): the forward test demoted it, losing a real `25 > 20` — the mirror of
@@ -2526,8 +2578,12 @@ def _declared_verdict(spec: Any, a: str, b: str,
         # evidence is a DEMAND spelled in the capacity's unit, which is the shape
         # `capacity_by_unit` documents; promoting it to the ceiling both compared the
         # WRONG number and silently discarded the pack's own `bound`.
-        cap_a = [q for q in qa if q.unit == unit and _quantity_is_capacity(a, q)]
-        cap_b = [q for q in qb if q.unit == unit and _quantity_is_capacity(b, q)]
+        spans_a = _reading_spans(a, qa)
+        spans_b = _reading_spans(b, qb)
+        cap_a = [q for q, at in zip(qa, spans_a, strict=True)
+                 if q.unit == unit and _quantity_is_capacity(a, q, index=at)]
+        cap_b = [q for q, at in zip(qb, spans_b, strict=True)
+                 if q.unit == unit and _quantity_is_capacity(b, q, index=at)]
         cap_ids = {id(q) for q in cap_a} | {id(q) for q in cap_b}
         dem_a = [q for q in qa if id(q) not in cap_ids and q.unit in demand_units]
         dem_b = [q for q in qb if id(q) not in cap_ids and q.unit in demand_units]
@@ -2574,10 +2630,12 @@ def _declared_verdict(spec: Any, a: str, b: str,
         # P2): a floor on a DEMAND in the capacity's unit (*"the team needs at least 25
         # seats"*) makes the conflict more certain, and abstaining on it lost a real
         # `25 > 20` in one spelling while `no less than 25 seats` still fired.
-        if any(q.unit == unit and _capacity_is_floor_bounded(a, q)
-               and _quantity_is_capacity(a, q, ignore_floor=True) for q in qa) or any(
-                q.unit == unit and _capacity_is_floor_bounded(b, q)
-                and _quantity_is_capacity(b, q, ignore_floor=True) for q in qb):
+        if any(q.unit == unit and _capacity_is_floor_bounded(a, q, index=at)
+               and _quantity_is_capacity(a, q, index=at, ignore_floor=True)
+               for q, at in zip(qa, spans_a, strict=True)) or any(
+                q.unit == unit and _capacity_is_floor_bounded(b, q, index=at)
+                and _quantity_is_capacity(b, q, index=at, ignore_floor=True)
+                for q, at in zip(qb, spans_b, strict=True)):
             return None
         # ⛔ ONE DEMAND SPELLED IN BOTH UNITS IS ONE DEMAND (#14978 review round 37, P1) —
         # BUT A SIDE'S GROUPS ARE STILL MONOTONE (#14978 review round 38, P2).
@@ -2588,6 +2646,28 @@ def _declared_verdict(spec: Any, a: str, b: str,
         # an extra term can only make it worse. So each unit is totalled on its own and the
         # LARGEST group is compared — one fact in two spellings counts once, and a
         # dimension that exceeds the ceiling on its own still decides.
+        def _collapse_restatements(quantities: list[Quantity], text: str) -> list[Quantity]:
+            """Drop a RE-STATED demand, so one fact counted twice cannot invent a conflict.
+
+            ⛔ THE CAPACITY LEG HAD NO RESTATEMENT GUARD (#14978 review round 39, P1). The
+            share leg and the `sumBound` leg both consult `_is_restatement`; this one summed
+            a side's same-unit members unconditionally, so *"The team needs 12 seats, and
+            according to the CFO 12 seats are needed."* became `24 seat of demand against a
+            capacity of 20 seat`. The guard is deliberately narrow — an equal value in the
+            same unit, in a side that carries an ATTRIBUTION marker — so two genuinely
+            distinct demands that happen to share a number are still summed.
+            """
+            if len(quantities) < 2:
+                return quantities
+            if not _ATTRIBUTION.search(text or ""):
+                return quantities
+            kept: list[Quantity] = []
+            for quantity in quantities:
+                if any(k.unit == quantity.unit and k.value == quantity.value for k in kept):
+                    continue
+                kept.append(quantity)
+            return kept
+
         def _worst_group(quantities: list[Quantity]) -> Quantity | None:
             """The largest SINGLE-UNIT total on a side.
 
@@ -2599,19 +2679,29 @@ def _declared_verdict(spec: Any, a: str, b: str,
             groups: dict[str, list[Quantity]] = {}
             for quantity in quantities:
                 groups.setdefault(quantity.unit, []).append(quantity)
-            return max((_side_total(group, unit_) for unit_, group in groups.items()),
-                       key=lambda quantity: quantity.value)
+            totals = [_side_total(group, unit_) for unit_, group in groups.items()]
+            if len(totals) > 1 and len({total.value for total in totals}) > 1:
+                # ⛔ DISTINCT GROUPS ADD (#14978 review round 39, P2). `capacity_by_unit`
+                # declares the two units ONE 1:1 pool, so *"the London office needs 12 seats
+                # and the Berlin office needs 10 people"* is 22 against a 20-seat licence —
+                # a real conflict the per-unit MAXIMUM silenced. The maximum is kept only for
+                # the equal-total shape, which is ONE fact in two spellings
+                # (*"18 seats for 18 people"*) and must be counted once.
+                value = sum((total.value for total in totals), Fraction(0))
+                return Quantity(value=value, unit=totals[0].unit,
+                                verbatim=" + ".join(total.verbatim for total in totals))
+            return max(totals, key=lambda quantity: quantity.value)
 
         if cap_a and not cap_b:
             if len(dem_b) > 1 and _disjunctive(b):
                 return None
             cap_q = _side_total(cap_a, unit)
-            dem_q = _worst_group(dem_b)
+            dem_q = _worst_group(_collapse_restatements(dem_b, b))
         elif cap_b and not cap_a:
             if len(dem_a) > 1 and _disjunctive(a):
                 return None
             cap_q = _side_total(cap_b, unit)
-            dem_q = _worst_group(dem_a)
+            dem_q = _worst_group(_collapse_restatements(dem_a, a))
         elif not cap_a and not cap_b and (dem_a or dem_b):
             # Neither side states the capacity: the DECLARATION supplies the ceiling,
             # which is exactly why the bound belongs to the pack and not to the text.
@@ -2632,7 +2722,7 @@ def _declared_verdict(spec: Any, a: str, b: str,
             _dem_side = dem_a + dem_b
             if len(_dem_side) > 1 and _disjunctive(a, b):
                 return None
-            dem_q = _worst_group(_dem_side)
+            dem_q = _worst_group(_collapse_restatements(_dem_side, a + " " + b))
         else:
             return None
         if dem_q is None:

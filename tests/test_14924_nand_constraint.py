@@ -3108,6 +3108,65 @@ class TestADisjunctionWithANonShareBranchIsAStatedLimit:
                           "instead.", "Sales takes 70% of the budget.") is None
 
 
+class TestTheFifteenthReviewRound:
+    """#14978 round-39 review — position, postfix demand evidence, restatement, groups.
+
+    The role test resolved every quantity by `find(verbatim)` (first occurrence), read demand
+    evidence only backwards, and summed a restated demand twice; the per-unit maximum then
+    silenced two DISTINCT groups that add up over the ceiling."""
+
+    CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                         bound=20, unit="seat", capacity_by_unit={"seat": "person"})
+    DEMAND = "The team needs 25 people."
+
+    def test_identical_figures_keep_their_own_positions(self) -> None:
+        """P1 — a demand and a ceiling spelled identically both resolved at the FIRST one.
+
+        The licence is bought for exactly the seats required, so this is the most likely
+        real-world collision there is; the ceiling landed on the demand side and the pair was
+        summed to `40 seat of demand against a capacity of 20 seat` on a `20 <= 20` state.
+        """
+        assert check_pair("The auditors need 20 seats; the vendor licence allows 20 seats.",
+                          "The audit is in March.", constraints=[self.CAP]) is None
+
+    def test_a_postfix_passive_demand_is_not_the_ceiling(self) -> None:
+        """P1 — `8 seats are required` beside a pool noun in the clause became the pool."""
+        for demand in ("Under the current licence, 8 seats are required.",
+                       "The licence review concluded and 8 seats are required."):
+            assert check_pair(demand, "Twelve people need access.",
+                              constraints=[self.CAP]) is None, demand
+
+    def test_a_restated_demand_is_counted_once(self) -> None:
+        """P1 — the capacity leg had no restatement guard; `12 + 12` invented `24 > 20`."""
+        assert check_pair(
+            "The vendor licence is 20 seats.",
+            "The team needs 12 seats, and according to the CFO 12 seats are needed.",
+            constraints=[self.CAP]) is None
+        # ⛔ and two DISTINCT demands of the same number still add
+        assert check_pair("The vendor licence is 20 seats.",
+                          "The team needs 12 seats, and the auditors need 12 seats.",
+                          constraints=[self.CAP]) is not None
+
+    def test_distinct_groups_add_and_only_one_fact_is_counted_once(self) -> None:
+        """P2 — the per-unit maximum silenced 12 seats + 10 people = 22 > 20."""
+        assert check_pair("The vendor licence is 20 seats.",
+                          "The London office needs 12 seats and the Berlin office needs 10 people.",
+                          constraints=[self.CAP]) is not None
+        assert check_pair("The vendor licence is 20 seats.",
+                          "The team needs 18 seats for 18 people.",
+                          constraints=[self.CAP]) is None
+
+    def test_a_postmodified_pool_subject_is_still_the_pool(self) -> None:
+        """P2 — a `{0,1}` word budget dropped `licence held by the London office`."""
+        assert check_pair("The vendor licence held by the London office is allocated 20 seats.",
+                          self.DEMAND, constraints=[self.CAP]) is not None
+        assert check_pair("The vendor licence is allocated 20 seats.", self.DEMAND,
+                          constraints=[self.CAP]) is not None
+        # ⛔ and a pool noun in an unrelated clause still governs nothing
+        assert check_pair("The licence terms say the auditors are allocated 8 seats.",
+                          "The team needs 12 people.", constraints=[self.CAP]) is None
+
+
 class TestTheFourteenthReviewRound:
     """#14978 round-38 review — the role test's WINDOW was unscoped.
 
