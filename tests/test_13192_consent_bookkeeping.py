@@ -1310,6 +1310,21 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
     so none of them is a guess): `read -r v <<< resolve`, `printf -v v resolve`, arrays and
     `${a[0]}`, `set -- resolve` with `"$1"`, a `for v in resolve` loop variable, and a verb
     that arrives from the workflow's ambient `env:` rather than from a binding in the step.
+    ⛔ AND AN **UNBOUND** NAME GLUED TO THE LITERAL VERB (#15023 review cycle 12, P2/A —
+    MEASURED, and the residual of the class the `_flatten`-ordering fix closed). bash expands
+    an unset parameter to the EMPTY string, so the two words below are `resolve` to bash,
+    while this scan leaves `$name` literal, gets one token that matches nothing, and reads
+    GREEN:
+
+        bash … "${x_unset}resolve" --title x    ->  STUB GOT: resolve --title x   ·  GREEN
+        bash … "resolve${x_unset}" --title x    ->  STUB GOT: resolve --title x   ·  GREEN
+        x=; bash … "${x}resolve" --title x      ->  STUB GOT: resolve --title x   ·  RED
+
+    The third line is the contrast that makes the width exact: the BOUND-EMPTY spelling is
+    already RED (the ordering fix closed it), so what stays open is strictly the UNBOUND
+    name — deliberately NOT closed by resolving an unbound name to the empty string, because
+    this scan cannot tell an unset shell variable from the workflow's ambient `env:` names,
+    and deciding those are empty would be the fabricated reading this file refuses.
     ⛔ AND AN ESCAPE DECODED BY THE CONSUMING COMMAND (#15023 review cycle 10, P2 —
     MEASURED, three spellings). `$'…'`-quoted escapes ARE decoded by `_decode_ansi_c`,
     because that is a property of the WORD SPELLING alone; an escape that only the
@@ -1392,7 +1407,7 @@ decides whether a backslash is decoded, this lexical reader does not model it �
 
     ⛔ THE OVER-BLOCKS THIS CREATES ARE DELIBERATE AND LISTED (#15023 review, P3 —
     RE-MEASURED at this head, because the list itself went stale and two earlier cuts
-    disagreed on its LENGTH). NINE channels, each MEASURED RED while bash resolves nothing
+    disagreed on its LENGTH). TEN channels, each MEASURED RED while bash resolves nothing
     on that line:
 
         verb_probe=resolve; … \\$verb_probe …            # an ESCAPED reference is literal
@@ -1427,6 +1442,18 @@ decides whether a backslash is decoded, this lexical reader does not model it �
                                                        # escape handling, this one needs quote
                                                        # STATE in the classifier, which this
                                                        # reader does not track
+        bash … "$'\x72esolve'"                         # `$'…'` inside DOUBLE quotes: bash does
+                                                       # NOT apply ANSI-C quoting there, so the
+                                                       # word is the literal `$'\x72esolve'` and
+                                                       # nothing resolves — but `_decode_ansi_c`
+                                                       # rewrites it anyway and the pin reds.
+                                                       # MEASURED both ways with a recording
+                                                       # stub: inside `"…"` bash passes
+                                                       # `$'\x72esolve'` verbatim; bare it passes
+                                                       # `resolve` (RED, correctly). This is the
+                                                       # only channel here the DECODER
+                                                       # manufactures (#15023 review cycle 12,
+                                                       # P3/B — declared, not implied covered)
 
     All nine are category B and all are accepted rather than left unstated — the
     alternative is full quote-state tracking, and a false BLOCK costs a re-read while a
@@ -5880,6 +5907,11 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         # received `resolve`.
         'x_probe=reso; bash .github/scripts/auto-file-issue.sh "$x_probe"lve --title x',
         'x_probe=reso; bash .github/scripts/auto-file-issue.sh $x_probe"lve" --title x',
+        # …and the BOUND-EMPTY spelling of the same class, which is RED for the same reason:
+        # after the ordering fix the binding is expanded on the pre-strip text, so `"${x}resolve"`
+        # folds to `resolve`. Its UNBOUND twin (`"${x_unset}resolve"`) stays GREEN and is the
+        # declared residual in `_expand_bindings` — this row is the boundary between them.
+        'x_probe=; bash .github/scripts/auto-file-issue.sh "${x_probe}resolve" --title x',
         # …and the APPEND idiom, which `_ASSIGNMENT_RE` correctly did not match before
         # (the row above is the SPLIT-NAME form — `resolve_ledger` written literally in a
         # binding line is itself an entry point, so a single-token row graded the binding
