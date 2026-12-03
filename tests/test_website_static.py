@@ -15955,12 +15955,24 @@ def _hero_video_rules(text: str) -> list[tuple[str, str, str | None]]:
         prelude = m.group(1).strip()
         if not prelude or prelude.startswith("@"):
             continue
-        position = m.start()
-        if any(start <= position < end for start, end in inert):
+        # ⛔ THE ANCHOR IS THE RULE'S `{`, NOT `m.start()` (#15049 review 18,
+        # finding 1, measured). `[^{}]+` begins at the character right after the
+        # PREVIOUS `}` — which is normally WHITESPACE — so a rule parked in an
+        # inert container was tested at an index one outside the container and
+        # KEPT. Measured: parking the shipped pair as
+        # `</style>\n<noscript><style>#video:fullscreen { object-fit: contain }`
+        # left `_fullscreen_object_fit_declarations` reporting `contain` (and
+        # `_winning_fullscreen_bar_colour` reporting `#000`) for `:fullscreen`
+        # over a page whose live sheet carries no fullscreen rule at all — the
+        # exact false PASS the `inert` bucket above exists to close, reachable
+        # by a newline. The `{` cannot precede its container's start, so it is
+        # the only anchor that is INSIDE for every shape.
+        brace = m.end() - 1
+        if any(start <= brace < end for start, end in inert):
             continue
         blocked_by: str | None = None
         for start, end in conditional:
-            if start <= position < end:
+            if start <= brace < end:
                 at_rule = re.match(r"@[\w-]+", blanked[start:])
                 blocked_by = at_rule.group(0).lower() if at_rule else "@conditional"
                 break
@@ -16122,7 +16134,7 @@ def _has_only_fullscreen_state(selector: str, hero_tag: str = "") -> bool:
 
     * `#video[playsinline]:fullscreen { object-fit: cover }` — `[playsinline]`
       is an ATTRIBUTE the hero tag carries, so the rule applies, its specificity
-      is (1,2,0) (Selectors 4 §17 counts attribute selectors) and it beats the
+      is (1,2,0) (Selectors 4 §15 counts attribute selectors) and it beats the
       shipped `#video:fullscreen` (1,1,0);
     * `:is(#video):fullscreen { object-fit: cover }` — `:is()` takes its
       argument's specificity, so this ties at (1,1,0) and wins on order
@@ -16354,7 +16366,7 @@ def _fullscreen_rule_members(text: str, pseudo: str,
         # followed by `#video:fullscreen { cover }`, a browser applies the FIRST
         # member only: `.dark` does not match, so the real specificity is
         # (1,1,0), the later rule ties and wins, and the crop is back — while
-        # this reader still reports `contain` from the (1,3,0) member. Ranking
+        # this reader still reports `contain` from the (1,4,0) member. Ranking
         # per member cannot fix that, because deciding whether `.dark` matches
         # needs the DOM, which no reader in this class has. It is therefore a
         # DECLARED RESIDUAL of the same class as the ancestor-chain one above,
@@ -17191,6 +17203,40 @@ def _base_scope_hero_fullscreen_rule_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
+#: A `<style …>` element: group 1 is the opening tag's attributes, group 2 its
+#: contents. Used to ask the `media` question about the RIGHT stylesheet.
+_STYLE_ELEMENT_RE = re.compile(r"<style\b([^>]*)>(.*?)</style\s*>",
+                               re.IGNORECASE | re.DOTALL)
+
+
+def _style_elements_holding_hero_fullscreen(page: str) -> list[str]:
+    r"""The OPENING-TAG attributes of every `<style>` holding a hero fullscreen
+    rule, one entry per stylesheet that carries the fix.
+
+    ⛔ THE `<style media=…>` QUESTION IS ABOUT ONE STYLESHEET (#15049 review 18,
+    finding 4, measured). The row below used to ask it PAGE-GLOBALLY
+    (`re.search(r"<style\b[^>]*\bmedia\s*=", css)`), which false-blocks an
+    UNRELATED, correct edit: adding `<style media="print">.beats { display: none
+    }</style>` before `</head>` — a print sheet with nothing to do with the hero
+    video, on a page whose fullscreen fix is intact and live — RED the row with a
+    message blaming the crop. The predicate the guard needs is "the sheet
+    HOLDING the hero rules can apply", so it reads the holders and no others.
+
+    The match runs on the COMMENT-BLANKED page (`_css_blanked`, same length, so
+    indices stay valid) and the pairing is an INTERVAL OVERLAP, not a containment
+    test: a rule's span starts at its prelude, which can begin on the whitespace
+    that precedes the `<style>` element itself.
+    """
+    blanked = _css_blanked(page)
+    rules = _base_scope_hero_fullscreen_rule_spans(page)
+    holders: list[str] = []
+    for match in _STYLE_ELEMENT_RE.finditer(blanked):
+        block_start, block_end = match.start(2), match.end(2)
+        if any(start < block_end and block_start < end for start, end in rules):
+            holders.append(match.group(1))
+    return holders
+
+
 def _relative(path) -> str:
     return str(path.relative_to(REPO_ROOT))
 
@@ -17800,6 +17846,106 @@ class TestHeroVideoFullscreenLetterboxes:
             "a negation that does NOT name the state must not hide the rule: "
             "`:not(.paused)` is untouched by the F1b fix.")
 
+    def test_a_rule_parked_in_an_inert_container_is_not_coverage(self):
+        """A `<noscript>`/`<template>`-parked rule is DEAD, not the shipped fix.
+
+        The `inert` bucket in `_hero_video_rules` exists for exactly this (#15049
+        review 15, finding 3), and it did not work: the walk tested the rule at
+        `m.start()`, which is the whitespace right after the PREVIOUS `}` and
+        therefore ONE CHARACTER OUTSIDE the container whenever a newline
+        separates them — which is every real page. Measured (#15049 review 18,
+        finding 1): parking the shipped pair as
+        `</style>\n<noscript><style>#video:fullscreen { object-fit: contain }`
+        left `_fullscreen_object_fit_declarations` reporting `contain` and
+        `_winning_fullscreen_bar_colour` reporting `#000` for `:fullscreen`
+        over a page whose live sheet carries no fullscreen rule at all.
+
+        The anchor is now the rule's `{`, which cannot precede its container's
+        start. Both directions are pinned: a green control proves the fix does
+        not simply refuse everything, and the SAME selector un-parked proves the
+        rows above cannot pass by crediting nothing.
+        """
+        live = "#video:fullscreen { object-fit: contain; background: #000 }"
+        # The competitor carries the page's own bar colour, so "which background
+        # paints" has a real answer when the fullscreen rule is dead.
+        competitor = (".video .frame video { object-fit: cover; "
+                      "background: #060b14 }")
+        for container in ("noscript", "template"):
+            parked = (f"{competitor}\n<{container}><style>{live}"
+                      f"</style></{container}>")
+            assert _fullscreen_object_fit_declarations(parked)[":fullscreen"] == (
+                "cover", None), (
+                f"a `:fullscreen` rule parked in <{container}> was read as "
+                "coverage. No engine applies that rule — the container's "
+                "contents never render as styling (a `<noscript>` body is "
+                "inert once scripting is on, a `<template>` body is never "
+                "parsed) — so `cover` is what a visitor gets and 64.8% of the "
+                "clip's height is cropped, with the guard reporting the "
+                "letterbox as shipped. The `inert` bucket tested `m.start()`, "
+                "which lands on the newline OUTSIDE the container.")
+            assert _winning_fullscreen_bar_colour(parked, ":fullscreen") == (
+                "#060b14", None), (
+                f"the bar colour of a rule parked in <{container}> was read as "
+                "coverage; that declaration is dead, so the inline `#060b14` "
+                "is what paints.")
+        # GREEN CONTROL: the SAME rule, not parked, is coverage. Without it a
+        # fix that credited nothing at all would satisfy the assertions above.
+        assert _fullscreen_object_fit_declarations(
+            f"{competitor}\n{live}")[":fullscreen"] == ("contain", None), (
+            "the un-parked rule must still be read as coverage — the inert "
+            "fix must not refuse a live rule.")
+        # …and the PAGE-level question, on real page text: parking the shipped
+        # rules leaves no base-scope fullscreen rule, which is what lets the
+        # rows above report the crop.
+        for page in HERO_VIDEO_PAGES:
+            page_text = page.read_text(encoding="utf-8")
+            spans = _base_scope_hero_fullscreen_rule_spans(page_text)
+            assert spans, f"{_relative(page)} has no fullscreen rule to park."
+            stripped = page_text
+            for start, end in reversed(spans):
+                stripped = stripped[:start] + stripped[end:]
+            rules = "".join(page_text[s:e] for s, e in spans)
+            parked = stripped.replace(
+                "</style>", f"</style>\n<noscript><style>{rules}</style>"
+                "</noscript>", 1)
+            for pseudo in FULLSCREEN_PSEUDO_CLASSES:
+                assert _fullscreen_object_fit_declarations(
+                    parked)[pseudo][0].strip().lower() != "contain", (
+                    f"{_relative(page)}: with its fullscreen rules parked in "
+                    f"<noscript>, `{pseudo}` still reads `contain`. The live "
+                    "sheet has no fullscreen rule, so the crop is what a "
+                    "visitor sees.")
+
+    def test_the_style_element_holding_the_fix_must_be_able_to_apply(self):
+        """`<style media=…>` is asked about the HOLDING stylesheet, not the page.
+
+        The question is "can the sheet carrying the fix apply". Asked
+        page-globally it false-blocks a correct page (#15049 review 18, finding
+        4, measured): `<style media="print">.beats { display: none }</style>`
+        is a print sheet with nothing to do with the hero video, and reding it
+        blames the crop for an unrelated edit.
+        """
+        fix = "#video:fullscreen { object-fit: contain; background: #000 }"
+        unrelated = '<style media="print">.beats { display: none }</style>'
+        page = (f"<head>{unrelated}<style>{fix}</style></head>")
+        holders = _style_elements_holding_hero_fullscreen(page)
+        assert holders == [""], (
+            "the holder of the hero rule is the PLAIN `<style>`, so an "
+            f"unrelated `media` attribute elsewhere must not be reported — got "
+            f"{holders}.")
+        # The direction that must still RED: the holder itself is conditional.
+        conditional = '<style media="print">' + fix + "</style>"
+        holders = _style_elements_holding_hero_fullscreen(conditional)
+        assert holders == [' media="print"'], (
+            "a `<style media=\"print\">` holding the hero rule must be "
+            f"reported as the holder — got {holders}.")
+        # …and a page whose rule is NOT in any `<style>` reports no holder, so
+        # the row above fails closed instead of passing on an empty list.
+        assert _style_elements_holding_hero_fullscreen(
+            "<link rel=stylesheet href=x.css>") == [], (
+            "a page with no `<style>` element holds no hero rule, so the "
+            "holder list must be empty rather than defaulting to a pass.")
+
     def test_every_hero_video_page_letterboxes_for_both_pseudo_classes(self):
         """Both spellings must resolve `object-fit` to `contain` at base scope.
 
@@ -17836,13 +17982,27 @@ class TestHeroVideoFullscreenLetterboxes:
             # and 64.8% of the height is cropped. No shipped page carries a
             # `media` attribute on its `<style>` (measured), so this cannot
             # false-RED them.
-            assert not re.search(r"<style\b[^>]*\bmedia\s*=", css,
-                                 re.IGNORECASE), (
-                f"{name}: a `<style>` element carries a `media` attribute."
-                "Every row here reads each `<style>` block as if it applied, so "
-                "a non-`screen` value (`media=\"print\"`) parks the fix in a "
-                "sheet the browser never applies while the guard reports the "
-                "letterbox as shipped.")
+            # ⛔ SCOPED TO THE STYLESHEET THAT CARRIES THE FIX (#15049 review
+            # 18, finding 4, measured). Ask this page-globally and an unrelated
+            # `<style media="print">.beats { display: none }</style>` — a print
+            # sheet with nothing to do with the hero video — REDs the row with a
+            # message blaming the crop. The holders list is what the question is
+            # actually about.
+            _holders = _style_elements_holding_hero_fullscreen(css)
+            assert _holders, (
+                f"{name}: no `<style>` element holds a base-scope fullscreen "
+                "rule for the hero video. The rule is somewhere this row "
+                "cannot see (a linked sheet, an inert container), so whether "
+                "the sheet CARRYING the fix can apply at all is unmeasured "
+                "here.")
+            for _attrs in _holders:
+                assert not re.search(r"\bmedia\s*=", _attrs, re.IGNORECASE), (
+                    f"{name}: the `<style>` element holding the hero fullscreen "
+                    f"rule carries a `media` attribute (`<style{_attrs}>`). "
+                    "Every row here reads that sheet as if it applied, so a "
+                    "non-`screen` value (`media=\"print\"`) parks the fix in a "
+                    "sheet the browser never applies while the guard reports "
+                    "the letterbox as shipped.")
             assert _hero_video_tag(css) is not None, (
                 f"{name} has no `<video id=\"video\">` tag. Every rule this "
                 "gate reads is keyed on that id, so without the tag the "
