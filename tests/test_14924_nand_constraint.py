@@ -6333,7 +6333,7 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
     #:
     #: `_CEILING_TAIL_MAX_TOKENS` is a BOUND and `_CEILING_PREDICATE` is a CLOSED verb list, and a
     #: clause that RESOLVES INSIDE the five-token budget with a verb outside the list is seen by
-    #: NEITHER. All five rows below are SILENT on base `de39a8bba55` and MINT `12 > 8` on this
+    #: NEITHER. All NINE rows below are SILENT on base `de39a8bba55` and MINT `12 > 8` on this
     #: branch (8 + 12 = 20 <= 20), so they are a regression of the class this change exists to
     #: close — and they are pinned so the gap cannot quietly become permanent.
     #:
@@ -6640,3 +6640,39 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
             ceiling = f"The Acme licence has 30 seats reserved as the ceiling. {tail}"
             assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
                 f"a phrase naming another quantity silenced a real 35 > 30: {ceiling!r}")
+
+    #: Possessives and MULTI-WORD attributives before the value noun, including the U+2019
+    #: apostrophe that extracted/OCR text actually produces, hyphenated compounds and abbreviation
+    #: possessives. #15045 review, P0: the first cut admitted exactly ONE ASCII-possessive word, so
+    #: every other shape fell through and `8` became the capacity on text that states 20. All
+    #: silent at base `de39a8bba55`.
+    POSSESSIVE_AND_MULTIWORD = (
+        "The contract\u2019s ceiling is 20.",
+        "The vendor\u2019s cap is 20.",
+        "The contract's ceiling is 20.",
+        "The Acme contract's ceiling is 20.",
+        "The agreed annual total is 20.",
+        "The per-seat cap is 20.",
+        "The co.'s cap is 20.",
+        "The contract's (revised) ceiling is 20.",
+        "The vendor\u2019s ceiling of 20 seats applies.",
+    )
+
+    def test_a_possessive_or_multi_word_back_reference_is_still_read(self) -> None:
+        """⛔ THE ATTRIBUTIVE RUN IS OPEN, NOT CAPPED AT ONE WORD (P0).
+
+        The one-word cap was wrong twice: it left two-word attributives and the U+2019 possessive
+        fabricating, and it was never what rejected `the total cost of the rollout` — the ANCHOR
+        is (`total` must lead to `is/at/to`). Widening the run to hyphens, abbreviations and
+        parentheses keeps that negative control firing (pinned in the companion test below).
+
+        ⛔ MUTANT: restore the single-word form `(?:\\w+(?:'s)?\\s+)?` and these rows mint `12 > 8`.
+        ⚠️ RESIDUAL: a hyphenated COMPOUND whose noun is the second element
+        (`The licence-ceiling is 20.`) is read as one token by the prefix and is not matched.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for tail in self.POSSESSIVE_AND_MULTIWORD:
+            ceiling = f"The Acme licence has 8 seats reserved as the ceiling on headcount. {tail}"
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                f"a possessive or multi-word back-reference was not read, so the allocation "
+                f"became a capacity: {ceiling!r}")
