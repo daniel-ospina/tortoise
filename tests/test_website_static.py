@@ -15626,6 +15626,133 @@ class TestProductTeamsIdentity:
             "retire it, because /tortoise is not being rewritten")
 
 
+#: The two spellings of the fullscreen pseudo-class, as a rule prelude can
+#: write them. `:-webkit-full-screen` is not decoration: WebKit matched ONLY
+#: the prefixed form for years, and a browser that recognises neither
+#: pseudo-class drops the whole rule and keeps the inline `cover` — the
+#: pre-fix behaviour, which is why an absent rule is a crop, not a crash.
+FULLSCREEN_PSEUDO_CLASSES = (":fullscreen", ":-webkit-full-screen")
+
+
+def _fullscreen_object_fit_declarations(text: str) -> dict[str, tuple[str, bool]]:
+    """For each fullscreen pseudo-class, the LAST `object-fit` a rule gives it.
+
+    Keyed on the PSEUDO-CLASS, not on the whole selector, so the behaviourally
+    identical spellings all count: `#video:fullscreen`, `video:fullscreen`,
+    `.video .frame video:fullscreen`, one shared prelude or two separate rules.
+    Grading the exact selector text would false-red every one of those — the
+    lesson `_beats_addressed` records for the short-viewport hatch (#14683).
+
+    Returns `{pseudo: (value, inside_media)}` for the pseudo-classes that have
+    a declaring rule at all; a missing key is the failure the caller reports.
+    """
+    blanked = _css_blanked(text)
+    media = _media_block_spans(text)
+    found: dict[str, tuple[str, bool]] = {}
+    for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", blanked):
+        prelude, body = m.group(1), m.group(2)
+        if prelude.strip().startswith("@"):
+            continue
+        for pseudo in FULLSCREEN_PSEUDO_CLASSES:
+            if pseudo.lower() not in prelude.lower():
+                continue
+            value = _effective_decl(body, "object-fit")
+            if value is None:
+                continue
+            inside_media = any(start <= m.start() < end for start, end in media)
+            found[pseudo] = (value, inside_media)
+    return found
+
+
+class TestProductTeamsHeroVideoFullscreen:
+    """The 9/16 hero video must LETTERBOX in fullscreen, not centre-crop.
+
+    THE DEFECT (measured 1440x900, headless Chromium 148, real desktop UA, on a
+    locally served copy of `website/`): fullscreen puts the element in a
+    1440x900 box while `.video .frame video` still says `object-fit: cover`,
+    which scales the 720x1280 clip x2.0 to 1440x2560 and leaves **35.2% of its
+    height** (900 of 2560) on screen — 64.8% of the frame centre-cropped away.
+    Measured signature: the footage reaches the screen edges, x 0..1439, with
+    **0px pillar bars**.
+
+    AFTER the override: `contain` scales the same clip x0.7031 to 506.2x900,
+    so the footage box is x 467..972 — **467px of black on each side**, the
+    symmetric letterbox, with 100% of both axes visible.
+
+    ⛔ THE INLINE BOX MUST NOT MOVE. The owner ruled on 2026-11-26 that the
+    small inline appearance is correct and must not change, so the override is
+    scoped to the fullscreen pseudo-classes and `cover` stays. Measured
+    identical before and after at both viewports: `.frame` 224x398.22 at
+    (996, 259.53) at 1440x900, and 176x312.88 at (107, 469.56) at 390x844.
+
+    What this row prevents, named: the rule being deleted in a later tidy-up
+    (nothing else on the page reads it), and the rule being written WITHOUT
+    the prefixed pseudo-class, which is silently correct in Chromium and
+    broken in older WebKit.
+    """
+
+    def test_the_fullscreen_rule_letterboxes_for_both_pseudo_classes(self):
+        """Both spellings must resolve `object-fit` to `contain` at base scope.
+
+        Both, not either: dropping `:-webkit-full-screen` leaves the crop live
+        on the prefixed-only engines while every Chromium-based check stays
+        green, and that is the shape a well-meaning simplification produces.
+        """
+        found = _fullscreen_object_fit_declarations(_product_teams_html())
+        missing = [p for p in FULLSCREEN_PSEUDO_CLASSES if p not in found]
+        assert not missing, (
+            "website/tortoise-for-product-teams.html declares no `object-fit` "
+            f"rule for the fullscreen pseudo-class(es) {missing} — found "
+            f"{sorted(found)}. Without it the 9/16 clip keeps the inline "
+            "`cover` while the element fills a landscape screen, which "
+            "centre-crops 64.8% of its height (measured 1440x900: footage "
+            "reached x 0..1439 with 0px bars; `contain` gives 506.2px wide "
+            "with 467px bars each side).")
+        for pseudo in FULLSCREEN_PSEUDO_CLASSES:
+            value, inside_media = found[pseudo]
+            assert value == "contain", (
+                f"the fullscreen rule for `{pseudo}` ends its `object-fit` at "
+                f"{value!r}, not `contain`. `cover` is the crop this override "
+                "exists to undo; the fullscreen box is not 9/16, so nothing "
+                "about the inline frame justifies it here.")
+            assert not inside_media, (
+                f"the fullscreen rule for `{pseudo}` sits inside a media "
+                "query. The crop is not viewport-dependent — a landscape "
+                "screen of ANY size centre-crops the clip — so a conditional "
+                "override leaves the defect live at the sizes the query does "
+                "not cover.")
+
+    def test_the_inline_frame_still_covers(self):
+        """The owner's 2026-11-26 ruling: the inline appearance must not change.
+
+        This is the other half of the fullscreen row, and the half that makes
+        the fix safe. `cover` is CORRECT for the 224px-wide 9/16 frame, so a
+        future "why is this cover?" tidy-up must not reach for `contain`
+        globally: that would letterbox the inline frame too and change the box
+        the owner ruled on. Scoping is the invariant, so scoping is what is
+        graded — this row reds if the fullscreen value is hoisted onto the
+        inline rule.
+        """
+        text = _product_teams_html()
+        bodies = _css_rules_with_scope(text, ".video .frame video")
+        assert bodies, (
+            "website/tortoise-for-product-teams.html has no "
+            "`.video .frame video` rule — the hero video's own declaration "
+            "block moved or was renamed, so this gate's subject is gone.")
+        inline, inside_media = bodies[-1]
+        value = _effective_decl(inline, "object-fit")
+        assert value == "cover", (
+            "`.video .frame video` ends its `object-fit` at "
+            f"{value!r}, not `cover`. The 224px-wide 9/16 inline frame is "
+            "what `cover` is right for, and the owner ruled on 2026-11-26 "
+            "that the inline appearance must not change. Letterboxing it "
+            "would add pillar bars inside a frame that has none today "
+            "(measured 224x398.22 inline at 1440x900, 176x312.88 at 390x844).")
+        assert not inside_media, (
+            "the `.video .frame video` rule is inside a media query, so some "
+            "viewports no longer get the inline `cover` the owner ruled on.")
+
+
 class TestProductTeamsCopy:
     """The owner's copy, section by section — with the departures recorded as departures.
 
