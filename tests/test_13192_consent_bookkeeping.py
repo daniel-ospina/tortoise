@@ -706,23 +706,43 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
                 "WIDENS the arm over the red reading, so the shape is refused loudly "
                 "instead of derived. The arm's extent is unreadable, so no verdict "
                 "resting on it is evidence. Put the opener at the start of its own line")
-        if _opens_line:
+        # ⛔ A CLOSER IS COUNTED WHEREVER IT STANDS ON THE LINE, NOT ONLY WHEN THE LINE
+        # STARTS WITH `if` OR IS *EXACTLY* `fi; …` (#15067 review round 31, P0/A — MEASURED).
+        # The previous shape applied `_closers` ONLY inside the `_opens_line` branch, so a `fi`
+        # on any other line contributed NOTHING even after `_fi_closes` had accepted it — while
+        # bash closes the block right there. Net arm depth then ran +1 against bash, the
+        # guard's real `fi` was consumed as an inner closer, and the derived end landed on the
+        # NEXT depth-0 `fi`, which can sit on the RED arm. Three measured spellings, `bash -n`
+        # rc 0 in each: `: ; fi`, `done < "$errf" || true; fi` (a pure reflow of the shipped
+        # step), and `fi && true`. With the arm's end moved onto the red arm and one
+        # under-counted opener there (`time if …`), the scan returned `outside == []` — GREEN —
+        # while the stub received `resolve --title t --why w` and the whole suite stayed 155
+        # passed. So the closer side is now symmetric with the opener side: both are counted on
+        # every line, and both predicates keep their own discipline (`_fi_closes` refuses an
+        # argument `fi` and an unattributable tail; `_if_opens` refuses an argument `if`).
+        if _opens or _closers:
+            # `depth` counts nesting INSIDE the guard, so the loop starts at `start + 1` and
+            # the guard's own `fi` is the line that takes it BELOW zero — the earlier
+            # `depth <= 0` shape ended the arm on the first nested `fi` at depth 1.
             depth += _opens - _closers
-        elif re.fullmatch(r"fi\s*(?:;.*)?", stripped):
-            if depth == 0:
+            if depth < 0:
                 end = j
                 break
-            else:
-                depth -= 1
         if end is not None:
             break
     assert end is not None, (
         f"the green arm's `{_GREEN_ARM_GUARD}` at line {start + 1} has no closing `fi` "
         f"THIS SCAN CAN READ (depth was {depth} at the end of the step). The line may close "
         "the block in bash and still be unreadable here: this scan reads only `fi`, "
-        "optionally followed by `; …` or `# …`, so a legal closer such as `fi && …` or "
-        "`fi 2>/dev/null` raises rather than spanning wrongly. The block this pin measures "
-        "is unreadable, so no verdict here is evidence")
+        "optionally followed by `; …`, so a legal closer such as `fi && …` or `fi "
+        "2>/dev/null` leaves the depth UNCLOSED and this assertion fires — but ⛔ IT DOES NOT "
+        "ALWAYS FIRE (#15067 review round 31, P1/B — MEASURED): when an unreadable closer is "
+        "followed by any other READABLE `fi`, the arm simply spans to that one, one line late "
+        "at best and onto the RED arm if the red arm's own `fi` is the next readable one. "
+        "Measured: replacing the arm's nested `fi` with `fi && true` gave span end 203 "
+        "against a real 202, `bash -n` rc 0, no assertion. That is a declared fail-open "
+        "residual, tracked with the heredoc/multi-line hole (#15070) — the assertion is a "
+        "backstop, not a guarantee")
     return start, end
 
 
@@ -8563,12 +8583,15 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
                 ("if true; then echo dodo if ; fi", 1),
                 ("if true; then echo $do if ; fi", 1),
                 ("if true; then echo _else if ; fi", 1),
-                # ⛔ THE SHAPE THE DELETED GUARD ACTUALLY DECIDED (#15067 review round 30,
-                # P0/A — MEASURED): a reserved word AS A SUFFIX OF A BRANCH BODY. `dodo` ends
-                # in `do`, so without the guard the recursion strips `do`, then `do`, and
-                # reaches `else` -> `;` -> True, counting an `if` that bash reads as `dodo`'s
-                # ARGUMENT (`bash -n` rc 0, and `bash -c '…; else dodo if ; fi; echo AFTER'`
-                # prints AFTER). This row reds when the guard is removed OR inverted.
+                # ⛔ THE SHAPE THE DELETED GUARD ACTUALLY DECIDED (#15067 review rounds 30-31,
+                # P0/A + P3/B — MEASURED): a reserved word AS A SUFFIX OF A BRANCH BODY.
+                # `dodo` ends in `do`, so without the guard the recursion strips `do`, then
+                # `do`, and reaches `else` -> `;` -> True, counting an `if` that bash reads as
+                # `dodo`'s ARGUMENT (`bash -n` rc 0; `bash -c '…; else dodo if ; fi; echo
+                # AFTER'` prints AFTER).
+                # ⛔ AND ONLY `dodo` DISCRIMINATES ON REMOVAL — the next two rows red on
+                # INVERSION only, because `head[-1] in "_$}"` already answers them by another
+                # route. Said here so the rows are not read as three equivalent grades.
                 ("if true; then :; else dodo if ; fi", 1),
                 ("if true; then :; else $do if ; fi", 1),
                 ("if true; then :; else _else if ; fi", 1),
