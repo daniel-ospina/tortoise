@@ -19665,22 +19665,37 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         binding = canonical.group("q") if canonical else ""
         literal = (f'{binding}{canonical.group("url")}{binding}'
                    if canonical else None)
-        targets = [
-            "$CANONICAL_PRODUCT_URL", "${CANONICAL_PRODUCT_URL}",
-            '"$CANONICAL_PRODUCT_URL"', '"${CANONICAL_PRODUCT_URL}"',
-        ]
+        spellings = ["$CANONICAL_PRODUCT_URL", "${CANONICAL_PRODUCT_URL}"]
         if canonical is not None:
             # ⛔ THE LITERAL, IN ANY QUOTING — including none. The step binds it
             # quoted and a body may fetch the identical URL unquoted or
             # single-quoted, which is the same target; matching only the BINDING's
             # quoting refused those, and the refusal message then printed the URL it
             # was denying (measured, review round 6).
-            targets += [canonical.group("url"), f"'{canonical.group('url')}'",
-                        f'"{canonical.group("url")}"']
+            spellings.append(canonical.group("url"))
+        # ⛔ AND THE REFERENCE MUST BE THE WHOLE ARGUMENT, NOT A PREFIX OF ONE
+        # (measured, review round 6 — this is a fail-OPEN, the one direction this
+        # precondition must never take). A substring test accepts
+        # `"$CANONICAL_PRODUCT_URL/other"`, `"$CANONICAL_PRODUCT_URL?x=1"` and
+        # `$CANONICAL_PRODUCT_URL_ALT` — a read that fetches a DIFFERENT path or a
+        # DIFFERENT variable — and the precondition then asserts "this is the
+        # product-page read" about it and SELECTS it, so the property this helper
+        # exists to grade is graded by NOTHING while the class stays green (the
+        # docstring above still promises that a body "whose URL … moved" is
+        # refused, and that promise is what the boundary keeps). The same boundary
+        # keeps the LITERAL spellings above honest: a read fetching
+        # `…/tortoise/other` does not target the canonical url. `(?!\w)` alone is
+        # NOT sufficient: `/` is not a word character, so `/other` would still pass.
+        # The boundary is the END OF THE ARGUMENT — a quote, whitespace, or the
+        # substitution's own `)`.
+        targets = [
+            re.compile(re.escape(spelling) + r"""(?=["'\s)])""")
+            for spelling in spellings
+        ]
 
         def _targets(entry: tuple[re.Match[str], str, str]) -> bool:
             text = entry[1]
-            return (any(form in text for form in targets)
+            return (any(form.search(text) for form in targets)
                     or (literal is not None and literal in text))
 
         chosen = next((entry for entry in spanned if _targets(entry)), None)
@@ -19884,6 +19899,31 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "body this harness grades GREEN — is refused: the open's whitespace "
             "class cannot cross a newline, so a correct body reds a required check "
             "with a message claiming it would grade nothing")
+
+        # ⛔ THE URL PROPERTY ITSELF, PINNED — it had NO witness (measured, review
+        # round 6): widening the reference to a bare substring left the class green
+        # while a read fetching `…/other`, `…?x=1` or a DIFFERENT variable was
+        # ACCEPTED and graded as the product-page read. Each variant below is a
+        # correct body that must NOT be selected, and the message must say the URL
+        # is what disqualified it (it is a limit of the SELECTION, and the workflow
+        # it refuses is a different read rather than a defective one).
+        for label, moved in (
+                ("a longer path", '"$CANONICAL_PRODUCT_URL/other"'),
+                ("a query string", '"$CANONICAL_PRODUCT_URL?x=1"'),
+                ("a braced reference with a suffix", '"${CANONICAL_PRODUCT_URL}/admin"'),
+                ("a DIFFERENT variable", '"$CANONICAL_PRODUCT_URL_ALT"')):
+            body_moved = body.replace(old, old.replace(
+                '"$CANONICAL_PRODUCT_URL"', moved))
+            refused = ""
+            try:
+                self._status_read_span(body_moved)
+            except AssertionError as error:
+                refused = str(error)
+            assert "targets the canonical" in refused, (
+                f"a status read fetching {label} ({moved}) was SELECTED as the "
+                "product-page read — the reference is matched as a PREFIX, so the "
+                "URL property this precondition exists to grade is graded by "
+                f"nothing: {refused!r}")
 
         compound_line = (
             f"{old}; SECOND=$(curl -s -o /dev/null -w '%{{http_code}}' "
