@@ -17502,6 +17502,55 @@ _BACKGROUND_IMAGE_RE = re.compile(
 _VAR_FN_RE = re.compile(r"var\(\s*(--[\w-]+)\s*(?:,\s*([^()]*))?\)", re.IGNORECASE)
 
 
+def _live_sheet_text(text: str) -> str:
+    """`text` reduced to the CSS an engine actually COMPILES, SAME length.
+
+    ⛔ A CUSTOM PROPERTY IS ONLY DECLARED WHERE AN ENGINE WOULD COMPILE IT
+    (#15049 review 28, finding 2, MEASURED). `_variables_resolved` scanned
+    `_css_blanked(text)` for `--name: …`, which strips `/* */` and `<!-- -->`
+    and NOTHING else — so a declaration parked in any of the three places this
+    file already refuses as coverage was still read as the variable's value:
+
+        --lb declared only in  <script>var css = ":root{--lb: contain}";</script>
+        --lb declared only in  <template><style>:root{--lb: contain}</style>
+        --lb declared only in  .rv { content: ':root{--lb: contain}' }
+
+    In all three the property is never applied, so `object-fit: var(--lb)` is
+    invalid at computed-value time and the letterbox is NOT applied — while
+    the reader answered `contain` and the real page row went GREEN. This is the
+    same doctrine as `_INERT_CONTENT_SPAN_RE`'s (a rule parked in an inert
+    container is not coverage) and `_DECL_HEAD_RE`'s, applied to the reader
+    that was still reading the RAW page.
+
+    The reduction, in the order the tokenizer would apply it:
+
+      * `_css_blanked` — comments, both kinds;
+      * `<script>` bodies masked FIRST, because HTML's script-data state makes a
+        `<template>` MENTION in JavaScript text — the #15049 review 27, finding 3
+        lesson, reused so the two masks cannot disagree;
+      * then the inert containers `<noscript>` / `<template>`;
+      * then, inside what survives, only the `<style>` element contents — and
+        CSS strings blanked within them, because `content: "--lb: contain"` is
+        a VALUE, not a declaration.
+
+    A caller that hands a BARE SHEET rather than a page (the synthetic sheets
+    most rows use) has no `<style>` element to find, so it falls back to the
+    whole masked text with strings blanked — the same rule, one element short.
+    """
+    blanked = _css_blanked(text)
+    script_masked = _SCRIPT_CONTENT_SPAN_RE.sub(
+        lambda m: " " * len(m.group(0)), blanked)
+    masked = _INERT_CONTENT_SPAN_RE.sub(
+        lambda m: " " * len(m.group(0)), script_masked)
+    windows = [(m.start(2), m.end(2)) for m in _STYLE_ELEMENT_RE.finditer(masked)]
+    if not windows:
+        return _css_strings_blanked(masked)
+    out = list(" " * len(masked))
+    for start, end in windows:
+        out[start:end] = _css_strings_blanked(masked[start:end])
+    return "".join(out)
+
+
 def _variables_resolved(text: str, value: str, depth: int = 2) -> str:
     """`value` with up to `depth` levels of `var(--x[, fallback])` resolved.
 
@@ -17515,12 +17564,14 @@ def _variables_resolved(text: str, value: str, depth: int = 2) -> str:
     `:root { --lb: #000 }` shadowed a LATER `:root { --lb: #060b14 }` and an
     ancestor `.doc { --lb: … }` — both of which a browser applies — and the row
     stayed green over the smudge. Resolution therefore requires exactly ONE
-    declaration of the variable, at base scope; anything else (absent, declared
-    twice, or declared inside an `@media`/`@supports` span) resolves to the
-    fallback or to the `var()` text, so the row reds and NAMES the variable
-    rather than guessing which declaration wins.
+    declaration of the variable, at base scope, in a LIVE sheet; anything else
+    (declared twice, declared inside an `@media`/`@supports` span, carrying a
+    non-CSS space, or declared where no engine compiles it) keeps the `var()`
+    text, so the row reds and NAMES the variable rather than guessing which
+    declaration wins. ⛔ THE FALLBACK IS NOT THE AMBIGUOUS ANSWER: it applies
+    only when NOTHING declares the name (review 28, finding 1).
     """
-    blanked = _css_blanked(text)
+    blanked = _live_sheet_text(text)
     conditional = _conditional_at_rule_spans(text)
 
     def replace(match: re.Match[str]) -> str:
@@ -17547,6 +17598,27 @@ def _variables_resolved(text: str, value: str, depth: int = 2) -> str:
         )
         if resolvable:
             return declarations[0][1].strip(" \t\n\r\f")
+        # ⛔ A DECLARED VARIABLE NEVER TAKES THE FALLBACK (#15049 review 28,
+        # finding 1, MEASURED). CSS Custom Properties L1 §3 substitutes the
+        # property's VALUE whenever the property is DECLARED, and reaches for the
+        # fallback only when it is not declared at all. `fallback or
+        # match.group(0)` preferred the fallback unconditionally, so every case
+        # the rule above refuses — declared twice, declared inside `@media`,
+        # carrying a non-CSS space — was laundered back into the literal the
+        # author happened to type in the `var()`. Measured, on a page whose fix
+        # is `object-fit: var(--fit, contain)`:
+        #
+        #     :root { --fit: cover }\n:root { --fit: cover }   -> reader `contain`, engine `cover`
+        #     @media (min-width:1px) { :root { --fit: cover } } -> reader `contain`, engine `cover`
+        #     :root { --fit: contain\u00a0 }                    -> reader `contain`, engine drops it
+        #
+        # — the crop certified GREEN by the fallback, which is the same false PASS
+        # class as finding 1 one spelling over. Keeping the `var()` text REDs it
+        # and NAMES the variable, which is what this function already documents
+        # for ambiguity; the fallback stays reachable only when nothing declares
+        # the name.
+        if declarations:
+            return match.group(0)
         return (fallback or match.group(0)).strip()
 
     for _ in range(depth):
@@ -20015,8 +20087,7 @@ class TestHeroVideoFullscreenLetterboxes:
             self.test_every_hero_video_page_letterboxes_for_both_pseudo_classes()
         except AssertionError as exc:
             message = str(exc)
-            assert "object-fit" in message or "object-fit" in message or (
-                "var" in message), (
+            assert "not `contain`" in message or "var" in message, (
                     "the row red for the wrong reason over a page whose fix is "
                     f"`var()`-indirected at a non-CSS-space value: {exc}")
         else:
@@ -20247,6 +20318,136 @@ class TestHeroVideoFullscreenLetterboxes:
                 "the accept side broke: a REAL `object-fit: contain` after a "
                 "quoted `;` must still be read, or the string-aware split drops "
                 "declarations that follow any quoted semicolon.")
+
+    def test_a_fallback_does_not_certify_an_ambiguous_variable(self):
+        r"""`var(--x, contain)` takes the fallback ONLY when nothing declares `--x`.
+
+        ⛔ THE FALLBACK LAUNDERED EVERY AMBIGUITY BACK INTO A PASS (#15049
+        review 28, finding 1, MEASURED). `_variables_resolved` answers `var()`
+        by refusing to guess — declared twice, declared inside a conditional
+        group rule, or a value carrying a non-CSS space all keep the `var()`
+        text so the row REDs. But the refusal ended with
+        `return (fallback or match.group(0))`, which preferred the fallback
+        UNCONDITIONALLY, so a `var()` that carried one turned every refusal
+        back into whatever literal the author typed:
+
+            object-fit: var(--fit, contain)
+            :root { --fit: cover }\n:root { --fit: cover }   -> reader `contain`
+            @media (min-width:1px) { :root { --fit: cover } } -> reader `contain`
+            :root { --fit: contain\u00a0 }                    -> reader `contain`
+
+        In all three an engine substitutes `cover` (or drops the declaration at
+        computed-value time) and the letterbox is NOT applied, while the row was
+        GREEN — the same false-PASS class as review 27's finding 1, one spelling
+        over. CSS Custom Properties L1 §3 substitutes the property's value
+        whenever the property is DECLARED and reaches for the fallback only when
+        it is not declared at all, so the two cases must not share an answer.
+
+        Both directions: an AMBIGUOUS declaration must not read `contain`, and a
+        genuinely undeclared name must still take its fallback — refusing every
+        fallback would false-BLOCK the `var(--x, contain)` spelling this guard
+        deliberately supports.
+        """
+        rules = ("#video:fullscreen { object-fit: var(--fit, contain); "
+                 "background: #000 }\n"
+                 "#video:-webkit-full-screen { "
+                 "object-fit: var(--fit, contain); background: #000 }\n")
+        ambiguous = {
+            "declared twice": ":root { --fit: cover }\n:root { --fit: cover }",
+            "inside a conditional group rule":
+                "@media (min-width: 1px) { :root { --fit: cover } }",
+            "carrying a non-CSS space": ":root { --fit: contain\u00a0 }",
+        }
+        for label, definition in ambiguous.items():
+            entry = _fullscreen_object_fit_declarations(
+                rules + definition)[":fullscreen"]
+            assert entry is not None and entry[0] != "contain", (
+                f"`--fit` {label} is not a value the reader can decide, and the "
+                f"engine substitutes `cover` (or drops the declaration) — so "
+                f"the letterbox is NOT applied. The reader took the `var()`'s "
+                f"FALLBACK instead and answered {entry!r}, certifying a page "
+                "whose fullscreen rule never applies. A declared variable never "
+                "takes the fallback; only an undeclared one does.")
+        # …and the accept side, in both of its shapes: a single honest
+        # declaration is GRADED, and a name NOTHING declares really is the
+        # fallback's job (a blanket refusal of `var(--x, contain)` would red a
+        # correct page and get this guard deleted).
+        declared = _fullscreen_object_fit_declarations(
+            rules + ":root { --fit: cover }")[":fullscreen"]
+        assert declared == ("cover", None), (
+            f"a single honest `--fit: cover` behind `var(--fit, contain)` read "
+            f"{declared!r}; the DECLARED value is what a browser substitutes, "
+            "and it is the crop — the row must say so, not repeat the fallback.")
+        undeclared = _fullscreen_object_fit_declarations(rules)[":fullscreen"]
+        assert undeclared == ("contain", None), (
+            f"`var(--fit, contain)` with NO declaration of `--fit` read "
+            f"{undeclared!r}; that is exactly when the fallback applies "
+            "(guaranteed-invalid → fallback), so refusing it is a false BLOCK.")
+
+    def test_a_variable_declared_where_no_engine_compiles_it_is_not_a_resolution(
+            self):
+        r"""A custom property is only declared where an engine would compile it.
+
+        ⛔ THE VARIABLE SCAN READ THE RAW PAGE (#15049 review 28, finding 2,
+        MEASURED). `_variables_resolved` searched `_css_blanked(text)` — which
+        strips comments and nothing else — so a `--lb:` declaration parked in
+        any of the three places this file already refuses as COVERAGE was still
+        read as the variable's value:
+
+            <script>var css = ":root{--lb: contain}";</script>
+            <template><style>:root { --lb: contain }</style></template>
+            .rv { content: ':root{--lb: contain}' }
+
+        None of those applies `--lb`, so `object-fit: var(--lb)` is invalid at
+        computed-value time and the letterbox is not applied — while the reader
+        answered `contain` and the row went GREEN. This is `_INERT_CONTENT_SPAN_RE`'s
+        own doctrine (a rule parked in an inert container is not coverage)
+        applied to the reader that was still reading the unmasked text.
+
+        Both directions: each dead declaration must not resolve, and a live
+        `<style>` declaration — or a bare synthetic sheet, which is what most
+        rows in this class hand in — must still resolve.
+        """
+        rules = ("#video:fullscreen { object-fit: var(--lb); "
+                 "background: #000 }\n"
+                 "#video:-webkit-full-screen { object-fit: var(--lb); "
+                 "background: #000 }")
+
+        def page(style_body, extra=""):
+            return ('<html><body><video id="video"></video>'
+                    f'{extra}<style>{style_body}</style></body></html>')
+
+        dead = {
+            "a `<script>` body":
+                ('<script>var css = ":root{--lb: contain}";</script>', ""),
+            "an inert `<template>`":
+                ("<template><style>:root { --lb: contain }</style></template>",
+                 ""),
+            "a CSS string value":
+                ("", "\n.rv { content: ':root{--lb: contain}' }"),
+        }
+        for label, (extra, style_extra) in dead.items():
+            entry = _fullscreen_object_fit_declarations(
+                page(rules + style_extra, extra))[":fullscreen"]
+            assert entry is not None and entry[0] != "contain", (
+                f"a `--lb` declared only in {label} is never applied — the "
+                f"engine drops `object-fit: var(--lb)` and the letterbox is NOT "
+                f"applied — yet the reader answered {entry!r} and certified the "
+                "page. A declaration counts only where an engine compiles it.")
+        # …and the accept sides.
+        live = _fullscreen_object_fit_declarations(
+            page(rules + "\n:root { --lb: contain }"))[":fullscreen"]
+        assert live == ("contain", None), (
+            f"a `--lb` declared in a LIVE `<style>` read {live!r}; that is a "
+            "real declaration an engine applies, so refusing it is a false "
+            "BLOCK on a page whose fix is `var()`-indirected.")
+        bare = _fullscreen_object_fit_declarations(
+            rules + "\n:root { --lb: contain }")[":fullscreen"]
+        assert bare == ("contain", None), (
+            f"a BARE synthetic sheet (no `<style>` element) read {bare!r}; the "
+            "rows in this class hand in sheets as well as pages, so the "
+            "reduction must fall back to the whole masked text when there is "
+            "no `<style>` to restrict to.")
 
     def test_the_row_names_the_condition_not_the_missing_holder(
             self, tmp_path, monkeypatch):
