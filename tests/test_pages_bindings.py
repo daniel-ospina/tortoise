@@ -1970,9 +1970,16 @@ def test_the_staged_product_document_carries_THIS_commits_sha(tmp_path) -> None:
     # string. The poll's `grep -qF` then certifies a document whose marker sits in
     # script source. Measured round 9: `head -n 1 | tail -n 1` on the offset
     # pipeline kept every text pin GREEN (11 passed, and 508 passed over both
-    # files) while the marker landed at the first occurrence. This pins the
-    # POSITION, so that mutant reds here; the two-`</body>` drive below proves the
-    # fixture can distinguish the two placements at all.
+    # files) while the marker landed at the first occurrence.
+    # ⛔ THIS FIXTURE CANNOT CATCH THAT MUTANT — it carries exactly ONE `</body>`,
+    # so "ends at the LAST" and "ends at the first" are the same offset here
+    # (measured: the mutant leaves THIS assertion green, 1 passed). What reds it is
+    # the two-`</body>` drive, `test_the_marker_goes_before_the_LAST_body_close_not_
+    # an_earlier_one` below, which places a decoy `</body>` inside a `<script>`
+    # string first. This assertion still fails on the placements that ARE visible
+    # to a single-`</body>` fixture (an append after `</html>`, a line-granular
+    # insertion), so it is kept — but its coverage claim is the driven row's, not
+    # its own.
     assert marker_at + len(marker_text) == body_close_at, (
         "the deploy-sha marker does not END at the LAST `</body>` (marker at "
         f"{marker_at}..{marker_at + len(marker_text)}, last `</body>` at "

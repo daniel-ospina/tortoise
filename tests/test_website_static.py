@@ -4988,16 +4988,30 @@ class TestProductRootMarkerContract:
         # ⛔ AND BOUND TO THE STATEMENT, NOT THE LINE (round 9, measured): the same
         # rewrap brittleness the capture pin above now avoids. `probe_stmt` is the
         # unit bash executes (the line plus its continuations).
-        # ⛔ DECLARED, not overlooked (round 9): a trailing COMMENT quoting this URL
-        # while the probe fetches another document is out of a static pin's scope —
-        # the DRIVEN row is the grader for a repointed probe (repointing it reds two
-        # `test_pages_bindings` rows), and reading code apart from comments here
-        # would duplicate that harness inside a text pin.
-        assert "https://premiselabs.co/tortoise" in probe_stmt, (
+        # ⛔ THE URL IS COMPARED, NOT SUBSTRING-MATCHED (round 9, measured):
+        # `"…/tortoise" in probe_stmt` is satisfied by `…/tortoise-v2` and by
+        # `…/tortoise/docs`, so the poll could be repointed at a document the deploy
+        # step never writes while this pin stayed green (measured: 14 passed).
+        # Extracting the URL TOKEN and comparing it makes the target exact. The
+        # consequence of drift is loud rather than silent — a marker the deploy
+        # never wrote is never found, so the wait exhausts — but a pin whose stated
+        # subject is "the document the marker goes into" must grade that document.
+        probe_url = re.search(
+            r"https://premiselabs\.co/[A-Za-z0-9._~/-]*", probe_stmt)
+        assert probe_url is not None and probe_url.group(0) == (
+            "https://premiselabs.co/tortoise"), (
             "the poll's commit-scoped probe does not read "
             "https://premiselabs.co/tortoise "
-            f"({probe_stmt!r}) — that URL is the document the deploy step writes "
+            f"(found {probe_url.group(0) if probe_url else None!r} in "
+            f"{probe_stmt!r}) — that URL is the document the deploy step writes "
             "the marker into, so it cannot drift from it")
+        # ⛔ DECLARED, not overlooked (round 9): a trailing COMMENT on the probe line
+        # quoting the URL while the statement fetches another one is out of a static
+        # pin's scope — the code is graded, the prose is not. An earlier draft of
+        # this comment claimed a DRIVEN row caught that; measured, it does not:
+        # `test_pages_bindings.py` drives the DEPLOY step, not the poll, and contains
+        # no reference to this URL at all. The residual is stated rather than
+        # credited to a pin that does not exist.
 
         exhaustion_line = next(
             (ln for ln in poll_code.splitlines()
@@ -5111,8 +5125,26 @@ class TestProductRootMarkerContract:
         # AND to the two scans below it: measured, adding
         # `echo 'generation live but this commit is not yet served'` left the static
         # pin and all six driven poll rows GREEN. The helper now keys on the COMMAND
-        # (`echo`/`printf`), and the two scans read `poll_code` itself rather than the
-        # filtered list, so no quoting choice evades either.
+        # WORD with any quoting, and the two scans read `poll_code` itself rather
+        # than the filtered list, so the quoting axis no longer evades either.
+        # ⛔ WHAT THE KEY COVERS — MEASURED, NOT ASSUMED (round 9 found the gap;
+        # `7cae3abd` narrowed it, and this sentence is measured against the shipped
+        # helper rather than against its author's description). The key matches a
+        # print VERB at line start or immediately after `;`, `&`, `&&`, `||`, `|` or
+        # `(`, so IN THE SET: `echo '…'`, `printf '…'`, `[ -n "$D" ] && echo '…'`,
+        # `x=1; echo '…'`, `foo | echo '…'`, `( echo '…' )`.
+        # ⛔ STILL OUT OF SCOPE, DECLARED WITH ITS DIRECTION (measured GREEN when
+        # injected into the poll's own body): `builtin echo`, `command echo`,
+        # `exec echo`, `FOO=1 echo`, `\echo`, `! echo`, a one-line
+        # `if …; then echo '…'; fi`, and `then`/`do` at line start — the key stops
+        # at the first non-separator word. Closing those is a lexer change (a
+        # command-position walk with prefix-command and assignment-prefix handling),
+        # not a regex tweak; it is named here so the next author sees the boundary
+        # instead of reading "CLOSED" as covering every spelling. The two properties
+        # this pin EXISTS for do not rest on the enumeration: `not yet served` and
+        # `deploy-sha:'$D'` are scanned against the whole `poll_code`, and the
+        # acceptance reads decided state (`$SHA_STATE`/`$ROUTE_STATE`), never a
+        # message.
         echoes = _poll_echo_lines(poll_code)
         assert sorted(echoes) == sorted([
             'echo "::warning::company hop live, but the tortoise host answered '
