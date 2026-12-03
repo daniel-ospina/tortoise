@@ -13994,16 +13994,21 @@ def _graph_unavailable(_exc: object | None = None) -> HTTPException:
     lane is saturated NOW", and the caller's next attempt is worth making after
     about the same patience budget, not in a tight loop.
 
-    ⛔ IT COVERS BOTH ARMS THIS FACTORY SERVES, and the delay is chosen for the
-    one that is now the common one. SATURATION (a full backlog) wants the
-    transport delay: the lane is busy NOW. A BOUND MISS on a cold open is the
-    other arm (``graph_offload_timeout_s`` ≈ 30 s) and is advertised 10 s, i.e.
-    less than the bound that fired — a caller who obeys it re-enters while the
-    abandoned submission may still hold a slot. That is accepted here rather than
-    fixed because it is not a regression: the very same request's transport 504
-    already advertises exactly this delay, so no caller is told anything worse
-    than it was told before, and splitting the factory by arm is a separate
-    change to a seam every graph caller shares.
+    ⛔ IT COVERS EVERY ARM THIS FACTORY SERVES, and the delay is chosen for the
+    one that is now the common one. The arms are THREE, not two: graph-lane
+    SATURATION (a full backlog — wants the transport delay, the lane is busy
+    NOW); a graph-lane BOUND MISS on a cold open (``graph_offload_timeout_s`` ≈
+    30 s, so 10 s is SHORTER than the bound that fired and a caller who obeys it
+    re-enters while the abandoned submission may still hold a slot); and the
+    READ lane, for which this is also the default refusal factory
+    (``_read_offload(..., unavailable=…)`` with no factory passed) at its own
+    8 s bound — where 10 s is LONGER than the bound that fired, the safe
+    direction, and also the arm a caller is most likely to actually see.
+    ⛔ Splitting the factory by arm is a separate change to a seam every graph
+    AND read caller shares, and the two cases where the delay does not match the
+    fired bound are both non-regressions: the graph bound-miss arm already
+    advertises exactly this delay on the same request's transport 504, and the
+    read arm's 10 s exceeds its 8 s bound.
     """
     return HTTPException(
         status_code=503,

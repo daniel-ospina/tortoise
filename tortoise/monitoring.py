@@ -4539,12 +4539,14 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: backlog is therefore the same class of fix and is deliberately NOT done here
 #: (it is a different lane, a different bound, and its own measurement) — this
 #: constant does not fix it and must not be read as fixing it. What makes the
-#: graph lane the one to fix FIRST is that its bound can never fire before the
-#: transport budget on any ordinary path, because it starts at submission (the
-#: one legible-read cue the read lane has and this lane lacks): the two graph
-#: call sites that DO pass a 10 s override
-#: (``CONTROL_PLANE_OFFLOAD_TIMEOUT_S``) still start after arrival, so they lose
-#: that race too — the invariant is the CLOCK, not the 30 s figure.
+#: graph lane the one to fix FIRST is that it has NO bound that fits inside the
+#: caller's remaining budget: the read lane's 8 s does while the pre-handler is
+#: cheap (8 < 10 - pre_handler), whereas this lane's is 30 s, and the two call
+#: sites that DO pass a 10 s override (``CONTROL_PLANE_OFFLOAD_TIMEOUT_S``) still
+#: cannot win, because both bounds start at submission — AFTER the pre-handler has
+#: already spent part of the budget. So the discriminating quantity is the BOUND
+#: VALUE against the budget that remains, not the clock alone (both lanes share
+#: that clock) and not the 30 s figure in isolation.
 #:
 #: Measured (#10893, 2026-12-03, deployed build e298af6a1c, 68,183-point graph).
 #: The lane's THROUGHPUT at its ceiling is what has to be divided out, and the
@@ -4592,9 +4594,12 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: submission per read). The WRITE doors submit 2-3 times per request —
 #: ``POST /v1/objects`` does ``_data_sdk_offloaded`` then
 #: ``_check_org_limit_off_loop`` then ``_graph_offload(op="...kind_gate")`` — so a
-#: write's queue cost is ``N x (backlog + workers) / drain`` (~24 s at N=3), and
-#: the transport 504 can still fire mid-request for those doors. That is not fixed
-#: here (it would need a per-request budget across submissions, a different
+#: write's queue cost is ``N x (ceil(backlog/workers) + 1) x workers/drain``
+#: (~24 s at N=3; the linear ``N x (backlog + workers)/drain`` happens to give the
+#: same number at THIS depth only because 16 is a multiple of the worker count, and
+#: understates it at any other depth — the same error this block corrects above),
+#: and the transport 504 can still fire mid-request for those doors. That is not
+#: fixed here (it would need a per-request budget across submissions, a different
 #: design) and must not be read as fixed by this constant.
 #:
 #: ⛔ THE COST OF BOUNDING DEPTH AT ALL, disclosed because a depth is a CONCURRENCY
