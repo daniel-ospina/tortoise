@@ -19574,10 +19574,10 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     # spellings the token this replaced refused.
     _STATUS_READ = re.compile(
         r'(?m)^(?P<indent>[ \t]*)(?P<name>[A-Za-z_][A-Za-z0-9_]*)='
-        r'(?P<quote>"?)\$\([ \t\n]*curl(?=[ \t\\])')
+        r'(?P<quote>"?)(?P<open>\$\()[ \t\n]*curl(?=[ \t\\])')
 
     def _status_read_span(self, body: str) -> tuple[str, str, str]:
-        """(the whole line, its indent, its variable name) for the status read.
+        """(the substitution's span, its indent, its variable name) for the status read.
 
         ⛔ A PRECONDITION MAY REFUSE A BODY IT CANNOT READ; IT MAY NOT REFUSE ONE
         THAT IS CORRECT. Measured at PR #15044's review, each of the three
@@ -19622,20 +19622,25 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             f"body it does not understand and grade nothing: "
             f"{[ln for ln in body.splitlines() if 'curl' in ln]!r}")
 
-        # (the open-match, the whole substitution, what follows it on its last
-        # line) for every `$(curl …)` assignment whose `)` could be located.
-        spans: list[tuple[re.Match[str], str, str]] = []
+        # (the open-match, the whole span, what follows it on its last line, and
+        # the substitution text ALONE — from `$(` to `)`, without the `NAME="`
+        # wrapper, which is not part of the command and whose quotes unbalance a
+        # tokeniser: `shlex` reads `NAME="$(curl -o "$F" "$URL")"` as ONE quoted
+        # word, because the inner quotes close the outer one).
+        spans: list[tuple[re.Match[str], str, str, str]] = []
         for opened in opens:
             end = self._closing_paren(body, opened.end())
             if end is None:
                 continue  # unterminated — not a candidate, and never a crash
+            paren_end = end
             if opened.group("quote"):
                 if not body.startswith(opened.group("quote"), end):
                     continue
                 end += 1
             spans.append(
                 (opened, body[opened.start():end],
-                 body[end:].split("\n", 1)[0]))
+                 body[end:].split("\n", 1)[0],
+                 body[opened.start("open"):paren_end]))
         spanned = [entry for entry in spans
                    if re.fullmatch(r"[ \t]*(?:#.*)?",
                                    entry[2].rstrip("\r"))]
@@ -19658,64 +19663,51 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         canonical = re.search(
             r'''(?m)^\s*CANONICAL_PRODUCT_URL=(?P<q>["'])(?P<url>https://[^"']+)(?P=q)\s*$''',
             body)
-        # ⛔ EVERY SPELLING THAT NAMES THE URL, quoted or not: an UNQUOTED
-        # `$CANONICAL_PRODUCT_URL` is valid shell for a whitespace-free URL, and the
-        # refusal below PRINTS the line it is denying, so refusing one is a message
-        # that contradicts its own evidence (measured, review round 5).
-        binding = canonical.group("q") if canonical else ""
-        literal = (f'{binding}{canonical.group("url")}{binding}'
-                   if canonical else None)
-        spellings = ["$CANONICAL_PRODUCT_URL", "${CANONICAL_PRODUCT_URL}"]
-        if canonical is not None:
-            # ⛔ THE LITERAL, IN ANY QUOTING — including none. The step binds it
-            # quoted and a body may fetch the identical URL unquoted or
-            # single-quoted, which is the same target; matching only the BINDING's
-            # quoting refused those, and the refusal message then printed the URL it
-            # was denying (measured, review round 6).
-            spellings.append(canonical.group("url"))
-        # ⛔ AND THE REFERENCE MUST BE THE WHOLE ARGUMENT, NOT A PREFIX OF ONE
-        # (measured, review round 6 — this is a fail-OPEN, the one direction this
-        # precondition must never take). A substring test accepts
-        # `"$CANONICAL_PRODUCT_URL/other"`, `"$CANONICAL_PRODUCT_URL?x=1"` and
-        # `$CANONICAL_PRODUCT_URL_ALT` — a read that fetches a DIFFERENT path or a
-        # DIFFERENT variable — and the precondition then asserts "this is the
-        # product-page read" about it and SELECTS it, so the property this helper
-        # exists to grade is graded by NOTHING while the class stays green (the
-        # docstring above still promises that a body "whose URL … moved" is
-        # refused, and that promise is what the boundary keeps). The same boundary
-        # keeps the LITERAL spellings above honest: a read fetching
-        # `…/tortoise/other` does not target the canonical url. `(?!\w)` alone is
-        # NOT sufficient: `/` is not a word character, so `/other` would still pass.
-        # The boundary is the END OF THE ARGUMENT — a quote, whitespace, or the
-        # substitution's own `)`.
-        targets = [
-            re.compile(re.escape(spelling) + r"""(?=["'\s)])""")
-            for spelling in spellings
-        ]
-        # ⛔ AND THE BRACED FORM CARRYING A PARAMETER-EXPANSION OPERATOR. The
-        # boundary above is the end of the argument, which `${NAME:?unset}` does not
-        # have — it has `:` — so a CORRECT body was refused by a message that then
-        # printed that very reference as its evidence (measured, review round 11).
-        # `${NAME}`, `${NAME:?msg}`, `${NAME:-default}` and `${NAME/pat/rep}` are one
-        # reference to one variable.
-        # `/` is deliberately NOT in that class: `${NAME}/admin` is a DIFFERENT
-        # path (`}` ends the expansion), while `${NAME/pat/rep}` is a different
-        # value outright — neither names the canonical URL, and the prefix hole
-        # that let `${NAME}/admin` be SELECTED is closed by excluding it.
-        targets.append(re.compile(
-            re.escape("${CANONICAL_PRODUCT_URL") + r"(?=[:\-+=?%#])"))
+        # ⛔ "NAMES THE URL" IS A QUESTION ABOUT AN ARGUMENT, SO IT IS ANSWERED BY
+        # SPLITTING THE ARGUMENTS — not by a substring test, and not by a
+        # lookahead for a quote/space/`)`.
+        #
+        # A substring test accepts `"$CANONICAL_PRODUCT_URL/other"`,
+        # `"$CANONICAL_PRODUCT_URL?x=1"` and `$CANONICAL_PRODUCT_URL_ALT` — a read
+        # that fetches a DIFFERENT path or a DIFFERENT variable. The lookahead was
+        # meant to close that and DOES NOT: shell words CONCATENATE across a quote,
+        # so `"$CANONICAL_PRODUCT_URL"/other` is ONE word that fetches
+        # `…/tortoise/other`, and the lookahead fires on the `"` that merely ends a
+        # quoted SEGMENT. Measured on the previous revision of this helper:
+        # `"$CANONICAL_PRODUCT_URL"/other`, `"${CANONICAL_PRODUCT_URL}"/other` and
+        # `"https://premiselabs.co/tortoise"/other` were all SELECTED. That is a
+        # fail-OPEN, the one direction this precondition must never take: it
+        # asserts "this is the product-page read" about the wrong line and the
+        # property the helper exists to grade is then graded by nothing while the
+        # class stays green.
+        #
+        # The same lookahead's `#`/`%`/`:offset:len`/`:+` arms made that comment
+        # false in the other direction: `${NAME:+alt}`, `${NAME#prefix}`,
+        # `${NAME%suffix}` and `${NAME:0:5}` each REPLACE the value, so an argument
+        # carrying one does not name the canonical URL — and all four were
+        # SELECTED, while the comment beside them claimed only value-KEEPING forms
+        # were admitted. `_kept_expansion` below is that rule, applied to one WORD.
+        #
+        # And the raw span includes `#` comment text, which `_closing_paren`
+        # deliberately skips as "not command" — so matching on the raw span let a
+        # read of `$OTHER_URL` that merely MENTIONS `$CANONICAL_PRODUCT_URL` in a
+        # comment be selected (measured). `_shell_words` drops comments.
+        literal = canonical.group("url") if canonical else None
 
-        def _targets(entry: tuple[re.Match[str], str, str]) -> bool:
-            text = entry[1]
-            return (any(form.search(text) for form in targets)
-                    or (literal is not None and literal in text))
+        def _names_the_url(entry: tuple[re.Match[str], str, str, str]) -> bool:
+            return any(
+                word == "$CANONICAL_PRODUCT_URL"
+                or (literal is not None and word == literal)
+                or self._kept_expansion(word) == "${CANONICAL_PRODUCT_URL}"
+                for word in self._shell_words(entry[3]))
 
-        chosen = next((entry for entry in spanned if _targets(entry)), None)
+        chosen = next((entry for entry in spanned if _names_the_url(entry)), None)
         if chosen is None:
             # A read that targets the URL but whose line carries MORE THAN ONE
             # command is refused for what THE TEST cannot do — never with a message
             # that asserts a defect in a correct workflow.
-            trailing = next((entry for entry in spans if _targets(entry)), None)
+            trailing = next((entry for entry in spans
+                             if _names_the_url(entry)), None)
             if trailing is not None:
                 raise AssertionError(
                     "the `Host preflight` status read that targets the canonical "
@@ -19734,7 +19726,7 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 "read reaches the URL some other way (an intermediate variable, a "
                 "helper) — the read would not be the one the drive grades: "
                 f"{[entry[1] for entry in spans]!r}")
-        opened, old, _rest = chosen
+        opened, old, _rest, _cmd = chosen
         # ⛔ THE GUARD IS A PROPERTY OF EXECUTION, NOT A SPELLING LEXICON. Two
         # attempts to decide it with a regex failed in BOTH directions (measured,
         # review rounds 7 and 8), and each failure was invisible: a pattern that
@@ -19787,6 +19779,115 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         except (OSError, subprocess.SubprocessError):
             return False  # no shell to check with is not a pass
         return proc.returncode == 0
+
+    #: A `${NAME…}` expansion that KEEPS `NAME`'s value, so the argument still
+    #: fetches the canonical URL — `${NAME}`, `${NAME:?msg}`, `${NAME:-default}`,
+    #: `${NAME?msg}`, `${NAME-default}`. Deliberately NOT `:+` (substitutes an
+    #: ALTERNATE value), `#` / `%` (strip a prefix / suffix), `:offset:len`
+    #: (substring) or `/pat/rep` (replace): every one of those yields a different
+    #: value, so an argument carrying it does not name the canonical URL. The
+    #: previous revision's lookahead `[:\-+=?%#]` admitted all of them while the
+    #: comment beside it said it did not — measured, each was SELECTED.
+    _KEPT_EXPANSION = re.compile(
+        r"\$\{(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?::?[-?][^{}]*)?\}")
+
+    @classmethod
+    def _kept_expansion(cls, word: str) -> str | None:
+        """`word` normalised to `${NAME}` when it is a value-KEEPING expansion."""
+        match = cls._KEPT_EXPANSION.fullmatch(word)
+        return f"${{{match.group('name')}}}" if match else None
+
+    @staticmethod
+    def _shell_words(text: str) -> list[str]:
+        """The WORDS of a shell fragment, unquoted — what a shell would pass on.
+
+        Used only to answer "which ARGUMENT names this URL", so it needs word
+        BOUNDARIES rather than semantics — but the boundaries are exactly where a
+        library tokeniser goes wrong, so they are spelled out here.
+
+        `shlex` cannot do this job. It has no notion of `${…}`, so it splits the
+        space in `${NAME:?must be set}`, which a shell does not. Add its
+        `punctuation_chars` and it then splits `${` from its BODY. And it glues a
+        nested substitution's `)` onto the word before it, so
+        `$(printf %s "$URL")` hands back `$URL)` and never compares equal to
+        `$URL` — which redded a CORRECT body (measured). So: quote state, `${…}`
+        state, and the shell's word delimiters are modelled directly.
+
+          - Quoted segments concatenate, so `"$V"/other` is ONE word `$V/other`
+            and does NOT name the canonical URL. This is the case `shlex` gets
+            right and a substring/lookahead test cannot: a quote ends a quoted
+            SEGMENT, not a word.
+          - Unquoted `(`, `)`, `;`, `&`, `|`, `<`, `>` and whitespace END a word.
+          - A word beginning with `#` is a comment to end-of-line and is DROPPED —
+            the same rule `_closing_paren` applies. This is what keeps a comment
+            that merely MENTIONS the URL from selecting the line.
+          - Inside `${…}` nothing splits: `${NAME:?must be set}` is one word.
+        """
+        words: list[str] = []
+        word: list[str] = []
+        quote = ""
+        in_expansion = False
+        index = 0
+
+        def flush() -> None:
+            if word:
+                words.append("".join(word))
+                word.clear()
+
+        while index < len(text):
+            char = text[index]
+            if quote == "'":
+                if char == "'":
+                    quote = ""
+                else:
+                    word.append(char)
+            elif quote == "ansi":
+                # `$'…'`: a backslash DOES escape the quote here, unlike in `'…'`
+                if char == "\\" and index + 1 < len(text):
+                    index += 1
+                    word.append(text[index])
+                elif char == "'":
+                    quote = ""
+                else:
+                    word.append(char)
+            elif quote == '"':
+                if char == "\\" and index + 1 < len(text):
+                    index += 1
+                    word.append(text[index])
+                elif char == '"':
+                    quote = ""
+                else:
+                    word.append(char)
+            elif char == "\\" and index + 1 < len(text):
+                index += 1
+                if text[index] != "\n":
+                    word.append(text[index])
+            elif text.startswith("$'", index):
+                quote = "ansi"
+                index += 1
+            elif char in "'\"":
+                quote = char
+            elif text.startswith("${", index):
+                in_expansion = True
+                word.append("$")
+                word.append("{")
+                index += 1
+            elif char == "}" and in_expansion:
+                in_expansion = False
+                word.append(char)
+            elif char == "#" and not in_expansion and not word and (
+                    index == 0 or text[index - 1] in " \t\n;&|()"):
+                newline = text.find("\n", index)
+                index = len(text) if newline < 0 else newline
+                continue
+            elif not in_expansion and (char.isspace()
+                                       or char in "();&|<>"):
+                flush()
+            else:
+                word.append(char)
+            index += 1
+        flush()
+        return words
 
     @staticmethod
     def _closing_paren(body: str, start: int) -> int | None:
@@ -19982,7 +20083,31 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 ("a longer path", '"$CANONICAL_PRODUCT_URL/other"'),
                 ("a query string", '"$CANONICAL_PRODUCT_URL?x=1"'),
                 ("a braced reference with a suffix", '"${CANONICAL_PRODUCT_URL}/admin"'),
-                ("a DIFFERENT variable", '"$CANONICAL_PRODUCT_URL_ALT"')):
+                ("a DIFFERENT variable", '"$CANONICAL_PRODUCT_URL_ALT"'),
+                # ⛔ CONCATENATION ACROSS A CLOSING QUOTE. A quote ends a quoted
+                # SEGMENT, not a word, so this is ONE argument fetching
+                # `…/tortoise/other` — and a lookahead for the closing quote
+                # happily fires on it (measured: SELECTED on the previous
+                # revision, which is why the words are SPLIT rather than
+                # pattern-matched).
+                ("a quoted reference concatenated with a path",
+                 '"$CANONICAL_PRODUCT_URL"/other'),
+                ("a braced reference concatenated with a path",
+                 '"${CANONICAL_PRODUCT_URL}"/other'),
+                ("the literal concatenated with a path",
+                 '"https://premiselabs.co/tortoise"/other'),
+                # ⛔ AND A VALUE-REPLACING EXPANSION. `${NAME:+alt}` substitutes an
+                # ALTERNATE value, `#`/`%` strip a prefix/suffix and `:offset:len`
+                # takes a substring — none of them fetches the canonical URL, and
+                # all four were SELECTED by the old lookahead `[:\-+=?%#]` while
+                # the comment beside it claimed only value-keeping forms passed.
+                ("a `:+` alternate",
+                 '"${CANONICAL_PRODUCT_URL:+https://evil.example/x}"'),
+                ("a `#` prefix strip",
+                 '"${CANONICAL_PRODUCT_URL#https://premiselabs.co}"'),
+                ("a `%` suffix strip", '"${CANONICAL_PRODUCT_URL%/*}"'),
+                ("a `:offset:len` substring",
+                 '"${CANONICAL_PRODUCT_URL:0:5}"')):
             body_moved = body.replace(old, old.replace(
                 '"$CANONICAL_PRODUCT_URL"', moved))
             refused = ""
@@ -19995,6 +20120,27 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 "product-page read — the reference is matched as a PREFIX, so the "
                 "URL property this precondition exists to grade is graded by "
                 f"nothing: {refused!r}")
+
+        # ⛔ A COMMENT IS NOT PART OF THE COMMAND, so a read that MENTIONS the URL
+        # in a comment while its ARGUMENT is some other variable must not be
+        # selected. `_closing_paren` already skips comments when it locates the
+        # `)`, so matching the target on the RAW span counted text the scan had
+        # just declared non-command — and this body was ACCEPTED and then
+        # REWRITTEN by the drive (measured).
+        mentioned = old.replace(
+            '"$CANONICAL_PRODUCT_URL"',
+            '# "$CANONICAL_PRODUCT_URL"\n    "$OTHER_URL"')
+        assert mentioned != old
+        refused = ""
+        try:
+            self._status_read_span(body.replace(old, mentioned))
+        except AssertionError as error:
+            refused = str(error)
+        assert "NAMES the canonical URL" in refused, (
+            "a status read whose only mention of the canonical URL is a COMMENT "
+            "was SELECTED as the product-page read — the target is matched on the "
+            "raw span, so text the scan already treats as non-command counts as "
+            f"evidence: {refused!r}")
 
         # ⛔ A PARAMETER-EXPANSION OPERATOR IS THE SAME REFERENCE. `${NAME:?msg}`
         # and `${NAME:-default}` name the same variable the bare `$NAME` does; the
