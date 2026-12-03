@@ -398,6 +398,66 @@ class MakeRoomReport:
         }
 
 
+def shed_target_mb(graph_mb: float | None, org_used_mb: float,
+                   org_target_mb: float) -> float | None:
+    """How much THIS graph must shed so the ORG's figure reaches *org_target_mb*.
+
+    ⛔ THIS FUNCTION IS THE UNIT BRIDGE, and it exists because the two halves of
+    the eviction seam are denominated differently (found in review, `#13989`):
+
+    * the GATE compares a **per-ORG** sum (`allowance_gate._graph_storage_mb` →
+      the metering ledger's gauge, `backup_sweep::_record_org_storage` folds every
+      graph of the org with `combine_graph_storage_readings`);
+    * the EVIDENCE act is **per-GRAPH** (`make_room`'s ``target_mb`` is compared
+      against ``measure_projection_storage(proj)``, one graph).
+
+    Passing the org allowance straight in as a graph target is therefore not a
+    near-miss, it is a category error in BOTH directions: on a multi-graph org it
+    over-evicts (each graph is pushed under the whole org's budget) and it never
+    admits the write unless every graph is evicted at once — while on the
+    production shape `#13989` measured (one data-rich live graph plus a retired
+    one) it sweeps everything it is allowed to and still refuses, because the
+    bytes it can reach are smaller than the org's excess.
+
+    Returns the graph's own target in MB, or ``None`` when **this graph cannot
+    bring the org under the target on its own** — the caller must then NOT sweep
+    it. Deleting a graph's coldest nodes to reach a figure the graph cannot reach
+    is eviction with no admission at the end of it: the cost of the policy with
+    none of its benefit, on a write door, one node at a time.
+
+    ``org_used_mb``/``org_target_mb`` are the figures the gate COMPARED (it passes
+    its own reading and allowance to the hook) — so the units agree by
+    construction rather than by an implicit conversion.
+    """
+    if org_target_mb is None or org_used_mb is None:
+        raise ProjectionPolicyError(
+            "shed_target_mb needs the gate's own figures (used and target); a "
+            "missing one is not zero")
+    target = float(org_target_mb)
+    used = float(org_used_mb)
+    if target < 0 or used < 0:
+        raise ProjectionPolicyError(
+            f"shed_target_mb refuses a negative figure (used={used!r} "
+            f"target={target!r})")
+    if graph_mb is None:
+        # An unmeasured graph cannot be given a share of an org excess: a 0.0
+        # would say "this graph holds nothing", i.e. invent the measurement
+        # `make_room` refuses to invent.
+        return None
+    size = float(graph_mb)
+    if size < 0:
+        raise ProjectionPolicyError(
+            f"shed_target_mb refuses a negative graph size ({graph_mb!r})")
+    excess = used - target
+    if excess <= 0:
+        # The org is already at or under its target. Nothing to shed; a caller
+        # that evicts here is evicting for a budget nobody exceeded.
+        return size
+    if excess >= size:
+        return None
+    return size - excess
+
+
 #: The default per-pass batch. Small on purpose: this runs on a WRITE door, and a
 #: 10,000-node pass in front of a customer's create is an outage with a report.
 DEFAULT_BATCH = 250
