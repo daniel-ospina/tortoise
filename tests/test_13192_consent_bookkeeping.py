@@ -2441,10 +2441,27 @@ class TestARedReadingStillFailsLoudly:
         `auto-file-issue.sh` AND carries `resolve` as its own word, or calls
         `resolve_ledger`; quotes and `$var`s between them then cannot hide it.
 
-        ⛔ COMMENTS ARE SKIPPED (#14969 review, P3 — MEASURED). Grading source TEXT made a
-        red-arm COMMENT over-block: the design statement this very change carries
-        (`deliberately NOT resolve_ledger here — the failing run IS the alert`) reddened
-        the gate it describes. A comment runs no command, so it closes nothing.
+        ⛔ COMMENTS ARE SKIPPED — ON THE PHYSICAL LINE, BEFORE JOINING (#14969 follow-up
+        review, P2 — MEASURED). Grading source TEXT made a red-arm COMMENT over-block: the
+        design statement this very change carries (`deliberately NOT resolve_ledger here —
+        the failing run IS the alert`) reddened the gate it describes. A comment runs no
+        command, so it closes nothing.
+
+        ⛔ BUT BASH DOES NOT CONTINUE A COMMENT ACROSS A TRAILING `\\`, and getting that
+        wrong is a FALSE PASS (MEASURED: the first cut of this skip tested the JOINED
+        logical line, so
+            # bookkeeping: we do NOT resolve the ledger here, see #13192 \\
+            resolve_ledger "$drift_title" "closing on a red reading" || true
+        joined the comment to the CALL and discarded BOTH — bash runs the call (`LEDGER
+        CALLED`), the pin saw nothing, and `origin/main` caught what this head did not).
+        A comment line therefore ends a pending join and is emitted on its own, so the
+        test is decided on what bash actually executes.
+
+        ⛔ AND AN INLINE TRAILING COMMENT IS STRIPPED, NOT MATCHED (#14969 follow-up
+        review, P3 — MEASURED). Without it, the red arm's own `file` call annotated
+        `… # deliberately does NOT resolve the ledger` counted as a resolve entry point
+        and red the pin, so the skip above held only for WHOLE-LINE comments — the most
+        natural place to write that note is inline, beside the call it describes.
 
         DISCLOSED RESIDUAL: a resolve spelled with no literal `resolve` token on the line
         (e.g. `bash "$s" "${v}olve"`) is not seen. That is a deliberately obfuscated
@@ -2469,6 +2486,16 @@ class TestARedReadingStillFailsLoudly:
             out: list[tuple[int, str]] = []
             buf, start = "", None
             for i, ln in enumerate(lines):
+                if ln.strip().startswith("#"):
+                    # ⛔ A BASH COMMENT ENDS AT ITS OWN LINE even with a trailing `\\`,
+                    # so it must not swallow the next physical line — that is the P2
+                    # false PASS this branch exists to close. Flush any pending join
+                    # first, then emit the comment as its own (skipped) line.
+                    if start is not None:
+                        out.append((start, buf))
+                        buf, start = "", None
+                    out.append((i, ln))
+                    continue
                 if start is None:
                     start = i
                 if ln.rstrip().endswith("\\"):
@@ -2511,10 +2538,15 @@ class TestARedReadingStillFailsLoudly:
                 norm = " ".join(text.split())
                 if norm.startswith("#"):
                     continue          # a COMMENT runs no command — see this pin's docstring
-                calls_ledger = ("resolve_ledger" in norm
-                                and not norm.startswith("resolve_ledger()"))
-                calls_substrate = ("auto-file-issue.sh" in norm
-                                   and re.search(r"\bresolve\b", norm) is not None)
+                # ⛔ STRIP AN INLINE TRAILING COMMENT (#14969 follow-up review, P3 —
+                # MEASURED): `… file … # deliberately does NOT resolve the ledger` runs
+                # `file`, and matching the note red the pin it describes. Bash starts a
+                # comment at whitespace + `#`, so that is the boundary used.
+                code = re.split(r"\s#", norm, maxsplit=1)[0]
+                calls_ledger = ("resolve_ledger" in code
+                                and not code.startswith("resolve_ledger()"))
+                calls_substrate = ("auto-file-issue.sh" in code
+                                   and re.search(r"\bresolve\b", code) is not None)
                 if calls_ledger or calls_substrate:
                     found.append((i, norm))
             return found
