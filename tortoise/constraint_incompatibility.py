@@ -683,10 +683,12 @@ _CEILING_ADJECTIVE = frozenset({
 #:     "The Acme licence has 8 seats reserved as the ceiling agreed by Acme Inc. at 20."
 #:     -> wrote `12 > 8`, on a sentence that states the ceiling is 20
 #:
-#: The test now reads the statement bounded by `_statement_prefix`, which asks the SAME
-#: question the clause splitter already answers (`_is_boundary`: is this period an abbreviation,
-#: a dotted token, an initial?) plus one rule of its own — a stop ends the statement only before
-#: a CAPITALISED word or the end. ⛔ An earlier cut of this comment claimed the class was closed
+#: The value test now reads the statement bounded by `_statement_prefix_wide`, which asks the
+#: SAME question the clause splitter already answers (`_is_boundary`: is this period an
+#: abbreviation, a dotted token, an initial?) plus one rule of its own — a stop ends the
+#: statement only before a CAPITALISED word or the end — and then one rule MORE than the narrow
+#: bound: a token beginning with a capital is never sentence-final (#15045 re-review, P0),
+#: because a title abbreviation must not be able to hide a stated value. ⛔ An earlier cut of this comment claimed the class was closed
 #: "without a second abbreviation lexicon"; it was not, and the lexicon it needed was already 700
 #: lines below it (`_ABBREVIATIONS`) — `Mr.`, `Dr.`, `St.` before a capitalised name all still
 #: wrote `12 > 8` until the seam was made to ask that same question.
@@ -702,8 +704,8 @@ _CEILING_ADJECTIVE = frozenset({
 #: `for the 3 sites`, `for the 2027 contract`, `in Q3 2027`, `for the 12-month term` are all
 #: refused. A lost conflict, never a wrong one.
 #: ⛔ A VALUE STATED ONE SENTENCE LATER IS STILL A VALUE FOR THE MARKER (#15045 re-review, P1).
-#: `_statement_prefix` bounds the marker's statement at its sentence end, and the value test then
-#: reads only that statement. A sentence that states a ceiling in one sentence and its FIGURE in
+#: `_statement_prefix_wide` bounds the marker's statement (wide enough that a title abbreviation
+#: cannot cut it), and the value test then reads that statement. A sentence that states a ceiling in one sentence and its FIGURE in
 #: the next is ordinary contract prose, and the marker was promoted to a capacity on the smaller
 #: figure:
 #:
@@ -714,7 +716,7 @@ _CEILING_ADJECTIVE = frozenset({
 #:
 #: ⛔ THE LOOKAHEAD IS ANAPHOR-BOUND ON PURPOSE. Extending the value test to "the next sentence"
 #: unconditionally would silence every ceiling whose follow-up sentence mentions a number
-#: (`… as the ceiling on headcount. We have five teams.`) — a large recall loss to close one
+#: (`… as the ceiling for the UK. The vendor ships in March.`) — a large recall loss to close one
 #: fabrication. What makes the next sentence a statement ABOUT this figure is a BACK-REFERENCE
 #: (`it`, `this`, `the same`, `the ceiling`, `the cap`, …) carrying a value; an English pronoun
 #: and the marker's own noun are both CLOSED classes, which is the difference between this rule
@@ -785,10 +787,13 @@ _CEILING_CARRIES_A_VALUE = re.compile(
 #:     "…agreed by Dr. Jones at 20."      "…with St. Albans Council at 20."
 #:     (all silent on base `de39a8bba55`, all wrote `12 > 8` at `9deab434c4`)
 #:
-#: `_statement_prefix` therefore asks the SAME question `_is_boundary` asks — is this period an
-#: abbreviation, a dotted token, an initial? — and keeps the one extra rule this seam needs: a
-#: stop ends the statement only before a capitalised word or the end of the text, so the OCR
-#: spelling `as the ceiling.The team` still ends it.
+#: `_statement_prefix_wide` therefore asks the SAME question `_is_boundary` asks — is this period
+#: an abbreviation, a dotted token, an initial? — keeps the rule that a stop ends the statement
+#: only before a capitalised word or the end of the text (so the OCR spelling
+#: `as the ceiling.The team` still ends it), and adds ONE rule more: a token beginning with a
+#: capital is never sentence-final. That last rule is what makes a title abbreviation unable to
+#: hide a stated value; `_statement_prefix` (the narrow twin below) deliberately does NOT have
+#: it, because the structural tests read the tail's length.
 def _statement_prefix_wide(text: str) -> str:
     """The statement bound for the VALUE test: a CAPITALISED token is never sentence-final.
 
@@ -829,7 +834,7 @@ def _statement_prefix_wide(text: str) -> str:
             # ⛔ IT IS **NOT** "ALMOST NO RECALL COST", AND IT IS **NOT** MONOTONE — both were
             # claimed here and both were MEASURED FALSE (#15045 re-review, P1). Applying this
             # bound to the STRUCTURAL tests cost 35 of 84 realistic two-sentence rows their
-            # conflict (`… as the ceiling for the UK. We have five teams.` went silent), and it
+            # conflict (`… as the ceiling for the UK. The vendor ships in March.` went silent), and it
             # could even turn a refusal into a GRANT through the adjectival continuance arm
             # (`… as the ceiling Federal. The vendor disputes it.` minted, because the longer tail
             # gave `Federal` a word to govern). That is why this bound is used by the VALUE test
@@ -860,7 +865,7 @@ def _statement_prefix(text: str) -> str:
 
     ⛔ NOT THE SAME BOUND AS `_statement_prefix_wide`, AND THE SPLIT IS MEASURED (#15045
     re-review, P1). Using the wide bound for these tests cost 35 of 84 realistic two-sentence
-    rows their conflict — e.g. `… as the ceiling for the UK. We have five teams.` beside a
+    rows their conflict — e.g. `… as the ceiling for the UK. The vendor ships in March.` beside a
     35-person demand went SILENT, because the second sentence landed inside the extent budget.
     The wide bound is only safe where reading more can only ADD refusals (the value test); these
     tests read the LENGTH and the POSTMODIFIER of the tail, so a longer tail changes their answer
@@ -1312,7 +1317,8 @@ def _quantity_is_capacity(text: str, quantity: Quantity, *, index: int | None = 
             # and it was wrong in both directions: it admitted a foreign marker that happened to
             # land inside it and CUT OFF the value of a real one that did not. The question is
             # answered structurally instead — `_CEILING_MARKER_ADJACENT` requires the marker to
-            # be the complement of the grant, and `_statement_prefix` bounds the statement about it —
+            # be the complement of the grant, and the statement bounds (`_statement_prefix_wide` for
+            # the value test, `_statement_prefix` for the structural tests) bound the statement about it —
             # so distance no longer decides anything and the fabrications the window was tuned
             # to trade against are refused by construction.
             and not _ceiling_marker_governs(after)):
@@ -1612,10 +1618,15 @@ _ABBREVIATIONS = frozenset({
     # `cl.` / `exh.` / `para.` / `sched.`; the control words `department` / `office` / `annexe`
     # keep firing on both. `annex`/`ch`/etc. are ordinary nouns, which is exactly why they are
     # safe HERE (a sentence may end on them) and unsafe in the SPLITTER.
-    # ⛔ AND THE LEXICON IS NO LONGER WHAT THE MARKER SEAM NEEDS: `_statement_prefix` now refuses
-    # to end a statement at a CAPITALISED token (`dai 636dfe613c`'s rule), so `per Sched. A`,
-    # `in Art. VI` and `per Exh. Alpha` are handled without any vocabulary at all — and that
-    # rule cannot silence a sentence, because a sentence does not end on a capitalised word.
+    # ⛔ AND THE LEXICON IS NO LONGER WHAT THE MARKER SEAM NEEDS: `_statement_prefix_wide` refuses
+    # to end a statement at a CAPITALISED token (`636dfe613c`'s rule), so `per Sched. A`,
+    # `in Art. VI` and `per Exh. Alpha` are handled without any vocabulary at all.
+    # ⛔ IT IS NOT FREE, AND AN EARLIER CUT OF THIS COMMENT CLAIMED IT WAS ("that rule cannot
+    # silence a sentence, because a sentence does not end on a capitalised word"). A sentence
+    # CAN, and this rule then reads on: when the next sentence states a number, that number is
+    # read as the marker's value and the ceiling is REFUSED — `… agreed with Contoso. We have
+    # five teams.` records nothing. That is the pinned fail-closed price of never letting a title
+    # abbreviation hide a stated value, and it is why only the VALUE test uses the wide bound.
     # The designator rows stay pinned in `test_an_abbreviation_with_an_uppercase_continuation_…`
     # so this removal is guarded in the direction that matters.
 })

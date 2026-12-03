@@ -6025,10 +6025,13 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         `St.`, `Sched.`, `v.`) was in the hole the lookbehind left open, and four of them reached
         this work as measured `12 > 8` fabrications that base is silent on.
 
-        ⛔ MUTANT: drop the `_ABBREVIATIONS` lookup from `_statement_prefix` and the Mr./Dr./Ms./
-        St. rows below mint. ⚠️ An earlier cut of this docstring named "point the value leg at
-        `tail`" as the mutant — that was a NO-OP, because the value leg already reads `tail`; a
-        named mutant that cannot fail is the defect this file keeps recording.
+        ⛔ MUTANT: drop the `_ABBREVIATIONS` lookup from `_statement_prefix_wide` and the
+        Mr./Dr./Ms./St. rows below mint. ⚠️ THIS MUTANT WAS WRONG TWICE, IN OPPOSITE DIRECTIONS,
+        and both were measured: it first named "point the value leg at `tail`" while the value leg
+        ALREADY read `tail` (a no-op), and the correction then named `_statement_prefix` — the
+        NARROW twin — which also does not redden, because the narrow bound never decided a value.
+        Now that the bound is split, "point the value leg at `tail`" is a REAL mutant and reddens
+        this test. A named mutant that cannot fail is the defect this file keeps recording.
 
         ⚠️ NOT PINNED HERE: `Sched.`/`v.` are covered by the lexicon entries added for them, and
         the extent bound refuses the longer designator spellings whatever the split does.
@@ -6087,10 +6090,12 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         and records the conflict NOWHERE.
 
         ⛔ MUTANT: put `annex` (or any row's word) back into `_ABBREVIATIONS` and that row
-        returns None. The MARKER seam does not need them: `_statement_prefix` refuses to end a
-        statement at a CAPITALISED token, which covers `Sched. A` / `Art. VI` / `Exh. Alpha`
-        without any vocabulary — and a sentence cannot end on a capitalised word, so that rule
-        cannot silence anything.
+        returns None. The MARKER seam does not need them: `_statement_prefix_wide` refuses to end
+        a statement at a CAPITALISED token, which covers `Sched. A` / `Art. VI` / `Exh. Alpha`
+        without any vocabulary. ⛔ It is NOT free, and an earlier cut of this docstring claimed it
+        was ("a sentence cannot end on a capitalised word, so that rule cannot silence
+        anything") — a sentence CAN, and that is the measured fail-closed price pinned by
+        `test_the_wide_bound_keeps_a_follow_up_number_from_being_mistaken_for_a_ceiling`.
         """
         denied = "Marketing does not take 60% of the budget in the {word}. Sales takes 70% of the budget."
         other = "Legal takes 40% of the budget."
@@ -6344,8 +6349,10 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         Every row states a ceiling of 20 or another number, so `8 + 12 = 20 <= 20` is satisfiable
         and ANY verdict is a fabricated constraint.
 
-        ⛔ MUTANT: restore `len(bare) == 1` in `_statement_prefix` (only an INITIAL is exempt) and
-        the unfamiliar titles mint again — the shape that shipped at `4d3af98a83a`.
+        ⛔ MUTANT: restore `len(bare) == 1` in `_statement_prefix_wide` (only an INITIAL is
+        exempt) and the unfamiliar titles mint again — the shape that shipped at `4d3af98a83a`.
+        ⚠️ Naming `_statement_prefix` here was a NO-OP: the narrow twin ALREADY carries exactly
+        that rule, so the instruction changed nothing and the mutant could not fail.
         """
         demand = "Twelve people need access to the Acme licence."
         fabricated = [f"{abbr} / {value}"
@@ -6385,14 +6392,29 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         * VALUE — a title abbreviation must not hide the stated value, which is what the wide
           bound is for.
 
-        ⛔ MUTANT: use `_statement_prefix_wide` for `tail` too, and the structural half reddens.
+        ⛔ MUTANT: use `_statement_prefix_wide` for `tail` too (collapse the bounds) and the
+        STRUCTURE half reddens; point the value test at `tail` instead of `wide` and the VALUE
+        half reddens. Both were applied and both were confirmed.
+        ⚠️ THIS DOCSTRING DESCRIBED TWO HALVES WHILE THE BODY ASSERTED ONE, and the reviewer was
+        right to call it out: with only the structural loop, the test PASSED on the all-narrow
+        build, so it did not show that "neither subsumes the other" at all. The value half is
+        added below so the name is true.
         """
         demand = "Thirty-five people need access to the Acme licence."
+        # STRUCTURE: the narrow bound is what keeps a real 35 > 30 out of the extent budget.
         for clause in self.CAPITALISED_FINAL_CLAUSE:
             ceiling = f"The Acme licence has 30 seats reserved {clause}. Support renews in March."
             assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
                 f"the wide bound was used structurally, so a real 35 > 30 was lost to the extent "
                 f"budget: {ceiling!r}")
+        # VALUE: the wide bound is what keeps a title abbreviation from hiding the stated ceiling.
+        for abbr in ("Col.", "Hon.", "Assoc.", "Qq."):
+            ceiling = (f"The Acme licence has 8 seats reserved as the ceiling agreed by "
+                       f"{abbr} Smith at 20.")
+            assert check_pair(ceiling, "Twelve people need access to the Acme licence.",
+                              constraints=[self.CAP20]) is None, (
+                f"the narrow bound was used for the value test, so a title abbreviation hid the "
+                f"stated ceiling and the allocation became a capacity: {ceiling!r}")
 
     def test_the_wide_bound_keeps_a_follow_up_number_from_being_mistaken_for_a_ceiling(self) -> None:
         """⛔ …AND THE WIDE BOUND'S PRICE IS RECORDED, NOT HIDDEN (#15045 re-review, P1).
