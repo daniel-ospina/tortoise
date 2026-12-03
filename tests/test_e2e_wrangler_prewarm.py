@@ -2156,42 +2156,56 @@ def test_a_transient_index_failure_is_retried_and_never_called_a_corrupt_distrib
 def test_the_retry_budget_fits_inside_the_job_cap() -> None:
     """The retry loop must leave room to fail CLOSED inside `timeout-minutes`.
 
-    ⛔ P1 (#15106 review round 5): `--timeout 60` is not a bound on the step unless
-    pip's own retries are bounded too. With pip's DEFAULT `--retries 5`, one attempt
-    is five reads, so 3 attempts x 5 x 60 s + 2x10 s backoff = 920 s against this
-    job's 900 s `timeout-minutes` — the cap fires mid-third-attempt and concludes the
-    job `cancelled` (non-red) with no `cat "$log"` and no warning, i.e. the
-    fail-closed path is unreachable on the exact all-timeouts shape the step exists
-    for. Measured before this arm existed: dropping `--retries 1` left everything
-    green, because the suite stubs `sleep` and models no elapsed time and never the
-    enclosing cap.
+    ⛔ P1 (#15106 review round 6): `--timeout` is a SOCKET READ timeout
+    (`pip install --help`), NOT a wall clock — a transfer that is slow but never silent
+    is bounded by nothing — so no `--timeout`/`--retries` pair is a bound on the step,
+    and the job cap could still fire before `cat "$log"`, concluding the job `cancelled`
+    (non-red) with no diagnostic. The attempt is therefore bounded by coreutils
+    `timeout`, and THIS arm derives the arithmetic from that deadline.
+
+    ⛔ And the fallback is an install too (#15106 review round 6, P2): the
+    `uninstall-no-record-file` arm runs `pip_install --ignore-installed`, so the model
+    counts `attempts + fallbacks` installs. Without that term a plausible `--retries 3`
+    edit overflowed the cap while all 48 tests stayed green.
     """
     run = _pricing_artifact_install_run()
     job = (_load(WORKFLOWS / "ci.yml").get("jobs") or {})[PRICING_ARTIFACT_JOB]
     cap_minutes = job["timeout-minutes"]
-    timeouts = [int(t) for t in re.findall(r"--timeout\s+(\d+)", run)]
-    retries = [int(t) for t in re.findall(r"--retries\s+(\d+)", run)]
-    # `if [ "$attempt" -lt 3 ]` — the loop's own bound.
+    budgets = [int(b) for b in re.findall(r"attempt_budget=(\d+)", run)]
     attempt_bounds = [int(t) for t in re.findall(r"\s-lt\s+(\d+)", run)]
     backoffs = [int(s) for s in re.findall(r"^\s*sleep\s+(\d+)", run, re.M)]
+    retries = [int(t) for t in re.findall(r"--retries\s+(\d+)", run)]
+    timeouts = [int(t) for t in re.findall(r"--timeout\s+(\d+)", run)]
+    # The `uninstall-no-record-file` arm is a further install with the same budget.
+    fallbacks = len(re.findall(r"^\s*pip_install --ignore-installed", run, re.M))
 
+    assert budgets, (
+        "no wall-clock `attempt_budget`: `--timeout` is a SOCKET read timeout "
+        "(`pip install --help`), so a slow-but-never-silent transfer bounds nothing and the "
+        "job cap can fire before `cat \"$log\"` — the fail-closed path becomes unreachable"
+    )
+    assert re.search(r'timeout\s+--signal=\S+\s+"\$attempt_budget"\s+pip\s+install', run), (
+        f"the install is not wrapped in coreutils `timeout`, so the budget is not applied: {run[:400]}"
+    )
     assert len(timeouts) == 1, (
         f"exactly one `--timeout` may appear on the install — a second can shadow it: {timeouts}"
     )
     assert len(retries) == 1, (
-        "pip's `--retries` must be pinned explicitly — its DEFAULT (5) makes one attempt "
-        f"five index reads, which no `--timeout` value can fit inside a 15-minute cap: {retries}"
+        f"pip's `--retries` must stay pinned explicitly so the READ budget is deliberate: {retries}"
     )
     assert attempt_bounds, f"the retry loop's attempt bound is gone: {run[:400]}"
+    assert fallbacks, (
+        "the `--ignore-installed` fallback install is gone — if it was removed deliberately, drop "
+        "the term from this arithmetic too, do not leave the model claiming a path that cannot run"
+    )
     attempts = attempt_bounds[0]
-    # pip's `--retries N` is N retries AFTER the first read.
-    reads_per_attempt = retries[0] + 1
-    worst = attempts * reads_per_attempt * timeouts[0] + sum(backoffs) * (attempts - 1)
+    installs = attempts + fallbacks
+    worst = installs * budgets[0] + sum(backoffs) * (attempts - 1)
     assert worst < cap_minutes * 60, (
-        f"the retry budget ({worst}s = {attempts} attempts x {reads_per_attempt} reads x "
-        f"{timeouts[0]}s + backoff) does not fit inside the {cap_minutes}-minute job cap, so "
-        "the cap fires FIRST and the step ends `cancelled` — non-red, no `cat \"$log\"`, no "
-        "diagnostic — instead of failing CLOSED with pip's own words"
+        f"the retry budget ({worst}s = {installs} installs ({attempts} attempts + {fallbacks} "
+        f"fallback) x {budgets[0]}s deadline + backoff) does not fit inside the {cap_minutes}-minute "
+        "job cap, so the cap fires FIRST and the step ends `cancelled` — non-red, no "
+        "`cat \"$log\"`, no diagnostic — instead of failing CLOSED with pip's own words"
     )
 
 
@@ -2223,8 +2237,40 @@ def test_a_real_install_failure_is_surfaced_once_and_not_retried(tmp_path: Path)
     assert not any("--ignore-installed" in call for call in argv), argv
 
 
+def _quote_state_at(line: str, index: int) -> str:
+    """The shell QUOTING in force at `index`: `''` (bare), `"'"`, or `'"'`.
+
+    ⛔ A test on the character immediately before the token is not a quoting test
+    (#15106 review round 6, P2): `echo 'note'::warning::`id`` is valid bash that closes a
+    single-quoted span and then word-concatenates a LIVE substitution, and a heuristic
+    keyed on `prefix.endswith("'")` cleared it. This walks the line instead, so the
+    DECISION is about the token's position, not about an adjacent byte.
+    """
+    quote = ""
+    i = 0
+    while i < index:
+        ch = line[i]
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+        elif quote == '"':
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                quote = ""
+        else:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch in ("'", '"'):
+                quote = ch
+        i += 1
+    return quote or "''"
+
+
 def test_no_workflow_echo_executes_its_own_annotation_text() -> None:
-    """A `::warning::`/`::error::`/`::notice::` echoed in DOUBLE quotes is shell text.
+    """A `::warning::`/`::error::`/`::notice::` message in DOUBLE quotes is shell text.
 
     An unescaped backtick inside it is COMMAND SUBSTITUTION: bash runs the span as a
     program and prints the hole it left. Measured on this repo — ci.yml's
@@ -2240,6 +2286,12 @@ def test_no_workflow_echo_executes_its_own_annotation_text() -> None:
         doc = _load(path)
         for job_name, step in _document_steps(doc):
             for number, line in enumerate(_run(step).splitlines(), start=1):
+                # ⛔ COMMENT TAIL CUT FIRST (#15106 review round 6, P2): widening the key
+                # to the token reached trailing comments, so a reader documenting the
+                # literal form (`printf "::warning::…"  # the asserted form is `--retries 1``)
+                # redded although bash never executes a backtick after `#`. `_cut_comment`
+                # honours quoting, so a `#` inside a double-quoted message stays data.
+                code = _cut_comment(line)
                 # ⛔ KEYED ON THE WORKFLOW-COMMAND TOKEN, NOT ON `echo "` (#15106 review
                 # round 5, P2): keying the scan on the literal `echo "::` meant
                 # `echo -e "::warning::…` and `printf "::warning::…` were in NO
@@ -2247,24 +2299,17 @@ def test_no_workflow_echo_executes_its_own_annotation_text() -> None:
                 # defect it exists to stop passed GREEN in both spellings. The emitter
                 # is what decides the quoting, so the TOKEN finds the line and the
                 # quoting is judged after it.
-                for match in re.finditer(r"::(?:warning|error|notice)::", line):
+                for match in re.finditer(r"::(?:warning|error|notice)::", code):
                     seen += 1
-                    prefix = line[: match.start()]
-                    # A COMMENT is not shell text: `# … ::error::` inside a `run:` block is
-                    # documentation, and the token there is never emitted. (The original
-                    # scan keyed on `echo "::` and never reached these; widening the key
-                    # to the token does, so the exclusion has to be explicit.)
-                    if prefix.lstrip().startswith("#"):
-                        continue
                     # A SINGLE-quoted span is literal shell text — a backtick there is
                     # not executed, so `printf '::error::%s\n'` (the form used under
                     # `.github/actions/*/provision.sh`) is clean and must not be flagged.
-                    if re.search(r"'$", prefix):
+                    if _quote_state_at(code, match.start()) == "'":
                         continue
                     examined += 1
                     # The message is the rest of the double-quoted span: a backtick
                     # there is live shell, unless it is escaped as \`.
-                    if re.search(r"(?<!\\)`", line[match.end() :]):
+                    if re.search(r"(?<!\\)`", code[match.end() :]):
                         offenders.append(
                             f"{path.name}:{job_name}:{number}: unescaped backtick at "
                             f"`{line.strip()[:160]}`"
@@ -2272,9 +2317,15 @@ def test_no_workflow_echo_executes_its_own_annotation_text() -> None:
     # ⛔ NON-VACUITY (#15106 review round 5, P2): without this floor the arm passes
     # GREEN when it examines NOTHING — measured, a matcher narrowed to match no token
     # at all left this test `1 passed`. Every sibling arm in this file refuses that
-    # shape (`boots == 5`, `checked >= 4`, `uploads_seen`), and the tree carries 417
-    # annotation tokens at this head (28 of them single-quoted), so 100 is a floor no
-    # honest population can fall under and no vacuous one can clear.
+    # shape (`boots == 5`, `checked >= 4`, `uploads_seen`). The floors are set well
+    # under the MEASURED population — `COUNTS 366 334` at this head (366 tokens in
+    # code position after cutting comment tails, 334 of them in shell-text quoting) —
+    # precisely so a legitimate trim does not false-red. Set
+    # `ANNOTATION_SWEEP_COUNTS=1` to re-print them. (An earlier draft quoted 417/28;
+    # those were raw grep counts INCLUDING comment lines, i.e. the wrong population
+    # for a floor this arm has to satisfy, and the arm's own counters refuted them.)
+    if os.environ.get("ANNOTATION_SWEEP_COUNTS"):
+        print(f"COUNTS {seen} {examined}")
     assert seen >= 100, (
         f"only {seen} annotation token(s) found across {len(_workflow_paths())} workflow/action "
         "files — the sweep is examining nothing and would report compliance it never measured"

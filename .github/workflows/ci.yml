@@ -763,35 +763,49 @@ jobs:
         # runner whose egress is slow.
         #
         # ⛔ AND THE RETRY BUDGET IS SIZED INSIDE THIS JOB'S OWN CAP (#15106 review
-        # round 5, P1). `--timeout 60` alone is NOT a bound on the step: pip's default
-        # `--retries 5` makes ONE `pip_install` five reads, so one attempt would be
-        # 5x60 = 300 s and three attempts + 2x10 s backoff = 920 s — OVER this job's
-        # `timeout-minutes: 15` (900 s). The cap would fire during the THIRD attempt
-        # and conclude the job `cancelled` (non-red) with no `cat "$log"` and no
-        # warning — the advertised fail-closed path unreachable, on exactly the
-        # all-timeouts shape this step exists for, and a WORSE outcome than the red it
-        # replaces (75 s, with pip's words). `--retries 1` bounds one attempt to 2
-        # reads = 120 s, so the worst case is 3x120 + 2x10 = 380 s, 520 s inside the
-        # cap — and still MORE total network patience (6 reads) than the default's 5.
+        # round 5, P1). `--timeout` is a SOCKET READ timeout (`pip install --help`), not
+        # a wall clock: a transfer that is slow but never SILENT is bounded by nothing,
+        # so no `--timeout`/`--retries` pair is a bound on the step and the job cap can
+        # still fire before `cat "$log"` — concluding the job `cancelled` (non-red) with
+        # no diagnostic, which is the outcome this whole paragraph exists to prevent.
+        # So the attempt is bounded by coreutils `timeout` — a real deadline — and the
+        # arithmetic is derived from THAT, not from pip's flags:
+        #
+        #     attempts (3) + the `--ignore-installed` fallback (1) = 4 installs
+        #     4 x 150 s + 2 x 10 s backoff = 620 s, 280 s inside the 900 s cap.
+        #
+        # `--retries 1` is NOT the bound (pip's default is 5 RETRIES = 6 reads, so flag
+        # arithmetic was never the guarantee); it shapes how much patience one attempt
+        # spends before the deadline is the thing that fires. Exit 124 is the deadline,
+        # and it is classified transient like a read timeout.
         # `tests/test_e2e_wrangler_prewarm.py` executes this script against a stub
         # `pip`, asserts all three behaviours, and grades this arithmetic.
         run: |
-          pip_install() { pip install -e . --quiet --timeout 60 --retries 1 "$@"; }
+          attempt_budget=150
+          pip_install() { timeout --signal=TERM "$attempt_budget" pip install -e . --quiet --timeout 60 --retries 1 "$@"; }
           log="$(mktemp)"
           attempt=1
           while :; do
-            if pip_install >"$log" 2>&1; then
+            rc=0
+            pip_install >"$log" 2>&1 || rc=$?
+            if [ "$rc" -eq 0 ]; then
               exit 0
             fi
             if grep -q 'uninstall-no-record-file' "$log"; then
               echo "::warning::pip could not uninstall the pre-existing tortoise-graph — the runner's shared tool-cache site-packages carries a corrupt distribution (no RECORD file). Installing over it, pip's own documented recovery, so the parity check can run. This is a RUNNER defect (see this step's comment, job 138211937683), not a pricing drift."
-              if pip_install --ignore-installed >"$log" 2>&1; then
+              rc=0
+              pip_install --ignore-installed >"$log" 2>&1 || rc=$?
+              if [ "$rc" -eq 0 ]; then
                 exit 0
               fi
               cat "$log"
               exit 1
             fi
-            if grep -qE 'ReadTimeoutError|Read timed out|ConnectTimeoutError|ConnectionError|Connection broken|RemoteDisconnected|Temporary failure in name resolution' "$log"; then
+            # 124 is the `timeout` deadline; the rest are pip/urllib3's own transient
+            # words. Lower-case compare, because urllib3's exhausted STATUS retry
+            # surfaces as `connection broken by 'ResponseError(…)'` — it never says
+            # `ConnectionError`, and the 5xx class is the one a bad egress day adds.
+            if [ "$rc" -eq 124 ] || grep -qiE 'ReadTimeoutError|Read timed out|ConnectTimeoutError|ConnectionError|Connection broken|RemoteDisconnected|Temporary failure in name resolution|ResponseError|too many [0-9]+ error responses' "$log"; then
               if [ "$attempt" -lt 3 ]; then
                 echo "::warning::transient pip index/network failure (attempt $attempt of 3) — retrying; this is runner egress, not a property of this tree and not a corrupt distribution"
                 attempt=$((attempt + 1))
