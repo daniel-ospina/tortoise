@@ -619,7 +619,7 @@ def _decode_ansi_c(text: str) -> str:
     return "".join(out)
 
 
-def _flatten(text: str) -> str:
+def _flatten(text: str, env: dict[str, str] | None = None) -> str:
     """The line with ANSI-C escapes DECODED, `$`-quotes unwrapped and quotes/escapes gone.
 
     ⛔ ONE SEAM, FOUR CALL SITES (#15023 review cycle 10, P2 — MEASURED). The
@@ -628,11 +628,26 @@ def _flatten(text: str) -> str:
     `resolve`. The pre-fix probes that model an OLDER reading (the crafted-row guard) keep
     their own sequence on purpose: they must read like the reader they describe, not like
     this one.
+
+    ⛔ `env` EXPANDS THE BINDINGS **BEFORE** THE QUOTE STRIP, AND THAT ORDER IS THE FIX
+    (#15023 review cycle 11, P2/A — MEASURED). Stripping first turned `"$x"lve` into the
+    single token `$xlve`, which no binding matches, so the line read GREEN while bash
+    CONCATENATES the word into `resolve` and closes the ledger:
+
+        x=reso; bash .github/scripts/auto-file-issue.sh "$x"lve   ->  stub CMD=[resolve]
+        x=reso; bash .github/scripts/auto-file-issue.sh $x"lve"   ->  stub CMD=[resolve]
+
+    This is the same ordering rule the fold already documents one paragraph up: bash
+    concatenates the parts of ONE word, so the substitution happens on the text that still
+    has its quotes, and only then is the word flattened. A caller that passes no `env`
+    (`_collect_bindings` flattening a stored VALUE) gets exactly the old behaviour.
     """
-    return _QUOTES_AND_ESCAPES_RE.sub(
-        "", _DOLLAR_QUOTE_RE.sub(
-            r"\1", _ANSI_C_QUOTE_RE.sub(
-                lambda m: _decode_ansi_c(m.group(1)), text)))
+    _decoded = _DOLLAR_QUOTE_RE.sub(
+        r"\1", _ANSI_C_QUOTE_RE.sub(
+            lambda m: _decode_ansi_c(m.group(1)), text))
+    if env:
+        _decoded = _expand_bindings(_decoded, env)
+    return _QUOTES_AND_ESCAPES_RE.sub("", _decoded)
 _QUOTES_AND_ESCAPES_RE = re.compile(r"""["'\\]""")
 # ⛔ `resolve_ledger` IS MATCHED AS A CALL, NOT A MENTION (#15022 review cycle 12, P3).
 # A bare substring red `echo "resolve_ledger: no ledger on a red reading"` — a prose
@@ -1282,6 +1297,21 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
     multi-line span into the line model. Declared, not fabricated: a gate that guesses is
     worse than one that states where it stops.
 
+    ⛔ ONE MORE SPELLING OF THE SAME "THE FOLD IS TEXTUAL" LIMIT, MEASURED AT THIS HEAD
+    (#15023 review cycle 11, P3/A — declared rather than left implied covered): a BACKTICK
+    substitution NESTED INSIDE ANOTHER BACKTICK substitution. `_BACKTICK_SUBST_RE` matches
+    from a fence to the NEXT fence, and bash's \\` escape inside the body is not honoured,
+    so the innermost pair never normalises:
+
+        bash .github/scripts/auto-file-issue.sh `echo \\`echo resolve\\``   ->  pin GREEN
+        stub:  CMD=[resolve]                                            (bash closes the ledger)
+
+    The modern spelling is handled — `$(echo "$(echo resolve)")` is RED, because
+    `_substitution_spans` walks it with quote state and paren depth. Closing this one means
+    the same walk over the backtick fence (escape-aware, innermost-first), which is a second
+    span reader for a spelling nobody writes; the escape-free nesting and every other
+    backtick shape this change exists for are RED. Declared at its real width.
+
     ⛔ THE REBIND/APPEND CLASS IS **NOT** IN THAT PARAGRAPH ANY MORE, and the difference is
     measured rather than tidied (`#15023` review cycle 2). `route_probe=af_` followed by
     `route_probe="${route_probe}resolve"` (self-referential, so no bounded expansion on
@@ -1483,7 +1513,7 @@ def _is_ledger_resolve(norm: str, env: dict[str, str] | None = None) -> bool:
     # FALSE BLOCK on a word bash really emits as `res)olve`. Folding here, where the quotes
     # are still visible, gets both the span and the emitted word right. The fold inside
     # `_expand_bindings` is still needed for a substitution that arrives through a binding.
-    flat = _flatten(_fold_substitutions(norm, env))
+    flat = _flatten(_fold_substitutions(norm, env), env)
     # ⛔ THE VARIABLE AND TRIVIAL-SUBSTITUTION CLASSES ARE RESOLVED HERE, NOT DECLARED AWAY
     # (#15023). `"$v"` flattens to `$v` above and read GREEN even with `v=resolve` bound one
     # line up (MEASURED: 40 passed on `origin/main`, 52 on this branch's library-route cut,
@@ -1883,8 +1913,14 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         #     if [ "${RC:-}" = "0" ]; then … else resolve_ledger … fi
         #
         # MEASURED on a copy with that branch added: `_ledger_resolve_scan` → `outside=[]`,
-        # the real pin PASSED, the suite was `69 passed`, and with `RC=1 VERDICT=MISMATCH`
-        # the step really dispatched the resolve (`gh` stub log held the canary title).
+        # the real pin PASSED, the suite was `69 passed`. ⛔ THE RUNTIME LEG OF THAT
+        # MEASUREMENT WAS NOT WHAT IT LOOKED LIKE (#15023 review cycle 11, P3 — MEASURED):
+        # `resolve_ledger` is DEFINED inside the green arm, so on the RED path the call is
+        # `resolve_ledger: command not found` (masked by the `|| true`) and it closes no
+        # ledger; the canary title the stub log held came from the later `file` call. The
+        # RULE is still right — the scan classified the branch INSIDE and the pin certified
+        # GREEN — and the end-to-end runtime hazard is graded by the rows that call the
+        # substrate DIRECTLY (`bash …/auto-file-issue.sh resolve …`), which really resolve.
         # `else` is the NEGATION of the gate, so everything from the first arm-depth-0
         # `else`/`elif` to the arm's `fi` is OUTSIDE — the fail-closed direction.
         if _else_start is not None and _else_start <= i < guard_end:
@@ -5739,6 +5775,13 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         # pin now refuses it because `_collect_bindings` resolves each assignment against
         # the bindings that exist WHEN IT RUNS, as bash does.
         'route_probe=af_; route_probe="${route_probe}resolve"; "$route_probe" "$drift_title" x',
+        # ⛔ A REFERENCE GLUED TO LITERAL TEXT IS STILL ONE WORD (#15023 review cycle 11,
+        # P2/A — MEASURED). bash CONCATENATES the parts of a word, so the reference must be
+        # expanded on the text that still has its quotes: stripping first produced `$xlve`,
+        # which no binding matches, and both spellings below read GREEN while the substrate
+        # received `resolve`.
+        'x_probe=reso; bash .github/scripts/auto-file-issue.sh "$x_probe"lve --title x',
+        'x_probe=reso; bash .github/scripts/auto-file-issue.sh $x_probe"lve" --title x',
         # …and the APPEND idiom, which `_ASSIGNMENT_RE` correctly did not match before
         # (the row above is the SPLIT-NAME form — `resolve_ledger` written literally in a
         # binding line is itself an entry point, so a single-token row graded the binding
@@ -5800,9 +5843,15 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             if [ "${RC:-}" = "0" ]; then … else resolve_ledger … fi
 
         MEASURED before the fix, on a copy with that branch added: `_ledger_resolve_scan` →
-        `outside == []`, the real pin PASSED, the suite was `69 passed`, and with
-        `RC=1 VERDICT=MISMATCH` the step really dispatched the resolve (the `gh` stub log
-        held the canary title). This row is the end-to-end leg of that measurement.
+        `outside == []`, the real pin PASSED, the suite was `69 passed`. ⛔ A LATER REVIEW
+        FOUND THIS ROW'S RUNTIME CLAIM WAS NOT WHAT IT LOOKED LIKE (#15023 review cycle 11,
+        P3 — MEASURED): `resolve_ledger` is defined INSIDE the green arm, so on the RED path
+        this branch runs `resolve_ledger: command not found` (masked by `|| true`) and
+        closes no ledger — the canary title the stub log held came from the later `file`
+        call. What the row grades is the SCAN's classification, which is the rule; the
+        end-to-end runtime leg is graded by the rows that spell the substrate call directly
+        (`bash …/auto-file-issue.sh resolve …`, e.g. the balanced-one-liner row below), and
+        `<rc>` in this docstring is no longer claimed as evidence of a dispatched resolve.
 
         The branch is inserted BEFORE the arm's closing `fi`, located by the arm span — not
         by a literal, so the row survives a re-indent of the step.
@@ -5843,6 +5892,48 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             f"else at {_else_at}")
         with pytest.raises(AssertionError, match="RED reading"):
             TestARedReadingStillFailsLoudly().test_no_ledger_resolve_is_reachable_from_a_red_reading()
+
+    def test_a_reference_GLUED_to_literal_text_is_expanded_before_the_strip(self):
+        """⛔ `_flatten` STRIPPED THE QUOTES BEFORE EXPANDING THE BINDINGS (#15023 review
+        cycle 11, P2/A — MEASURED, and the class cycle 8 named).
+
+        bash concatenates the parts of ONE word, so `"$x"lve` with `x=reso` is `resolve`.
+        Flattening first produced the SINGLE token `$xlve`, which no binding matches, so the
+        line read GREEN while the substrate received `resolve` — a false PASS on the RED arm,
+        and undeclared: `_expand_bindings`' residual list names `${v%pat}`, `${!name}`,
+        `read -r` and `printf -v`, not this. The fold one paragraph up already documents the
+        same ordering rule for substitutions.
+
+        Both directions are asserted here, on `_ledger_resolve_scan` (which is what the pin
+        consults): the two GLUED spellings are entry points to bash, and the two near-misses
+        below are NOT, so the fix cannot have manufactured a match by expanding more
+        aggressively than bash does.
+        """
+        lines = _script().splitlines()
+        _, _end = _green_arm_line_span(lines)
+
+        def _outside_for(line: str) -> list[tuple[int, str]]:
+            mutated = "\n".join([*lines[:_end + 1], "  " + line, *lines[_end + 1:]]) + "\n"
+            return _ledger_resolve_scan(mutated)[1]
+
+        for glued in (
+            'x_probe=reso; bash .github/scripts/auto-file-issue.sh "$x_probe"lve --title x',
+            'x_probe=reso; bash .github/scripts/auto-file-issue.sh $x_probe"lve" --title x',
+        ):
+            assert _outside_for(glued), (
+                "a reference GLUED to literal text was expanded after the quote strip, so "
+                f"the word became `$x_probe`+`lve` and matched nothing: {glued!r} is a live "
+                "red-arm resolve to bash and read GREEN here")
+
+        # NEGATIVE CONTROLS — bash passes a DIFFERENT word in both, so both must stay
+        # outside-free: the first binds `resolvex`, the second appends an `x` to it.
+        for control in (
+            'x_probe=resolvex; bash .github/scripts/auto-file-issue.sh "$x_probe" --title x',
+            'x_probe=resolve; bash .github/scripts/auto-file-issue.sh "$x_probe"x --title x',
+        ):
+            assert not _outside_for(control), (
+                "the binding expansion now fabricates a `resolve` from a word bash does NOT "
+                f"pass as one — a false BLOCK: {control!r}")
 
     @pytest.mark.parametrize("branch", [
         # the guard's own `else`, on its own line
@@ -5953,7 +6044,7 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         _end += 1                       # the arm's closing `fi` moved down with the insert
         lines[_end:_end] = [
             f"{_ind}else\n",
-            f'{_ind}  resolve_ledger "$drift_title" "BALANCED-ONE-LINER" || true\n',
+            f'{_ind}  bash .github/scripts/auto-file-issue.sh resolve --title t || true\n',
         ]
         mutated = tmp_path / "consent-key-drift.yml"
         mutated.write_text("".join(lines), encoding="utf-8")
