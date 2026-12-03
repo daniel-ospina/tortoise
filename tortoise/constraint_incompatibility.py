@@ -577,14 +577,27 @@ _CEILING_POSTMODIFIER = re.compile(
     # and past tense, and the postmodifier reading is the commoner one in licensing prose
     # (`the ceiling agreed in the contract`), so it is admitted — the residual is recorded
     # in the class docstring rather than guessed.
-    r"|\w+(?:ed|ing)\b"
+    # ⛔ `set` / `put` ARE PARTICIPLES WITH NO `-ed`/`-ing` ENDING (#15045 review round 2,
+    # P2). They are among the commonest ways a ceiling is stated as ATTACHED, and leaving
+    # them out made *"30 seats reserved as the ceiling set by the contract"* SILENT while its
+    # `agreed` / `fixed` siblings fired — so a real `35 > 30` was recorded NOWHERE, measured
+    # on this branch at `884cf8fb921`.
+    r"|\w+(?:ed|ing)\b|set\b|put\b"
     # …or an ADJECTIVE postmodifier (`as the ceiling applicable to us`), which the two
-    # classes above missed — #15045 review. Safe to admit BECAUSE the value test above
-    # refuses any marker whose sentence tail carries a digit: an adjective can only grant
-    # the exemption when the sentence states no other number, which is exactly when the
-    # marker is describing the figure.
+    # classes above missed — #15045 review. It is admitted because it names no VALUE: the
+    # `_CEILING_CARRIES_A_VALUE` test above refuses any marker whose statement carries one.
+    # ⛔ THAT ARGUMENT DOES NOT COVER THE BARE-NOUN SHAPE (#15045 review round 2, P1): a NOUN
+    # that merely ENDS in one of these suffixes (`total`, `document`, `proposal`) states no
+    # value for that test to catch — which is why `_ceiling_marker_governs` requires an
+    # adjectival token to GOVERN something before it grants.
     r"|\w+(?:able|ible|al|ive|ous|ary|ant|ent)\b)",
     re.IGNORECASE)
+
+#: A token the adjectival arm above can have matched. Used to tell an ADJECTIVE
+#: (`applicable to us`) from a NOUN that merely ends in an adjective suffix
+#: (`as the ceiling total`).
+_CEILING_ADJECTIVAL = re.compile(
+    r"\w+(?:able|ible|al|ive|ous|ary|ant|ent)\b", re.IGNORECASE)
 
 #: What turns the marker into the SUBJECT of a following clause, or predicates a DIFFERENT
 #: value about it. A closed set on purpose: the structural word after the marker does the
@@ -779,9 +792,28 @@ def _ceiling_marker_governs(after: str) -> bool:
         # The marker ends the sentence, or is closed by a parenthetical/commas that carry no
         # words: `… as the ceiling.` / `… as the cap)` / `… as the cap,`.
         return True
-    if not _CEILING_POSTMODIFIER.match(tail):
+    postmodifier = _CEILING_POSTMODIFIER.match(tail)
+    if postmodifier is None:
         # A bare noun (`as the ceiling figure`), a conjunction, a relative pronoun, a finite
         # verb — none of them a postmodifier of the figure.
+        return False
+    # ⛔ A SENTENCE-FINAL ADJECTIVE IS A NOUN ADJUNCT, NOT ATTACHMENT (#15045 review round 2,
+    # P1). The adjectival arm bought recall for `as the ceiling applicable to us`, but a NOUN
+    # that merely ENDS in an adjective suffix is a NOUN — and `as the ceiling total` is the
+    # round-43 bare-noun fabrication with a different spelling, stating no value for
+    # `_CEILING_CARRIES_A_VALUE` to catch. Measured on this branch at `884cf8fb921`, every one
+    # of them SILENT on base `de39a8bba55` and minting `12 > 8` (8 + 12 = 20 <= 20):
+    #
+    #     "The Acme licence has 8 seats reserved as the ceiling total."
+    #     (and `… summary` / `… objective` / `… approval` / `… document` / `… proposal`)
+    #
+    # So an adjectival token must GOVERN something: it earns the exemption only where the
+    # statement continues past it (`applicable to us`, `effective now`, `current in the
+    # contract` — the pinned rows). A preposition or a participle is a postmodifier by
+    # construction and needs no such test. ⛔ THIS IS ONE TOKEN PAST THE MARKER, so it is NOT
+    # covered by `_CEILING_TAIL_MAX_TOKENS` — a one-word tail is well inside five.
+    if (_CEILING_ADJECTIVAL.match(postmodifier.group(0).strip(" \t,)"))
+            and not tail[postmodifier.end():].strip(" ,).'\"")):
         return False
     if len(re.findall(r"[\w'’]+", tail)) > _CEILING_TAIL_MAX_TOKENS:
         # ⛔ THE PHRASE MUST RESOLVE (#15045 review, P1). `_CEILING_PREDICATE` is a closed verb
@@ -1901,7 +1933,13 @@ def _content_window(text: str, start: int, end: int, *, keep: int) -> str:
         return ""
     return _WHITESPACE_RUN.sub(" ", text[start:end])[-keep:]
 
-_RANGE_DIGITS = r"\d[\d.,]{0,40}"
+#: ⛔ A LEADING-DOT DECIMAL IS A DECIMAL HERE TOO (#15045 review round 2, P2). `_SHARE`
+#: learned that `.5` is one half — but this guard still required a leading DIGIT, so
+#: `between .5% and 2%` did not read as a range while `between 0.5% and 2%` did, and the
+#: same fact typed differently through `extract_quantities` (a public entry point) depending
+#: on how it was spelled. Measured at `884cf8fb921`: the `.5` spelling leaves its term in the
+#: `pct` pool while its partner lands in `pct:budget`, so the two terms never sum.
+_RANGE_DIGITS = r"\.?\d[\d.,]{0,40}"
 _RANGE_BEFORE = re.compile(
     rf"(?:{_RANGE_DIGITS}\s*{_RANGE_UNIT}\s*(?:-|–|—|to)\s*|"
     rf"\bbetween\s+{_RANGE_DIGITS}\s*{_RANGE_UNIT}\s+and\s*)$",

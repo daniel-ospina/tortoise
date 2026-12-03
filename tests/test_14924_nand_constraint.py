@@ -5888,3 +5888,75 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
             "reserved by the vendor as the ceiling on headcount.") is False
         # …and the complement of the grant is still admitted, so the bound is not a blanket no.
         assert _ceiling_marker_governs("reserved, as the ceiling on headcount.") is True
+
+    #: A noun that merely ENDS in an adjective suffix — the round-43 bare-noun fabrication
+    #: with a different spelling, and one that states no value for `_CEILING_CARRIES_A_VALUE`
+    #: to catch. Measured at `884cf8fb921`: silent at base `de39a8bba55`, minting `12 > 8`
+    #: (8 + 12 = 20 <= 20) on this branch.
+    #: ⛔ SAME CLAUSE ON PURPOSE. The two-sentence form
+    #: (*"…8 seats reserved. The vendor quotes the pool as the ceiling total."*) is closed by
+    #: the LEFT bound (`_CEILING_MARKER_ADJACENT`), so it does NOT exercise the adjectival
+    #: gate — an earlier draft of this test used it and stayed green with the gate deleted.
+    ADJECTIVE_SUFFIX_NOUN = (
+        "total", "summary", "objective", "approval", "document", "proposal",
+    )
+
+    def test_a_sentence_final_adjective_suffix_noun_is_not_attachment(self) -> None:
+        """⛔ AN ADJECTIVAL TOKEN MUST GOVERN SOMETHING (P1).
+
+        `as the ceiling applicable to us` is an ADJECTIVE postmodifying the marker. `as the
+        ceiling total` is a NOUN, and the statement says that noun is the ceiling rather than
+        the figure — so the 8 seats stay an allocation of the 20-seat pool.
+
+        ⛔ NOT COVERED BY `_CEILING_TAIL_MAX_TOKENS`: the tail here is ONE token, far inside
+        the five-token bound, so the extent test cannot see it. The two guards are orthogonal
+        and this row is the one that proves the adjectival gate is load-bearing.
+
+        ⛔ MUTANT: drop the `_CEILING_ADJECTIVAL` gate and every row mints `12 > 8`.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for noun in self.ADJECTIVE_SUFFIX_NOUN:
+            ceiling = f"The Acme licence has 8 seats reserved as the ceiling {noun}."
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                f"a sentence-final noun was read as an adjectival postmodifier: {ceiling!r}")
+
+    #: `set` / `put` are participles with no `-ed`/`-ing` ending. A stated ceiling using them
+    #: was SILENT while its `agreed`/`fixed` siblings fired — a real `35 > 30` recorded
+    #: nowhere (#15045 review round 2, P2).
+    #: ⚠️ Every row must also fit `_CEILING_TAIL_MAX_TOKENS` (five), or it is refused by the
+    #: extent bound for an unrelated reason: *"put in place by the order form"* is SEVEN
+    #: tokens and is refused as a clause, which is the documented fail-closed residual and
+    #: not this defect. The rows below are 4-5 tokens so this test grades the participle.
+    IRREGULAR_PARTICIPLE = (
+        "The Acme licence has 30 seats reserved as the ceiling set by the contract.",
+        "The Acme licence has 30 seats reserved as the ceiling set in the order form.",
+        "The Acme licence has 30 seats reserved as the cap put by the order form.",
+        # the `-ed` siblings, kept so one class owns the spelling set
+        "The Acme licence has 30 seats reserved as the ceiling agreed in the contract.",
+        "The Acme licence has 30 seats reserved as the ceiling fixed in the contract.",
+    )
+
+    def test_an_irregular_participle_still_states_the_ceiling(self) -> None:
+        """⛔ A PARTICIPLE NEED NOT END IN `-ed`/`-ing` (P2).
+
+        ⛔ MUTANT: remove `set\\b|put\\b` from `_CEILING_POSTMODIFIER` and the first three
+        rows go silent while the `-ed` rows keep firing — a recall hole with a green suite.
+        """
+        demand = "Thirty-five people need access to the Acme licence."
+        for ceiling in self.IRREGULAR_PARTICIPLE:
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
+                f"a stated ceiling was refused, so a real 35 > 30 is recorded nowhere: {ceiling!r}")
+
+    def test_a_leading_dot_decimal_reads_the_same_in_a_range(self) -> None:
+        """⛔ ONE FACT, ONE TYPING (P2) — `.5` and `0.5` are the same number.
+
+        `_RANGE_DIGITS` required a leading DIGIT, so `between .5% and 2%` did not read as a
+        range while `between 0.5% and 2%` did, and `extract_quantities` — a public entry
+        point — returned DIFFERENT quantity lists for the two spellings: the `.5` term stayed
+        in the `pct` pool while its partner landed in `pct:budget`, so the two never summed.
+
+        ⛔ MUTANT: restore `_RANGE_DIGITS = r"\\d[\\d.,]{0,40}"`.
+        """
+        dot = extract_quantities("Between .5% and 2% of the budget.")
+        zero = extract_quantities("Between 0.5% and 2% of the budget.")
+        assert [(q.value, q.unit) for q in dot] == [(q.value, q.unit) for q in zero]
