@@ -384,3 +384,51 @@ def test_the_hook_is_not_consulted_when_the_projection_is_within_budget():
     enforce_allowances(_limits(max_graph_storage_mb=77), resource="points",
                        meters={"graph_storage": _meter(10.0)}, make_room=hook)
     assert calls == [], "a write under the cap must not pay for an eviction pass"
+
+
+# ── 6. END TO END: a real make_room pass is what admits the write ───────────
+
+
+def test_a_write_at_the_hard_stop_evicts_to_postgres_then_succeeds():
+    """The acceptance property, end to end and through the real gate.
+
+    The projection is at 120 MB against a 77 MB cap (past the 115.5 MB hard
+    stop). The gate calls the
+    hook, which is `projection_eviction.make_room` over a real (fake-backed)
+    graph; the coldest node leaves, the meter is RE-READ, and the write is served
+    — while the node the working set still needs stays resident.
+    """
+    graph = FakeGraph(["cold", "warm", "hot"], mb_per_node=40.0)  # 120 MB
+    folded = LedgerFold()
+    folded.rows[(None, "Point", "cold")] = StockRow(label="Point", key="cold")
+    folded.rows[(None, "Point", "warm")] = StockRow(
+        label="Point", key="warm", read_count=1, last_read_at=_ago(20.0))
+    folded.rows[(None, "Point", "hot")] = StockRow(
+        label="Point", key="hot", read_count=1, last_read_at=_ago(0.0))
+
+    def hook(dim, org_id, allowance, refuse_at):
+        report = make_room(
+            graph, target_mb=allowance, measure=graph.reading,
+            record_probe=_probe_servable({"cold", "warm", "hot"}),
+            folded=folded, now=datetime.now(UTC), batch=1, max_passes=4,
+            hot_floor=0.5, dry_run=False,
+        )
+        assert report.ok, report.as_dict()
+        return True
+
+    def read(org: str) -> MeterReading:
+        return MeterReading(used=graph.reading().total_mb,
+                            measured_at=datetime.now(UTC).isoformat(),
+                            estimated=True)
+
+    # solo: 77 MB cap, 115.5 MB hard stop, projection at 300 MB.
+    enforce_allowances(_limits(max_graph_storage_mb=77), resource="points",
+                       meters={"graph_storage": read}, make_room=hook)
+
+    # The write was SERVED (no QuotaExceededError), and it was served because the
+    # projection really shrank — not because a threshold moved.
+    assert graph.reading().total_mb <= 77
+    assert "cold" in graph.deleted
+    assert "warm" in graph.deleted
+    assert "hot" in graph.resident.values(), (
+        "the key the working set still needs must never be evicted to make room")

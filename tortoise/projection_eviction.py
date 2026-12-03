@@ -401,7 +401,7 @@ def make_room(
             resolve=_resolver(graph, chosen),
             dry_run=dry_run,
         )
-        report.removed += int(getattr(outcome, "removed", 0))
+        report.removed += len(getattr(outcome, "deleted", ()) or ())
         report.errors.extend(getattr(outcome, "errors", []) or [])
         for item in chosen:
             attempted.add((item.label, item.key))
@@ -419,7 +419,13 @@ def make_room(
             break
 
     report.after_mb = getattr(current, "total_mb", None)
-    if report.reason is None and not report.ok:
+    # ⛔ THE MEASUREMENT DECIDES `ok`, not the route the loop took to get here: a
+    # loop that ran out of CANDIDATES while already under the target succeeded,
+    # and reporting that as a failure would send an operator to look for a
+    # problem that does not exist.
+    if report.after_mb is not None and report.after_mb <= target_mb:
+        report.reason = None
+    elif report.reason is None:
         report.reason = (
             "still over target after the pass bound "
             f"({max_passes}); {report.removed} node(s) removed"
