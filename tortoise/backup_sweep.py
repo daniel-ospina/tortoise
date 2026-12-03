@@ -86,7 +86,7 @@ import json
 import logging
 import os
 import threading
-from contextlib import nullcontext, suppress
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Callable  # noqa: UP035
@@ -217,6 +217,18 @@ _ENUM_COLLAPSE_MIN_PEAK = 10
 #:   wrong-dialect read is already a first-class hazard here
 #:   (`_refuse_wrong_dialect`, the #2823 class that hid for 31 days), so a flip
 #:   that enumerates a subset must not read as a collapse.
+#: 
+#: ⚠️ THIRD RESIDUAL, recorded rather than defended against (it fails toward
+#: ALERTING, never toward silence): on a state file with NO stamp — every
+#: pre-#8040 deployment, i.e. the deploy day, and an unstamped rollback — the
+#: peak may come from `last_team_count`, which some EARLIER run wrote under
+#: whatever definition IT used, and this run then stamps it with its own. A
+#: definition change in that same window therefore pages one FALSE collapse
+#: whose `previous` is a foreign-definition count (112 all-orgs read against 28
+#: eligible). It self-corrects on the next run, which re-seeds off the now-stamped
+#: peak, and it never hides a real one — which is why it stays a recorded
+#: residual instead of a `legacy:unstamped` token: the token would cost one
+#: census-BLIND run on exactly the deploy day the guard is being introduced.
 #: 
 #: Same lesson #12136 recorded for the per-label baseline, whose
 #: `label_counts_provenance` carries the query/predicate digest for exactly this
@@ -3247,18 +3259,24 @@ def run_backup_sweep(
         [f for f in graph_failures if f.get("scope") != "org"]
         + [f for f in graph_failures if f.get("scope") == "org"]
     )
-    # #8040: the monotone max is taken AGAINST A RE-READ under the lock, because
-    # `census_peak` above comes from a START-OF-RUN read. Without it a peer
-    # process that finished in the window has its HIGHER peak overwritten by this
-    # run's stale one, and the guard then measures a later collapse against a
-    # lower bar (failing toward silence). Only an ACCEPTANCE or a definition
-    # re-seed may lower the mark, and both are decided above, so they skip the
-    # max. A re-read FAULT deliberately falls back to the start-of-run value
-    # rather than discarding a backup pass that has already completed.
-    if accepted_peak is None and not definition_reseeded:
-        with suppress(Exception):  # best effort; see above
-            census_peak = max(census_peak, _census_peak(read_ops_state(storage)))
     with _OPS_STATE_LOCK:  # #2560: serialize the real-run roll-up write
+        # #8040: the monotone max is taken AGAINST A RE-READ **INSIDE** THIS
+        # LOCK, because `census_peak` above comes from a START-OF-RUN read.
+        # ⛔ Reading it before the lock (the shape this deliberately is not)
+        # narrows the last-writer-wins window to one storage GET but does not
+        # close it: a peer that finishes between that read and this write still
+        # has its HIGHER peak overwritten by our stale one, and the guard then
+        # measures a later collapse against a lower bar — failing toward silence.
+        # Only an ACCEPTANCE or a definition re-seed may lower the mark, and both
+        # are decided above, so they skip the max.
+        # ⛔ A re-read FAULT is NOT swallowed: `read_ops_state` lets a storage
+        # fault through (`_read_json` catches `(KeyError, ValueError)` only) and
+        # it must stay that way, or the fault silently degrades into "use the
+        # stale value and write it" — the exact lowering this max exists to
+        # prevent, and the rule the start-of-run read already enforces. Nothing
+        # has been written at this point, so the run answers 503 and retries.
+        if accepted_peak is None and not definition_reseeded:
+            census_peak = max(census_peak, _census_peak(read_ops_state(storage)))
         _write_json(
             storage, OPS_STATE_KEY,
             {
