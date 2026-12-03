@@ -220,9 +220,14 @@ version: 1
 # bound to no sha, and invisible to `_POOL_CENSUS_RE` because `gives` is not one of the verbs it
 # reads). Measured by loading each tree's OWN manifest through `fast_pool()` — `git show
 # origin/main:config/ci-surfaces.yml` for the other side:
-# `set(fast_pool(head)) - set(fast_pool(main))` returns exactly ONE entry at this head —
-# `tests/test_14924_nand_constraint.py`, from the single `core` registration THIS lane adds
-# (the pool is a SET, so a registration is one member) — and the REVERSE difference is EMPTY.
+# ONE entry, for the #14587/#14916 fold that measured it: `tests/test_14924_nand_constraint.py`,
+# from the single `core` registration that fold added (the pool is a SET, so a registration is one
+# member), with an EMPTY reverse difference.
+# ⛔ THAT IS A FACT ABOUT THAT FOLD, NOT ABOUT THIS TREE. `test_14924_nand_constraint.py` is in BOTH
+# pools here, and the delta at THIS head is stated ONCE — in the fold paragraph above (three added
+# `core` rows, reverse difference empty binding). A second statement of the same span is how this
+# block came to assert one delta twice, in disagreement, with no arm grading either: the exact rot
+# class it polices, so it is not restated here.
 # ⛔ THE TWO SENTENCES THAT STOOD HERE WERE BOTH FALSE ON THIS TREE, and a re-review measured it
 # rather than reading it (#14978 re-review round 43, P1). One said the forward entry was
 # `tests/test_11609_p12_query_destination.py` and that "the REVERSE difference is the FOUR suite
