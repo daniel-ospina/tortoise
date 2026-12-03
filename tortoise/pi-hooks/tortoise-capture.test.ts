@@ -9013,15 +9013,18 @@ test("#14350: an OCCUPIED path plus a refused link PRESERVES the displaced claim
 // ══════════════════════════════════════════════════════════════════════════
 // #15002 — the two defects the owner reported from his own pane.
 //
-// (1) A capture STATUS line landed in the editor he was typing into. Pi's TUI
-//     redirects `process.stdout.write` onto stderr while it owns the terminal
-//     (`dist/core/output-guard.js::takeOverStdout`), so `console.log` is not an
-//     inert log channel there — it interleaves with the editor. With an
+// (1) A capture STATUS line landed in the editor he was typing into. In an
+//     INTERACTIVE session nothing redirects `console.log`: Pi calls
+//     `takeOverStdout()` (`dist/core/output-guard.js`) only when
+//     `appMode !== "interactive"`, so the write went to the terminal the TUI was
+//     drawing on — that is the interleave. (`takeOverStdout()` is what makes a
+//     HEADLESS run's console output stderr, i.e. a lane's log.) With an
 //     interactive UI bound, this extension must write NOTHING to the console.
 // (2) `store-sync FAILED (cli_missing)` never cleared, because the sweep ran a
 //     bare PATH lookup (`spawn("tortoise")`) on a box whose CLI is only
-//     `python -m tortoise`. The resolution chain the repo's own shell hooks
-//     already implement is now ported here.
+//     `python -m tortoise`. The resolution chain here is the same SHAPE as the
+//     repo's own shell hooks', deliberately NOT a port of it (see the boxed
+//     contract on `resolveTortoiseCli`).
 // ══════════════════════════════════════════════════════════════════════════
 
 /** Capture EVERYTHING the console sees while `fn` runs. */

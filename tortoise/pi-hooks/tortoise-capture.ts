@@ -7039,13 +7039,15 @@ export interface CaptureDeps {
 // ── Where this extension's own words go (#15002) ──────────────────────────
 //
 // A capture STATUS line belongs in the footer or a log file — never in the pane
-// the user is typing into. `console.log` is not inert here: Pi takes stdout over
-// in every NON-interactive mode (`dist/main.js::shouldTakeOverStdout`) and
-// `dist/core/output-guard.js::takeOverStdout()` rewrites `process.stdout.write`
-// onto **stderr**, so an extension's `console.log` interleaves with the editor
-// exactly where the owner is writing. The comment this block replaced claimed
-// stdout was "surfaced in Pi's session log"; nothing in Pi patches `console`,
-// and the owner's pane is the proof.
+// the user is typing into. `console.log` is not inert here: in an INTERACTIVE
+// session nothing redirects it — `dist/main.js` calls `takeOverStdout()` only
+// when `appMode !== "interactive"` — so the write lands on the terminal the TUI
+// is drawing on, which is the interleave the owner saw. The output guard
+// (`dist/core/output-guard.js::takeOverStdout()`, which rewrites
+// `process.stdout.write` onto **stderr**) governs the OTHER mode, and is why a
+// headless run's console output reaches a lane log at all. The comment this
+// block replaced claimed stdout was "surfaced in Pi's session log"; nothing in
+// Pi patches `console`, and the owner's pane is the proof.
 //
 // The contract: when an interactive UI is bound, every status/diagnostic line
 // goes to `ctx.ui.setStatus` (the footer) AND to a log file beside the spool,
@@ -7688,8 +7690,9 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
         if (!_SWEEP_UNAVAILABLE_WARNED) {
           _SWEEP_UNAVAILABLE_WARNED = true;
           warn("store-sync sweep: no `tortoise` CLI resolved (PATH, $TORTOISE_CLI, "
-            + "or a checkout in ~/.tortoise/hook-src-dir) — killed/crashed sessions "
-            + "are only caught when it is installed (`tortoise store-sync`)");
+            + "$TORTOISE_SRC_DIR, or a checkout in ~/.tortoise/hook-src-dir) — "
+            + "killed/crashed sessions are only caught when it is installed "
+            + "(`tortoise store-sync`)");
         }
         return;
       }
