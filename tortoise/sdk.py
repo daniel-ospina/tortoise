@@ -50688,7 +50688,13 @@ class TortoiseSDK:
         on #8996 (a decision about WHICH relation this accessor promises), not a
         predicate to widen here.
         """
-        from .navigation import is_operator_node, neighbour_facts, walk
+        # ⛔ imported as `walk_graph`, not `walk`: `tests/tool_surface_capabilities.py`
+        # classifies any bare call named `walk` as a FILESYSTEM walk (`os.walk`),
+        # which would declare this read door http_policy=False and fail
+        # `test_tool_registry.py::test_http_policy_exclusions`. The alias is the
+        # fix, not a widening of that list.
+        from .navigation import is_operator_node, neighbour_facts
+        from .navigation import walk as walk_graph
         from .search_engine import get_relationships
 
         proj = self._get_proj()
@@ -50697,7 +50703,7 @@ class TortoiseSDK:
         # 1. The STRUCTURAL leg — the same walk `entityProfile` reads, narrowed to
         #    the edge families the epistemic accessor never reads. An unresolvable
         #    root is the missing-point case: answer `[]` (the historic shape).
-        walked = walk(graph, point_id, hops, structural_only=True)
+        walked = walk_graph(graph, point_id, hops, structural_only=True)
         if not walked.found:
             return []
         # ⛔ An OPERATOR anchor contributes no structural entries: its own typed
