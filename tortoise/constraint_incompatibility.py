@@ -571,8 +571,13 @@ _EXPLICIT_CEILING_AFTER = re.compile(
 _CEILING_POSTMODIFIER = re.compile(
     r"^[\s,)]*(?:"
     # a prepositional postmodifier
+    # ⛔ `as` BELONGS HERE (#15045 review, P1): `, as amended` / `, as varied` / `, as agreed …`
+    # is the most common qualifier in licensing prose, and omitting it REFUSED a real ceiling
+    # that base read — eight spellings measured `base=FIRES / head=silent`, i.e. a silent recall
+    # loss on the class this file calls worse than a fabrication (the conflict is then recorded
+    # NOWHERE, because `held_pairs` vetoes the extraction arm's own NAND).
     r"(?:on|for|of|in|under|per|at|to|by|with|from|across|within|about|over|between"
-    r"|during|through|throughout)\b"
+    r"|during|through|throughout|as)\b"
     # …or a reduced relative: a PARTICIPLE FROM A CLOSED LIST (#15045 review, P1). `-ed` was
     # open (`\w+(?:ed|ing)\b`), so it admitted a FINITE PAST-TENSE verb wherever the `as` was
     # TEMPORAL rather than a complement — measured, `as the ceiling increased with the team` /
@@ -701,7 +706,12 @@ _CEILING_CARRIES_A_VALUE = re.compile(
 #: ⚠️ RESIDUAL, fail-closed: a sentence that begins with an ALL-CAPS acronym (`EU rules apply`)
 #: or a numeral is not detected as a stop, so the statement continues and a ceiling in it may
 #: be refused. Silence, not a wrong answer.
-_SENTENCE_END = re.compile(r"[.!?](?=\s*(?:$|[A-Z][a-z]))")
+#: ⛔ …AND AN INITIAL IS NOT A SENTENCE (#15045 review, P1): `J. Smith` is
+#: `[A-Z][a-z]`, so the stop fired and the value was cut away — `agreed by J. Smith, who set
+#: it at 20.` wrote `12 > 8` while its `Art. VI` sibling was already covered. The
+#: lookbehind refuses a stop whose preceding character is a lone capital, which is exactly
+#: an initial; `ceiling. The` is unaffected because the character before that stop is `g`.
+_SENTENCE_END = re.compile(r"(?<![A-Z])[.!?](?=\s*(?:$|[A-Z][a-z]))")
 
 #: How many words the marker's own phrase may run to before the sentence must resolve.
 #: ⛔ A POSTMODIFIER IS A PHRASE, NOT A CLAUSE (#15045 review, P1). `_CEILING_PREDICATE` is a
@@ -824,8 +834,8 @@ def _ceiling_marker_governs(after: str) -> bool:
     # contract designator like `Sched. A` — as stops, so `tail` already carries the digit and the
     # predicate past them. A value stated late in its OWN sentence is therefore visible, and a
     # value in a LATER sentence is not, which is the correct cut in both directions.
+    # The marker is being given its OWN value here, so it is not describing the figure.
     if _CEILING_CARRIES_A_VALUE.search(tail):
-        # The marker is being given its OWN value here, so it is not describing the figure.
         return False
     if not tail.replace(")", "").replace(",", "").strip():
         # The marker ends the sentence, or is closed by a parenthetical/commas that carry no

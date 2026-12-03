@@ -5302,15 +5302,23 @@ class TestTheCeilingExemptionCannotBeTheFabricationItReplaced:
     ⛔ THE GUARD MOVED AND THIS PARAGRAPH DID NOT (#15045 review, P3): it named a mutant —
     "drop the `(?=\\s*(?:[,.;:)]|$))` lookahead" — that `_ceiling_marker_governs` REPLACED, so
     the named mutant no longer existed and these rows passed for a different reason. The rows
-    stay, because they are the class; the mutant they name now is **drop the
-    `_CEILING_POSTMODIFIER` gate**, and it reddens ONE of the seven — ⛔ not the seven, which this
-    paragraph claimed until a re-review measured it (#15045). The discriminators are spread across
-    three guards: two rows are refused by the VALUE test (`was set at 20`, `stood at 20`), four
-    never matched `_CEILING_POSTMODIFIER` in the first place (`allows`, `requires`, `dictates`),
-    one by `_CEILING_PREDICATE` (`for contractors is separate`), and only the bare-noun row
-    (`as the ceiling figure`) depends on this gate. A mutation count that overstates is the same
-    defect as a pin that cannot fail: it tells the next reader the guard is the only thing between
-    them and the fabrication, when it is not.
+    stay, because they are the class.
+
+    ⛔ THE MUTANT NAMED HERE HAS BEEN MEASURED THREE TIMES AND THE PARAGRAPH HAS BEEN WRONG TWICE
+    (#15045 review, P2/P3). Dropping one gate at a time against these SEVEN rows:
+
+        drop `_CEILING_POSTMODIFIER` -> 0 of 7 mint   (claimed "ONE")
+        drop `_CEILING_PREDICATE`    -> 1 of 7 mint   (`… for contractors is separate.`)
+        drop `_CEILING_CARRIES_A_VALUE` -> 0 of 7 mint
+
+    The bare-noun row (`as the ceiling figure`) is NOT this gate's discriminator any more: it
+    sits in a FOLLOWING SENTENCE, so `_CEILING_MARKER_ADJACENT` refuses it first — which is why
+    the adjacent spelling of that row lives in
+    `TestACeilingMarkerIsReadByAttachmentNotPunctuation` instead. And the earlier breakdown was
+    internally impossible as well: it named three words (`allows`, `requires`, `dictates`) for
+    "four" rows, and all three are in `_CEILING_PREDICATE`, so those rows were double-covered.
+    A mutation count that overstates is the same defect as a pin that cannot fail: it tells the
+    next reader the guard is the only thing between them and the fabrication, when it is not.
     """
 
     CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
@@ -5623,10 +5631,10 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         "the adjective list is too wide" but "the left side was never bounded".
 
         ⛔ MUTANT: delete the `_CEILING_MARKER_ADJACENT.fullmatch(...)` arm of
-        `_ceiling_marker_governs` and these rows mint again while every other row in this file
-        stays green — including `… as the ceiling figure`, which was passing for the accidental
-        reason that `figure` is a bare noun rather than because the marker was checked for
-        attachment.
+        `_ceiling_marker_governs` and SIX of these nine rows mint again — ⛔ not nine of nine,
+        and not "every other row in this file stays green", which an earlier cut claimed (#15045
+        review, P3, measured). The three that still refuse (`… 250 seats`, `… Ltd.`, `… Inc.`)
+        are refused by the value and predicate arms; four tests redden under the mutant, not one.
         """
         demand = "Twelve people need access to the Acme licence."
         for ceiling in self.NOT_GOVERNING:
@@ -5766,21 +5774,22 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         `per` — the prepositions that INTRODUCE a ceiling's value — plus an `-ed` participle
         named a DIFFERENT ceiling in the same sentence and the allocation became the ceiling.
 
-        ⛔ MUTANT: remove `_CEILING_CARRIES_A_VALUE` from `_ceiling_marker_governs` and ALL
-        twenty-five rows mint `12 > 8` again. ⛔ MEASURED, and the two earlier cuts of this
-        paragraph were both wrong in opposite directions: the first said "all seventeen", the
-        second said "FOURTEEN of the twenty-two" and claimed the three `version 2.0` rows still
-        refused because the predicate gate sees `is`/`was` in their tail. They do not — with the
-        value test removed every single row grants, the version rows included. The tail of a
-        `2.0` row is TRUNCATED BY THE SENTENCE SPLIT at the dot inside the number itself —
-        `for version 2.0 is separate.` splits to `for version 2`; `on v2.0 was set at 20.` to
-        `on v2` — which `_CEILING_POSTMODIFIER` admits and in which `_CEILING_PREDICATE` finds no
-        verb, so the predicate that was supposed to refuse it is never reached (measured). The
-        row count is 25, not 22: the three
-        abbreviation rows (`Acme Inc.`, `Ltd.`, `per Sched.`) were added after that sentence was
-        written. A mutation count that overstates is the same defect as a pin that cannot fail —
-        but so is one that UNDERSTATES, which is what "fourteen" did here: it told the next
-        reader four rows survive this guard when none do.
+        ⛔ MUTANT: remove `_CEILING_CARRIES_A_VALUE` from `_ceiling_marker_governs` and
+        SEVENTEEN of the twenty-five rows mint `12 > 8` again — ⛔ not all twenty-five, which the
+        previous cut of this paragraph claimed (#15045 review, P2, measured). The eight that
+        still refuse are all SIX TOKENS past the marker (`agreed by Acme Inc. at 20`,
+        `documented in the contract at 20`), so `_CEILING_TAIL_MAX_TOKENS` refuses them before
+        the value test is reached; three of those (`version 2.0`) are ALSO refused by
+        `_CEILING_PREDICATE` on `is`/`was`.
+
+        ⛔ AND THE MECHANISM THIS PARAGRAPH USED TO GIVE WAS FALSE: it said the `2.0` rows' tails
+        were "TRUNCATED BY THE SENTENCE SPLIT at the dot inside the number". They are not —
+        `_SENTENCE_END` requires a CAPITAL or end-of-text after the stop, and `0` is neither, so
+        the measured tail is the intact `' for version 2.0 is separate'`. The two earlier cuts of
+        this paragraph were wrong in opposite directions ("all seventeen" overstated,
+        "fourteen of twenty-two" understated AND misattributed); this one is measured through
+        the module before it was written. A mutation count that is off in either direction is
+        the same defect as a pin that cannot fail.
         """
         demand = "Twelve people need access to the Acme licence."
         for marker in self.CARRIES_A_VALUE:
@@ -5867,17 +5876,78 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         r"""⛔ EXTRACTED AND OCR TEXT DROP THE SPACE AFTER A FULL STOP (#15045 re-review, P3).
 
         A split on `[.!?](?=\s|$)` refused `… as the ceiling.The team is growing.`, losing a real
-        `35 > 30` on an input class this module is fed constantly. The split is a plain `[.!?]`
-        again — and it does not re-open `version 2.0`, because the VALUE test reads an unsplit
-        window and its digit is enough to refuse.
+        `35 > 30` on an input class this module is fed constantly. The split is
+        `_SENTENCE_END` — `[.!?]` followed by end-of-text or whitespace and a CAPITAL — ⛔ not "a
+        plain `[.!?]` again", which an earlier cut of this paragraph said and which would split
+        inside `Inc.` / `2.0` and re-open the abbreviation fabrication this PR exists to close.
+        The no-space OCR spelling still ends the statement because `.The` is followed by a capital.
+        ⛔ The lowercase sentence start (`. the team is growing`) is NOT split, and is a stated
+        fail-closed residual: that ceiling is not read.
 
-        ⛔ MUTANT: restore `[.!?](?=\s|$)` and this row goes silent.
+        ⛔ MUTANT: restore a plain `[.!?]` split and the `Inc.` rows of
+        `test_an_abbreviation_does_not_cut_the_predicate_away` mint; restore `[.!?](?=\s|$)` and
+        these two rows go silent. Lowercase starts are not pinned — that is the residual above.
         """
         demand = "Thirty-five people need access to the Acme licence."
         for tail in ("as the ceiling.The team is growing.", "as the ceiling. The team is growing."):
             ceiling = f"The Acme licence has 30 seats reserved {tail}"
             assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
                 f"a missing space after the stop silenced a real ceiling: {ceiling!r}")
+
+    def test_an_abbreviation_with_an_uppercase_continuation_still_carries_its_value(self) -> None:
+        """⛔ `Art. VI` IS NOT A SENTENCE (#15045 review, P1).
+
+        `_SENTENCE_END` ends a statement at a stop followed by whitespace and a CAPITAL, so
+        `Art. VI`, `Sched. A` and `J. Smith` DO split — and the value leg, which ran on the split
+        tail, then never saw the digit: `… as the ceiling in Art. VI, which sets it at 20.` wrote
+        `12 > 8` on a sentence stating the ceiling is 20, and is silent on base `de39a8bba55`. The
+        earlier pins all had a lowercase or digit continuation (`Acme Inc. at`, `Ltd. does`,
+        `Sched. 2`), so the uppercase continuation was the one spelling with no row.
+
+        The VALUE leg therefore reads the UNSLIT remainder (`rest`), which is what its own comment
+        already claimed; only the PREDICATE leg reads the sentence.
+
+        ⛔ MUTANT: point the value leg back at `tail` and these three mint.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for tail in (
+            "in Art. VI, which sets it at 20.",
+            "per Sched. A, which states 20 seats.",
+            "agreed by J. Smith, who set it at 20.",
+        ):
+            row = f"The Acme licence has 8 seats reserved as the ceiling {tail}"
+            assert check_pair(row, demand, constraints=[self.CAP20]) is None, (
+                f"an uppercase abbreviation split the value away: {row!r}")
+
+    def test_an_as_postmodifier_still_states_the_ceiling(self) -> None:
+        """⛔ `, as amended` IS THE COMMONEST QUALIFIER IN LICENSING PROSE (#15045 review, P1).
+
+        `_CEILING_POSTMODIFIER` listed the prepositions a ceiling's postmodifier uses and did not
+        list `as`, so `, as amended` / `, as varied` / `, as agreed between the parties` were
+        REFUSED — a real ceiling base read (`8/8` measured `base=FIRES / head=silent`). A silent
+        recall loss is the direction this file calls worse than a fabrication, because
+        `held_pairs` then vetoes the extraction arm's own NAND and the conflict is recorded
+        NOWHERE.
+
+        ⚠️ The rows stay within the extent bound; `as defined in the order form` is six tokens and
+        is therefore refused by `_CEILING_TAIL_MAX_TOKENS` — the documented fail-closed residual,
+        not a second defect. Seven of the eight measured spellings read; that one does not.
+
+        ⛔ MUTANT: drop `as` from `_CEILING_POSTMODIFIER` and all seven rows below go silent.
+        """
+        demand = "Thirty-five people need access to the Acme licence."
+        for ceiling in (
+            "The Acme licence has 30 seats reserved as the ceiling, as amended.",
+            "The Acme licence has 30 seats reserved as the ceiling, as varied.",
+            "The Acme licence has 30 seats reserved as the ceiling, as adjusted annually.",
+            "The Acme licence has 30 seats reserved as the ceiling, as agreed between the parties.",
+            "The Acme licence has 30 seats reserved as the ceiling, as specified by the vendor.",
+            "The Acme licence has 30 seats reserved as the ceiling, as described above.",
+            "The Acme licence has 30 seats reserved as the ceiling, as extended.",
+        ):
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
+                f"an `as` postmodifier was refused, so a real 35 > 30 is recorded nowhere: "
+                f"{ceiling!r}")
 
     def test_an_adjectival_postmodifier_still_states_the_ceiling(self) -> None:
         demand = "Thirty-five people need access to the Acme licence."
