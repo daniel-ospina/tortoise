@@ -1181,8 +1181,9 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
             # because the next pass reads the marker off the PRIOR RECORD, the hold could
             # not fire a second time. The raise's red therefore survived exactly two
             # passes: enough for the one-following-pass row to look green, not enough for
-            # the bounded (6 h) hold the docs describe. Measured at the arm:
-            # `[False, False, True, True]` over four quiet passes, against the
+            # the bounded (6 h) hold the docs describe. Measured at the arm plus three
+            # quiet passes: `[False, False, True, True]` (four quiet passes ALONE give
+            # `[False, True, True, True]` — the axis matters), against the
             # `entry_failed` control's `[False, False, False, False]`. Carrying it here
             # makes a held record a faithful copy of the class it holds.
             payload["spool_raised"] = bool(payload["spool_raised"]
