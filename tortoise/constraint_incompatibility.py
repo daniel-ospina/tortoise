@@ -168,7 +168,24 @@ _FLOOR_TRAILING = re.compile(
 #: of those — measured, *"at the very outset of the year"* silently removed a certain
 #: 130 %.
 _TRUNCATED_VERY = re.compile(r"at\s+the\s+very\s*$", re.IGNORECASE)
-_CAP_CONTINUATION = re.compile(r"(?:most|outside)\b", re.IGNORECASE)
+#: ⛔ ONE TABLE FOR THE INTENSIFIED CAP (#14978 review round 35, P1). `at the very <head>`
+#: is ONE construction with TWO positions, and it had two hand-written sources — the fronted
+#: literal (`most|maximum`) and `_CAP_CONTINUATION` (`most|outside`) — so the positions
+#: disagreed member by member. MEASURED at `4570f6112d8c`:
+#:   *"Marketing takes 60% of the budget at the very maximum."* + *"Sales takes 70% …"*
+#:   → `60% + 70% = 130% of one budget` (a NAND on a satisfiable pair), while
+#:   *"At the very maximum, marketing takes 60% …"* + the same → silence;
+#: and `top end`, `upper end`, `high end`, `ceiling` minted in BOTH positions. Two caps are
+#: compatible, so every one of those is a fabricated contradiction that moves EP.
+#: Both patterns are now DERIVED from this tuple, so a member cannot exist in one position
+#: and not the other. ⛔ FLOOR heads (`least`, `minimum`) and non-bound nouns (`outset`,
+#: `start`, `beginning`) are deliberately ABSENT: they must leave the quantity alone.
+_VERY_CAP_HEADS = (
+    r"most", r"maximum", r"max\.?", r"outside",
+    r"top\s+end", r"upper\s+end", r"high\s+end", r"ceiling",
+)
+_VERY_CAP = "|".join(_VERY_CAP_HEADS)
+_CAP_CONTINUATION = re.compile(rf"(?:{_VERY_CAP})\b", re.IGNORECASE)
 
 
 def _possibility_frame(text: str) -> bool:
@@ -1294,7 +1311,7 @@ _APPROX_ANY = "|".join(_APPROX_PHRASES)
 #: gain one (`Up to, …` — prefixing it produced `at up to`, which matched neither).
 _FRONTED_MEMBERS = tuple(rf"(?:{p}|at\s+(?:{p}))" for p in _BOUND_PHRASES)
 _FRONTED_BOUND = re.compile(
-    rf"\s*(?:at\s+the\s+very\s+(?:most|maximum)|{'|'.join(_FRONTED_MEMBERS)}"
+    rf"\s*(?:at\s+the\s+very\s+(?:{_VERY_CAP})|{'|'.join(_FRONTED_MEMBERS)}"
     rf"|{_APPROX_ANY})\s*,",
     re.IGNORECASE)
 
@@ -1411,9 +1428,14 @@ def _imprecise(text: str, match: re.Match[str]) -> bool:
     if _FLOOR_TRAILING.search(tail):
         return False
     if _TRUNCATED_VERY.search(match.group(0)):
-        # A cap only when the next word is `most` (or the sentence ends there); every
-        # other continuation is not a bound on THIS number.
-        return bool(_CAP_CONTINUATION.match(tail)) or not tail.strip()
+        # A cap only when the next word is a CAP head (see `_VERY_CAP_HEADS`) or the
+        # sentence ends there; every other continuation is not a bound on THIS number.
+        # ⛔ THE SENTENCE-END ARM WAS UNREACHABLE (#14978 review round 35, P3): the tail
+        # always retains the sentence's terminating punctuation, so `tail.strip()` was
+        # never empty and *"… 60% of the budget at the very."* fell through to the cap-head
+        # test as `"."`, failed it, and was summed as an exact draw. Stripping the
+        # punctuation is what makes the arm mean what this comment says.
+        return bool(_CAP_CONTINUATION.match(tail)) or not tail.strip(" \t,;:.!?\"'")
     # ⛔ THE TRAILING TABLE MUST ALSO RUN INSIDE THE MATCH (#14978 review round 18,
     # finding 1). Only `_is_cap_window` was consulted there, and it holds
     # `_BOUND_WORD`/`_BOUND_SYMBOL` — none of `_BOUND_TRAILING`'s `or so` / `or less` /
