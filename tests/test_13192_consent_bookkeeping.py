@@ -545,7 +545,94 @@ _SUBSTRATE_CALL_RE = re.compile(r"""auto-file-issue\.sh\s+([^\s;|&<>()]+)""")
 #: prints `resolve`). Dropping the `$` and keeping the quote lets the single strip below do
 #: the work. A bare `$v` is a VARIABLE and is untouched here — it stays the declared
 #: dataflow residual.
+#: ⛔ AND THE ESCAPES INSIDE `$'…'` ARE DECODED, not merely unwrapped (#15023 review cycle
+#: 10, P2 — MEASURED). `$'resolve'` contains no escape and was always caught; the ESCAPE
+#: spellings were not, so this paragraph's "`$'resolve'` IS caught" claim was true only of
+#: the escape-free member of its own class. `_ANSI_C_QUOTE_RE` + `_decode_ansi_c` decode
+#: the value before the strip, so `$'\x72esolve'`, `$'\162esolve'` and `re$'\x73olve'` are
+#: now the single word `resolve` and RED — MEASURED, row-graded.
 _DOLLAR_QUOTE_RE = re.compile(r"""\$(["'])""")
+#: ⛔ `$'…'` IS ANSI-C QUOTING — bash DECODES its escapes, so `$'\x72esolve'` and
+#: `$'\162esolve'` are the single word `resolve` (#15023 review cycle 10, P2 — MEASURED,
+#: six spellings, all live false PASSes). Dropping only the `$` left `\x72esolve` after the
+#: quote/escape strip, which matches nothing: a red-arm resolve read GREEN while bash handed
+#: the substrate `resolve` (`$'\x72esolve'` → `STUB GOT: resolve --title x`).
+#:
+#: This is the half of the escape class that is a property of the WORD SPELLING alone — it
+#: needs no knowledge of which command consumes the word — so it is DECODED rather than
+#: declared. The other half (an escape in a `printf` FORMAT, in a `printf %b` operand, or in
+#: an `echo -e` operand) depends on the CONSUMING command's own option/format state and stays
+#: declared, with its measured shapes, in `_expand_bindings`' residual list.
+#:
+#: The escape table is bash's (`bash(1)`, "ANSI-C Quoting"): \a \b \e \E \f \n \r \t \v
+#: \\ \' \" \?, octal `\nnn` (up to 3 digits), `\xHH`, `\uHHHH`, `\UHHHHHHHH` and `\cx`. An
+#: escape bash does not define is kept VERBATIM (bash passes `\q` through as `\q`), so an
+#: unknown escape can neither invent a match nor lose one.
+_ANSI_C_ESCAPES = {
+    "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n",
+    "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?",
+}
+_ANSI_C_QUOTE_RE = re.compile(r"\$'((?:[^'\\]|\\.)*)'")
+
+
+def _decode_ansi_c(text: str) -> str:
+    """The value bash's ANSI-C quoting (`$'…'`) gives ``text``, decoded.
+
+    Only the escapes bash defines are translated; anything else keeps its backslash, which
+    is what bash does (`$'\\q'` is `\\q`). Over-decoding could only ever produce a FALSE
+    BLOCK (the tolerated direction), but it would also make the word differ from what bash
+    passes, so the table is bash's own rather than a permissive `\\(.)` collapse.
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch != "\\" or i + 1 >= len(text):
+            out.append(ch)
+            i += 1
+            continue
+        nxt = text[i + 1]
+        if nxt in _ANSI_C_ESCAPES:
+            out.append(_ANSI_C_ESCAPES[nxt])
+            i += 2
+            continue
+        if nxt == "x" or nxt == "u" or nxt == "U":
+            width = {"x": 2, "u": 4, "U": 8}[nxt]
+            m = re.match(rf"[0-9A-Fa-f]{{1,{width}}}", text[i + 2:])
+            if m:
+                out.append(chr(int(m.group(0), 16)))
+                i += 2 + len(m.group(0))
+                continue
+        elif nxt in "01234567":
+            m = re.match(r"[0-7]{1,3}", text[i + 1:])
+            if m:
+                out.append(chr(int(m.group(0), 8)))
+                i += 1 + len(m.group(0))
+                continue
+        elif nxt == "c" and i + 2 < len(text):
+            out.append(chr(ord(text[i + 2].upper()) ^ 0x40))
+            i += 3
+            continue
+        out.append(ch)
+        out.append(nxt)
+        i += 2
+    return "".join(out)
+
+
+def _flatten(text: str) -> str:
+    """The line with ANSI-C escapes DECODED, `$`-quotes unwrapped and quotes/escapes gone.
+
+    ⛔ ONE SEAM, FOUR CALL SITES (#15023 review cycle 10, P2 — MEASURED). The
+    `$'…'`-decode-then-strip sequence was hand-copied at each site, so a site that needed
+    it could be missed — which is how `$'\x72esolve'` read GREEN while bash passed
+    `resolve`. The pre-fix probes that model an OLDER reading (the crafted-row guard) keep
+    their own sequence on purpose: they must read like the reader they describe, not like
+    this one.
+    """
+    return _QUOTES_AND_ESCAPES_RE.sub(
+        "", _DOLLAR_QUOTE_RE.sub(
+            r"\1", _ANSI_C_QUOTE_RE.sub(
+                lambda m: _decode_ansi_c(m.group(1)), text)))
 _QUOTES_AND_ESCAPES_RE = re.compile(r"""["'\\]""")
 # ⛔ `resolve_ledger` IS MATCHED AS A CALL, NOT A MENTION (#15022 review cycle 12, P3).
 # A bare substring red `echo "resolve_ledger: no ledger on a red reading"` — a prose
@@ -1105,8 +1192,7 @@ def _collect_bindings(norm: str, env: dict[str, str]) -> None:
             # `test_the_red_arm_scan_is_graded_on_crafted_inputs`. Interior spaces are
             # KEPT (`v=" resolve"`), because bash's word splitting turns them into a
             # separate word the substrate still reads as `$1`.
-            _flat_value = _QUOTES_AND_ESCAPES_RE.sub(
-                "", _DOLLAR_QUOTE_RE.sub(r"\1", value))
+            _flat_value = _flatten(value)
             # ⛔ RESOLVE AGAINST WHAT IS ALREADY KNOWN, AT STORE TIME (#15023 review
             # cycle 2, P2 — MEASURED). Storing the value RAW left two live holes:
             #
@@ -1154,6 +1240,24 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
     so none of them is a guess): `read -r v <<< resolve`, `printf -v v resolve`, arrays and
     `${a[0]}`, `set -- resolve` with `"$1"`, a `for v in resolve` loop variable, and a verb
     that arrives from the workflow's ambient `env:` rather than from a binding in the step.
+    ⛔ AND AN ESCAPE DECODED BY THE CONSUMING COMMAND (#15023 review cycle 10, P2 —
+    MEASURED, three spellings). `$'…'`-quoted escapes ARE decoded by `_decode_ansi_c`,
+    because that is a property of the WORD SPELLING alone; an escape that only the
+    CONSUMER decodes is not, because it depends on that command's own option and format
+    state. All three read GREEN while bash hands the substrate `resolve` (ground truth: a
+    recording stub substituted for the substrate, run under `bash -ec`):
+
+        $(printf 'resolve\n')      -> STUB GOT: resolve   ·  GREEN: printf decodes its FORMAT
+        $(printf '%b' 'resolve\n') -> STUB GOT: resolve   ·  GREEN: `%b` decodes the operand
+        $(echo -e 'resolve\n')     -> STUB GOT: resolve   ·  GREEN: `-e` decodes the operand
+
+    Why declared rather than decoded: `echo` decodes ONLY under `-e` (and `-E` turns it
+    back off), `printf` decodes its FORMAT and `%b` operands but NOT `%s` operands, and a
+    permissive `\\(.)` collapse would therefore fabricate words bash never emits. Decoding
+    these needs per-command option state threaded into `_emitted_word` — the same
+    grammar knowledge this lexical reader declares out of scope elsewhere — and the only
+    spellings that exploit it are deliberately constructed, since a plain `printf resolve`
+    and a plain `echo resolve` are already RED.
     ⛔ AND PARAMETER-EXPANSION MODIFIERS (#15023 review cycle 4, P3 — MEASURED): `${v%pat}`,
     `${v:off:len}`, `${!name}` and the case modifiers (`${V,,}`, `${V^^}`) are matched by
     NEITHER `_VAR_REF_RE` nor `_PARAM_DEFAULT_RE`, so the whole expansion stays a literal
@@ -1379,8 +1483,7 @@ def _is_ledger_resolve(norm: str, env: dict[str, str] | None = None) -> bool:
     # FALSE BLOCK on a word bash really emits as `res)olve`. Folding here, where the quotes
     # are still visible, gets both the span and the emitted word right. The fold inside
     # `_expand_bindings` is still needed for a substitution that arrives through a binding.
-    flat = _QUOTES_AND_ESCAPES_RE.sub(
-        "", _DOLLAR_QUOTE_RE.sub(r"\1", _fold_substitutions(norm, env)))
+    flat = _flatten(_fold_substitutions(norm, env))
     # ⛔ THE VARIABLE AND TRIVIAL-SUBSTITUTION CLASSES ARE RESOLVED HERE, NOT DECLARED AWAY
     # (#15023). `"$v"` flattens to `$v` above and read GREEN even with `v=resolve` bound one
     # line up (MEASURED: 40 passed on `origin/main`, 52 on this branch's library-route cut,
@@ -5222,6 +5325,15 @@ class TestARedReadingStillFailsLoudly:
             'bash .github/scripts/auto-file-issue.sh $(echo "$e_probe" resolve) --title x',
             'fl_probe=--\n'
             'bash .github/scripts/auto-file-issue.sh $(printf "$fl_probe" %s resolve) --title x',
+            # ⛔ `$'…'` IS ANSI-C QUOTING, SO ITS ESCAPES ARE THE WORD (#15023 review
+            # cycle 10, P2 — MEASURED). `$'resolve'` was always caught; the ESCAPE
+            # spellings were not, and read GREEN while bash handed the substrate `resolve`
+            # (`STUB GOT: resolve --title x`). The pre-fix model in this test does not
+            # decode them, which is what makes these rows grade the decoder rather than a
+            # literal in the text.
+            "bash .github/scripts/auto-file-issue.sh $'\\x72esolve' --title x",
+            "bash .github/scripts/auto-file-issue.sh $'\\162esolve' --title x",
+            "bash .github/scripts/auto-file-issue.sh re$'\\x73olve' --title x",
         ):
             _, v_outside = _ledger_resolve_scan(script + "\n" + var_mutant + "\n")
             assert v_outside, (
