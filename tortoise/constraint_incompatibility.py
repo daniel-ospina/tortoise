@@ -811,10 +811,12 @@ _CEILING_CARRIES_A_VALUE = re.compile(
     # ⛔ …and NOT a bare `a|an` arm (that was the P2 over-refusal this cannot repeat): `for a new
     # team` has no `at`/`to`, so a stated ceiling of 8 is still read.
     r"|\b(?:at|to)\s+(?:a|an)\b"
-    # …and the COPULAR spelling of the same determiner (#15045 re-review, P2): `The contract's
-    # total is a gross.` states 144 through the number noun, and the `at|to` arm above requires
-    # a preposition. `gross`/`brace`/`century` are the quantity nouns the list above omits.
-    r"|\b(?:is|was|were|are|be|becomes?)\s+a\s+(?:gross|brace|century|hundred|thousand|dozen|score)\b"
+    # ⛔ THE COPULAR ARM IS GONE ON PURPOSE (#15045 review, P2). It existed because the `a|an`
+    # arm listed only some number nouns and the `at|to` arm required a preposition, so a copula
+    # spelling (`The contract's total is a gross.`) needed its own branch. The `a|an` arm now
+    # carries `gross`/`brace`/`century` too, so it matches after a copula by itself and the
+    # branch was DEAD — deleting it left the suite green, which is what a dead branch looks like.
+    # One rule, one place: an article plus a number noun states a value whatever verb precedes it.
     # …or a roman numeral (`at XX seats`). ⛔ CASE-SENSITIVE (#15045 review, P2): read
     # case-insensitively, `[IVXLC]{1,6}` matches ordinary words — `civil` is `cIVIL` over
     # that set — so `as the ceiling agreed for civil works` refused a stated ceiling.
@@ -1050,7 +1052,15 @@ _CEILING_NONVALUE_NUMERAL = re.compile(
     # location.
     r"(?=\s*$|\s*[.,;:)]|\s+(?:of|in|at|for|to|on|per|and|or|as|which|that|is|was)\b)"
     # a DATE, either spelling: `1 March`, `12 Jan.`, `1/3/2025`, `2025-03-01`.
-    r"|\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b\.?"
+    # ⛔ THE MONTH MUST BE A MONTH (#15045 review, P1). `[a-z]*` after the three-letter stem
+    # matched ANY word starting with a month abbreviation, so `20 separate seats` (`sep`+`arate`),
+    # `20 marked units` (`mar`+`ked`), `20 juniors` and `20 decimal` were all DELETED as dates —
+    # the numeral was stripped before the value test and the smaller figure became the ceiling.
+    # Each of those is a real quantity, and the row minted `12 > 8` where the previous head was
+    # silent. The alternation is the month NAMES with a word boundary, not their first three
+    # letters with a wildcard.
+    r"|\b\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?"
+    r"|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?"
     r"|\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b"
     r"|\b\d{4}-\d{2}-\d{2}\b",
     re.IGNORECASE)
@@ -1230,13 +1240,26 @@ def _ceiling_marker_governs(after: str) -> bool:
         #
         #     "… as the ceiling, amounts vary. The vendor states 20."   -> minted `12 > 8`
         #
-        # ⛔ MEASURED: that row is SILENT at the previous head `733bfb3550aa` and at base
-        # `de39a8bba55` (both refuse the marker), so the comma/semicolon/colon/bracket spellings
-        # were a NEW fabricated conflict, not the pre-existing sentence-boundary gap the first
-        # version of this comment claimed. The continuation is now read and refused on the same
-        # terms as `later`.
-        if continuation and _CEILING_CARRIES_A_VALUE.search(
-                _CEILING_NONVALUE_NUMERAL.sub(" ", continuation)):
+        # ⛔ MEASURED, AND THE BASE COLUMN IS THE OPPOSITE OF WHAT AN EARLIER VERSION SAID: that
+        # row is SILENT at the previous head `733bfb3550aa` but base `de39a8bba55` FIRES it, so
+        # the comma/semicolon/colon/bracket spellings were a NEW fabricated conflict relative to
+        # the head this PR starts from. (Two successive versions of this block carried a wrong
+        # base-behaviour claim; both are replaced by this measurement rather than reworded a
+        # third time.) The remainder after the marker is now read and refused.
+        # ⛔ AND IT READS EVERY REMAINING STATEMENT, NOT ONE (#15045 review, P1). Checking a
+        # single `continuation` only moved the hole one statement out: with TWO intervening
+        # statements the value was still invisible and the shortcut granted —
+        #
+        #     "… as the ceiling, amounts vary. Delivery is monthly. The contract sets the cap at 20."
+        #     -> minted `12 > 8`; previous head `733bfb3550aa` was SILENT
+        #
+        # The rule the shortcut needs is "nothing after this marker states a value", and that is
+        # the whole remainder, not the next sentence. ⚠️ Fail-closed by construction: a document
+        # that states a ceiling value ANYWHERE after the marker now refuses the exemption and the
+        # conflict goes unrecorded rather than mis-recorded — this module's stated preference.
+        remainder = rest[len(wide):]
+        if remainder and _CEILING_CARRIES_A_VALUE.search(
+                _CEILING_NONVALUE_NUMERAL.sub(" ", remainder)):
             return False
         return True
     if not tail.replace(")", "").replace(",", "").replace(";", "").replace(":", "").strip():

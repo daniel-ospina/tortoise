@@ -6225,6 +6225,10 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         # spelling, so the row pins INTERNAL CONSISTENCY, not recall.
         "The Acme licence has 8 seats reserved as the ceiling per clause 12.",
         "The Acme licence has 8 seats reserved as the ceiling dated 1 March.",
+        # ⛔ A REAL MONTH AFTER A DAY IS STILL A DATE (#15045 review, P1) — the mutant for the
+        # month-name fix, so narrowing the arm cannot silently make every date a value again.
+        "The Acme licence has 8 seats reserved as the ceiling, dated 20 May.",
+        "The Acme licence has 8 seats reserved as the ceiling, dated 3 June.",
     )
 
     #: ⛔ THE OTHER SIDE OF THE SAME RULE, and it is a RESIDUAL rather than a fix (#15045
@@ -6294,6 +6298,18 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         "The Acme licence has 8 seats reserved as the ceiling, and the vendor states a brace of seats.",
         "The Acme licence has 8 seats reserved as the ceiling, and the vendor states a century of seats.",
         "The Acme licence has 8 seats reserved as the ceiling, and the vendor states 144 seats.",
+        # ⛔ THE VALUE IS IN THE THIRD STATEMENT (#15045 review, P1). Reading ONE following
+        # sentence only moved the hole one statement out: the shortcut granted and minted
+        # `12 > 8` on text whose cap is stated two statements later.
+        "The Acme licence has 8 seats reserved as the ceiling, amounts vary. Delivery is monthly."
+        " The contract sets the cap at 20.",
+        # ⛔ A MONTH ABBREVIATION IS NOT A WORD STEM (#15045 review, P1). The date arm's
+        # `[a-z]*` matched ANY word starting with `sep`/`mar`/`dec`/`jun`, so these quantities
+        # were deleted as dates before the value test saw them:
+        "The Acme licence has 8 seats reserved as the ceiling, the vendor states 20 separate seats.",
+        "The Acme licence has 8 seats reserved as the ceiling, the vendor states 20 marked units.",
+        "The Acme licence has 8 seats reserved as the ceiling, the vendor states 20 juniors.",
+        "The Acme licence has 8 seats reserved as the ceiling, the vendor states 20 decimal units.",
     )
 
     def test_a_value_in_the_next_sentence_or_a_word_form_still_refuses(self) -> None:
