@@ -19515,24 +19515,6 @@ def _reach_graded_here(stack: list[_ReachBlock]) -> bool:
     return top.all_statements or not top.consumed_first
 
 
-def _reach_constant_true(tokens: list[str]) -> bool:
-    """True for the conditions bash cannot make false: `true` and `:`.
-
-    A `then` body whose whole condition is one of these runs unconditionally, so
-    `if true; then exit 0; fi` kills the step and must red the pin. Every other
-    condition is UNKNOWN to a token walk (it is not a shell), and grading an
-    unknown one is the false-RED direction — a legitimate fail-closed arm
-    (`if [ -z "$X" ]; then exit 1; fi`) sits exactly there. `if ! true` is NOT
-    constant-true (it can never run), so the `!` is kept in the token list.
-
-    Kept for the `do` header's constant check; a `then` arm uses
-    `_reach_operand_constant`, which answers the same question for a condition
-    written through a wrapper (`if (( 1 ))`, `if ! false`) — those ran their arm
-    on every deploy while this exact-string test reported them conditional.
-    """
-    return tokens in (["true"], [":"])
-
-
 def _reach_operand_constant(tokens: list[str]) -> bool | None:
     """The FIXED outcome of this short-circuit operand: True, False, or None.
 
@@ -19678,9 +19660,16 @@ def _reach_statement_disarms(tokens: list[str]) -> bool:
     rest of that body — including the anchor, which lives INSIDE the loop —
     unreachable on every iteration. Measured before it was graded: `continue` as
     the poll loop body's first statement left both pins GREEN while the deploy
-    polled nothing (driven class RED, end to end `3 failed, 276 passed`). At
-    depth 0 it is not valid bash at all (`continue: only meaningful in a loop`)
-    and under the step's `set -e` that aborts, so grading it there is right too.
+    polled nothing (driven class RED, end to end `3 failed, 276 passed`).
+    ⛔ At depth 0 it is not valid bash at all (`continue: only meaningful in a
+    loop`), and bash prints that error, returns 0 and RUNS the next line —
+    measured: `bash -ec 'continue; echo AFTER'` prints AFTER and exits 0, so the
+    step's `set -e` does NOT abort it. Grading a depth-0 `continue` is therefore
+    a declared OVER-catch, not a correctness claim (the earlier wording said
+    `set -e` aborts it, and that was FALSE): it is accepted deliberately because
+    a step carrying one is already broken shell, and both `continue` and `break`
+    are graded by one WORD test with no depth check — pinned in
+    `test_a_base_level_early_exit_is_still_graded` so the residual cannot drift.
 
     A command PREFIX is looked past, because it runs what it prefixes:
     `time exit 0`, `command exit 0`, `builtin exit 0`, `exec exit 0`, the
@@ -20337,6 +20326,13 @@ class TestGatedStepsAreReachable:
             (1, "true; exit 0")]
         assert self._reach_disarms("MAX_ATTEMPTS=3\n{ exit 0; }") == [
             (1, "{ exit 0; }")]
+        # A DEPTH-ZERO `continue` is graded by the same WORD test — a declared
+        # OVER-catch, never a claim that it ends the step: measured,
+        # `bash -ec 'continue; echo AFTER'` prints the "only meaningful in a
+        # loop" error, returns 0 and RUNS the next line, so `set -e` does not
+        # abort it. Pinned here because the docstring names it as a residual; a
+        # depth-aware rule is the deliberate change that would move this row.
+        assert self._reach_disarms("MAX_ATTEMPTS=3\ncontinue") == [(1, "continue")]
         # A command PREFIX still runs the exit it prefixes, option included.
         assert self._reach_disarms("MAX_ATTEMPTS=3\ntime -p exit 0") == [
             (1, "time -p exit 0")]
