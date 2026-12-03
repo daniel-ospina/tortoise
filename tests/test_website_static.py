@@ -19573,7 +19573,20 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     # (measured at PR #15044's review). See `_status_read_span` for the correct
     # spellings the token this replaced refused.
     _STATUS_READ = re.compile(
-        r'(?m)^(?P<indent>[ \t]*)(?P<name>[A-Za-z_][A-Za-z0-9_]*)='
+        r'(?m)^(?P<indent>[ \t]*)'
+        # The assignment may carry a shell DECLARATION WORD — `export`, `readonly`
+        # or `declare` (with or without flags) all bind the same variable to the
+        # same value, and a body that spells one of them drives the step exactly
+        # as the bare spelling does. Without this the anchor sees no assignment at
+        # all and refuses with a message saying the URL "is not a whole argument
+        # on any of them" — a claim about the workflow that is UNTRUE (measured at
+        # PR #15044's review: `export TARGET_CODE=$(curl … "$CANONICAL_PRODUCT_URL"
+        # || true)` drives the step GREEN under `_run_step` and was refused by this
+        # opener). `local` is deliberately NOT admitted: a `run:` body is not a
+        # function, so `local` there aborts the step — it is refused later, by the
+        # EXECUTED guard check, with a message that is true.
+        r'(?:(?:export|readonly)[ \t]+|declare(?:[ \t]+-[A-Za-z]+)*[ \t]+)?'
+        r'(?P<name>[A-Za-z_][A-Za-z0-9_]*)='
         r'(?P<quote>"?)(?P<open>\$\()[ \t\n]*curl(?=[ \t\n\\])')
 
     def _status_read_span(self, body: str) -> tuple[str, str, str]:
@@ -20157,6 +20170,12 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "continued": (body.replace(old, continued_line), continued_line),
             "url-as-literal": (body.replace(old, literal_line), literal_line),
             "no-op-guard": (body.replace(old, noop_line), noop_line),
+            # a DECLARATION WORD in front of the assignment: same variable, same
+            # value, same read — the anchor must see through it
+            "exported": (body.replace(old, f"{indent}export {name}={args}"),
+                         f"{indent}export {name}={args}"),
+            "declared": (body.replace(old, f"{indent}declare -g {name}={args}"),
+                         f"{indent}declare -g {name}={args}"),
         }
         for label, (variant_body, expected) in cases.items():
             assert expected != old, f"the {label} variant changed nothing — fix the test"
