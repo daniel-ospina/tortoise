@@ -5693,7 +5693,43 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         "The Acme licence has 8 seats reserved, and the hardware is booked as the ceiling on headcount.",
         "The Acme licence has 8 seats reserved by the vendor as the ceiling on headcount.",
         "The Acme licence has 8 seats reserved by the vendor as the ceiling agreed in the contract.",
+        # ⛔ …AND NEITHER A CHARACTER WINDOW NOR AN ABBREVIATION MAY CUT THE STATEMENT OFF
+        # (#15045 review, P1). Each of these three wrote `12 > 8` at `eb1ed69f571` and is
+        # SILENT on base `de39a8bba55`, so they are regressions of the same class:
+        #   - the first states `250 seats` ~150 characters into the marker's OWN sentence —
+        #     past the 120-char value window and the caller's 160-char slice, so the value test
+        #     and the predicate test both read "nothing there" and the 8 became the capacity;
+        #   - `Ltd.` / `Inc.` are abbreviation periods, and splitting on them ended the segment
+        #     the predicate test reads BEFORE the finite verb that says the ceiling does not
+        #     apply, so the one guard that exists to refuse that case never saw it.
+        "The Acme licence has 8 seats reserved as the ceiling agreed in the master services agreement for the northern region and the southern region and the eastern region, and the vendor's schedule states 250 seats.",
+        "The Acme licence has 8 seats reserved as the ceiling agreed by Acme Ltd. does not apply to the pool.",
+        "The Acme licence has 8 seats reserved as the ceiling agreed by Acme Inc., which the vendor withdrew.",
     )
+
+    def test_the_value_arms_do_not_fire_on_an_article_or_a_roman_looking_word(self) -> None:
+        """⛔ A VALUE ARM MUST MATCH A VALUE (#15045 review, P2).
+
+        `_CEILING_CARRIES_A_VALUE` had a bare `a|an` alternative and a case-INSENSITIVE
+        `[IVXLC]{1,6}` alternative, so ordinary English matched both: the indefinite article in
+        `for a new team` read as a stated value, and `civil` is `cIVIL` over that set. A stated
+        ceiling of 8 was then refused and the real `12 > 8` was recorded NOWHERE — the recall
+        class this whole guard exists to admit, lost to its own value arms.
+
+        ⛔ MUTANT: put the bare `a|an` alternative back into `_CEILING_CARRIES_A_VALUE`, or drop
+        the `(?-i:…)` scope from its roman arm; rows 1 and 3 abstain again while rows 2 and 4
+        keep firing, so this test is the only thing that separates the two arms.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for ceiling in (
+            "The Acme licence has 8 seats reserved as the cap on headcount for a new team.",
+            "The Acme licence has 8 seats reserved as the cap on headcount for our team.",
+            "The Acme licence has 8 seats reserved as the ceiling agreed for civil works.",
+            "The Acme licence has 8 seats reserved as the ceiling agreed for building works.",
+        ):
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is not None, (
+                f"a stated ceiling of 8 was refused because a value arm matched a word that is "
+                f"not a value, so a real 12 > 8 is recorded nowhere: {ceiling!r}")
 
     def test_a_marker_that_names_its_own_value_never_promotes_the_figure(self) -> None:
         """⛔ A POSTMODIFIER OF A FIGURE DOES NOT STATE ITS OWN NUMBER.
@@ -5724,16 +5760,24 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
             assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
                 f"the marker names its own value, so the figure is an ALLOCATION: {ceiling!r}")
 
-    def test_a_foreign_marker_outside_the_window_never_grants(self) -> None:
-        """⛔ THE WINDOW IS 160 AND MUST NOT GROW (#15045 re-review, P2).
+    def test_a_foreign_marker_a_clause_away_never_grants(self) -> None:
+        """⛔ ATTACHMENT IS NOT DISTANCE — the marker must be the GRANT'S COMPLEMENT (#15045).
 
-        Widening it to 256 to catch a marker behind a longer postmodifier admitted a marker that
-        is NOT a postmodifier of this figure at all: another subject's clause introduces it, 150-199
-        characters away, and it granted the exemption — fabricating `12 > 8` where the 160 window
-        abstained. A marker farther than 160 characters is not modifying this figure; a real
-        ceiling cut off by the bound is the cheaper error.
+        This test was written against a 160-character call-site window, and the window is GONE:
+        `_CEILING_MARKER_ADJACENT` now requires the marker to follow the grant with nothing but
+        whitespace and commas between, so these rows are refused STRUCTURALLY — a marker behind
+        a whole clause is not a postmodifier of this figure however close it sits. The rows are
+        kept because they are the class, but ⛔ the mutant they name has moved with the guard:
+        **delete the `_CEILING_MARKER_ADJACENT.fullmatch(...)` arm** and they mint again.
 
-        ⛔ MUTANT: change the call site to `after[:256]`.
+        (The distance trade is also why the window is gone: a 256 window admitted a foreign
+        marker that happened to fit inside it, AND a 160 window cut the VALUE off a real ceiling
+        stated late in its own sentence, which fabricated `12 > 8` in the other direction — see
+        `NOT_GOVERNING`'s last three rows. Distance was never the discriminator, so it could not
+        be tuned.)
+
+        ⛔ The rows still land in the 161-200 band and are measured there, because that is where
+        a window-based guard and this one disagree most visibly.
         """
         # ⛔ THE ROW HAS TO LAND IN THE 161-200 BAND AND BE MEASURED THERE, which is where the
         # two windows disagree (#15045 re-review): at <=160 BOTH grant (pre-existing, and 145 is

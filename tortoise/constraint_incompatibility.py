@@ -633,16 +633,29 @@ _CEILING_POSTMODIFIER = re.compile(
 #: refused. A lost conflict, never a wrong one.
 _CEILING_CARRIES_A_VALUE = re.compile(
     r"\d"
-    # a quantity determiner or a number noun: `a hundred`, `half`, `a dozen`, `a score`
-    r"|\b(?:a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|dozen|score"
+    # a quantity determiner or a number noun: `a hundred`, `half`, `a dozen`, `a score`.
+    # ⛔ `a`/`an` ONLY as the ARTICLE OF A NUMBER NOUN (#15045 review, P2). A bare `a|an`
+    # arm matched the indefinite article ANYWHERE in the statement, so `as the cap on
+    # headcount for a new team` read "a" as a stated value and refused a real ceiling —
+    # an abstention on exactly the recall class this guard exists to admit.
+    r"|\b(?:a|an)\s+(?:hundred|thousand|million|dozen|score|half|quarter|third)\b"
+    r"|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|dozen|score"
     r"|hundred|thousand|million|half|quarter|third)\b"
-    # …or a roman numeral (`at XX seats`)
-    r"|\b[IVXLC]{1,6}\b",
+    # …or a roman numeral (`at XX seats`). ⛔ CASE-SENSITIVE (#15045 review, P2): read
+    # case-insensitively, `[IVXLC]{1,6}` matches ordinary words — `civil` is `cIVIL` over
+    # that set — so `as the ceiling agreed for civil works` refused a stated ceiling.
+    r"|(?-i:\b[IVXLCDM]{2,}\b)",
     re.IGNORECASE)
-#: How far past the marker a value may sit. Bounded, because the test is deliberately blind to
-#: sentence boundaries: a value can be separated from its marker by an abbreviation, and the cost
-#: of the bound is a refused ceiling rather than a fabricated one.
-_CEILING_VALUE_WINDOW = 120
+#: ⛔ THE STATEMENT ABOUT THE MARKER ENDS AT A SENTENCE STOP, AND A PERIOD AFTER AN
+#: ABBREVIATION IS NOT ONE (#15045 review, P1). The first cut split on the FIRST `[.!?]`, so
+#: `Acme Ltd. does not apply` / `Acme Inc., which the vendor withdrew` truncated the segment
+#: BEFORE the finite verb and `_CEILING_PREDICATE` — the guard that exists to refuse exactly
+#: that — never saw it. Both rows wrote `12 > 8` at `eb1ed69f571` and are silent on base
+#: `de39a8bba55`. The stop is therefore a `.`/`!`/`?` followed by the END of the text or by
+#: whitespace and an UPPERCASE letter, which is what makes `Ltd. does` continue the sentence
+#: while `as the ceiling. The team is growing` and the OCR spelling
+#: `as the ceiling.The team is growing` both end it. No abbreviation lexicon; one rule.
+_SENTENCE_END = re.compile(r"[.!?](?=\s*[A-Z]|\s*$)")
 
 #: ⛔ NOTHING BUT WHITESPACE AND COMMAS MAY SIT BETWEEN THE GRANT AND THE MARKER (#15045
 #: review, P1). See `_ceiling_marker_governs` — this is the LEFT bound the first cut lacked,
@@ -724,27 +737,34 @@ def _ceiling_marker_governs(after: str) -> bool:
         # ALLOCATION role and the exemption is refused.
         return False
     rest = after[match.end():]
-    # ⛔ THE VALUE TEST RUNS ON THE UNSPLIT WINDOW (#15045 re-review, P2). Splitting first let an
-    # abbreviation (`Inc.`, `Ltd.`, `Sched.`) truncate the tail before the digit, which re-opened
-    # the fabrication through the one spelling contract prose is full of.
-    if _CEILING_CARRIES_A_VALUE.search(rest[:_CEILING_VALUE_WINDOW]):
+    # ⛔ THE VALUE AND PREDICATE TESTS READ THE WHOLE STATEMENT ABOUT THE MARKER — bounded by
+    # the SENTENCE, not by a character count (#15045 review, P1). The value test used to read a
+    # fixed 120 characters and the caller truncated `after` at 160, so a ceiling stated at
+    # offset 146-189 (`… as the ceiling agreed in the master services agreement for the
+    # northern region and the southern region and the eastern region, and the vendor's
+    # schedule states 250 seats.`) was invisible, the exemption was granted, and the allocation
+    # became a capacity of 8 — `12 > 8` on text whose ceiling is 250. That is the fail-open
+    # direction the bound was supposed to make impossible, and it is why the bound is the
+    # sentence: it cannot cut a statement short, and a value stated late in its own sentence is
+    # still its own value.
+    tail = _SENTENCE_END.split(rest, maxsplit=1)[0]
+    # ⛔ AND IT IS ONE UNSLIT WINDOW FOR THE VALUE TEST (#15045 re-review, P2): an abbreviation
+    # (`Acme Inc.`, `Ltd.`, `per Sched. 2`) ends the statement at the wrong place if the value
+    # test splits, which re-opened the fabrication through the spelling contract prose is full
+    # of. `_SENTENCE_END` refuses to treat those periods as stops, so `tail` already carries the
+    # digit past them.
+    if _CEILING_CARRIES_A_VALUE.search(tail):
         # The marker is being given its OWN value here, so it is not describing the figure.
         return False
-    # The part of the sentence that follows the marker, for the PREDICATE test. ⛔ A PLAIN
-    # SENTENCE STOP, NOT `[.!?](?=\s|$)` (#15045 re-review, P3): requiring whitespace after the
-    # stop SILENCED a real ceiling in extracted/OCR text, where a full stop often has no space
-    # (`as the ceiling.The team is growing.`). `version 2.0` no longer needs the narrow split,
-    # because the VALUE TEST above catches its digit without splitting at all.
-    sentence = re.split(r"[.!?]", rest, maxsplit=1)[0]
-    if not sentence.replace(")", "").replace(",", "").strip():
+    if not tail.replace(")", "").replace(",", "").strip():
         # The marker ends the sentence, or is closed by a parenthetical/commas that carry no
         # words: `… as the ceiling.` / `… as the cap)` / `… as the cap,`.
         return True
-    if not _CEILING_POSTMODIFIER.match(sentence):
+    if not _CEILING_POSTMODIFIER.match(tail):
         # A bare noun (`as the ceiling figure`), a conjunction, a relative pronoun, a finite
         # verb — none of them a postmodifier of the figure.
         return False
-    return _CEILING_PREDICATE.search(sentence) is None
+    return _CEILING_PREDICATE.search(tail) is None
 #: ⛔ A DENIED DEMAND IS NOT A DEMAND (#14978 review round 42, P1). The demand role had
 #: no negation test at all, while the share role has had one since round 4 — so a pair
 #: whose second statement asserts that NO demand exists was summed as demand. Measured
@@ -940,13 +960,15 @@ def _quantity_is_capacity(text: str, quantity: Quantity, *, index: int | None = 
     # and `_ceiling_marker_governs` for the one exception — which is a FUNCTION and not a
     # lookahead because attachment is not punctuation (#15045).
     if (_PASSIVE_GRANT_AFTER.match(after[:64])
-            # ⛔ 160, AND NOT 256 (#15045 re-review, P2). Widening it to 256 to catch a marker
-            # behind a longer postmodifier admitted a FOREIGN marker instead: measured, a marker
-            # 150-199 characters away — introduced by another subject's clause — granted the
-            # exemption and fabricated `12 > 8` where the 160 window abstained. A marker more than
-            # 160 characters from the figure is not a postmodifier of it, which is exactly what
-            # the bound is for; a real ceiling cut off by it is the cheaper error.
-            and not _ceiling_marker_governs(after[:160])):
+            # ⛔ NO CHARACTER CAP ON THE MARKER'S OWN READING (#15045 review, P1). The 160
+            # window this call used to pass was a PROXY for "is this marker about this figure",
+            # and it was wrong in both directions: it admitted a foreign marker that happened to
+            # land inside it and CUT OFF the value of a real one that did not. The question is
+            # answered structurally instead — `_CEILING_MARKER_ADJACENT` requires the marker to
+            # be the complement of the grant, and `_SENTENCE_END` bounds the statement about it —
+            # so distance no longer decides anything and the fabrications the window was tuned
+            # to trade against are refused by construction.
+            and not _ceiling_marker_governs(after)):
         return False
     # ⛔ THE POOL NOUN MUST BE THE PRE-COPULA SUBJECT (#14978 review round 38, P1). A
     # plain `search` over 96 characters found a pool noun in an UNRELATED clause —
