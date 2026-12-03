@@ -763,8 +763,9 @@ jobs:
         # runner whose egress is slow.
         #
         # ⛔ AND THE RETRY BUDGET IS SIZED INSIDE THIS JOB'S OWN CAP (#15106 review
-        # round 5, P1). `--timeout` is a SOCKET READ timeout (`pip install --help`), not
-        # a wall clock: a transfer that is slow but never SILENT is bounded by nothing,
+        # round 5, P1). `--timeout` is pip's SOCKET timeout — connect AND read, per
+        # `pip install --help` ("Set the socket timeout (default 15 seconds)") — not a
+        # wall clock: a transfer that is slow but never SILENT is bounded by nothing,
         # so no `--timeout`/`--retries` pair is a bound on the step and the job cap can
         # still fire before `cat "$log"` — concluding the job `cancelled` (non-red) with
         # no diagnostic, which is the outcome this whole paragraph exists to prevent.
@@ -777,7 +778,8 @@ jobs:
         # from THAT, not from pip's flags:
         #
         #     attempts (3) + the `--ignore-installed` fallback (1) = 4 installs
-        #     4 x 150 s + 2 x 10 s backoff = 620 s, 280 s inside the 900 s cap.
+        #     4 x (150 s deadline + 30 s KILL grace) + 2 x 10 s backoff = 740 s,
+        #     160 s inside the 900 s cap.
         #
         # `--retries 1` is NOT the bound (pip's default is 5 RETRIES = 6 reads, so flag
         # arithmetic was never the guarantee); it shapes how much patience one attempt

@@ -30151,13 +30151,19 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         claimed bash's rule). `;`, `&`, `|`, `(`, `<` and `>` are comment openers: `echo hi;#x`,
         `echo hi&#x` print `hi` and exit 0; `echo hi|#x`, `echo hi<#x`, `echo hi>#x` fail with
         "unexpected end of file"/"unexpected token newline" because the `#` consumed the rest of the
-        line and left the operator dangling; and `echo hi; (#x` runs, so `(#` is a comment.
+        line and left the operator dangling; and `echo hi; (#x` (single line) fails "unexpected end
+        of file" while the SAME construct with a closing line runs — `bash -c $'echo hi; (#x\necho
+        there)'` prints `hi` and `there` — because the `#` ate `x`, not the subshell.
 
-        ⛔ TWO DELIMITERS ARE DELIBERATELY **ABSENT**, and both were measured, because widening this
-        set past bash's rule is the UNDER-report direction (it deletes a real `sleep` and makes a
-        cap look safer than it is):
-          * `)` — `bash -c 'echo $(echo a)#x'` prints `a#x`, so a `)` from a command substitution
-            does NOT start a comment; the `#` is part of the same word.
+        ⛔ TWO DELIMITERS ARE DELIBERATELY **ABSENT**, because widening this set past bash's rule
+        is the UNDER-report direction (it deletes a real `sleep` and makes a cap look safer than it
+        is):
+          * `)` — INSIDE a word it does not delimit: `bash -c 'echo $(echo a)#x'` prints `a#x`, so
+            a `)` closing a command substitution keeps the `#` in the same word (the common case
+            here). It DOES open a comment when it closes a subshell — `bash -c '( echo a )#x'`
+            prints `a` — so excluding it OVER-reports for that shape. Over-reporting is the
+            direction this census may err in (it is subtracted from a cap, never added to one);
+            including `)` would err the other way on every `$(…)` line.
           * `=` — `a=#b` assigns the word `#b` (`bash -c 'a=#b; echo $a'` prints `#b`).
 
         Omitting a real opener charged `sleep 30;# was sleep 45` as 45s — a false RED, measured

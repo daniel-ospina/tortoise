@@ -2156,8 +2156,9 @@ def test_a_transient_index_failure_is_retried_and_never_called_a_corrupt_distrib
 def test_the_retry_budget_fits_inside_the_job_cap() -> None:
     """The retry loop must leave room to fail CLOSED inside `timeout-minutes`.
 
-    ⛔ P1 (#15106 review round 6): `--timeout` is a SOCKET READ timeout
-    (`pip install --help`), NOT a wall clock — a transfer that is slow but never silent
+    ⛔ P1 (#15106 review round 6): `--timeout` is pip's SOCKET timeout — connect AND
+    read (`pip install --help`: "Set the socket timeout (default 15 seconds)") — NOT a
+    wall clock — a transfer that is slow but never silent
     is bounded by nothing — so no `--timeout`/`--retries` pair is a bound on the step,
     and the job cap could still fire before `cat "$log"`, concluding the job `cancelled`
     (non-red) with no diagnostic. The attempt is therefore bounded by coreutils
@@ -2172,17 +2173,27 @@ def test_the_retry_budget_fits_inside_the_job_cap() -> None:
     job = (_load(WORKFLOWS / "ci.yml").get("jobs") or {})[PRICING_ARTIFACT_JOB]
     cap_minutes = job["timeout-minutes"]
     budgets = [int(b) for b in re.findall(r"attempt_budget=(\d+)", run)]
-    attempt_bounds = [int(t) for t in re.findall(r"\s-lt\s+(\d+)", run)]
+    # ⛔ ANCHORED ON THE GUARD ITSELF (#15106 review round 7, P2). This used to take the
+    # FIRST `-lt <n>` anywhere in the step body, so an unrelated earlier comparison
+    # re-anchored the whole model: measured, `-lt 6` alone REDs, but the same `-lt 6`
+    # beside `[ "$rc" -lt 1 ]` parsed as `[1, 6]`, modelled `attempts = 1`, and returned
+    # GREEN over a 7 x 150 + 50 = 1100 s budget against a 900 s cap — a false PASS in the
+    # one pin that exists to reject an over-budget loop.
+    attempt_bounds = [int(t) for t in re.findall(r'"\$attempt"\s+-lt\s+(\d+)', run)]
     backoffs = [int(s) for s in re.findall(r"^\s*sleep\s+(\d+)", run, re.M)]
     retries = [int(t) for t in re.findall(r"--retries\s+(\d+)", run)]
     timeouts = [int(t) for t in re.findall(r"--timeout\s+(\d+)", run)]
+    # The KILL grace is part of every install's worst case, not decoration (#15106 review
+    # round 7): `timeout` sends the signal at the deadline and only KILLS at deadline + N.
+    kill_afters = [int(k) for k in re.findall(r"--kill-after=(\d+)", run)]
     # The `uninstall-no-record-file` arm is a further install with the same budget.
     fallbacks = len(re.findall(r"^\s*pip_install --ignore-installed", run, re.M))
 
     assert budgets, (
-        "no wall-clock `attempt_budget`: `--timeout` is a SOCKET read timeout "
-        "(`pip install --help`), so a slow-but-never-silent transfer bounds nothing and the "
-        "job cap can fire before `cat \"$log\"` — the fail-closed path becomes unreachable"
+        "no wall-clock `attempt_budget`: `--timeout` is pip's SOCKET timeout — connect AND "
+        "read (`pip install --help`: \"Set the socket timeout (default 15 seconds)\") — not a "
+        "wall clock, so a slow-but-never-silent transfer bounds nothing and the job cap can fire "
+        "before `cat \"$log\"` — the fail-closed path becomes unreachable"
     )
     deadline = re.search(
         r'timeout\s+--signal=(\S+)\s+--kill-after=(\d+)\s+"\$attempt_budget"\s+pip\s+install', run
@@ -2201,17 +2212,27 @@ def test_the_retry_budget_fits_inside_the_job_cap() -> None:
     assert len(retries) == 1, (
         f"pip's `--retries` must stay pinned explicitly so the READ budget is deliberate: {retries}"
     )
-    assert attempt_bounds, f"the retry loop's attempt bound is gone: {run[:400]}"
+    assert len(attempt_bounds) == 1, (
+        "the retry loop's attempt bound must be EXACTLY ONE `\"$attempt\" -lt <n>`; with a "
+        "second (or a re-anchored) comparison the arithmetic grades the wrong number and an "
+        f"over-budget loop can pass GREEN: {attempt_bounds}"
+    )
+    assert len(kill_afters) == 1, (
+        f"the install's `--kill-after=<n>` grace is gone, so the deadline only SENDS a signal: {run[:400]}"
+    )
     assert fallbacks, (
         "the `--ignore-installed` fallback install is gone — if it was removed deliberately, drop "
         "the term from this arithmetic too, do not leave the model claiming a path that cannot run"
     )
     attempts = attempt_bounds[0]
     installs = attempts + fallbacks
-    worst = installs * budgets[0] + sum(backoffs) * (attempts - 1)
+    # Worst case per install is deadline + KILL grace: `timeout` returns only after the
+    # child dies, and it may need the KILL.
+    worst = installs * (budgets[0] + kill_afters[0]) + sum(backoffs) * (attempts - 1)
     assert worst < cap_minutes * 60, (
         f"the retry budget ({worst}s = {installs} installs ({attempts} attempts + {fallbacks} "
-        f"fallback) x {budgets[0]}s deadline + backoff) does not fit inside the {cap_minutes}-minute "
+        f"fallback) x ({budgets[0]}s deadline + {kill_afters[0]}s KILL grace) + backoff) does not "
+        f"fit inside the {cap_minutes}-minute "
         "job cap, so the cap fires FIRST and the step ends `cancelled` — non-red, no "
         "`cat \"$log\"`, no diagnostic — instead of failing CLOSED with pip's own words"
     )
