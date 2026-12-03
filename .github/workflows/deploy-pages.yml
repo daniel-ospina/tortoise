@@ -44,11 +44,12 @@ jobs:
     #
     # Measured on this workflow 2026-12-03 (run 47126056579, sha b1a861a30ad4): the job started
     # 14:24:58Z and had every real step green by 14:36:33Z (11m35s of JOB clock, 3m12s of it the
-    # checkout), then `Post Run actions/setup-node@v4` — the npm-cache save — ran 14:36:52Z →
-    # 14:50:34Z, **13m42s inside one post step**, in a job that takes 39-65s on an ordinary run. The
-    # job only concluded at 14:51:26Z (14m34s after that post step began) because a manual
-    # `gh run cancel` was the only thing that ended it. The SAME step in run 47125547296 — created
-    # 2m40s earlier, identical `cache: npm` config — took **2 seconds**.
+    # checkout; the four `Post-deploy — …` gates are inside that, the post steps are not), then
+    # `Post Run actions/setup-node@v4` — the npm-cache save — ran 14:36:52Z → 14:50:34Z, **13m42s
+    # inside one post step**, in a job whose median completion is **45s** (p90 67s, n=58 successful
+    # runs; min 34s, max 365s). The job only concluded at 14:51:26Z (14m34s after that post step
+    # began) because a manual `gh run cancel` was the only thing that ended it. The SAME step in run
+    # 47125547296 — created 2m40s earlier, identical `cache: npm` config — took **2 seconds**.
     #
     # WHY IT MATTERS BEYOND "slower": this workflow's `concurrency` group is `deploy-pages` with
     # `cancel-in-progress: false`, so a parked run holds the group and the next website push's
@@ -61,11 +62,14 @@ jobs:
     # against live production". It does NOT turn the park itself into a red — a job killed at its cap
     # concludes `cancelled` — so the visible half stays the annotation and the missing steps.
     #
-    # 25 minutes: the two-sided band the pin enforces. >= 15, because the floor is a JOB clock (this
-    # workflow's own 11m35s of real work, `Set up job` and the mandatory post steps included) and a
-    # 10-minute bound would have expired one second after `Deploy to Cloudflare Pages` ended, before
-    # the four `Post-deploy — …` gates ran and with the run left `cancelled` (non-red). <= 30 so a
-    # park cannot hold the group for hours.
+    # 25 minutes: the two-sided band the pin enforces. The floor is 15, and it is a JOB
+    # clock — job start, `Set up job` and the checkout are all inside it, and the mandatory post
+    # steps are NOT (they begin after the last real step). This workflow's own real work took 11m35s
+    # of that clock, and a 10-minute bound expires one second after `Deploy to Cloudflare Pages` ends
+    # and BEFORE the four `Post-deploy — …` gates run, leaving the run `cancelled` (non-red). 12-14
+    # would not have cut THIS run's work but leave under four minutes of margin on a sample whose
+    # checkout alone took 3m12s; 15 is that measurement plus margin. <= 30 so a park cannot hold the
+    # group for hours.
     # Removing `cache: npm` instead would not be a fix: the deploy step's `npx --yes wrangler@…`
     # populates `~/.npm/_npx` — the same tree this cache saves — so the save is doing real work
     # when it is not stalling. (Where the save is NOT load-bearing, this repo removes it instead —
@@ -1086,8 +1090,9 @@ jobs:
     # Same bound as `deploy` above and for the same reason: an action's post step cannot carry a
     # step bound, and this job shares the workflow's `deploy-pages` concurrency group, so a park here
     # queues the next website push's deploy just as effectively even though no `needs:` points at it.
-    # Measured at this head: 58-91s normally, 15 steps, `cache: npm` at its setup-node — the same
-    # shape that stalled in `deploy` on run 47126056579 (#11063).
+    # Measured: median 69s, p90 92s over n=58 successful runs (min 52s, max 932s), 15 steps,
+    # `cache: npm` at its setup-node — the same shape that stalled in `deploy` on run 47126056579
+    # (#11063).
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4

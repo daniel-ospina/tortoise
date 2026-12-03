@@ -27228,12 +27228,13 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
 
     ⛔ WHY THIS CLASS EXISTS (measured, 2026-12-03, run 47126056579 / sha b1a861a30ad4).
     The `deploy` job started 14:24:58Z and had every real step green by **14:36:33Z** — 11m35s of
-    JOB clock, 3m12s of which was the checkout. Then `Post Run actions/setup-node@v4` — the
-    npm-cache save — began at 14:36:52Z and ran to 14:50:34Z: **13m42s inside one post step**, in a
-    job that completes in 39-65s on an ordinary run. The job itself only concluded at 14:51:26Z
-    (14m34s after that post step began) because a manual `gh run cancel` was the only thing that
-    ended it. The SAME step in run 47125547296 — created 2m40s earlier with the identical
-    `cache: npm` config — took **2 seconds**.
+    JOB clock, 3m12s of which was the checkout, with the four `Post-deploy — …` gates inside that
+    figure and the post steps after it. Then `Post Run actions/setup-node@v4` — the npm-cache save —
+    began at 14:36:52Z and ran to 14:50:34Z: **13m42s inside one post step**, in a job whose median
+    completion is **45s** (p90 67s, n=58 successful runs; min 34s, max 365s). The job itself only
+    concluded at 14:51:26Z (14m34s after that post step began) because a manual `gh run cancel` was
+    the only thing that ended it. The SAME step in run 47125547296 — created 2m40s earlier with the
+    identical `cache: npm` config — took **2 seconds**.
 
     Nothing in this file could have said a word about it, and the reason is structural rather than
     a gap in any one pin:
@@ -27271,11 +27272,13 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     whoever wants to tighten the bound (measured in review: `FLOOR_MINUTES = 5` alongside
     `timeout-minutes: 5` left both tests green):
       * no bound / a bound near 360 min leaves the park effectively unbounded (the defect above);
-      * a bound at or below **15** is a FALSE RED on a deploy that is progressing. The floor is
+      * a bound at or below **11** cuts real work on the run this floor is derived from (measured:
+        10 expires at 14:34:58, one second after `Deploy to Cloudflare Pages` ends and before the
+        four `Post-deploy — …` gates, with the run left `cancelled`, which is non-red here); 12-14
+        would not have cut THIS run but leave under four minutes of margin on a sample whose
+        checkout alone took 3m12s. The floor is **15** — that measurement plus margin — and it is
         derived from the JOB clock, not the step clock: this job's real work took 11m35s of job
-        clock (11m54s to the post step) in the stalled run, so a 10-minute "fix" — which the first
-        cut of this pin would have accepted — expires at 14:34:58, ONE SECOND after
-        `Deploy to Cloudflare Pages` ended and BEFORE the four `Post-deploy — …` gates run.
+        clock (11m54s to the post step) in the stalled run.
     """
 
     #: Both jobs run in the workflow's single `deploy-pages` concurrency group, so either one
@@ -27310,14 +27313,21 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         jobs = workflow.get("jobs")
         assert isinstance(jobs, dict), (
             ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
-        unbounded = sorted(set(jobs) - set(self.TIMED_JOBS))
-        assert unbounded == sorted(self.UNBOUNDED_BY_DECISION), (
-            f"the jobs left unbounded in .github/workflows/deploy-pages.yml are {unbounded}, but "
-            f"this pin knows only {sorted(self.UNBOUNDED_BY_DECISION)} as deliberate. A NEW job "
-            "in this workflow shares the `deploy-pages` concurrency group, so an unbounded park in "
-            "it queues the next website push's deploy for up to GitHub's 360-minute default "
-            "(#11063): either give it a `timeout-minutes` and add it to TIMED_JOBS, or declare it "
-            "here WITH the reason nothing depends on it")
+        assert set(self.TIMED_JOBS) <= set(jobs), (
+            f"the timed jobs {sorted(set(self.TIMED_JOBS) - set(jobs))} are missing from the "
+            "workflow — this pin cannot classify a job that does not exist")
+        # NAMED `unclassified`, not `unbounded`: a job that is not in TIMED_JOBS may well declare
+        # its own bound (measured in review: a third job carrying `timeout-minutes: 25` reds here),
+        # and calling it "unbounded" made the failure message state something false about it. The
+        # verdict is right either way — an unlisted job has not been DECIDED about by this pin.
+        unclassified = sorted(set(jobs) - set(self.TIMED_JOBS))
+        assert unclassified == sorted(self.UNBOUNDED_BY_DECISION), (
+            f"the jobs in .github/workflows/deploy-pages.yml this pin has not classified are "
+            f"{unclassified}, but it knows only {sorted(self.UNBOUNDED_BY_DECISION)} as deliberate. "
+            "Every job in this workflow shares the `deploy-pages` concurrency group, so a park in "
+            "any of them queues the next website push's deploy for up to GitHub's 360-minute "
+            "default (#11063): either give the job a `timeout-minutes` AND list it in TIMED_JOBS, "
+            "or declare it here WITH the reason nothing depends on it")
 
     def test_each_deploy_job_declares_a_bound_well_under_the_360_minute_default(self) -> None:
         for job_name, timeout in self._timeouts().items():
