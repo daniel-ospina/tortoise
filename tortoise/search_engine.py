@@ -7710,7 +7710,13 @@ def subject_binding_available(graph) -> bool:
 def fetch_point_epistemic_state(graph, point_ids: list[str]) -> dict[str, dict]:
     """Fetch promoted epistemic state for a batch of Points (#1353 D8/D10).
 
-    Returns {pid: {status, superseded_by, supersedes, subject}} where:
+    Returns {pid: {status, outdated, isClosed, pipelineSlot, superseded_by,
+    supersedes, subject, ...windows/precision...}} where:
+      isClosed / pipelineSlot
+                     — #14796: the POSITION axis of the currency rule,
+                       carried because a record ended on it keeps a LIVE
+                       status (`time_aware.is_stale_entry` and the ask
+                       lane's D8 gate both decide currency from this map)
       status         — n.status (live/superseded/deprecated/retracted/draft)
       superseded_by  — {id, content_snippet, created_at, superseded_at?, source?}
                        of the newest superseding claim (incoming CORRECTS) or

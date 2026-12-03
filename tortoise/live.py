@@ -1220,15 +1220,33 @@ def refuse_event_lifecycle_state(props, *, door: str) -> None:
 #: predicate stays importable from a leaf.
 def endpoint_permits_operator_promotion(
     status, outdated=False, *, plan_state=None,
+    is_closed=None, stage_slot=None,
 ) -> bool:
     """True when one operator endpoint lets a draft operator be promoted.
 
     The ONE predicate behind ``sdk._promote_incident_operators``' all-endpoints
     gate, so the four-label sweep and its rules cannot drift. Three arms:
 
-    * **dead** — :func:`is_terminal_status` (status word or flag) ends it. EP
-      strips the node, so a promotion would leave a live operator over a dead
-      input.
+    * **dead** — :func:`is_terminal_status` over ALL FOUR of its inputs (status
+      word, flag, ``is_closed``, ``stage_slot``) ends it. EP strips the node, so
+      a promotion would leave a live operator over a dead input.
+      ⛔ ``is_closed``/``stage_slot`` are new (#14796) and they are the caller's
+      to pass: the endpoint read in ``sdk._promote_incident_operators`` has
+      carried ``coalesce(s.isClosed, false)`` in its RETURN since #13100 but fed
+      it ONLY into ``plan_position``, and only for a plan-kind endpoint — so a
+      ``:Point``/``:Object`` endpoint ended by ``isClosed`` was promoted over,
+      which is the identical pollution the flag arm exists for (#10828), one
+      axis over. A non-plan endpoint has no ``plan_state``, so the marker has
+      nowhere else to go, and that arm is now passed for EVERY endpoint kind.
+      ⚠️ ``stage_slot`` is the half still unpassed, deliberately: for a plan it
+      is ``plan_position``'s answer (the stored ``pipelineSlot`` prop is a cache
+      a generic-door ending leaves stale, so reading the prop here would re-open
+      the settle-forever defect that helper removed), and for a NON-plan
+      ``:Point``/``:Object`` parked in a ``terminal`` slot with no marker it is a
+      declared residual — the Cypher arms drop such a row while this gate does
+      not, and closing it needs a resolved-slot answer added to this read, not
+      the prop. ⚠️ A caller that omits BOTH is answering from the word axis
+      alone.
     * **not live** — an explicitly non-``live`` stored word keeps the endpoint
       out. An ABSENT status reads live (the legacy-node rule, #9974 R1). This is
       the arm that still honours a **legacy** ``:Event`` row carrying ``draft``:
@@ -1292,7 +1310,8 @@ def endpoint_permits_operator_promotion(
     # promotes the array row, which the pre-change gate never did.
     if (status or "live") != "live":
         return False
-    if is_terminal_status(status, bool(outdated)):
+    if is_terminal_status(status, bool(outdated),
+                          is_closed=is_closed, stage_slot=stage_slot):
         return False
     if plan_state is not None:
         # A plan that HAS a position and has not ENDED has not happened yet.

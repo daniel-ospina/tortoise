@@ -839,11 +839,18 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
             "src_text": (rel.get("src_text") or "")[:400],
             "dst_text": (rel.get("dst_text") or "")[:400],
             "roles": [role_a, role_b],
-            "class": (cell or {}).get("class"),
             "subtype": (cell or {}).get("subtype") or "",
             "why": (cell or {}).get("why") or "",
             "scored": bool(cell),
-            "correct": (cell or {}).get("class") in ("a", "b"),
+            # #14924 — a constraint-derived NAND is CORRECT, and it is recognised from
+            # the operator's own label (`constraint:<id>`), NOT from the corpus: class
+            # (d) is decided per OPERATOR, so no role-pair ground-truth block can hold
+            # it. This is what makes the bar able to credit the right answer.
+            "constraint": _constraint_label(rel),
+            "class": (cell or {}).get("class") or (
+                "d" if _constraint_label(rel) else None),
+            "correct": ((cell or {}).get("class") in ("a", "b")
+                        or bool(_constraint_label(rel))),
         })
     scored = [r for r in nand_ops if r["scored"]]
     result["measured"]["nand_operators"] = len(nand_ops)
@@ -1685,6 +1692,18 @@ def _nand_population_guard(nand: dict) -> dict:
                               and not invisible and not missing and not unmeasured)}
 
 
+#: The label prefix a constraint-derived NAND carries (#14924). The operator's label is
+#: the only graph-visible slot for "which constraint", and class (d) is defined as
+#: recording it.
+CONSTRAINT_LABEL_PREFIX = "constraint:"
+
+
+def _constraint_label(rel: dict) -> str:
+    label = str(rel.get("label") or "").strip()
+    return label[len(CONSTRAINT_LABEL_PREFIX):] if label.startswith(
+        CONSTRAINT_LABEL_PREFIX) else ""
+
+
 def _aggregate_nand(scores: list[dict], missing_rows: list[str] | None = None,
                     unmeasured_rows: list[str] | None = None) -> dict:
     """The corpus-wide NAND population: every operator every tier wrote, scored against
@@ -1702,7 +1721,7 @@ def _aggregate_nand(scores: list[dict], missing_rows: list[str] | None = None,
     written = scored = correct = unscored = 0
     dispatch_total = 0
     dispatch_seen = dispatch_absent = 0
-    by_class = {"a": 0, "b": 0, "c": 0}
+    by_class = {"a": 0, "b": 0, "c": 0, "d": 0}
     by_subtype: dict = {}
     unscored_by_tier: dict = {}
     fully_unscored: list = []

@@ -769,6 +769,19 @@ TEST_NO_REDIRECT_STEMS: tuple[str, ...] = (
     # `carve_out:`, TEST_NO_REDIRECT_STEMS and
     # tests/test_markers.py::test_no_redirect_stems_registry_exact.
     "test_13528_read_never_blocks_on_embedder",
+    # #14853: the search door's supersede-order proof builds its OWN embedded SDK
+    # per test (`tempfile.mkdtemp` + `TortoiseSDK(<that db_path>, …)`,
+    # `tests/test_14853_search_door.py::_sdk`), so a URI-set lane would discard the
+    # path and redirect the construction into the shared container — grading a graph
+    # shared with every other run, the measured shape recorded on #5084. The module
+    # also carries module-level `pytestmark = pytest.mark.embedded_only`, so it needs
+    # the ROUTE as well as the redirect exemption. That PR registered its `core` row
+    # and its `slow_files` timing weight but NEITHER carve-out home, so a full
+    # selection collected the module, skipped every case, reported green and red the
+    # `test_markers` pin — the pin doing its job. Registered in all THREE homes —
+    # config/ci-surfaces.yml `carve_out:`, this tuple, and
+    # tests/test_markers.py::test_no_redirect_stems_registry_exact.
+    "test_14853_search_door",
 )
 
 _HAS_FALKOR: bool | None = None

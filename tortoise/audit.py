@@ -52,9 +52,15 @@ from tortoise.live import (  # #7927: traversal-position widening + the ONE
     # surface must resolve through.
     DRAFT_STATUS,  # #780: EP strips a DRAFT input exactly as it strips a
     # terminal one, so a draft successor is a repair that does not repair.
+    # #14796: the terminal stage ROLE — a reason string that says "it is
+    # 'live'" about a marker-ended successor must name the marker instead.
+    TERMINAL_STAGE_SLOT,
     _live_only,  # EP's liveness, imported as ``sdk.py`` already does (#6597).
     direction_flows,  # the ONE read-side direction normalizer — the repair's
     # idx-0-source arm has to ask the SAME question ep.py asks.
+    # #14796: the ONE declaration of WHICH axis ended a record — the diagnostic
+    # half of this same rule, so a predicate and its reason cannot disagree.
+    ending_axes,
     epistemic_disjunction,
     epistemic_identity,
     is_terminal_status,  # #7819: the shared terminal predicate (Python mirror)
@@ -281,6 +287,52 @@ def _status_or_flag(status, outdated: bool) -> str:
     if outdated:
         return f"{status or 'live'}(outdated)"
     return status or "live"
+
+
+#: The two axis names :func:`tortoise.live.ending_axes` reports for the
+#: LIFECYCLE WORD. Every other name it returns is a POSITION marker, and a
+#: position marker is what :func:`_ending_marker` must NAME when it is the cause.
+_WORD_AXES = frozenset({"status", "outdated"})
+
+
+def _ending_marker(status, outdated: bool, *, is_closed=None,
+                   stage_slot=None) -> str:
+    """WHICH source records this node as ended — the ONE spelling for a reason string.
+
+    ⛔ NOT A STATUS WORD. Five 4b/4c sentences explain a terminal successor, and
+    they were rendered from ``status``/``outdated`` alone — so a row that
+    ``carrier_terminal``/``next_terminal`` had JUST classified as ended on the
+    POSITION axis was described as ``ITSELF 'live'`` and as *"which EP reads no
+    input through"*: a string that contradicts itself inside one sentence, and
+    that prescribes a re-point onto a node EP excludes. Reachable through an
+    ordinary door, not a hand-built row — ``pipeline.stage_move_props`` writes
+    ``isClosed=target.is_terminal`` on any Object moved to a terminal stage and
+    leaves ``status`` untouched (#14796).
+
+    The WORD arm is rendered EXACTLY as it always was (:func:`_status_or_flag`),
+    because those strings are pinned contracts; a position ending names its own
+    marker instead, from the ONE declaration (:func:`tortoise.live.ending_axes`),
+    in the shape ``decide_wiring.status_note`` already prints. A row ended on
+    BOTH axes reports both — an ending must not hide its other cause.
+
+    The status word is kept in the position-arm parenthetical on purpose: it is
+    the fact that made the old sentence read as a contradiction, and a reader who
+    sees ``isClosed=true`` beside ``status='live'`` learns the axis the record
+    ended on rather than being told two different things by two findings.
+    """
+    axes = ending_axes(status, outdated, is_closed=is_closed,
+                       stage_slot=stage_slot)
+    markers = ", ".join(
+        "isClosed=true" if axis == "isClosed"
+        else f"pipelineSlot={TERMINAL_STAGE_SLOT!r}"
+        for axis in axes if axis not in _WORD_AXES)
+    word = _quoted(_status_or_flag(status, outdated))
+    if not markers:
+        return word
+    if _WORD_AXES & set(axes):
+        return f"{word} (with {markers})"
+    return (f"ENDED on the position axis ({markers}; "
+            f"status={_quoted(status or 'live')})")
 
 
 #: EP's ZERO-participating-input rung — the one rung no other clause named.
@@ -1344,7 +1396,10 @@ def audit_graph(proj, point_kinds: list[str] | None = None) -> AuditResult:
                     "then it "
                     if s["shape"] and not s["is_operator"] else " and it ")
             return ("; the successor it names is ITSELF "
-                    f"{_quoted(_status_or_flag(s['carrier_status'], s['carrier_outdated']))}"
+                    + _ending_marker(s["carrier_status"],
+                                     s["carrier_outdated"],
+                                     is_closed=s["carrier_closed"],
+                                     stage_slot=s["carrier_slot"])
                     + _pre + _head_fact(s))
         return ""
 
@@ -1380,8 +1435,10 @@ def audit_graph(proj, point_kinds: list[str] | None = None) -> AuditResult:
                     "resolve, so name the LIVE head by ID")
         if s["next_terminal"]:
             return (f"names the next link ({_quoted(s['carrier_sb'])}), which is "
-                    f"{_quoted(_status_or_flag(s['next_status'], s['next_outdated']))}"
-                    " too, so it is not a head either — "
+                    + _ending_marker(s["next_status"], s["next_outdated"],
+                                     is_closed=s["next_closed"],
+                                     stage_slot=s["next_slot"])
+                    + " too, so it is not a head either — "
                     "resolve that chain to a live Object before writing, and if it "
                     "ends with none, re-point onto whatever now carries the claim or "
                     "delete the edge")
@@ -1617,8 +1674,10 @@ def audit_graph(proj, point_kinds: list[str] | None = None) -> AuditResult:
         if not s["carrier_terminal"]:
             return ""
         return (f" ⛔ {succ} is ITSELF "
-                f"{_quoted(_status_or_flag(status, s['carrier_outdated']))} "
-                f"and it {_head_fact(s)}")
+                + _ending_marker(status, s["carrier_outdated"],
+                                 is_closed=s["carrier_closed"],
+                                 stage_slot=s["carrier_slot"])
+                + f" and it {_head_fact(s)}")
 
     def _succ_unread(s: dict) -> bool:
         """Is the named successor one EP cannot read as an input?
@@ -1861,9 +1920,11 @@ def audit_graph(proj, point_kinds: list[str] | None = None) -> AuditResult:
             # belief (#12210 review, P2). So: CARRY, onto the live carrier — never
             # the dead one — and DROP only a refutation that no longer applies.
             disposal = (
-                f"the successor it names is "
-                f"{_quoted(_status_or_flag(s['carrier_status'], s['carrier_outdated']))}"
-                ", which EP reads no input through — so CARRY the IMPL (or the NAND "
+                "the successor it names is "
+                + _ending_marker(s["carrier_status"], s["carrier_outdated"],
+                                 is_closed=s["carrier_closed"],
+                                 stage_slot=s["carrier_slot"])
+                + ", which EP reads no input through — so CARRY the IMPL (or the NAND "
                 "that STILL APPLIES) onto whatever node now carries the claim (a "
                 "live one, named by ID), and drop only a refutation that MOTIVATED "
                 "the correction. A carry onto the dead name itself changes nothing: "
@@ -2097,8 +2158,12 @@ def audit_graph(proj, point_kinds: list[str] | None = None) -> AuditResult:
         if carrier_unread:
             _why = ("it is operator-shaped, which EP refuses as a factor input"
                     if _succ_refused(s) else
-                    f"it is {_quoted(_status_or_flag(s['carrier_status'], s['carrier_outdated']))}"
-                    ", which EP does not read as an input")
+                    "it is "
+                    + _ending_marker(s["carrier_status"],
+                                     s["carrier_outdated"],
+                                     is_closed=s["carrier_closed"],
+                                     stage_slot=s["carrier_slot"])
+                    + ", which EP does not read as an input")
             dest = (f"a CLAIM successor — NOT the one it names ({successor}), because "
                     f"{_why}")
         elif s["carrier_count"] == 1:
@@ -2994,13 +3059,7 @@ def audit_graph(proj, point_kinds: list[str] | None = None) -> AuditResult:
             f"MATCH (n:Point) WHERE {_kinds_w('n')} "
             "AND n.validFrom IS NOT NULL AND n.validTo IS NOT NULL "
             "RETURN n.id, n.validFrom, n.validTo, n.status, "
-            "coalesce(n.outdated, false), "
-            # #14796: the POSITION axis rides the same page, so the branch below
-            # asks the two-axis rule — a claim ended only by `isClosed` / a
-            # `terminal` slot is frozen by the same SDK-wide guard (#9649) and the
-            # executable-looking `tortoise_update_point` remedy is unexecutable
-            # for it, which is the whole reason this branch exists.
-            "coalesce(n.isClosed, false), n.pipelineSlot "
+            "coalesce(n.outdated, false) "
             # `n.id` is NOT unique (colliding ids are a tested shape), so
             # ordering by it alone is not a total order. This scan pages with
             # SKIP/LIMIT, and each page is a SEPARATE query, so a tie group
@@ -3014,8 +3073,7 @@ def audit_graph(proj, point_kinds: list[str] | None = None) -> AuditResult:
             f"SKIP {offset} LIMIT {CHECK8_PAGE}",
             params=params,
         )
-        for wid, w_from, w_to, w_status, w_outdated, w_closed, \
-                w_slot in window_rows:
+        for wid, w_from, w_to, w_status, w_outdated in window_rows:
             k_from = _created_sort_key(w_from)
             k_to = _created_sort_key(w_to)
             if k_from[0] != 0 or k_to[0] != 0:
@@ -3038,9 +3096,21 @@ def audit_graph(proj, point_kinds: list[str] | None = None) -> AuditResult:
                     # and never PRESCRIBES one: a `tortoise_update_point(...)`
                     # call here would be the unexecutable repair the pre-#7819
                     # text handed out.
-                    if is_terminal_status(w_status, bool(w_outdated),
-                                          is_closed=w_closed,
-                                          stage_slot=w_slot):
+                    # ⛔ #14796 DECLARED EXCEPTION — the WORD axis only, and that
+                    # is the CORRECT read here, not a residual. This branch
+                    # exists to withhold a remedy that CANNOT run: the temporal
+                    # freeze is `_assert_lifecycle_guard`, whose fan-out query
+                    # (`live.LIFECYCLE_FANOUT_QUERY`) selects `is_operator`,
+                    # `status` and `outdated` — NO position column — so
+                    # `update_point(id, {'validTo': …})` SUCCEEDS on a claim
+                    # ended only by `isClosed` / a `terminal` slot. Passing the
+                    # axis here was tried and measured wrong: it told the
+                    # operator "Not repairable through the SDK" about a write
+                    # the SDK accepts. (The finding's severity is unconditional
+                    # — `high` at the `AuditIssue` below on BOTH branches — so
+                    # the axis cannot move it; only the remedy text.) Widening
+                    # the freeze itself is the write guard's residual (#13450).
+                    if is_terminal_status(w_status, bool(w_outdated)):
                         _fix = (
                             f"Not repairable through the SDK: point {wid} is a "
                             "terminal claim, whose temporal record every "

@@ -415,6 +415,13 @@ class EvictionReport:
     ``EVICTED``      ``deleted`` was removed and the cache was re-measured after.
     ``PARTIAL``      ``deleted`` was removed but the budget was not reached within the
                      pass budget — re-run, the population did not have enough nodes.
+    ``HELD``         a batch was SELECTED and every node in it was held back (pinned,
+                     record cannot serve, pin unanswerable, or unresolvable), so
+                     ``planned`` is empty and NOTHING was deleted. ⛔ It is distinct
+                     from ``EVICTED`` on purpose: ``unverified`` is false for an
+                     all-held batch (nothing planned, nothing removed), so reporting
+                     ``EVICTED`` there was a success word over a batch that did
+                     nothing — a monitor keying on the verdict read a lie.
     """
 
     verdict: str
@@ -1660,3 +1667,284 @@ def evict(
         passes=passes,
     )
     return report
+
+
+# ── #13989: the POLICY-ORDERED entry (a selected batch, not a proven class) ──
+SelectedResolver = Callable[[Candidate], int | None]
+
+
+def _held_reason(held_record, held_leased, held_pinned, held_unanswerable,
+                 unresolvable) -> str:
+    """Compose the all-held reason from the causes that are PRESENT.
+
+    ⛔ A FIXED SENTENCE WOULD NAME A CAUSE THAT MAY NOT EXIST. Every all-held exit
+    in :func:`evict_selected` shares one return, and "a reader leased it" is only
+    one of six possible causes; reporting it when the truth is "the record cannot
+    serve any of them" sends the operator to wait for a read instead of to the
+    record or to ``unpin``.
+    """
+    parts = []
+    if held_record:
+        parts.append(f"{len(held_record)} held (the record cannot serve them)")
+    if held_leased:
+        parts.append(f"{len(held_leased)} leased by a live reader")
+    if held_pinned:
+        parts.append(f"{len(held_pinned)} pinned")
+    if held_unanswerable:
+        parts.append(f"{len(held_unanswerable)} pin unanswerable")
+    if unresolvable:
+        parts.append(f"{len(unresolvable)} unresolvable (no id could be read)")
+    if not parts:  # defensive: nothing planned for an unstated cause
+        parts.append("no candidate could be planned")
+    return "; ".join(parts) + " — nothing was removed"
+
+
+def evict_selected(
+    graph: Any,
+    candidates: Sequence[Candidate],
+    *,
+    record_probe: RecordProbe,
+    key_prop: str = "id",
+    pinned: Callable[[Candidate], bool] | None = None,
+    resolve: SelectedResolver | None = None,
+    leases: ReadLeases | None = None,
+    dry_run: bool = True,
+) -> EvictionReport:
+    """Evict an EXPLICITLY SELECTED batch. Gates 3/4/6 apply; 1/2 are not asked.
+
+    ⛔ WHY THIS IS NOT A WIDENING OF :func:`evict`, and must not become one.
+    ``evict``'s gates 1 and 2 license a **population**: a census proved that a
+    CLASS of nodes is record-served, and the batch is that class. This entry is
+    for the other question — *"this write needs room now; which specific nodes can
+    provably leave?"* — where the caller has already ranked a small, bounded set
+    and no census exists for it. The licence here is **per node**, and it is the
+    STRICTER of the two for the node in question: gate 3 asks the record about
+    this exact key, immediately before the delete, and a node the record cannot
+    serve is never deleted whatever the ranking said. What this entry gives up is
+    a CLASS-level parity proof for the population — which is why it is reachable
+    only with a caller-supplied, bounded batch and a mandatory ``record_probe``,
+    and why it refuses outright when either is absent.
+
+    Every other protection is inherited unchanged and is NOT re-implemented here:
+
+    * gate 3 — ``record_probe(candidate) is True`` (identity, not truthiness).
+    * gate 4 — :func:`_delete_nodes` binds the DELETE to ``id(n)`` **and** the
+      record key, because FalkorDB reuses node ids.
+    * gate 5 — the handle's own name is what :func:`_delete_nodes` passes to the
+      snapshot invalidation, so #13123's fix applies to this route too.
+    * gate 6 — ``pinned`` (#14012) is asked first, and a raising predicate holds
+      the node back and is reported separately from a pinned one.
+
+    ``resolve`` maps a candidate whose ``node_id`` is not known (the policy ranks
+    from the LEDGER, which holds keys, not internal ids) to the id it has NOW.
+    ⛔ It is asked per candidate, immediately before the probe, and a candidate it
+    cannot resolve is HELD — never deleted on a guessed id.
+
+    ``dry_run`` defaults to True, exactly as :func:`evict` does.
+    """
+    selected = list(candidates)
+    if not selected:
+        return EvictionReport(
+            verdict="CLEAN",
+            reason="no candidates selected — nothing to plan or delete",
+            dry_run=dry_run,
+        )
+    if record_probe is None:  # type: ignore[comparison-overlap]
+        return EvictionReport(
+            verdict="REFUSED",
+            reason=(
+                "no record probe: a node whose only copy is the graph may not be "
+                "deleted (#10976 — 'A pass that cannot answer that must refuse, "
+                "never sweep')"
+            ),
+            planned=tuple(selected),
+            dry_run=dry_run,
+        )
+    try:
+        _key_property(key_prop)
+    except EvictionConfigError as exc:
+        return EvictionReport(
+            verdict="REFUSED", reason=f"config refused: {exc}", dry_run=dry_run)
+
+    held_leased = ReadLeases() if leases is None else leases
+
+    planned: list[Candidate] = []
+    held_record: list[Candidate] = []
+    held_leased_out: list[Candidate] = []
+    held_pinned: list[Candidate] = []
+    held_pin_unanswerable: list[Candidate] = []
+    unresolvable: list[Candidate] = []
+
+    for candidate in selected:
+        if candidate.key is None:
+            unresolvable.append(candidate)
+            continue
+        # Gate 6 FIRST — the user's declaration outranks every score.
+        if pinned is not None:
+            # ⛔ THE POLARITY IS `bool(...)`, deliberately the OPPOSITE of gate 3's
+            # `is True` — the same choice, for the same reason, as :func:`evict`
+            # (:1060-1072). For a PIN, anything TRUTHY must hold the node back:
+            # `1`, `"pinned"` and `numpy.True_` are all truthy and none of them is
+            # `True`, so the `is True` spelling this entry shipped with DELETED a
+            # pinned node whose predicate returned `1`.
+            try:
+                is_pinned = bool(pinned(candidate))
+            except Exception:  # noqa: BLE001 — an unanswerable pin holds the node
+                is_pinned = None
+            if is_pinned is None:
+                held_pin_unanswerable.append(candidate)
+                continue
+            if is_pinned:
+                held_pinned.append(candidate)
+                continue
+        target = candidate
+        if not isinstance(target.node_id, int) or target.node_id < 0:
+            node_id = resolve(candidate) if resolve is not None else None
+            if node_id is None:
+                # ⛔ NOT resolved means NOT deletable: `_delete_nodes` binds on the
+                # id, and an id we could not read is not an id we may write.
+                unresolvable.append(candidate)
+                continue
+            target = Candidate(node_id=int(node_id), key=candidate.key,
+                               population=candidate.population)
+        if target.node_id in held_leased.held():
+            held_leased_out.append(target)
+            continue
+        # Gate 3 — asked immediately before deletion; only an explicit True passes.
+        try:
+            servable = record_probe(target) is True
+        except Exception:  # noqa: BLE001 — a probe that cannot answer holds
+            servable = False
+        if not servable:
+            held_record.append(target)
+            continue
+        planned.append(target)
+
+    if dry_run:
+        return EvictionReport(
+            verdict="DRY_RUN",
+            reason=(
+                f"{len(planned)} node(s) would be deleted; "
+                f"{len(held_record)} held (record cannot serve), "
+                f"{len(held_pinned)} pinned, "
+                f"{len(held_pin_unanswerable)} pin unanswerable, "
+                f"{len(unresolvable)} unresolvable"
+            ),
+            planned=tuple(planned),
+            skipped_record_cannot_serve=tuple(held_record),
+            skipped_leased=tuple(held_leased_out),
+            skipped_pinned=tuple(held_pinned),
+            skipped_pin_unanswerable=tuple(held_pin_unanswerable),
+            dry_run=True,
+        )
+
+    # ⛔ THE LEASE IS RE-READ IMMEDIATELY BEFORE THE STATEMENT, not only during
+    # planning. A read that STARTS between the probe and the delete is exactly the
+    # reader `#10976`'s registry exists for, and `evict` closes that window at the
+    # last hop for the same reason ("a lease taken DURING the probe must still
+    # win"). Without this, a batch planned over an unleased set deletes a node a
+    # reader is now holding.
+    holds = held_leased.held()
+    if holds:
+        still_planned = [c for c in planned if c.node_id not in holds]
+        newly_held = [c for c in planned if c.node_id in holds]
+        if newly_held:
+            held_leased_out.extend(newly_held)
+            planned = still_planned
+    if not planned:
+        return EvictionReport(
+            verdict="HELD",
+            # ⛔ THE REASON IS COMPOSED FROM THE CAUSES THAT ARE ACTUALLY PRESENT.
+            # `planned` is empty for EVERY all-held cause — pinned, pin predicate
+            # unanswerable, record cannot serve, unresolvable, keyless, lease race —
+            # and a fixed sentence naming only the lease race sends the operator to
+            # wait for a read that will never arrive (review P2, measured).
+            reason=_held_reason(held_record, held_leased_out, held_pinned,
+                                held_pin_unanswerable, unresolvable),
+            planned=tuple(),
+            skipped_record_cannot_serve=tuple(held_record),
+            skipped_leased=tuple(held_leased_out),
+            skipped_pinned=tuple(held_pinned),
+            skipped_pin_unanswerable=tuple(held_pin_unanswerable),
+            dry_run=False,
+        )
+    # ⛔ A STORE FAULT HERE IS A REPORT, NOT A TRACEBACK — the same containment
+    # `evict()` puts around this exact call. `_delete_nodes` RE-RAISES a statement
+    # fault because a raising delete may already have removed rows, and unguarded
+    # that fault escaped after `planned` was decided: the caller lost the whole
+    # record of a mutation that may have committed. This module's contract is
+    # "never raise" for a store fault.
+    try:
+        removed, survivors, invalidated = _delete_nodes(
+            graph, planned, key_prop,
+        # ⛔ BOTH spellings of the handle's name, because the projection exposes
+        # `graph_name` and NOT `name` (`FalkorProjection.graph_name`). With
+        # `name` alone a door following this module's own example passes a handle
+        # whose name resolves to `None`, `_invalidate_degraded_snapshot(None)`
+        # returns False, and the deleted nodes stay servable on the degraded read
+        # path — the exact `#13123` false PASS, reported as a warning no caller
+        # keys on.
+            snapshot_graph=(getattr(graph, "name", None)
+                            or getattr(graph, "graph_name", None)))
+    except Exception as exc:  # noqa: BLE001 — a store fault aborts, never raises
+        return EvictionReport(
+            verdict="UNVERIFIED",
+            reason=(
+                f"the delete raised ({type(exc).__name__}: {exc}) — the statement "
+                "may have removed rows and its effect is UNVERIFIED; "
+                f"{len(planned)} node(s) were planned"),
+            planned=tuple(planned),
+            skipped_record_cannot_serve=tuple(held_record),
+            skipped_leased=tuple(held_leased_out),
+            skipped_pinned=tuple(held_pinned),
+            skipped_pin_unanswerable=tuple(held_pin_unanswerable),
+            delete_unverified=True,
+            dry_run=False,
+        )
+    # ⛔ CAPPED AT THE STATEMENT'S OWN COUNT, exactly as `evict` does
+    # (`actually_deleted = [...] [:removed]`). `survivors` is a complement query, so
+    # a node a PEER removed inside the probe→delete window is ABSENT from it and
+    # would otherwise be counted as ours; the statement's own `count(n)` is the only
+    # figure that cannot over-report. ⚠️ WHICH of the planned nodes went is then not
+    # known (the engine returns a count, not a set), so a diverging batch keeps
+    # `delete_unverified` True and the report claims only the COUNT.
+    deleted = [c for c in planned if c.node_id not in survivors][:removed]
+    unverified = removed != len(planned) or bool(survivors)
+    reason = f"{removed} node(s) removed"
+    if held_record:
+        reason += f"; {len(held_record)} held (record cannot serve)"
+    if held_pinned or held_pin_unanswerable:
+        reason += (f"; {len(held_pinned)} pinned"
+                   f", {len(held_pin_unanswerable)} pin unanswerable")
+    if unresolvable:
+        reason += f"; {len(unresolvable)} unresolvable"
+    if invalidated is False:
+        reason += (
+            "; the degraded-fallback snapshot could NOT be invalidated (#13123) — "
+            "a removed node may stay servable until the snapshot TTL")
+    # ⛔ NOTHING PLANNED IS NOT AN EVICTION. `unverified` is
+    # `removed != len(planned) or bool(survivors)`, which is FALSE for an
+    # all-held batch (planned empty, removed 0) — so the first spelling returned
+    # `EVICTED` with `reason="0 node(s) removed; 1 pinned"`, and a monitor keying
+    # on the verdict word read a success over a batch that deleted nothing.
+    # ⚠️ NO `if not planned` HERE: every all-held cause already returned above, so
+    # such a branch could never execute — it was dead code that made the composed
+    # reason below look reachable when it was not (review P2).
+    if unverified:
+        verdict = "PARTIAL"
+    else:
+        verdict = "EVICTED"
+    return EvictionReport(
+        verdict=verdict,
+        reason=reason,
+        planned=tuple(planned),
+        deleted=tuple(deleted),
+        skipped_record_cannot_serve=tuple(held_record),
+        skipped_leased=tuple(held_leased_out),
+        skipped_pinned=tuple(held_pinned),
+        skipped_pin_unanswerable=tuple(held_pin_unanswerable),
+        delete_unverified=unverified,
+        degraded_snapshot_invalidated=invalidated,
+        dry_run=False,
+        passes=1,
+    )
