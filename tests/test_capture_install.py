@@ -9003,17 +9003,26 @@ def test_a_SHIPPED_generation_is_frozen_and_the_bump_is_why():
     # the digest `main` ships. Both halves are asserted because either one alone is
     # satisfiable by a re-cut that blocks installs.
     assert hook_install.read_hook_version(_PI_SRC) == 37, (
-        "the capture artifact must be a NEW generation, because 34 AND 35 already shipped")
+        "the capture artifact must be a NEW generation, because 34, 35 AND 36 already shipped")
     assert hook_install.read_hook_version(_PI_READ_SEAM_SRC) == 37, (
         "the read seam moved with it")
-    assert _GENERATION_DIGESTS[34] != _GENERATION_DIGESTS[36], (
+    # ⛔ THE COMPARISON MUST BE AGAINST THE LIVE GENERATION. Comparing two FROZEN
+    # entries (34 vs 36, 35 vs 36) is a pin that cannot see this branch's bytes at
+    # all: both operands are historical constants, so no re-cut under the live
+    # number can ever red it. Retargeted to 37 when the bump landed (#14965 review,
+    # measured: the 36-operand form stayed green under every re-cut mutant).
+    assert _GENERATION_DIGESTS[34] != _GENERATION_DIGESTS[37], (
         "generation 34 must NOT carry this branch's bytes — that is the re-cut that "
         "reads as modified-artifact for an install made from main")
-    assert _GENERATION_DIGESTS[35] != _GENERATION_DIGESTS[36], (
+    assert _GENERATION_DIGESTS[35] != _GENERATION_DIGESTS[37], (
         "nor may 35: it SHIPPED on main (#15026), so a byte change under its number "
         "grades every install made from main as a blocking `modified-artifact`")
-    assert _READ_SEAM_GENERATION_DIGESTS[34] != _READ_SEAM_GENERATION_DIGESTS[36]
-    assert _READ_SEAM_GENERATION_DIGESTS[35] != _READ_SEAM_GENERATION_DIGESTS[36]
+    assert _GENERATION_DIGESTS[36] != _GENERATION_DIGESTS[37], (
+        "nor may 36: it shipped on main (#15051) with exactly its recorded digest, "
+        "so re-cutting it here would block every install made from main")
+    assert _READ_SEAM_GENERATION_DIGESTS[34] != _READ_SEAM_GENERATION_DIGESTS[37]
+    assert _READ_SEAM_GENERATION_DIGESTS[35] != _READ_SEAM_GENERATION_DIGESTS[37]
+    assert _READ_SEAM_GENERATION_DIGESTS[36] != _READ_SEAM_GENERATION_DIGESTS[37]
 
 
 def test_pi_symlink_refusal_receipt_states_the_seam_it_installed(home):
