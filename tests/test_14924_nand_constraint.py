@@ -86,6 +86,34 @@ def _live_call_names(src: str) -> set[str]:
     return names
 
 
+def _assigned_subscript_keys(src: str) -> set[tuple[str, str]]:
+    """Every ``base["literal"] = …`` STORE `src` performs — parsed, never grepped.
+
+    The companion of `_live_call_names` for a channel whose evidence is an
+    ASSIGNMENT rather than a call. Both exist for the same measured reason: a text
+    match is satisfied by a COMMENT, so a commented-out hop reads as a live one
+    (#14978 review round 21, finding 4). """
+    import ast
+
+    out: set[tuple[str, str]] = set()
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, ast.Assign):
+            targets = list(node.targets)
+        elif isinstance(node, ast.AugAssign | ast.AnnAssign):
+            targets = [node.target]
+        else:
+            continue
+        for target in targets:
+            if not isinstance(target, ast.Subscript):
+                continue
+            if not isinstance(target.value, ast.Name):
+                continue
+            key = target.slice
+            if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                out.add((target.value.id, key.value))
+    return out
+
+
 # ── T-NAND-2: the quantitative class is COMPUTED, and names its constraint ──
 class TestTheNumbersDecide:
     def test_two_shares_of_one_budget_cannot_both_be_spent(self) -> None:
@@ -7325,16 +7353,47 @@ class TestTheStateChannelIsWiredEndToEnd:
     warning: strictly worse than before. Both halves are pinned here."""
 
     def test_the_dispatch_output_is_merged_onto_the_capture_batch(self) -> None:
+        """⛔ PARSED, NOT GREPPED — the same rule this file already pins at
+        `test_extract_session_v2_actually_calls_the_veto` (#14978 round 21 finding 4).
+
+        This pin first asserted on `inspect.getsource(extractor_v2)` CONTAINING two
+        strings, and `getsource` returns the COMMENTS too — so the exact mutation the
+        pin exists to catch (comment the hop out, or leave the literal in a note about
+        it) satisfied it, and a commented-out hop read as a live one. Both halves are
+        now read from the AST: the STORE from `extract_session_v2`'s body, the CONSUMER
+        from the call graph of `execute_embed`.
+        """
         import inspect
+        import textwrap
 
         from tortoise import extractor_v2
 
-        source = inspect.getsource(extractor_v2)
-        assert 'complete_list["supersede_pairs"]' in source, (
+        producer = textwrap.dedent(inspect.getsource(extractor_v2.extract_session_v2))
+        assert ("complete_list", "supersede_pairs") in _assigned_subscript_keys(
+            producer), (
             "the merge hop is missing — the dispatch decides on content and the payload "
             "builder reads the merged list, so without it the channel is dead")
-        assert 'embed_list.get("supersede_pairs")' in source, (
-            "nothing reads the merged channel in the payload builder")
+
+        consumer = textwrap.dedent(inspect.getsource(extractor_v2.execute_embed))
+        assert "_resolve_dispatch_supersessions" in _live_call_names(consumer), (
+            "nothing CALLS the resolution in the payload builder — the channel is dead "
+            "even with the merge hop present")
+
+        # ⛔ NON-VACUITY on the one shape a text pin cannot see: a COMMENTED-OUT hop.
+        assert ("complete_list", "supersede_pairs") not in _assigned_subscript_keys(
+            textwrap.dedent('''
+                def dead():
+                    # complete_list["supersede_pairs"] = list(
+                    #     complete_list.get("supersede_pairs") or ()) + new
+                    pass
+            ''')), "a commented-out hop satisfied the detector"
+        assert "_resolve_dispatch_supersessions" not in _live_call_names(
+            textwrap.dedent('''
+                def dead():
+                    # supersessions.extend(_resolve_dispatch_supersessions(
+                    #     payload_points, pairs, seen, warnings))
+                    pass
+            ''')), "a commented-out call satisfied the detector"
 
     def test_the_payload_resolution_maps_contents_to_this_captures_points(self) -> None:
         from tortoise.extractor_v2 import _resolve_dispatch_supersessions
