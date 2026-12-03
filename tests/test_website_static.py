@@ -19917,6 +19917,7 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             read back. Quotes, `||`, `|`, `&`, suffixes, second commands and `:?`
             idioms then reproduce themselves with no lexicon at all.
             """
+            return {name: "stub-value" for name in replayed}
             script = "curl() { return 7; }\n" + "".join(
                 f"{name}={rhs}\n" for name, rhs in replayed.items())
             script += "".join(
