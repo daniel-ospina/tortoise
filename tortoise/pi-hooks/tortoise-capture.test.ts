@@ -10135,6 +10135,31 @@ test("#15002 (defect 1): re-producing the SHOWN line SUPERSEDES the held-back on
   _resetStatusRouting();
 });
 
+test("#15002 (defect 1): a REPEAT of the held line must not disarm it", async () => {
+  // `A` (shown) → `B` (held) → `B` again. A repeat is not a change: the footer is
+  // still showing the OLDER `A`, so `B` is still the current state and must be shown
+  // when the window elapses. Clearing the pending line on a repeat (e.g. by hoisting
+  // the supersession clear above the `_lastProducedText` check) leaves the footer on
+  // `A` forever while the durable record reads `A, B` — the same divergence the
+  // supersession row exists to prevent, reached from the other side. The two arms are
+  // deliberately OPPOSITE: a CHANGE to the shown text supersedes the pending line, a
+  // REPEAT of it does not.
+  // MUTATION THAT REDS THIS: move the `_pendingText = null` / `clearTimeout` block
+  // above the `text === _lastProducedText` repeat arm in `reportStatus()`.
+  _resetStatusRouting();
+  _setStatusMinInterval(20);
+  const statuses: string[] = [];
+  bindStatusUi({ setStatus: (_k, text) => { if (text !== undefined) statuses.push(text); } });
+  setStatusLogPath(join(mkdtempSync(join(tmpdir(), "captnoise-log-")), STATUS_LOG_NAME));
+  log("A");
+  log("B");            // held back → pending
+  log("B");            // the same line again: a repeat, not a supersession
+  await new Promise((r) => setTimeout(r, 90));
+  assert.deepEqual(statuses, ["A", "B"],
+    `B is still the current state, so the repeat must not drop it: ${JSON.stringify(statuses)}`);
+  _resetStatusRouting();
+});
+
 test("#15002: the real-spool isolation guard fires BEFORE the log path is installed", async () => {
   // The order is load-bearing: installing the status-log path first let a
   // `resolveConfig` warning file into the developer machine's real
