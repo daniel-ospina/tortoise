@@ -679,7 +679,7 @@ the chain (#15002), in order, is:
 The resolution it chose is recorded in `~/.tortoise/capture-status.log`. Only
 when **none** of those resolve is the backstop **inert** — the SIGKILL/crash
 recovery in this document does not happen then, and the signal is one warning per
-process (`store-sync sweep: no `tortoise` CLI resolved` — see
+process (``store-sync sweep: no `tortoise` CLI resolved`` — see
 `tortoise-capture.ts`).
 
 This is the same SHAPE as the shell hooks' chain, not a port: `$TORTOISE_CLI` is
