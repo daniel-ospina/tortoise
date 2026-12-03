@@ -611,11 +611,10 @@ _PARAM_DEFAULT_RE = re.compile(
 #: while bash really closed the ledger on the red arm (a recording stub printed
 #: `resolve --title t`). Normalising the SPELLING here, rather than duplicating the
 #: echo/printf decision, keeps one decider for both — a second pattern is how the two
-#: drift apart. Residual, stated rather than hidden: an ESCAPED backtick (a fence preceded
-#: by a backslash) is
-#: flattened to a bare fence by the quote strip that runs first, so a deliberately escaped
-#: pair is folded too. That over-blocks (category B), which is the direction this file
-#: chooses, and no such spelling exists in the step.
+#: drift apart. Residual, stated rather than hidden: `_BACKTICK_SUBST_RE` matches the fence
+#: wherever it finds one, so a deliberately ESCAPED pair (a fence preceded by a backslash,
+#: which bash passes through as literal text) is folded too — MEASURED RED, category B
+#: (over-block), and no such spelling exists in the step.
 _BACKTICK_SUBST_RE = re.compile(r"`([^`]*)`")
 
 #: The command in a substitution body whose OUTPUT is decidable: `echo …` and
@@ -796,31 +795,44 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
     Each needs scope or execution knowledge this lexical scan does not have; folding them
     would mean guessing, and a fabricated reading in a gate is worse than a declared gap.
 
-    ⛔ TWO SHAPES THAT READ GREEN AND ARE NOT IN THE LIST ABOVE, because they are not a
-    missing DECIDER but a limit of the LINE the decider runs on — both MEASURED at this
-    head, both kept rather than silently implied covered:
+    ⛔ A SHAPE THAT READS GREEN AND IS NOT IN THE LIST ABOVE, because it is not a missing
+    DECIDER but a limit of the LINE the decider runs on — MEASURED at this head, kept
+    rather than silently implied covered:
 
         v=$(
           echo resolve
         )                           # a substitution SPLIT ACROSS LINES — this scan is
                                     # per LOGICAL line (`_step_logical_lines` joins
                                     # backslash-continuations only), so the body is unseen
-        V=resolve; env V="$V" bash … "$V" --title t   # the `env` prefix RE-BINDS the name
-                                    # to its own expansion, so the chain stops resolving
 
-    Both are contrived next to the shapes this change exists for (a verb copy-pasted into a
-    variable, a verb written as a substitution); closing the first means buffering a
-    multi-line span into the line model, and the second means ordering bindings by shell
-    evaluation rather than by text. Declared, not fabricated: a gate that guesses is worse
-    than one that states where it stops.
+    It is contrived next to the shapes this change exists for (a verb copy-pasted into a
+    variable, a verb written as a substitution), and closing it means buffering a
+    multi-line span into the line model. Declared, not fabricated: a gate that guesses is
+    worse than one that states where it stops.
 
-    ⛔ THE OVER-BLOCKS THIS CREATES ARE DELIBERATE AND LISTED (#15023 review, P3 — MEASURED).
-    The quote strip runs BEFORE the fold, so it cannot tell `/bin/bash -c '$v'` or `\\$v`
-    from `"$v"`: bash passes the literal `$v` there, and this scan reds it anyway. It also
-    binds a trailing comment (`echo hi   # v=resolve`) and cannot see `unset v`. Five
-    false-BLOCK channels, all category B, all accepted rather than left unstated — the
+    ⛔ THE REBIND/APPEND CLASS IS **NOT** IN THAT PARAGRAPH ANY MORE, and the difference is
+    measured rather than tidied (`#15023` review cycle 2). `route_probe=af_` followed by
+    `route_probe="${route_probe}resolve"` (self-referential, so no bounded expansion on
+    the CALL line converges), `cmd_probe+=resolve`, and `V=resolve; env V="$V" bash …
+    "$V"` all read GREEN while bash closed the ledger; each is RED now that
+    `_collect_bindings` resolves a value against the bindings that exist WHEN IT RUNS,
+    which is what bash does. Re-measure before moving one back here.
+
+    ⛔ THE OVER-BLOCKS THIS CREATES ARE DELIBERATE AND LISTED (#15023 review, P3 —
+    RE-MEASURED at this head, because the list itself went stale). THREE channels, each
+    MEASURED RED while bash resolves nothing on that line:
+
+        verb_probe=resolve; bash … \\$verb_probe …  # an ESCAPED reference is literal
+        verb_probe=resolve; … "$verb_probe"          # … after an `unset verb_probe`
+        echo hi   # verb_probe=resolve; …            # a TRAILING comment really binds nothing
+
+    All three are category B and all are accepted rather than left unstated — the
     alternative is full quote-state tracking, and a false BLOCK costs a re-read while a
-    false PASS ships a monitor that closes its own alert.
+    false PASS ships a monitor that closes its own alert. ⛔ An emitter's SINGLE-QUOTED
+    reference (`bash -c '$v'`) is NOT a channel any more, though this list used to
+    carry it: the
+    fold now runs before the strip, so that spelling reads GREEN — MEASURED, and the reason
+    the count is stated with what was measured instead of carried.
     """
     def _subst_default(m: re.Match[str]) -> str:
         name, op, default = m.group(1), m.group(2), m.group(3)
