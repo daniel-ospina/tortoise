@@ -15748,14 +15748,21 @@ def _negations_blanked(selector: str) -> str:
     return _fn_args_blanked(selector, _NEGATION_FN_RE)
 
 
-#: `id="video"` on every page carrying the component, so the hero element is
-#: reachable by id (`#video`) and by type (`video`). A fullscreen rule must
-#: actually SELECT it: the coverage reader keyed on the pseudo-class ALONE, so
-#: `.modal:fullscreen { object-fit: contain }` scored as coverage while the hero
-#: kept its inline `cover` and centre-cropped (#15049 review cycle 2, F1a,
-#: measured — both rows green with the hero's own rules deleted).
-_HERO_VIDEO_SUBJECT_RE = re.compile(
-    r"#video\b|(?<![\w.-])video(?![\w-])", re.IGNORECASE)
+#: `:has(...)` names a DESCENDANT condition, not the subject: in
+#: `.frame:has(#video:fullscreen)` the `:fullscreen` belongs to `.frame`.
+_HAS_FN_RE = re.compile(r":has\(", re.IGNORECASE)
+
+#: The hero element is `<video id="video">`. The id must match EXACTLY: the
+#: component carries its own siblings `id="video-frame"` (a `<div>`, where
+#: `object-fit` is inert) and `id="video-play"` (a `<button>`), and a `\b`
+#: boundary treats `-` as one, so `#video\b` credited BOTH — measured with both
+#: spellings added to the real page text and the hero's own rules deleted, rows
+#: GREEN (#15049 review 3, finding 1).
+_HERO_VIDEO_ID_RE = re.compile(r"#video(?![\w-])")
+#: A bare `video` TYPE selector also reaches the hero — it is the only `<video>`
+#: on all three pages, so `video:fullscreen` is a correct fix and must stay
+#: green. The lookbehind keeps `.video` (the component's CLASS) out.
+_HERO_VIDEO_TYPE_RE = re.compile(r"(?<![\w.#-])video(?![\w-])")
 
 
 def _selector_subject(selector: str) -> str:
@@ -15779,8 +15786,33 @@ def _selector_subject(selector: str) -> str:
 
 
 def _targets_hero_video(selector: str) -> bool:
-    """Does `selector`'s SUBJECT select the hero `<video id="video">`?"""
-    return bool(_HERO_VIDEO_SUBJECT_RE.search(_selector_subject(selector)))
+    """Does `selector`'s SUBJECT select the hero `<video id="video">`?
+
+    Three ways a purely textual match credits the WRONG element, all measured
+    with both spellings on the real page text (#15049 review 3, finding 1):
+
+    * `#video-frame` / `#video-play` — the component's own sibling ids, on a
+      `<div>` and a `<button>`. A `\b` boundary treats `-` as one, so the id
+      must be exact.
+    * `#video:fullscreen::backdrop` — the subject is the PSEUDO-ELEMENT, so the
+      rule styles the backdrop rather than the video.
+    * `.frame:has(#video:fullscreen)` — `:has()` names a descendant, so the
+      fullscreen state belongs to `.frame`.
+
+    ⛔ DECLARED LIMIT: an ANCESTOR chain is not modelled, because the correct
+    forms include one — `.video .frame video:fullscreen` is green on purpose —
+    and telling `.modal video:fullscreen` apart from it needs the DOM. So a bare
+    TYPE subject is credited whatever precedes it. Every such selector still
+    styles the hero (the only `<video>` on all three pages), so the residual is a
+    mutant that adds an ancestor the hero does not have, which is not a plausible
+    edit to this page.
+    """
+    subject = _selector_subject(selector)
+    if "::" in subject:
+        return False                       # a pseudo-element, not the element
+    subject = _fn_args_blanked(subject, _HAS_FN_RE)
+    return bool(_HERO_VIDEO_ID_RE.search(subject)
+                or _HERO_VIDEO_TYPE_RE.search(subject))
 
 
 #: Conditional group rules that can switch a nested style rule OFF are already
@@ -16094,6 +16126,79 @@ def _winning_fullscreen_bar_colour(
     return None if winner is None else (winner[1], winner[2])
 
 
+_VIDEO_TAG_RE = re.compile(r"<video\b[^>]*>", re.IGNORECASE)
+
+
+def _hero_video_inline_object_fit(html: str) -> str | None:
+    """The `object-fit` set by a `style=` attribute ON the hero `<video>` tag.
+
+    An inline declaration out-ranks every selector in the sheet, so
+    `<video style="object-fit: contain">` letterboxes the INLINE frame against
+    the owner's 2026-11-26 ruling while every CSS reader stays green (#15049
+    review 3, finding 2, measured).
+    """
+    tag = _VIDEO_TAG_RE.search(html)
+    if tag is None:
+        return None
+    for attribute in _inline_style_attributes(tag.group(0)):
+        declarations = attribute.partition("=")[2].strip().strip("\"'")
+        value = _effective_decl(declarations, "object-fit")
+        if value is not None:
+            return value.strip()
+    return None
+
+
+def _inline_object_fit_winner(css: str) -> tuple[str, str] | None:
+    """The `object-fit` the hero video RESOLVES TO while NOT in fullscreen.
+
+    The owner's 2026-11-26 ruling is about THIS value, and grading only the
+    `.video .frame video` rule missed both shapes that actually change it —
+    both measured with EVERY row green over a letterboxed inline frame (#15049
+    review 3, finding 2):
+
+    * a base-scope `#video { object-fit: contain }`, whose specificity
+      `(1,0,0)` out-ranks `.video .frame video` `(0,2,1)`;
+    * `style="object-fit: contain"` on the element, which out-ranks both
+      (`_hero_video_inline_object_fit`).
+
+    So this reads the CASCADE WINNER among every rule that selects the hero and
+    does NOT restrict itself to the fullscreen state — the same ranking the
+    fullscreen reader uses, so the two cannot disagree about what a browser
+    applies. Conditional scope is NOT skipped: a guard that ignored a
+    `@media`-wrapped `contain` would be blind to a narrow-viewport letterbox,
+    and this module's stated asymmetry is to over-block rather than fail open.
+
+    The hoist the old docstring claimed to catch (moving `contain` onto the
+    inline rule) is not the natural edit. Deleting the pseudo-class off the
+    shipped `#video:fullscreen` rule IS, and that was invisible.
+
+    Returns `(value, where)` or `None` if nothing declares `object-fit`.
+    """
+    winner: tuple[tuple[int, tuple[int, int, int], int], str] | None = None
+    for index, (prelude, body, _blocked_by) in enumerate(_hero_video_rules(css)):
+        members = [
+            member for member in _selector_list_members(prelude)
+            if _targets_hero_video(member)
+            and not any(
+                pseudo.lower() in _negations_blanked(member).lower()
+                for pseudo in FULLSCREEN_PSEUDO_CLASSES)
+        ]
+        if not members:
+            continue
+        raw = _effective_decl(body, "object-fit")
+        if raw is None:
+            continue
+        important = bool(re.search(r"!\s*important\s*$", raw, re.IGNORECASE))
+        value = re.sub(r"\s*!\s*important\s*$", "", raw, flags=re.IGNORECASE).strip()
+        specificity = max(
+            (_fullscreen_specificity(member) or _MOST_SPECIFIC)
+            for member in members)
+        rank = (1 if important else 0, specificity, index)
+        if winner is None or rank > winner[0]:
+            winner = (rank, value)
+    return None if winner is None else (winner[1], "a style rule")
+
+
 def _fullscreen_object_fit_declarations(text: str) -> dict[str, tuple[str, str | None]]:
     """Per spelling, the `object-fit` an engine knowing ONLY it will apply.
 
@@ -16330,6 +16435,39 @@ class TestHeroVideoFullscreenLetterboxes:
             "inline `cover` and centre-crops 64.8% of its height. This is "
             "#15049 F1a.")
 
+        # F1a is not only the OBVIOUS foreign element: the page's own component
+        # carries `id="video-frame"` (a `<div>`, where `object-fit` is inert)
+        # and `id="video-play"` (a `<button>`), and a `\b` boundary treats `-`
+        # as one, so `#video\b` credited BOTH — measured with both spellings on
+        # the real page text, rows GREEN (#15049 review 3, finding 1).
+        for sibling in ("#video-frame", "#video-play"):
+            assert _fullscreen_object_fit_declarations(
+                f"{sibling}:fullscreen {{ object-fit: contain }}\n"
+                f"{sibling}:-webkit-full-screen {{ object-fit: contain }}") == {}, (
+                f"`{sibling}:fullscreen` was credited as coverage for the hero "
+                "`<video id=\"video\">`. That id belongs to the component's own "
+                "`<div>` frame / `<button>` overlay, where `object-fit` does "
+                "nothing — matched only because a `\\b` boundary treats `-` as "
+                "one. The video still centre-crops. #15049 review 3, finding 1.")
+
+        # A pseudo-ELEMENT subject styles the backdrop, not the video.
+        assert _fullscreen_object_fit_declarations(
+            "#video:fullscreen::backdrop { object-fit: contain }\n"
+            "#video:-webkit-full-screen::backdrop { object-fit: contain }") == {}, (
+            "`::backdrop` was credited as coverage for the video. The subject "
+            "of that rule is the backdrop pseudo-element, so the clip itself "
+            "still centre-crops. #15049 review 3, finding 1.")
+
+        # `:has()` names a DESCENDANT, so the state is not the video's.
+        assert _fullscreen_object_fit_declarations(
+            ".frame:has(#video:fullscreen) { object-fit: contain }\n"
+            ".frame:has(#video:-webkit-full-screen) "
+            "{ object-fit: contain }") == {}, (
+            "`.frame:has(#video:fullscreen)` was credited as coverage for the "
+            "video. `:has()` only requires a MATCHING DESCENDANT: the rule "
+            "styles `.frame` — a `<div>` — so the clip still centre-crops. "
+            "#15049 review 3, finding 1.")
+
         # F1b — a spelling inside `:not()` is the state the rule EXCLUDES.
         negated = (
             "#video:not(:fullscreen) { object-fit: contain; background: #000 }\n"
@@ -16528,6 +16666,7 @@ class TestHeroVideoFullscreenLetterboxes:
         """
         for page in HERO_VIDEO_PAGES:
             name = _relative(page)
+            html = page.read_text(encoding="utf-8")
             # ⛔ `_css_rules_with_scope(...)[-1]` would be the LAST rule whose
             # prelude names the selector, whether or not it declares
             # `object-fit` — the hazard `_css_last_declaring_body` documents at
@@ -16536,8 +16675,7 @@ class TestHeroVideoFullscreenLetterboxes:
             # property. Read the last body that DECLARES the property.
             declaring = [
                 (body, blocked_by)
-                for prelude, body, blocked_by in _hero_video_rules(
-                    page.read_text(encoding="utf-8"))
+                for prelude, body, blocked_by in _hero_video_rules(html)
                 if ".video .frame video" in {
                     part.strip() for part in prelude.split(",")}
                 and _effective_decl(body, "object-fit") is not None
@@ -16564,6 +16702,57 @@ class TestHeroVideoFullscreenLetterboxes:
                 "keywords are ASCII case-insensitive), and the inline frame "
                 "would then letterbox or lose its fit in every browser while "
                 "this row reported the ruling intact (#15049 F1c).")
+
+            # ⛔ AND THE RULING IS GRADED ON THE RESOLVED VALUE, NOT ON ONE
+            # SELECTOR (#15049 review 3, finding 2, measured). Reading only rules
+            # whose prelude is exactly `.video .frame video` left the ruling
+            # UNGUARDED against the two shapes that actually break it, both with
+            # every row green:
+            #   * a base-scope `#video { object-fit: contain }` — specificity
+            #     (1,0,0) beats `.video .frame video` (0,2,1);
+            #   * `style="object-fit: contain"` on the element, which out-ranks
+            #     the whole sheet.
+            inline_style = _hero_video_inline_object_fit(html)
+            assert inline_style in (None, "cover"), (
+                f"{name}: the hero `<video>` tag carries "
+                f"`style=\"object-fit: {inline_style}\"`. An inline declaration "
+                "out-ranks every rule in the sheet, so this letterboxes the "
+                "224px-wide 9/16 frame — the appearance the owner ruled on "
+                "2026-11-26 must not change.")
+            inline_winner = _inline_object_fit_winner(html)
+            assert inline_winner is not None, (
+                f"{name}: no rule selecting the hero video declares "
+                "`object-fit`, so this gate's subject is gone.")
+            resolved, _where = inline_winner
+            assert resolved == "cover", (
+                f"{name}: the hero video RESOLVES to `object-fit: {resolved}` "
+                "while not fullscreen, not `cover`. The 224px-wide 9/16 frame "
+                "is what `cover` is right for, and the owner ruled on "
+                "2026-11-26 that the inline appearance must not change. A "
+                "base-scope `#video { object-fit: contain }` is enough: "
+                "specificity (1,0,0) beats `.video .frame video` (0,2,1).")
+
+        # The two shapes, pinned on the reader with no page edit needed, so a
+        # simplification back to "read the `.video .frame video` rule" reddens.
+        shipped_inline = ".video .frame video { object-fit: cover }"
+        assert _inline_object_fit_winner(shipped_inline) == (
+            "cover", "a style rule"), (
+            "the shipped inline rule must resolve to `cover` — reddening it "
+            "would make the correct page unshippable.")
+        assert _inline_object_fit_winner(
+            "#video { object-fit: contain }\n" + shipped_inline)[0] == "contain", (
+            "a base-scope `#video { object-fit: contain }` was not seen as the "
+            "resolved inline value, though its (1,0,0) beats "
+            "`.video .frame video` (0,2,1) and it letterboxes the 224px 9/16 "
+            "frame. #15049 review 3, finding 2.")
+        assert _hero_video_inline_object_fit(
+            '<video id="video" style="object-fit: contain"></video>') == "contain", (
+            "an inline `style=\"object-fit: contain\"` on the `<video>` tag was "
+            "not seen; it out-ranks every rule in the sheet. "
+            "#15049 review 3, finding 2.")
+        assert _hero_video_inline_object_fit(
+            '<video id="video" playsinline></video>') is None, (
+            "a `<video>` tag with no `style` must read as no inline override.")
 
 
 class TestProductTeamsCopy:
