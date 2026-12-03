@@ -62,14 +62,18 @@ jobs:
     # against live production". It does NOT turn the park itself into a red — a job killed at its cap
     # concludes `cancelled` — so the visible half stays the annotation and the missing steps.
     #
-    # 25 minutes: the two-sided band the pin enforces. The floor is 15, and it is a JOB
-    # clock — job start, `Set up job` and the checkout are all inside it, and the mandatory post
-    # steps are NOT (they begin after the last real step). This workflow's own real work took 11m35s
-    # of that clock, and a 10-minute bound expires one second after `Deploy to Cloudflare Pages` ends
-    # and BEFORE the four `Post-deploy — …` gates run, leaving the run `cancelled` (non-red). 12-14
-    # would not have cut THIS run's work but leave under four minutes of margin on a sample whose
-    # checkout alone took 3m12s; 15 is that measurement plus margin. <= 30 so a park cannot hold the
-    # group for hours.
+    # The floor is 15, and the ceiling 30; `deploy-dashboard` deliberately gets a DIFFERENT number
+    # for a reason a band alone cannot see (its own comment below).
+    # ⛔ NOTE THE CLOCK, because getting it backwards is how this comment contradicted itself in
+    # review: `timeout-minutes` measures the JOB — the mandatory post steps are INSIDE it, which is
+    # exactly why it can end a park (see `python-ci.yml:1151` / #10182 above). Only the 11m35s
+    # REAL-WORK figure ABOVE excludes them: that window is job start → the last real step, so it
+    # contains `Set up job`, a 3m12s checkout and the four `Post-deploy — …` gates, and it ends
+    # where the post steps begin (11m54s in). A 10-minute bound expires one second after `Deploy to
+    # Cloudflare Pages` ends and BEFORE those four gates run, leaving the run `cancelled` (non-red).
+    # 12-14 would not have cut THIS run's work, but they leave a margin smaller than the 3m12s
+    # checkout variance measured in the same sample — 15 is that measurement plus margin, and <= 30
+    # stops a park holding the group for hours.
     # Removing `cache: npm` instead would not be a fix: the deploy step's `npx --yes wrangler@…`
     # populates `~/.npm/_npx` — the same tree this cache saves — so the save is doing real work
     # when it is not stalling. (Where the save is NOT load-bearing, this repo removes it instead —
@@ -1117,9 +1121,11 @@ jobs:
     # `test_the_bound_still_covers_the_waits_the_steps_declare`, so a NEW polling step added here
     # reds instead of silently re-opening this gap.
     #
-    # Measured: median 69s, p90 92s over n=58 successful runs (min 52s, max 932s), 15 steps,
-    # `cache: npm` at its setup-node — the same shape that stalled in `deploy` on run 47126056579
-    # (#11063).
+    # Measured: median 69s, p90 92s nearest-rank over n=58 successful runs (min 52s, max 932s —
+    # that max is a real SUCCESS, run 45856593110 at 15m32s), 15 steps, `cache: npm` at its
+    # setup-node — the same shape that stalled in `deploy` on run 47126056579 (#11063). Named
+    # `nearest-rank` because the same sample gives 94s under linear interpolation, and a reviewer
+    # who computes the default way should not read that 2s gap as an error.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4

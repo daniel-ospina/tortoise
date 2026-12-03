@@ -27231,7 +27231,8 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     JOB clock, 3m12s of which was the checkout, with the four `Post-deploy — …` gates inside that
     figure and the post steps after it. Then `Post Run actions/setup-node@v4` — the npm-cache save —
     began at 14:36:52Z and ran to 14:50:34Z: **13m42s inside one post step**, in a job whose median
-    completion is **45s** (p90 67s, n=58 successful runs; min 34s, max 365s). The job itself only
+    completion is **45s** (p90 67s nearest-rank, n=58 successful runs; min 34s, max 365s). The job
+    itself only
     concluded at 14:51:26Z (14m34s after that post step began) because a manual `gh run cancel` was
     the only thing that ended it. The SAME step in run 47125547296 — created 2m40s earlier with the
     identical `cache: npm` config — took **2 seconds**.
@@ -27307,19 +27308,33 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     #: this workflow has to be decided about rather than silently inheriting 360 minutes.
     UNBOUNDED_BY_DECISION = ("verify-legal", "verify-blog")
 
-    def _timeouts(self) -> dict[str, object]:
+    def _timeouts(self) -> dict[str, int]:
         workflow = _deploy_workflow()
         jobs = workflow.get("jobs")
         assert isinstance(jobs, dict), (
             ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
-        found: dict[str, object] = {}
+        found: dict[str, int] = {}
         for job_name in self.TIMED_JOBS:
             job = jobs.get(job_name)
             assert isinstance(job, dict), (
                 f"`jobs.{job_name}` is gone from .github/workflows/deploy-pages.yml — this pin "
                 "grades that job's bound against a hung post step (#11063); if the job was renamed, "
                 "update the pin, do not delete it")
-            found[job_name] = job.get("timeout-minutes")
+            timeout = job.get("timeout-minutes")
+            # ⛔ `isinstance(x, int)` alone accepts `true` (bool is an int subclass) and YAML yields
+            # the STRING `"25"`, the float `25.0` and `25s` from plausible typos. Graded ONCE here so
+            # no value test can be handed a non-int; a per-test copy is what let the three tests drift.
+            assert isinstance(timeout, int) and not isinstance(timeout, bool), (
+                f"`jobs.{job_name}.timeout-minutes` is {timeout!r} — it must be a plain INT. An "
+                "action's post step cannot carry a step bound (it is not declarable in the "
+                "workflow), so without a job bound a stalled cache save parks the job — and, "
+                "because this workflow's `deploy-pages` concurrency group is "
+                "`cancel-in-progress: false`, it holds the group and withholds `verify-legal` and "
+                "`verify-blog` (`needs: deploy` + `if: always()` releases a CONCLUDED dependency, "
+                "never an incomplete one) until GitHub's 360-minute default. Measured 2026-12-03, "
+                "run 47126056579: 13m42s inside that one post step, where the same step in run "
+                "47125547296 took 2s (#11063)")
+            found[job_name] = timeout
         return found
 
     def test_no_unclassified_job_is_left_unbounded(self) -> None:
@@ -27351,18 +27366,36 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
             "default (#11063): either give the job a `timeout-minutes` AND list it in TIMED_JOBS, "
             "or declare it here WITH the reason nothing depends on it")
 
+    def test_the_jobs_declared_unbounded_declare_no_bound_at_all(self) -> None:
+        """`UNBOUNDED_BY_DECISION` must be a FACT about those jobs, not only a name list.
+
+        ⛔ Measured in review: giving `verify-legal` a `timeout-minutes: 360` left every other test in
+        this class GREEN, because the closed-set pin compares job NAMES and the band pins cover only
+        `TIMED_JOBS`. So a 360-minute cap could appear on a job the constant declares deliberately
+        unbounded and nothing graded it — the worst of both shapes: an arbitrary deadline that can
+        kill a slow-but-correct verification run while reading as compliance. The declaration and the
+        workflow have to agree, and they now do: both mutants (`verify-legal: 360`, `verify-blog: 25`)
+        red here and nowhere else.
+        """
+        workflow = _deploy_workflow()
+        jobs = workflow.get("jobs")
+        assert isinstance(jobs, dict), (
+            ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
+        for job_name in self.UNBOUNDED_BY_DECISION:
+            job = jobs.get(job_name)
+            assert isinstance(job, dict), (
+                f"`jobs.{job_name}` is declared deliberately unbounded by this pin but is gone "
+                "from the workflow")
+            assert "timeout-minutes" not in job, (
+                f"`jobs.{job_name}.timeout-minutes` is {job.get('timeout-minutes')!r}, but this "
+                "pin declares that job deliberately unbounded (nothing `needs:` it, so a park there "
+                "withholds no gate of its own run). Either remove the bound, or move the job into "
+                "TIMED_JOBS with a value inside the graded band — an arbitrary value here is worse "
+                "than none, because it can kill a slow-but-correct verification run while reading "
+                "as compliance")
+
     def test_each_deploy_job_declares_a_bound_well_under_the_360_minute_default(self) -> None:
         for job_name, timeout in self._timeouts().items():
-            assert isinstance(timeout, int) and not isinstance(timeout, bool), (
-                f"`jobs.{job_name}.timeout-minutes` is {timeout!r} — it must be an INT. An "
-                "action's post step cannot carry a step bound (it is not declarable in the "
-                "workflow), so without a job bound a stalled cache save parks the job — and, "
-                "because this workflow's `deploy-pages` concurrency group is "
-                "`cancel-in-progress: false`, it holds the group and withholds `verify-legal` and "
-                "`verify-blog` (`needs: deploy` + `if: always()` releases a CONCLUDED dependency, "
-                "never an incomplete one) until GitHub's 360-minute default. Measured 2026-12-03, "
-                "run 47126056579: 13m42s inside that one post step, where the same step in run "
-                "47125547296 took 2s (#11063)")
             assert timeout <= 30, (
                 f"`jobs.{job_name}.timeout-minutes` is {timeout} — above the 30 minute ceiling a "
                 "stalled post step can still hold the `deploy-pages` group far longer than the "
@@ -27370,8 +27403,6 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
 
     def test_the_bound_is_high_enough_not_to_kill_a_slow_deploy(self) -> None:
         for job_name, timeout in self._timeouts().items():
-            assert isinstance(timeout, int) and not isinstance(timeout, bool), (
-                f"`jobs.{job_name}.timeout-minutes` is {timeout!r} — it must be an INT")
             assert timeout >= 15, (
                 f"`jobs.{job_name}.timeout-minutes` is {timeout}, below the 15 minute floor — a "
                 "bound TIGHTER than the job's real work is a false RED on a deploy that is "
@@ -27468,8 +27499,6 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         assert isinstance(jobs, dict), (
             ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
         for job_name, timeout in self._timeouts().items():
-            assert isinstance(timeout, int) and not isinstance(timeout, bool), (
-                f"`jobs.{job_name}.timeout-minutes` is {timeout!r} — it must be an INT")
             job = jobs[job_name]
             assert isinstance(job, dict), f"`jobs.{job_name}` is not a mapping"
             waits = self._declared_wait_seconds(job)
