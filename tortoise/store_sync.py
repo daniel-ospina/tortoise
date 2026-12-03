@@ -582,6 +582,16 @@ def _summary_dict(summary) -> dict[str, Any]:
         # undelivered entry, so a lingering probe would hold a red for ever. The
         # count is published so the writer can subtract them.
         "probe_refusals": len(getattr(summary, "probe_refusals", []) or []),
+        # #15054 review (final round): a pass that could not LIST the spool has no
+        # evidence at all — `_scan_spool` records `DISCARD_SPOOL_UNREADABLE` and
+        # returns NO metas, so `attempted`/`held_by_backoff`/`held_back` are all zero
+        # and the writer would read that as "nothing is due" and clear a standing
+        # crash verdict. Published as a count because it arrives as a DISCARD, not a
+        # failure (`filing_crashed` cannot see it): measured with `entries` as a
+        # regular file (ENOTDIR) against an armed `entry_failed` -> cleared.
+        "spool_unreadable": sum(
+            1 for d in (getattr(summary, "discarded", []) or [])
+            if isinstance(d, dict) and d.get("reason") == _SPOOL_UNREADABLE_DISCARD),
         "capacity_stopped": bool(getattr(summary, "capacity_stopped", False)),
     }
 
@@ -627,6 +637,12 @@ def _sanitise_reason(text: str) -> str:
 #: pins it to `capture_spool.DISCARD_ENTRY_FAILED`, so a rename reds there instead
 #: of silently disarming the hold.
 _SPOOL_HOLD_REASONS = frozenset({"entry_failed"})
+
+#: The spool's own "I could not read the spool" discard token, spelled literally for
+#: the same lazy-import reason as the set above (`tests/test_store_sync_worker.py`
+#: pins it to `capture_spool.DISCARD_SPOOL_UNREADABLE`). A pass that recorded one
+#: read NOTHING, so its all-zero counters are not evidence that nothing is due.
+_SPOOL_UNREADABLE_DISCARD = "spool_unreadable"
 
 #: The ``status`` values the session-events leg reports when it did NOT drain
 #: anything — the leg's own verdict, not an exception. Read by
@@ -1005,6 +1021,11 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
             if spool_ran and not spool_half.get("attempted"):
                 no_evidence = any(bool(spool_half.get(key)) for key in (
                     "held_by_claim", "lost_claim", "targeted"))
+                # ...and a pass that could not READ the spool has no evidence
+                # either: `_scan_spool` returns no metas, so every counter above is
+                # zero on a pass that examined nothing at all.
+                if int(spool_half.get("spool_unreadable") or 0) > 0:
+                    no_evidence = True
                 probes = int(spool_half.get("probe_refusals") or 0)
                 waiting = (int(spool_half.get("held_by_backoff") or 0)
                            + max(int(spool_half.get("held_back") or 0) - probes, 0))

@@ -275,9 +275,14 @@ verdict never implies data loss and never blocks a retry; it only stops the
   - **no evidence, so it would erase the verdict:** `held_by_claim` (returns
     before scanning — routine contention, since every SessionStart backgrounds a
     drain), `lost_claim` (entries existed; the pass stopped before touching them),
-    and `targeted` (`--file <one>` examines one session and returns for every other
+    `targeted` (`--file <one>` examines one session and returns for every other
     entry with **no counter at all** — the pass an operator runs while
-    investigating the red).
+    investigating the red), and `spool_unreadable` (the scan could not LIST the
+    spool: it records that discard and returns no metas, so every counter reads
+    "nothing is due" on a pass that examined nothing — measured with `entries` as a
+    regular file, ENOTDIR). A receipt whose spool half never ran at all
+    (`--no-spool`, a consent `declined`) is the same no-evidence case and is covered
+    by the same rule.
 
   `attempted == 0` over an empty spool is permanent, and a red that nothing can
   clear is the false-BLOCK direction. The write itself is never suppressed: the

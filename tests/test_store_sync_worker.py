@@ -1492,6 +1492,67 @@ def test_the_spool_hold_token_IS_the_ledger_token():
         f"{DISCARD_ENTRY_FAILED!r}")
 
 
+def test_a_pass_that_could_not_READ_the_spool_cannot_clear_the_verdict(monkeypatch, tmp_path):
+    """An unlistable spool is a pass that read NOTHING — the definition of no evidence.
+
+    `_scan_spool` records `DISCARD_SPOOL_UNREADABLE` and returns NO metas, so the
+    summary is `attempted: 0, held_by_backoff: 0, held_back: 0` and every counter the
+    hold reads says "nothing is due". Measured (an `entries` path that became a
+    regular file -> ENOTDIR): `{discarded: 1, attempted: 0}` cleared a standing
+    `entry_failed`. The discard is not a FAILURE (`filing_crashed` cannot see it), so
+    it needs its own arm.
+
+    Driven end to end with a real `run_sweep` (not a hand-built receipt) so the
+    `_summary_dict` line that PUBLISHES the count is pinned too: with a hand-built
+    receipt that line survives mutation, which is the vacuous shape the `WIRED` row
+    exists for. Verified: dropping the publication reds this row.
+
+    MUTATION THAT REDS THIS: drop the `spool_unreadable` arm from `no_evidence`, or
+    the `_summary_dict` line that publishes it.
+    """
+    from tortoise import store_sync
+    from tortoise.store_sync import run_sweep, write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 2, "error": "entry_failed"}},
+                       cursor)
+
+    monkeypatch.setenv("TORTOISE_CAPTURE", "1")
+    monkeypatch.setattr(store_sync, "run_worker", lambda **kw: {
+        "ok": True, "errors": [], "files": [], "shipped": 0, "skipped": 0})
+    spool = _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-blind",))
+    entries = spool / "entries"
+    for path in entries.iterdir():
+        path.unlink()
+    entries.rmdir()
+    entries.write_text("not a directory")
+
+    blind = run_sweep(spool=True, api_key="k", api_url="", node="/nonexistent/node")
+    assert blind["spool"].get("spool_unreadable") == 1, (
+        "a pass that could read nothing must SAY so: " f"{blind['spool']}")
+    write_sweep_status(blind, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, "a pass that could not read the spool cleared the red"
+    assert status["reason"] == "entry_failed", status
+
+
+def test_the_UNREADABLE_discard_token_IS_the_ledger_token():
+    """`_SPOOL_UNREADABLE_DISCARD` is spelled literally, so pin it to the real token.
+
+    Same lazy-import reason as the hold set: a rename of
+    `capture_spool.DISCARD_SPOOL_UNREADABLE` would silently drop the "this pass read
+    NOTHING" arm and re-open the erasure it closes.
+
+    MUTATION THAT REDS THIS: change the literal, or rename the capture_spool token.
+    """
+    from tortoise.capture_spool import DISCARD_SPOOL_UNREADABLE
+    from tortoise.store_sync import _SPOOL_UNREADABLE_DISCARD
+
+    assert DISCARD_SPOOL_UNREADABLE == _SPOOL_UNREADABLE_DISCARD
+
+
 def test_a_TARGETED_pass_cannot_erase_a_recorded_failure(tmp_path):
     """`--file <one>` examines ONE session, so its silence proves nothing.
 
