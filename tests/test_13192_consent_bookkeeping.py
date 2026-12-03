@@ -1510,27 +1510,32 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
     that forwards its own arguments (`"$@"`) or reads a step-level binding, and a verb
     that arrives from the workflow's ambient `env:` rather than from a binding in the step.
     ⛔ AND AN **UNBOUND** NAME GLUED TO THE LITERAL VERB (#15023 review cycle 12, P2/A —
-    MEASURED, and the residual of the class the `_flatten`-ordering fix closed). bash expands
-    an unset parameter to the EMPTY string, so the two words below are `resolve` to bash,
-    while this scan leaves `$name` literal, gets one token that matches nothing, and reads
-    GREEN:
+    MEASURED **with `set +u`**, and round 14 corrected that label). Under bash without
+    nounset, an unset parameter expands to the EMPTY string, so the two words below are
+    `resolve` to bash, while this scan leaves `$name` literal, gets one token that matches
+    nothing, and reads GREEN:
 
         bash … "${x_unset}resolve" --title x    ->  STUB GOT: resolve --title x   ·  GREEN
         bash … "resolve${x_unset}" --title x    ->  STUB GOT: resolve --title x   ·  GREEN
         x=; bash … "${x}resolve" --title x      ->  STUB GOT: resolve --title x   ·  RED
 
-    The third line is the contrast that makes the width exact: the BOUND-EMPTY spelling is
-    already RED (the ordering fix closed it), so what stays open is strictly the UNBOUND
-    name — deliberately NOT closed by resolving an unbound name to the empty string, because
-    this scan cannot tell an unset shell variable from the workflow's ambient `env:` names,
-    and deciding those are empty would be the fabricated reading this file refuses.
+    ⛔ UNDER THIS STEP THE FIRST TWO ARE **NOT** LIVE — `consent-key-drift.yml` runs
+    `set -u` (:180) and never turns it off, so the substitution ABORTS (`x_unset: unbound
+    variable`, rc=1), the substrate is never called, and the step dies loud-red. The
+    original measurement omitted `set -u`, so the paragraph stated the opposite of what
+    this artifact does; it is corrected here rather than deleted, because the scan-level
+    hole is real for any step without nounset and the declaration's WIDTH is what a reader
+    needs. The third line is the contrast that makes the width exact: the BOUND-EMPTY
+    spelling is already RED (the ordering fix closed it).
     ⛔ AND THE SAME TWO SPELLINGS INSIDE A **BINDING VALUE** (#15023 review round 13, P3/A —
     MEASURED, so the width above is not read as call-site-only):
 
         b_probe=resolve$ghost_probe; bash … "$b_probe" --title t     ->  STUB GOT: resolve  ·  GREEN
         b_probe=resolve${ghost_probe}; bash … "$b_probe" --title t   ->  STUB GOT: resolve  ·  GREEN
 
-    bash expands the unset name to nothing and the literal prefix IS the word. Declared for
+    (measured with `set +u`, for the reason given above — under this step's nounset both
+    abort before the substrate is reached.) bash expands the unset name to nothing and the
+    literal prefix IS the word. Declared for
     the same reason as above, and it is the residual of the fix on the line before it: the
     binding-value glue (`b="$a"lve`) IS closed, the unbound one is not.
     ⛔ AND AN ESCAPE DECODED BY THE CONSUMING COMMAND (#15023 review cycle 10, P2 —
@@ -1634,14 +1639,18 @@ decides whether a backslash is decoded, this lexical reader does not model it �
                                                        # `printf '' resolve`, emits NOTHING and
                                                        # passes `--title` as `$1` — the pin
                                                        # reds, so this IS the over-block.
-        # ⛔ THE `echo` ARM IS NOT AN OVER-BLOCK, AND SAYING IT WAS WAS A MIS-MEASUREMENT
-        # (#15023 review cycle 12, P3 — MEASURED). `$(echo "$ambient_opt" resolve)` with
-        # `ambient_opt` UNBOUND is `echo '' resolve`: bash DROPS the empty word and emits
-        # `resolve`, so the substrate's `$1` really is `resolve` (`STUB GOT: resolve --title
-        # x`) and the pin REDDING is CORRECT, not over-blocking. With the binding present
-        # the value is resolved and the row is GREEN for the same reason (bash's `$1` is
-        # then the binding's own first word). The earlier text claimed both arms red on a
-        # benign line, which is true only of the `printf` arm.
+        # ⛔ THE `echo` ARM IS NOT AN OVER-BLOCK — BUT THE GROUND TRUTH BELOW IS WRONG
+        # ABOUT WHY, AND THE STEP'S OWN `set -u` IS THE REASON (#15023 review round 14, P2 —
+        # MEASURED). The paragraph used to say `$(echo "$ambient_opt" resolve)` with
+        # `ambient_opt` UNBOUND passes `resolve` as `$1` (`STUB GOT: resolve --title x`).
+        # It does NOT: the step runs `set -u` (`consent-key-drift.yml:180`) and never turns it
+        # off, so the substitution ABORTS — stub `--title x`, stderr `ambient_opt: unbound
+        # variable`, and the step dies loud-red before the substrate is reached. Under
+        # `set +u` the old measurement reproduces (`resolve --title x`), which is the only
+        # world where the pin would be reding a live resolve. So: the pin RED here is a
+        # false BLOCK under this step, it is the narrow category-B kind, and the conclusion
+        # that only the `printf` arm over-blocks is INVERTED — `set -u` makes both arms red
+        # lines bash does not resolve on.
         v_probe=resolve; … $(echo '$v_probe') …         # a SINGLE-QUOTED reference is literal
                                                        # to bash, but `_decided_word` strips the
                                                        # quotes and then expands the name.
@@ -1828,8 +1837,10 @@ def _is_ledger_resolve(norm: str, env: dict[str, str] | None = None) -> bool:
         judging a body against the caller's environment, which is a scope increase above a
         lexical scan of the step's lines. Named explicitly rather than left implied, because
         the file's rule is that a DECLARED gap is acceptable and an implied-covered one is
-        not; the row that measures both shapes is
-        `test_a_FORWARDING_helper_is_a_DECLARED_residual_not_a_claimed_closure`.
+        is not; the row that measures both shapes is `(t)` in
+        `test_the_red_arm_scan_is_graded_on_crafted_inputs` (it is a ROW, not a test
+        method — an earlier cut of this sentence named a method that does not exist, which
+        is the same defect as a stale residual: a pointer a reader cannot follow).
         a verb supplied by the workflow's ambient `env:` rather than bound in the step
         a substitution needing execution (a function call this scan cannot evaluate)
 
@@ -2249,12 +2260,14 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         # removed before the command lookup) — called a resolving helper and read GREEN
         # while a recording stub received `resolve --title t`. That is the identical
         # spelling-evasion class the VERB needle was fixed for (#15022 cycle 12: `\resolve`,
-        # `r\esolve`, `r""eso""lve`), reintroduced one reader over. The flattened line —
-        # quotes and escapes stripped, as `_SUBSTRATE_CALL_RE` sees it — is what a name is
-        # looked for in; `fn="hoist""_probe"` + `"$fn"` is the binding form of the same
-        # evasion and is closed by the same flattening for the assembled spelling.
-        _name_text = _QUOTES_AND_ESCAPES_RE.sub(
-            "", _DOLLAR_QUOTE_RE.sub(r"\1", norm))
+        # `r\esolve`, `r""eso""lve`), reintroduced one reader over. The flattened line is
+        # what a name is looked for in — and it must be the SAME flattening the verb gets,
+        # not a second one that happens to look similar: the first cut here stripped quotes
+        # and backslashes but DID NOT decode `$'…'`, so `hoist_prob$'\x65'` (which is
+        # `hoist_probe` to bash) built the name `hoist_prox65`, matched nothing, and read
+        # GREEN while the stub received `resolve --title t` (#15023 review round 14, P1 —
+        # MEASURED). One decoder, `_flatten`, for both readers.
+        _name_text = _flatten(norm, _env)
         if not (_is_ledger_resolve(norm, _env)
                 or any(re.search(rf"(?<![\w.-]){re.escape(nm)}(?![\w-])(?!\s*[:=])",
                                  _name_text)
@@ -5536,6 +5549,12 @@ class TestARedReadingStillFailsLoudly:
             'hoist_prob\\e "$drift_title" "RED-ARM"',
             'hoist_probe() {\n  bash .github/scripts/auto-file-issue.sh resolve --title t\n}\n'
             'hoist_"probe" "$drift_title" "RED-ARM"',
+            # ⛔ AND THE `$'…'` SPELLING (#15023 review round 14, P1 — MEASURED). The first
+            # cut of THIS row's fix stripped quotes and backslashes but did not decode
+            # ANSI-C, so it built `hoist_prox65` from `hoist_prob$'\x65'` — GREEN while the
+            # stub received `resolve --title t`. Both readers now go through `_flatten`.
+            'hoist_probe() {\n  bash .github/scripts/auto-file-issue.sh resolve --title t\n}\n'
+            'hoist_prob$\'\\x65\' "$drift_title" "RED-ARM"',
         ):
             _, m2f_out = _ledger_resolve_scan(script + "\n" + m2f + "\n")
             assert m2f_out, (
