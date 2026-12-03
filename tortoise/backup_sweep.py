@@ -322,13 +322,28 @@ def _read_ops_state_probed(storage) -> tuple[dict[str, Any], bool]:
     see a different generation — in one direction that fabricates a corruption
     warning about a healthy state, in the other it misses one entirely and the
     run silently writes today's population as the own new watermark.
+
+    ⛔ ONLY `KeyError` IS "ABSENT". A storage FAULT must propagate, exactly as it
+    did through :func:`read_ops_state` before this probe existed (`_read_json`
+    catches `(KeyError, ValueError)` and nothing else, and
+    `R2Storage.download` normalizes a missing object to `KeyError` while raising
+    `RuntimeError` for every other failure). Folding a fault into "absent" would
+    hand the caller `({}, False)` — indistinguishable from a first-ever run — and
+    this run then WRITES today's population as `census_peak`, silently lowering
+    the "monotone" high-water mark and disarming the collapse guard for good with
+    no warning and no run-result field (measured: a `RuntimeError` from
+    `storage.download` read back as `census_peak: 1`). That is the very
+    self-erasing shape the probe was added to prevent, so a fault is NOT
+    corruption and NOT absence: it stays the pre-existing `503 Sweep failed`
+    path, where nothing is written. The asymmetry proves the old fold was wrong —
+    `_noop_ops_state_write` (:307) re-reads this object under the lock, so on a
+    0-org hour the same fault already RAISED while the probed read had returned
+    `{}`.
     """
     try:
         raw = storage.download(OPS_STATE_KEY)
     except KeyError:
         return {}, False       # no roll-up yet — legitimately silent
-    except Exception:          # a storage fault is not corruption
-        return {}, False
     unparsable = _object_is_unparsable(raw)
     if unparsable:
         return {}, True

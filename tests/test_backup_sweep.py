@@ -684,6 +684,53 @@ def test_sweep_unreadable_ops_state_is_loud_not_silent(shared_proj, caplog):
     assert read_ops_state(store)["census_peak"] == 1, read_ops_state(store)
 
 
+def test_sweep_storage_fault_does_not_lower_the_watermark(shared_proj):
+    """#8040: a transient storage FAULT is not "absent" — it must not re-seed.
+
+    `R2Storage.download` raises `KeyError` only for a MISSING object and
+    `RuntimeError` for every other failure (`hosted_backup.py:1883-1888`), and
+    `_read_json` has always let that through (`:1214` catches
+    `(KeyError, ValueError)` and nothing else). A probe that folded a fault into
+    the absent case would hand the run `({}, False)` — indistinguishable from a
+    first-ever run — and the run would then WRITE today's population as
+    `census_peak`, silently lowering the "monotone" high-water mark and
+    disarming the collapse guard for good with no warning and no
+    `census_baseline_unparsable`. Pre-#8040 this leg raised and the caller
+    answered `503 Sweep failed` with nothing written, so a fault must keep
+    propagating: the corrupt-JSON arm is the one that re-seeds loudly, and a
+    transport failure is neither corruption nor absence.
+    """
+    proj = shared_proj
+    if proj is None:
+        return
+    wipe(proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    store = MemoryStorage()
+    store.upload(OPS_STATE_KEY, json.dumps({
+        "last_team_count": 112, "census_peak": 112,
+    }).encode())
+
+    class _FaultyStorage(MemoryStorage):
+        """A store whose roll-up read fails the way `R2Storage` fails."""
+
+        def download(self, key):
+            if key == OPS_STATE_KEY:
+                raise RuntimeError(
+                    f"R2 download failed for {key}: An error occurred (503)")
+            return super().download(key)
+
+    faulty = _FaultyStorage()
+    faulty._objects = store._objects
+    with pytest.raises(RuntimeError, match="R2 download failed"):
+        run_backup_sweep(
+            db=proj.db, registry=reg, storage=faulty, config=_config(),
+            org_ids=["team_a"],
+        )
+    # Nothing was written, so the 112 peak survives and the next healthy run
+    # compares against history instead of against today's population.
+    assert read_ops_state(store)["census_peak"] == 112, read_ops_state(store)
+
+
 def test_sweep_backs_up_team_and_writes_state(shared_proj):
     with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
         if shared_proj is None:
