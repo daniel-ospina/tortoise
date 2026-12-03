@@ -5382,7 +5382,6 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
     #: identifiable" and nothing else: `28 failed, 41 passed`. That is the identical
     #: indentation-sensitivity row (o) records as a MEASURED false BLOCK. The index now comes
     #: from `_green_arm_line_span`, which is what row (o) already does.
-    ARM_MARKER = '\n          body="$(mktemp)"\n'
 
     @pytest.mark.parametrize("mutant", [
         'echo "$(af_resolve "$drift_title" "red")"',
