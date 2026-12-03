@@ -617,6 +617,13 @@ class FlushSummary:
     #: = never retried, `held_back` = the live session) because it is the only one
     #: that is another PROCESS's doing.
     held_by_claim: bool = False
+    #: #15054 review: this pass was TARGETED (`only_session_id` / `--file <one>`), so
+    #: it examined ONE session and silently returned for every other entry
+    #: (`_flush_one`'s first filter, which has no counter of its own). Its silence
+    #: therefore proves nothing about the rest of the spool, and a writer that read
+    #: `attempted == 0` as "nothing is due" let a targeted investigation pass ERASE a
+    #: standing crash verdict. Published as a predicate input, not as a count.
+    targeted: bool = False
     #: #14350: the pass ENDED early because the server refused a POST for CAPACITY
     #: (``capture_capacity_saturated``). Nothing was charged to the entry's
     #: ``attempts`` and no backoff was armed — that is the difference between this
@@ -4572,6 +4579,7 @@ def _flush_claimed(
     sleep: Callable[[float], None],
 ) -> FlushSummary:
     """`flush_spool`'s loop, under the claim (`flush_spool` owns acquire/release)."""
+    summary.targeted = bool(only_session_id)
     metas, discards = list_spool_metas(root)
     summary.discarded.extend(discards)
     queue = sorted(metas, key=_age_key)

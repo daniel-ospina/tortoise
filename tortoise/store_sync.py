@@ -570,6 +570,18 @@ def _summary_dict(summary) -> dict[str, Any]:
         "held_by_claim": bool(getattr(summary, "held_by_claim", False)),
         "claim_unavailable": bool(getattr(summary, "claim_unavailable", False)),
         "lost_claim": bool(getattr(summary, "lost_claim", False)),
+        # #15054 review: the pass was TARGETED (`--file <one>`), so it looked at one
+        # session and returned for every other entry with no counter at all. The
+        # writer needs this: `attempted == 0` from a targeted pass says nothing
+        # about the rest of the spool, and reading it as "nothing is due" let a
+        # `--file` investigation pass erase a standing crash verdict (measured).
+        "targeted": bool(getattr(summary, "targeted", False)),
+        # #15054 review: how many entries were held back because they are `session
+        # verify` PROBES. They are folded into `held_back` above, but they are not
+        # pending work: a drain never files one and `prune_spool` never evicts an
+        # undelivered entry, so a lingering probe would hold a red for ever. The
+        # count is published so the writer can subtract them.
+        "probe_refusals": len(getattr(summary, "probe_refusals", []) or []),
         "capacity_stopped": bool(getattr(summary, "capacity_stopped", False)),
     }
 
@@ -602,6 +614,19 @@ def _sanitise_reason(text: str) -> str:
     cleaned = "".join("-" if ch in _REASON_PUNCT else ch for ch in text)
     return " ".join(cleaned.split())[:80]
 
+
+#: Reasons the SPOOL half OWNS — the only verdicts `write_sweep_status` may carry
+#: forward over a pass that had nothing to attempt. `entry_failed` is the crash
+#: token this module writes from `FlushSummary.filing_crashed`; a LOG-half reason
+#: is deliberately absent, because `run_sweep` only reports `ok` when the log half
+#: succeeded — so holding one would repeat a cause the very same sweep disproved.
+#: ⚠️ Spelled literally, not imported: `tortoise.capture_spool` is imported LAZILY
+#: everywhere in this module (`_record_spool_outcome` does it inside the function),
+#: so a module-level import here would add an import edge this module deliberately
+#: does not have. `tests/test_store_sync_worker.py::test_the_spool_hold_token_IS_the_ledger_token`
+#: pins it to `capture_spool.DISCARD_ENTRY_FAILED`, so a rename reds there instead
+#: of silently disarming the hold.
+_SPOOL_HOLD_REASONS = frozenset({"entry_failed"})
 
 #: The ``status`` values the session-events leg reports when it did NOT drain
 #: anything — the leg's own verdict, not an exception. Read by
@@ -872,16 +897,29 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
         # but it is proof of nothing, and freezing a red on it would be the
         # false-block direction.
         #
-        # ⛔ A PASS THAT OBSERVED NOTHING HOLDS THE VERDICT WHATEVER THE COUNTERS
-        # SAY. A claim-held pass returns before it scans the spool (`held_by_claim`,
-        # plus the unavailable/lost-claim arms), so EVERY counter is zero and
-        # `waiting` is 0 — keying the hold on `waiting` alone let routine contention
-        # ERASE a recorded crash: `capture: OK (0 queued), store-sync FAILED
-        # (entry_failed)` became `capture: OK (0 queued)` at the next claim-held
-        # sweep, and every SessionStart backgrounds a drain. `_flush_claimed`'s own
-        # comment says the same thing from the other side: "this pass observed
-        # nothing, and overwriting the holder's record with an empty one would erase
-        # the last thing actually known about the box".
+        # ⛔ A PASS WITH NO EVIDENCE HOLDS THE VERDICT WHATEVER THE COUNTERS SAY.
+        # Three shapes reach this with every counter at zero, and each one would
+        # ERASE a recorded crash if the hold keyed on the counters alone:
+        #
+        #   * `held_by_claim` — returns BEFORE scanning (another drainer owns the
+        #     spool), so it proves nothing; contention is routine (every SessionStart
+        #     backgrounds a drain). `_flush_claimed`'s own comment says the same
+        #     thing: "this pass observed nothing, and overwriting the holder's
+        #     record with an empty one would erase the last thing actually known
+        #     about the box".
+        #   * `lost_claim` — set inside the entry loop, so entries existed; the pass
+        #     simply stopped before touching them.
+        #   * `targeted` — `--file <one>` examined ONE session and returned for every
+        #     other entry with no counter at all, which is the path an operator uses
+        #     WHILE investigating the red.
+        #
+        # ⚠️ `claim_unavailable` is NOT in that list, and putting it there was wrong:
+        # those arms fall THROUGH to `_flush_claimed` (only `held_by_claim` returns
+        # early), so the pass did scan. The obstruction is also durable — a
+        # non-empty directory at the claim path persists until a human clears it — so
+        # holding on it pinned `entry_failed` for ever on a spool with nothing left
+        # to file (measured), the same false-BLOCK the key list below is careful
+        # about.
         #
         # ⛔ `terminal` IS NOT WAITING WORK. A terminal entry was marked by a
         # PERMANENT refusal and is never retried (`_flush_one` skips it), so on a box
@@ -900,18 +938,35 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
         # `attempted == 0` except through a pre-POST raise — the crash case itself,
         # whose reason is `entry_failed` anyway. So the set is `held_by_backoff`
         # (a deferred `entry_failed` entry awaiting its next attempt — the honest
-        # signal) plus `held_back` (a live session left for its own final flush).
+        # signal) plus `held_back` MINUS its probe refusals: `held_back` also counts
+        # `session verify` probes, which a drain never files and `prune_spool` never
+        # evicts (it reaps nothing while every candidate is undelivered), so a
+        # lingering probe would pin the red for ever (measured).
+        #
+        # ⛔ AND THE HELD VERDICT MUST BE ONE THIS HALF CAN VOUCH FOR. The hold is
+        # only reachable when `receipt["ok"]` is true, and `run_sweep` sets `ok` false
+        # whenever the LOG half failed — so a held LOG-half reason (`node_unavailable`,
+        # `no_header_id`, `http_401`) is by construction a cause this very pass just
+        # CLEARED, and repeating it tells the operator to chase something that is
+        # fixed while the condition actually pending is named nowhere (measured:
+        # `node_unavailable` re-persisted with a healthy log half and one entry in
+        # backoff). The spool half's own crash token needs the hold because a quiet
+        # pass is no evidence about it; a log-half reason needs none, because a
+        # healthy `ok` receipt IS evidence about the log half.
         held = None
         if (bool(receipt.get("ok"))
                 and isinstance(spool_half, dict)
                 and "attempted" in spool_half
                 and not spool_half.get("attempted")):
-            observed_nothing = any(bool(spool_half.get(key)) for key in (
-                "held_by_claim", "claim_unavailable", "lost_claim"))
-            waiting = sum(int(spool_half.get(key) or 0) for key in (
-                "held_by_backoff", "held_back"))
-            if observed_nothing or waiting > 0:
-                held = _prior_failure(target)
+            no_evidence = any(bool(spool_half.get(key)) for key in (
+                "held_by_claim", "lost_claim", "targeted"))
+            probes = int(spool_half.get("probe_refusals") or 0)
+            waiting = (int(spool_half.get("held_by_backoff") or 0)
+                       + max(int(spool_half.get("held_back") or 0) - probes, 0))
+            if no_evidence or waiting > 0:
+                prior = _prior_failure(target)
+                if prior is not None and str(prior.get("reason")) in _SPOOL_HOLD_REASONS:
+                    held = prior
         if held is not None:
             payload["ok"] = False
             payload["reason"] = held.get("reason")

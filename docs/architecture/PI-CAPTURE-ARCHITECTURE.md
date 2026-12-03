@@ -256,17 +256,36 @@ verdict never implies data loss and never blocks a retry; it only stops the
 - a pass that **attempted nothing** may not CLEAR a recorded failure (the next
   sweep after a crash sees only entries inside their backoff, and used to
   overwrite the verdict with `ok: true`). Self-healing, not sticky: the next pass
-  that attempts and succeeds writes `ok` again, and an **empty** spool clears the
-  verdict outright — nothing left to file is not a failure. The hold requires work
-  still WAITING — only `held_by_backoff` and `held_back`, not `terminal` (never
-  retried) or `skipped` (already filed), which would pin a red for ever — **or** a
-  pass that observed nothing at all (`held_by_claim`, `claim_unavailable`,
-  `lost_claim`: a claim-held pass returns before scanning, so every counter is zero
-  and keying the hold on the counters let routine contention erase the verdict).
+  that attempts and succeeds writes `ok` again, and a spool with **nothing left to
+  file** clears the verdict — nothing left to file is not a failure. The hold
+  requires work still WAITING — only `held_by_backoff`, plus `held_back` MINUS its
+  `probe_refusals` — **or** a pass with no evidence either way (`held_by_claim`,
+  `lost_claim`, `targeted`). Each exclusion is one of two failures and both are
+  measured:
+
+  - **not waiting, so it would pin a red for ever:** `terminal` (never retried),
+    `skipped` (already filed, and it stays on the spool until the ceiling prunes
+    it — the prune runs on the WRITE path, so a quiet box keeps them), and a
+    `probe` entry counted in `held_back` (a drain never files a probe and the prune
+    never evicts an undelivered entry). Also `claim_unavailable`, which is NOT
+    "no evidence": only `held_by_claim` returns before scanning — the unavailable
+    arms fall through to the drain — and the obstruction is durable, so keying a
+    hold on it froze `entry_failed` on an empty spool.
+  - **no evidence, so it would erase the verdict:** `held_by_claim` (returns
+    before scanning — routine contention, since every SessionStart backgrounds a
+    drain), `lost_claim` (entries existed; the pass stopped before touching them),
+    and `targeted` (`--file <one>` examines one session and returns for every other
+    entry with **no counter at all** — the pass an operator runs while
+    investigating the red).
+
   `attempted == 0` over an empty spool is permanent, and a red that nothing can
   clear is the false-BLOCK direction. The write itself is never suppressed: the
   record must keep advancing `at` and its counts while it holds a verdict, or the
-  line reports a stale backlog for ever.
+  line reports a stale backlog for ever. And the held verdict must be one THIS half
+  can vouch for: only the spool's own `entry_failed` is carried, because the hold is
+  reachable only when the receipt is `ok` — which means the LOG half just succeeded,
+  so a held log-half reason (`node_unavailable`, `no_header_id`) is a cause the same
+  sweep disproved.
 - a **transport outage does not raise** — `_session_post` converts every transport
   failure into a `PostOutcome` with `ok=false` — so those entries land in
   `deferred` and this verdict does not fire for them. ⛔ That case is **not
@@ -277,12 +296,13 @@ verdict never implies data loss and never blocks a retry; it only stops the
 #### REACH — which caller this verdict actually covers (measured, not assumed)
 
 This verdict rides `store_sync`'s spool half, which runs only when the sweep was
-invoked WITHOUT `--no-spool`. Two callers matter and they differ:
+invoked WITHOUT `--no-spool`, and only the shapes below reach it:
 
 | caller | spool half | this verdict |
 |---|---|---|
 | the Pi extension's detached backstop (`tortoise-capture.ts` spawns `store-sync --no-spool`) | **off** | cannot fire — `receipt["spool"]` is `None` |
-| a human/other `tortoise store-sync` (spool half on) | on | fires, persisted to `sweep-status.json` |
+| a human/other `tortoise store-sync` (whole spool) | on | fires, persisted to `sweep-status.json` |
+| `tortoise store-sync --file <one session>` | on, TARGETED | computes a verdict for that session only; on a quiet pass it proves nothing about the rest of the spool, so the writer treats it as no evidence and does not clear a recorded failure |
 
 The drain that runs on every Pi `SessionStart` is `tortoise session drain` →
 `flush_spool` → `capture_spool._record_capture_status`, whose `attempted > 0`
