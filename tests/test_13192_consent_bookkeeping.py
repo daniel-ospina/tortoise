@@ -509,9 +509,14 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
 # `…/auto-file-issue.sh "resolve"` and `res"olve"`, so a live red-arm resolve read GREEN).
 #
 # ⛔ RESIDUAL, DECLARED RATHER THAN HIDDEN: a verb held in a VARIABLE
-# (`v=resolve; bash …/auto-file-issue.sh "$v"`) leaves no literal `resolve` on the call line,
-# so only dataflow analysis would see it; the same is true of a path held in a variable. Those
-# spellings are #15023's scope. Everything spelled with literal characters — quoted, split or
+# ⛔ THIS WAS THE RESIDUAL AND IT IS NOW CLOSED (#15023) — the sentence above is history, not
+# the contract. It used to read "those spellings are #15023's scope", which was true of
+# `main` and became a FALSE claim the moment this file's dataflow landed: a verb or path in a
+# variable is resolved by `_collect_bindings`/`_expand_bindings`, and the rows in
+# `test_the_red_arm_scan_is_graded_on_crafted_inputs` grade it. What is still a residual is
+# the NARROWER set listed at `_expand_bindings` (`read -r`, `printf -v`, arrays, `set --`, a
+# `for` loop variable, ambient `env:`, parameter-expansion modifiers).
+# Everything spelled with literal characters — quoted, split or
 # bare, on either side — is covered, and `test_the_red_arm_scan_is_graded_on_crafted_inputs`
 # grades that claim.
 #
@@ -797,8 +802,51 @@ def _body_is_single_command(body: str) -> bool:
     return True
 
 
-def _emitted_word(body: str) -> str | None:
-    """The single word this substitution body would emit, or None if undecidable."""
+def _decided_word(tok: str, env: dict[str, str] | None) -> str | None:
+    """The value ``tok`` will pass, as this scan can decide it — or None if it cannot.
+
+    ⛔ THE OPTION / EMPTY-WORD / FORMAT CLASSIFIERS MUST READ THE VALUE, NOT THE SPELLING
+    (#15023 review cycle 9, P2 — MEASURED, four shapes, all live false PASSes).
+    `_emitted_word` classified `words[0]` AS WRITTEN, so an option, an empty word or a
+    printf FORMAT held in a binding was judged by its SPELLING — `"$fmt_probe"` carries no
+    `%` and is not an option — and the branch then returned THAT REFERENCE as the emitted
+    word. The fold replaced the whole `$( … )` span with it, DELETING the operand bash
+    really passes, and the later expansion turned the reference into `%s`, which matches
+    nothing. Ground truth is a recording stub substituted for the substrate (`bash -ec`):
+
+        fmt_probe=%s;  … auto-file-issue.sh $(printf "$fmt_probe" resolve) --title x
+            -> STUB GOT: resolve --title x   ·   pin: GREEN
+        opt_probe=-n;  … auto-file-issue.sh $(echo   "$opt_probe" resolve) --title x
+            -> STUB GOT: resolve --title x   ·   pin: GREEN
+        e_probe=;      … auto-file-issue.sh $(echo   "$e_probe"   resolve) --title x
+            -> STUB GOT: resolve --title x   ·   pin: GREEN
+        fl_probe=--;   … auto-file-issue.sh $(printf "$fl_probe" %s resolve) --title x
+            -> STUB GOT: resolve --title x   ·   pin: GREEN
+
+    This is the exact mirror of the cycle-1 fix: there the substitution ARRIVED through a
+    binding; here the binding arrives INSIDE the substitution's own argument list, and the
+    classifier — which runs before the expansion pass — never saw its value.
+
+    ``None`` means a reference survived the expansion (no binding for it, or one this scan
+    does not model), so the CALLER must choose the fail-closed direction rather than fold a
+    guess: the reference is kept as the word (it matches nothing, so it can never invent a
+    match), while a classification that would DELETE an operand treats it as present.
+    """
+    view = _unquoted(tok)
+    if env:
+        view = _expand_bindings(view, env)
+    # A `$` left after the expansion is a reference this scan could not resolve — bash may
+    # pass anything there, so it is not decidable (conservative by construction).
+    return None if "$" in view else view
+
+
+def _emitted_word(body: str, env: dict[str, str] | None = None) -> str | None:
+    """The single word this substitution body would emit, or None if undecidable.
+
+    ``env`` carries the bindings on the step so far (see `_collect_bindings`), because the
+    emitter's own argument list may hold an option, an empty word or a printf format in a
+    VARIABLE — classified by its VALUE via `_decided_word`, never by its spelling.
+    """
     # ⛔ A MULTI-COMMAND BODY IS UNDECIDABLE, AND FOLDING IT IS A FALSE PASS (#15023
     # review, P1 — MEASURED, see `_body_is_single_command`). Checked BEFORE the body's own
     # substitutions are folded, so the decision is about the SHELL's command structure, not
@@ -809,7 +857,7 @@ def _emitted_word(body: str) -> str | None:
     # `$(echo "$(echo resolve)")` emits `resolve`; without this the outer body's first
     # word was `$(echo`, which both read GREEN and MANGLED the text it replaced.
     for _ in range(4):
-        folded = _fold_substitutions(body)
+        folded = _fold_substitutions(body, env)
         if folded == body:
             break
         body = folded
@@ -850,35 +898,54 @@ def _emitted_word(body: str) -> str | None:
         # `$(echo -n resolve)` emits `resolve`, but taking the first word folded `-n` and
         # read GREEN on a live red-arm resolve. Classification uses the UNQUOTED view so
         # `echo "-n" resolve` is still an option.
-        while words and _ECHO_OPTION_RE.fullmatch(_unquoted(words[0])):
-            words = words[1:]
-        # ⛔ AN EMPTY WORD IS DROPPED BY BASH, NOT EMITTED (#15023 review, P2 — MEASURED):
-        # `$(echo '' resolve)` hands the substrate `resolve`, but taking `words[0]` folded
-        # the empty string and read GREEN.
-        while words and _unquoted(words[0]) == "":
-            words = words[1:]
+        # ⛔ AND THE OPTION AND THE EMPTY WORD MAY BE HELD IN A BINDING (#15023 review
+        # cycle 9, P2 — MEASURED, see `_decided_word`): `opt_probe=-n` / `e_probe=` bound
+        # on an earlier line left `$(echo "$opt_probe" resolve)` and `$(echo "$e_probe"
+        # resolve)` GREEN while bash passed `resolve`. An UNDECIDABLE word is consumed as
+        # though it MIGHT be an option — the direction that keeps the operand visible.
+        while words:
+            _view = _decided_word(words[0], env)
+            if _view is None or _view == "" or _ECHO_OPTION_RE.fullmatch(_view):
+                words = words[1:]
+                continue
+            break
         return words[0] if words else None
     # printf: ⛔ IT CONSUMES `--` AND `-v` (unlike `echo`, where `--` is PRINTED — the two
     # differ and the difference was measured). `$(printf -- '%s\n' resolve)` emits
     # `resolve`; a `-v NAME` assignment emits NOTHING, so it must not be folded
     # (#15023 review, P2 — MEASURED: both read GREEN before this).
-    while words and _unquoted(words[0]) == "--":
+    # ⛔ `--`, `-v NAME` AND THE FORMAT ARE ALL CLASSIFIED BY VALUE, NOT BY SPELLING
+    # (#15023 review cycle 9, P2 — MEASURED, see `_decided_word`). Two live false PASSes
+    # sat here: a FORMAT in a binding (`fmt_probe=%s`) carried no `%` to this test, and a
+    # `--` in a binding was never consumed. Both returned the REFERENCE as the emitted
+    # word, which DELETED the operand bash passes `resolve` in.
+    while words and _decided_word(words[0], env) == "--":
         words = words[1:]
-    if words and (_unquoted(words[0]) == "-v"
-                  or _unquoted(words[0]).startswith("-v")):
-        return None
+    if words:
+        _flag = _decided_word(words[0], env)
+        # A `-v NAME` assignment emits NOTHING, so it must not be folded. An UNDECIDABLE
+        # first word is checked as a possible `-v`, but the format test below still sees
+        # it — see the note there.
+        if _flag is not None and _flag.startswith("-v"):
+            return None
     if not words:
         return None
     # The FORMAT is the first argument. A directive (`%s`, `%s\n`, `%d`, …) takes its
     # output from the NEXT argument; a format with no directive IS the output. A directive
     # with no operand is not folded (`printf '100%'`) — the conservative choice.
-    if "%" in _unquoted(words[0]):
+    # ⛔ AN UNDECIDABLE FORMAT IS TREATED AS DIRECTIVE-CAPABLE (#15023 review cycle 9, P2 —
+    # MEASURED). Leaving the span unfolded keeps the token after the path `$(printf`, which
+    # matches NOTHING — a false PASS, the one direction this pin must not take. Taking the
+    # operand at worst over-blocks (category B) when the unresolved format carried no
+    # directive. `-v` is checked above and still emits nothing.
+    _format = _decided_word(words[0], env)
+    if _format is None or "%" in _format:
         # ⛔ AN EMPTY OPERAND IS DROPPED BY BASH HERE TOO (#15023 review, P2 — MEASURED):
         # `$(printf '%s\n' '' resolve)` emits `resolve`, but folding `words[1]` took the
         # empty string and read GREEN. The echo branch had this skip; the printf branch
         # did not.
         rest = words[1:]
-        while rest and _unquoted(rest[0]) == "":
+        while rest and _decided_word(rest[0], env) == "":
             rest = rest[1:]
         return rest[0] if rest else None
     return words[0]
@@ -916,7 +983,7 @@ def _split_commands(body: str) -> list[str]:
     return parts
 
 
-def _first_word_of(body: str) -> str | None:
+def _first_word_of(body: str, env: dict[str, str] | None = None) -> str | None:
     """The first word any command in `body` emits that bash would actually pass on.
 
     ⛔ WALKING ONLY THE FIRST COMMAND LEFT THE VERB HIDDEN (#15023 review, P1 — MEASURED).
@@ -939,7 +1006,7 @@ def _first_word_of(body: str) -> str | None:
     return None
 
 
-def _fold_substitutions(text: str) -> str:
+def _fold_substitutions(text: str, env: dict[str, str] | None = None) -> str:
     """Replace each decidable command substitution with the word it would emit.
 
     ⛔ THE REPLACEMENT IS ADDITIVE WHEN THE BODY IS NOT A SINGLE COMMAND (#15023 review,
@@ -980,11 +1047,11 @@ def _fold_substitutions(text: str) -> str:
     last = 0
     for start, end, body in _substitution_spans(text):
         out.append(text[last:start])
-        word = _emitted_word(body)
+        word = _emitted_word(body, env)
         if word is not None:
             out.append(word)
         elif not _body_is_single_command(body):
-            first = _first_word_of(body)
+            first = _first_word_of(body, env)
             out.append((first + " " + text[start:end]) if first is not None
                        else text[start:end])
         else:
@@ -1025,7 +1092,7 @@ def _collect_bindings(norm: str, env: dict[str, str]) -> None:
     # would reduce it runs LATER on the CALL line — by which time the env value has already
     # been inserted as text and is never re-folded (`_expand_bindings` now re-folds, but the
     # value width was the other half of the same bug). Both halves are closed.
-    norm = _fold_substitutions(norm)
+    norm = _fold_substitutions(norm, env)
     for m in _ASSIGNMENT_RE.finditer(norm):
         name = m.group("name") or m.group("name2")
         value = m.group("value") if m.group("name") else m.group("value2")
@@ -1124,7 +1191,7 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
 
     ⛔ THE OVER-BLOCKS THIS CREATES ARE DELIBERATE AND LISTED (#15023 review, P3 —
     RE-MEASURED at this head, because the list itself went stale and two earlier cuts
-    disagreed on its LENGTH). SEVEN channels, each MEASURED RED while bash resolves nothing
+    disagreed on its LENGTH). NINE channels, each MEASURED RED while bash resolves nothing
     on that line:
 
         verb_probe=resolve; … \\$verb_probe …            # an ESCAPED reference is literal
@@ -1135,8 +1202,32 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
         verb_probe=resolve; bash -c '… "$verb_probe"'   # the INNER shell has no `verb_probe`
         $(printf 'hello %s' resolve)                    # a MIXED format folds to its operand,
                                                        # not to the literal prefix bash emits
+        $(echo "$ambient_opt" resolve) / $(printf "$ambient_fmt" resolve)
+                                                       # an UNRESOLVED reference in the
+                                                       # emitter's option/format position is
+                                                       # treated as an option / as a format
+                                                       # that carries a directive, so the
+                                                       # operand is the folded word.
+                                                       # MEASURED: with `ambient_opt=hello` bash
+                                                       # passes `hello resolve` (so `$1` is
+                                                       # `hello`) and `ambient_fmt=hello` emits
+                                                       # `hello`; the pin reds both because a
+                                                       # reference it cannot resolve might be
+                                                       # `-n` or `%s`, and folding the REFERENCE
+                                                       # instead DELETES the operand — the false
+                                                       # PASS direction `_decided_word` refuses
+        v_probe=resolve; … $(echo '$v_probe') …         # a SINGLE-QUOTED reference is literal
+                                                       # to bash, but `_decided_word` strips the
+                                                       # quotes and then expands the name.
+                                                       # MEASURED: bash passes `$v_probe`, the
+                                                       # pin folds it to `resolve` and reds.
+                                                       # Distinct from the escaped form above:
+                                                       # that one is caught by the scan's own
+                                                       # escape handling, this one needs quote
+                                                       # STATE in the classifier, which this
+                                                       # reader does not track
 
-    All seven are category B and all are accepted rather than left unstated — the
+    All nine are category B and all are accepted rather than left unstated — the
     alternative is full quote-state tracking, and a false BLOCK costs a re-read while a
     false PASS ships a monitor that closes its own alert.
     """
@@ -1206,7 +1297,7 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
         expanded = _PARAM_DEFAULT_RE.sub(_subst_default, flat)
         expanded = _VAR_REF_RE.sub(
             lambda m: env.get(m.group(1) or m.group(2), m.group(0)), expanded)
-        expanded = _fold_substitutions(expanded)
+        expanded = _fold_substitutions(expanded, env)
         if expanded == flat:
             break
         flat = expanded
@@ -1289,7 +1380,7 @@ def _is_ledger_resolve(norm: str, env: dict[str, str] | None = None) -> bool:
     # are still visible, gets both the span and the emitted word right. The fold inside
     # `_expand_bindings` is still needed for a substitution that arrives through a binding.
     flat = _QUOTES_AND_ESCAPES_RE.sub(
-        "", _DOLLAR_QUOTE_RE.sub(r"\1", _fold_substitutions(norm)))
+        "", _DOLLAR_QUOTE_RE.sub(r"\1", _fold_substitutions(norm, env)))
     # ⛔ THE VARIABLE AND TRIVIAL-SUBSTITUTION CLASSES ARE RESOLVED HERE, NOT DECLARED AWAY
     # (#15023). `"$v"` flattens to `$v` above and read GREEN even with `v=resolve` bound one
     # line up (MEASURED: 40 passed on `origin/main`, 52 on this branch's library-route cut,
@@ -1653,8 +1744,14 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         # that resolved the ledger while a MISMATCH was live — the exact #2140 hazard this
         # pin exists to refuse. The needle now tolerates a quote on either side and inside
         # the verb.
-        # Residual, declared at `_is_ledger_resolve`: a path or verb held in a VARIABLE needs
-        # dataflow, is #15023's scope, and is not claimed here.
+        # ⛔ NO RESIDUAL IS DECLARED HERE ANY MORE, BECAUSE THIS ONE IS CLOSED (#15023 review
+        # cycle 9, P3 — MEASURED). This comment said "a path or verb held in a VARIABLE needs
+        # dataflow, is #15023's scope, and is not claimed here" — three lines above the
+        # `_is_ledger_resolve(norm, _env)` call that IS this PR's claim. A declared residual
+        # asserting a hole that has been closed is worse than no note at all: it invites the
+        # next lane to re-open work that is graded, exactly the class this file deletes at
+        # "A declared residual asserting a hole that has been closed is worse than none".
+        # The residual that remains is the NARROWER list at `_expand_bindings`.
         # A word SPLIT across a continuation (`resolve_le\` newline `dger`) is NOT a
         # residual: the joiner deletes the pair exactly as bash does, so the reconstructed
         # token reaches this needle. Row (m4) grades it.
@@ -3032,7 +3129,9 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # ⛔ ONE NEGATOR VOCABULARY, read by BOTH sides of this pin (#14969 review round
         # 7, CORRECTED at round 9). Round 7 unified the two sides onto a NEW seven-token
         # list — and that was still a SECOND vocabulary: `_NEGATOR` (used by
-        # `unnegated_state_terms`) carries eleven tokens, so `cannot`, `can't`, `nothing`,
+        # `unnegated_state_terms`) carries twelve tokens (the TEN in `_NEG_GOVERNS` plus
+        # `nothing`/`rather` — the previous "eleven" was a prose count of a list nothing
+        # recounted), so `cannot`, `can't`, `nothing`,
         # `rather` and `no` reached one side and not the other. Measured consequence: a
         # true sub-case negated with `cannot` (`(if the PATCH cannot land because the
         # token lacks the scope, the issue stays OPEN …)`) had its OPEN graded and
@@ -5095,6 +5194,34 @@ class TestARedReadingStillFailsLoudly:
             # resolve)` hands the substrate `resolve`.
             'bash .github/scripts/auto-file-issue.sh $(echo \'\' resolve) --title x',
             'bash .github/scripts/auto-file-issue.sh $(echo "" resolve) --title x',
+            # ⛔ THE EMITTER'S OWN OPTION, EMPTY WORD OR FORMAT HELD IN A BINDING (#15023
+            # review cycle 9, P2 — MEASURED, all four were LIVE false PASSes at the head
+            # that declared the dataflow closed). `_emitted_word` classified `words[0]` by
+            # its SPELLING, so `"$fmt_probe"` carried no `%` and was returned as the
+            # emitted word — the fold then DELETED the operand bash really passes. Ground
+            # truth is a recording stub on `PATH`, not a reading of the code:
+            #
+            #     fmt_probe=%s;  … auto-file-issue.sh $(printf "$fmt_probe" resolve) …
+            #         -> STUB GOT: resolve --title x
+            #     opt_probe=-n;  … auto-file-issue.sh $(echo   "$opt_probe" resolve) …
+            #         -> STUB GOT: resolve --title x
+            #     e_probe=;      … auto-file-issue.sh $(echo   "$e_probe"   resolve) …
+            #         -> STUB GOT: resolve --title x
+            #     fl_probe=--;   … auto-file-issue.sh $(printf "$fl_probe" %s resolve) …
+            #         -> STUB GOT: resolve --title x
+            #
+            # The classifier now reads the VALUE (`_decided_word`) for all three
+            # classifications — option, empty word, printf format — because the mirror of
+            # this file's cycle-1 fix is that a binding arriving INSIDE the substitution's
+            # argument list is still a binding.
+            'fmt_probe=%s\n'
+            'bash .github/scripts/auto-file-issue.sh $(printf "$fmt_probe" resolve) --title x',
+            'opt_probe=-n\n'
+            'bash .github/scripts/auto-file-issue.sh $(echo "$opt_probe" resolve) --title x',
+            'e_probe=\n'
+            'bash .github/scripts/auto-file-issue.sh $(echo "$e_probe" resolve) --title x',
+            'fl_probe=--\n'
+            'bash .github/scripts/auto-file-issue.sh $(printf "$fl_probe" %s resolve) --title x',
         ):
             _, v_outside = _ledger_resolve_scan(script + "\n" + var_mutant + "\n")
             assert v_outside, (
