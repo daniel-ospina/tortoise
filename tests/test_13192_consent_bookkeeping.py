@@ -608,6 +608,60 @@ def _bash_code_text(line: str) -> str | None:
     return "".join(out)
 
 
+#: The two token kinds a physical line contributes to the arm's `if`/`fi` DEPTH.
+_ARM_OPEN, _ARM_CLOSE = "open", "close"
+
+
+def _arm_line_tokens(code: str) -> list[tuple[int, str]]:
+    """The `if`/`fi` tokens this (blanked) line contributes, IN SOURCE ORDER.
+
+    ⛔ ONE IMPLEMENTATION, BOTH READERS (#15067 review findings 1-2, P2 — MEASURED).
+    `_green_arm_line_span` and `_guard_else_start` walk the SAME block and must agree about
+    it; the file's own doctrine says why in one sentence — *"One grammar, or the two readers
+    disagree and the disagreement is silent"* (`_guard_else_start`). Round 31 taught the span
+    reader to count a readable closer wherever it stands and left the else walk on the old
+    `_opens_line`/bare-`fi` rule, so the walk's depth became an INFLATION of the span
+    reader's: `if true; then :` + `echo x; fi` inside the arm left the walk at depth 2, the
+    guard's own `else` was never located, and the RED branch was classified INSIDE —
+    `outside == []`, GREEN. MEASURED on the checked-in step with those two lines inserted:
+    pre-fix `inside=[200, 201, 202, 205] outside=[]`; post-fix the guard's branch is OUTSIDE.
+
+    ORDER MATTERS, which is why this returns positions and not two counts (#15067 review
+    finding 2, P2 — MEASURED). A line that CLOSES the guard and OPENS a block
+    (`fi; if [ -n "${V:-}" ]; then`) has one of each, so a net count reads it as neutral and
+    the arm spans on to the NEXT readable `fi` — one block late, over whatever the red arm
+    holds. In source order the closer comes first and ends the arm right there, which is
+    what bash does and what the pre-round-31 `fi`-line rule did by other means.
+    """
+    tokens: list[tuple[int, str]] = []
+    for _m in _IF_OPENER_RE.finditer(code):
+        if _if_opens(code, _m):
+            tokens.append((_m.start(), _ARM_OPEN))
+    for _m in re.finditer(r"\bfi\b", code):
+        if _fi_closes(code, _m):
+            tokens.append((_m.start(), _ARM_CLOSE))
+    tokens.sort()
+    return tokens
+
+
+def _arm_depth_through(code: str, depth: int) -> tuple[int, bool]:
+    """Apply one line's tokens to `depth` IN SOURCE ORDER; say whether the arm CLOSED.
+
+    `depth` counts the guard's OWN `if`, so both callers start a walk at 1 and the arm
+    closes when a closer takes the depth to 0 — at the token that closes the guard,
+    whatever else the same line does after it. A balanced one-liner
+    (`if true; then :; fi`, `if … & fi`) runs 1 -> 2 -> 1 and is neutral, exactly as bash
+    treats it.
+    """
+    closed = False
+    for _pos, _kind in _arm_line_tokens(code):
+        depth += 1 if _kind == _ARM_OPEN else -1
+        if depth <= 0:
+            closed = True
+            break
+    return depth, closed
+
+
 def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
     r"""The [guard, closing `fi`] LINE indices of the step's `RC == 0` green arm.
 
@@ -670,7 +724,7 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
     # #2140 false PASS the depth rule exists to prevent — so the counting has to be exact in
     # both directions, not merely loud. A `#` comment is stripped first: a commented `fi`
     # closes nothing.
-    depth = 0
+    depth = 1                       # the guard's OWN `if`; see `_arm_depth_through`
     end = None
     for j in range(start + 1, len(lines)):
         code = _bash_code_text(lines[j])
@@ -701,9 +755,9 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
         # ⛔ ONLY OPENERS IN COMMAND POSITION COUNT (#15023 review round 27, P1/A —
         # MEASURED): an argument `if` inflates the depth and widens the arm over the red
         # reading. See `_if_opens`.
-        _opens = sum(1 for m in _IF_OPENER_RE.finditer(code) if _if_opens(code, m))
-        _closers = sum(1 for m in re.finditer(r"\bfi\b", code)
-                       if _fi_closes(code, m))
+        _tokens = _arm_line_tokens(code)
+        _opens = sum(1 for _p, _k in _tokens if _k == _ARM_OPEN)
+        _closers = len(_tokens) - _opens
         _opens_line = re.match(r"if(?=\s|$)", stripped) is not None
         # ⛔ A MID-LINE OPENER IS REFUSED, NOT COUNTED (#15022 review cycle 17, P2 —
         # MEASURED). `x=1 && if …; then …` opens a REAL block and bash runs it — but
@@ -734,19 +788,23 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
         # passed. So the closer side is now symmetric with the opener side: both are counted on
         # every line, and both predicates keep their own discipline (`_fi_closes` refuses an
         # argument `fi` and an unattributable tail; `_if_opens` refuses an argument `if`).
-        if _opens or _closers:
-            # `depth` counts nesting INSIDE the guard, so the loop starts at `start + 1` and
-            # the guard's own `fi` is the line that takes it BELOW zero — the earlier
-            # `depth <= 0` shape ended the arm on the first nested `fi` at depth 1.
-            depth += _opens - _closers
-            if depth < 0:
+        # ⛔ AND THEY ARE APPLIED IN SOURCE ORDER, NOT AS A NET COUNT (#15067 review finding
+        # 2, P2 — MEASURED). A net count reads `fi; if [ -n "${V:-}" ]; then` — the guard's
+        # real closer SHARING ITS LINE with a new opener — as neutral (`+1 -1`), so the arm
+        # spanned on to the NEXT readable `fi`, one whole block past the guard and over
+        # whatever the red arm holds. MEASURED on the checked-in step: that line inserted at
+        # the arm's end moved the derived end from line 203 to line 205. `_arm_depth_through`
+        # ends the arm AT the token that closes the guard, which is both what bash does and
+        # what the pre-round-31 `fi`-line rule got by other means.
+        if _tokens:
+            depth, _closed = _arm_depth_through(code, depth)
+            if _closed:
                 end = j
                 break
-        if end is not None:
-            break
     assert end is not None, (
         f"the green arm's `{_GREEN_ARM_GUARD}` at line {start + 1} has no closing `fi` "
-        f"THIS SCAN CAN READ (depth was {depth} at the end of the step). The line may close "
+        f"THIS SCAN CAN READ (depth was {depth} at the end of the step, where 1 is the ",
+        "guard's own unclosed `if`). The line may close "
         "the block in bash and still be unreadable here: this scan reads only `fi`, "
         "optionally followed by `; …`, so a legal closer such as `fi && …` or `fi "
         "2>/dev/null` leaves the depth UNCLOSED and this assertion fires. ⛔ AND THE ROUND-31 "
@@ -3236,56 +3294,66 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
             # certified GREEN while bash ran it on a RED reading (parent refused it).
             for _else_m in re.finditer(r"(?<![\w.])e(?:lse|lif)(?=[\s;]|$)", _code):
                 _pre = _code[:_else_m.start()]
-                # ⛔ THE PREFIX COUNT USES THE SAME CLOSER PREDICATE (#15023 review round 24,
-                # P1/A — MEASURED). It still counted an ARGUMENT `fi` as a closer, so on
-                # `: fi; else` the prefix before `else` held one bogus closer, `_d_pre` came
-                # back 2 instead of 1, the guard's branch was never found, and the pin
-                # certified GREEN while bash ran the resolve on the RED reading. Round 23
-                # fixed the END-OF-LINE accounting and left this one — the same root, three
-                # lines apart, which is why there is now ONE predicate.
-                _d_pre = _depth + sum(
-                    1 for _mm in _IF_OPENER_RE.finditer(_pre) if _if_opens(_pre, _mm)
-                ) - sum(
-                    1 for _mm in re.finditer(r"\bfi\b", _pre)
-                    if _fi_closes(_pre, _mm))
+                # ⛔ THE PREFIX COUNT USES THE SAME PREDICATE **AND THE SAME ORDERED WALK**
+                # (#15067 review finding 1, P2 — MEASURED). Two count-sums here were a
+                # second grammar: they agreed with the span reader only while the span
+                # reader happened to use the same nets. `_arm_depth_through` reads the line
+                # through the ONE shared token list, so `fi` before `else` (a nested block
+                # closing, then the GUARD's branch) is counted at its own position instead of
+                # by a sum whose result does not depend on where the tokens sit.
+                _d_pre, _pre_closed = _arm_depth_through(_pre, _depth)
+                if _pre_closed:
+                    # The guard's own `fi` precedes this `else` on the same line, so the
+                    # arm has already closed and nothing here is its branch.
+                    break
                 if _d_pre == 1:
                     return _i
-            _opens = sum(
-                1 for _m in _IF_OPENER_RE.finditer(_code) if _if_opens(_code, _m))
-            _closers = sum(1 for _m in re.finditer(r"\bfi\b", _code)
-                           if _fi_closes(_code, _m))
-            # ⛔ THE END-OF-LINE ACCOUNTING IS THE SPAN READER'S GRAMMAR VERBATIM (#15023
-            # review round 23, P1/A — MEASURED, and this comment's own predecessor claimed
-            # exactly this while the code did something else). Applying `_opens -
-            # _closers` to EVERY line made an ordinary arm line whose last word is `fi`
-            # (`echo fi`, `x=fi`, `printf '%s\n' fi`, `echo done fi`) drive the depth to 0,
-            # return `None` silently, and leave the guard's `else` — where a resolve runs on
-            # a RED reading — classified INSIDE. The whole suite stayed green while bash
-            # closed the ledger (`ARG1=[resolve]`, rc=0). That is an INERT ENFORCER: the
-            # branch exists to catch the #2140 hazard and one innocent line switched it off.
-            # `_green_arm_line_span` (`:503-524`) attributes a line's `fi` ONLY when the
-            # line starts with `if` (then the whole line's deltas) or IS a bare `fi` line —
-            # a stray `fi` WORD on an ordinary line closes nothing there, so it must close
-            # nothing here. One grammar, or the two readers disagree and the disagreement is
-            # silent.
-            # ⛔ THE TWIN NOW COUNTS A CLOSER ON EVERY LINE, LIKE THE SPAN READER — AND THE
-            # PARAGRAPH ABOVE IS WHY, IN ITS OWN WORDS (#15067 review round 32, P2/B —
-            # MEASURED). Round 31 made `_green_arm_line_span` attribute a line's `fi` on
-            # EVERY line and left this walk on the old `^if`/bare-`fi` gating, so the two
-            # readers diverged exactly as the paragraph above warns they must not. Measured
-            # on a semantics-free edit (`    fi` -> `    echo x ; fi`) with a substrate resolve
-            # in the guard's `else` branch: the span reader still returns the arm, this walk
-            # can no longer locate the `else`, and the scan reads `outside == []` — GREEN —
-            # while `bash -n` is rc 0 and the RC=1 run's stub receives
-            # `resolve … --why RED-ARM`. One grammar, and it is the span reader's.
-            if _opens or _closers:
-                _depth += _opens - _closers
-            if _depth <= 0:
-                # ⛔ AND A DIVERGENCE IS NOW LOUD, NOT A SILENT `None` (#15023 review round
-                # 23, P1/A). With one grammar the depth can only reach 0 at the guard's own
-                # `fi`, which is `guard_end` — the span reader already found it there. An
-                # earlier close means the two readers disagree, and a silent `None` would
-                # classify the guard's negative branch INSIDE: the fail-open direction.
+            # ⛔ THE END-OF-LINE ACCOUNTING IS THE SPAN READER'S GRAMMAR, AND IT IS NOW THE
+            # SAME CODE — ONE WALK, CALLED BY BOTH READERS (#15067 review findings 1-2, P2 —
+            # MEASURED). This block has drifted from the span reader TWICE, and each time the
+            # divergence was silent:
+            #
+            #  * round 23 (#15023, P1/A) measured the OPPOSITE drift — `opens - closers`
+            #    applied to EVERY line made an ordinary arm line whose last word is `fi`
+            #    (`echo fi`, `x=fi`, `printf '%s\n' fi`, `echo done fi`) drive the depth to 0,
+            #    return `None` silently and leave the guard's `else` — where a resolve runs on
+            #    a RED reading — classified INSIDE while the whole suite stayed green. That
+            #    innocent-line direction is now held by `_fi_closes`' command-position
+            #    conjunct rather than by a second copy of the rule here: an ARGUMENT `fi` is
+            #    not a token in EITHER reader.
+            #  * round 31 taught `_green_arm_line_span` to attribute a readable closer
+            #    WHEREVER it stands and left this walk on the old `^if`/bare-`fi` gating, so
+            #    its depth became an INFLATION of the span reader's. MEASURED on the
+            #    checked-in step with `if true; then :` + `echo x; fi` inserted in the arm and
+            #    a crafted `else` resolve: `inside=[200, 201, 202, 205]`, `outside == []` —
+            #    GREEN on the #2140 hazard. A semantics-free reflow of one nested `fi`
+            #    (`    fi` -> `    echo x ; fi`) is enough (round 32, P2/B — MEASURED), and
+            #    `test_a_mid_line_fi_in_the_arm_does_not_hide_the_guards_branch` +
+            #    `test_the_else_walk_reads_a_closer_on_an_ordinary_line_too` grade it.
+            #
+            # So the walk keeps no rule of its own any more: `_arm_line_tokens` is the ONE
+            # list of `if`/`fi` tokens both readers step through, and `_arm_depth_through`
+            # applies them IN SOURCE ORDER (#15067 review finding 2, P2 — MEASURED). A net
+            # count reads `fi; if [ -n "${V:-}" ]; then` — the guard's real closer SHARING
+            # ITS LINE with a new opener — as neutral (`+1 -1`), so the arm spanned a whole
+            # block past the guard (derived end 205 against a real 203 on the checked-in
+            # step) and a resolve there was classified INSIDE.
+            _depth, _closed = _arm_depth_through(_code, _depth)
+            if _closed:
+                # ⛔ AND A DIVERGENCE IS LOUD, NOT A SILENT `None` (#15023 review round 23,
+                # P1/A). With one walk the depth can only reach 0 at the guard's own `fi`,
+                # which is `guard_end` — the span reader already found it there. An earlier
+                # close means the two readers disagree, and a silent `None` would classify
+                # the guard's negative branch INSIDE: the fail-open direction. ⛔ WHAT THIS
+                # ASSERTION IS, STATED HONESTLY (#15067 review finding 1, rule 3): a
+                # CROSS-CHECK between two traversals of ONE token list — not the hazard's
+                # protection, which now holds by construction. Round 31's version was inert
+                # because the walk counted a strict SUBSET of the span reader's closers, so
+                # it could only ever close late; with one walk it fires only if a future edit
+                # splits them again (a different starting `_depth`, a narrower loop bound, a
+                # weaker token predicate on one side). Kept because that is exactly how this
+                # rule broke twice, and it costs one line — a backstop, like
+                # `assert end is not None`, not a guarantee.
                 assert _i >= guard_end, (
                     f"the else-branch walk closed the green arm at line {_i + 1}, before "
                     f"the span reader's `fi` at line {guard_end + 1} — the two readers "
@@ -8731,22 +8799,29 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             "RED reading — was classified INSIDE after an ordinary-line `fi` reflow: the two "
             "readers disagree about the arm's extent and the disagreement is silent")
         # ⛔ AND THE ONE-GRAMMAR PROPERTY IS PINNED DIRECTLY, because the row above can still
-        # be satisfied by the old gating through the walk's `_d_pre` path (#15067 review round
-        # 32, P2/B — MEASURED: reverting the twin left `157 passed`). Both readers must apply
-        # the SAME clause; reverting either one is a silent divergence, so the divergence
-        # itself is what reds here.
+        # be satisfied by a walk that reaches the `else` through its own `_d_pre` arithmetic
+        # (#15067 review round 32, P2/B — MEASURED: reverting the twin left `157 passed`).
+        # ✅ UPDATED when the two readers were unified onto ONE shared walk (#15067 review
+        # findings 1-2, P2): the invariant is no longer "both sources carry the same clause",
+        # it is "both sources advance their depth through `_arm_depth_through` and neither
+        # keeps a private end-of-line rule". Stated as source, not as behaviour, for the
+        # reason above: the behavioural row alone has a second path to a green result.
         import inspect as _inspect
 
         _span_src = _inspect.getsource(_green_arm_line_span)
         _walk_src = _inspect.getsource(_ledger_resolve_scan)
         for _name, _src in (("_green_arm_line_span", _span_src),
                             ("_ledger_resolve_scan/_guard_else_start", _walk_src)):
-            assert "if _opens or _closers:" in _src, (
-                f"{_name} no longer counts a closer on EVERY line — the two readers are back "
-                "on different grammars, and that divergence is silent (it classified a "
-                "resolve in the guard's negative branch INSIDE)")
-            assert 'elif re.fullmatch(r"fi\\s*(?:;.*)?", _stripped_line)' not in _src, (
-                f"{_name} still carries the old bare-`fi`-line gating next to the new clause")
+            assert "_arm_depth_through(" in _src, (
+                f"{_name} no longer advances the arm's depth through the ONE shared walk — "
+                "the two readers are back on different grammars, and that divergence is "
+                "silent (it classified a resolve in the guard's negative branch INSIDE)")
+            for _private in ('elif re.fullmatch(r"fi\\s*(?:;.*)?", _stripped_line)',
+                             "depth += _opens - _closers",
+                             "_depth += _opens - _closers"):
+                assert _private not in _src, (
+                    f"{_name} still keeps a PRIVATE end-of-line rule ({_private!r}) next to "
+                    "the shared walk — two grammars again, and the disagreement is silent")
 
     def test_the_bare_word_eli_is_not_a_branch(self):
         """⛔ `e(?:lse|li(?:f)?)` SPELLED `elif` AS `e`+`lif`, SO `li` ALONE MATCHED (#15023
@@ -8881,6 +8956,101 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         # broke: the else walk finding the branch is exactly the span reader's `fi`.
         with pytest.raises(AssertionError, match="RED reading"):
             TestARedReadingStillFailsLoudly().test_no_ledger_resolve_is_reachable_from_a_red_reading()
+
+    def test_a_mid_line_fi_in_the_arm_does_not_hide_the_guards_branch(
+            self, tmp_path, monkeypatch):
+        r"""⛔ THE ELSE WALK WAS LEFT ON THE PRE-ROUND-31 CLOSER GRAMMAR, SO THE TWO READERS
+        DISAGREED SILENTLY (#15067 review finding 1, P2 — MEASURED).
+
+        Round 31 taught `_green_arm_line_span` to count a readable `fi` WHEREVER it stands on
+        a line (`echo x; fi` closes what `if true; then :` opened). `_guard_else_start` kept
+        the old rule — a line's delta applied only when the line STARTS with `if` or IS a bare
+        `fi` — so its depth became an INFLATION of the span reader's, the guard's own `else`
+        was read at depth 2 instead of 1, `_else_start` came back `None`, and the guard's
+        NEGATIVE branch was classified INSIDE. That is the #2140 hazard this file exists to
+        refuse, and it is a strict loss of fail-closedness: pre-round-31 the same artifact
+        RAISED ("has no closing fi THIS SCAN CAN READ") because a mid-line `fi` closed
+        nothing in either reader.
+
+        MEASURED at the review head (`9d593df7124`) on the checked-in step with this nested
+        block inserted INSIDE the arm and a crafted `else` resolve: the scan returned
+        `inside=[200, 201, 202, 205] outside=[]` — GREEN — and the pin PASSED. With both
+        readers on the one shared walk: `outside` names the crafted resolve and the pin
+        raises. `bash -n` rc 0 on the shape; `echo x; fi` is ordinary bash.
+        """
+        body = WORKFLOW.read_text(encoding="utf-8")
+        lines = body.splitlines(keepends=True)
+        _start, _end = _green_arm_line_span(lines)
+        _ind = lines[_end][: len(lines[_end]) - len(lines[_end].lstrip())]
+        lines[_start + 1:_start + 1] = [
+            f"{_ind}  if true; then :\n",
+            f"{_ind}    echo x; fi\n",
+        ]
+        _end += 2                       # the arm's closing `fi` moved down with the insert
+        lines[_end:_end] = [
+            f"{_ind}else\n",
+            f'{_ind}  bash .github/scripts/auto-file-issue.sh resolve --title t || true\n',
+        ]
+        mutated = tmp_path / "consent-key-drift.yml"
+        mutated.write_text("".join(lines), encoding="utf-8")
+        monkeypatch.setitem(globals(), "WORKFLOW", mutated)
+        # NON-VACUITY BY POSITION, not by presence: the nested block AND the guard's `else`
+        # must both sit INSIDE the arm's span, or this row grades a resolve that is merely
+        # outside the block.
+        _lines = mutated.read_text(encoding="utf-8").splitlines()
+        _s, _e = _green_arm_line_span(_lines)
+        _nested_at = next(_i for _i in range(_s, _e + 1)
+                          if _lines[_i].strip() == "if true; then :")
+        _closer_at = next(_i for _i in range(_s, _e + 1)
+                          if _lines[_i].strip() == "echo x; fi")
+        _else_at = next(_i for _i in range(_s, _e + 1) if _lines[_i].strip() == "else")
+        assert _s < _nested_at < _closer_at < _else_at < _e, (
+            "the crafted nested block, its mid-line `fi` and the guard `else` are not all "
+            f"INSIDE the green arm's span, so this row grades something else: "
+            f"span=({_s}, {_e}), nested at {_nested_at}, closer at {_closer_at}, "
+            f"else at {_else_at}")
+        with pytest.raises(AssertionError, match="RED reading"):
+            TestARedReadingStillFailsLoudly().test_no_ledger_resolve_is_reachable_from_a_red_reading()
+
+    def test_a_line_that_closes_the_guard_and_opens_a_block_ends_the_arm(self):
+        r"""⛔ A NET DELTA CANNOT SEE ORDER, SO A LINE THAT CLOSES THE GUARD AND OPENS A BLOCK
+        MOVED THE ARM ONE WHOLE BLOCK LATE (#15067 review finding 2, P2 — MEASURED).
+
+        The removed round-30 rule was `elif re.fullmatch(r"fi\s*(?:;.*)?", stripped)`, which
+        ended the arm at a line whose `fi` was the guard's own closer even when more code
+        followed. Round 31 replaced it with a net `opens - closers`, so `fi; if [ -n "${V:-}" ];
+        then` contributes `+1 -1 = 0` and the arm spans on to the NEXT readable `fi` — past the
+        guard's real closer, over everything below it. That is exactly the widening this file
+        names at "the derived end landed on the NEXT depth-0 `fi`, which can sit on the RED
+        arm". The mid-line-opener refusal does not catch it either: its condition is
+        `_opens > _closers`, i.e. `1 > 1` — false, so the line is COUNTED.
+
+        MEASURED at the review head on the checked-in step, with that line replacing the arm's
+        closing `fi` and a substrate `resolve` on the following line: the derived end moved
+        from line 203 (the guard's real closer) to line 205, and the resolve sat INSIDE.
+        Source order — the walk `_arm_line_tokens` + `_arm_depth_through` gives both readers —
+        ends the arm at the closer, and the resolve is OUTSIDE (RED), which is what bash does:
+        the second block is not the green arm and runs whatever `RC` is.
+        """
+        lines = _script().splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        _ind = lines[_end][: len(lines[_end]) - len(lines[_end].lstrip())]
+        mutated = [*lines[:_end],
+                   f'{_ind}fi; if [ -n "${{V:-}}" ]; then',
+                   f"{_ind}  bash .github/scripts/auto-file-issue.sh resolve --title t"
+                   " || true",
+                   *lines[_end:]]
+        _s, _e = _green_arm_line_span(mutated)
+        assert _e == _end, (
+            "a line that CLOSES the guard and OPENS a block did not end the arm at its own "
+            f"`fi`: derived end line {_e + 1}, the guard's real closer is line {_end + 1}. "
+            "The arm now spans a block that runs whatever `RC` is, so a resolve there is "
+            "classified INSIDE the green arm — the #2140 false PASS")
+        _, outside = _ledger_resolve_scan("\n".join(mutated) + "\n")
+        assert any("resolve --title t" in text for _, text in outside), (
+            "the substrate `resolve` placed below the guard's real closer was classified "
+            "INSIDE the green arm — it runs regardless of `RC`, so this is a false PASS on "
+            f"the #2140 hazard: outside={outside!r}")
 
     def test_the_undecidable_reference_guard_keeps_the_two_emitter_over_blocks_red(self):
         r"""⛔ A GUARD THAT KEEPS TWO DECLARED OVER-BLOCKS RED, GRADED BY NOTHING.
