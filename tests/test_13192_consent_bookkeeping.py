@@ -122,7 +122,10 @@ def _bash_fn_line_span(lines: list[str], name: str) -> tuple[int, int]:
     # semantics-free, but an exact-equality test treated it as unreadable and escaped as a
     # raw `StopIteration` — the same "traceback blames the test, not the edit" symptom this
     # helper exists to remove, one spelling narrower. The SAME-INDENT requirement is what
-    # keeps a block-close like `} > "$body"` (a deeper indent) out of the span.
+    # keeps a block-close like `} > "$body"` out of the span: it sits at the script's TOP
+    # LEVEL (indent 0), a DIFFERENT indent from the definition's, and exact equality on the
+    # indent is what refuses it (#15022 review cycle 3 — this parenthetical said "deeper",
+    # which is measurably inverted: the YAML line is shallower than the signature's).
     end = next((j for j in range(start + 1, len(lines))
                 if lines[j].lstrip().startswith("}")
                 and len(lines[j]) - len(lines[j].lstrip()) == indent), None)
