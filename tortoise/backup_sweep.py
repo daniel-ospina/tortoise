@@ -225,10 +225,16 @@ _ENUM_COLLAPSE_MIN_PEAK = 10
 #: whatever definition IT used, and this run then stamps it with its own. A
 #: definition change in that same window therefore pages one FALSE collapse
 #: whose `previous` is a foreign-definition count (112 all-orgs read against 28
-#: eligible). It self-corrects on the next run, which re-seeds off the now-stamped
-#: peak, and it never hides a real one — which is why it stays a recorded
-#: residual instead of a `legacy:unstamped` token: the token would cost one
-#: census-BLIND run on exactly the deploy day the guard is being introduced.
+#: eligible). ⛔ It does NOT re-seed itself away: that run persists
+#: `max(peak, current)` — still the FOREIGN peak — stamped with its own
+#: definition, so the next run finds a matching stamp, skips the re-seed, and
+#: fires again. The false collapse is therefore LEVEL-triggered against the
+#: foreign peak and re-emits on every run until the population is more than half
+#: of it, or an operator accepts the smaller population with
+#: `TORTOISE_SUPPRESS_ENUM_DELTA=1`. It still never HIDES a real collapse (the
+#: direction is toward alerting), which is why it stays a recorded residual
+#: instead of a `legacy:unstamped` token: the token would cost one census-BLIND
+#: run on exactly the deploy day the guard is being introduced.
 #: 
 #: Same lesson #12136 recorded for the per-label baseline, whose
 #: `label_counts_provenance` carries the query/predicate digest for exactly this
