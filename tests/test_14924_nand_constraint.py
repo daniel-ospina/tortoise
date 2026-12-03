@@ -6208,9 +6208,23 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         "The Acme licence has 8 seats reserved as the ceiling: see schedule 2.",
         "The Acme licence has 8 seats reserved as the ceiling, see annex 4.",
         "The Acme licence has 8 seats reserved as the ceiling, per clause 12.",
-        # a numeral that is a DATE.
+        # a numeral that is a DATE, in the month-name and numeric spellings.
         "The Acme licence has 8 seats reserved as the ceiling, signed 1 March.",
         "The Acme licence has 8 seats reserved as the ceiling, delivery on 3 April.",
+        "The Acme licence has 8 seats reserved as the ceiling, dated 1/3/2025.",
+        "The Acme licence has 8 seats reserved as the ceiling, dated 2025-03-01.",
+        # a DESIGNATOR rather than a number — `[A-Z]{1,3}` in the cross-reference arm.
+        "The Acme licence has 8 seats reserved as the ceiling, see Appendix II.",
+        # ⛔ AND THE CLOSING BRACKET, which is the only spelling that reddens when `)` is dropped
+        # from `_CEILING_CLAUSE_TERMINATOR` (#15045 review, P2). Without this row the commit that
+        # ADDED `)` could have been reverted with a fully green suite.
+        "The Acme licence has 8 seats reserved as the ceiling), amounts vary.",
+        # ⛔ AND THE SAME REFERENCE / DATE WITH NO COMMA — one fact, one answer (#15045 review,
+        # P2). These refused while their comma spellings fired, because the exemption filtered
+        # only the text AFTER a clause terminator. Each is silent at base `de39a8bba55` in this
+        # spelling, so the row pins INTERNAL CONSISTENCY, not recall.
+        "The Acme licence has 8 seats reserved as the ceiling per clause 12.",
+        "The Acme licence has 8 seats reserved as the ceiling dated 1 March.",
     )
 
     #: ⛔ THE OTHER SIDE OF THE SAME RULE, and it is a RESIDUAL rather than a fix (#15045
@@ -6234,6 +6248,11 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
     #: from `SUBORDINATED` so the two shapes cannot be confused again — `SUBORDINATED` is
     #: "the clause talks about the marker", this is "the clause states a number, full stop".
     VALUE_WITHOUT_ANAPHOR = (
+        # ⛔ A VALUE BEHIND A DOCUMENT NOUN (#15045 review, P2) — the shape the cross-reference
+        # lookahead exists for. Delete that lookahead and this row fabricates `12 > 8` while the
+        # rest of the suite stays green.
+        "The Acme licence has 8 seats reserved as the ceiling, as amended by the notes 20 seats.",
+        "The Acme licence has 8 seats reserved as the ceiling, the notes 20 seats.",
         "The Acme licence has 8 seats reserved as the ceiling, as amended to 20 seats.",
         "The Acme licence has 8 seats reserved as the ceiling, as varied to 20 seats.",
         "The Acme licence has 8 seats reserved as the ceiling, the board approved 20 more seats.",

@@ -1176,7 +1176,14 @@ def _ceiling_marker_governs(after: str) -> bool:
     _terminator = _CEILING_CLAUSE_TERMINATOR.search(wide)
     own = wide if _terminator is None else wide[:_terminator.start()]
     later = "" if _terminator is None else wide[_terminator.start():]
-    if _CEILING_CARRIES_A_VALUE.search(own):
+    # ⛔ THE EXEMPTION APPLIES TO THE MARKER'S OWN PHRASE TOO (#15045 review, P2). Filtering
+    # only `later` gave ONE FACT TWO ANSWERS: `… as the ceiling, per clause 12` fired while
+    # `… as the ceiling per clause 12` — the same reference, one comma apart — refused, and base
+    # `de39a8bba55` records BOTH. A cross-reference or a date is not a value wherever it sits, so
+    # the same filter runs here. ⛔ THE FABRICATION SIDE IS UNTOUCHED: a real value in the marker's
+    # own phrase (`as the ceiling agreed in the contract at 20`) does NOT match
+    # `_CEILING_NONVALUE_NUMERAL`, so it still refuses.
+    if _CEILING_CARRIES_A_VALUE.search(_CEILING_NONVALUE_NUMERAL.sub(" ", own)):
         return False
     if later and _CEILING_CARRIES_A_VALUE.search(_CEILING_NONVALUE_NUMERAL.sub(" ", later)):
         return False
@@ -1192,12 +1199,20 @@ def _ceiling_marker_governs(after: str) -> bool:
     # It runs AFTER the value test above, so a following clause that states a value
     # (`; the contract sets it at 20`) has already refused: 8 does not become the ceiling of a
     # licence whose stated ceiling is 20.
-    # ⚠️ What is NOT checked here: whether the following clause is ABOUT the marker. Once no
-    # numeral survives the value test, a following clause cannot state a competing ceiling, so
-    # the bypass is safe for this figure's ROLE — but it is a role decision, not a reading of the
-    # clause, and a non-numeral clause (`… as the ceiling, amounts vary`) DOES therefore leave the
-    # figure as the ceiling. That is the module's stated preference applied as written: a stated
-    # ceiling is the reading, and no number contradicts it.
+    # ⚠️ WHAT THIS DOES NOT CHECK, STATED PRECISELY because the first version of this comment
+    # claimed too much (#15045 review, P1). It is a ROLE decision bounded by the statement tail
+    # `wide` — NOT a reading of the following clause, and NOT a claim that no competing ceiling
+    # exists anywhere. A value in the NEXT SENTENCE is outside `wide`, so this bypass cannot see
+    # it:
+    #
+    #     "… as the ceiling, amounts vary. The vendor states 20."   -> fires `12 > 8`
+    #
+    # ⚠️ REGISTERED RESIDUAL, measured at ALL THREE heads — `de39a8bba55`, `733bfb3550aa` and this
+    # one all fire that row. A sentence boundary between the marker's clause and its stated value
+    # has never been bridged, so this is pre-existing and fail-OPEN, not a regression from this
+    # PR; the bypass only makes the `,`/`;`/`:` spellings agree with the `.` spelling base already
+    # answered that way. Closing it needs the same attachment test applied ACROSS the boundary,
+    # which is the POS-tagging work `_CEILING_TAIL_MAX_TOKENS` already records as the residual.
     if _terminator is not None and not wide[:_terminator.start()].strip():
         return True
     if not tail.replace(")", "").replace(",", "").replace(";", "").replace(":", "").strip():
