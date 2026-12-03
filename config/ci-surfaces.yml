@@ -112,7 +112,8 @@ version: 1
 # `tests/test_14911_layered_eval.py` (`core`), `main`'s
 # `tests/test_14910_batch_normalisation.py`/`_connection_dispatch.py`/`_admission.py`/
 # `_pipeline_stages34.py`, and `main`'s `tests/test_13094_graphevent_record_home.py` and
-# `tests/test_3713_one_capture_producer.py` (`core`; the first carries a flat-2.0 `durations` row,
+# `tests/test_3713_one_capture_producer.py` (`core`; the first carries a `durations` row at the flat
+# `DEFAULT_FAST_WEIGHT`,
 # the second no row at all, so each takes the header default) — ⛔ EVERY ONE OF THOSE IS `main`'s,
 # measured by the set difference below, not this PR's — beside
 # `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
@@ -190,7 +191,7 @@ version: 1
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
 # sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING `main`'s
 # own registrations of `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk`, and
-# `main`'s `tests/test_14852_edge_direction.py` (`core`, flat 2.0 s) — the sentence is deliberately
+# `main`'s `tests/test_14852_edge_direction.py` (`core`, flat `DEFAULT_FAST_WEIGHT`) — the sentence is deliberately
 # NOT restated here: both parents had re-derived it, and the `merge=union` fold of this file printed
 # it TWICE, with figures that disagreed with each other and with the emission this tree actually
 # produces. That is the #5373 splice `test_the_fast_shards_header_block_states_no_span_twice` reds.
@@ -201,7 +202,7 @@ version: 1
 # `30674016dfb7` rebase did to this block: it left `main`'s clause, this branch's, and two older
 # ones adjoining, so the fold was rewritten here rather than resolved by keeping a side — the
 # splice, not the arithmetic, was the defect, which is why neither side's sentence survived it.
-# `tests/test_14852_edge_direction.py` (`core`, flat 2.0 s) is among the rows those paragraphs
+# `tests/test_14852_edge_direction.py` (`core`, flat `DEFAULT_FAST_WEIGHT`) is among the rows those paragraphs
 # name, and it is registered on this tree; ⛔ the SPAN is stated ONCE, above, because the
 # `merge=union` fold of two parents that each re-derived it would otherwise print it twice —
 # which `test_the_fast_shards_header_block_states_no_span_twice` reds (#5373). #14723 measured seven-and-four,
@@ -231,8 +232,8 @@ version: 1
 # rather than reading it (#14978 re-review round 43, P1). One said the forward entry was
 # `tests/test_11609_p12_query_destination.py` and that "the REVERSE difference is the FOUR suite
 # files this PR RETIRES" — that row and those four retirements are `main`'s (`#14916`), measured:
-# `git show origin/main:config/ci-surfaces.yml` registers `test_11609_p12_query_destination` nine
-# times and the four retired files are absent from `tests/` entirely; the reverse difference is
+# `git show origin/main:config/ci-surfaces.yml` registers `test_11609_p12_query_destination` once, on
+# `api`, and the four retired files are absent from `tests/` entirely; the reverse difference is
 # empty, not four. The other said "EMPTY at this head, in BOTH directions: this lane adds no test
 # file", which is `main`'s reading and false here. A POSESSIVE IS NOT A MEASUREMENT: name the row
 # the set difference returns, or do not state a delta. ⚠️ An earlier cut named
@@ -243,7 +244,7 @@ version: 1
 # ⛔ THAT IS WHY THE PARTITION IS STATED AND NOT ONLY THE MINUTE: an arithmetic check on `27 m`
 # cannot see a carried figure, and a reader comparing only minutes would call the move cosmetic. The
 # same lesson recurs one notice down: one-and-ten is not #14723's seven-and-four, and the MINUTE
-# and the headroom are identical on every spelling.
+# and the headroom are identical across the partitions this paragraph names.
 # ⛔ No pool SIZE is restated BY THIS RE-DERIVATION, and the reason is a recorded ruling rather
 # than a preference (#14691 review, round 15, finding 4): the repo's own doctrine is at
 # `tests/test_ci_selection.py` — "a pool size is a measurement with several independent reasons to
@@ -442,15 +443,16 @@ version: 1
 # EMISSION STILL MOVES on this tree, and it is THIS lane's two added `core` rows that move it:
 # the pool's total weight rose, the greedy packer re-packed the bins, and the worst shard stayed at
 # 27 m — which is what the re-derived sentence above states. ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
-# ROW either: `_row_claims` does read it (the file is named in the graded clause), but
-# `_carry_row_claims` is blind to the row's own weight, so a seconds figure beside it would be
+# ROWS either: `_row_claims` does read them (the files are named in the graded clause), but
+# `_carry_row_claims` is blind to each row's own weight, so a seconds figure beside them would be
 # GRADED-OR-ABSENT's failing half on that arm — stated, and read by nothing — and `surfaces`
-# differs by that one file's `core` registration — and `main`'s `#14858` triple
+# differs by exactly those two files' `core` registrations — and `main`'s `#14858` triple
 # is on BOTH sides, so it is not this delta. So the blanket word is the defect, and the per-key
 # reading is the durable form, because it is what settles which of the two a given head is — re-done
 # per head with a per-key parse of the two manifests, never remembered (#14587 review cycle 10, P2:
 # that cycle found the blanket word TRUE because the row registering it had landed; #14855's branch
-# found it false again, and this head finds it true for a THIRD reason, the pool).
+# found it false again, and this head finds it FALSE for a THIRD reason — `surfaces` and `durations`
+# each carry two rows `main` lacks).
 # ⛔ NO POOL SIZE AND NO ROW COUNT IS STATED HERE as a claim about
 # this head, on purpose: written as figures they owe a re-measurement to whoever next moves one and
 # nothing grades them, which is exactly the rot this block's own doctrine names. ⛔ THE DELTA IS A
