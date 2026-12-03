@@ -256,7 +256,7 @@ shape-filtered to the team-id shape (`\A…\z` — `$` also matches before a fin
 newline) before use, because a key carrying a newline would otherwise fabricate
 two ids, one of which could be a real team. **The gate's OWN failure modes only
 ever over-alert**; what can still silence a genuinely stale eligible org is the
-classification it is handed, not this gate — see the two mechanisms below.
+classification it is handed, not this gate — see the residual below.
 
 **Was a known residual — mechanisms (i) and (ii) are both CLOSED, tracked in #14984.** An eligibility
 read that is silently WRONG marks an eligible org `not_eligible`, by either of
@@ -322,10 +322,13 @@ because their coverage is NOT the same:
   pool leg's counted population (`NOT_ELIGIBLE_IDS` / `org_in_scope` in
   `.github/scripts/registry-cron.sh`), so a short eligible page neither files
   nor re-emits that kind — it can even RESOLVE an open one by shrinking the
-  counted pool. The only alarm over this leg is `ENUM_DELTA`, and only when
-  `census_peak_source` says the peak came from the eligible census. That is why
-  the certified read matters most here and why the residual is not described as
-  "alarm-visible".
+  counted pool. Over a PARTIAL omission the only alarm on this leg is
+  `ENUM_DELTA`, and only when `census_peak_source` says the peak came from the
+  eligible census; a ZERO-row read has its own alarms (`NO_ELIGIBLE_TEAMS`, and
+  `SWEEP_NO_COVERAGE` in `.github/scripts/registry-cron.sh`) but they only
+  distinguish "0 eligible" from a healthy fleet, never "the page was short".
+  That is why the certified read matters most here and why the residual is not
+  described as "alarm-visible".
 - **The mid-walk membership window** (the walk's own residual, documented at
   `backup_sweep._certified_org_rows`): the keyset certificate is sound only for
   an immutable predicate, and `tier` / `backup_enabled` are not, so an org whose

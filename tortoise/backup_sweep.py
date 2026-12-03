@@ -1075,7 +1075,8 @@ def _certified_org_rows(source, *, select: list[str],
       precisely the availability cliff the third tier below refuses to buy for
       no evidence. A second failure is treated as real.
     * ``query_with_total`` — one page plus the server's own row count. A count
-      that is absent or does not match the page is a LOWER BOUND and RAISES.
+      that DOES NOT MATCH the page is a LOWER BOUND and RAISES. An ABSENT count
+      is UNKNOWN, not a refusal — see the third tier, and the residual below.
       ``count_exact=True`` is required: without it PostgREST may state no total,
       which would read as "nothing to compare" rather than "cannot certify".
     * neither (a test double, or a host predating the seam) — the plain page, as
@@ -1158,9 +1159,13 @@ def enumerate_orgs(source) -> list[str]:
     is refused loudly (``_refuse_wrong_dialect``) instead of being
     indistinguishable from an empty deployment. #14984 extends it again to a
     PARTIAL page, which is neither empty nor complete: the Supabase lane's
-    read must be certified (``_certified_org_rows``) or it raises, so a
-    truncated page cannot be published as the census — nor seeded into the
-    #8040 high-water mark, nor read as a population of DEPARTED orgs.
+    read is certified (``_certified_org_rows``) or it raises, so a truncated
+    page cannot be published as the census — nor seeded into the #8040
+    high-water mark, nor read as a population of DEPARTED orgs. ⚠️ Exactly: a
+    page the store itself counts as short, or a walk that will not certify. A
+    store that states NO count, and a source exposing neither certification
+    seam, are the recorded residual (`_certified_org_rows` names it) and keep
+    the pre-#14984 behaviour.
     """
     try:
         _refuse_wrong_dialect(source)
@@ -1178,16 +1183,17 @@ def enumerate_orgs(source) -> list[str]:
 def enumerate_eligible_orgs(source) -> list[str]:
     """List Builder orgs eligible for hosted backup (#655).
 
-    Eligibility: tier != 'free' AND backup_enabled = true — registry Cypher
-    or Supabase ``teams`` filters, dialect auto-detected (same seam as
-    ``enumerate_orgs``).
+    Eligibility: tier != 'free' AND backup_enabled = true — a Cypher ``Team``
+    filter on the registry lane, or the ``organizations`` filters below on the
+    Supabase lane (dialect auto-detected, same seam as ``enumerate_orgs``).
 
     Fail-closed: a query failure raises RuntimeError (same contract as
     ``enumerate_orgs``, including the #2823 dialect-mismatch refusal).
 
     #14984: the Supabase read is CERTIFIED (``_certified_org_rows``) — a page
     truncated at the deployment's ``max_rows`` raises instead of being consumed
-    as the eligible set. That matters more here than anywhere: a SHORT BUT
+    as the eligible set (with the tiers' documented residual: an UNSTATED count
+    and a source exposing neither seam still proceed). That matters more here than anywhere: a SHORT BUT
     OVERLAPPING page passes the watcher's credibility check (any overlap with
     the census), so every org it omitted is classified ``not_eligible``, and
     ``not_eligible`` RESOLVES that org's staleness incidents rather than filing

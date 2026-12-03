@@ -72,7 +72,6 @@ class _Walked(_Rows):
 
 
 class _Total(_Rows):
-    """Exposes `query_with_total` only, and states the count it chooses."""
 
     def __init__(self, rows: list[dict], total):
         super().__init__(rows)
@@ -86,6 +85,27 @@ class _Total(_Rows):
                            "count_exact": count_exact})
         return self.query(table, select=select, filters=filters), self.total
 
+
+
+class _Both(_Total):
+    """Exposes BOTH seams, like the real `SupabaseControlPlane`.
+
+    The precedence between them is a behaviour, not an implementation detail: a
+    walk reads PAST the cap (a fleet larger than one page is read in full),
+    while `query_with_total` refuses it. A change that demoted the walk whenever
+    a total can be asked would silently restore the original defect for any
+    fleet bigger than `max_rows`, so it is pinned.
+    """
+
+    def __init__(self, rows, *, total, complete=True):
+        super().__init__(rows, total=total)
+        self.complete = complete
+        self.walked: list[dict] = []
+
+    def query_all(self, table, *, select=None, filters=None, cursor="id",
+                  page_size=None, max_pages=None, timeout=None):
+        self.walked.append({"filters": filters, "cursor": cursor})
+        return self.query(table, select=select, filters=filters), self.complete
 
 
 _ORGS = [
@@ -188,7 +208,21 @@ def test_the_count_is_requested_exactly_or_the_comparison_is_meaningless():
 
 
 def test_a_page_matching_the_stated_total_passes():
-    assert enumerate_orgs(_Total(_ORGS, total=2)) == ["team_a", "team_b"]
+    src = _Total(_ORGS, total=2)
+    assert enumerate_orgs(src) == ["team_a", "team_b"]
+    assert src.asked, "tier 2 must actually be reached when tier 1 is absent"
+
+
+def test_the_walk_outranks_the_total_when_both_are_available():
+    """Tier order is behaviour: the walk reads past the cap, the counted page
+    refuses `max_rows`-sized fleets. Demoting the walk whenever a total can be
+    asked would restore the original defect for exactly the fleets it matters
+    for, and no other test can see that — every other double carries ONE seam.
+    """
+    src = _Both(_ORGS, total=2)
+    assert sorted(enumerate_orgs(src)) == ["team_a", "team_b"]
+    assert len(src.walked) == 1, src.walked
+    assert src.asked == [], "query_with_total must NOT be consulted"
 
 
 # ── tier 3: a seam that cannot be asked (UNKNOWN, not refuted) ──────────────
