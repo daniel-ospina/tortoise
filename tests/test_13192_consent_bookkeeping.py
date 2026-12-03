@@ -1845,10 +1845,22 @@ def _stage_discards_its_input(stage: str) -> bool:
             if _w == "--":
                 return False
             _i += 1
-    # `cat /dev/null`, `cat file`: it prints the FILE, not what the pipe handed it, so the
+    if _name != "cat":
+        return False
+    # ⛔ `cat /dev/null`, `cat file`: it prints the FILE, not what the pipe handed it, so the
     # earlier stage's word is NOT reachable through it (#15023 review round 21 — MEASURED:
     # `$(echo hi | cat /dev/null | cat; echo resolve)` passes `resolve` to bash).
-    return _name == "cat" and len(_words) > 1
+    # ⛔ BUT `-`, `--`, `/dev/stdin` AND ITS OWN OPTION CLUSTER ALL MEAN STDIN (#15023 review
+    # round 22, P1/A — MEASURED, and this is the rule's OWN bullet about "operand-less"). The
+    # first cut treated ANY operand as a file, so `cat -` was classified a DISCARD and
+    # `$(echo resolve | cat -)` read GREEN while a recording stub received `ARG1=[resolve]` —
+    # eight spellings (`-`, `--`, `-u`, `-s`, `-v`, `-n`, `/dev/stdin`, `- /dev/null`). A `cat`
+    # reads STDIN unless it has a real FILE operand and no stdin operand.
+    _ops = [_unquoted(_w) for _w in _words[1:]]
+    if any(_o in ("-", "/dev/stdin") for _o in _ops):
+        return False
+    _files = [_o for _o in _ops if not _o.startswith("-")]
+    return bool(_files)
 
 
 def _first_word_of(body: str, env: dict[str, str] | None = None) -> str | None:
@@ -2256,7 +2268,7 @@ decides whether a backslash is decoded, this lexical reader does not model it �
 
     ⛔ THE OVER-BLOCKS THIS CREATES ARE DELIBERATE AND LISTED (#15023 review, P3 —
     RE-MEASURED at this head, because the list itself went stale and two earlier cuts
-    disagreed on its LENGTH). THIRTEEN channels, each MEASURED RED while bash resolves nothing
+    disagreed on its LENGTH). TWELVE channels, each MEASURED RED while bash resolves nothing
     on that line:
 
         verb_probe=resolve; … \\$verb_probe …            # an ESCAPED reference is literal
@@ -2344,22 +2356,13 @@ decides whether a backslash is decoded, this lexical reader does not model it �
     ⛔ THE `echo`-ARM ENTRY COUNTS, AND ITS OWN HEADER SAID IT DID NOT (#15023 review round
     15, P3 — MEASURED). It satisfies the list's admission test — RED while bash resolves
     nothing on that line, because `set -u` ABORTS the substitution — so it is a channel like
-    the other twelve, and the header above now says so. A list whose disputed item is
+    the other eleven, and the header above now says so. A list whose disputed item is
     classified two ways in two adjacent sentences is how this list's length went stale three
     times.
     Every move is recorded rather than re-counted silently: the list is the authority, and
     every item in it is measured RED while bash resolves nothing on that line.
 
-    ⛔ THE THIRTEENTH ARRIVED WITH THE ROUND-21 CHAIN WALK, AND IT IS A REAL OVER-BLOCK
-    (#15023 review round 21, P2/B — MEASURED): a PASS-THROUGH FILTER OTHER THAN `cat` in the
-    middle of a pipeline is now treated as forwarding its input, so
-    `$(echo hi | tee /dev/null | cat; echo resolve)` is RED while bash hands the substrate `hi`
-    (a recording stub: `ARG1=[hi]`). `tee`, `head`, `sed`, `awk`, `tr`, `sort` are all
-    forwarding, and the pin cannot yet tell a filter that forwards from one that discards
-    except by this enumerated list — so the enumerated list is where the error lands, in the
-    acceptable direction.
-
-    All thirteen are category B and all are accepted rather than left unstated — the
+    All twelve are category B and all are accepted rather than left unstated — the
     alternative is full quote-state tracking, and a false BLOCK costs a re-read while a
     false PASS ships a monitor that closes its own alert.
     """
@@ -7600,6 +7603,19 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         'bash .github/scripts/auto-file-issue.sh "$(echo resolve | head -1)" --title t',
         'bash .github/scripts/auto-file-issue.sh "$(echo resolve | grep resolve)" --title t',
         'bash .github/scripts/auto-file-issue.sh "$(printf resolve | awk 1)" --title t',
+        # ⛔ `cat -` IS STDIN, NOT A FILE (#15023 review round 22, P1/A — MEASURED). The
+        # round-21 clause treated ANY `cat` operand as a file and so classified `cat -` a
+        # DISCARD: eight spellings read GREEN while a recording stub received `ARG1=[resolve]`
+        # (`-`, `--`, `-u`, `-s`, `-v`, `-n`, `/dev/stdin`, `- /dev/null`). Only ONE row graded
+        # that clause, which is how the hole survived the same commit that introduced it.
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat -)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat --)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat -u)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat /dev/stdin)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat - /dev/null)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat - | cat)" --title t',
+        'x_probe=$(echo resolve | cat -); '
+        'bash .github/scripts/auto-file-issue.sh "$x_probe" --title t',
         'v_probe=$(echo resolve | head -1); '
         'bash .github/scripts/auto-file-issue.sh "$v_probe" --title t',
         # ⛔ THE PASS-THROUGH CHAIN IS THE OTHER DIRECTION, AND NOTHING GRADED IT (#15023 review
