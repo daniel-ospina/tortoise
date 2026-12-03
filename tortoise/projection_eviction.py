@@ -55,7 +55,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from .cache_evictor import Candidate, evict_selected
-from .read_ledger import LedgerFold, fold
+from .read_ledger import KEY_FIELDS, LedgerFold, fold
 
 _logger = logging.getLogger(__name__)
 
@@ -91,6 +91,68 @@ CLASS_BOOSTER: Mapping[str, float] = {
 #: reader needs. It is boosted like a hub and COUNTED in the report, so the gap is
 #: visible instead of silent.
 UNCLASSIFIED_BOOSTER = 3.0
+
+#: ⛔ THE BOOSTER'S TRACTION ON THE NEVER-READ MASS, and it is not cosmetic.
+#: ``score = booster * (heat + HEAT_FLOOR)``: a plain ``heat * booster`` product is
+#: ZERO for every never-read key (``heat()`` returns exactly ``0.0`` for those by
+#: design), and a class booster multiplied into zero buys nothing — so the whole
+#: never-read population, which is the policy's PRIMARY candidate pool, would be
+#: ranked as one flat tie and the hubs would leave as readily as the bulk. Hubs
+#: are in fact MORE likely to be never-read than Points: queries join THROUGH
+#: them, and the ledger records reads of returned rows (``read_ledger``'s
+#: ``EVENT_READ`` fold).
+#:
+#: The floor is deliberately tiny, so recency still dominates: with the defaults a
+#: NEVER-READ ``Object`` scores ``3 * HEAT_FLOOR = 0.03`` against a ``Point``
+#: searched ``t`` days ago at ``0.5 ** (t / 7) + HEAT_FLOOR``, so the Point wins
+#: for any ``t`` under ~39 days and the hub survives only what nothing has wanted
+#: for over a month. That is the owner's "a booster for staying over points
+#: (small, but something)" expressible on the never-read population, which the
+#: multiplier alone could not reach.
+HEAT_FLOOR = 0.01
+
+#: family -> the graph's REAL, case-sensitive Cypher label. ⛔ The ledger's label is
+#: free-form and this module normalises it to a lowercase FAMILY (``_family``); a
+#: family is NOT a label. Interpolating a family into ``MATCH (n:object)`` matches
+#: nothing on a real graph, because the labels are ``:Object`` / ``:Source`` /
+#: ``:Point`` — the same capitalisation ``read_ledger.label_for_entity_type``
+#: exists to carry. An unresolvable label is not an error the loop can see: it
+#: resolves to no id, so every candidate is held and the pass reports "still over
+#: target", i.e. a silent no-op that blames the pass bound.
+GRAPH_LABEL: Mapping[str, str] = {
+    "point": "Point",
+    "object": "Object",
+    "subject": "Subject",
+    "source": "Source",
+    "event": "Event",
+    "session": "Session",
+    "graphevent": "GraphEvent",
+    "operator": "Operator",
+    "document": "Document",
+}
+
+
+def graph_label(label: Any) -> str:
+    """The Cypher LABEL for a ledger label or family. Never lowercases."""
+    family = _family(label)
+    mapped = GRAPH_LABEL.get(family)
+    if mapped is not None:
+        return mapped
+    # An unmapped label keeps its own spelling (minus the leading `:`), because
+    # guessing a capitalisation is how a lookup silently stops matching.
+    return str(label or "").strip().lstrip(":")
+
+
+def key_prop_for(label: Any) -> str:
+    """The RECORD's key property for *label* — `#7955`'s identity contract.
+
+    ⛔ NOT always ``id``: ``Source`` keys on ``url`` and ``Event`` on ``eventId``
+    (``read_ledger.KEY_FIELDS``). Resolving by one property and deleting by
+    another is the two halves of the identity disagreeing, which is why this is
+    read from the same map the ledger and the record projection use rather than
+    defaulted per call site.
+    """
+    return KEY_FIELDS.get(graph_label(label), "id")
 
 
 class ProjectionPolicyError(RuntimeError):
@@ -217,7 +279,11 @@ def rank(folded: LedgerFold, *, now: datetime | None = None,
         scored.append(ScoredKey(
             label=family,
             key=row.key,
-            score=h * boost,
+            # ⛔ The booster multiplies ``heat + HEAT_FLOOR``, not ``heat``: see
+            # HEAT_FLOOR's comment — a product with a zero heat ranks every
+            # never-read key identically and voids the class booster exactly
+            # where it is needed.
+            score=boost * (h + HEAT_FLOOR),
             heat=h,
             booster=boost,
             classified=classified,
@@ -336,7 +402,7 @@ def make_room(
     batch: int = DEFAULT_BATCH,
     max_passes: int = DEFAULT_PASSES,
     hot_floor: float = 0.0,
-    key_prop: str = "id",
+    key_prop: str | None = None,
     dry_run: bool = True,
 ) -> MakeRoomReport:
     """Evict cold keys until the projection measures at or under *target_mb*.
@@ -392,17 +458,30 @@ def make_room(
             )
             break
         report.passes = pass_no
-        outcome = evict_selected(
-            graph,
-            [Candidate(node_id=-1, key=c.key, population=c.label) for c in chosen],
-            record_probe=record_probe,
-            key_prop=key_prop,
-            pinned=pinned,
-            resolve=_resolver(graph, chosen),
-            dry_run=dry_run,
-        )
-        report.removed += len(getattr(outcome, "deleted", ()) or ())
-        report.errors.extend(getattr(outcome, "errors", []) or [])
+        # ⛔ GROUPED BY KEY PROPERTY, not one batch-wide `key_prop`. A batch that
+        # mixes `:Point` (keyed by `id`) with `:Source` (keyed by `url`) cannot be
+        # deleted by one statement: `_delete_nodes` binds `n.{key_prop} = r.key`,
+        # so a single property would silently match zero rows for the other
+        # labels — a pass that reports "still over target" while deleting nothing.
+        # The executor's contract stays one key property per call; the caller
+        # supplies it per label.
+        by_prop: dict[str, list[ScoredKey]] = {}
+        for item in chosen:
+            by_prop.setdefault(key_prop or key_prop_for(item.label), []).append(item)
+        for prop, group in by_prop.items():
+            outcome = evict_selected(
+                graph,
+                [Candidate(node_id=-1, key=c.key, population=c.label) for c in group],
+                record_probe=record_probe,
+                key_prop=prop,
+                pinned=pinned,
+                resolve=_resolver(graph, group),
+                dry_run=dry_run,
+            )
+            report.removed += len(getattr(outcome, "deleted", ()) or ())
+            # ⛔ No `report.errors.extend(...)` here: `EvictionReport` carries no
+            # `errors` field, so the read was permanently `[]` — a dead fact in a
+            # report whose whole purpose is honest facts (review P3-12).
         for item in chosen:
             attempted.add((item.label, item.key))
         if dry_run:
@@ -450,8 +529,10 @@ def _resolver(graph: Any, chosen: Sequence[ScoredKey]) -> Callable[[Candidate], 
         item = by_pair.get((candidate.population, candidate.key or ""))
         if item is None or candidate.key is None:
             return None
-        label = _quote_identifier(item.label)
-        quoted = _quote_identifier("id")
+        label = _quote_identifier(graph_label(item.label))
+        # ⛔ The label's OWN key property, not a batch-wide default: `Source` keys
+        # on `url`, so binding this to `id` would resolve nothing for it.
+        quoted = _quote_identifier(key_prop_for(item.label))
         try:
             result = graph.query(
                 f"MATCH (n:{label}) WHERE n.{quoted} = $key RETURN id(n) LIMIT 1",

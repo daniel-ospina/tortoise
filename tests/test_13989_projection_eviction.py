@@ -432,3 +432,165 @@ def test_a_write_at_the_hard_stop_evicts_to_postgres_then_succeeds():
     assert "warm" in graph.deleted
     assert "hot" in graph.resident.values(), (
         "the key the working set still needs must never be evicted to make room")
+
+
+# ── 5. the review's P1s, pinned so they cannot come back ────────────────────
+#
+# Each test below is the NON-VACUITY proof for one fix. They exist because the
+# first cut of this module shipped three defects that the 17 tests above could
+# not see: `FakeGraph` answers by key alone, ignoring the label and the key
+# property, so a statement that can never match on a real graph read as GREEN.
+
+
+class _StrictGraph:
+    """Models the REAL graph: case-sensitive labels, per-label key properties.
+
+    A key resolves ONLY when the statement names the node's real label AND the
+    property the record keys that label on. That is what makes the defects
+    observable: with a lowercased label, or a hardcoded ``n.id`` on a ``:Source``,
+    nothing resolves, the pass deletes nothing, and `make_room` reports "still
+    over target" — a silent no-op rather than an error.
+    """
+
+    graph_name = "org_test_g_live"
+
+    def __init__(self, spec: list[dict], *, mb_per_node: float = 40.0) -> None:
+        self.nodes = {i: dict(item, id=i) for i, item in enumerate(spec, start=1)}
+        self.mb_per_node = mb_per_node
+        self.statements: list[str] = []
+        self.deleted: list[str] = []
+
+    def query(self, statement: str, params: dict) -> object:
+        class _R:
+            result_set: list[list[object]] = []
+
+        self.statements.append(statement)
+        if "DETACH DELETE" in statement:
+            # The statement's key property is whatever `make_room` grouped by.
+            prop = "url" if "n.url" in statement else (
+                "eventId" if "n.eventId" in statement else "id")
+            removed = 0
+            for row in params["rows"]:
+                node = self.nodes.get(int(row["id"]))
+                if node and node["prop"] == prop and node["key"] == row["key"]:
+                    self.nodes.pop(int(row["id"]))
+                    self.deleted.append(node["key"])
+                    removed += 1
+            _R.result_set = [[removed]]
+            return _R()
+        if "RETURN id(n)" in statement:
+            for node in self.nodes.values():
+                if (f":{node['label']}" in statement
+                        and f"n.{node['prop']} " in statement + " "
+                        and node["key"] == params.get("key")):
+                    _R.result_set = [[node["id"]]]
+                    return _R()
+            _R.result_set = []
+            return _R()
+        _R.result_set = []
+        return _R()
+
+    def reading(self):
+        from tortoise.graph_storage import GraphStorageReading
+
+        total = len(self.nodes) * self.mb_per_node
+        return GraphStorageReading(
+            graph_name=self.graph_name, total_mb=total, indices_mb=0.0,
+            samples=100, repeats=1, readings_mb=(total,),
+            min_mb=total, max_mb=total, spread_mb=0.0,
+            measured_at=datetime.now(UTC).isoformat(), ok=True, error=None)
+
+
+def test_the_resolver_names_the_REAL_label_not_the_lowercased_family():
+    """P1-2: `MATCH (n:object)` matches nothing; the label is `:Object`.
+
+    `_family` lowercases for RANKING. The first cut interpolated that family
+    straight into Cypher, so on a real graph every candidate was unresolvable and
+    eviction could never remove anything — while the report blamed the pass bound.
+    """
+    graph = _StrictGraph([
+        {"label": "Object", "prop": "id", "key": "hub"},
+        {"label": "Point", "prop": "id", "key": "cold"},
+    ])
+    folded = _fold({("Object", "hub"): (None, 1.0), ("Point", "cold"): (None, 1.0)})
+
+    report = make_room(
+        graph, target_mb=40.0, measure=graph.reading,
+        record_probe=lambda c: True, folded=folded, now=NOW,
+        batch=5, max_passes=3, dry_run=False)
+
+    assert report.removed == 2, report.as_dict()
+    assert sorted(graph.deleted) == ["cold", "hub"]
+    resolvers = [s for s in graph.statements if "RETURN id(n)" in s]
+    assert resolvers, "the resolver never ran"
+    assert any(":Object" in s for s in resolvers), resolvers
+    assert any(":Point" in s for s in resolvers), resolvers
+    assert not any(":object" in s or ":point" in s for s in resolvers), (
+        f"a lowercased family reached Cypher: {resolvers}")
+
+
+def test_a_source_batch_resolves_and_deletes_on_its_OWN_key_property():
+    """P1-2b: `:Source` keys on `url`, not `id` — one property for the batch is wrong."""
+    graph = _StrictGraph([
+        {"label": "Source", "prop": "url", "key": "https://example.test/a"},
+        {"label": "Point", "prop": "id", "key": "cold"},
+    ])
+    folded = _fold({("Source", "https://example.test/a"): (None, 1.0),
+                    ("Point", "cold"): (None, 1.0)})
+
+    report = make_room(
+        graph, target_mb=40.0, measure=graph.reading,
+        record_probe=lambda c: True, folded=folded, now=NOW,
+        batch=5, max_passes=3, dry_run=False)
+
+    assert report.removed == 2, report.as_dict()
+    assert "https://example.test/a" in graph.deleted, (
+        "a Source must delete on `n.url`; binding `n.id` matches nothing")
+    assert any(":Source" in s for s in graph.statements)
+    assert any("n.url" in s for s in graph.statements)
+
+
+def test_a_pin_returning_a_truthy_non_bool_HOLDS_the_node():
+    """P1-4: `is True` DELETED a pinned node whose predicate returned `1`.
+
+    The sibling `evict` spells this `bool(...)` and says why: `1`, `"pinned"` and
+    `numpy.True_` are truthy and none of them is `True`. For a PIN the safe
+    direction is the opposite of gate 3's.
+    """
+    from tortoise.cache_evictor import evict_selected
+
+    graph = _StrictGraph([{"label": "Point", "prop": "id", "key": "p"}])
+    report = evict_selected(
+        graph, [Candidate(node_id=1, key="p", population="point")],
+        record_probe=lambda c: True,
+        pinned=lambda c: 1,          # truthy, and NOT the literal True
+        key_prop="id", dry_run=False)
+
+    assert graph.deleted == [], "a truthy pin must hold the node back"
+    assert [c.key for c in report.skipped_pinned] == ["p"]
+    assert report.deleted == ()
+    assert report.verdict == "HELD", (
+        "an all-held batch deleted nothing; `EVICTED` is the lying-monitor word")
+
+
+def test_the_class_booster_has_traction_on_the_NEVER_READ_mass():
+    """P1-3: `heat * booster` is `0 * 3 == 0`, so the booster bought nothing.
+
+    The never-read population is the policy's PRIMARY candidate pool, and hubs are
+    MORE likely to be never-read than Points (they are joined through, and the
+    ledger records returned rows). Recency must still dominate.
+    """
+    ranked = rank(
+        _fold({("Object", "hub"): (None, 1.0),
+               ("Point", "cold"): (None, 1.0),
+               ("Point", "fresh"): (0.0, 1.0)}),
+        now=NOW)
+    by_key = {c.key: c for c in ranked}
+
+    assert by_key["hub"].heat == 0.0 and by_key["cold"].heat == 0.0
+    assert by_key["hub"].score > by_key["cold"].score, (
+        "both are never-read, so only the booster can separate them")
+    assert [c.key for c in select(ranked, batch=1)] == ["cold"], (
+        "the never-read POINT leaves before the never-read HUB")
+    assert by_key["fresh"].score > by_key["hub"].score, (
+        "a Point read today must still beat a hub nothing has ever read")

@@ -415,6 +415,13 @@ class EvictionReport:
     ``EVICTED``      ``deleted`` was removed and the cache was re-measured after.
     ``PARTIAL``      ``deleted`` was removed but the budget was not reached within the
                      pass budget — re-run, the population did not have enough nodes.
+    ``HELD``         a batch was SELECTED and every node in it was held back (pinned,
+                     record cannot serve, pin unanswerable, or unresolvable), so
+                     ``planned`` is empty and NOTHING was deleted. ⛔ It is distinct
+                     from ``EVICTED`` on purpose: ``unverified`` is false for an
+                     all-held batch (nothing planned, nothing removed), so reporting
+                     ``EVICTED`` there was a success word over a batch that did
+                     nothing — a monitor keying on the verdict read a lie.
     """
 
     verdict: str
@@ -1748,8 +1755,14 @@ def evict_selected(
             continue
         # Gate 6 FIRST — the user's declaration outranks every score.
         if pinned is not None:
+            # ⛔ THE POLARITY IS `bool(...)`, deliberately the OPPOSITE of gate 3's
+            # `is True` — the same choice, for the same reason, as :func:`evict`
+            # (:1060-1072). For a PIN, anything TRUTHY must hold the node back:
+            # `1`, `"pinned"` and `numpy.True_` are all truthy and none of them is
+            # `True`, so the `is True` spelling this entry shipped with DELETED a
+            # pinned node whose predicate returned `1`.
             try:
-                is_pinned = pinned(candidate) is True
+                is_pinned = bool(pinned(candidate))
             except Exception:  # noqa: BLE001 — an unanswerable pin holds the node
                 is_pinned = None
             if is_pinned is None:
@@ -1800,7 +1813,16 @@ def evict_selected(
         )
 
     removed, survivors, invalidated = _delete_nodes(
-        graph, planned, key_prop, snapshot_graph=getattr(graph, "name", None))
+        graph, planned, key_prop,
+        # ⛔ BOTH spellings of the handle's name, because the projection exposes
+        # `graph_name` and NOT `name` (`FalkorProjection.graph_name`). With
+        # `name` alone a door following this module's own example passes a handle
+        # whose name resolves to `None`, `_invalidate_degraded_snapshot(None)`
+        # returns False, and the deleted nodes stay servable on the degraded read
+        # path — the exact `#13123` false PASS, reported as a warning no caller
+        # keys on.
+        snapshot_graph=(getattr(graph, "name", None)
+                        or getattr(graph, "graph_name", None)))
     deleted = [c for c in planned if c.node_id not in survivors]
     unverified = removed != len(planned) or bool(survivors)
     reason = f"{removed} node(s) removed"
@@ -1815,8 +1837,19 @@ def evict_selected(
         reason += (
             "; the degraded-fallback snapshot could NOT be invalidated (#13123) — "
             "a removed node may stay servable until the snapshot TTL")
+    # ⛔ NOTHING PLANNED IS NOT AN EVICTION. `unverified` is
+    # `removed != len(planned) or bool(survivors)`, which is FALSE for an
+    # all-held batch (planned empty, removed 0) — so the first spelling returned
+    # `EVICTED` with `reason="0 node(s) removed; 1 pinned"`, and a monitor keying
+    # on the verdict word read a success over a batch that deleted nothing.
+    if not planned:
+        verdict = "HELD"
+    elif unverified:
+        verdict = "PARTIAL"
+    else:
+        verdict = "EVICTED"
     return EvictionReport(
-        verdict="EVICTED" if not unverified else "PARTIAL",
+        verdict=verdict,
         reason=reason,
         planned=tuple(planned),
         deleted=tuple(deleted),
