@@ -4725,7 +4725,7 @@ class TestARedReadingStillFailsLoudly:
             'prose_probe=resolve\n'
             'bash .github/scripts/auto-file-issue.sh file --title "$prose_probe"',
             '# verb_probe=resolve\n'
-            'bash .github/scripts/auto-file-issue.sh "$unbound_probe" --title x',
+            'bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x',
             'bash .github/scripts/auto-file-issue.sh $(cat /tmp/verb) --title x',
             # …and the backtick spelling of the SAME undecidable body: it must stay GREEN
             # too, or normalising the spelling would have turned "not decidable" into
