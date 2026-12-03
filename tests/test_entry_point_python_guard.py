@@ -1678,6 +1678,7 @@ def test_guard_refuses_an_old_interpreter_and_passes_the_floor(
 #: is what makes the decision survive the next rebase — #11342 was filed after a
 #: branch rewrite silently reverted this exact fix, with the whole census green.
 REFUSAL_CODES: dict[str, int] = {
+    "tools/ceiling_attachment_probe_15047.py": 4,
     "tools/gen_placement_table.py": 2,
     "tools/test_design_map_check.py": 2,
     "tools/cache_evict.py": 1,
@@ -1700,6 +1701,11 @@ REFUSAL_CODES: dict[str, int] = {
 #: value, not the collision), and a diagnostic that argues against the correct
 #: answer sends the next fixer to undo it.
 REFUSAL_WHY: dict[str, str] = {
+    "tools/ceiling_attachment_probe_15047.py": (
+        "main() returns 2 for CANNOT MEASURE (the base ref did not load) and 0/1 for "
+        "the verdict pair, so an environment refusal must wear none of them; the guard "
+        "takes 4, which the tool otherwise never returns (#15077)"
+    ),
     "tools/gen_placement_table.py": (
         "1 is `--check`'s STALE (main() returns 0/1), so an environment refusal "
         "must not wear it; 2 is never RETURNED by main() (argparse takes it for a "

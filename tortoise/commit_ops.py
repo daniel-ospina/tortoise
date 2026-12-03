@@ -504,8 +504,14 @@ def apply_payload_operators(proj, sdk, operators: list, *,
             # (whose ``mitigate_operator`` is itself idempotent).
             continue
         try:
+            # #14924: a NAND the ARITHMETIC leg proved carries the constraint that
+            # makes it true — the graph is the only place the audit can read it from,
+            # and class (d) is defined as recording WHICH constraint. Absent on every
+            # other row, which keeps the dedupe key unchanged for them.
+            _label = str(_op_attr(op, "label") or "") or None
             result = sdk._create_operator(
                 op_type, src, [dst],
+                label=_label,
                 direction=_op_attr(op, "direction") or "unidirectional",
                 promote_source=False,
             )

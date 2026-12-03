@@ -374,46 +374,138 @@ _IF_OPENER_RE = re.compile(r"\bif(?=\s|$)")
 #: remains — `then`/`do`/`else`/`(`/`{` are in command position only if THEY are, and a `;` or
 #: `&` terminates a command list, so the next word starts a command. Anything else is an
 #: argument. `_CMD_POSITION_WORDS` holds the words; nothing else is a by-text match.
-#: ⛔ RECOGNITION IS WHAT IT IS, AND AN UNRECOGNISED SHAPE IS **NOT** AN OPENER — `$(if …)`,
-#: `! if …` are real blocks this predicate declines. Undercounting an opener cannot create a
-#: false PASS: the derived depth then never returns to 0 and the span reader REFUSES the arm
-#: loudly (`_green_arm_line_span` asserts), which is the fail-closed direction. Overcounting
-#: is the fail-open direction and is what every member above is measured against.
+#: ⛔ RECOGNITION IS WHAT IT IS, AND AN UNRECOGNISED SHAPE IS **NOT** AN OPENER. The set of
+#: real command-position words this predicate declines is NOT exhausted by the two obvious
+#: ones: `$(if …)` and `! if …`, but also `elif`, `while`, `until` and `time` all put a real
+#: `if` in command position (`bash -n -c 'time if true; then :; fi'` rc 0; likewise
+#: `while if true; then :; fi; do break; done`), and none of them is in
+#: `_CMD_POSITION_WORDS`. ⚠️ UNDERCCOUNTING IS **NOT** FAIL-CLOSED IN GENERAL, AND ROUNDS 29
+#: AND 31 BOTH GOT THIS WRONG IN THIS COMMENT (#15067 review round 32, P2/B — MEASURED with
+#: BOTH halves). A missed opener moves the derived end EARLIER only when nothing else supplies
+#: the landing site; a missed CLOSER moves it LATER, and the two COMBINE. Measured, two edits,
+#: `bash -n` rc 0: the arm's nested `fi` spelled `fi && true` (a closer this scan does not
+#: read) plus one `time if …` on the RED arm (an opener it does not read) gave span
+#: `(48, 271)` — the red arm's own `fi` — with `inside=[199,200,201,204]`, `outside == []`
+#: (GREEN), while the RC=1 run's stub received `resolve --title … --why RED-ARM`. That mutant
+#: DOES red two adjacent rows, so it is not an end-to-end false PASS — but the sentence that
+#: told a reader undercounting can never be fail-open is what stops anyone looking for the
+#: conjunction, and it was false. (⛔ AND THE EARLIER "DOES red two adjacent rows" WAS
+#: ITSELF WRONG — round 34 measured ONE failing row,
+#: `test_a_nested_one_line_else_INSIDE_the_arm_is_not_the_guards`, and it reds because the
+#: derived `_end` MOVED, not because the hazard was seen: the red-arm pin passed.) Round 29's
+#: `time if …` truncation measurement
+#: (`(49, 51)` against a real 203) still reproduces, and round 28's "REFUSES loudly" was
+#: false too. Overcounting is the fail-open direction and is what every member above is
+#: measured against.
 _CMD_POSITION_WORDS = ("then", "do", "else")
+
+#: ⛔ A TERMINATOR IS A TERMINATOR ONLY **OUTSIDE** A CONDITION, AN ARITHMETIC EXPRESSION AND A
+#: `case` PATTERN LIST (#15023 review round 29, P0/A — MEASURED). Round 28 returned `True` for
+#: any prefix ending in `;`/`&`/`|`, and that is false in three bash contexts where the very
+#: same characters are OPERATORS, so the token after them is an OPERAND, not a reserved word:
+#:
+#:     if [[ 1 == 1 && if ]]; then :; fi          bash -n rc 0, `if` is a string OPERAND
+#:     if (( 1 && if )); then :; fi               bash -n rc 0, `if` is an arithmetic VARIABLE
+#:     x=if; case $x in a| if ) echo HIT;; esac   prints HIT — `if` is a CASE PATTERN
+#:
+#: Each one was a +1 depth inflation with bash's delta at 0, and one arm line of that shape plus
+#: one here-document `fi` BODY carried the derived arm over the resolve on the RED arm: scan
+#: `outside == []` (GREEN), `bash -n` rc 0, and the stub received `resolve --title t --why w`.
+#: ⛔ SO THE PREFIX IS SCANNED FOR CONTEXT FIRST, AND **AN UNCLOSED CONTEXT ON THE SAME LINE
+#: MEANS "NOT COMMAND POSITION"** — inside `[[ … ]]`, `(( … ))` or a `case` pattern list, nothing
+#: the word list says applies. The gate is deliberately blunt: any `[[`/`((`/`case` our own
+#: counting cannot pair up declines the opener, which is the fail-closed direction (see
+#: `_green_arm_line_span`).
+#: ⚠️ **AND IT IS PER PHYSICAL LINE, WHICH IS AN OPEN RESIDUAL — DECLARED, NOT CLOSED** (#15067
+#: review rounds 30 and 32, P2/A + P3/B — MEASURED, and round 30's numbers did not reproduce).
+#: `_green_arm_line_span` hands this predicate ONE LINE at a time, so a context opened on an
+#: EARLIER line is invisible to it. ⛔ WHAT IS ACTUALLY MEASURED, four insertions into the arm
+#: at 0-index 154 (so bash's real end moves by the insertion length):
+#:
+#:     heredoc body `if true; then :` + `fi`   -> span 206, real 206   CORRECT (no hazard)
+#:     heredoc body `if true; then :` only     -> AssertionError        refused (fail-closed)
+#:     heredoc body `fi` only                  -> span 155, real 205   TRUNCATED
+#:     `case "$x" in` / `  if ) : ;;` / `esac` -> AssertionError        refused (fail-closed)
+#:
+#: A body `fi` in the GREEN arm is a TRUNCATION (a false BLOCK: the end lands early, so red-arm
+#: resolves are OUTSIDE). ⛔ BUT A BODY `fi` IN THE **RED** ARM IS THE FAIL-OPEN DIRECTION, AND
+#: THE ROUND-32 TEXT HERE SAID THE OPPOSITE (#15067 review round 33, P1/A — MEASURED, both
+#: halves). `_bash_code_text` blanks `#` comments and quoted spans only, never a heredoc BODY,
+#: so a red-arm body `fi` is a closer the SCAN reads and bash never closes: with any net +1
+#: offset the depth still reaches 0 at the guard's own `fi`, the walk runs on into the red arm,
+#: and the arm's end lands on that body line. Two routes measured, `bash -n` rc 0 in both, the
+#: RC=1 run's stub receiving `resolve --title t --why w`, `outside == []` (GREEN):
+#:
+#:     one `fi && true` at 0-idx 102 + `resolve` + `cat <<'EOF'` / `fi` / `EOF` -> span 206
+#:     `cat <<'EOF'` / `if ) : ;;` / `EOF` at 0-idx 154 + the same red-arm tail     -> span 209
+#:
+#: ⛔ SO THE END-OF-LINES ASSERTION IS **NOT** A FAIL-CLOSED GUARD AGAINST A MISSED CLOSER: it
+#: fires when nothing else supplies a landing site, and a red-arm heredoc body supplies one. The
+#: suite reds this only through `test_the_red_arm_scan_is_graded_on_crafted_inputs`, and for an
+#: unrelated reason (a hoist diagnosis); `test_no_ledger_resolve_is_reachable_from_a_red_reading`
+#: passes on both artifacts. DECLARED, OPEN, category A, tracked as #15070. ⛔ THE FIX IS NOT A
+#: WIDER REGEX HERE — it needs here-document and `case`-region awareness in the span reader, i.e.
+#: the reader has to know where a heredoc BODY ends before it can decide what is code.
+_CONTEXT_UNPAIRED_RE = re.compile(r"\[\[|\]\]|\(\(|\)\)|\bcase\b|\besac\b")
+
+
+def _context_depth(prefix: str) -> int:
+    """How many `[[`/`((`/`case` contexts this prefix leaves OPEN (negative = extra closers).
+
+    Only ever used as `!= 0 -> not command position`, so an over-count is fail-closed.
+    """
+    depth = 0
+    for m in _CONTEXT_UNPAIRED_RE.finditer(prefix):
+        if m.group() in ("[[", "((", "case"):
+            depth += 1
+        else:
+            depth -= 1
+    return depth
 
 
 def _in_command_position(prefix: str) -> bool:
     """Is the NEXT word in this prefix at the start of a command — not a command's argument?
 
     Recursive: `then`/`do`/`else` are reserved only where they themselves begin a command, so
-    the question is asked again of the text before them. `;`, `&` and `|` end a command, so
-    what follows begins a new one — a pipeline ELEMENT may be a compound command (`true | if
-    false; then :` then `fi` on the next line is `bash -n` rc 0 and runs). Everything else — a
-    bare word, the tail of an assignment, the `)` of a substitution — means the next word is
-    an ARGUMENT.
+    the question is asked again of the text before them. `;`, `&` and `|` end a command — but
+    ONLY outside a `[[ … ]]`, a `(( … ))` or a `case` pattern list, where the same characters
+    are operators and the next token is an operand (see `_context_depth`). Everything else — a
+    bare word, the tail of an assignment, the `)` of a substitution — means the next word is an
+    ARGUMENT.
     """
-
     s = prefix.rstrip()
     if not s:
         return True
-    if s.endswith(";") or s.endswith("&"):
-        return True
-    if s.endswith("|"):
-        # ⛔ `|` DOES put the next word in command position, AND ROUND 27's set omitted it
-        # while the prose claimed it (#15023 review round 28, P2/B — MEASURED, and my first
-        # fix got this wrong in the same direction). A pipeline's element may be a compound
-        # command: `bash -n -c 'true | if false; then :\nfi'` rc **0**, and
-        # `true | if false; then echo A; fi; echo done` prints `done` (rc 0). So a piped
-        # opener is REAL; declining to count it undercounts the arm and the span reader takes
-        # the arm's end 150 lines early — a false BLOCK whose diagnosis is wrong about the
-        # artifact. `|` is therefore in the OPENER set and NOT in the closer's (`: | fi` is
-        # rc 2), which is the asymmetry, measured in both directions.
+    if _context_depth(s) != 0:
+        # Inside a condition / arithmetic / pattern list: nothing here is a reserved word.
+        return False
+    if s.endswith(";") or s.endswith("&") or s.endswith("|"):
         return True
     for word in _CMD_POSITION_WORDS:
         if s.endswith(word):
+            # ⛔ THIS GUARD IS LOAD-BEARING, AND ROUND 29 DELETED IT ON A FALSE MEASUREMENT
+            # (#15067 review round 30, P0/A). Round 29 read its ungradedness as REDUNDANCY and
+            # removed it; that was wrong. `dodo` ENDS IN `do`, so recursion strips `do` from
+            # `dodo` and lands on `…else do`, strips `do`, and reaches `else` -> `;` -> True:
+            #
+            #     bash -n -c 'if true; then :; else dodo if ; fi'   rc 0   (1 block, not 2)
+            #     bash -c  '… ; else dodo if ; fi; echo AFTER'      prints AFTER, rc 0
+            #
+            # MEASURED across the whole corpus of 22 tokens x depth-3 prefixes: deleting the
+            # guard newly ACCEPTS 1437 prefixes and newly rejects ZERO — strictly one-directional,
+            # i.e. strictly fail-open. End to end on the real step, `else dodo if ;` plus one
+            # here-document `fi` body carried the arm's end three lines past the real one and
+            # the pin read GREEN while the stub received `resolve --title t --why w`.
+            # ⛔ SO IT STAYS, AND WHAT WAS ACTUALLY MISSING WAS A ROW: the three round-29 rows
+            # (`echo dodo if`, `$do`, `_else`) pass IDENTICALLY with and without this guard —
+            # they grade the recursion, not the guard's removal (they DO red on INVERSION, the
+            # fail-open direction — #15067 review finding 2, P3/B, measured; see the matrix
+            # comment). The shape that decides on REMOVAL is a word ENDING IN a reserved word
+            # as a BRANCH BODY (`else dodo if ;`), and that row now exists and reds when this
+            # branch is removed or inverted.
             head = s[: -len(word)]
             if head and (head[-1].isalnum() or head[-1] in "_$}"):
-                # `echo then`, `myelse`, `$do` — the word is an ARGUMENT tail.
+                # `echo dodo`, `$do`, `else dodo` — the word is an ARGUMENT or a name tail.
                 return False
             return _in_command_position(head)
     if s.endswith("{") or s.endswith("("):
@@ -458,14 +550,21 @@ _FI_CLOSER_TAIL_RE = re.compile(r"\s*(?:;.*)?$")
 #:
 #: ⛔ `|` IS **NOT** IN THE SET EITHER, AND IT WAS THE ONE MEMBER NOBODY HAD MEASURED
 #: (#15023 review round 27, P3/B — MEASURED). Deleting it left the suite green, because it is
-#: DEAD IN BOTH DIRECTIONS in valid bash: a pipeline element cannot be a reserved word, so
+#: DEAD IN BOTH DIRECTIONS in valid bash — and the reason is NOT "a pipeline element cannot be
+#: a reserved word", which is FALSE and which the OPENER paragraph above measures the other way
+#: (`true | if …` is rc 0). A `fi` is not a reserved word the parser is looking for there at
+#: all, because a pipeline element that begins a command list cannot be a CLOSER:
 #:
 #:     bash -c 'if true; then : | fi'                      -> rc 2
-#:     bash -c 'if true; then : | if false; then :; fi'    -> rc 2
+#:     bash -c 'if true; then : | if false; then :; fi'    -> rc 2  (the `if` opens, no `fi` for it)
+#:     bash -c 'true | if false; then :' + `fi`            -> rc 0  (the SAME `|`, opener side)
 #:
-#: and the only argument spelling (`case $x in a|fi) …`) fails `_FI_CLOSER_TAIL_RE` on its
-#: ` )` tail. `;` and `&` ARE live and are graded: `if true; then : & fi; echo AFTER` prints
-#: `AFTER` (rc 0), and `: ; fi` is the ordinary statement separator.
+#: so `|` belongs to the OPENER set and not to this one — that asymmetry is measured from both
+#: ends, and it is why the two predicates are not one. The only argument spelling
+#: (`case $x in a|fi) …`) fails `_FI_CLOSER_TAIL_RE` on its ` )` tail. `;` and `&` ARE live and
+#: are graded: `if true; then : & fi; echo AFTER` prints `AFTER` (rc 0), and `: ; fi` is the
+#: ordinary statement separator. (#15023 review round 29, P3/B — the earlier sentence here
+#: contradicted the opener paragraph 57 lines above, in the same commit.)
 #:
 #: ONE predicate, used by the span reader AND both halves of the else-branch walk.
 _CMD_POSITION_RE = re.compile(r"(?:^|[;&])\s*$")
@@ -476,6 +575,98 @@ def _fi_closes(code: str, m: re.Match[str]) -> bool:
     return (_FI_CLOSER_TAIL_RE.match(code, m.end()) is not None
             and _CMD_POSITION_RE.search(code[: m.start()]) is not None)
 
+
+
+def _parameter_expansion_end(line: str, i: int) -> int | None:
+    r"""Index one past the `}` that ENDS the `${…}` starting at `line[i]`, or `None`.
+
+    ⛔ THIS IS BASH'S EXTENT, NOT A BRACE COUNTER (#15067 review round 38, P1/A — MEASURED
+    with `bash -c` as the primary source). bash ends a parameter expansion at the first `}`
+    that is not escaped, not inside a quoted span, and not inside a nested `$(…)`/`${…}`:
+
+        : ${x:-a{b}; fi; : }            -> bash ends at the `}` after `b`, so `fi` IS a closer
+        : ${x:-$(echo }); fi; : }       -> bash ends at the LAST `}`, so `fi` is NOT code
+        : ${x:-"}"}                     -> a quoted `}` does not end it
+        : ${x:-${y:-}}                  -> the nested expansion ends first
+
+    A bare `{` does NOT nest (the first line above). A brace counter gets both of the first
+    two wrong, in OPPOSITE directions — one blanks a closer bash honours (widening the arm:
+    the false PASS this pin exists to refuse), the other synthesises a closer (truncating).
+    Anything this cannot resolve returns `None`, which the caller treats as UNREADABLE.
+    """
+    assert line.startswith("${", i), (line, i)
+    j, n = i + 2, len(line)
+    while j < n:
+        ch = line[j]
+        if ch == "\\":                      # outside quotes an escape hides one character
+            j += 2
+            continue
+        if ch in "'\"":
+            k = j + 1
+            while k < n:
+                if line[k] == "\\" and ch == '"':
+                    k += 2
+                    continue
+                if line[k] == ch:
+                    break
+                k += 1
+            if k >= n:
+                return None
+            j = k + 1
+            continue
+        if ch == "`":
+            k = j + 1
+            while k < n:
+                if line[k] == "\\":
+                    k += 2
+                    continue
+                if line[k] == "`":
+                    break
+                k += 1
+            if k >= n:
+                return None
+            j = k + 1
+            continue
+        if line.startswith("${", j):
+            _inner = _parameter_expansion_end(line, j)
+            if _inner is None:
+                return None
+            j = _inner
+            continue
+        if line.startswith("$(", j) or ch == "(":
+            k = j + 2 if ch == "$" else j + 1
+            _depth = 1
+            while k < n and _depth:
+                c = line[k]
+                if c == "\\":
+                    k += 2
+                    continue
+                if c in "'\"":
+                    m = k + 1
+                    while m < n:
+                        if line[m] == "\\" and c == '"':
+                            m += 2
+                            continue
+                        if line[m] == c:
+                            break
+                        m += 1
+                    if m >= n:
+                        return None
+                    k = m + 1
+                    continue
+                if c == "(":
+                    _depth += 1
+                elif c == ")":
+                    _depth -= 1
+                k += 1
+            if _depth:
+                return None
+            j = k
+            continue
+        if ch == "}":
+            return j + 1
+        j += 1
+    return None
 
 
 def _bash_code_text(line: str) -> str | None:
@@ -498,6 +689,29 @@ def _bash_code_text(line: str) -> str | None:
             out.append("  " if i + 1 < n else " ")
             i += 2
             continue
+        if ch == "$" and line.startswith("${", i):
+            # ⛔ `${…}` IS PARAMETER EXPANSION, AND ITS CONTENT IS A NAME AND A PATTERN, NOT
+            # CODE (#15067 review round 37, P1/A — MEASURED, end-to-end). `${x%;fi;}` and
+            # `${x%;if }` are PATTERNS: bash tokenizes neither `if` nor `fi` there, but this
+            # function passed them through, so the arm's depth was counted from them — a `+1`
+            # on an arm one-liner (`if true; then :; fi; : ${drift_title%;if }` -> net +1
+            # against bash's 0) and a `-1` on the red arm (`: ${drift_title%;fi;}`). The arm
+            # then ran onto the RED arm: `outside == []` GREEN, `bash -n` rc 0, the RC=1 run's
+            # stub receiving `resolve --title t --why w`, and the whole suite `163 passed`.
+            # ⛔ AND THE EXTENT MUST BE BASH'S EXTENT (#15067 review round 38, P1/A — MEASURED).
+            # A brace counter that nests on every `{` blanked a closer bash HONOURS
+            # (`${x:-a{b}; fi; : }` — bash ends the expansion at the FIRST unmatched `}`, so
+            # `fi` closes a block) and one that ends at a `}` inside `$(…)` synthesised a
+            # closer bash never tokenizes (`${x:-$(echo }); fi; : }`). Both were demonstrated
+            # end-to-end with a stub receiving `resolve` and `164 passed`. The extent is now
+            # computed by `_parameter_expansion_end`, which follows the same shapes bash does;
+            # an expansion it cannot resolve returns None (refuse), never a guess.
+            _exp_end = _parameter_expansion_end(line, i)
+            if _exp_end is None:
+                return None                 # unreadable: the expansion never closes
+            out.append(" " * (_exp_end - i))
+            i = _exp_end
+            continue
         if ch in "'\"":
             # `$'…'` is ANSI-C quoting: a backslash escapes INSIDE it, so `$'it\'s'` is one
             # span. `$` does not change where the span ENDS for `'` in any other case, and
@@ -518,11 +732,69 @@ def _bash_code_text(line: str) -> str | None:
             continue
         # A `#` comments the rest of the line only when it BEGINS a word — otherwise it is
         # part of a word (`${x#y}`, `$#`, `foo#bar`) and is code.
-        if ch == "#" and (i == 0 or line[i - 1] in " \t;&|("):
+        # ⛔ `)` TERMINATES A WORD TOO (#15067 review round 36, P1/A — MEASURED):
+        # `bash -c '(echo hi)# x; echo AFTER'` prints `hi` and NOT `AFTER`, so a `#` after
+        # `)` begins a comment. The set here drifted from bash's rule, and
+        # `_strip_trailing_comment` copies it.
+        if ch == "#" and (i == 0 or line[i - 1] in " \t;&|()"):
             break
         out.append(ch)
         i += 1
     return "".join(out)
+
+
+#: The two token kinds a physical line contributes to the arm's `if`/`fi` DEPTH.
+_ARM_OPEN, _ARM_CLOSE = "open", "close"
+
+
+def _arm_line_tokens(code: str) -> list[tuple[int, str]]:
+    """The `if`/`fi` tokens this (blanked) line contributes, IN SOURCE ORDER.
+
+    ⛔ ONE IMPLEMENTATION, BOTH READERS (#15067 review findings 1-2, P2 — MEASURED).
+    `_green_arm_line_span` and `_guard_else_start` walk the SAME block and must agree about
+    it; the file's own doctrine says why in one sentence — *"One grammar, or the two readers
+    disagree and the disagreement is silent"* (`_guard_else_start`). Round 31 taught the span
+    reader to count a readable closer wherever it stands and left the else walk on the old
+    `_opens_line`/bare-`fi` rule, so the walk's depth became an INFLATION of the span
+    reader's: `if true; then :` + `echo x; fi` inside the arm left the walk at depth 2, the
+    guard's own `else` was never located, and the RED branch was classified INSIDE —
+    `outside == []`, GREEN. MEASURED on the checked-in step with those two lines inserted:
+    pre-fix `inside=[200, 201, 202, 205] outside=[]`; post-fix the guard's branch is OUTSIDE.
+
+    ORDER MATTERS, which is why this returns positions and not two counts (#15067 review
+    finding 2, P2 — MEASURED). A line that CLOSES the guard and OPENS a block
+    (`fi; if [ -n "${V:-}" ]; then`) has one of each, so a net count reads it as neutral and
+    the arm spans on to the NEXT readable `fi` — one block late, over whatever the red arm
+    holds. In source order the closer comes first and ends the arm right there, which is
+    what bash does and what the pre-round-31 `fi`-line rule did by other means.
+    """
+    tokens: list[tuple[int, str]] = []
+    for _m in _IF_OPENER_RE.finditer(code):
+        if _if_opens(code, _m):
+            tokens.append((_m.start(), _ARM_OPEN))
+    for _m in re.finditer(r"\bfi\b", code):
+        if _fi_closes(code, _m):
+            tokens.append((_m.start(), _ARM_CLOSE))
+    tokens.sort()
+    return tokens
+
+
+def _arm_depth_through(code: str, depth: int) -> tuple[int, bool]:
+    """Apply one line's tokens to `depth` IN SOURCE ORDER; say whether the arm CLOSED.
+
+    `depth` counts the guard's OWN `if`, so both callers start a walk at 1 and the arm
+    closes when a closer takes the depth to 0 — at the token that closes the guard,
+    whatever else the same line does after it. A balanced one-liner
+    (`if true; then :; fi`, `if … & fi`) runs 1 -> 2 -> 1 and is neutral, exactly as bash
+    treats it.
+    """
+    closed = False
+    for _pos, _kind in _arm_line_tokens(code):
+        depth += 1 if _kind == _ARM_OPEN else -1
+        if depth <= 0:
+            closed = True
+            break
+    return depth, closed
 
 
 def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
@@ -587,10 +859,26 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
     # #2140 false PASS the depth rule exists to prevent — so the counting has to be exact in
     # both directions, not merely loud. A `#` comment is stripped first: a commented `fi`
     # closes nothing.
-    depth = 0
+    depth = 1                       # the guard's OWN `if`; see `_arm_depth_through`
     end = None
-    for j in range(start + 1, len(lines)):
-        code = _bash_code_text(lines[j])
+    # ⛔ LOGICAL LINES, NOT PHYSICAL ONES (#15067 review round 34, P1/A — MEASURED). See
+    # `_step_logical_spans`: bash deletes the `\`+newline pair before tokenizing, so a
+    # keyword SPLIT across a continuation (`els\` + `e`, `f\` + `i`, `i\` + `f`) is the
+    # real keyword and neither fragment alone is. Walking physical lines made all three
+    # invisible.
+    for _first, _last, _joined, _segs in _step_logical_spans(lines):
+        if _last < start + 1:
+            continue
+        j = _first
+        code = _bash_code_text(_joined)
+        if code is None:
+            # ⛔ NAME THE PHYSICAL LINE THAT CARRIES THE QUOTE, NOT THE CHAIN'S FIRST LINE
+            # (#15067 review round 35, P3/B — MEASURED). A joined logical line reports its
+            # FIRST physical index, so the old message named (and quoted) a line with no
+            # unmatched quote: inserting `["  echo ok \\", "  echo 'oops", "  echo closed'"]`
+            # raised "line 203 carries an UNMATCHED QUOTE ('echo ok \\')" about line 202.
+            j = next((_i for _i in range(_first, _last + 1)
+                      if _bash_code_text(lines[_i]) is None), _first)
         assert code is not None, (
             f"the green arm's line {j + 1} carries an UNMATCHED QUOTE "
             f"({lines[j].strip()!r}) — this scan blanks quoted spans before it reads a "
@@ -618,9 +906,9 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
         # ⛔ ONLY OPENERS IN COMMAND POSITION COUNT (#15023 review round 27, P1/A —
         # MEASURED): an argument `if` inflates the depth and widens the arm over the red
         # reading. See `_if_opens`.
-        _opens = sum(1 for m in _IF_OPENER_RE.finditer(code) if _if_opens(code, m))
-        _closers = sum(1 for m in re.finditer(r"\bfi\b", code)
-                       if _fi_closes(code, m))
+        _tokens = _arm_line_tokens(code)
+        _opens = sum(1 for _p, _k in _tokens if _k == _ARM_OPEN)
+        _closers = len(_tokens) - _opens
         _opens_line = re.match(r"if(?=\s|$)", stripped) is not None
         # ⛔ A MID-LINE OPENER IS REFUSED, NOT COUNTED (#15022 review cycle 17, P2 —
         # MEASURED). `x=1 && if …; then …` opens a REAL block and bash runs it — but
@@ -629,6 +917,9 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
         # PASS). A span that is silently three lines long is worse than a refusal whose
         # message is true, so this raises — and says what it cannot read.
         if _opens and not _opens_line and _opens > _closers:
+            # …and the same physical attribution for the opener refusal
+            _open_pos = next(_p for _p, _k in _tokens if _k == _ARM_OPEN)
+            j = _phys_of(_segs, _open_pos)
             raise AssertionError(
                 f"the green arm's line {j + 1} carries a MID-LINE `if` BLOCK OPENER "
                 f"({stripped!r}) that this scan cannot attribute: an `if` here opens a "
@@ -637,23 +928,58 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
                 "WIDENS the arm over the red reading, so the shape is refused loudly "
                 "instead of derived. The arm's extent is unreadable, so no verdict "
                 "resting on it is evidence. Put the opener at the start of its own line")
-        if _opens_line:
-            depth += _opens - _closers
-        elif re.fullmatch(r"fi\s*(?:;.*)?", stripped):
-            if depth == 0:
-                end = j
+        # ⛔ A CLOSER IS COUNTED WHEREVER IT STANDS ON THE LINE, NOT ONLY WHEN THE LINE
+        # STARTS WITH `if` OR IS *EXACTLY* `fi; …` (#15067 review round 31, P0/A — MEASURED).
+        # The previous shape applied `_closers` ONLY inside the `_opens_line` branch, so a `fi`
+        # on any other line contributed NOTHING even after `_fi_closes` had accepted it — while
+        # bash closes the block right there. Net arm depth then ran +1 against bash, the
+        # guard's real `fi` was consumed as an inner closer, and the derived end landed on the
+        # NEXT depth-0 `fi`, which can sit on the RED arm. Three measured spellings, `bash -n`
+        # rc 0 in each: `: ; fi`, `done < "$errf" || true; fi` (a pure reflow of the shipped
+        # step), and `fi && true`. With the arm's end moved onto the red arm and one
+        # under-counted opener there (`time if …`), the scan returned `outside == []` — GREEN —
+        # while the stub received `resolve --title t --why w` and the whole suite stayed 155
+        # passed. So the closer side is now symmetric with the opener side: both are counted on
+        # every line, and both predicates keep their own discipline (`_fi_closes` refuses an
+        # argument `fi` and an unattributable tail; `_if_opens` refuses an argument `if`).
+        # ⛔ AND THEY ARE APPLIED IN SOURCE ORDER, NOT AS A NET COUNT (#15067 review finding
+        # 2, P2 — MEASURED). A net count reads `fi; if [ -n "${V:-}" ]; then` — the guard's
+        # real closer SHARING ITS LINE with a new opener — as neutral (`+1 -1`), so the arm
+        # spanned on to the NEXT readable `fi`, one whole block past the guard and over
+        # whatever the red arm holds. MEASURED on the checked-in step: that line inserted at
+        # the arm's end moved the derived end from line 203 to line 205. `_arm_depth_through`
+        # ends the arm AT the token that closes the guard, which is both what bash does and
+        # what the pre-round-31 `fi`-line rule got by other means.
+        if _tokens:
+            _before = depth
+            depth, _closed = _arm_depth_through(code, depth)
+            if _closed:
+                # …and report the PHYSICAL line the closing token sits on, so the message
+                # and the arm's end name a real line even when the token was joined.
+                _close_pos = 0
+                _walk = _before
+                for _pos, _kind in _tokens:
+                    _walk += 1 if _kind == _ARM_OPEN else -1
+                    if _walk <= 0:
+                        _close_pos = _pos
+                        break
+                end = _phys_of(_segs, _close_pos)
                 break
-            else:
-                depth -= 1
-        if end is not None:
-            break
     assert end is not None, (
         f"the green arm's `{_GREEN_ARM_GUARD}` at line {start + 1} has no closing `fi` "
-        f"THIS SCAN CAN READ (depth was {depth} at the end of the step). The line may close "
+        f"THIS SCAN CAN READ (depth was {depth} at the end of the step, where 1 is the "
+        "guard's own unclosed `if`). The line may close "
         "the block in bash and still be unreadable here: this scan reads only `fi`, "
-        "optionally followed by `; …` or `# …`, so a legal closer such as `fi && …` or "
-        "`fi 2>/dev/null` raises rather than spanning wrongly. The block this pin measures "
-        "is unreadable, so no verdict here is evidence")
+        "optionally followed by `; …`, so a legal closer such as `fi && …` or `fi "
+        "2>/dev/null` leaves the depth UNCLOSED and this assertion fires. ⛔ AND THE ROUND-31 "
+        "TEXT HERE CLAIMED THE OPPOSITE — that such a closer silently spanned to the next "
+        "readable `fi` — WHICH IS FALSE (#15067 review round 32, P2/B — MEASURED): replacing "
+        "EACH inner `fi` of the shipped arm with `fi && true`, one at a time, raises this "
+        "assertion every time (0-idx 102, 153, 195, 202) — WHEN THE REST OF THE ARTIFACT IS "
+        "CODE. ⛔ IT IS NOT A GUARANTEE: a red-arm HERE-DOCUMENT BODY `fi` is a closer the scan "
+        "reads and bash never closes, so the same missed closer then lets the walk run into "
+        "the red arm and the end lands on that body line (measured: span 206 and 209, GREEN, "
+        "the stub receiving `resolve`). Declared open, category A, tracked as #15070")
     return start, end
 
 
@@ -689,14 +1015,144 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
         # `_ledger_resolve_scan` then dropped, making a REAL red-arm resolve invisible: a
         # false PASS in the pin that exists to see it. `printf '# c \\\necho LIVE\n' |
         # bash` prints LIVE, which is the whole point.
-        if ln.rstrip().endswith("\\") and not ln.lstrip().startswith("#"):
-            buf += ln.rstrip()[:-1]
+        # ⛔ ONE JOINER (#15067 review round 36, P1/A — MEASURED). This enumeration kept the
+        # old `rstrip().endswith("\\") and not lstrip().startswith("#")` rule after round 35
+        # fixed the other two readers, so a trailing `# note \` on an arm line merged the NEXT
+        # physical line into an ARM-INTERIOR index: a substrate `resolve` that runs only on the
+        # RED reading (after the guard's `fi`, which the green path never reaches because it
+        # `exit 0`s above) was enumerated into the arm and certified `outside == []` — GREEN —
+        # while the RC=1 run's stub received `resolve --title t --why w` and the suite passed.
+        _piece, _cont2 = _continuation_piece(ln)
+        if _cont2:
+            buf += _piece
             continue
-        out.append((start, buf + ln))
+        out.append((start, buf + _piece))
         buf, start = "", None
     if start is not None:
         out.append((start, buf))
     return out
+
+
+def _continuation_piece(ln: str) -> tuple[str, bool]:
+    r"""`(this line's CODE, does it continue onto the next physical line)`.
+
+    ⛔ BASH'S RULE, MEASURED, AND THE THREE SHAPES THE OLD TEST GOT WRONG (#15067 review
+    round 35, P0/A — `bash -c` as the primary source):
+
+        printf 'x=1 # note \\<newline>echo NEXT\n' | bash        -> NEXT   (comment ends at
+                                                                   the newline: NO join)
+        printf 'echo A # n \\<newline>fi\n'      | bash        -> `fi` is CODE (syntax error)
+        printf 'echo x \\ <newline>echo NEXT2\n' | bash        -> prints `x ` then NEXT2
+                                                                   (`\\<space>` escapes the
+                                                                   space: NO join)
+        printf 'echo x \\\\<newline>echo NEXT3\n'   | bash        -> prints `x \\` then NEXT3
+                                                                   (even run: NO join)
+
+    The old test was `ln.rstrip().endswith("\\") and not ln.lstrip().startswith("#")`:
+    it only recognised a comment that STARTS the line, so a trailing `# … \` joined the
+    NEXT line into the comment (making the guard's `else` invisible — a measured end-to-end
+    false PASS), and `rstrip()` made `\\<space>` look like a continuation (a measured false
+    BLOCK). So: cut the unquoted `#` comment first, then require an ODD run of backslashes
+    as the last character of what remains.
+    """
+    code = _strip_trailing_comment(ln)
+    run = len(code) - len(code.rstrip("\\"))
+    if run and run % 2 == 1:
+        return code[:-1], True
+    return code, False
+
+
+def _strip_trailing_comment(ln: str) -> str:
+    r"""`ln` with an unquoted `#` comment removed (quote- and escape-aware, one line).
+
+    `#` starts a comment only at the beginning of a WORD (`bash(1)`: "a word beginning with
+    `#` causes that word and all remaining characters on that line to be ignored"), so
+    `${V#x}`, `a#b` and a `#` inside quotes are not comments.
+    """
+    _q = ""
+    _i = 0
+    while _i < len(ln):
+        _ch = ln[_i]
+        if _q:
+            if _ch == "\\" and _q == '"':
+                _i += 2
+                continue
+            if _ch == _q:
+                _q = ""
+            _i += 1
+            continue
+        if _ch == "\\":
+            _i += 2
+            continue
+        if _ch in "\"'":
+            # ⛔ `$'…'` IS ANSI-C QUOTING AND ITS BACKSLASH ESCAPES (#15067 review round 36,
+            # P2/B — MEASURED). Modelling it as a plain `'…'` span truncated
+            # `echo $'it\'s # not a comment'` at the `#`, handing the reader a line with an
+            # UNMATCHED QUOTE — a false BLOCK on an artifact `bash -n` accepts, and a
+            # regression against the physical-line reader, which blanked it correctly.
+            _ansi = _ch == "'" and _i > 0 and ln[_i - 1] == "$"
+            _j = _i + 1
+            while _j < len(ln):
+                if _ansi and ln[_j] == "\\":
+                    _j += 2
+                    continue
+                if ln[_j] == _ch:
+                    break
+                _j += 1
+            _i = _j + 1
+            continue
+        if _ch == "#" and (_i == 0 or ln[_i - 1] in " \t;&|()"):
+            return ln[:_i]
+        _i += 1
+    return ln
+
+
+def _step_logical_spans(lines: list[str]) -> list[tuple[int, int, str, list[tuple[int, int, int]]]]:
+    """`(first_phys, last_phys, joined_text, segments)` per LOGICAL line.
+
+    ⛔ THE ARM AND ELSE READERS MUST WALK LOGICAL LINES, NOT PHYSICAL ONES (#15067 review
+    round 34, P1/A — MEASURED, end-to-end). Bash deletes the `\\`+newline pair BEFORE it
+    tokenizes, so `els\\` + `e` on two lines IS the reserved word `else`, and `f\\` + `i` is
+    the closer — while `_bash_code_text` sees two fragments that are neither. Measured on the
+    checked-in step, `bash -n` rc 0 throughout:
+
+        guard closer spelled `els\\` + `e`, substrate `resolve` in the branch, RC=1 run
+            -> the stub received `resolve --title t --why w`
+            -> `_green_arm_line_span` (48, 204); `_ledger_resolve_scan` outside == [] GREEN
+            -> the whole suite `159 passed` and `test_no_ledger_resolve_is_reachable_from_a_
+               red_reading` PASSED
+
+    That is the #2140 hazard reached by a spelling no reader could see. `segments` carries
+    `(start_offset, end_offset, phys_index)` per contributed fragment so a token found in the
+    joined text maps back to a REAL physical line for the failure message and for the span's
+    end, which is what keeps a rejection diagnosable.
+    """
+    out: list[tuple[int, int, str, list[tuple[int, int, int]]]] = []
+    buf, segs, first, last = "", [], None, None
+    for i, ln in enumerate(lines):
+        if first is None:
+            first = i
+        last = i
+        _code_piece, _cont = _continuation_piece(ln)
+        if _cont:
+            piece = _code_piece
+            segs.append((len(buf), len(buf) + len(piece), i))
+            buf += piece
+            continue
+        segs.append((len(buf), len(buf) + len(_code_piece), i))
+        out.append((first, last, buf + _code_piece, segs))
+        buf, segs, first, last = "", [], None, None
+    if first is not None:
+        out.append((first, last, buf, segs))
+    return out
+
+
+def _phys_of(segments: list[tuple[int, int, int]], pos: int) -> int:
+    """The physical line index a character offset in the joined text came from."""
+    for start, end, i in segments:
+        if start <= pos < end:
+            return i
+    return segments[-1][2] if segments else 0
 
 
 # The spellings of a ledger-resolve entry point. `resolve_ledger` is the helper; the other is
@@ -3108,11 +3564,20 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         # `else)` is a pattern and not the guard's branch (that shape was MEASURED as a false
         # BLOCK under the column-0 rule).
         _depth = 0
-        for _i in range(guard_start, guard_end + 1):
-            _code = _bash_code_text(lines[_i])
+        # ⛔ LOGICAL LINES HERE TOO (#15067 review round 34, P1/A — MEASURED). The span reader
+        # was moved onto `_step_logical_spans` and this walk was left reading PHYSICAL lines,
+        # so `els\` + `e` — which bash tokenizes as the reserved word `else` — was invisible to
+        # exactly the rule that looks for the guard's branch: measured on the checked-in step,
+        # `_ledger_resolve_scan` returned `outside == []` (GREEN) while the RC=1 run's stub
+        # received `resolve --title t --why w` and the whole suite passed at 159.
+        for _lfirst, _llast, _ltext, _lsegs in _step_logical_spans(lines):
+            if _llast < guard_start or _lfirst > guard_end:
+                continue
+            _i = _lfirst
+            _code = _bash_code_text(_ltext)
             if _code is None:
                 return None                     # unmatched quote: unreadable, do not guess
-            if _i == guard_start:
+            if _lfirst <= guard_start <= _llast:
                 _depth = 1                      # the guard line opens the arm's own `if`
                 continue
             # ⛔ DEPTH IS EVALUATED AT THE TOKEN'S POSITION, NOT AT THE LINE'S START
@@ -3133,53 +3598,81 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
             # looked at the GUARD's `else` later on the same line, so
             # `… ; fi; else resolve_ledger …` left the guard's branch INSIDE and the pin
             # certified GREEN while bash ran it on a RED reading (parent refused it).
-            for _else_m in re.finditer(r"(?<![\w.])e(?:lse|lif)(?=[\s;]|$)", _code):
+            # ⛔ AND A `case` PATTERN SPELLED `else )` IS NOT THE GUARD'S BRANCH (#15067
+            # review round 34, P2/B — MEASURED). The word matcher accepted `else ` before a
+            # pattern's `)`, so a semantics-neutral
+            #     case "${VERDICT:-x}" in / else ) : ;; / esac
+            # inside the arm made the walk return that line as `_else_start`, the three REAL
+            # green-arm resolves fell outside it, and the pin reddened with "NO ledger-resolve
+            # entry point sits inside the green arm" — a false BLOCK whose diagnosis is false
+            # about the artifact (`bash -n` rc 0; the edit is a runtime no-op). A reserved
+            # `else` can never be followed by `)`, so the negative lookahead is sound.
+            for _else_m in re.finditer(
+                    r"(?<![\w.])e(?:lse|lif)(?=[\s;]|$)(?!\s*\))", _code):
                 _pre = _code[:_else_m.start()]
-                # ⛔ THE PREFIX COUNT USES THE SAME CLOSER PREDICATE (#15023 review round 24,
-                # P1/A — MEASURED). It still counted an ARGUMENT `fi` as a closer, so on
-                # `: fi; else` the prefix before `else` held one bogus closer, `_d_pre` came
-                # back 2 instead of 1, the guard's branch was never found, and the pin
-                # certified GREEN while bash ran the resolve on the RED reading. Round 23
-                # fixed the END-OF-LINE accounting and left this one — the same root, three
-                # lines apart, which is why there is now ONE predicate.
-                _d_pre = _depth + sum(
-                    1 for _mm in _IF_OPENER_RE.finditer(_pre) if _if_opens(_pre, _mm)
-                ) - sum(
-                    1 for _mm in re.finditer(r"\bfi\b", _pre)
-                    if _fi_closes(_pre, _mm))
+                # ⛔ THE PREFIX COUNT USES THE SAME PREDICATE **AND THE SAME ORDERED WALK**
+                # (#15067 review finding 1, P2 — MEASURED). Two count-sums here were a
+                # second grammar: they agreed with the span reader only while the span
+                # reader happened to use the same nets. `_arm_depth_through` reads the line
+                # through the ONE shared token list, so `fi` before `else` (a nested block
+                # closing, then the GUARD's branch) is counted at its own position instead of
+                # by a sum whose result does not depend on where the tokens sit.
+                _d_pre, _pre_closed = _arm_depth_through(_pre, _depth)
+                if _pre_closed:
+                    # The guard's own `fi` precedes this `else` on the same line, so the
+                    # arm has already closed and nothing here is its branch.
+                    break
                 if _d_pre == 1:
-                    return _i
-            _opens = sum(
-                1 for _m in _IF_OPENER_RE.finditer(_code) if _if_opens(_code, _m))
-            _closers = sum(1 for _m in re.finditer(r"\bfi\b", _code)
-                           if _fi_closes(_code, _m))
-            # ⛔ THE END-OF-LINE ACCOUNTING IS THE SPAN READER'S GRAMMAR VERBATIM (#15023
-            # review round 23, P1/A — MEASURED, and this comment's own predecessor claimed
-            # exactly this while the code did something else). Applying `_opens -
-            # _closers` to EVERY line made an ordinary arm line whose last word is `fi`
-            # (`echo fi`, `x=fi`, `printf '%s\n' fi`, `echo done fi`) drive the depth to 0,
-            # return `None` silently, and leave the guard's `else` — where a resolve runs on
-            # a RED reading — classified INSIDE. The whole suite stayed green while bash
-            # closed the ledger (`ARG1=[resolve]`, rc=0). That is an INERT ENFORCER: the
-            # branch exists to catch the #2140 hazard and one innocent line switched it off.
-            # `_green_arm_line_span` (`:503-524`) attributes a line's `fi` ONLY when the
-            # line starts with `if` (then the whole line's deltas) or IS a bare `fi` line —
-            # a stray `fi` WORD on an ordinary line closes nothing there, so it must close
-            # nothing here. One grammar, or the two readers disagree and the disagreement is
-            # silent.
-            _stripped_line = _code.strip()
-            if re.match(r"if(?=\s|$)", _stripped_line):
-                _depth += _opens - _closers
-            elif re.fullmatch(r"fi\s*(?:;.*)?", _stripped_line):
-                _depth -= 1
-            if _depth <= 0:
-                # ⛔ AND A DIVERGENCE IS NOW LOUD, NOT A SILENT `None` (#15023 review round
-                # 23, P1/A). With one grammar the depth can only reach 0 at the guard's own
-                # `fi`, which is `guard_end` — the span reader already found it there. An
-                # earlier close means the two readers disagree, and a silent `None` would
-                # classify the guard's negative branch INSIDE: the fail-open direction.
-                assert _i >= guard_end, (
-                    f"the else-branch walk closed the green arm at line {_i + 1}, before "
+                    # the PHYSICAL line the `else` token sits on, so the message names a line
+                    return _phys_of(_lsegs, _else_m.start())
+            # ⛔ THE END-OF-LINE ACCOUNTING IS THE SPAN READER'S GRAMMAR, AND IT IS NOW THE
+            # SAME CODE — ONE WALK, CALLED BY BOTH READERS (#15067 review findings 1-2, P2 —
+            # MEASURED). This block has drifted from the span reader TWICE, and each time the
+            # divergence was silent:
+            #
+            #  * round 23 (#15023, P1/A) measured the OPPOSITE drift — `opens - closers`
+            #    applied to EVERY line made an ordinary arm line whose last word is `fi`
+            #    (`echo fi`, `x=fi`, `printf '%s\n' fi`, `echo done fi`) drive the depth to 0,
+            #    return `None` silently and leave the guard's `else` — where a resolve runs on
+            #    a RED reading — classified INSIDE while the whole suite stayed green. That
+            #    innocent-line direction is now held by `_fi_closes`' command-position
+            #    conjunct rather than by a second copy of the rule here: an ARGUMENT `fi` is
+            #    not a token in EITHER reader.
+            #  * round 31 taught `_green_arm_line_span` to attribute a readable closer
+            #    WHEREVER it stands and left this walk on the old `^if`/bare-`fi` gating, so
+            #    its depth became an INFLATION of the span reader's. MEASURED on the
+            #    checked-in step with `if true; then :` + `echo x; fi` inserted in the arm and
+            #    a crafted `else` resolve: `inside=[200, 201, 202, 205]`, `outside == []` —
+            #    GREEN on the #2140 hazard. A semantics-free reflow of one nested `fi`
+            #    (`    fi` -> `    echo x ; fi`) is enough (round 32, P2/B — MEASURED), and
+            #    `test_a_mid_line_fi_in_the_arm_does_not_hide_the_guards_branch` +
+            #    `test_the_else_walk_reads_a_closer_on_an_ordinary_line_too` grade it.
+            #
+            # So the walk keeps no rule of its own any more: `_arm_line_tokens` is the ONE
+            # list of `if`/`fi` tokens both readers step through, and `_arm_depth_through`
+            # applies them IN SOURCE ORDER (#15067 review finding 2, P2 — MEASURED). A net
+            # count reads `fi; if [ -n "${V:-}" ]; then` — the guard's real closer SHARING
+            # ITS LINE with a new opener — as neutral (`+1 -1`), so the arm spanned a whole
+            # block past the guard (derived end 205 against a real 203 on the checked-in
+            # step) and a resolve there was classified INSIDE.
+            _depth, _closed = _arm_depth_through(_code, _depth)
+            if _closed:
+                # ⛔ AND A DIVERGENCE IS LOUD, NOT A SILENT `None` (#15023 review round 23,
+                # P1/A). With one walk the depth can only reach 0 at the guard's own `fi`,
+                # which is `guard_end` — the span reader already found it there. An earlier
+                # close means the two readers disagree, and a silent `None` would classify
+                # the guard's negative branch INSIDE: the fail-open direction. ⛔ WHAT THIS
+                # ASSERTION IS, STATED HONESTLY (#15067 review finding 1, rule 3): a
+                # CROSS-CHECK between two traversals of ONE token list — not the hazard's
+                # protection, which now holds by construction. Round 31's version was inert
+                # because the walk counted a strict SUBSET of the span reader's closers, so
+                # it could only ever close late; with one walk it fires only if a future edit
+                # splits them again (a different starting `_depth`, a narrower loop bound, a
+                # weaker token predicate on one side). Kept because that is exactly how this
+                # rule broke twice, and it costs one line — a backstop, like
+                # `assert end is not None`, not a guarantee.
+                assert _llast >= guard_end, (
+                    f"the else-branch walk closed the green arm at line {_llast + 1}, before "
                     f"the span reader's `fi` at line {guard_end + 1} — the two readers "
                     "disagree about the arm's extent, so the guard's negative branch "
                     "cannot be located and no verdict resting on it is evidence")
@@ -8430,7 +8923,13 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
                          "echo .else if",
                          # the two-argument and pipeline spellings the reviewer probed
                          "echo if ; echo if",
-                         "true | echo else if"):
+                         "true | echo else if",
+                         # the three operator contexts: `if` is an operand there, not a keyword
+                         "echo x && [[ 1 == 1 && if ]]",
+                         "echo x && (( 1 && if ))",
+                         "case x in a| if ) : ;; esac",
+                         # a reserved word as a branch BODY suffix — the fail-open shape
+                         ":; else dodo if"):
             inflated = [*lines[:_base_start + 1],
                         f"  if true; then {spelling} ; fi",
                         *lines[_base_start + 1:]]
@@ -8477,7 +8976,41 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
                 # made the span reader take the arm's end 150 lines early (#15023 review
                 # round 28, P2/B — MEASURED; `bash -n` rc 0 for the two-line artifact).
                 ("true | if false; then : ", 1),
-                ("if true | if false; then : ", 2)):
+                ("if true | if false; then : ", 2),
+                # ⛔ THE ARGUMENT-TAIL BRANCH IS THE ONE DECIDER THE ROUND-28 MATRIX LEFT
+                # UNGRADED (#15023 review round 29, P1/A — MEASURED): deleting it (`if head
+                # and …` -> `if False`) left `155 passed`, and INVERTING it (`return False`
+                # -> `return True`) — the fail-open direction — also left `155 passed`, while
+                # `echo dodo if` then inflated the depth exactly like the P0 spellings. ⛔ THESE
+                # THREE ROWS GRADE THE **INVERSION** DIRECTION ONLY — NOT THE DELETION (#15067
+                # review finding 2, P3/B — MEASURED at df006879d2b by deleting the branch from
+                # the shipped predicate: all three stay GREEN, because the recursion already
+                # returns False by another route — `echo do` recurses to `echo ` and then
+                # `echo`, and a bare `$`/`_` tail ends the recursion the same way). The row
+                # that reds on REMOVAL is `else dodo if ;` below. They are a reserved word
+                # GLUED to an argument (`dodo` ends in `do`, `$do`, `_else`) — which is the
+                # shape they exercise, not the mutation they detect.
+                ("if true; then echo dodo if ; fi", 1),
+                ("if true; then echo $do if ; fi", 1),
+                ("if true; then echo _else if ; fi", 1),
+                # ⛔ THE SHAPE THE DELETED GUARD ACTUALLY DECIDED (#15067 review rounds 30-31,
+                # P0/A + P3/B — MEASURED): a reserved word AS A SUFFIX OF A BRANCH BODY.
+                # `dodo` ends in `do`, so without the guard the recursion strips `do`, then
+                # `do`, and reaches `else` -> `;` -> True, counting an `if` that bash reads as
+                # `dodo`'s ARGUMENT (`bash -n` rc 0; `bash -c '…; else dodo if ; fi; echo
+                # AFTER'` prints AFTER).
+                # ⛔ AND ONLY `dodo` DISCRIMINATES ON REMOVAL — the next two rows red on
+                # INVERSION only, because `head[-1] in "_$}"` already answers them by another
+                # route. Said here so the rows are not read as three equivalent grades.
+                ("if true; then :; else dodo if ; fi", 1),
+                ("if true; then :; else $do if ; fi", 1),
+                ("if true; then :; else _else if ; fi", 1),
+                # ⛔ AND THE THREE NON-SEPARATOR CONTEXTS THE SAME ROUND MEASURED (P0/A):
+                # `&&`/`|` there are OPERATORS and the `if` is an OPERAND/pattern, so the
+                # token must NOT count — bash -n rc 0 for all three.
+                ("if [[ 1 == 1 && if ]]; then :; fi", 1),
+                ("if (( 1 && if )); then :; fi", 1),
+                ("if x; then case $x in a| if ) : ;; esac; fi", 1)):
             counted = sum(1 for mm in _IF_OPENER_RE.finditer(line) if _if_opens(line, mm))
             assert counted == expected, (
                 f"the OPENER predicate counted {counted} opener(s) in {line!r}, bash has "
@@ -8504,6 +9037,417 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             assert _e3 == _base_end + 1, (
                 f"a balanced legal arm line moved the arm's end: {legal!r} -> ({_s3}, {_e3}) "
                 f"vs baseline ({_base_start}, {_base_end})")
+
+    def test_a_closer_on_an_ordinary_line_is_counted(self):
+        r"""⛔ THE SPAN READER ATTRIBUTED A LINE'S `fi` ONLY WHEN THE LINE STARTED WITH `if` OR
+        WAS *EXACTLY* `fi; …` (#15067 review round 31, P0/A — MEASURED; round 32, P1/A, found
+        the fix UNGRADED). A `fi` spelled on any other line — `: ; fi`,
+        `done < "$errf" || true; fi` — contributed NOTHING even after `_fi_closes` accepted it,
+        while bash closes the block right there. Net arm depth then ran +1 against bash, the
+        guard's real `fi` was consumed as an inner closer, and the derived end landed on the
+        NEXT depth-0 `fi`:
+
+            arm: … `  : ; fi`                       (closes the arm in bash)
+            arm: … `fi`                             (the guard's real closer)
+            RED: `  time if true; then`
+            RED: `    bash …resolve --title t --why w || true`
+            RED: `  fi`
+
+        ⛔ AND THE SPELLING THIS ROW BUILDS IS `bash -n` **rc 2** (measured: inserting `  : ; fi`
+        at the guard's closer position makes the original `fi` stray — `syntax error near
+        unexpected token`). The paragraph above describes the artifact CLASS, not this exact
+        mutant: the row grades the READER by asserting the derived end is the ordinary-line
+        `fi`, which reds under the old gating. An rc-0 mutant of the same class is graded by
+        `test_the_red_arm_scan_is_graded_on_crafted_inputs`.
+        ⛔ AND REVERTING THE FIX LEFT `155 passed` TOO, because no row read the arm's extent on
+        an artifact where a closer sits on an ordinary line — which is what this row does.
+        """
+        script = _script()
+        lines = script.splitlines()
+        _base_start, _base_end = _green_arm_line_span(lines)
+        # the arm's own last `fi`, taken from the baseline span
+        closer = [*lines[:_base_end], "  : ; fi", *lines[_base_end:]]
+        _s2, _e2 = _green_arm_line_span(closer)
+        assert _e2 == _base_end, (
+            "a `fi` on an ordinary line was NOT counted as a closer: the derived arm end is "
+            f"{_e2} but bash closes the arm at {_base_end} — the depth then runs one high "
+            "against bash and the end lands on the NEXT readable `fi`")
+        # …and the end being right is what keeps the red arm OUTSIDE.
+        mutant = [*closer[:_e2 + 1],
+                  "  time if true; then",
+                  "    bash .github/scripts/auto-file-issue.sh resolve --title t "
+                  "--why w || true",
+                  "  fi",
+                  *closer[_e2 + 1:]]
+        _, outside = _ledger_resolve_scan("\n".join(mutant))
+        assert outside, (
+            "a resolve on the RED arm was classified INSIDE because an ordinary-line `fi` "
+            f"was not counted as a closer: {outside!r}")
+
+    def test_the_else_walk_reads_a_closer_on_an_ordinary_line_too(self):
+        r"""⛔ THE TWO READERS MUST USE ONE GRAMMAR, AND ROUND 31 GAVE IT TO ONLY ONE OF THEM
+        (#15067 review round 32, P2/B — MEASURED). `_green_arm_line_span` began counting a
+        closer on EVERY line; the guard's else-branch walk kept the old `^if`/bare-`fi`
+        gating. A semantics-free reflow of one nested `fi` (`    fi` -> `    echo x ; fi`) then
+        made the two disagree: the span reader still returns the arm, the walk cannot locate
+        the guard's `else`, and a substrate `resolve` sitting in that NEGATIVE branch — the
+        branch that runs on the RED reading — was classified INSIDE and the scan read GREEN,
+        with `bash -n` rc 0 and the RC=1 run's stub receiving `resolve … --why …`.
+
+        This row is what makes the twin's clause graded: reverting it to the old gating leaves
+        the whole suite green, which is how the divergence shipped in the first place.
+        """
+        script = _script()
+        lines = script.splitlines()
+        _base_start, _base_end = _green_arm_line_span(lines)
+        nested = [j for j in range(_base_start + 1, _base_end) if lines[j].strip() == "fi"]
+        assert nested, "the shipped arm has no nested `fi` — this row would grade nothing"
+        # ⛔ THE GUARD HAS NO `else` IN THE SHIPPED STEP, so this row must BUILD one — the
+        # round-32 cut searched FORWARD for `else` and found the RED ARM's own
+        # (`if [ -s /tmp/consent-key.json ]; then … else … fi`), where in/out is IDENTICAL
+        # with and without the fix, so the behavioural assertion graded nothing (#15067
+        # review round 33, P2/B — MEASURED). The guard's closer is turned into
+        # `else <resolve> fi` instead; measured: shipped -> `outside=[203]` (RED), old
+        # gating -> `outside=[]` (GREEN).
+        mutant = list(lines)
+        mutant[nested[0]] = "    echo x ; fi"
+        mutant[_base_end] = "else"
+        mutant.insert(
+            _base_end + 1,
+            "  bash .github/scripts/auto-file-issue.sh resolve --title t --why w || true")
+        mutant.insert(_base_end + 2, "fi")
+        _, outside = _ledger_resolve_scan("\n".join(mutant))
+        assert outside, (
+            "a substrate resolve in the guard's NEGATIVE branch — the branch that runs on a "
+            "RED reading — was classified INSIDE after an ordinary-line `fi` reflow: the two "
+            "readers disagree about the arm's extent and the disagreement is silent")
+        # ⛔ AND THE ONE-GRAMMAR PROPERTY IS PINNED DIRECTLY, because the row above can still
+        # be satisfied by a walk that reaches the `else` through its own `_d_pre` arithmetic
+        # (#15067 review round 32, P2/B — MEASURED: reverting the twin left `157 passed`).
+        # ✅ UPDATED when the two readers were unified onto ONE shared walk (#15067 review
+        # findings 1-2, P2): the invariant is no longer "both sources carry the same clause",
+        # it is "both sources advance their depth through `_arm_depth_through` and neither
+        # keeps a private end-of-line rule". Stated as source, not as behaviour, for the
+        # reason above: the behavioural row alone has a second path to a green result.
+        import inspect as _inspect
+
+        _span_src = _inspect.getsource(_green_arm_line_span)
+        _walk_src = _inspect.getsource(_ledger_resolve_scan)
+        for _name, _src in (("_green_arm_line_span", _span_src),
+                            ("_ledger_resolve_scan/_guard_else_start", _walk_src)):
+            assert "_arm_depth_through(" in _src, (
+                f"{_name} no longer advances the arm's depth through the ONE shared walk — "
+                "the two readers are back on different grammars, and that divergence is "
+                "silent (it classified a resolve in the guard's negative branch INSIDE)")
+            for _private in ('elif re.fullmatch(r"fi\\s*(?:;.*)?", _stripped_line)',
+                             "depth += _opens - _closers",
+                             "_depth += _opens - _closers"):
+                assert _private not in _src, (
+                    f"{_name} still keeps a PRIVATE end-of-line rule ({_private!r}) next to "
+                    "the shared walk — two grammars again, and the disagreement is silent")
+
+    def test_a_keyword_split_across_a_continuation_is_still_read(self):
+        r"""⛔ BASH DELETES THE `\`-NEWLINE PAIR BEFORE IT TOKENIZES, SO A KEYWORD SPLIT ACROSS
+        A CONTINUATION IS THE KEYWORD (#15067 review round 34, P1/A — MEASURED, both halves).
+
+        The arm readers walked PHYSICAL lines, so `els\` + `e` was two fragments, neither of
+        which is the reserved word — and a substrate `resolve` in the guard's NEGATIVE branch
+        (the branch that runs on the RED reading) read INSIDE. Measured on the checked-in
+        step, `bash -n` rc 0, the RC=1 run's stub receiving `resolve --title t --why w`,
+        `_ledger_resolve_scan` returning `outside == []` (GREEN) and the whole suite passing
+        at 159. The same root hid a split `f\` + `i` closer and a split `i\` + `f` opener.
+
+        `printf 'if false; then :; els\<newline>e echo RED; fi' | bash` prints `RED`: the
+        joined word really is the reserved `else`. Both readers now walk
+        `_step_logical_spans`, and these two artifacts red if either goes back to physical
+        lines.
+        """
+        script = _script()
+        lines = script.splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        _resolve = ("  bash .github/scripts/auto-file-issue.sh resolve --title t "
+                    "--why w || true")
+        # (1) the guard's branch spelled with the keyword split across a continuation
+        split_else = [*lines[:_end], "els\\", "e", _resolve, "fi", *lines[_end + 1:]]
+        _, outside = _ledger_resolve_scan("\n".join(split_else))
+        assert outside, (
+            "a substrate resolve in the guard's NEGATIVE branch was classified INSIDE when "
+            "the branch keyword was split across a `\\`-continuation (`els\\` + `e`) — bash "
+            "joins the pair and runs it, so that resolve runs on a RED reading")
+        # (2) the same root on the OTHER two keywords: a split closer and a split opener.
+        # Measured on the shipped step (`f\` + `i` for the guard's closer, `i\` + `f` for a
+        # red-arm opener): the arm's derived end ran to the red arm's own `fi`, and the
+        # `resolve` there read INSIDE. Graded here as the ARM EXTENT, which is the part the
+        # reader owns — the red-arm pin itself is graded elsewhere.
+        split_both = [*lines[:_end], "f\\", "i", *lines[_end + 1:]]
+        _s2, _e2 = _green_arm_line_span(split_both)
+        assert _e2 == _end, (
+            "a guard closer split across a continuation (`f\\` + `i`, which bash deletes "
+            f"into `fi`) was not read: derived end {_e2}, bash's closer sits on physical line "
+            f"{_end}. One missed closer moves the arm's end onto whatever the red arm holds")
+
+    def test_a_case_pattern_spelled_else_is_not_the_guards_branch(self):
+        r"""⛔ A `case` PATTERN CAN BE THE WORD `else`, AND THE GUARD'S BRANCH CANNOT
+        (#15067 review round 34, P2/B — MEASURED, and UNGRADED until this row).
+
+        The `else`/`elif` matcher accepted the word before a pattern's `)`, so a
+        semantics-neutral block inside the green arm
+
+            case "${VERDICT:-x}" in
+              else ) : ;;
+            esac
+
+        made the walk return that line as `_else_start`, the three REAL green-arm resolves
+        fell outside it, and the pin reddened with "NO ledger-resolve entry point sits inside
+        the green arm" — a false BLOCK whose diagnosis is false about the artifact (`bash -n`
+        rc 0, and the edit is a runtime no-op). A reserved `else` can never be followed by
+        `)`, so `(?!\s*\))` is sound; deleting it makes this row red.
+        """
+        script = _script()
+        lines = script.splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        _inside = next(
+            (j for j in range(_start + 1, _end) if "resolve_ledger" in lines[j]),
+            None)
+        assert _inside is not None, "the shipped arm has no `resolve_ledger` call to observe"
+        mutant = [*lines[:_inside],
+                  '  case "${VERDICT:-x}" in',
+                  "    else ) : ;;",
+                  "  esac",
+                  *lines[_inside:]]
+        inside, outside = _ledger_resolve_scan("\n".join(mutant))
+        assert inside, (
+            "a `case` pattern spelled `else )` inside the arm was read as the guard's "
+            "NEGATIVE branch, so the arm's real resolves were classified OUTSIDE it: a false "
+            f"BLOCK on an artifact `bash -n` accepts (inside={inside!r}, outside={outside!r})")
+
+    def test_a_trailing_comment_continuation_hides_nothing(self):
+        r"""⛔ A COMMENT ENDS AT THE PHYSICAL NEWLINE, SO A `\` INSIDE IT CONTINUES NOTHING
+        (#15067 review round 35, P0/A — MEASURED, and it was a REGRESSION against main).
+
+        The joiners recognised only a comment that STARTS a line (`lstrip().startswith("#")`),
+        so a trailing `cmd # note \` joined the NEXT physical line into the comment text. Once
+        both arm readers walked logical lines, that swallowed the guard's `else`:
+
+            printf 'x=1 # note \<newline>echo NEXT\n' | bash   -> NEXT   (no join)
+            printf 'echo A # n \<newline>fi\n'      | bash   -> `fi` is CODE
+
+        Measured on the checked-in step with a 3-line insertion (`echo x # keep a note \` /
+        `else` / substrate `resolve`), `bash -n` rc 0: `_green_arm_line_span` (48, 205),
+        `_ledger_resolve_scan` `outside == []` — GREEN — while the RC=1 run's stub received
+        `resolve --title t --why w`, and the whole suite passed at 161. On the SAME artifact
+        the pre-round-34 module returned `outside = [(204, …)]` (RED), so the join LOST
+        discriminating power in the pin whose docstring promises it sees a red-arm resolve
+        whatever its spelling.
+
+        ⛔ AND THE TWO NON-CONTINUATIONS ARE GRADED TOO, because `rstrip()` made them look like
+        joins and refused a VALID artifact (a false BLOCK): `\<space>` ESCAPES the space and
+        `\\` escapes the backslash, so neither continues — `printf 'echo x \ <newline>echo
+        NEXT2\n' | bash` prints `x ` then `NEXT2`.
+        """
+        script = _script()
+        lines = script.splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        _resolve = ("  bash .github/scripts/auto-file-issue.sh resolve --title t "
+                    "--why w || true")
+        # (1) the guard's `else` must not be swallowed by a trailing-comment continuation
+        a1 = [*lines[:_end], "  echo x # keep a note \\", "  else", _resolve,
+              *lines[_end:]]
+        _, outside = _ledger_resolve_scan("\n".join(a1))
+        assert outside, (
+            "a substrate resolve in the guard's NEGATIVE branch read INSIDE because a "
+            "trailing comment ending in `\\` joined the next line into the comment — bash "
+            "ends the comment at the newline, so that `else` is real code and the resolve "
+            "runs on a RED reading")
+        # (2) an escaped backslash and a backslash-then-space are NOT continuations
+        for extra in ("  echo x \\\\", "  echo x \\   "):
+            probe = [*lines[:_end], extra, *lines[_end:]]
+            try:
+                _s2, _e2 = _green_arm_line_span(probe)
+            except AssertionError as exc:
+                raise AssertionError(
+                    f"a NON-continuation ({extra!r}: bash joins neither) was treated as one, "
+                    f"so a valid artifact was refused: {exc}") from exc
+            assert _e2 == _end + 1, (
+                f"a NON-continuation ({extra!r}) moved the arm's end: {_e2} against "
+                f"{_end + 1}")
+
+    def test_a_comment_is_a_comment_wherever_bash_starts_one(self):
+        r"""⛔ EVERY READER JOINS WITH ONE RULE, AND `#` BEGINS A COMMENT AT A WORD START
+        (#15067 review round 36, P1/A + P2/B — MEASURED, both halves each time).
+
+        Two live fail-opens, both `bash -n` rc 0 with the RC=1 run's stub receiving
+        `resolve --title t --why w`, `outside == []` (GREEN) and the whole suite green:
+
+        1. The ENUMERATION reader (`_step_logical_lines`) kept the OLD continuation rule after
+           the two arm readers were fixed, so a trailing `# note \` on an arm line merged the
+           NEXT physical line into an arm-INTERIOR index. A `resolve` sitting after the
+           guard's `fi` — which the green path never reaches, it `exit 0`s above — was then
+           enumerated INSIDE the arm.
+        2. `)` terminates a WORD, so `#` after it begins a comment: `bash -c '(echo hi)# x;
+           echo AFTER'` prints `hi` and NOT `AFTER`. With `)` missing from the set,
+           `  (echo x)# ; fi` was not blanked, and the `fi` INSIDE THE COMMENT was read as a
+           CLOSER (its prefix ends `; `), so the arm's end landed on the comment line.
+
+        ⛔ AND THE TWO NON-COMMENT `#` SPELLINGS ARE GRADED, because cutting at ANY `#`
+        deletes real code: `${V#x}` must survive, and `$'…'` is ANSI-C quoting, which models
+        its own escapes — treating it as a plain `'…'` span truncated
+        `echo $'it\'s # not a comment'` and refused a VALID artifact with an
+        UNMATCHED-QUOTE message (a false BLOCK, and a regression against the physical-line
+        reader).
+        """
+        script = _script()
+        lines = script.splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        _resolve = ("  bash .github/scripts/auto-file-issue.sh resolve --title t "
+                    "--why w || true")
+        # (1) a trailing-comment continuation must not swallow the next line
+        a = list(lines)
+        a[_end - 1] = a[_end - 1] + " # note \\"
+        a[_end] = "fi; " + _resolve.strip()
+        _, outside = _ledger_resolve_scan("\n".join(a))
+        assert outside, (
+            "a RED-READING resolve sharing the guard's `fi` line read INSIDE because a "
+            "trailing `# note \\` joined the next line — bash ends a comment at the newline")
+        # (2) a `fi` inside a `)`-then-`#` comment must not close the arm.
+        # ⛔ THE INSERTION POINT IS DERIVED FROM THE ARM, NOT FROM A LITERAL (#15067 review
+        # round 37, P2/B — MEASURED). The round-36 cut hard-coded `b[102]`, so inserting one
+        # comment line anywhere above it silently turned this row into a DIFFERENT edit and
+        # red the suite on a semantics-free change (`1 failed, 162 passed`, with a message
+        # about a `)`-comment that the artifact did not contain).
+        b = list(lines)
+        _nested = [j for j in range(_start + 1, _end) if lines[j].strip() == "fi"]
+        assert _nested, "the shipped arm has no nested `fi` — this row would grade nothing"
+        b[_nested[0]] = "    fi && true"
+        b.insert(_end + 1, _resolve)
+        b.insert(_end + 2, "  (echo x)# ; fi")
+        try:
+            _s2, _e2 = _green_arm_line_span(b)
+        except AssertionError:
+            _e2 = None                      # refused: the fail-closed direction
+        if _e2 is not None:
+            assert _e2 == _end + 1, (
+                f"a `fi` inside a COMMENT (after `)`, where bash starts one) was read as a "
+                f"closer: arm's end {_e2}, guard's `fi` {_end + 1}")
+        # ⛔ THE WORD-START SET IS ASSERTED DIRECTLY, because the artifact-level rows above
+        # pass through paths that hide it (#15067 review round 36, P2/B — MEASURED: dropping
+        # `)` from the set, or cutting at ANY `#`, left the suite green). `)` terminates a word
+        # — bash starts a comment there — and `${V#…}` / `$'…'` are NOT comments at all.
+        assert _bash_code_text("  (echo x)# ; fi") == "  (echo x)", (
+            "a `#` after `)` was not blanked as a comment: bash starts one there "
+            "(`bash -c '(echo hi)# x; echo AFTER'` prints `hi` and NOT `AFTER`)")
+        assert _strip_trailing_comment("  (echo x)# ; fi") == "  (echo x)", (
+            "the joiners do not agree with `_bash_code_text` about where `#` starts a "
+            "comment after `)` — two grammars again")
+        # ⛔ THE BLANKER TOO, AND THE PROPERTY THAT MATTERS IS THAT THE CLOSER SURVIVES
+        # (#15067 review round 37, P2/A — MEASURED: cutting at ANY `#` left the suite green
+        # and deleted a real closer). `${…}` content is blanked on purpose — it is a name and
+        # a pattern — but the `; fi` AFTER it must stay readable.
+        # ⛔ AND THE WORD-START RULE IS EXERCISED ON A SPELLING THE `${…}` BLANKING ABOVE
+        # DOES NOT MAKE UNREACHABLE (#15067 review round 37, P2/A). `#` inside `${…}` is
+        # blanked before this test can see it, so `foo#bar` is what actually grades "a `#`
+        # mid-word is not a comment": cutting there deletes the `; fi` that closes a block.
+        _blank = _bash_code_text("  echo foo#bar; fi")
+        assert _blank is not None and _blank.rstrip().endswith("; fi"), (
+            "a `#` inside `${…}` was cut as a COMMENT by the blanker, deleting the real "
+            f"closer that follows it: {_blank!r}")
+        _param = _bash_code_text("  echo ${V#x}; fi")
+        assert _param is not None and "#" not in _param, (
+            f"`${{…}}` content is not code and must be blanked: {_param!r}")
+        assert _strip_trailing_comment("  echo ${V#x}; fi") == "  echo ${V#x}; fi", (
+            "`#` inside `${…}` is not a comment — cutting there DELETES a real closer")
+        assert _strip_trailing_comment("  echo $'it\\'s # not a comment'") == (
+            "  echo $'it\\'s # not a comment'"), (
+            "an ANSI-C `$'…'` span was cut at its `#`, so a valid line reached the reader "
+            "with an unmatched quote")
+        # (3) `${V#x}` and `$'…'` are not comments
+        for _legal in ("  echo ${V#x}; :", "  echo $'it\\'s # not a comment'"):
+            probe = [*lines[:100], _legal, *lines[100:]]
+            try:
+                _s3, _e3 = _green_arm_line_span(probe)
+            except AssertionError as exc:
+                raise AssertionError(
+                    f"a legal `#` spelling ({_legal!r}) was cut as a comment and refused a "
+                    f"valid artifact: {exc}") from exc
+            assert _e3 == _end + 1, (
+                f"a legal `#` spelling ({_legal!r}) moved the arm's end")
+
+    def test_a_parameter_expansion_ends_where_bash_ends_it(self):
+        r"""⛔ THE EXTENT IS BASH'S EXTENT, NOT A BRACE COUNT (#15067 review round 38, P1/A).
+
+        The round-37 fix counted `{`/`}` blindly, which is wrong in BOTH directions — and
+        both halves were demonstrated end-to-end with the RC=1 stub receiving `resolve` and
+        the whole suite green (`164 passed`):
+
+            : ${x:-a{b}; fi; : }        bash ends the expansion at the `}` after `b`, so `fi`
+                                        IS a closer — a brace counter blanked it away (the
+                                        arm WIDENED: the false PASS this pin refuses)
+            : ${x:-$(echo }); fi; : }   bash ends it at the LAST `}` — a counter stopped at the
+                                        `}` inside `$(…)` and SYNTHESISED a closer
+            : ${x:-"}"}                 a quoted `}` does not end it
+            : ${x:-${y:-}}              the nested expansion ends first
+
+        Measured with `bash -c` as the primary source; each expectation below is what bash
+        itself does with the line.
+        """
+        assert _bash_code_text("  : ${x:-a{b}; fi; : }") == "  :          ; fi; : }", (
+            "bash ends `${…}` at the FIRST unmatched `}`: a bare `{` does not nest, so the "
+            "`fi` after it is CODE and must stay readable")
+        assert _bash_code_text("  : ${x:-$(echo }); fi; : }") == "  :                        ", (
+            "a `}` inside `$(…)` does not end the expansion — bash ends it at the last `}`, "
+            "so the `fi` is NOT code and must not be read as a closer")
+        assert _bash_code_text('  : ${x:-"}"}') == "  :          ", (
+            "a QUOTED `}` does not end the expansion")
+        assert _bash_code_text("  : ${x:-${y:-}}") == "  :             ", (
+            "the NESTED `${…}` ends first, then the outer one")
+        assert _bash_code_text("  : ${x:-}") == "  :       ", "the plain spelling"
+        assert _bash_code_text("  : ${x:-a\\}b}") == "  :           ", (
+            "an ESCAPED `}` does not end the expansion")
+        assert _bash_code_text("  : ${x:-$(printf '}')}") is not None, (
+            "a QUOTED `}` inside `$(…)` is not the end — the line is readable, and claiming "
+            "an unmatched quote here is a false diagnosis about a `bash -n`-clean line")
+        assert _bash_code_text("  : ${x:-unclosed") is None, (
+            "an expansion that never closes is UNREADABLE — refusing is the fail-closed "
+            "direction, and the caller raises rather than guessing an extent")
+
+    def test_a_parameter_expansion_pattern_is_not_a_keyword(self):
+        r"""⛔ `${…}` IS A NAME AND A PATTERN, NOT CODE, AND BASH TOKENIZES NEITHER `if` NOR
+        `fi` THERE (#15067 review round 37, P1/A — MEASURED, end-to-end).
+
+        `_bash_code_text` blanked `#` comments and quoted spans only, so
+        `${drift_title%;if }` and `${drift_title%;fi;}` were read as an OPENER and a CLOSER.
+        Two lines were enough, `bash -n` rc 0:
+
+            arm:  if true; then :; fi; : ${drift_title%;if }     -> scan +1, bash 0
+            RED:  bash … resolve --title t --why w
+            RED:  : ${drift_title%;fi;}                          -> scan -1, bash 0
+
+        Measured: derived end (48, 204) against a real 202, `outside == []` (GREEN), the
+        RC=1 run's stub receiving `resolve --title t --why w`, and the whole suite
+        `163 passed`. The inflation half needs no heredoc and no `case`, so #15070's declared
+        fix would not have closed it.
+
+        ⚠️ The blanking is TOTAL inside the braces, which is the fail-closed direction: a
+        `$( … )` nested in an expansion is real code this scan then cannot see, so it
+        UNDER-counts and the arm can only truncate or refuse — never widen.
+        """
+        script = _script()
+        lines = script.splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        mutant = list(lines)
+        mutant[_start + 2] = "  if true; then :; fi; : ${drift_title%;if }"
+        mutant.insert(
+            _end + 1,
+            "  bash .github/scripts/auto-file-issue.sh resolve --title t --why w")
+        mutant.insert(_end + 2, "  : ${drift_title%;fi;}")
+        _s2, _e2 = _green_arm_line_span(mutant)
+        assert _e2 == _end, (
+            "a `${…}` PATTERN was counted as an `if`/`fi` reserved word: the arm's end is "
+            f"{_e2}, the guard's real `fi` is {_end} — bash tokenizes neither there")
+        _, outside = _ledger_resolve_scan("\n".join(mutant))
+        assert outside, (
+            "a red-arm substrate resolve read INSIDE because `${…}` pattern text was "
+            f"counted as keywords: {outside!r}")
 
     def test_the_bare_word_eli_is_not_a_branch(self):
         """⛔ `e(?:lse|li(?:f)?)` SPELLED `elif` AS `e`+`lif`, SO `li` ALONE MATCHED (#15023
@@ -8638,6 +9582,101 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         # broke: the else walk finding the branch is exactly the span reader's `fi`.
         with pytest.raises(AssertionError, match="RED reading"):
             TestARedReadingStillFailsLoudly().test_no_ledger_resolve_is_reachable_from_a_red_reading()
+
+    def test_a_mid_line_fi_in_the_arm_does_not_hide_the_guards_branch(
+            self, tmp_path, monkeypatch):
+        r"""⛔ THE ELSE WALK WAS LEFT ON THE PRE-ROUND-31 CLOSER GRAMMAR, SO THE TWO READERS
+        DISAGREED SILENTLY (#15067 review finding 1, P2 — MEASURED).
+
+        Round 31 taught `_green_arm_line_span` to count a readable `fi` WHEREVER it stands on
+        a line (`echo x; fi` closes what `if true; then :` opened). `_guard_else_start` kept
+        the old rule — a line's delta applied only when the line STARTS with `if` or IS a bare
+        `fi` — so its depth became an INFLATION of the span reader's, the guard's own `else`
+        was read at depth 2 instead of 1, `_else_start` came back `None`, and the guard's
+        NEGATIVE branch was classified INSIDE. That is the #2140 hazard this file exists to
+        refuse, and it is a strict loss of fail-closedness: pre-round-31 the same artifact
+        RAISED ("has no closing fi THIS SCAN CAN READ") because a mid-line `fi` closed
+        nothing in either reader.
+
+        MEASURED at the review head (`9d593df7124`) on the checked-in step with this nested
+        block inserted INSIDE the arm and a crafted `else` resolve: the scan returned
+        `inside=[200, 201, 202, 205] outside=[]` — GREEN — and the pin PASSED. With both
+        readers on the one shared walk: `outside` names the crafted resolve and the pin
+        raises. `bash -n` rc 0 on the shape; `echo x; fi` is ordinary bash.
+        """
+        body = WORKFLOW.read_text(encoding="utf-8")
+        lines = body.splitlines(keepends=True)
+        _start, _end = _green_arm_line_span(lines)
+        _ind = lines[_end][: len(lines[_end]) - len(lines[_end].lstrip())]
+        lines[_start + 1:_start + 1] = [
+            f"{_ind}  if true; then :\n",
+            f"{_ind}    echo x; fi\n",
+        ]
+        _end += 2                       # the arm's closing `fi` moved down with the insert
+        lines[_end:_end] = [
+            f"{_ind}else\n",
+            f'{_ind}  bash .github/scripts/auto-file-issue.sh resolve --title t || true\n',
+        ]
+        mutated = tmp_path / "consent-key-drift.yml"
+        mutated.write_text("".join(lines), encoding="utf-8")
+        monkeypatch.setitem(globals(), "WORKFLOW", mutated)
+        # NON-VACUITY BY POSITION, not by presence: the nested block AND the guard's `else`
+        # must both sit INSIDE the arm's span, or this row grades a resolve that is merely
+        # outside the block.
+        _lines = mutated.read_text(encoding="utf-8").splitlines()
+        _s, _e = _green_arm_line_span(_lines)
+        _nested_at = next(_i for _i in range(_s, _e + 1)
+                          if _lines[_i].strip() == "if true; then :")
+        _closer_at = next(_i for _i in range(_s, _e + 1)
+                          if _lines[_i].strip() == "echo x; fi")
+        _else_at = next(_i for _i in range(_s, _e + 1) if _lines[_i].strip() == "else")
+        assert _s < _nested_at < _closer_at < _else_at < _e, (
+            "the crafted nested block, its mid-line `fi` and the guard `else` are not all "
+            f"INSIDE the green arm's span, so this row grades something else: "
+            f"span=({_s}, {_e}), nested at {_nested_at}, closer at {_closer_at}, "
+            f"else at {_else_at}")
+        with pytest.raises(AssertionError, match="RED reading"):
+            TestARedReadingStillFailsLoudly().test_no_ledger_resolve_is_reachable_from_a_red_reading()
+
+    def test_a_line_that_closes_the_guard_and_opens_a_block_ends_the_arm(self):
+        r"""⛔ A NET DELTA CANNOT SEE ORDER, SO A LINE THAT CLOSES THE GUARD AND OPENS A BLOCK
+        MOVED THE ARM ONE WHOLE BLOCK LATE (#15067 review finding 2, P2 — MEASURED).
+
+        The removed round-30 rule was `elif re.fullmatch(r"fi\s*(?:;.*)?", stripped)`, which
+        ended the arm at a line whose `fi` was the guard's own closer even when more code
+        followed. Round 31 replaced it with a net `opens - closers`, so `fi; if [ -n "${V:-}" ];
+        then` contributes `+1 -1 = 0` and the arm spans on to the NEXT readable `fi` — past the
+        guard's real closer, over everything below it. That is exactly the widening this file
+        names at "the derived end landed on the NEXT depth-0 `fi`, which can sit on the RED
+        arm". The mid-line-opener refusal does not catch it either: its condition is
+        `_opens > _closers`, i.e. `1 > 1` — false, so the line is COUNTED.
+
+        MEASURED at the review head on the checked-in step, with that line replacing the arm's
+        closing `fi` and a substrate `resolve` on the following line: the derived end moved
+        from line 203 (the guard's real closer) to line 205, and the resolve sat INSIDE.
+        Source order — the walk `_arm_line_tokens` + `_arm_depth_through` gives both readers —
+        ends the arm at the closer, and the resolve is OUTSIDE (RED), which is what bash does:
+        the second block is not the green arm and runs whatever `RC` is.
+        """
+        lines = _script().splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        _ind = lines[_end][: len(lines[_end]) - len(lines[_end].lstrip())]
+        mutated = [*lines[:_end],
+                   f'{_ind}fi; if [ -n "${{V:-}}" ]; then',
+                   f"{_ind}  bash .github/scripts/auto-file-issue.sh resolve --title t"
+                   " || true",
+                   *lines[_end:]]
+        _s, _e = _green_arm_line_span(mutated)
+        assert _e == _end, (
+            "a line that CLOSES the guard and OPENS a block did not end the arm at its own "
+            f"`fi`: derived end line {_e + 1}, the guard's real closer is line {_end + 1}. "
+            "The arm now spans a block that runs whatever `RC` is, so a resolve there is "
+            "classified INSIDE the green arm — the #2140 false PASS")
+        _, outside = _ledger_resolve_scan("\n".join(mutated) + "\n")
+        assert any("resolve --title t" in text for _, text in outside), (
+            "the substrate `resolve` placed below the guard's real closer was classified "
+            "INSIDE the green arm — it runs regardless of `RC`, so this is a false PASS on "
+            f"the #2140 hazard: outside={outside!r}")
 
     def test_the_undecidable_reference_guard_keeps_the_two_emitter_over_blocks_red(self):
         r"""⛔ A GUARD THAT KEEPS TWO DECLARED OVER-BLOCKS RED, GRADED BY NOTHING.
