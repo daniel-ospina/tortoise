@@ -2494,6 +2494,27 @@ def test_the_position_axis_is_read_from_the_props_carrier():
         assert rp.snake(prop) not in cols, (
             prop, "gained a COLUMN — the props tail is no longer its carrier")
         assert prop not in refused, (prop, "the schema refuses it as a props key")
+    # ⛔ NO COLUMN AND NOT REFUSED IS NECESSARY, NOT SUFFICIENT (#15122 review
+    # cycle 2, P2, measured): `_split_properties` runs THREE drop paths BEFORE
+    # the tail — `_STORED_ONLY_IF_COLUMNED`, the door's `drop` set (for a point
+    # mutation that is `never_store["point"] | {"cache_tier"}`), and
+    # `GENERATED_COLUMNS` — plus the pre-split `_RECORD_ONLY_KEYS` strip. Any one
+    # of them eating `isClosed` leaves `props -> 'isClosed'` always NULL again:
+    # the arm goes INERT and #15116's resurrection returns, with every assertion
+    # above still green (each of the four mutations was measured: tail without
+    # `isClosed`, column/refused assertions pass). So ask the SPLITTER, not the
+    # schema, and ask it through the doors a point mutation actually uses.
+    cols_map, refused_map = rp.table_columns(), rp.refused_props_names()
+    point_drops = {"cache_tier"}
+    for mutation in rp.RECORD_MUTATIONS.values():
+        effect = getattr(mutation, "effect", None)
+        point_drops |= set(getattr(effect, "never_store", {}).get("point", ()))
+    marker = {"isClosed": True, "pipelineSlot": TERMINAL_STAGE_SLOT}
+    for drop in (frozenset(), rp._RECORD_ONLY_KEYS, frozenset(point_drops)):
+        col_values, tail = rp._split_properties(
+            "point", marker, columns=cols_map, refused=refused_map, drop=drop)
+        assert set(tail) == set(rp._POSITION_PROPS), (drop, col_values, tail)
+        assert col_values == {}, (drop, col_values)
 
 
 def test_a_structural_repoint_descriptor_resolves_its_name_keyed_target():
