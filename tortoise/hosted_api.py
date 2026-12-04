@@ -35277,12 +35277,24 @@ async def _ingest_target_row(org_id: str, graph_ref: str) -> dict | None:
     no `stable_id`, and there `graph_id` IS the node id, so the fallback is the registry
     answer rather than a guess.
 
-    THE PRECEDENCE ORDER is the door's, applied to the seam's rows:
+    THE PRECEDENCE ORDER, as the code below actually applies it:
       1. the row's `graph_id` — exact; the storage/registry id.
       2. its `stable_id`   — #10025's identity field (the ONLY id a derived default has).
       3. its `namespace`   — the storage spelling `GET /v1/graphs` returns.
-      4. its `name`        — case-insensitive, and only when exactly ONE graph matches.
-      5. the `"default"` sentinel — resolved by KIND, in both lanes.
+      4. the `"default"` sentinel — resolved by KIND, and BEFORE any name match.
+      5. its `name`        — case-insensitive, and only when exactly ONE graph matches.
+
+    ⛔ ONE ARM DIVERGES FROM THE DOOR ON PURPOSE — AND AN EARLIER SPELLING OF THIS
+    PARAGRAPH CLAIMED THE WHOLE LADDER WAS "the door's", WHICH WAS FALSE (#15164 review
+    round 3, P2). The door (`mcp_auth.resolve_graph_target`) has NO kind arm: `default`
+    resolves there only as a `graph_id`. Here step 4 comes BEFORE the name arm, so a graph
+    literally NAMED `default` cannot hijack a caller who asked for the organization's
+    default graph — which is what asking for `default` means. The old spelling listed the
+    name arm as step 4 and the sentinel as step 5, i.e. the REVERSE of the code, so a
+    graph uniquely named `default` read as reachable by name and in fact was not; a silent
+    pick is a wrong-graph write the caller cannot detect, which is the exact class the
+    ambiguity refusal below exists to prevent. Pinned by
+    `test_a_graph_named_default_does_not_hijack_the_sentinel_request`.
     """
     wanted = (graph_ref or "").strip()
     if not wanted:

@@ -662,6 +662,40 @@ def _resolve(ref: str, org_id: str = TEAM):
     return asyncio.run(ha._ingest_target_row(org_id, ref))
 
 
+def test_a_graph_named_default_does_not_hijack_the_sentinel_request(sb, monkeypatch):
+    """The sentinel is answered by KIND, before any name match — deliberately.
+
+    ⛔ THIS PINS BEHAVIOUR THE DOCSTRING USED TO GET BACKWARDS (#15164 review round 3, P2).
+    `_ingest_target_row`'s ladder listed the name arm as step 4 and the `"default"`
+    sentinel as step 5, i.e. the reverse of what the code does, so a graph uniquely NAMED
+    `default` read as reachable by name and was not. The behaviour is the right one —
+    a caller asking for `default` means the ORGANIZATION'S default graph, not a graph
+    somebody happened to name `default` — so the ladder is documented as it is, and this
+    arm keeps it from being "fixed" into the name-first order later.
+
+    The door diverges here on purpose (`mcp_auth.resolve_graph_target` has no kind arm),
+    which the docstring now states instead of claiming the whole ladder is the door's.
+    """
+    _tc, _fake = sb
+    real = ha._registry_graph_list
+
+    def _with_named_default(org_id: str) -> list[dict]:
+        return [*real(org_id),
+                {"graph_id": "g_14919nameddefault", "stable_id": None, "org_id": TEAM,
+                 "name": "default", "kind": "custom",
+                 "namespace": f"org_{TEAM}_named", "status": "active"}]
+
+    monkeypatch.setattr(ha, "_registry_graph_list", _with_named_default)
+
+    resolved = _resolve("default")
+    assert resolved is not None, "the sentinel request resolved to nothing"
+    assert resolved["id"] == DEFAULT_ID, (
+        f"a graph NAMED `default` hijacked the sentinel request: resolved {resolved!r}. "
+        "Asking for `default` means the organization's DEFAULT graph (by kind); a "
+        "same-named custom graph must not be picked silently — that is a wrong-graph "
+        "write the caller cannot detect")
+
+
 def test_a_tombstoned_row_does_not_resolve(sb, monkeypatch):
     """`_active`'s status rule: a soft-deleted row must stop resolving on the next call.
 
