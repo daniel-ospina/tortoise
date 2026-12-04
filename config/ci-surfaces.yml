@@ -308,7 +308,7 @@ version: 1
 # the `#13989` arming measurement — is `main`'s row as well (`#15135` landed it) and sits in both
 # pools on this fold, so the cut of this sentence that read "gains ONE `core` registration over
 # `origin/main` — this lane's" described `#15135`'s own branch rather than this head; the pool
-# delta measured here is that ONE added row, with nothing retired. (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
+# delta measured here is EMPTY, with nothing retired. (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`,
 # which the previous spelling of this sentence named as "this PR's" delta, is `main`'s likewise:
 # it sits in both pools, so no set difference on this tree can name it.) The three
 # rows `main` gained over ITS parent — `tests/test_14984_certified_census.py`,
@@ -469,6 +469,17 @@ version: 1
 # `durations` rows — the pair the paragraph above names, both at the flat default — and those are
 # `main`'s rows as well, which is WHY the delta is empty rather than because no row exists. The
 # `durations` delta itself lives in the head-delta paragraph and is not restated here. `tests/test_11609_p12_query_destination.py` and
+# fold's reading; at THIS head the pool gains NO row at all (the set difference is empty in both
+# directions, stated once above) and no `durations` row either — the two `durations` rows an earlier
+# cut credited here, `tests/test_15097_one_walk.py` and `tests/test_core_state_decls_11927.py`, both
+# at the flat `DEFAULT_FAST_WEIGHT` worth 2.0, are `main`'s (`#15125`) and sit at 2.0 on BOTH sides —
+# so the two `durations` maps are IDENTICAL row for row, with no key added or removed and no existing
+# key's value changed. ⛔ TWO EARLIER CUTS OF THIS SENTENCE, BOTH CORRECTED HERE: the one that read
+# "IDENTICAL row for row, zero keys differing" was RIGHT at this head and is restored; the one that
+# credited the two `durations` rows and the pool's `core` rows to this PR was wrong, because `#15125`
+# had already taken them. So `#15125`'s three `core` registrations and `#10893`'s two — `main`'s at
+# THIS head, stated once above — carry no `durations` row either, which is why restoring the
+# IDENTICAL reading is the whole correction and no per-key exception is owed. `tests/test_11609_p12_query_destination.py` and
 # the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph credited
 # them to this lane (`#14978` re-review round 43, P1). Reading any of `main`'s rows as this
 # lane's delta would credit the move to a row that did not cause it.
@@ -734,6 +745,13 @@ version: 1
 # key for key and value for value. ⛔ An earlier cut of this sentence said `surfaces` was `main`'s
 # "row for row" — the BLANKET word, which a later head falsified — which is why the per-key parse is
 # the form kept even where it reports equality).
+# "row for row", which this head's own registration falsified — the blanket word is the defect
+# every time, which is why the per-key reading is the form kept).
+# found it false again, and the `#15125`-era branch found it false for a THIRD reason — that branch's
+# `durations` carried two rows `main` lacked, which is exactly why the blanket sentence above is
+# corrected in place rather than re-read as true, and why the reading is re-done per head instead of
+# remembered: at THIS head no key exists here that does not exist there. What IS true per key is the
+# durable form: `surfaces` is `main`'s row for row, and no `durations` VALUE moved).
 # ⛔ NO POOL SIZE AND NO ROW COUNT IS STATED HERE as a claim about
 # this head, on purpose: written as figures they owe a re-measurement to whoever next moves one and
 # nothing grades them, which is exactly the rot this block's own doctrine names. ⛔ THE DELTA IS A
