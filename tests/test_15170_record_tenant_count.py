@@ -72,7 +72,7 @@ class _Cursor:
         if "set_config" in sql:
             return (ORG,)
         if "rolbypassrls" in sql or "pg_roles" in sql:
-            return (ORG, False)   # (tenant read back, bypassing?)
+            return (ORG, self._conn.bypassing)   # (tenant read back, bypassing?)
         if "WHERE org_id = %s AND graph_id = %s" in sql:
             return (self._conn.scoped_for(sql),)
         return (self._conn.raw_rows,)
@@ -80,10 +80,15 @@ class _Cursor:
 
 class _Conn:
     def __init__(self, *, scoped_rows: int = 0, raw_rows: int = 0,
-                 scoped_by_table: dict[str, int] | None = None) -> None:
+                 scoped_by_table: dict[str, int] | None = None,
+                 bypassing: bool | None = False) -> None:
         self.statements: list[tuple[str, object]] = []
         self.scoped_rows = scoped_rows
         self.raw_rows = raw_rows
+        #: The role posture `_apply_tenant_scope` reads back. `False` is the one
+        #: admissible answer; `True` is a bypassing role and `None` is an
+        #: unreadable one, and both must be REFUSED rather than counted.
+        self.bypassing = bypassing
         #: Per-table scoped counts. When set, it is the ONLY answer to a scoped
         #: count — a table absent from the dict counts 0. That is what lets a
         #: test put a row in `record_cursor` and nowhere else, which is the
@@ -121,7 +126,8 @@ def armed(monkeypatch):
     def _connect(dsn, *, connect_timeout=None):
         holder["conn"] = _Conn(scoped_rows=holder.get("scoped_rows", 0),
                                raw_rows=holder.get("raw_rows", 0),
-                               scoped_by_table=holder.get("scoped_by_table"))
+                               scoped_by_table=holder.get("scoped_by_table"),
+                               bypassing=holder.get("bypassing", False))
         return holder["conn"]
 
     monkeypatch.setattr(record_writer, "_default_connect", _connect)
@@ -129,10 +135,11 @@ def armed(monkeypatch):
 
 
 def _run(holder, *, scoped_rows=0, raw_rows=0, graph_resident=None,
-         scoped_by_table=None, argv_extra=()):
+         scoped_by_table=None, bypassing=False, argv_extra=()):
     holder["scoped_rows"] = scoped_rows
     holder["raw_rows"] = raw_rows
     holder["scoped_by_table"] = scoped_by_table
+    holder["bypassing"] = bypassing
     args = ["--org-id", ORG, "--graph-id", GRAPH, *argv_extra]
     if graph_resident is not None:
         args += ["--graph-resident", str(graph_resident)]
@@ -368,6 +375,29 @@ def test_json_is_the_same_verdict_the_text_prints(armed, capsys):
     assert rtc.VERDICT_PRESENT in text, text
     assert f"data rows: {payload['rows_data_scoped']}" in text, (
         "the human surface must print the same decisive reading as --json", text)
+
+
+def test_a_bypassing_role_refuses_rather_than_answering(armed, capsys):
+    """The tool's own premise: a bypassing DSN would make `scoped == raw`.
+
+    `_apply_tenant_scope` refuses superuser / BYPASSRLS / member / table-owner,
+    and no test drove that refusal — the fakes all answered `(ORG, False)`. The
+    behaviour it defends is the tool's whole measurement: a count taken on a
+    connection that crosses tenants is not a population, so it must exit 1 and
+    print NO verdict rather than a number that looks like one.
+    """
+    rc = _run(armed, scoped_rows=5, bypassing=True)
+    assert rc == rtc.EXIT_ERROR
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "", "a refused scope must print no verdict"
+    assert "BYPASSES RLS" in captured.err, captured.err
+
+
+def test_a_connection_whose_posture_is_unreadable_also_refuses(armed, capsys):
+    """`bypassing is None` is unverifiable, and unverifiable is not verified."""
+    rc = _run(armed, scoped_rows=5, bypassing=None)
+    assert rc == rtc.EXIT_ERROR
+    assert capsys.readouterr().out.strip() == ""
 
 
 def test_the_connection_is_always_released(armed):
