@@ -175,11 +175,13 @@ KNOWN_STALE_TOOL_NAMES = {
         # upstream source `skills/how-to-use-tortoise/SKILL.md` in the authoring repo
         # (`upstream_path` in `config/served-skills-upstream.yml`; there is no repo-root
         # `skills/` tree here, so the upstream spelling is NOT a path to cite alone).
-        # BOTH names are dead, aged 14 days apart — and the pin sits BETWEEN them, which
-        # is why one file carries both: `sdk.ingest` went on 2026-11-20 with `127294cc`
-        # (#12901, the 105 → 39 SDK retirement) and `tortoise_ingest` on 2026-12-04 with
-        # `6524b41a` (#15164, issue #14919, the archive of the last off-target MCP door),
-        # while the pinned upstream commit `36a06bc` is dated 2026-12-04T01:22Z.
+        # BOTH names are dead, aged 14 days apart: `sdk.ingest` went on 2026-11-20 with
+        # `127294cc` (#12901, the 105 → 39 SDK retirement) and `tortoise_ingest` on
+        # 2026-12-04 with `6524b41a` (#15164, issue #14919, the archive of the last
+        # off-target MCP door). One section carries both because upstream authored it
+        # before either retirement and has not re-cut it since — NOT because of where the
+        # pin lands: `36a06bc` (2026-12-04T01:22Z) is upstream's `main` HEAD as measured
+        # 2026-12-04, so a pin taken now would take the identical bytes and still name both.
         # Measured at this head: `tortoise_ingest` is in NEITHER
         # `TOOL_REGISTRY` (27 live) NOR `RETIRED_TOOL_REGISTRY`, so — like the
         # `tortoise_query` rows above — the reference is BROKEN rather than redirected
