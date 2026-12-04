@@ -513,37 +513,73 @@ def _constructs_a_client(node: ast.Call, aliases: dict[str, str] | None = None) 
     return _client_verb(node, aliases) is not None
 
 
+def _is_the_resolver_call(node: ast.AST) -> bool:
+    """Is ``node`` EXACTLY a no-argument call to the shared bounds resolver?
+
+    ⛔ EXACT SHAPE, NOT A SUBSTRING. The first cut of this predicate matched the
+    resolver's NAME anywhere in the call's unparsed text, so
+    ``dict(_bounded_server_socket_kwargs(), socket_timeout=None)`` passed — the
+    forbidden unbounded value, accepted because the resolver's name appeared
+    somewhere inside the expression. The shape is graded here instead: the
+    callee IS the resolver, and it takes nothing, so there is nothing to wrap.
+    """
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == _BOUNDED_RESOLVER
+        and not node.args
+        and not node.keywords
+    )
+
+
 def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str) -> bool:
-    """Is ``name``, in ``scope``, assigned from the shared socket-bounds resolver?
+    """Is ``name``, in ``scope``, assigned EXACTLY ONCE from the resolver?
 
     ⛔ THIS IS WHAT STOPS THE SCAN GRADING AN IDENTIFIER. The former contract
     accepted a `**` spread whenever the string `socket_kwargs` appeared in it,
     so `**socket_kwargs` passed whatever that local held — `{}`, or the
     `{"socket_timeout": None}` this guard exists to reject. A caller that wants
-    to spread a LOCAL now has to show where the local came from: an assignment
-    in the same function whose value is a no-argument call to
-    ``_bounded_server_socket_kwargs``. Failing to resolve is a REFUSAL, not a
-    pass, because the whole point is that an unresolvable name is ungraded.
+    to spread a LOCAL has to show where the local came from: ONE assignment in
+    the same function whose value is a no-argument call to
+    ``_bounded_server_socket_kwargs``.
+
+    ⛔ "ONE" IS LOAD-BEARING — a first cut returned on the FIRST matching
+    assignment and therefore could not see a later rebinding:
+    ``socket_kwargs = _bounded_server_socket_kwargs()`` followed by
+    ``socket_kwargs = {"socket_timeout": None}`` passed, shipping the exact
+    shape this guard exists to reject. Mutating the resolved dict is the same
+    hazard by a different spelling — ``socket_kwargs["socket_timeout"] = None``
+    — so a subscript STORE on the name is a refusal too, as is a `del` or an
+    augmented assignment. Failing to resolve is a REFUSAL, not a pass: an
+    unresolvable name is ungraded, which is the whole point.
     """
     if scope is None:
         return False
+    values: list[ast.AST] = []
     for node in ast.walk(scope):
         if isinstance(node, ast.Assign):
             targets, value = node.targets, node.value
         elif isinstance(node, ast.AnnAssign) and node.value is not None:
             targets, value = [node.target], node.value
+        elif isinstance(node, ast.AugAssign):
+            targets, value = [node.target], None
+        elif isinstance(node, ast.Delete):
+            targets, value = node.targets, None
         else:
             continue
-        if not any(isinstance(t, ast.Name) and t.id == name for t in targets):
-            continue
-        return (
-            isinstance(value, ast.Call)
-            and isinstance(value.func, ast.Name)
-            and value.func.id == _BOUNDED_RESOLVER
-            and not value.args
-            and not value.keywords
-        )
-    return False
+        for target in targets:
+            if (isinstance(target, ast.Subscript)
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id == name):
+                return False        # MUTATED after the read
+            if isinstance(target, ast.Name) and target.id == name:
+                if value is None:
+                    return False    # deleted / augmented away
+                values.append(value)
+                break
+    if len(values) != 1:
+        return False                # never assigned, or REBOUND
+    return _is_the_resolver_call(values[0])
 
 
 def _enclosing_function(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> ast.AST:
@@ -578,8 +614,7 @@ def _carries_a_read_bound(node: ast.Call, scope: ast.AST | None = None) -> bool:
             return not (isinstance(kw.value, ast.Constant)
                         and kw.value.value is None)
         if kw.arg is None:
-            if (isinstance(kw.value, ast.Call)
-                    and _BOUNDED_RESOLVER in ast.unparse(kw.value)):
+            if _is_the_resolver_call(kw.value):
                 return True
             if (isinstance(kw.value, ast.Name)
                     and _resolves_to_the_bounded_resolver(scope, kw.value.id)):
@@ -808,6 +843,35 @@ def test_the_guard_itself_reads_the_shapes_it_claims_to():
         "    socket_kwargs = other.socket_kwargs()\n"
         "    guarded_client(F, host='h', **socket_kwargs)\n"), \
         "a DIFFERENT socket_kwargs provider is not the shared resolver"
+
+    # ⛔ AND THE TWO BYPASSES A REVIEWER MEASURED THROUGH THE FIRST CUT of this
+    # contract: "assigned from the resolver” somewhere in the scope was not enough.
+    assert not _bound_in(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    socket_kwargs = {}\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("a REBOUND local is refused — the first cut returned on the first matching "
+         "assignment and could not see the second, so `{}` shipped green")
+    assert not _bound_in(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    socket_kwargs['socket_timeout'] = None\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("MUTATING the resolved dict is refused — this is the `socket_timeout=None` "
+         "shape written a different way")
+    assert not _bound_in(
+        "def f():\n"
+        "    guarded_client(F, host='h', "
+        "**dict(_bounded_server_socket_kwargs(), socket_timeout=None))\n"), \
+        ("a WRAPPED resolver call is refused — the first cut substring-matched the "
+         "resolver's name inside the expression, so this unbounded `None` passed")
+    assert _bound_in(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    if socket_kwargs:\n"
+        "        guarded_client(F, host='h', **socket_kwargs)\n"), \
+        "a single resolved local still passes when the call is nested in a branch"
 
 
 def test_every_bound_elsewhere_claim_names_a_live_test():
