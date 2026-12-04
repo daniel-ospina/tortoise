@@ -666,6 +666,26 @@ def test_the_rest_and_mcp_lanes_refuse_the_same_embedded_id(monkeypatch):
     assert EMBEDDING_FOREIGN not in message
     assert "othertenant" not in message
 
+    # ⛔ AND THE FOURTH SEAM HAS ITS OWN MESSAGE, so it needs its own pin: both
+    # assertions above drive `mcp_auth._get_org_sdk`, and a mutation in
+    # `mcp_server._dispatch_graph_name` — the seam that hands `db.select_graph`
+    # the name itself — shipped green without this (round-14 review, P3: measured,
+    # reinstating `({exc})` there left `test_15138` at 32 passed).
+    from tortoise import mcp_server
+
+    # read through `_mcp_auth` (mcp_server rebinds neither name, by design — see
+    # the seam's own comment), so the context vars are set on the module it reads
+    monkeypatch.setattr(mcp_server, "_current_org_id", _Const(ORG))
+    monkeypatch.setattr(mcp_server, "_current_graph_id", _Const(GID))
+    monkeypatch.setattr(mcp_server._mcp_auth, "_current_graph_namespace",
+                        _Const(EMBEDDING_FOREIGN))
+    with pytest.raises(mcp_auth.AuthorizationError) as dispatch_exc:
+        mcp_server._dispatch_graph_name()
+    dispatch_message = str(dispatch_exc.value)
+    assert EMBEDDING_FOREIGN not in dispatch_message
+    assert "othertenant" not in dispatch_message
+    assert "not a storage" in dispatch_message
+
 
 def test_a_defective_column_is_not_reported_as_a_MISSING_one(monkeypatch):
     """The operator text must blame the COLUMN for the row this issue measured.
