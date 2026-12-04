@@ -864,3 +864,13 @@ def test_the_clear_form_cannot_bypass_the_stage_guard(capsys):
                   "--dumped-copy-path", ""])
     assert rc == 2
     assert "read only on --stage tombstone_verified" in capsys.readouterr().err
+
+
+def test_a_row_reserved_for_a_stage_that_reads_none_is_refused(capsys):
+    """The same class as a copy-out on the wrong stage: `--row` on a stage whose
+    gate reads no row reports `recorded` and leaves the field unread."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    rc = rg.main(["record", "--graph", "acl-verify", "--stage", "frozen",
+                  "--evidence", "frozen", "--row", '{"note": "nobody reads this"}'])
+    assert rc == 2
+    assert "no gate reads it" in capsys.readouterr().err

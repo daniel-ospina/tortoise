@@ -730,6 +730,16 @@ def main(argv: list[str] | None = None) -> int:
     _COPY_FIELD_STAGE = (("copied_out_to", "dumped_verified"),
                          ("dumped_copy_path", "tombstone_verified"))
     if args.cmd == "record":
+        # ⛔ `--row` is read only where a gate reads a row: the two OWNED stages
+        # plus `tombstone_verified` (whose gate reads the row from `tombstoned`
+        # — so a row given THERE is a silent no-op of the same class as a
+        # copy-out on the wrong stage).
+        if args.row and args.stage not in (*_ROW_OWNERS, "tombstone_verified"):
+            print(f"⛔ --row is read only on {', '.join(_ROW_OWNERS)} "
+                  f"(`tombstone_verified` reads the row from `tombstoned`); you "
+                  f"passed --stage {args.stage}, where no gate reads it. Record "
+                  f"the observation in --evidence instead.", file=sys.stderr)
+            return 2
         for field, owner in _COPY_FIELD_STAGE:
             if getattr(args, field, None) is not None and args.stage != owner:
                 print(f"⛔ --{field.replace('_', '-')} is read only on --stage "
