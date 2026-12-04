@@ -4112,6 +4112,17 @@ async def _lifespan(app):
         # a deploy, which is the #1854 class (a live credential that looks
         # never-used gets rotated first). Bounded: the window is one bump per
         # credential, and a wedged write must not hold the shutdown open.
+        # ⛔ ONLY THIS LOOP'S TASKS. A lifespan may run more than once in a
+        # process (this repo's own suite does), and a task from a loop that has
+        # closed is either already unfinishable or makes ``asyncio.wait`` raise
+        # "Event loop is closed"/pay its full timeout on every later shutdown.
+        # Foreign entries are DISCARDED (their loop is gone; nothing can wait
+        # for them) and the whole drain is suppressed like the step above it, so
+        # a telemetry drain can never become a shutdown failure.
+        _loop = asyncio.get_running_loop()
+        for _task in list(_DETACHED_TELEMETRY):
+            if _task.get_loop() is not _loop:
+                _DETACHED_TELEMETRY.discard(_task)
         if _DETACHED_TELEMETRY:
             _settled, pending = await asyncio.wait(
                 list(_DETACHED_TELEMETRY), timeout=5.0)
@@ -10326,13 +10337,15 @@ async def get_current_org(request: Request) -> dict:
         # that crosses the window — this gate removes the per-request cost, not
         # the sync call. Threading it is a separate change.
         if last_used_due(key_id):
-            try:  # noqa: SIM105
+            try:
                 sdk._get_registry().query(
                     "MATCH (k:APIKey {id: $id}) SET k.last_used_at = $now",
                     params={"id": key_id, "now": datetime.now(UTC).isoformat()},
                 )
             except Exception:
-                pass
+                # #10893: the retry half — a failed bump must not sit out its
+                # window (``auth.last_used_due``'s contract for every caller).
+                release_last_used(key_id)
         # #528: activation telemetry — first successful API auth per org.
         # Dedup is in-process + thread-safe (single-worker caveat noted in
         # tortoise/analytics.py); distinct_id is the key creator's user UUID
@@ -13980,7 +13993,11 @@ async def _cp_offload(fn, *, op: str, best_effort: bool = False,
 #: finished, so it is bounded by live credentials per window rather than by
 #: request rate.
 _DETACHED_TELEMETRY: set[asyncio.Task] = set()
-_logger = logging.getLogger("tortoise.api")
+#: ⛔ NOT ``_logger``: that name is the MODULE's logger ("tortoise.hosted_api",
+#: set at import near the top) and 269 call sites depend on the channel an
+#: operator filters and the suite asserts. Rebinding it to give three new lines
+#: a home would move every one of them to a different namespace (#10893 review).
+_telemetry_logger = logging.getLogger("tortoise.api")
 
 
 def _detach_telemetry(task: asyncio.Task, *, op: str = "telemetry",
@@ -14005,22 +14022,40 @@ def _detach_telemetry(task: asyncio.Task, *, op: str = "telemetry",
         _DETACHED_TELEMETRY.discard(finished)
         landed = False
         if finished.cancelled():
-            _logger.warning(
+            _telemetry_logger.warning(
                 "detached telemetry %r was cancelled before it ran; the "
                 "last_used bump for key %r did not land", op, key_id)
         else:
             exc = finished.exception()
             if exc is not None:
-                _logger.warning(
+                _telemetry_logger.warning(
                     "detached telemetry %r failed (%s: %s); the last_used bump "
                     "for key %r did not land",
                     op, type(exc).__name__, exc, key_id)
             else:
-                landed = finished.result() is not OFFLOAD_REFUSED
-                if not landed:
-                    _logger.warning(
+                result = finished.result()
+                # ⛔ THREE OUTCOMES, AND ``None`` IS NOT "LANDED". The seam
+                # returns ``OFFLOAD_REFUSED`` for a submission that never ran;
+                # the offloaded HELPER returns True/False for "the PATCH
+                # returned" / "it failed and I swallowed it"
+                # (``supabase_control.update_last_used``), so a degraded control
+                # plane is classified as NOT landed rather than silently
+                # counted as a success (#10893 review finding 4).
+                landed = result is True
+                if result is OFFLOAD_REFUSED:
+                    _telemetry_logger.warning(
                         "detached telemetry %r was REFUSED by a saturated pool; "
                         "the last_used bump for key %r did not land", op, key_id)
+                elif not landed:
+                    # The helper ran and SWALLOWED its own transport failure
+                    # (``update_last_used`` returns False). Reported here
+                    # because nothing else can see it: the seam counts a
+                    # returned callable as completed.
+                    _telemetry_logger.warning(
+                        "detached telemetry %r reported its write did not land "
+                        "(the helper swallowed a transport failure); the "
+                        "last_used bump for key %r will be retried",
+                        op, key_id)
         if not landed and key_id is not None:
             release_last_used(key_id)
 

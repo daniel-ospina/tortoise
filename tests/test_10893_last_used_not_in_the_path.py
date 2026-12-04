@@ -122,21 +122,33 @@ def test_the_map_is_bounded_and_evicts_the_oldest(monkeypatch):
     for i in range(3):
         assert auth_mod.last_used_due(f"k{i}") is True
         clock["t"] += 1
+    # ⛔ BREAK THE INSERTION-ORDER/STAMP-ORDER COINCIDENCE (review finding): with
+    # k0/k1/k2 admitted in increasing clock order the two orders agree, so
+    # "evict the first inserted" and "evict the stalest" pass identically and
+    # the test proves nothing. Re-admitting k0 AFTER the window makes k0
+    # position-first but stamp-NEWEST — the case where evicting by insertion
+    # order would drop the most-recently-used credential instead of the stalest.
+    clock["t"] += auth_mod.last_used_coalesce_s() + 1
+    assert auth_mod.last_used_due("k0") is True
     assert auth_mod.last_used_due("k3") is True
     assert len(auth_mod._LAST_USED_SEEN) == 3, (
         "the throttle map grew past its bound — a churning-key process "
         "would leak one entry per credential ever seen")
-    assert "k0" not in auth_mod._LAST_USED_SEEN, (
-        "the OLDEST stamp must be the one evicted")
+    assert "k0" in auth_mod._LAST_USED_SEEN, (
+        "the most-RECENTLY-used key was evicted — eviction is by insertion "
+        "order, not by stamp, which would discard a live credential's window")
+    assert "k1" not in auth_mod._LAST_USED_SEEN, (
+        "the STALEST stamp must be the one evicted, not the first inserted")
 
 
 def test_a_failed_write_releases_the_window(monkeypatch):
     """⛔ THE RETRY HALF (review finding): the mark is an ADMISSION, not a
     completion.
 
-    Without ``release_last_used`` a refused or failed submission silences that
-    credential for as long as it keeps being used — unbounded staleness, not a
-    window — and a live key drifts toward looking never-used (#1854).
+    Without ``release_last_used`` a failed submission still costs only ONE
+    window of extra staleness (a suppressed admission never refreshes the
+    stamp) — bounded, not frozen — but on a credential that keeps failing the
+    delay compounds window by window toward looking never-used (#1854).
     """
     _clock(monkeypatch)
     assert auth_mod.last_used_due("key-release") is True
@@ -346,12 +358,23 @@ def test_a_refused_or_failed_detached_write_releases_the_window(monkeypatch):
     async def _refused():
         return ha.OFFLOAD_REFUSED
 
+    async def _helper_said_failed():
+        # ⛔ THE MOST COMMON FAILURE, AND THE ONE THE SEAM CANNOT SEE:
+        # ``update_last_used`` SWALLOWS its own transport failure and returns
+        # False. Classifying that as "landed" would mean a degraded control
+        # plane quietly stops the retry (review finding 4).
+        return False
+
     async def _run():
+        # ⛔ ``_telemetry_logger``, not ``_logger``: the detached writer logs on
+        # the "tortoise.api" channel and must NOT rebind the module's own
+        # "tortoise.hosted_api" logger (that would move 269 call sites).
         monkeypatch.setattr(
-            ha._logger, "warning",
+            ha._telemetry_logger, "warning",
             lambda fmt, *a, **k: logged.append(fmt % a if a else fmt))
 
-        for coro, key in ((_boom(), "key-boom"), (_refused(), "key-refused")):
+        for coro, key in ((_boom(), "key-boom"), (_refused(), "key-refused"),
+                          (_helper_said_failed(), "key-swallowed")):
             assert auth_mod.last_used_due(key) is True
             assert auth_mod.last_used_due(key) is False, "precondition"
             task = asyncio.ensure_future(coro)
@@ -363,8 +386,8 @@ def test_a_refused_or_failed_detached_write_releases_the_window(monkeypatch):
             await asyncio.sleep(0.01)  # let the done-callback run
             assert auth_mod.last_used_due(key) is True, (
                 f"{key}: the failed write did NOT release the window — the "
-                "credential is silenced for an unbounded time")
+                "retry now waits out a full window instead of the next request")
 
     asyncio.run(_run())
-    assert sum("did not land" in m for m in logged) == 2, (
+    assert sum("did not land" in m for m in logged) == 3, (
         f"a dropped detached write was not reported: {logged}")

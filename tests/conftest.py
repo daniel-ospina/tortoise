@@ -707,9 +707,21 @@ def _drain_detached_telemetry():
     except Exception:
         return
     for task in list(_ha._DETACHED_TELEMETRY):
+        _ha._DETACHED_TELEMETRY.discard(task)
+        loop = task.get_loop()
+        if loop.is_closed():
+            # Its loop is gone: nothing can wait for it, and cancelling from
+            # here would raise into the fixture. Skipped, not raised over.
+            continue
+        if loop.is_running():
+            # ⛔ ANOTHER THREAD'S LOOP IS NOT SAFE TO TOUCH DIRECTLY — a
+            # TestClient/portal app runs its loop in its own thread while this
+            # fixture body runs on the test thread; hop onto it instead.
+            with suppress(RuntimeError):
+                loop.call_soon_threadsafe(task.cancel)
+            continue
         with suppress(Exception):
             task.cancel()
-        _ha._DETACHED_TELEMETRY.discard(task)
 
 
 @pytest.fixture(autouse=True)

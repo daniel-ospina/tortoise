@@ -215,13 +215,16 @@ def lookup_hash(key: str) -> str:
 # window), and a credential in continuous use still carries a
 # ``last_used_at`` no older than the window.
 #
-# ⛔ THE WINDOW IS RELEASED WHEN THE WRITE FAILS. Marking a key on SCHEDULE and
-# never clearing it would mean a refused or failed submission silences that
-# credential for as long as it keeps being used — an UNBOUNDED staleness, not a
-# window one (a refused telemetry submission is an expected condition in this
-# repo, see ``hosted_api._cp_offload``'s backlog refusals). So every caller
-# that schedules a bump MUST call :func:`release_last_used` if the write did not
-# land; the next request then retries.
+# ⛔ THE WINDOW IS RELEASED WHEN THE WRITE FAILS — WHICH BUYS LATENCY, NOT
+# CORRECTNESS. Be precise about the bound: a suppressed admission does NOT
+# refresh the stamp, so with no release at all a failed bump costs AT MOST ONE
+# WINDOW of extra staleness — ``last_used_at`` is never frozen and never
+# unbounded (an earlier draft of this comment claimed otherwise; it was wrong,
+# caught in review). What the release buys is that the retry happens on the NEXT
+# request instead of up to a window later, which matters because a refused
+# telemetry submission is an expected condition here (``hosted_api._cp_offload``
+# backlog refusals): without it a busy credential would drift by a window at a
+# time, and the window is the whole margin #1854's rotation has.
 LAST_USED_COALESCE_S = 60.0
 #: ``key_id -> monotonic seconds of the last bump this process ADMITTED``.
 #: Bounded: a long-lived process with churning keys must not grow this without
@@ -230,6 +233,14 @@ LAST_USED_COALESCE_S = 60.0
 #: benign direction.
 _LAST_USED_SEEN: dict[str, float] = {}
 _LAST_USED_LOCK = _threading.Lock()
+#: ⛔ ONE REFUSAL IS ONE LINE, NOT ONE PER REQUEST. ``last_used_coalesce_s()``
+#: runs on EVERY authenticated request, so an operator typo in
+#: ``TORTOISE_LAST_USED_COALESCE_S`` would otherwise emit a WARNING — and its
+#: handler I/O — once per request, forever, on the very path this change exists
+#: to make cheap. Same convention as ``embed_seam._warn_refusal``. The latched
+#: RAW VALUE (not a bool) means a corrected value warns again if it is later
+#: re-broken, and the parse itself stays uncached so a fix takes effect at once.
+_LAST_USED_ENV_WARNED: set[str] = set()
 #: At most this many key ids remembered. 4096 keys × ~40 B ≈ 160 KB, well above
 #: any deployment's live-credential count and small enough to bound a runaway.
 LAST_USED_MAX_KEYS = 4096
@@ -254,16 +265,23 @@ def last_used_coalesce_s() -> float:
     try:
         value = float(raw)
     except (TypeError, ValueError):
-        _logger.warning(
-            "TORTOISE_LAST_USED_COALESCE_S=%r is not a number — using %.0fs",
-            raw, LAST_USED_COALESCE_S)
+        _warn_env_once(raw, "is not a number")
         return LAST_USED_COALESCE_S
     if value != value or value in (float("inf"), float("-inf")) or value < 0:
-        _logger.warning(
-            "TORTOISE_LAST_USED_COALESCE_S=%r is not a finite non-negative "
-            "number — using %.0fs", raw, LAST_USED_COALESCE_S)
+        _warn_env_once(raw, "is not a finite non-negative number")
         return LAST_USED_COALESCE_S
     return value
+
+
+def _warn_env_once(raw: str, why: str) -> None:
+    """One line per bad value, not one per request (see _LAST_USED_ENV_WARNED)."""
+    with _LAST_USED_LOCK:
+        if raw in _LAST_USED_ENV_WARNED:
+            return
+        _LAST_USED_ENV_WARNED.add(raw)
+    _logger.warning(
+        "TORTOISE_LAST_USED_COALESCE_S=%r %s — using %.0fs",
+        raw, why, LAST_USED_COALESCE_S)
 
 
 def last_used_due(key_id: str | None) -> bool:
@@ -274,8 +292,9 @@ def last_used_due(key_id: str | None) -> bool:
     and nothing else (no offload submission, no thread hop, no round trip).
 
     ⛔ THE MARK IS AN ADMISSION, NOT A COMPLETION. A caller whose write does not
-    land must call :func:`release_last_used`, or the credential stays silent
-    until the process restarts.
+    land SHOULD call :func:`release_last_used` so the next request retries
+    immediately; if it does not, the damage is bounded — one window of extra
+    staleness — because a suppressed admission never refreshes the stamp.
 
     ⛔ A THROTTLE, NEVER A DECISION: it cannot grant access, and returning
     False skips only a telemetry write whose value the window bounds — never a
@@ -307,7 +326,9 @@ def release_last_used(key_id: str | None) -> None:
     The retry half of :func:`last_used_due`. Called from the write's completion
     handler when the submission was refused, the worker raised, or the task was
     cancelled — so the next request for that credential tries again instead of
-    waiting out a window in which nothing was written.
+    sitting out a window in which nothing was written. Bounded in what it can
+    cost: releasing early can only cause one extra attempt, never a loop
+    (a re-admission always re-stamps).
     """
     if not key_id:
         return

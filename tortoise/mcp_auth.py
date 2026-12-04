@@ -1572,7 +1572,11 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
         # #10893: ``last_used_due`` rides THIS import for the same reason — a
         # module-level ``from tortoise.auth import ...`` here would make the
         # pepper env check an import-time failure of the MCP process.
-        from tortoise.auth import API_KEY_PREFIXES, last_used_due
+        from tortoise.auth import (
+            API_KEY_PREFIXES,
+            last_used_due,
+            release_last_used,
+        )
         if not (token.startswith(API_KEY_PREFIXES) or token.startswith("oat_")):
             if not token:
                 return _jsonrpc_error(
@@ -1734,7 +1738,10 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
                                     "now": datetime.now(UTC).isoformat()},
                         )
             except Exception:
-                pass  # telemetry — auth already succeeded
+                # telemetry — auth already succeeded. #10893: release the
+                # coalescing window so the next resolution retries immediately
+                # instead of sitting out a window in which nothing was written.
+                release_last_used(_key_id)
             # #308 (R5): durable suspension check — the sole rejection
             # authority. Pop the LRU entry so a re-resolution is required
             # after un-suspension; clear the signal when the fresh

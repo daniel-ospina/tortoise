@@ -1424,10 +1424,17 @@ def default_graph_id_for_credential(cp, org_id: str,
         cp, org_id, graph_name, context=context)[1]
 
 
-def update_last_used(cp, key_id: str) -> None:
+def update_last_used(cp, key_id: str) -> bool:
     """#685 write-through on api_keys.last_used_at. Best-effort by contract —
     a telemetry write must NEVER gate authentication (registry path mirrors
-    this with try/except around the SET)."""
+    this with try/except around the SET).
+
+    Returns whether the PATCH actually landed (#10893). ⛔ THE RETURN VALUE IS
+    NOT DECORATION: this helper swallows its own transport failure, so a caller
+    that only sees "the callable returned" cannot tell a written row from a
+    degraded control plane — and the detached writer uses this to decide
+    whether to release the coalescing window so the next request retries.
+    """
     try:
         cp.query(
             "api_keys",
@@ -1437,6 +1444,8 @@ def update_last_used(cp, key_id: str) -> None:
         )
     except Exception:
         _logger.debug("update_last_used failed for key %s (best-effort)", key_id)
+        return False
+    return True
 
 
 # ── Session-path helpers (get_current_user memberships, E1/E6/E8) ──────────
