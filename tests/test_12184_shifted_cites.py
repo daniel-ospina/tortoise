@@ -193,7 +193,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # ⛔ THEN THE WHOLE BLOCK ROTATED AT `#15158` (`8b19a3887b`, the `sdk.py` `+88/−8` fold whose
     # hunks sit at `:31909` / `:31923` / `:31964` AT THAT COMMIT — above every §5 / `write_knowledge_batch`
     # address here, and below the sdk.py rows `#15158` therefore did NOT move: `_INDEX`'s
-    # `"stats": _capture_stats_with_step_witness(` row, which this diff's own `+28` then moved to
+    # `"stats": _capture_stats_with_step_witness(` row, which `main`'s `#15108` (`33a6e2739a798`) `+28` then moved to
     # `:22434`, and `list_knowledge`'s row, which reads `:31593` here) and again by this diff's own
     # `sdk.py` inserts (`:14259` `+28`, `:29580` `+12`), so the block is `+120` in all. Re-derived BY
     # CONTENT at this head, each fragment grepped in `tortoise/sdk.py` and the pin re-anchored on the
