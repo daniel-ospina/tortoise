@@ -476,6 +476,45 @@ class TestTheStateOpDoor:
 
 
 class TestTheStoredHalvesCost:
+    def test_a_transport_outage_does_not_escape_the_eager_arm(self, sdk,
+                                                              monkeypatch):
+        """#15179 review F2 — a degrade guard must catch what the transport RAISES.
+
+        The arm's fallback was `except OSError`, and the class a FalkorDB outage
+        actually raises is `redis.exceptions.ConnectionError`, whose MRO is
+        `[ConnectionError, RedisError, Exception]` — so the guard could never fire
+        and `emit_belief` died exactly as it would have without it. The premise is
+        ASSERTED first, so the day redis's hierarchy changes this test says so
+        instead of quietly passing on a revived hole.
+        """
+        import redis
+
+        from tortoise import decision_lifecycle
+        from tortoise.api import EventAPI
+        from tortoise.log import EventLog
+
+
+        assert not issubclass(redis.exceptions.ConnectionError, OSError), (
+            "the F2 premise: ConnectionError is not an OSError, which is why "
+            "`except OSError` was inert")
+
+        eid = _decision(sdk, status="live")
+
+        def _boom(graph, event_id):
+            raise redis.exceptions.ConnectionError("the graph is down")
+
+        monkeypatch.setattr(decision_lifecycle, "stored_event_lifecycle", _boom)
+        api = EventAPI(EventLog(os.path.join(sdk._test_root, "outage.jsonl")),
+                       initiated_by="user", projection=sdk._get_proj())
+        # Declares a lifecycle key, so the read IS attempted and the outage lands
+        # in the arm under test. Before the fix this raised out of the door.
+        api.emit_belief("EventRecorded", id=eid, eventKind="decision",
+                        content="an outage", startedAt=_DECIDED_AT,
+                        status="deprecated", endedAt=_DECIDED_AT)
+        # …and nothing was written: the commit-point re-read refuses before the
+        # fold, so an outage can never land a half-judged row.
+        assert _event_props(sdk, eid)["status"] == "live"
+
     def test_a_re_record_that_declares_no_state_does_not_read_the_node(self, sdk):
         """The read is gated on a DECLARED lifecycle key, and both sides matter.
 
@@ -538,8 +577,17 @@ class TestTheStoredHalf:
         """
         from tortoise.lifecycle_vocabulary import names_a_decision
 
+        # ⛔ THE WHITESPACE SPELLINGS ARE #15179 REVIEW F3 AND BELONG IN THIS
+        # LIST: Cypher's `trim()` removes SPACES while `names_a_decision` calls
+        # `.strip()`, which removes every whitespace character — so a tab-,
+        # newline-, `\r`- or `\x0b…\x0c`-padded kind was TABLE-ENFORCED at the
+        # write door and invisible to both reads. The interior case is here to
+        # keep the normalisation STRICT: mapping whitespace to a space must not
+        # make `'deci\tsion'` a decision on either side.
         kinds = ["decision", "DECISION", " decision ", "core:decision",
-                 "pkg:x:decision", "decision_x", "core:notdecision", "point"]
+                 "pkg:x:decision", "decision_x", "core:notdecision", "point",
+                 "decision\t", "\tdecision\n", "decision\r", "\x0bdecision\x0c",
+                 "core:decision\t", "deci\tsion"]
         g = sdk._get_proj().g
         ids: dict[str, str] = {}
         for idx, kind in enumerate(kinds):

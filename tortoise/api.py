@@ -1544,9 +1544,26 @@ class EventAPI:
             try:
                 _stored = stored_event_lifecycle(
                     getattr(self.projection, "g", None), _id)
-            except OSError:
+            except Exception as exc:  # noqa: BLE001, RUF100 — the READ is the try body
+                # ⛔ NOT `OSError` (#15179 review F2, measured): the class a
+                # FalkorDB outage actually raises is `redis.exceptions
+                # .ConnectionError`, whose MRO is `[ConnectionError, RedisError,
+                # Exception]` — `issubclass(..., OSError)` is FALSE, so an
+                # `except OSError` here can never fire on the outage it claims to
+                # absorb, and the degrade posture is INERT. A guard that cannot
+                # fire is worse than none: it reads as a fallback while leaving
+                # the door to die exactly as before.
+                #
+                # A BROAD catch is sound HERE and nowhere wider: the try body is
+                # ONE statement — the graph read — so nothing but the read's own
+                # failure can reach this arm. It still cannot swallow a payload
+                # refusal (those are raised by `refuse_event_lifecycle_state`
+                # BELOW, outside this try).
                 if not degrade_read:
                     raise
+                logger.warning(
+                    "stored event lifecycle unreadable at %s (%s); judging the "
+                    "declared half alone", door, exc)
                 _stored = None
         refuse_event_lifecycle_state(
             props, door=door, event_kind=record_map.get("eventKind"),

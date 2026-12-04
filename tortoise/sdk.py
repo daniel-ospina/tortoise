@@ -50874,12 +50874,12 @@ class TortoiseSDK:
         The value is the PEER LAYER's own lifecycle status, so what it can carry
         is layer-bound: `:Point` carries `status` (live / superseded /
         retracted / draft / outdated / archived), `:Object` and `:Subject`
-        carry their own `status` families (which include `deprecated`), and an
-        `:Event` carries NO `status` at all — it has no lifecycle (#13100), and
-        `eventStatus` is an INGEST marker this field deliberately does not mix
-        in, so an `:Event` peer reports `""`. `""` therefore means "this peer's layer
-        exposes no `status`", and it is now reached by LOOKING at the peer's
-        label rather than by never asking.
+        carry their own `status` families (which include `deprecated`), and
+        an `:Event` joined them at #15147 (#13100's refusal is REVERSED: a
+        deliberation's states read through one id), while `eventStatus` stays an
+        INGEST marker this field never mixes in — so an UNWORDED `:Event` reports
+        `live`, exactly as an Object born without a status does. `""` therefore
+        means "this peer's layer exposes no `status`", reached by LOOKING at the label.
 
         A THIRD meaning is `""`: the sweep leg for that peer's label FAILED
         (a raise is logged and skipped, so the other labels' statuses survive —

@@ -46,7 +46,7 @@ __all__ = [
 ]
 
 #: The KIND half of the read — :func:`~tortoise.lifecycle_vocabulary.names_a_decision`
-#: as a Cypher predicate, namespaces included.
+#: as a Cypher predicate, namespaces and WHITESPACE included.
 #:
 #: ⛔ MIRRORED, not derived: Cypher cannot call the Python predicate. The two
 #: must still answer ONE question, because they sit at the two ends of one rule —
@@ -58,9 +58,23 @@ __all__ = [
 #: change. The mirror is graded through BOTH ends at once by
 #: ``tests/test_15147_event_lifecycle.py::test_the_read_legs_and_the_write_predicate_agree_on_the_kind``,
 #: which walks spellings through each, so an edit to either side reds.
+#:
+#: ⛔ AND THE WHITESPACE HALF WAS WRONG IN THE SAME WAY (#15179 review F3):
+#: Cypher's ``trim()`` removes SPACES, while the Python predicate calls
+#: ``.strip()``, which removes every whitespace character — so ``'decision\\t'``,
+#: ``'\\tdecision\\n'``, ``'decision\\r'`` and a ``\\x0b…\\x0c``-padded kind were
+#: TABLE-ENFORCED at the write door and invisible to these reads. Mapping each
+#: ASCII whitespace character to a SPACE first and then ``trim()``-ing reproduces
+#: ``.strip()`` for every one of them while staying strict about the INTERIOR
+#: (``'deci\\tsion'`` still does not match) — measured on 10 spellings at this head,
+#: 5 of which the bare ``trim()`` got wrong.
+_WS_TO_SPACE = "coalesce(e.eventKind, '')"
+for _ch in ("\\t", "\\n", "\\r", "\\f", "\\v"):
+    _WS_TO_SPACE = f"replace({_WS_TO_SPACE}, '{_ch}', ' ')"
+_KIND_NORMALISED = f"toLower(trim({_WS_TO_SPACE}))"
 _DECISION_KIND = (
-    f"toLower(trim(coalesce(e.eventKind, ''))) = '{DECISION_EVENT_KIND}' "
-    f"OR toLower(trim(coalesce(e.eventKind, ''))) ENDS WITH ':{DECISION_EVENT_KIND}'"
+    f"{_KIND_NORMALISED} = '{DECISION_EVENT_KIND}' "
+    f"OR {_KIND_NORMALISED} ENDS WITH ':{DECISION_EVENT_KIND}'"
 )
 
 #: The decision half of the read, as ONE Cypher predicate pair.

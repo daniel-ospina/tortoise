@@ -559,6 +559,17 @@ What the reversal changes here, and what it does **not**:
   so a replaced decision is findable *as replaced* — the second `OVERRIDES` line.
 - `eventStatus` is a different field: the **ingest** marker (`pending` /
   `indexed`), never a lifecycle word, and never compared.
+- **A read surface reports `live` for an UNWORDED Event**, exactly as it does for an
+  Object/Subject born without a status: `live.status_as_reported` renders an absent
+  `status` as `live` on every layer in `STATUS_CARRYING_EPISTEMIC_LABELS` — all four
+  since the reversal, `:Event` included — so `expand_connections`' `related_status`,
+  `navigation`'s status column and the why-projection's supersession line read a
+  never-worded Event as `live`. `""` keeps its SEPARATE meaning, "this peer's layer
+  exposes no `status` family at all", and is now carried by `:Source` / `:Session`;
+  the Event's `eventStatus` (ingest marker) is not what those surfaces report.
+  ⛔ This is the reversal applied to READS as well as to the write door, which is
+  why it is stated here: the previous reading (`:Event` reports `""`, #13100) was a
+  declaration other surfaces are held to, not an implementation detail.
 - A routine progress update still must not retire a commitment: a `deprecated`
   write is an ENDING and is refused on a decision that recorded an outcome (see
   the table below).
