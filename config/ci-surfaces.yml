@@ -239,13 +239,8 @@ version: 1
 # from the single `core` registration that fold added (the pool is a SET, so a registration is one
 # member), with an EMPTY reverse difference.
 # ⛔ THAT IS A FACT ABOUT THAT FOLD, NOT ABOUT THIS TREE. `test_14924_nand_constraint.py` is in BOTH
-# pools here, and the delta at THIS head is the fold paragraph's, above — recorded there in full: `main`
-# carries ALL THREE registrations itself — `e297d88745` (`#15125`) added the
-# `test_14984_certified_census.py`, `test_15097_one_walk.py` and `test_core_state_decls_11927.py`
-# rows in one hunk, and this branch's own `4baad377cd` had appended the SAME
-# `test_15097_one_walk.py` row independently, which the fold deduped — so
-# `set(fast_pool(head)) - set(fast_pool(main))`
-# is `[]` in both directions and this fold ADOPTS `main`'s rows. A second statement of the same span
+# pools here, and the delta at THIS head is the fold paragraph's, above — `[]` in both directions,
+# with this fold ADOPTING `main`'s rows. A second statement of the same span
 # is how this block came to assert one delta twice, in disagreement, with no arm grading either: the
 # exact rot class it polices, so it is not restated here.
 # ⛔ THE TWO SENTENCES THAT STOOD HERE WERE BOTH FALSE ON THIS TREE, and a re-review measured it
