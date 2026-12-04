@@ -174,11 +174,14 @@ version: 1
 # here and on `origin/main`, so it is not this delta either — the verb
 # packs ten shards at 793.4 s (a, b, c, d, e, g, h, i, k, l) and two at 793.5 s (f, j), so
 # `ceil(793.5/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs ten shards at 793.6 s (a, b, c, d, f, g, h, j, k, l) and two at 793.5 s (e, i), so
+# `ceil(793.6/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
 # (1620 / 793.0 = 2.0429) on every one of the twelve shards, so the two agree by construction
 # (1620 / 792.8 = 2.0434) on every one of the twelve shards, so the two agree by construction
 # (1620 / 793.3 = 2.0421) on every one of the twelve shards, so the two agree by construction
 # (1620 / 793.5 = 2.0416) on every one of the twelve shards, so the two agree by construction
+# (1620 / 793.6 = 2.0413) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
