@@ -1062,14 +1062,17 @@ def _same_kind(a: object, b: object) -> bool:
 
     ⛔ WHAT THAT AGREEMENT COVERS, so the sentence above cannot be read wider than
     it is: ``expand_kind`` implements the registry's DECLARED spellings only, so
-    ``expand_kind('workitem')`` is ``['workitem']`` and
-    ``expand_kind('core:workitem')`` is ``['core:workitem']`` — two DISJOINT
-    lists — while this function answers ``True`` for the same pair. The
-    case-folded legs below are therefore a BINDING-ONLY enlargement: they decide
-    whether one pipeline key may bind one row, and they widen no READ door. Do
-    not "fix" ``expand_kind`` to match this: a read filter that folded case
-    would start returning rows whose stored kind differs only in casing, which
-    is ``read_filter_kinds``' question and not this one (#11679, #15213 review).
+    ``registry.expand_kind('workitem')`` is ``['workitem']`` and
+    ``registry.expand_kind('core:workitem')`` is ``['core:workitem']`` — two
+    DISJOINT lists — while this function answers ``True`` for the same pair. (It
+    is a :class:`~tortoise.pack_registry.PackRegistry` METHOD, not a module-level
+    function; ``from tortoise.pack_registry import expand_kind`` is an
+    ``ImportError``.) The case-folded legs below are therefore a BINDING-ONLY
+    enlargement: they decide whether one pipeline key may bind one row, and they
+    widen no READ door. Do not "fix" ``expand_kind`` to match this: a read filter
+    that folded case would start returning rows whose stored kind differs only in
+    casing, which is ``read_filter_kinds``' question and not this one (#11679,
+    #15213 review).
 
     ⛔ NOT ``CORE_KIND_STATE_DECLS``, which is what this function consulted first
     and which asks the WRONG question. A declaration answers "does this kind have
@@ -1121,24 +1124,31 @@ def _same_kind(a: object, b: object) -> bool:
     second is a graph ``:Pipeline`` override, which ``effective_pipeline`` reads
     FIRST and keys on the caller's EXACT ``pipeline_key`` (``_read_override``,
     ``MATCH (p:Pipeline {pipelineKey:$k})``) — so a row stored ``'Goal'`` resolves
-    an override spelled ``'Goal'`` with no ``declared=`` at all. The second leg
-    simply makes one more spelling of one core kind reachable on those two
-    routes.
+    an override spelled ``'Goal'`` with no ``declared=`` at all. The fold admits
+    EVERY case variant on those two routes, not "one more" (``'goal'``/``'GOAL'``/
+    ``'core:Goal'`` all reach them), so the PERSISTED key is the caller's, not the
+    registry's — a caller that cares about the stored spelling must pass it.
 
-    ⛔ THE PERSISTED KEY IS THE CALLER'S, NOT THE REGISTRY'S, and this is where a
-    reader will otherwise assume the fold makes the stored spelling harmless.
-    It does not: this function is the BINDING rule, and at least three later
-    comparisons do NOT go through it — ``_core_declared_pipeline``'s
-    ``CORE_KIND_STATE_DECLS.get(kind)`` (case-SENSITIVE), ``_read_override``'s
-    exact ``pipelineKey`` match, and ``_binds_core_work_item``'s
-    ``cur.get("pipelineKey") == CORE_WORK_ITEM_PIPELINE_KEY``. Measured on this
-    head: with the table seeded ``{"goal": GOAL_DECL}``, a ``declared=`` move that
-    stamps ``pipelineStageKey='Goal'`` is followed by a declared-less move under
-    that SAME stamped spelling which raises ``no pipeline is configured for
-    'Goal'``, while ``'goal'`` applies. So the persisted spelling costs nothing
-    only while the caller keeps passing ``declared=`` or uses the table's own
-    spelling; a caller that cares about the stored key must pass the canonical
-    one.
+    ⛔ NOTHING REFUSES THE ROW IT JUST WROTE. Every comparison the STORED
+    ``pipelineStageKey`` takes part in uses this same predicate — ``advance_stage``
+    at its binding and cross-pipeline guards, and ``planned_occurrence``'s plan
+    resolver, which was a byte equality until #15215's review P1 measured that the
+    writer could stamp ``'core:Plan'`` and the resolver then refuse the plan it
+    had just admitted. The ONE exact comparison left is ``_binds_core_work_item``,
+    and it is an EXEMPTION, not a binding test: it grants the core pipeline to a
+    row already stamped with the exact key and nothing else, so it can only
+    refuse MORE than this function admits — never contradict it towards a strand.
+
+    ⛔ WHICH IS NOT THE SAME AS "the persisted spelling is free". Comparing a
+    persisted key against the DECLARATION TABLE or a GRAPH OVERRIDE is still
+    EXACT — ``_core_declared_pipeline``'s ``CORE_KIND_STATE_DECLS.get(kind)`` is
+    case-SENSITIVE and ``_read_override`` matches ``pipelineKey`` byte for byte —
+    so a declared-less move under a non-canonical persisted spelling fails closed
+    with ``no pipeline is configured``. Measured on this head: with the table
+    seeded ``{"goal": GOAL_DECL}``, the ``declared=`` move that stamps
+    ``pipelineStageKey='Goal'`` is followed by a declared-less move under that
+    SAME spelling which raises, while ``'goal'`` applies. The BINDING is accepted
+    either way; what the caller's spelling costs is the lookup that follows it.
 
     ⛔ BOTH SIDES PREFIXED IS A THIRD LEG, not a variant of the loop below. The
     loop's ``":" not in bare`` guard exists to keep a NAMESPACED operand from

@@ -315,11 +315,25 @@ def plan_position(stage_id, *, outcome=None, is_closed=False,
     pipe = _pipeline._pipeline_from_decl(
         PLAN_PIPELINE_KEY, declared if declared is not None else PLAN_PIPELINE_DECL)
     stage = pipe.by_id(stage_id) if stage_id else None
-    # ⛔ The key must be EXACTLY this pipeline's. `None` is not "unjudged" — a
-    # stage id beside a cleared or foreign key is precisely what the writer
-    # refuses as `unresolvable-current-stage` (it resolves the current stage only
-    # when `cur_key == pipeline_key`), so it is unresolvable here too. Only a
-    # caller that did not supply the key at all gets the benefit of the doubt.
+    # ⛔ The key must be THIS pipeline's, by the SAME predicate the writer binds
+    # with. `None` is not "unjudged" — a stage id beside a cleared or foreign key
+    # is precisely what the writer refuses as `unresolvable-current-stage`, so it
+    # is unresolvable here too. Only a caller that did not supply the key at all
+    # gets the benefit of the doubt.
+    #
+    # ⛔ SAME PREDICATE, NOT A BYTE EQUALITY (#15215 review P1). This was
+    # `str.__str__(pipeline_key) != PLAN_PIPELINE_KEY`, and the comment justified
+    # it by "the writer resolves the current stage only when `cur_key ==
+    # pipeline_key`" — which stopped being true when #15213 folded `_same_kind`'s
+    # EQUALITY. `advance_stage` admits `core:Plan` for a `core:plan` row and
+    # stamps the caller's spelling VERBATIM (documented on that route), so the
+    # byte equality then refused the row the writer had just written: measured,
+    # `advance_stage(sdk, 'P3', 'core:Plan', 'scheduled',
+    # declared=PLAN_PIPELINE_DECL)` applied and stamped `pipelineStageKey
+    # ='core:Plan'`, and `record_occurrence` / `settle_plan` both raised "its
+    # stored `pipelineStageKey` ('core:Plan') is not this pipeline's 'core:plan'"
+    # with a repair that told the caller to undo a binding the writer accepted.
+    # A resolver must never be narrower than the writer it guards.
     if pipeline_key is _KEY_UNSPECIFIED:
         bound_elsewhere = False
     elif not isinstance(pipeline_key, str):
@@ -332,7 +346,7 @@ def plan_position(stage_id, *, outcome=None, is_closed=False,
         bound_elsewhere = True
     else:
         bound_elsewhere = (pipeline_key is None
-                           or str.__str__(pipeline_key) != PLAN_PIPELINE_KEY)
+                           or not _pipeline._same_kind(pipeline_key, PLAN_PIPELINE_KEY))
     unresolvable = bool(stage_id) and (stage is None or bound_elsewhere)
     resolved_slot = stage.slot if stage is not None else None
     # ⛔ WHICH input failed, because the repairs differ: an unknown STAGE ID is

@@ -725,6 +725,45 @@ class TestCoreKindBinding:
         finally:
             sdk.close()
 
+    def test_a_persisted_noncanonical_key_costs_the_table_lookup(
+            self, declared_goal):
+        """The BINDING folds; the LOOKUP does not — the other half of the
+        docstring's "the persisted key is the caller's" sentence, pinned so the
+        limitation cannot be read back as a guarantee.
+
+        ``advance_stage`` stamps the caller's ``pipeline_key`` verbatim on the
+        ``declared=`` and graph-override routes, while ``_core_declared_pipeline``
+        reads ``CORE_KIND_STATE_DECLS`` case-SENSITIVELY. So the row is ADMITTED
+        and stamped ``'Goal'``, and the very next declared-less move under that
+        same spelling fails closed with ``no pipeline is configured`` while
+        ``'goal'`` applies. Measured on this head before it was written down; if
+        a future change makes the declared-less move apply, that is a widening
+        and should meet this pin rather than happen silently.
+        """
+        from tortoise.pipeline import advance_stage
+
+        sdk = _fresh_sdk()
+        try:
+            sdk.create_entity("object", "G7", objectKind="goal")
+            stamped = advance_stage(sdk, "G7", "Goal", "achieved",
+                                    declared=GOAL_PIPELINE)
+            assert stamped.applied is True, stamped.reason
+            rows = sdk._get_proj().g.query(
+                "MATCH (o:Object {name:'G7'}) RETURN o.pipelineStageKey"
+            ).result_set
+            assert rows[0][0] == "Goal", "the caller's spelling is what is stored"
+
+            # The table's own spelling reaches the declaration ...
+            sdk.create_entity("object", "G8", objectKind="goal")
+            assert advance_stage(sdk, "G8", "goal", "achieved").applied is True
+
+            # ... and the persisted non-canonical one does not.
+            sdk.create_entity("object", "G10", objectKind="goal")
+            with pytest.raises(ValueError, match="no pipeline is configured"):
+                advance_stage(sdk, "G10", "Goal", "achieved")
+        finally:
+            sdk.close()
+
     def test_a_pack_kind_is_not_bindable_under_a_core_spelling(
             self, shipped_empty_decl_table):
         """The bound's other half, end to end: the alias must not let

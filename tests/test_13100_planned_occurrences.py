@@ -528,6 +528,52 @@ class TestThePlanPipeline:
         with pytest.raises(ValueError, match="already settled"):
             PO.settle_plan(sdk, plan["id"], PO.STAGE_MISSED)
 
+    def test_a_CASEFOLDED_stored_key_binds_the_plan_its_writer_admitted(self, sdk):
+        """⛔ THE RESOLVER FOLDS THE KEY THE WRITER FOLDED (#15215 review P1).
+
+        ``advance_stage`` admits a pipeline key through ``_same_kind``, and since
+        #15213 that predicate folds the EQUALITY as well as the membership — so
+        ``core:Plan`` binds a ``core:plan`` row, and the ``declared=`` route stamps
+        the CALLER's spelling verbatim (documented on that route). This resolver
+        compared the stored key by BYTE equality, so the row the writer had just
+        written was then read as bound to a FOREIGN pipeline:
+
+            advance_stage(sdk,'P3','core:Plan','scheduled',
+                          declared=PLAN_PIPELINE_DECL)      -> applied=True
+            stored pipelineStageKey                          -> 'core:Plan'
+            record_occurrence / settle_plan                  -> ValueError
+                "its stored `pipelineStageKey` ('core:Plan') is not this
+                 pipeline's 'core:plan' … repair the binding first"
+
+        — a refusal whose named repair told the caller to UNDO a binding the
+        writer had accepted. A resolver may never be narrower than the writer it
+        guards, so it now asks the same predicate. The FOREIGN case is pinned
+        beside it, because folding must not have become "anything binds".
+        """
+        import tortoise.pipeline as pipeline_mod
+
+        plan = PO.create_plan(sdk, "stamped by a case-folded advance")
+        # The writer's own admission, asserted rather than assumed: this is the
+        # predicate `advance_stage` uses, and the fold is what makes the two
+        # spellings ONE kind.
+        assert pipeline_mod._same_kind(
+            "core:Plan", PO.PLAN_PIPELINE_KEY) is True
+        # …and this is the value that route persists: the caller's spelling.
+        sdk.update_knowledge(plan["id"], pipelineStageKey="core:Plan")
+
+        pos = _pos(sdk, plan["id"])
+        assert pos["unresolvable"] is False, pos
+        assert pos["unresolvable_cause"] is None, pos
+        # The writer's own pre-checks must not refuse the row it just wrote.
+        PO.settle_plan(sdk, plan["id"], PO.STAGE_MISSED)
+        assert _stage(sdk, plan["id"])["stageId"] == "missed"
+
+        other = PO.create_plan(sdk, "bound to somebody else's pipeline")
+        sdk.update_knowledge(other["id"], pipelineStageKey="venture:deal")
+        foreign = _pos(sdk, other["id"])
+        assert foreign["unresolvable"] is True, foreign
+        assert foreign["unresolvable_cause"] == "key", foreign
+
     def test_an_open_plan_with_a_cleared_key_says_open_and_the_repair_works(
             self, sdk):
         plan = PO.create_plan(sdk, "open then key cleared")
