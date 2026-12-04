@@ -172,20 +172,19 @@ class _Cursor:
 
     def execute(self, sql: str, params=None):
         self._conn.statements.append((sql, params))
-        #: The handle's mode AT THIS STATEMENT, not at the end of `measure()`.
-        #: A transaction-local `set_config` covers the statements that run
-        #: while the handle is non-autocommit, so a tool that flipped the mode
-        #: for the census and restored it before returning would defeat the
-        #: bound and still leave the handle `autocommit is False` afterwards.
-        self._conn.autocommit_seen.append(self._conn.autocommit)
-        #: …and whether the transaction the bound lives in was still open then.
-        self._conn.transaction_ends_before.append(self._conn.transaction_ends)
-        #: …and the bound model, computed BEFORE this statement's own effect so a
-        #: `set_config` never covers itself.
-        self._conn.bounded_seen.append(
-            self._conn.local_bound or self._conn.session_bound)
-        self._conn.local_seen.append(
-            self._conn.local_bound and not self._conn.session_bound)
+        #: The bound model, computed BEFORE this statement's own effect so a
+        #: `set_config` never covers itself. The handle's MODE is part of the
+        #: model rather than a second assertion beside it: a transaction-local
+        #: `set_config` on an AUTOCOMMIT handle is discarded with that
+        #: statement's own implicit transaction, so it covers nothing after it
+        #: (#15196 review cycle 3). Reading the mode HERE — per statement — is
+        #: what makes a tool that flipped it for the census and restored it
+        #: before returning visible: the exit state is clean again, but every
+        #: census read was unbounded, and the read is what is modelled (#15276
+        #: review, F1).
+        covered = self._conn.local_bound and not self._conn.autocommit
+        self._conn.bounded_seen.append(covered or self._conn.session_bound)
+        self._conn.local_seen.append(covered and not self._conn.session_bound)
         self._conn._apply_bound(sql, params)
 
     def fetchone(self):
@@ -221,32 +220,18 @@ class _Conn:
         #: deployment shape the `#15176` P1 finding is about.
         self.scoped_by_table = dict(scoped_by_table or {})
         self.rolled_back = 0
-        #: Every transaction END this handle saw, of EITHER kind (`rollback` or
-        #: `commit`) — the counter the census's bound pin reads per statement.
-        self.transaction_ends = 0
         self.closed = 0
         #: `set_config(..., true)` bounds THIS transaction, so it covers a
         #: statement only while the handle is not autocommit. Nothing in the
-        #: tool may flip it; asserting the property per statement (and not only
-        #: the SQL spelling, nor only the flag at exit) is what makes a
-        #: `conn.autocommit = True` on the measurement path go red instead of
-        #: silently unbounding the twelve unscoped counts before
-        #: `scope_connection()`'s read-back refuses the scoped half (#15196
-        #: review cycle 3).
+        #: tool may flip it, and the BOUND MODEL reads it at every statement
+        #: (`_Cursor.execute`), so a `conn.autocommit = True` on the measurement
+        #: path goes red instead of silently unbounding the twelve unscoped
+        #: counts before `scope_connection()`'s read-back refuses the scoped half
+        #: (#15196 review cycle 3). The mode AT THE READ is what matters — a tool
+        #: that flipped it for the census and restored it before returning leaves
+        #: `autocommit is False` at exit, so the exit-state assertion alone is
+        #: half a pin (#15276 review, F1).
         self.autocommit = False
-        #: One entry per executed statement — see `_Cursor.execute`.
-        self.autocommit_seen: list[bool] = []
-        #: `transaction_ends` AS OF each executed statement — see `_Cursor.execute`.
-        #: Non-autocommit is only half of what `set_config(..., true)` needs: the
-        #: setting dies with its transaction, so a `rollback()` OR a `commit()`
-        #: between the bound and the counts leaves every statement
-        #: non-autocommit and every one of them UNBOUNDED (`record_writer.py:1678-1681`
-        #: states the same rule for the tenant GUC). A pin that read only the mode
-        #: stayed green over both mutants (measured on #15206: moving `measure()`'s
-        #: single tail `rollback()` to just after the `statement_timeout`
-        #: set_config left all 35 tests green, and so did inserting a `commit()`
-        #: there), so the transaction's SURVIVAL is pinned per statement too.
-        self.transaction_ends_before: list[int] = []
         #: ── The BOUND MODEL (#15276 review cycle 2) ──────────────────────────
         #: Six review rounds established that every TEXT-level approximation of
         #: "this scan is bounded" was one spelling away from a hole — an
@@ -261,6 +246,15 @@ class _Conn:
         #:     implicit transaction, so it covers nothing;
         #:   * a session-level `SET`/`set_config(..., false)` DOES cover what
         #:     follows — it is a LEAK on a pooled handle, not a no-op.
+        #: The transaction's SURVIVAL needs no separate counter either: the same
+        #: model carries it — `rollback()`/`commit()` clear `local_bound`
+        #: (`_end_transaction`), so a transaction end between the bound and the
+        #: counts makes every read after it `bounded_seen=False`. A pin that read
+        #: only the mode stayed green over both mutants (measured on #15206:
+        #: moving `measure()`'s single tail `rollback()` to just after the
+        #: `statement_timeout` set_config left all 35 tests green, and so did
+        #: inserting a `commit()` there); `record_writer.py:1678-1681` states the
+        #: same rule for the tenant GUC.
         self.session_bound = False
         self.local_bound = False
         #: Per executed statement (see `_Cursor.execute`): was a timeout COVERING
@@ -306,7 +300,6 @@ class _Conn:
 
     def rollback(self) -> None:
         self.rolled_back += 1
-        self.transaction_ends += 1
         self._end_transaction()
 
     def commit(self) -> None:
@@ -316,7 +309,6 @@ class _Conn:
         #: transaction-local `set_config` exactly as a `rollback()` does — and a
         #: counter that only counted rollbacks could not see it (measured on
         #: #15206: inserting `conn.commit()` there left all 35 tests green).
-        self.transaction_ends += 1
         self._end_transaction()
 
     def close(self) -> None:
@@ -340,8 +332,8 @@ def armed(monkeypatch):
                                raw_rows=holder.get("raw_rows", 0),
                                scoped_by_table=holder.get("scoped_by_table"),
                                bypassing=holder.get("bypassing", False))
-        #: EVERY handle, not only the newest: the Finding 1 pin reads
-        #: `autocommit_seen` per handle, so a census that opened a SECOND handle
+        #: EVERY handle, not only the newest: the bound pin reads each handle's
+        #: OWN statement/model samples, so a census that opened a SECOND handle
         #: and ran its twelve unscoped counts there would have those statements
         #: invisible to an assertion scoped to `holder["conn"]` alone — measured
         #: as a passing mutant (`raw` census on its own `autocommit = True`
@@ -1066,10 +1058,13 @@ def test_each_census_statement_is_bounded(armed):
     # the bounded one) the pin reddens, and reverting the fold to
     # `conns = [armed["conn"]]` turns it green again — the pre-fold pin cannot
     # see the stray handle at all.
-    #: …and the handle is left in a state the pool can reuse. Per-STATEMENT mode is
-    #: the model's job (`local_seen`); THIS is the exit state, which the model does
-    #: not speak to (`_park_connection` normalises on release,
-    #: `record_writer.py:1714-1718`).
+    #: …and the handle is left in a state the pool can reuse. The mode AT EACH
+    #: READ is the model's job — an autocommit handle discards a
+    #: transaction-local `set_config`, so its reads are `bounded_seen=False` and
+    #: the pin above fires; THIS is the exit state, which a tool that flipped the
+    #: mode for the census and restored it before returning satisfies (and which
+    #: the model therefore does not speak to — `_park_connection` normalises on
+    #: release, `record_writer.py:1714-1718`).
     assert all(c.autocommit is False for c in counting), (
         "the measurement must not leave (or put) a counting handle in autocommit mode")
     # ⛔ The transaction the bound lives in must still be OPEN when the counts run.
@@ -1100,6 +1095,60 @@ def test_each_census_statement_is_bounded(armed):
                for _s, params in armed["conn"].statements), (
         "the CLI flag must reach the statement")
     _assert_every_record_read_is_bounded(armed["conns"])
+
+
+def test_a_census_that_flips_the_mode_for_the_counts_is_refused(armed, monkeypatch):
+    """The #15196 review cycle 3 shape: bound installed NON-autocommit, then flipped.
+
+    `measure()` installs `set_config('statement_timeout', %s, true)` on the
+    still-default handle; this mutant then runs the census with
+    `conn.autocommit = True` (no open transaction for the setting to live in, so
+    it bounds nothing) and restores the mode before returning.
+
+    The exit-state assertion cannot see that: `autocommit is False` again by the
+    time `measure()` returns. So the pin has to be the modelled coverage of each
+    READ — which is why the model consults `autocommit` when it samples, not only
+    `_apply_bound` when the bound statement runs.
+
+    ⛔ Non-vacuity, measured while writing this test: with `bounded_seen`
+    computed as `local_bound or session_bound` (the pre-fix model) the flip is
+    invisible — `local_bound` is still True, every census read reports itself
+    covered, and this test's `pytest.raises` fails because NOTHING reddens.
+    """
+    from tortoise import record_writer
+
+    class _FlipAfterBound(_Cursor):
+        """The mutant: flip the mode as soon as the bound is installed."""
+
+        def execute(self, sql: str, params=None):
+            super().execute(sql, params)
+            if _bound_kind(sql, params) == "local":
+                self._conn.autocommit = True
+
+    class _MutantConn(_Conn):
+        def cursor(self):
+            return _FlipAfterBound(self)
+
+        def rollback(self) -> None:
+            #: …and restored before returning, exactly as the mutant does, so the
+            #: exit-state assertion stays green and the per-read model is the
+            #: ONLY thing that can refuse this run.
+            self.autocommit = False
+            super().rollback()
+
+    def _connect(dsn, *, connect_timeout=None):
+        conn = _MutantConn()
+        armed["conn"] = conn
+        armed["conns"].append(conn)
+        return conn
+
+    monkeypatch.setattr(record_writer, "_default_connect", _connect)
+    rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
+    assert armed["conn"].autocommit is False, (
+        "the mutant must leave a clean EXIT state, or this test would be proving "
+        "the exit-state assertion instead of the per-read model")
+    with pytest.raises(AssertionError, match="ran UNBOUNDED"):
+        _assert_every_record_read_is_bounded(armed["conns"])
 
 
 def test_scope_connection_is_the_only_scoper():
