@@ -21,6 +21,7 @@ What these pin, and WHY each one is a falsifier rather than a style check:
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -821,7 +822,7 @@ def test_every_exit_code_is_pinned_as_the_digit_a_shell_consumer_acts_on():
 
 
 def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
-    """`node_identity` is one row per node OF SIX LABELS — never "per node".
+    """`node_identity` is one row per (label, key) FILED, over SIX labels — never "per node".
 
     `node_identity.node_label` is CHECK-restricted to
     `('Point','Event','Subject','Object','Source','Session')`
@@ -858,9 +859,70 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
     # `not guarantee label` failed here while the help does say it, broken across
     # `label`\n`order`). Every phrase check below runs on the unwrapped form.
     flat_help = " ".join(help_text.split())
-    assert "SIX RECORDED LABELS" in flat_help, (
-        "`--graph-resident`'s help must name the six-label scope; an "
-        "all-labels count is a different operand and fires a false warning")
+
+    def _after(text, needle, span=130):
+        """The text FOLLOWING *needle*, lowercased — the claim's own window.
+
+        Assertions on this file's prose are keyed on the window around a TOKEN
+        (a label name, `node_key`), never on a spelled sentence: a pin on an
+        exact phrase false-blocks a later HONEST re-cut of correct prose, which
+        is a worse failure than the rot it was meant to stop (#15208 review
+        round 3, P3 — this file's pins were strictest on the wording carrying
+        least meaning). A token is stable because it is the thing the reader
+        acts on.
+        """
+        i = text.lower().index(needle.lower())
+        return text[i:i + span].lower()
+
+    # ⛔ POLARITY, not mere presence. `":Document" in help` and `"Source" in
+    # help` are BOTH satisfied by a sentence asserting the negation (`Source` is
+    # in the six-label list on its own), which is how an earlier cut of this
+    # test passed while the falsified claim sat in the text — measured in a
+    # scratch copy: flipping the clause to "a `:Document` gets NO identity row"
+    # left 30 passed. The discriminating phrase is therefore pinned WITH a
+    # look-behind for the negation that would invert it — a bare "any negative
+    # token in the window" guard false-blocks TRUE prose, because the very next
+    # clause says a `MATCH (n:Document)` count does not [count it] (measured:
+    # that guard red on the help as written).
+    _NEG_BEFORE_SOURCE = re.compile(r"\b(?:not|never|no)\b")
+
+    def _asserts_projected_as_source(text, what):
+        """`:Document` is COUNTED, under `Source` — asserted with its polarity.
+
+        The claim is directional: the record files this node, so a reader must
+        NOT exclude it. Presence alone cannot tell the two apart (`Source` is in
+        the six-label list either way), so the test reads the text BEFORE the
+        word `source` in the `:Document` window and refuses a negation there:
+        "is NOT projected as a `Source`" / "does NOT get one, under `Source`"
+        red, while the true sentences' trailing negations ("…counts it and a
+        `MATCH (n:Document)` count does not") fall AFTER the word and are
+        correctly ignored — a token scan over the whole window false-blocks
+        that true prose (measured).
+        """
+        window = _after(text, ":Document")
+        assert "source" in window, (
+            f"{what} must say a `:Document` lands under `Source`, which is why "
+            f"the record counts it: {window!r}")
+        before = window.split("source", 1)[0]
+        assert not _NEG_BEFORE_SOURCE.search(before), (
+            f"{what} NEGATES the `:Document` projection before naming `Source`, "
+            f"so it says the opposite of what the record does: {before!r}")
+
+    # The six-label scope: the labels themselves are the claim; "six" is the
+    # number a reader checks. Both survive any honest rewording.
+    assert "six" in flat_help.lower(), (
+        "`--graph-resident`'s help must scope the operand to the SIX recorded "
+        "labels; an all-labels count is a different operand and fires a false "
+        "warning", help_text)
+    # ⛔ THE AXIS IS `node_identity`'s ROWS, not nodes — pinned as a token because
+    # the round-3 P1 was exactly this: the help led with "how many nodes the
+    # GRAPH holds" and then said the operand is a per-(label, key) row count
+    # four lines later, so the one concrete rule it gave a reader was the
+    # under-count rule the same paragraph removes.
+    assert "identity rows" in flat_help.lower(), (
+        "`--graph-resident` must state the operand on the RECORD's axis (identity "
+        "rows); calling it a count of nodes re-introduces the under-count rule "
+        "that hides a shortfall (#15208 review round 3, P1)", help_text)
     for label in labels:
         assert label in flat_help, (label, help_text)
     # ⛔ AND THE OPERAND IS NOT "nodes carrying one of those labels" — the axis
@@ -874,15 +936,23 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
     assert "node_key" in flat_help, (
         "the help must state the (label, key) keying that makes the operand a "
         "per-(label,key) count rather than a node count", help_text)
-    assert ":Tag" in flat_help and "NONE" in flat_help, (
-        "the help must name a label that contributes no identity row", help_text)
-    assert ":Document" in flat_help and "Source" in flat_help, (
-        "the help must say a `:Document` DOES get a row, under `Source`; the "
-        "earlier cut claimed the opposite and the record's own projection "
-        "contradicts it", help_text)
-    assert "labels(n)[0]" in flat_help and "not guarantee label order" in flat_help, (
+    _asserts_projected_as_source(flat_help, "the help")
+    # The `:Tag` claim is read only up to the NEXT claim (`:Document`), not
+    # across the whole window: a window-wide token scan is satisfied by a `not`
+    # belonging to a later sentence (measured — "…handles separately. a
+    # `:Document` does… do not derive…" passed as if it said `:Tag` contributes
+    # none).
+    _tag_win = _after(flat_help, ":Tag").split(":document")[0]
+    assert any(tok in _tag_win for tok in
+               ("none", "no row", "no identity", "not", "never", "zero")), (
+        "the help must say a `:Tag` contributes NO identity row (there is no "
+        "`tag` table in NODE_TABLES)", help_text)
+    # `labels(n)[0]` is a CODE token an operator would type, so it is pinned
+    # literally; the caution beside it is pinned by keyword, not by sentence.
+    assert "labels(n)[0]" in flat_help, (
         "the help must warn that a first-label keyed operand is not this "
         "operand, or the operator will build the wrong figure", help_text)
+    assert "order" in _after(flat_help, "labels(n)[0]")
 
     rendered = rtc._render({
         "verdict": rtc.VERDICT_PRESENT, "org_id": ORG, "graph_id": GRAPH,
@@ -896,11 +966,12 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
         assert label in rendered, (
             "the warning must name the axis it compared on, or the operator "
             f"cannot tell a short record from a mis-supplied operand: {label}")
-    # ⛔ The warning may not repeat the falsified claim. `:Document` DOES get an
-    # identity row (under `Source`), so a message saying it has none sends an
-    # operator arming an eviction to exclude nodes the record counts.
-    assert ":Document" in rendered and "Source" in rendered, (
-        "the warning must say a `:Document` IS counted, under `Source`", rendered)
+    # ⛔ The warning may not repeat the falsified claim — and the pin is
+    # POLARITY-SENSITIVE for the same reason as the help's: `":Document" in
+    # rendered` and `"Source" in rendered` are both satisfied by a rendering
+    # that says the opposite (measured: flipping it to "does NOT get one" left
+    # 30 passed).
+    _asserts_projected_as_source(rendered, "the warning")
     assert "node_key" in rendered, (
         "the warning must name the (label, key) keying that makes this a row "
         "count, not a node count", rendered)

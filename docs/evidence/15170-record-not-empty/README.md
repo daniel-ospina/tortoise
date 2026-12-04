@@ -304,8 +304,11 @@ So the two conclusions do not move:
   (`supabase/migrations/20261012000001_record_event_stream.sql:55`) and a graph also holds labels that
   get NO identity row — `:Tag` has no `tag` table in `NODE_TABLES`, so "the record holds no
   `(Tag, key)` identity" (`tortoise/record_projection.py:5578-5581`, again at `:5755`). A
-  `MATCH (n:Point)` operand makes the warning **inert** (six labels' worth can never fall below one
-  label's count) and an all-labels `MATCH (n)` makes it **false** (it fires on a complete record); both
+  `MATCH (n:Point)` operand grades Point rows only: over a COMPLETE record the warning can
+  never fire on it (six labels' worth of rows never fall below a Point count), and over a
+  short record it fires only if the missing rows take the total below that count — weaker
+  than it looks, in the direction that hides a shortfall; an all-labels `MATCH (n)` operand
+  makes it **false** (it fires on a complete record); both
   were measured against `_render` by the post-merge review, and this is an eviction precondition. Its
   **absence is not proof of completeness**: it fires only on a shortfall in that one reading, and
   nothing here reconciles edges, payloads or per-label populations (#15176 review P2).
@@ -339,15 +342,17 @@ migrations deliberately do not do.
 # (`tortoise/event_record.py:38`), so a label-agnostic `MATCH (n)` over-counts instead.
 # ⛔ AND THERE IS NO EXACT CYPHER FOR IT, which is why none is prescribed. `node_identity`
 # is keyed `(org_id, graph_id, node_label, node_key)`, so it holds one row per (label, key)
-# the PROJECTION FILED: a `:Tag` node has NO row (no `tag` table in `NODE_TABLES`), a
-# `:Document` DOES have one — under `Source` (`record_projection.py:1821-1826`) — and a
-# node carrying two of the six contributes TWO rows (`(n:Point:Object)` is a real shape,
-# `tests/test_sdk.py:504-507`). So neither `labels(n)[0] IN (…)` nor a per-label SUM is
+# the PROJECTION FILED, under that write's single label: a `:Tag` node has NO row (no
+# `tag` table in `NODE_TABLES`), a `:Document` DOES have one — under `Source`
+# (`record_projection.py:1821-1826`). So neither `labels(n)[0] IN (…)` nor a per-label SUM is
 # the same operand: the first silently drops a bare `:Document` node the record counts,
 # and label ORDER is not guaranteed by the engine (this repo removed a position-keyed
-# rule for that reason — `hosted_api.py:16405-16419`, #14593); the second double-counts
-# multi-label nodes and `cache_eviction.py:956-980` names `sum(resident_counts().values())`
-# as the mistake to avoid. Take the figure from the projection's own rule if you have it;
+# rule for that reason — `hosted_api.py:16405-16419`, #14593); the second counts a
+# multi-label node once per predicate, and the one stored shape that carries two of the
+# six — `(n:Point:Object)` — arrives by RAW Cypher (`tests/test_sdk.py:512-520`:
+# `update_point` never adds a label), so no journal record files its second label and the
+# record holds ONE row for it, not two. `cache_eviction.py:956-980` names
+# `sum(resident_counts().values())` as the mistake to avoid.
 # otherwise treat `--graph-resident` as a FLOOR, which is what the warning calls it.
 # ⛔ `<graph>` there is a STAND-IN for the graph's name, not shell syntax: inside
 # `$( )` a `<` is a REDIRECT, so a pasted `$(<…>)` fails with "no such file" rather

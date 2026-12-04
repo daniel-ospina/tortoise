@@ -209,26 +209,34 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="the tenant graph_id (`public.graphs.id`, `g_<hex>`)")
     p.add_argument("--graph-resident", type=_non_negative_int, default=None,
                    metavar="N",
-                   help="how many nodes the GRAPH holds for this tenant, "
-                        "counted over the SIX RECORDED LABELS ONLY "
-                        "(Point, Event, Subject, Object, Source, Session). "
-                        "Supplying it turns the count into a verdict "
-                        "(`RECORD-GAP` when the graph has rows and the record "
-                        "has none); omitting it leaves an empty record "
-                        "UNJUDGED rather than calling it healthy. "
-                        "⛔ THE OPERAND IS NOT SIMPLY 'NODES WITH ONE OF THOSE "
-                        "LABELS': `node_identity` is keyed `(org_id, "
-                        "graph_id, node_label, node_key)`, so it holds one row "
-                        "per (label, key) the PROJECTION filed — a node can "
-                        "contribute more than one, `:Tag` contributes NONE (no "
-                        "`tag` table in `NODE_TABLES`), and a `:Document` DOES "
-                        "(it is projected as a `Source` row). Do not derive it "
-                        "from `labels(n)[0]`: the engine does not guarantee "
-                        "label order, and this repo removed a position-keyed "
-                        "rule for that reason (`hosted_api.py:16405-16419`, "
-                        "#14593). Treat it as a FLOOR: the comparison warns on "
-                        "a clear shortfall, it does not reconcile the two "
-                        "stores.")
+                   help="how many identity rows the GRAPH's nodes would file for "
+                        "this tenant — the SAME axis the record is counted on "
+                        "(`node_identity`, whose `node_label` is CHECK-limited "
+                        "to the six recorded labels: Point, Event, Subject, "
+                        "Object, Source, Session). ⛔ A COUNT OF NODES IS NOT "
+                        "THAT NUMBER, and the difference runs in the direction "
+                        "that hides a shortfall: a six-label node count misses "
+                        "the nodes the record DOES file under one of the six "
+                        "without carrying the label (a bare `:Document` is "
+                        "projected as a `Source`, so the record counts it and a "
+                        "`MATCH (n:Document)` count does not), and every such "
+                        "omission makes the count SMALLER, so `rows < resident` "
+                        "falls silent. That is why the comparison is a FLOOR "
+                        "and not a reconciliation. Supplying it turns the count "
+                        "into a verdict (`RECORD-GAP` when the graph has rows "
+                        "and the record has none); omitting it leaves an empty "
+                        "record UNJUDGED rather than calling it healthy. ⛔ Two "
+                        "counting rules are NOT to be mixed: `node_identity` is "
+                        "keyed `(org_id, graph_id, node_label, node_key)` and "
+                        "holds ONE row per (label, key) the PROJECTION filed, "
+                        "under that write's SINGLE label — so `:Tag` contributes "
+                        "NO row (there is no `tag` table in `NODE_TABLES`) while "
+                        "a `:Document` DOES, under `Source`. Do not derive the "
+                        "figure from `labels(n)[0]`: the engine does not "
+                        "guarantee label order, and this repo removed a "
+                        "position-keyed rule on exactly that ground "
+                        "(`hosted_api.py:16405-16419`, #14593).")
+
     p.add_argument("--json", action="store_true",
                    help="one JSON object on stdout (for a scheduled runner)")
     p.add_argument("--connect-timeout", type=int, default=None,
@@ -297,13 +305,20 @@ def identity_labels() -> tuple[str, ...]:
     so "the record holds no `(Tag, key)` identity"
     (`tortoise/record_projection.py:5578-5581`, again at `:5755`).
 
-    So `node_identity` is one row per (label, key) the PROJECTION FILED for a
-    node carrying one of these six, and nothing here may call it "one row per
-    node": under a `:Point`-only operand (this file's own README recipe before
-    the post-merge review) `node_identity` can never fall below it, so the warning
-    could not fire; under an all-labels operand (what `--graph-resident`'s help
-    said) it fired on a complete record. Both directions are wrong, and an
-    eviction gate reads this line.
+    So `node_identity` is one row per (label, key) the PROJECTION FILED, under
+    that write's SINGLE label, for a node carrying one of these six — and
+    nothing here may call it "one row per node", because the graph-side figure
+    is a FLOOR. The two directions that make a wrong operand dangerous:
+
+    * a `:Point`-only operand (this file's own README recipe before the
+      post-merge review) grades only Point rows. Over a COMPLETE record the
+      warning can never fire on it — six labels' worth of rows never fall below
+      a Point-only count — which is the inert direction; over a short record it
+      fires, but only when the missing rows happen to take the total below the
+      Point count. Both readings are therefore weaker than they look.
+    * an all-labels operand (what `--graph-resident`'s help said) includes
+      labels that file no identity row at all and can exceed the record on a
+      complete one.
 
     ⛔ AND THE SIX LABELS DO NOT PARTITION THE NODE SET EITHER, which is why the
     help prescribes no Cypher: a `:Document` is projected as a `Source` row and
@@ -312,9 +327,13 @@ def identity_labels() -> tuple[str, ...]:
     first-label-keyed count silently excludes a node the record counts. Label
     ORDER is not guaranteed by the engine (the Cypher manual says so, and this
     repo removed a position-keyed rule for that reason,
-    `hosted_api.py:16405-16419`, #14593), and a node carrying two of the six
-    contributes TWO rows. So the resident operand is a FLOOR, derived by the
-    projection's own rule at best — never an equality.
+    `hosted_api.py:16405-16419`, #14593). Nor does a per-label SUM reproduce it:
+    it counts a multi-label node once per predicate, and the one stored shape
+    that carries two of the six — `(n:Point:Object)` — arrives by RAW Cypher
+    (`tests/test_sdk.py:512-520`: `update_point` never adds a label), so no
+    journal record files the second label and the record holds ONE row for it.
+    So the resident operand is a FLOOR, derived by the projection's own rule at
+    best — never an equality.
 
     Derived from `NODE_TABLES` rather than re-spelled for the same reason
     `_data_tables()` is: one declaration of which table materialises which
@@ -580,19 +599,22 @@ def _render(result: dict[str, Any], graph_resident: int | None = None) -> str:
             f"RECORD-PRESENT, which is why this record reads {result['verdict']}.")
     if (resident is not None and nodes is not None
             and result["verdict"] == VERDICT_PRESENT and nodes < resident):
-        # PRESENT is a FLOOR, and this is the ONE reading dimensionally
-        # comparable to `--graph-resident` over the same six labels:
-        # `node_identity` holds exactly one row per node OF THOSE SIX. Comparing
-        # the SUM of eight data tables against a node count (an earlier version)
-        # could not fire until the record was below roughly half the graph — an
-        # inert warning in the dangerous direction, on an eviction gate (#15176
-        # review P2).
+        # PRESENT is a FLOOR, and `node_identity` is the ONE reading on the
+        # same axis as `--graph-resident`: one row per (label, key) the
+        # projection FILED, under that write's single label. Comparing the SUM
+        # of eight data tables against a node count (an earlier version) could
+        # not fire until the record was below roughly half the graph — an inert
+        # warning in the dangerous direction, on an eviction gate (#15176 review
+        # P2). The operand is still a FLOOR, not an equality, and the message
+        # says so: a six-label node count omits rows the record files (a bare
+        # `:Document` lands under `Source`) and an all-labels one exceeds it.
         # ⛔ AND THE AXIS IS NAMED IN THE MESSAGE, not only in this comment: the
         # warning is read by whoever is about to arm an eviction, and the operand
         # it fires against is caller-supplied. A message that says "the graph's
-        # resident nodes" over a six-label count invited a `:Point`-only or
-        # all-labels operand, one of which makes the warning inert and the other
-        # false (#15170 post-merge review, P1).
+        # resident nodes" over a six-label count invited a `:Point`-only operand
+        # (which grades one label's rows and so falls silent over a real
+        # shortfall) or an all-labels one (which fires on a complete record)
+        # (#15170 post-merge review, P1).
         labels = identity_labels()
         lines.append(
             f"  ⚠️ node rows ({nodes}) < resident nodes of the six recorded "

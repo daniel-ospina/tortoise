@@ -141,8 +141,12 @@ count": an all-labels count over-states this reading, because the record's ident
 for those six (`:Tag` has none at all — `record_projection.py:5578-5581`). ⛔ And not a
 tidy per-label sum either, nor `labels(n)[0]`: `node_identity` is keyed
 `(org_id, graph_id, node_label, node_key)`, so its rows are one per (label, key) the PROJECTION
-filed — a `:Document` gets one under `Source` (`record_projection.py:1821-1826`), a node carrying two
-of the six gets two, and label ORDER is not guaranteed by the engine (`hosted_api.py:16405-16419`).
+filed, under that write's single label — a `:Document` gets one under `Source`
+(`record_projection.py:1821-1826`), and label ORDER is not guaranteed by the engine
+(`hosted_api.py:16405-16419`). A per-label SUM is not this figure either: it counts a
+multi-label node once per predicate, and the one stored shape carrying two of the six
+(`(n:Point:Object)`) arrives by raw Cypher, so no record files its second label and the
+record holds ONE row for it.
 So the flag is a **FLOOR** operand, which is exactly what the warning calls it. Without it the same
 empty record is
 `EMPTY-SCOPE-UNJUDGED` (exit 5) — a count is a fact about one store; emptiness is a fact about two.
