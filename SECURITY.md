@@ -26,7 +26,7 @@ concept is ideal but a precise description is enough to start.
 
 ## What is in scope
 
-- The hosted API and dashboard (`app.premiselabs.co`, the `tortoise_hosted_api` service)
+- The hosted API and dashboard (`app.premiselabs.co`, `tortoise/hosted_api.py`)
 - The MCP server and its transports (`tortoise/mcp_server.py`, `tortoise/mcp_auth.py`)
 - The Python SDK surface (`TortoiseSDK`) and the shipped `tortoise` package
 - The self-host images (`Dockerfile.hosted`, `Dockerfile.selfhost`) and the compose topology

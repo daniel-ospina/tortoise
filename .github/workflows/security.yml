@@ -50,8 +50,9 @@
 # ⛔ THE GATE'S OWN DEPENDENCIES ARE PINNED:
 #   the gitleaks release is pinned to an exact version AND its tarball checked against the
 #   published sha256 (a security gate that runs `latest` is a supply-chain hole in the
-#   gate itself), and dependency-review is pinned to a major tag like the rest of this
-#   repo's actions.
+#   gate itself), and dependency-review is pinned to an exact version (`v5.0.1`) for a
+#   second reason: this action publishes NO major tag, so the repo's usual `@vN` style
+#   cannot be followed for it — see the comment on its `uses:` line below.
 
 # ⛔ THE FALSE-PASS GUARD IS PINNED BY A TEST, NOT BY THIS COMMENT: the empty-range refusal
 #   (asked of `git rev-list --count`, never of gitleaks' fragment count) and the endpoint
@@ -157,6 +158,27 @@ jobs:
             ends="${SHA}"
             revision_range=0
           fi
+          # ⛔ A FORCE-PUSH MAKES `before` UNREACHABLE, and that is not an error (#15287 review).
+          # `actions/checkout` with `fetch-depth: 0` fetches `+refs/heads/*` and tags — NOT
+          # orphaned objects — so after a force-push `github.event.before` is absent from the
+          # clone. Refusing there would RED `main` for a legitimate force-push, with a message
+          # that reads like the gate working. Ask for the object explicitly, and if it still will
+          # not resolve, DEGRADE to the tip form: the pushed commit itself is always present, and
+          # scanning it is the honest answer to "does this push introduce a secret". Only a
+          # pull_request base that is missing stays a refusal — there the base is fixed by the
+          # event and a silent downgrade would change what was asked for.
+          if [ "$revision_range" = 1 ] && [ "$EVENT_NAME" = "push" ] && [ -n "${PUSH_BEFORE:-}" ]; then
+            if ! git rev-parse --verify --quiet "${PUSH_BEFORE}^{commit}" >/dev/null; then
+              git fetch --quiet --no-tags origin "${PUSH_BEFORE}" 2>/dev/null || true
+            fi
+            if ! git rev-parse --verify --quiet "${PUSH_BEFORE}^{commit}" >/dev/null; then
+              echo "::warning::before=${PUSH_BEFORE} is unreachable from this clone (force-push?) — scanning the pushed commit only"
+              range="-1 ${SHA}"
+              ends="${SHA}"
+              revision_range=0
+            fi
+          fi
+
           for rev in $ends; do
             if ! git rev-parse --verify --quiet "${rev}^{commit}" >/dev/null; then
               echo "::error::gitleaks range endpoint ${rev} is not in this clone — refusing to report a scan that saw nothing"

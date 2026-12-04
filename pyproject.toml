@@ -356,7 +356,7 @@ extend-exclude = ["archive"]
 # ── security rules (#15251) — IDS, NOT THE `S` CATEGORY ────────────────────────────
 # `select = [..., "S"]` was measured and REJECTED. SCOPES ARE STATED HERE because two
 # different numbers were mixed in an earlier draft: the `S` CATEGORY tree-wide raises
-# **183,113** findings (178,570 of them `S101` assert), and the PRODUCT alone (`tortoise/`)
+# **183,145** findings (178,599 of them `S101` assert), and the PRODUCT alone (`tortoise/`)
 # raises **511**: S110 157, S101 129, S310 59, S608 52, S105 27, S112 26, S603 21, S607 17,
 # S324 8, S311 6, S104 5, S108 3, S103 1. Enabling it would mean ~500 `# noqa` directives in
 # product code or a blanket `S` ignore for `tests/**` — and the second one is refused by
@@ -367,7 +367,7 @@ extend-exclude = ["archive"]
 # (b) names a failure that would be severe if it appeared. Zero today is the point: each id
 # below is a REGRESSION GUARD, not a backlog. A rule with existing findings is deliberately
 # absent — S101, S103, S104, S105, S108, S110, S112, S307, S310, S311, S324, S603, S607,
-# S608 (product-scoped counts above), plus S306 (mktemp, 2 product), S314 (XML — 13
+# S608 (product-scoped counts above), plus S306 (mktemp — 2 tree-wide, 0 in `tortoise/`), S314 (XML — 13
 # tree-wide, 0 in `tortoise/`) and S506 (yaml.load — 11 tree-wide, 0 in `tortoise/`), which
 # only fire on dev tooling that parses our own CI artifacts. Those are triaged by CodeQL
 # default setup instead, which does dataflow rather than pattern matching.

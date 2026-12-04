@@ -277,6 +277,19 @@ _SCAN_CASES = [
         dict(fails=False, output=(), gitleaks_ran=True, range_="tip"),
         id="first-push-scans-tip-commit",
     ),
+    # ⛔ A FORCE-PUSH TO `main` (#15287 review F3). After a force-push, `github.event.before` is
+    # reachable from no ref, and `actions/checkout` with `fetch-depth: 0` fetches refs and tags
+    # but NOT orphaned objects — so `before` is absent from the clone. Treating that as the
+    # unresolvable-endpoint refusal would RED `main` for a legitimate force-push, with a message
+    # that reads like the gate doing its job. The step asks for the object, and when it still will
+    # not resolve it DEGRADES to the tip form (the pushed commit is always present).
+    # Mutation pinned: remove the `push`-only degradation above the endpoint loop and this case
+    # exits 1 on "is not in this clone".
+    pytest.param(
+        dict(event="push", before="1" * 40, stub_output="1 commits scanned.\n"),
+        dict(fails=False, output=("is unreachable",), gitleaks_ran=True, range_="tip"),
+        id="force-pushed-before-degrades-to-tip",
+    ),
 ]
 
 
