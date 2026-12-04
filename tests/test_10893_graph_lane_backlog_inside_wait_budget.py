@@ -189,7 +189,7 @@ def test_graph_backlog_admits_a_burst_of_one_submission_per_worker():
     # backlog`` = 24 IN FLIGHT (16 when the arrivals are strictly simultaneous,
     # because no worker has taken a slot yet), and the excess is refused whatever
     # it would have cost. Which bursts REACH 24 in flight depends on arrival
-    # density AND service time — >= 1 ms apart at 0.7-1.5 s service refuse 16 of
+    # density AND service time — 1-10 ms apart at 0.7-1.5 s service refuse 16 of
     # 40, at 0.2-0.3 s with 10 ms spacing refuse 8, and at 0.1 s with 10 ms
     # spacing the queue drains between arrivals so all 40 are admitted — while
     # the pre-#10893 depth admitted all 40 in EVERY arm with a worst wait of

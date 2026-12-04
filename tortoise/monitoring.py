@@ -4626,10 +4626,14 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: admitted in every arm below, worst admitted wait 0.5 / 3.5 / 7.5 s at 0.1 /
 #: 0.7 / 1.5 s service — every one inside the 10 s budget. Post-change: strictly
 #: simultaneous arrivals admit 16 and refuse 24 (no worker has taken a slot yet);
-#: >= 1 ms apart at 0.7-1.5 s service admit 24 and refuse 16; at 0.2-0.3 s with
-#: 10 ms spacing admit 32 and refuse 8; and at 0.1 s with 10 ms spacing the queue
-#: drains between arrivals and all 40 are admitted. So the population this
-#: regresses is "any burst that holds more than 24 submissions in flight" — which
+#: **1-10 ms** apart at 0.7-1.5 s service admit 24 and refuse 16 (the bound is
+#: the SATURATION window: at 0.7 s service the drain rate is ~11.4/s, so a gap
+#: wide enough to let the queue drain between arrivals admits everything —
+#: measured 20 ms -> 28/12, 40 ms -> 36/4, 50 ms -> 40/0 — and 1.5 s tolerates a
+#: wider gap still); at 0.2-0.3 s with 10 ms spacing admit 32 and refuse 8; and
+#: at 0.1 s with 10 ms spacing the queue drains between arrivals and all 40 are
+#: admitted. So the population this regresses is "any burst whose concurrency
+#: WOULD exceed 24 submissions in flight" — which
 #: includes the 1.5 s arm (the upper end of the at-rest windows this lane quotes,
 #: 1.28-1.57 s) but not a burst cheap AND sparse enough to drain between
 #: arrivals. That is why the post-deploy re-measure has to cover BOTH arms —
