@@ -427,7 +427,8 @@ version: 1
 # exactly those two keys and that this PR's pool delta was empty in both directions — the reverse of
 # the measured reading — and it credited the pool's `core` rows to this lane, which `#15125` had
 # already taken. ⛔ `#15125`'s three `core` registrations and `#10893`'s two are `main`'s at THIS
-# head (stated once, above), and none of them carries a `durations` row either.
+# head (stated once, above): the `#15097`/`#11927` pair each carry a flat 2.0 `durations` row on
+# BOTH sides, so no key moves, and `test_14984_certified_census.py` and `#10893`'s file carry no row at all.
 # `tests/test_11609_p12_query_destination.py` and
 # fold's reading; `#15125`'s three `core` registrations and `#10893`'s two are `main`'s at THIS head
 # (stated once, above). ⛔ DO NOT READ THAT AS "no weight came with them": two of those five DO carry
@@ -662,6 +663,7 @@ version: 1
 # `surfaces` are `main`'s plus the ONE `core` row above, measured: the only per-surface
 # difference against `origin/main` is
 # `core` -> `test_15170_record_tenant_count.py`) — and `main`'s `#14858` triple
+# `surfaces` are `main`'s PLUS this lane's ONE added `core` registration, measured) — and `main`'s `#14858` triple
 # is on BOTH sides, so it is not this delta. So the blanket word is the defect, and the per-key
 # reading is the durable form, because it is what settles which of the two a given head is — re-done
 # per head with a per-key parse of the two manifests, never remembered (#14587 review cycle 10, P2:
@@ -676,6 +678,11 @@ version: 1
 # key for key and value for value. ⛔ An earlier cut of this sentence said `surfaces` was `main`'s
 # "row for row", which this head's own registration falsified — the blanket word is the defect
 # every time, which is why the per-key reading is the form kept).
+# found it false again, and this head finds it FALSE for a THIRD reason — `surfaces` gains this
+# lane's ONE `core` registration, which is exactly why the blanket sentence above is corrected in
+# place rather than re-read as true. What IS true per key is narrower and is the durable form:
+# `surfaces` is `main`'s plus that ONE row, and `durations` is `main`'s key for key — zero keys
+# added, removed or re-valued in either direction).
 # ⛔ NO POOL SIZE AND NO ROW COUNT IS STATED HERE as a claim about
 # this head, on purpose: written as figures they owe a re-measurement to whoever next moves one and
 # nothing grades them, which is exactly the rot this block's own doctrine names. ⛔ THE DELTA IS A
