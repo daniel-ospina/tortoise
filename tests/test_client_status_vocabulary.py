@@ -301,7 +301,9 @@ def test_the_artifacts_no_longer_call_the_driver_a_one_word_failure_reporter():
     ANY failure to answer" became false — the sentence points the next reader at a
     driver that no longer exists. The dependency line went the same way: it named
     `BearerAuth`, which CAPTURES the string, while the client now supplies a
-    per-request `httpx.Auth` provider (the whole of #10605).
+    per-request auth provider (the whole of #10605) — a plain CALLABLE since
+    #15310, because the transport library is chosen by the `fastmcp` pin and the
+    two HTTPX generations' `Auth` bases are distinct classes.
 
     The conclusion those sentences support — `tortoise_unavailable` stays OUT of
     `LEGACY_WORDS`, because its term needs the configuration fact — is still
@@ -324,7 +326,8 @@ def test_the_artifacts_no_longer_call_the_driver_a_one_word_failure_reporter():
     assert "Client + BearerAuth" not in split, (
         "docs/client-server-split.md still says the MCP client uses `BearerAuth`, "
         "which CAPTURES the credential at construction — the #10605 defect. It "
-        "supplies a per-request `httpx.Auth` provider (§8a)")
+        "supplies a per-request auth provider (§8a) — a plain CALLABLE, not an "
+        "`httpx.Auth` subclass, since #15310")
 
     # `.env.example` is the ENV CONTRACT (`tests/test_9078_record_written_by_
     # production_path.py` says so in as many words), and it was the fourth home of
