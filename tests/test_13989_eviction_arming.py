@@ -1073,9 +1073,16 @@ def test_the_eviction_count_is_the_EXECUTORS_and_the_probe_ceiling_is_published(
     finally:
         graph_storage.measure_projection_storage = graph_storage_orig
     evidence = out["evidence"]
-    assert evidence["evicted_by_this_run"] == out["report"]["removed"], (
-        "the eviction figure must be the executor's own count, not the bounded "
-        f"probe's: {evidence} vs removed={out['report']['removed']}")
+    assert evidence["evicted_main_pass"] == out["report"]["removed"], evidence
+    # ⛔ THE NON-VACUITY ARM DELETES TOO (review round 17, P3): it runs a second
+    # `make_room(dry_run=False)`, so `report.removed` alone understates the run by
+    # that arm's count. The published total is the sum, and both addends are
+    # published, so the arithmetic is checkable rather than asserted.
+    assert evidence["evicted_by_this_run"] == (
+        evidence["evicted_main_pass"] + (out["non_vacuity"].get("removed") or 0)), (
+        "the eviction figure must be the run's own deletions, both passes: "
+        f"{evidence} vs non_vacuity.removed={out['non_vacuity'].get('removed')}")
+    assert evidence["evicted_by_this_run"] >= evidence["evicted_main_pass"], evidence
     assert evidence["evicted_probe_limit"] == tool._EVICTED_PROBE_LIMIT, evidence
 
 
