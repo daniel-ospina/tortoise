@@ -1587,7 +1587,14 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
         # C2 (#2111): accept tk_ scoped keys too. Lazy import preserves the
         # module's documented "imports ONLY tortoise.sdk + starlette"
         # contract (auth.py triggers pepper env checks at module import).
-        from tortoise.auth import API_KEY_PREFIXES
+        # #10893: ``last_used_due`` rides THIS import for the same reason — a
+        # module-level ``from tortoise.auth import ...`` here would make the
+        # pepper env check an import-time failure of the MCP process.
+        from tortoise.auth import (
+            API_KEY_PREFIXES,
+            last_used_due,
+            release_last_used,
+        )
         if not (token.startswith(API_KEY_PREFIXES) or token.startswith("oat_")):
             if not token:
                 return _jsonrpc_error(
@@ -1721,15 +1728,38 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
             # best-effort write; telemetry must NEVER gate auth, so a write
             # failure is swallowed. OAuth tokens have no api_keys row
             # (key_id None) → no write.
+            # #10893: COALESCED per key (``auth.last_used_due``). ⚠️ WHAT THIS
+            # DOES *NOT* CLAIM: this block sits inside the CACHE-MISS branch, so
+            # it already ran at most once per 60 s per token rather than on
+            # every tool call ON THE WARM PATH (a suspended org and a
+            # population above the cache's max both resolve cold every time, and
+            # there the pre-#10893 code did bump per request) — the gate is
+            # belt-and-braces against the REST lane's window, not the removal of
+            # a per-call cost on the cold path. What REMAINS is the same-key
+            # PATCH on the loop the first time each window opens.
+            # ⛔ THE REAL PER-WINDOW LOOP BLOCK ON THIS BRANCH IS STILL THERE:
+            # ``resolve_api_key`` above is UN-threaded (3+ sequential PostgREST
+            # round trips on the event loop — ``api_keys``, the orgs row, the
+            # ``graphs`` row, plus a lineage read per ancestor; ``monitoring``'s
+            # seam docstring counts up to 8; its OAuth twin is ``to_thread``'d
+            # for exactly this reason). Left untouched here — a separate defect,
+            # not a claim of this change.
             try:
                 _key_id = org.get("key_id")
-                if _key_id:
+                if _key_id and last_used_due(_key_id):
                     from datetime import UTC, datetime
                     if is_supabase_enabled():
                         from tortoise.supabase_control import (  # noqa: I001
                             get_control_plane, update_last_used,
                         )
-                        update_last_used(get_control_plane(), _key_id)
+                        # ⛔ THE HELPER SWALLOWS its own transport failure
+                        # and returns False — without reading it, a degraded
+                        # control plane never raises, so the release below
+                        # never fires and the window stays armed for a full
+                        # window with nothing written (#10893 review cycle 3).
+                        if update_last_used(get_control_plane(),
+                                            _key_id) is False:
+                            release_last_used(_key_id)
                     else:
                         _sdk = await self._get_registry_sdk()
                         _sdk._get_registry().query(
@@ -1738,7 +1768,10 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
                                     "now": datetime.now(UTC).isoformat()},
                         )
             except Exception:
-                pass  # telemetry — auth already succeeded
+                # telemetry — auth already succeeded. #10893: release the
+                # coalescing window so the next resolution retries immediately
+                # instead of sitting out a window in which nothing was written.
+                release_last_used(_key_id)
             # #308 (R5): durable suspension check — the sole rejection
             # authority. Pop the LRU entry so a re-resolution is required
             # after un-suspension; clear the signal when the fresh
