@@ -455,7 +455,15 @@ DECLARED_WRITE_SURFACE_MAP: dict[str, str] = {
     # key literal "link_entities" repeated`). The second copy's unique rationale is
     # folded into this comment; the second `("link_entities", …)` pair is deleted.
     "link_entities": "tortoise_link_entities",
-    "_ingest": "tortoise_ingest",
+    # ⛔ `"_ingest": "tortoise_ingest"` LEFT THIS MAP IN #14919. The door was ARCHIVED,
+    # so the SDK method has no `_quota_gated` wrap site left in `mcp_server.py` — and a
+    # stale entry here reds the inverse arm ("declared write methods with no wrap site").
+    # The write itself did not go away: it is served by
+    # `POST /v1/graphs/{graph_id}/ingest` in `tortoise/hosted_api.py`, whose quota gate is
+    # the route's own `_check_org_limit_off_loop` pre-gate plus the post-write metering,
+    # NOT `_quota_gated`. This map exists to check MCP wrap sites, so a route-served
+    # method has no business in it — adding a "route:" convention here would make this
+    # gate grade two different mechanisms with one arm.
     "_index_directory": "tortoise_index_files",  # retired method, seam-wrapping door
     # #11609 lane C's containers: each wraps its own SDK operation, so each is a
     # declared write surface of its own (the forward arm would otherwise report them

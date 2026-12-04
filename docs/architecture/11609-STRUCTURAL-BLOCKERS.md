@@ -37,8 +37,13 @@ aboutObjects: "#11609, TOOL_REGISTRY, PROTECTED, NO_CONTAINER_YET, FastAPIRouter
 >
 > - §2.1's decision stands as a RECORD and is **not** reversed: the union remains available
 >   if a paged arm ever needs a declared `anyOf`. Nothing in the tree annotates a container.
-> - §2.3 (`query`) and §1.4 (`org_create`, `ingest`) are UNCHANGED and still hold: those
->   three doors are the only ones left off the target, each with the reason recorded there.
+> - §2.3 (`query`) and §1.4 (`org_create`, `ingest`) were UNCHANGED **at that lane**, and
+>   those three were the only doors left off the target then. ⛔ **ALL THREE HAVE SINCE
+>   LANDED, and the surface is now exactly the owner's target — 27 MCP tools / 40 SDK
+>   methods**: `query` and `org_create` in #11609 lane P12, and the last one, `ingest`, in
+>   **#14919** — where the destination was BUILT (`POST /v1/graphs/{graph_id}/ingest`), its
+>   caller MOVED onto it, and the door ARCHIVED. Read §1.4 and §2.3 as the records of how
+>   each was cleared, not as open work.
 > - §4's S1/S2 are **DONE** by the mechanism above; S3 landed in P6; S4 and S5 remain.
 > - The `#8482` failure-channel finding in §1.6 stands and is why the failure half of the
 >   old reason was reported false before it was acted on. The success half is now pinned on
@@ -85,9 +90,10 @@ envelope. The names stay in `PROTECTED` — a stale reason is a reason to report
 re-decide, never to retire quietly.
 There is no "no arm on the container" residue left to account for: `#13556` retired
 `create_point` / `diary_write` and `#13550` retired `compute_confidence` / `recall`, so that
-class is **empty** on `main` (its own comment records it, `:216-222`). The 9
-`NO_CONTAINER_YET` are a separate population, measured in §1.4 because the brief asks for
-them; they are not `PROTECTED` and are not part of the count above.
+class is **empty** on `main` (its own comment records it, `:216-222`). The
+`NO_CONTAINER_YET` population was separate — nine doors when this lane measured it, **zero
+since #14919 archived the last one** — and is measured in §1.4 because the brief asks for it;
+it was never `PROTECTED` and is not part of the count above.
 
 ---
 
@@ -221,74 +227,78 @@ warning shim with `None` schemas and are excluded because they are not advertise
 One annotation cannot honestly describe that. That heterogeneity is the real reason the
 annotation is `Any`, and it is what makes the re-wrap cost asymmetric.
 
-### 1.4 `NO_CONTAINER_YET` — the one door, verified live-or-not
+### 1.4 `NO_CONTAINER_YET` — zero doors, and the last one ARCHIVED
 
-Checked against `TOOL_REGISTRY` **and** `TortoiseSDK` (the pointer must resolve to a live MCP
-door, per `TestEveryPointerResolvesInOneHop`):
+Checked against `TOOL_REGISTRY` **and** `TortoiseSDK` (a retirement pointer must resolve to a
+live MCP door, per `TestEveryPointerResolvesInOneHop`):
 
 | door | destination | MCP door live? | SDK method exists? |
 |---|---|---|---|
-| `tortoise_ingest` | `sdk:write_knowledge_batch` | **no** (`sdk:` is a method, not a door) | yes — `TortoiseSDK.write_knowledge_batch` |
+| *(empty)* | — | — | — |
 
-⛔ **`tortoise_org_create` LEFT THIS TABLE IN #11609 LANE P12** and the door is now
-**archived**, not forwarded: tenancy is not on the MCP (settled 2026-09-22), the door was
-already excluded from tenant HTTP, and the operation is served by the console path
-(`POST /internal/provision`) and the approved SDK tenancy block (`create_memory_graph`,
-row 29). The archive is `archive/mcp-tools/b12-last-three/tortoise_org_create.py`.
+⛔ **THE POPULATION IS ZERO AT THIS HEAD, AND IT IS ZERO AS A MEASURED RESULT** — not because
+the section was abandoned. `tortoise_ingest` was the last name in it, and **#14919 cleared it
+the hard way**: the destination the owner's ruling wanted was **BUILT**, its only product
+caller **MOVED** onto it, and the door was then **ARCHIVED** (removed, not forwarded). Its
+archive row is `archive/mcp-tools/b13-last-door/tortoise_ingest.py`.
 
-⛔ **THIS TABLE HELD NINE DOORS WHEN IT WAS WRITTEN; TWO LEFT IN #11609 LANE P6 AND FIVE MORE IN
-LANE P7.** `tortoise_delete_point` / `tortoise_delete_entity` shared the `delete_knowledge` row;
-the owner's **#9660** ruling executes that row by KEEPING **one** delete entry and WIDENING it
-(`TortoiseSDK.delete` dispatches by label), so both retired FORWARD into that entry in P6. Lane
-P7 then did what this section said would unblock the rest — it **registered the destinations as
-MCP doors** and retired each door in the same change:
+What #14919 landed, in the order the precondition required:
 
-- `tortoise_delete` → `tortoise_delete_knowledge(...)` — the kept entry now carries the
-  target's own spelling (row 18), so the destination is a live door.
-- `tortoise_create_edge` and `tortoise_create_operator` → `tortoise_link_entities(...)` —
-  row 19 is registered.
-- `tortoise_events_poll` → `tortoise_poll_events(...)` — row 8 is registered, with the same
-  handler body.
-- `tortoise_list_graphs` → `tortoise_graph_overview(section="graphs")` — the container's
-  `graphs` section has dispatched to that very body since #4282, including the #9340 HTTP
-  tenant filter, so "no container row yet" was already false.
+1. **The route.** `POST /v1/graphs/{graph_id}/ingest` — `hosted_api.py:35172`,
+   `async def ingest_graph_bundle(...)` — takes the `bundle` / `granularity` /
+   `promotion_policy` triple and calls `TortoiseSDK.write_knowledge_batch`
+   (`sdk.py:35925`) — one write implementation, one HTTP destination.
+2. **The caller.** `tortoise/curation.py`'s `IngestWriter` lost `TOOL = "tortoise_ingest"`
+   and now takes a `write(target_graph, payload)` callable;
+   `tools/curate_graph.py:1202` (`def _live_write_bundle`) POSTs to the route, and the
+   injection is `tools/curate_graph.py:1870` (`writer=C.IngestWriter(_live_write_bundle),`).
+   A refusal still raises `CurationRefused` with `written_keys`, so a mid-run failure is
+   still reported as a partial migration rather than a silent one.
+3. **The door.** Archived, and the registry row removed — the surface fell 28 → 27 MCP tools,
+   the owner's target.
 
-The population is now **1**, pinned by `NO_CONTAINER_YET` in
-`tests/test_11609_door_retirement.py` (0 `PROTECTED` + 1 = the one live name off the 27-target)
-and by `NO_CONTAINER_DESTINATIONS` in `tests/test_11609_structural_blockers.py`.
+⛔ **The tenant filing was the real work, and it is the reason the route is a design rather
+than a wrapper.** A per-graph write must file the Postgres record under the SAME
+`(org_id, graph_id)` it wrote (#9188), while `record_tenant_for` reads the CREDENTIAL, not the
+target — and `graph_metadata` MINTS a `"default"` SENTINEL in the `graph_id` field that
+`record_tenant_for`'s sentinel refusal does **not** catch, because that refusal guards
+`default_graph_id` only. So `record_tenant_for({"org_id": "o", "graph_id": "default"}, …)`
+yields `("o", "default")` — a pair the record's FK cannot satisfy. The route therefore
+resolves the path's graph id to the row's REAL id before filing, and hands the resolved pair
+to `_data_sdk`, the single tenancy resolver. The body cannot name a tenant at all: the request
+model is `extra="forbid"`, so a `org_id` / `graph` / `tenant` field is a `422`, never a silent
+override. `tests/test_14919_rest_ingest.py` pins both halves, and the resolver leg was
+**falsified** before it was trusted — with the sentinel passed through instead of resolved,
+the tenant test reds.
 
-**Verdict: the one remaining reason holds — and it is not a forwarding problem.** The door has
-no MCP destination of any kind (`sdk:` is a method, never a tool), so no pointer inside
-`TOOL_REGISTRY` can name it. Removing it is the **archive** mechanism (owner ruling
-2026-11-12: everything outside the target is removed, not forwarded), and it needs its
-precondition cleared first:
+**History of the table, kept because it is the record of how a held door is retired.** It held
+**nine** doors when it was written; two left in #11609 lane P6 and five more in lane P7, each
+in the batch that made its reason false:
 
-- **`tortoise_ingest`** — **STILL OPEN AT THIS HEAD, and #14919 is its record.** The MCP door
-  has a LIVE product caller: `tortoise/curation.py`'s `IngestWriter`
-  (`TOOL = "tortoise_ingest"`, `:1246`) is constructed once in the tree
-  (`tools/curate_graph.py:1771`) and writes through `_live_call_tool`
-  (`:1098` → `tortoise.mcp_client.call_tool`) to a **remote** hosted server. ⛔ The approved
-  SDK row exists (`TortoiseSDK.write_knowledge_batch`, `sdk.py:36039`) and is SERVER-SIDE
-  ONLY: it takes `bundle`/`granularity`/`promotion_policy` and runs inside the process that
-  holds the DB handle, which is precisely why the MCP door exists — the door is how a caller
-  outside that process reaches it. ⛔ **A REST destination NOW EXISTS** (this document previously
-  said none did): `POST /v1/graphs/{graph_id}/ingest` takes the same `bundle`/`granularity`/
-  `promotion_policy` triple and performs the same `write_knowledge_batch` call (PR #15164, #14919).
-  ⚠️ The `graph` ref moved from the body to the PATH segment and the accepted spellings are
-  unchanged — id, `stable_id`, namespace, unique name, or the `default` sentinel. What remains is
-  **moving `IngestWriter` onto it**, which is the next batch on #14919; until that lands the door
-  must stay, because archiving it now would still break a shipped CLI mid-run. (`rg
-  '/v1/(graphs/[^/]+/)?ingest'` is the check — the old `rg '/v1/ingest'` returns nothing for the
-  per-graph path and would give a false "no route" answer.) `POST /v1/batches` remains document
-  CAPTURE, not a structured bundle write, and the nearest approved doors (`create_entity`,
-  `register_source`) are per-item and carry neither the bundle atomicity nor the ingest-side
-  content-hash dedup the writer relies on. #14919 names both acceptable destinations (a REST
-  ingest route, preferred — now built; or `IngestWriter` re-expressed over approved doors with the
-  losses stated).
-- **`tortoise_org_create`** — **CLEARED IN #11609 LANE P12.** Tenancy is SDK/REST-only
-  (settled 2026-09-22), the door was already excluded from tenant HTTP, and the capstone
-  (`tests/test_13036_capstone_v2.py`) drove it only as an `UNDRIVEN` probe of that exclusion.
-  P12 removed the probe and pins the SDK tenancy equivalent instead, then archived the door.
+- `tortoise_delete_point` / `tortoise_delete_entity` shared the `delete_knowledge` row; the
+  owner's **#9660** ruling executes that row by KEEPING **one** delete entry and WIDENING it
+  (`TortoiseSDK.delete` dispatches by label), so both retired FORWARD into that entry in P6.
+- Lane P7 **registered the destinations as MCP doors** and retired each door in the same
+  change: `tortoise_delete` → `tortoise_delete_knowledge(...)` (row 18, the target's own
+  spelling), `tortoise_create_edge` and `tortoise_create_operator` →
+  `tortoise_link_entities(...)` (row 19), `tortoise_events_poll` → `tortoise_poll_events(...)`
+  (row 8), and `tortoise_list_graphs` → `tortoise_graph_overview(section="graphs")` (that
+  section had dispatched to the same body since #4282).
+- `tortoise_org_create` left in lane P12 and was **archived**, not forwarded: tenancy is not on
+  the MCP (settled 2026-09-22), the door was already excluded from tenant HTTP, and the
+  operation is served by the console path (`POST /internal/provision`) and the approved SDK
+  tenancy block (`create_memory_graph`, row 29). Archive:
+  `archive/mcp-tools/b12-last-three/tortoise_org_create.py`.
+- `tortoise_ingest` left in **#14919** by archive, on the three-step precondition above.
+
+The population is **zero**, pinned by `NO_CONTAINER_YET` in
+`tests/test_11609_door_retirement.py` (0 `PROTECTED` + 0 = nothing live off the 27-target) and
+by `NO_CONTAINER_DESTINATIONS` in `tests/test_11609_structural_blockers.py`. Both tables are
+asserted EMPTY rather than merely allowed to be, so a door quietly returning to either reds
+instead of surviving as a comment. What replaced the last name's four measurements is
+`TestTheDroppedDoorsDestinationIsMeasured` — the route must exist, must call the approved
+`write_knowledge_batch`, the writer must name no tool, the tenant must be target-named, and
+the archive row must be readable.
 
 ⛔ A retirement pointer inside `TOOL_REGISTRY` must name a live **tool**
 (`tools/bridge_table.py`'s `DESTINATION` map is what `_destination()` asserts against), so
@@ -479,7 +489,12 @@ next batch no longer has to do work that the tree does not require.
 `query` is not blocked by a shape or a route; it is blocked by being the paged destination of
 two **already-retired** pointers (`paginated_query`, `query_points_by_tag`). It retires only
 in the batch that re-points those two, which is a migration decision (and it is one of the two
-union envelopes the #8482 shrinkage floor measures). Left untouched.
+union envelopes the #8482 shrinkage floor measures). Left untouched **by this lane** — and
+⛔ **CLEARED SINCE, in #11609 lane P12**: the pointers were re-pointed onto
+`tortoise_search_knowledge`'s `mode=full_text` / `mode=tag` arms and the door was ARCHIVED
+(`archive/mcp-tools/b12-last-three/`), pinned at the destination by
+`tests/test_11609_p12_query_destination.py`. This section is the record of why it could not be
+done here, not an open item.
 
 ---
 
@@ -553,11 +568,12 @@ primary-source fetch used instead**, which is the stronger citation for a normat
 | **S2** | retire those 9 in S1's batch; move them out of `PROTECTED` (10 → 1) in the same change | the 9 above | follows S1 |
 | **S3** | **DONE** — `tortoise_issue_insight` and `tortoise_session_context` retired in #11609 lane P6 with **no route work**, on §1.5's measurement | `issue_insight`, `session_context` (**2**) | landed in P6 |
 | **S4** | re-point `paginated_query` / `query_points_by_tag`, then retire `query` | `query` (**1**) | migration decision |
-| **S5** | **DONE for the four MCP destinations** — #11609 lane P7 registered `delete_knowledge`, `link_entities`, `poll_events` and `get_historical_knowledge` and retired `delete`, `create_edge`, `create_operator`, `events_poll` and `list_graphs` forward in the same change (§1.4) | **5 of the 7** | landed in P7; the 2 left (`ingest`, `org_create`) have no MCP destination and need an ARCHIVE batch on the preconditions §1.4 names |
+| **S5** | **DONE, all seven** — #11609 lane P7 registered `delete_knowledge`, `link_entities`, `poll_events` and `get_historical_knowledge` and retired `delete`, `create_edge`, `create_operator`, `events_poll` and `list_graphs` forward in the same change (§1.4); the last two (`org_create` in lane P12, `ingest` in #14919) had no MCP destination and were ARCHIVED on the preconditions §1.4 names | **7 of 7** | landed in P7 + P12 + #14919 |
 
 Twelve structural doors: **9 in S1/S2** (8 envelope-only + `search`), **2 in S3** (stale
-reason, no work), **1 (`query`) in S4**. Seven `NO_CONTAINER_YET` (nine when this plan was
-written; #11609 lane P6 retired `delete_point`/`delete_entity` forward on the #9660 ruling,
-§1.4): all in S5. Nothing is retired
-by this change, and no door is removed from `PROTECTED` — none of S1–S4 is implemented, so
+reason, no work), **1 (`query`) in S4**. `NO_CONTAINER_YET` (nine when this plan was written)
+was all in S5, and it is now **empty** — #11609 lane P6 retired `delete_point`/`delete_entity`
+forward on the #9660 ruling, lane P12 archived `org_create` and `query`, and #14919 archived
+`ingest` after building its route (all §1.4). Nothing is retired
+by **this** change, and no door is removed from `PROTECTED` — none of S1–S4 is implemented, so
 none of the twelve reasons has been *acted on* yet (one has been shown false, and is reported).

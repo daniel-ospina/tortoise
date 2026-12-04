@@ -2465,7 +2465,13 @@ class TestIntrospection:
         assert calls == [("k1", "team-x")]
         ms.maybe_record_mcp_read("tortoise_create_point", "team-x",
                                  {"key_id": "k1"})
-        ms.maybe_record_mcp_read("tortoise_ingest", "team-x", {"key_id": "k1"})
+        # ⛔ #14919 archived `tortoise_ingest`; the WHOLE POINT of this line is a
+        # write-classified name, so it names a live writer. A name that is no
+        # longer on the surface is classified as a READ (not in
+        # `WRITE_TOOL_NAMES`), and this assertion would then be pinning the
+        # opposite of what it says.
+        ms.maybe_record_mcp_read("tortoise_create_entity", "team-x",
+                                 {"key_id": "k1"})
         assert len(calls) == 1  # write tools never count as reads
         ms.maybe_record_mcp_read("tortoise_search", "", {})
         ms.maybe_record_mcp_read("tortoise_search", "selfhost", {})

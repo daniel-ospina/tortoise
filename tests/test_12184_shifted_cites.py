@@ -329,11 +329,18 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `:1098`), and the `sdk.py:35847` cite beside them had already been re-pointed once by a review
     # round WITHOUT a pin, so nothing would red on the next rotation — the exact class this file
     # exists to catch. Re-derived BY CONTENT at this head.
-    (_BLOCKERS, "`tools/curate_graph.py:1771`", "tools/curate_graph.py", 1771,
-     "writer=C.IngestWriter(_live_call_tool),"),
-    (_BLOCKERS, "(`:1098` → `tortoise.mcp_client.call_tool`)", "tools/curate_graph.py", 1098,
-     "def _live_call_tool(name: str"),
-    (_BLOCKERS, "`TortoiseSDK.write_knowledge_batch`, `sdk.py:36039`", _SDK, 36039,
+    # ⛔ RE-DERIVED IN #14919, because the paragraph these rows pinned was REWRITTEN by the
+    # change that cleared it: the retention record became the CLEARED record, and the caller
+    # it described moved from the MCP door (`_live_call_tool` → `tortoise.mcp_client`) onto
+    # the REST route. Deleting the rows would have been the one move this file forbids — a
+    # re-pointed cite must keep a content pin — so all three were re-derived BY CONTENT at
+    # this head, and the third moved from `sdk.py:35921` to `:35925` (the `_ingest` wrapper
+    # above it grew, which is exactly the rotation these pins exist to catch).
+    (_BLOCKERS, "`tools/curate_graph.py:1870`", "tools/curate_graph.py", 1870,
+     "writer=C.IngestWriter(_live_write_bundle),"),
+    (_BLOCKERS, "`tools/curate_graph.py:1202`", "tools/curate_graph.py", 1202,
+     "def _live_write_bundle("),
+    (_BLOCKERS, "`TortoiseSDK.write_knowledge_batch`\n   (`sdk.py:35925`)", _SDK, 35925,
      "def write_knowledge_batch(self, bundle: dict"),
     # ⛔ A SECOND cite in that same document, uncovered until now: the container section's
     # `TortoiseSDK.list_knowledge` row named `sdk.py:30305`, which is NOT that method at any head
