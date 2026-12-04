@@ -951,3 +951,33 @@ def test_a_peer_graph_with_conflicting_copies_blocks_the_store_wide_purge():
                       acknowledge_store_wide=True, now=1796400000.0)
     assert ok is False
     assert "live-v5" in why
+
+
+def test_the_help_does_not_point_row_at_a_stage_that_refuses_it(capsys):
+    """MEASURED P2 (cycle 8): the flag help still said "required for
+    tombstone_verified" while that stage now refuses `--row` — a printed
+    instruction the tool rejects, introduced by the commit that added the
+    refusal."""
+    with pytest.raises(SystemExit):
+        rg.main(["record", "--help"])
+    # ⛔ Join the wrapped lines: the usage line also contains "[--row ROW]", and
+    # a text search over the raw output matches there first.
+    row_help = " ".join(capsys.readouterr().out.split())
+    assert "required for tombstone_verified" not in row_help
+    assert "a row (tombstoned, purged)" in row_help
+
+
+def test_the_clear_form_cannot_bypass_the_row_owner_guard(capsys):
+    """MEASURED P2 (cycle 8): `--row ''` is falsy, so the owner guard skipped it
+    — reporting `recorded` for a clear on a stage that owns no row, which is the
+    form an operator would use believing it DISARMS a pending purge."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    before = rg.read_ledger("acl-verify")
+    rc = rg.main(["record", "--graph", "acl-verify", "--stage",
+                  "tombstone_verified", "--evidence", "namespace came back",
+                  "--row", ""])
+    assert rc == 2
+    assert "read only on" in capsys.readouterr().err
+    assert rg.read_ledger("acl-verify") == before
+    assert rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
+                   acknowledge_store_wide=True, now=1796400000.0)[0] is True

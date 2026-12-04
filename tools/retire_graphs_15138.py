@@ -755,8 +755,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="the same, recorded on tombstone_verified (the purge "
                          "gate accepts either)")
     sp.add_argument("--row", default=None,
-                    help="JSON of the row as observed (required for "
-                         "tombstone_verified)")
+                    help="JSON of the row as observed — only the stages that "
+                         "OWN a row (tombstoned, purged); tombstone_verified "
+                         "verifies the row recorded on tombstoned. Pass the "
+                         "empty string to CLEAR a row already recorded.")
     sp.add_argument("--reopen-11469", default=None, metavar="URL")
 
     args = p.parse_args(argv)
@@ -771,7 +773,10 @@ def main(argv: list[str] | None = None) -> int:
         # `tombstone_verified` is NOT one of them: its gate reads the row out of
         # `tombstoned`, so a row given there is a silent no-op — the same class
         # as a copy-out on the wrong stage.
-        if args.row and args.stage not in _ROW_OWNERS:
+        # `is not None`, not truthiness: `--row ''` is the CLEAR form — the one
+        # that DISARMS a pending purge — so letting it through on a stage that
+        # owns no row reports `recorded` while disarming nothing.
+        if args.row is not None and args.stage not in _ROW_OWNERS:
             print(f"⛔ --row is read only on {', '.join(_ROW_OWNERS)} — "
                   f"`tombstone_verified` verifies the row recorded on "
                   f"`tombstoned`. You passed --stage {args.stage}, where no gate "
