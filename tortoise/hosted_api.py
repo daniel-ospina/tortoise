@@ -4118,10 +4118,12 @@ async def _lifespan(app):
             # lifespan may run more than once in a process (this repo's own
             # suite does), and a task from a closed loop makes ``asyncio.wait``
             # raise "Event loop is closed" or pay its full timeout on every
-            # later shutdown. Foreign entries are DISCARDED — their loop is gone
-            # and nothing can wait for them — and the filter is applied here,
-            # immediately before the wait, because another thread's loop can add
-            # one between any earlier snapshot and this call.
+            # later shutdown. An entry on a CLOSED loop can never settle, so
+            # only that one is dropped; an entry on a LIVE foreign loop is left
+            # alone (see below) — this set is its only strong reference. The
+            # filter is applied here, immediately before the wait, because
+            # another thread's loop can add one between any earlier snapshot and
+            # this call.
             _loop = asyncio.get_running_loop()
             # ⛔ DROP ONLY UNFINISHABLE ENTRIES, AND BUILD THE WAIT LIST rather
             # than filtering the SET: a foreign loop that is still RUNNING in
