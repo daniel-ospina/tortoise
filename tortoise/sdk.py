@@ -31997,7 +31997,7 @@ class TortoiseSDK:
             # `:Point:Object` node, which is a REAL stored shape — long-lived
             # graphs carry it, `ep.py` reasons about it for this same counting
             # reason, and `update_point` PROBES it (`MATCH (n:Point:Object
-            # {id:$id})`, `sdk.py:24144`). ⛔ It is NOT minted by `update_point`:
+            # {id:$id})` in `update_point`). ⛔ It is NOT minted by `update_point`:
             # `update_point` matches the dual label and writes props, it never
             # adds one (measured: `git grep 'SET n:Object'` returns test bodies
             # only, and no production path adds `:Object` to a `:Point` — see
