@@ -4631,10 +4631,18 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: NOT the saturation window (the arrival rate meets the ~11.4/s drain only at
 #: ~87.5 ms): it is where a 40-arrival burst's concurrency would exceed 24, i.e.
 #: a gap of about ``service/40`` — 17.5 ms at 0.7 s, 37.5 ms at 1.5 s, measured.
-#: Past it the burst simply ENDS before the first completion: 20 ms -> 28/12,
-#: 40 ms -> 36/4, 50 ms -> 40/0, and at 50 ms the queue is still FULL (16 deep,
-#: 24 in flight) while nothing is refused, because no arrival is left to be
-#: refused. At 0.2-0.3 s with 10 ms spacing admit 32 and refuse 8; and
+#: ⛔ BELOW that bound the burst ends before the first completion and the excess
+#: is refused (24 admitted / 16 refused). PAST it a completion lands INSIDE the
+#: burst and frees slots, so FEWER are refused: 20 ms -> 28-29 admitted / 11-12
+#: refused, 40 ms -> 36/4, 50 ms -> 40/0 — and at 50 ms the queue is still FULL
+#: (16 deep, 24 in flight) while nothing is refused, because no arrival is left
+#: to be refused. ⛔ An earlier cut of this sentence said the burst "simply ENDS
+#: before the first completion" past the bound; that is the mechanism of the
+#: regime BELOW it and it was 180 degrees wrong (measured: at 20 ms/service 0.7 s
+#: the refusals stop at 688 ms and arrivals at 709-789 ms are ADMITTED, i.e. the
+#: burst outlives the ~700 ms first completion). The declared counts move by one
+#: with arrival jitter; the direction does not.
+#: At 0.2-0.3 s with 10 ms spacing admit 32 and refuse 8; and
 #: at 0.1 s with 10 ms spacing the queue drains between arrivals and all 40 are
 #: admitted. So the population this regresses is "any burst whose concurrency
 #: WOULD exceed 24 submissions in flight" — which
