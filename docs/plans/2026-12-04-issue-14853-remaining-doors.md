@@ -41,6 +41,7 @@ defect behind it (and a test that could not red); the MCP tool's only reachable 
 **fallback** (`mcp_server.py:5075-5076` → `_suggest_entry_points`), which the SDK lane below covers.
 
 ⛔ **Two fixture facts that are load-bearing, and were both corrected in review.**
+
 1. **Edge direction.** `supersede_knowledge` writes `CORRECTS` **successor → predecessor**
    (`sdk.py:27874-27877`: `MATCH (a:Point {id:$new_id}), (b:Point {id:$old_id}) MERGE (a)-[:CORRECTS]->(b)`),
    so the replaced row's carrier arrives as an **incoming** edge. The first probe cut wrote the
@@ -224,6 +225,7 @@ Each step's test fails without its change (PROVE re-measures every row).
 **Class:** code
 
 **Risk surface** — what this change can break, each with the check that would catch it:
+
 - **R1 — a new read on a hot path, or the same read twice.** → the per-arm count test (§7.7),
   baseline → target: `_recall_gaps(kind=)` 0 → **1**; `_recall_gaps(query=)` 1 → **1**; suggest
   substring arm 0 → **1**; suggest fallback arm 1 → **1**; and **0** on a ONE-row page, where the
@@ -254,6 +256,7 @@ Each step's test fails without its change (PROVE re-measures every row).
   superseded" → `label.get("id") == n`).
 
 **Out of scope — must NOT be raised** (note, file, do not chase):
+
 - the `entity_type="object"` name→id resolver (the name carrier is ontology §4.2/§4.3 by design;
   needs a uniqueness rule → a feature, stays on #14853);
 - `explore_connections`' stale seed at `limit=1` (population, not order);
