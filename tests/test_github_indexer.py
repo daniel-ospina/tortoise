@@ -922,7 +922,7 @@ def test_a_row_the_fold_will_refuse_is_never_read_as_open(sdk):
             # ⚠️ NOT a fold REFUSAL: `outdated` is absent from the fold's set
             # (`commit_ops.OBJECT_TERMINAL_STATUSES`), so the fold does not refuse
             # this row — the CLOSE fold is never DISPATCHED for it (no live holder,
-            # read at `entities.py:6407-6408`). It belongs in this dict because the read must
+            # read at `entities.py:6411-6412`). It belongs in this dict because the read must
             # not call it OPEN, which is the dict's real contract.
             "SET o.outdated=true, o.pipelineStageId='in_progress', "
             "o.pipelineSlot='active', o.isClosed=false"),
@@ -979,7 +979,7 @@ def test_a_latched_row_never_mints_a_reopen_on_every_poll(sdk):
 
     The mirror of the pin above. `_fold_object_stage` returns BEFORE
     `apply_stage_fold` when the Object's `status` is in the fold's OWN latch set
-    (`entities.py:6501`, `excluded = _terminal_object_statuses()` at `:6167` =
+    (`entities.py:6505`, `excluded = _terminal_object_statuses()` at `:6171` =
     `commit_ops.OBJECT_TERMINAL_STATUSES`), and while the word is SET no fold path
     clears it (`_STAGE_CLEAR_PROPS` is the pending trio only) — ⚠️ not "for ever": a
     coherent un-supersede does clear `superseded` (`sdk.py:57350-57359`), and this
@@ -1104,7 +1104,7 @@ def test_a_FROZEN_row_mints_no_transition_in_either_direction(sdk):
     `sdk.py:57350-57359`) — so each poll minted another `-reopened`
     (`_next_transition_id` suffixes without bound: `-reopened`, `-reopened-2`, …)
     plus one journal record, for an event the projection then refused
-    (`entities.py:6501`).
+    (`entities.py:6505`).
 
     A LATCHED row now answers `None` — this module's "no opinion" — so no
     transition is minted in EITHER direction, the only stable answer while the
@@ -1183,7 +1183,7 @@ def test_an_outdated_row_answers_the_position_axis(sdk):
     """#13289 round-4 finding 2: the two folds refuse ASYMMETRICALLY on `outdated`.
 
     `_fold_object_stage`'s latch is `commit_ops.OBJECT_TERMINAL_STATUSES`
-    (`projection/entities.py:6501`), which has no `outdated` member — but the two
+    (`projection/entities.py:6505`), which has no `outdated` member — but the two
     folds that consume these transitions are dispatched under DIFFERENT rules, so
     neither single answer serves both directions:
 
@@ -1192,7 +1192,7 @@ def test_an_outdated_row_answers_the_position_axis(sdk):
       (`live.py` `TERMINAL_EXCLUDED_STATUSES` + the flag conjunct), so such a row has
       NO live holder and the close fold is NEVER dispatched. Nothing can close it, so
       any state this read answers about it re-fires once per poll, without bound;
-    * the REOPEN fold takes `_reopen_targets_closed` (`entities.py:6432-6435`), which
+    * the REOPEN fold takes `_reopen_targets_closed` (`entities.py:6436-6439`), which
       bypasses the live-holder requirement for a single registered incarnation — so it
       IS dispatched, and it APPLIES, because the latch is that narrower set.
 
@@ -1285,7 +1285,7 @@ def test_a_POSITIONLESS_wide_term_row_answers_one_direction_only(sdk):
     the read fell through to `_STATUS_TO_STATE` and answered `"open"`, so a GitHub
     close minted `-closed` on every poll against a row whose close fold can never be
     dispatched (no live holder — `resolve_fold_name` → `live._terminal_excluded`,
-    which carries the `outdated` conjunct; `entities.py:6431-6435`).
+    which carries the `outdated` conjunct; `entities.py:6435-6439`).
 
     The rule is per-direction. Withhold ONLY where the word says `open`; any other
     word — including one OUTSIDE `_STATUS_TO_STATE` (`outdated`, or a NULL status
@@ -3188,30 +3188,30 @@ _PINNED_MODULES = {
 # text required ON the last line; None when the citation is a single line)
 _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # entities.py — the status latch, its two refusals, and the by-name reopen reach
-    ("entities.py", 5304, 5306): (
+    ("entities.py", 5308, 5310): (
         '"st": ev.get("status"),  # #1350: status ON CREATE only —',
         "# re-mention cannot reset superseded→live)."),
-    ("entities.py", 6167, 6167): ("excluded = _terminal_object_statuses()", None),
-    ("entities.py", 6249, 6250): (
+    ("entities.py", 6171, 6171): ("excluded = _terminal_object_statuses()", None),
+    ("entities.py", 6253, 6254): (
         "pipeline_key=target_kind,", "decl=index.pipeline_for(target_kind),"),
-    ("entities.py", 6407, 6408): (
+    ("entities.py", 6411, 6412): (
         "_live_holders = _live_holders_same_entity(", 'self.g, "Object", name)[0]'),
-    ("entities.py", 6431, 6435): (
+    ("entities.py", 6435, 6439): (
         "_reopen_targets_closed = (", "and isinstance(_held[0], str))"),
-    ("entities.py", 6431, 6436): (
+    ("entities.py", 6435, 6440): (
         "_reopen_targets_closed = (", "if _reopen_targets_closed:"),
-    ("entities.py", 6431, 6437): (
+    ("entities.py", 6435, 6441): (
         "_reopen_targets_closed = (", "object_id = _held[0]"),
-    ("entities.py", 6432, 6435): (
+    ("entities.py", 6436, 6439): (
         "bool(builtin_fold_reopens(event_kind))", "and isinstance(_held[0], str))"),
-    ("entities.py", 6439, 6441): (
+    ("entities.py", 6443, 6445): (
         "object_id = resolve_fold_name(",
         "mention=bool(_held) and not _live_holders)"),
-    ("entities.py", 6460, 6460): ("declared_kinds=sorted(index.kind_forms))", None),
-    ("entities.py", 6492, 6497): ("row = self.g.query(", ").result_set"),
-    ("entities.py", 6501, 6501): (
+    ("entities.py", 6464, 6464): ("declared_kinds=sorted(index.kind_forms))", None),
+    ("entities.py", 6496, 6501): ("row = self.g.query(", ").result_set"),
+    ("entities.py", 6505, 6505): (
         "if status is not None and status in excluded:", None),
-    ("entities.py", 6512, 6514): (
+    ("entities.py", 6516, 6518): (
         "if (declared_kinds is not None and object_kind is not None", "return False"),
     # cache_projection.py — the NOT MONOTONE bullet the superseded claim rests on
     ("cache_projection.py", 811, 811): (
@@ -3229,12 +3229,21 @@ _CITATION_PINS: dict[tuple[str, int, int], tuple[str, str | None]] = {
     # across both of those merges; it no longer does — `main` grew the module ABOVE every
     # row of this block, so the whole block moved together and is re-derived here again. It is
     # MEASURED, never carried: `git diff origin/main...HEAD -- tortoise/projection/entities.py`
-    # is EMPTY (this branch does not touch the file), so the eleven distinct start keys (13
+    # was EMPTY at that cut (this branch did not touch the file then), so the eleven distinct start keys (13
     # rows) moved by exactly `main`'s own growth above the block since the table's last cut —
     # `+43` on EVERY one (`5261→5304`, `6124→6167`, `6206→6249`, `6364→6407`, `6388→6431`,
     # `6389→6432`, `6396→6439`, `6417→6460`, `6449→6492`, `6458→6501`, `6469→6512`), each
     # address resolved line by line against the tree that carries it, never applied as an
-    # offset; `sdk.py` moves for both sides each
+    # offset. ⛔ IT IS NO LONGER EMPTY: #15147's own comment block — the paragraph
+    # naming `status` as projection-owned Event state, near the top of the class —
+    # grew the module `+8/−4` — net `+4` — ABOVE every row of this block, so the whole block moved a
+    # further `+4` and every row was re-derived by content at the tree that carries it
+    # (`5304→5308`, `6167→6171`, `6249→6253`, `6407→6411`, `6431→6435`, `6432→6436`,
+    # `6439→6443`, `6460→6464`, `6492→6496`, `6501→6505`, `6512→6516`), together with
+    # every prose cite in this file and in `tortoise/indexer/github_indexer.py`. A
+    # cite re-derived by offset from the number above it is how these rot — the
+    # insertion is this PR's own, so nothing on `main` can be used as a baseline.
+    # `sdk.py` moves for both sides each
     # time, including
     # `update_knowledge`'s range end, which is located as the function's own last
     # line rather than computed. The numbers in this block are therefore a
@@ -3569,7 +3578,7 @@ def _citations_in(module: Path) -> set[tuple[str, int, int]]:
     larger surface (a follow-up), not a claim this pin makes.
 
     A BARE `:NNN` inherits the filename last named on its line — the
-    ``entities.py:6501`` / ``:6167`` shape, which is how one round of this review
+    ``entities.py:6505`` / ``:6171`` shape, which is how one round of this review
     wrote a second address two words after the first.
     """
     found: set[tuple[str, int, int]] = set()
