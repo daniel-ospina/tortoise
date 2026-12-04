@@ -139,8 +139,10 @@ version: 1
 # `main` (`#15120`'s landing `8b572fd366`, merged as `#15124`, added both; `#15125` registered the
 # surface rows only).
 # arming measurement's pins — is not this lane's either, and it is on both sides of this fold. THIS
-# change's manifest contribution is nothing: the `ep` registration and its `durations` row that were
-# once this branch's landed on `main` (`#15151`, `c2d7f1111c`), so the data region below is `main`'s.
+# change's manifest contribution is ONE added `core` registration
+# (`tests/test_15170_record_tenant_count.py`) with NO `durations` row; the `ep` registration and its
+# `durations` row that were once this branch's landed on `main` (`#15151`, `c2d7f1111c`), so that pair
+# is not this delta.
 # This sentence is re-scoped rather than left as it stood, so the block keeps its record of what
 # `main` claimed and why it does not describe this head. ⛔ `main`'s rows include `#8694`'s
 # `tests/test_key_revocation_cascade_8694.py` on `api`/`core`/`sdk` (three registrations, ONE pool
@@ -156,6 +158,9 @@ version: 1
 # stated ONCE, there: EMPTY in both directions.
 # stated ONCE, there: ONE added `core` registration and NO `durations` row.
 # NONE — the `ep` registration and its row are `main`'s now — and that is stated ONCE, there.
+# paragraph below names them, so they are not re-enumerated here. The delta THIS head carries is ONE
+# added `core` registration and no `durations` row — the `ep` pair is `main`'s now — and that is stated
+# ONCE, there.
 # With `main`'s rows on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
 # `tests/test_14858_register_owner_delete.py`), its `tests/test_relation_orientation_14304.py`
@@ -249,9 +254,9 @@ version: 1
 # `origin/main`'s own EXCEPT for that ONE added `core` row, and `--emit-push-matrix` on both trees
 # is where the two splits are measured — not restated here. ⛔ THIS CLAUSE
 # ⛔ What that means for the emission is narrower than it used to read: every row either landing
-# named is on both sides now — INCLUDING the `ep` row this branch once added — so none of them
-# re-packs a bin here and THIS tree's bins are `origin/main`'s own, verb for verb (measured with
-# `--emit-push-matrix` on both trees). ⛔ THIS CLAUSE
+# named is on both sides now — INCLUDING the `ep` row this branch once added — so none of THEM
+# re-packs a bin here. ⛔ NOR IS THIS TREE'S BIN SET `origin/main`'S: the ONE bin move at this delta is
+# the added `core` registration's, stated above (measured with `--emit-push-matrix` on both trees). ⛔ THIS CLAUSE
 # ONCE CREDITED `tests/test_record_verb.py`, which was FALSE: that
 # registration is in the pool on BOTH sides of THIS delta (`api`+`core` at this head and on
 # `origin/main`, measured), so it moved no bin here — and the fold-era spelling of this clause
@@ -498,6 +503,9 @@ version: 1
 # `durations` delta itself lives in the head-delta paragraph and is not restated here. `tests/test_11609_p12_query_destination.py` and
 # fold's reading; at THIS head the pool gains NO row at all (the set difference is empty in both
 # directions, stated once above) and no `durations` row either — the two `durations` rows an earlier
+# fold's reading; at THIS head the pool gains exactly ONE row — the `core` registration for
+# `tests/test_15170_record_tenant_count.py`, stated once in the head-delta paragraph below — and no
+# `durations` row at all — the two `durations` rows an earlier
 # cut credited here, `tests/test_15097_one_walk.py` and `tests/test_core_state_decls_11927.py`, both
 # at the flat `DEFAULT_FAST_WEIGHT` worth 2.0, are `main`'s — they entered with the `#15124` fold
 # (`8b572fd366`), the one propagation that carries them, and sit at 2.0 on BOTH sides —
@@ -885,8 +893,8 @@ version: 1
 # BECAUSE A FOLD CARRIES THIS LANE'S ROW: the fold DOES carry it — `origin/main` already carries
 # `tests/test_14582_creation_hook.py`'s `durations` row, so the row is not this branch's gift — and
 # what the same measurement refutes is the INFERENCE drawn from it, "so its pool is strictly
-# larger" — the delta against `main` is EMPTY, and the growth over the pre-fold base was `main`'s own
-# advance. Neither copy was picked; the re-derivation above is a third fresh one. ⛔ WHICH ONE IT COUNTS AS IS NOT STATED, and neither
+# larger" — the delta against `main` is that ONE added `core` registration and nothing else, and the
+# growth over the pre-fold base was `main`'s own advance. Neither copy was picked; the re-derivation above is a third fresh one. ⛔ WHICH ONE IT COUNTS AS IS NOT STATED, and neither
 # copy's figures are quoted inline: that ordinal is a window the NEXT fold renumbers, and restating
 # a fold's numbers here is the carry the paragraph above refuses — the measurement lives on the
 # commit that took it (`git log`).
