@@ -1324,21 +1324,15 @@ def _preflight_out(out: str | None) -> str | None:
     """`None` when the destination can be written, else the reason it cannot.
 
     ⛔ BEFORE ANYTHING DIALS (review round 16, P2). `--out` was the only operator
-    input with no pre-flight: `--port`, `--cap-mb`/`--retired-mb`/`--shed-mb`, the
-    protected name and `--host` are all validated before the first connection, and
-    each has an arm asserting that NOTHING DIALLED — `opened == []` for the figure
-    loop's three flags, the protected name (the `PROTECTED_GRAPHS` literal and ALL
-    FOUR of `PROTECTED_PREFIXES`: `org_`, `org-`, `team_`, `team-`, one arm each)
-    and `--host`, and the equivalent `seen == []` for `--port`. That coverage is
-    itself measured — and because it was NOT, the gaps are named rather than left
-    to be re-derived (round 20):
-    `--shed-mb` appeared nowhere in the suite, `--retired-mb` only ever arrived as
-    the valid `45` (both now pinned by
-    `test_the_UNPINNED_guarded_inputs_are_refused_BEFORE_anything_dials`, which also
-    pins every declared name shape), and the protected-name arm asserted the exit
-    code with no projection stub at all. The destination was first touched at
-    the very end, so an unwritable one let an `--execute` run `GRAPH.DELETE` and
-    rebuild the named graph and THEN lose the entire report — and answered `2`,
+    input with no pre-flight: the port, the three MB figures, the protected-name
+    predicate and the host are each refused in `main` BEFORE the first construction,
+    so a bad one cannot reach a store — let alone `GRAPH.DELETE` on one — and each
+    refusal is measured by a guard arm in `tests/test_13989_eviction_arming.py`
+    (a FILE pointer rather than a list of test names, because a rename silently
+    falsifies a list, and enumerating them here is what went wrong twice).
+    The destination was first touched at the very end, so an unwritable one let an
+    `--execute` run `GRAPH.DELETE` and rebuild the named graph and THEN lose the
+    entire report — and answered `2`,
     which reads as "usage error, nothing happened". A re-run would repeat the
     destructive step. Creates the parent (this tool has always created it) and
     opens in append mode, which proves writability without truncating anything a

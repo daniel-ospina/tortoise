@@ -1955,30 +1955,20 @@ def test_a_probe_that_RAISED_is_not_published_as_record_held(monkeypatch):
 
 
 def test_the_UNPINNED_guarded_inputs_are_refused_BEFORE_anything_dials(monkeypatch, capsys):
-    """⛔ THREE OF THE SIX `opened == []` CLAIMS THE DOCSTRING MADE HAD NO ARM (round 20).
+    """⛔ A REFUSAL THAT DIALS FIRST AND REFUSES AFTER IS NOT "BEFORE ANYTHING DIALS".
 
-    `_preflight_out`'s docstring states that the figure loop (`--cap-mb` /
-    `--retired-mb` / `--shed-mb`), the protected name and `--host` are “all validated
-    before the first connection, and each is pinned to fire `opened == []`”. Counted
-    against the suite at the head this was written on, three of those were not:
-    `--shed-mb` appeared NOWHERE, `--retired-mb` only ever arrived as the valid
-    `45` (the shared loop's non-strict arm was never driven), and the
-    protected-name arm asserted `== 2` with no projection stub at all — so on those
-    three a guard that dialled FIRST and refused after would have stayed green.
+    `_preflight_out`'s docstring calls the operator inputs pre-flight guards. This
+    arm is the measurement for the ones that had none: it drives every input whose
+    refusal nothing else pinned with an `opened == []` — the NON-STRICT branch of
+    the figure loop (`--retired-mb` / `--shed-mb`, where a negative is refused and a
+    zero is not) and one graph name per declared `PROTECTED_PREFIXES` entry
+    (`org_`, `org-`, `team_`, `team-`) plus a `PROTECTED_GRAPHS` literal — and
+    asserts, after ALL of them, that the projection factory was never called.
 
-    ⛔ THIS ARM PINS ONLY THE THREE THAT DID NOT, and the other three are pinned
-    ELSEWHERE — named here so the dossier is checkable rather than implied:
-    `--cap-mb`'s invalid arms by
-    `test_an_unusable_figure_is_refused_and_a_failed_QUOTA_CHECK_is_not_a_refusal`
-    (its `opened == []` is BELOW this arm), `--host` by
-    `test_a_mutating_run_refuses_a_NON_LOOPBACK_host`, and `--port` by
-    `test_execute_on_a_GUESSED_port_is_refused` in the
-    equivalent `seen == []` form. What THIS arm adds is the non-strict branch of the
-    figure loop (`--retired-mb` / `--shed-mb`, where negative is refused and zero is
-    not) and EVERY declared name shape — the `PROTECTED_GRAPHS` literal plus all four of
-    `PROTECTED_PREFIXES` (`org_`, `org-`, `team_`, `team-`), one arm each, because a
-    guard that only ever sees two of the four separators it declares is not a check of
-    the guard.
+    ⛔ WHAT IT DOES NOT DO, stated because a previous cut of this docstring claimed
+    otherwise and was wrong twice: it does not drive an invalid `--cap-mb`, `--host`
+    or `--port`. Those have their own arms; naming them here is what rotted, so the
+    pointer is the FILE, not a list of test names that a rename silently falsifies.
     """
     import tortoise.projection as projection_module
 
