@@ -459,12 +459,15 @@ class TestThePlanPipeline:
         """``str.__str__`` before ``_same_kind`` is load-bearing, not decorative.
 
         ``_same_kind`` opens with ``a == b``, which a ``str`` SUBCLASS controls
-        for its own instances — and the store keeps whatever a caller wrote, so
-        a lying subclass must not become this pipeline's key on the READ side
-        (``plan_position`` runs on the promotion path and the Q5 read). Revert
-        the normalisation to ``_same_kind(pipeline_key, …)`` and this row fails:
-        the row answers bound, so ``unresolvable`` is False. That revert already
-        happened silently once, when #15215 replaced the byte equality.
+        for its own instances, so such a subclass must not become this pipeline's
+        key on the READ side (``plan_position`` runs on the promotion path and the
+        Q5 read, and both take the key from their caller). ⚠️ The STORE is NOT
+        the route: measured, ``create_entity`` with ``pipelineStageKey=Lying(…)``
+        reads back as an exact ``str`` — it flattens a subclass on write — which is
+        exactly why this needs a directly-passed value. Revert the normalisation
+        to ``_same_kind(pipeline_key, …)`` and this row fails: the row answers
+        bound, so ``unresolvable`` is False. That revert already happened silently
+        once, when #15215 replaced the byte equality.
 
         No graph round-trip can carry a subclass, so the input must be passed
         directly — which is why no other row in this file can pin it.

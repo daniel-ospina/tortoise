@@ -212,10 +212,14 @@ def plan_kinds() -> frozenset[str]:
     ⛔ NOT "every spelling that names a plan" (#15215 review, P3). That was true
     while ``is_plan_kind`` was `in PLAN_KINDS`; it is not any more, because the
     fold widened the PREDICATE and deliberately not the READ: `is_plan_kind`
-    admits every casing of BOTH spellings — `plan`, `PLAN`, `Plan`, `core:plan`,
-    `core:Plan`, `core:PLAN` (the writer's predicate) — while this set, the
+    admits every casing of the KIND NAME in both spellings — 16 bare casings of
+    `plan` plus the same 16 under the literal lowercase `core:` (`pLaN`,
+    `core:pLaN`, `core:PLAN`, …) — while this set, the
     `WHERE p.objectKind IN $kinds` parameter of the Q5 read, is
-    still the two CANONICAL spellings. A `core:Plan` row is therefore a plan to
+    still the two CANONICAL spellings. ⚠️ The PREFIX is not folded: `CoRe:PlAn`
+    and `CORE:plan` are refused, so "every casing" is a claim about the KIND NAME
+    only (`pipeline.py`'s `_same_kind` states the same bound). A `core:Plan` row
+    is therefore a plan to
     every writer here and invisible to that read, which is #15213's "they widen
     no READ door" decision seen from the read side: a read that folded case would
     start returning rows whose stored kind differs only in casing, which is
@@ -225,8 +229,10 @@ def plan_kinds() -> frozenset[str]:
     ⛔ THIS HAS NO PRODUCT CALLER at this head (measured): the operator-promotion
     gate uses :func:`is_plan_kind` (`sdk.py`'s `_promote_incident_operators`), and
     no product code calls this function — `git grep -n plan_kinds` returns the
-    definition plus the two asserting tests in `test_13100_planned_occurrences`,
-    and nothing else. Kept as the single reader-facing spelling list so that a
+    definition plus the two asserting lines in
+    `test_13100_planned_occurrences`'s
+    `test_the_plan_kind_shares_no_noun_with_the_event_kind`, and nothing else. Kept
+    as the single reader-facing spelling list so that a
     future Q5 consumer cannot re-spell it. Named by FUNCTION, not by line: the line
     cite this paragraph first carried was already stale one merge later.
     """
