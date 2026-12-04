@@ -34043,9 +34043,18 @@ async def _resolve_graph_data_namespace(org_id: str, graph_id: str) -> str | Non
                 # the custom arm compares — so there is no "no claimed id" residual to hide behind.
                 # A promoted default (`org_{org}_{own_gid}`) still passes, and a legacy
                 # `org_{org}` has no embedded id to check.
+                # ⛔ AND THE ID IS THE ROW'S REAL ONE, WHICH IS NOT ALWAYS `graph_id` (#15138 round
+                # 20, P1 — a regression this arm's round-19 form INTRODUCED): on the Supabase lane
+                # `graph_metadata` returns `graph_id="default"` for the derived default row and puts
+                # the real id in `stable_id`, so passing `graph_id` made `assert_tenant_locator`
+                # compare the namespace's embedded `g_…` against the sentinel `"default"` and refuse
+                # every legitimately PROMOTED default — both pack endpoints answered 404 for the
+                # org's primary graph while the data path and the sweep still opened it. Registry
+                # rows carry no `stable_id` and keep their previous behaviour.
                 return _openable_data_namespace(
                     row.get("namespace") or f"org_{org_id}",
-                    org_id=org_id, graph_id=row.get("graph_id"))
+                    org_id=org_id,
+                    graph_id=row.get("stable_id") or row.get("graph_id"))
         elif row.get("graph_id") == graph_id:
             return _openable_data_namespace(
                 row.get("namespace"), org_id=org_id, graph_id=graph_id)

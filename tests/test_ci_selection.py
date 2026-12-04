@@ -13343,7 +13343,11 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # flat-2.0 `durations` row"), so reading the family by enumerated spelling landed one verb short
     # of its own rule — "the map carries the same keys as `main`'s" was accepted.
     rf"|\b(?:hold|contain|carry|carries|has|have)s?\s+the\s+same\s+{_QUALIFIED_NOUN}\b"
-    r"|\bmatch(?:es)?\s+`?(?:origin/)?main`?'s"
+    # ⛔ THE POSSESSIVE IS OPTIONAL (#15138 round 20, P3): "…match `main`, value by value" is the
+    # MORE natural spelling of the sentence the block records as retracted, and requiring `'s`
+    # accepted it beside the stated delta. The possessive-PREDICATE form ("the pool is `main`'s") is
+    # read by the subject-gated family below, since it needs the subject test like the others.
+    r"|\bmatch(?:es)?\s+`?(?:origin/)?main`?(?:'s)?\b"
     r"|\bcompares?\s+EQUAL\s+to\b"
     # ⛔ THE IDENTITY VERBS (#15138 round 13, P1): `equal`, `equals`, `agree`, `untouched`,
     # `byte-for-byte` and `a strict match` state the same proposition as `identical`, and every one
@@ -13475,6 +13479,13 @@ _BARE_COPULA_RE = re.compile(
 #: against `main` is zero" is a zero-delta claim, but the live block also says "the delta against
 #: `main` is EMPTY" about ONE row's gift — TRUE prose — so this family is not in the flat regex; the
 #: match must name a graph-level subject just before it.
+#: ⛔ STATED RESIDUAL — the possessive PREDICATE ("the `durations` map is `main`'s") is NOT read
+#: (#15138 round 20): it states the same identity, but the same surface is how this block ATTRIBUTES a
+#: test file to `main` — "so it is `main`'s and nothing this head can measure attributes it" — which
+#: is TRUE and must stay accepted, and no subject test separated the two (the live sentence carries
+#: "the pool" two words earlier). Reading it correctly needs the ATTRIBUTION/IDENTITY distinction,
+#: which is not a token test; a gate that reds on the block's true prose is worse than this hole.
+_POSSESSIVE_PREDICATE_RESIDUAL = True
 _DELTA_IS_EMPTY_RE = re.compile(
     r"\bdelta\s+(?:against\s+`?(?:origin/)?main`?\s+)?is\s+(?:zero|empty|nil)\b", re.IGNORECASE)
 _BARE_VERB_RE = re.compile(
@@ -13742,6 +13753,10 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "the `durations` map is completely unchanged. The pool gains TWO rows.",
         "no changes to `durations` against `main`. The pool gains TWO rows.",
         "the `durations` delta against `main` is zero. The pool gains TWO rows.",
+        # ⛔ ROUND 20 (#15138): the possessive is OPTIONAL on "match" — this is the more natural
+        # spelling of the sentence the block records as retracted.
+        "The pool and the parse on this tree match `main`, value by value. "
+        "The pool gains TWO rows.",
     ):
         assert _zero_delta_contradiction(
             _emission_block_header(blanket + "\nfast_shards: 11\n")) is not None, (

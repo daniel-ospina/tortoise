@@ -359,6 +359,27 @@ def test_the_pack_endpoints_refuse_an_id_shaped_namespace(monkeypatch):
                                          "namespace": promoted}], raising=False)
     assert asyncio.run(ha._resolve_graph_data_namespace(ORG, "default")) == promoted
 
+    # ⛔ AND ON THE SUPABASE LANE, WHOSE DEFAULT ROW IS SHAPED DIFFERENTLY (#15138 round 20, P1).
+    # `graph_metadata` keeps the historical `graph_id="default"` SENTINEL and puts the real id in
+    # `stable_id` — so reading `graph_id` here compared the namespace's embedded `g_…` against the
+    # literal "default" and refused EVERY promoted default: both pack endpoints answered 404 for
+    # the org's primary graph while the data path and the sweep still opened it. That regression
+    # shipped in round 19 and this arm pins the shape that caught it.
+    monkeypatch.setattr(
+        ha, "_registry_graph_list",
+        lambda org_id: [{"graph_id": "default", "stable_id": GID, "kind": "default",
+                         "namespace": promoted}], raising=False)
+    assert asyncio.run(ha._resolve_graph_data_namespace(ORG, "default")) == promoted, (
+        "a SUPABASE promoted default was refused — the row's real id lives in `stable_id`, and "
+        "reading the `graph_id` sentinel makes every primary graph's pack endpoints 404")
+
+    # …while the embedded-id refusal still fires on that lane
+    monkeypatch.setattr(
+        ha, "_registry_graph_list",
+        lambda org_id: [{"graph_id": "default", "stable_id": GID, "kind": "default",
+                         "namespace": f"org_othertenant_{'g_' + 'f' * 16}"}], raising=False)
+    assert asyncio.run(ha._resolve_graph_data_namespace(ORG, "default")) is None
+
 
 def test_the_export_path_refuses_an_id_shaped_graph_name():
     """The EXPORT opener too — the seam this PR's own contract had missed (#15138 review F2).
