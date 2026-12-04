@@ -549,6 +549,15 @@ def _purge_predicate_failures(row: dict[str, Any], graph: str,
     return bad
 
 
+#: The stages whose `row_observed` a LATER gate reads. A re-record of one of
+#: these must not carry the previous observation forward: after a
+#: resurrection-and-re-tombstone (the 2026-12-03 incident) the predicate would
+#: pass on a row read BEFORE the namespace came back, and the purge's restore
+#: window would measure elapsed days from that stale stamp. `purged` is the same
+#: class — a SECOND purge must re-observe, not inherit the first's `purged_at`.
+_ROW_OWNERS = ("tombstoned", "purged")
+
+
 def _copy_flag(field: str) -> str:
     """`copied_out_to` → the argparse destination of its flag."""
     return {"copied_out_to": "copied_out_to",
@@ -722,7 +731,7 @@ def main(argv: list[str] | None = None) -> int:
                          ("dumped_copy_path", "tombstone_verified"))
     if args.cmd == "record":
         for field, owner in _COPY_FIELD_STAGE:
-            if getattr(args, field, None) and args.stage != owner:
+            if getattr(args, field, None) is not None and args.stage != owner:
                 print(f"⛔ --{field.replace('_', '-')} is read only on --stage "
                       f"{owner} (that is the stage whose artifact it "
                       f"describes); you passed --stage {args.stage}, where no "
@@ -739,7 +748,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "record":
         observed: dict[str, Any] | None = None
-        if args.row:
+        # `--row ''` is the CLEAR form the refusals below print. It must be
+        # distinguishable from "no --row at all", which is what a falsy check
+        # used to conflate — so the remedy the tool printed was itself refused.
+        clearing_row = args.row is not None and not args.row.strip()
+        if args.row and not clearing_row:
             try:
                 observed = json.loads(args.row)
             except json.JSONDecodeError as exc:
@@ -776,7 +789,10 @@ def main(argv: list[str] | None = None) -> int:
             if field == "row_observed":
                 if isinstance(observed, dict):
                     rec[field] = observed
-                elif args.stage == "tombstoned":
+                elif clearing_row:
+                    pass                      # explicitly cleared, nothing kept
+                elif args.stage in _ROW_OWNERS and isinstance(
+                        prev.get(field), dict):
                     # ⛔ REFUSED. `tombstoned` OWNS the row every later gate
                     # reads, and carry-forward here is fail-OPEN with the
                     # largest blast radius in the tool: after a
@@ -784,11 +800,13 @@ def main(argv: list[str] | None = None) -> int:
                     # `tombstone_verified` would pass on a row read BEFORE the
                     # namespace came back, and the purge's restore-window would
                     # measure from that stale `deleted_at`.
-                    print(f"⛔ {graph}:tombstoned already records a row_observed "
-                          f"and this call would keep it. Re-supply --row with "
-                          f"the row as it reads NOW (a re-tombstone is a new "
-                          f"observation), or --row '' to clear it.",
-                          file=sys.stderr)
+                    print(f"⛔ {graph}:{args.stage} already records a "
+                          f"row_observed and this call would keep it. Re-supply "
+                          f"--row with the row as it reads NOW (a re-tombstone, "
+                          f"or a SECOND purge, is a new observation — carrying "
+                          f"the old stamp forward would attest the first event "
+                          f"under the second's evidence), or --row '' to clear "
+                          f"it.", file=sys.stderr)
                     return 2
                 elif isinstance(prev.get(field), dict):
                     rec[field] = prev[field]
@@ -808,6 +826,19 @@ def main(argv: list[str] | None = None) -> int:
                       f"corresponds to the dump you verified, or {flag} '' to "
                       f"clear it.", file=sys.stderr)
                 return 2
+        # ⛔ Validate the PROJECTED ledger, not the pre-write one: a `record`
+        # that CREATES the two-different-copies state used to exit 0 and leave
+        # every later gate refusing — and the clear it told the operator to use
+        # was itself blocked by that state.
+        projected = {**ledger, "stages": {**ledger.get("stages", {}),
+                                          args.stage: rec}}
+        ok, why = gate(graph, args.stage, projected,
+                       reopen_11469=getattr(args, "reopen_11469", None),
+                       recording=True, row=observed)
+        if not ok:
+            print(f"⛔ refusal (this record would leave the ledger "
+                  f"inconsistent): {why}", file=sys.stderr)
+            return 2
         ledger.setdefault("stages", {})[args.stage] = rec
         path = write_ledger(graph, ledger)
         print(f"recorded {graph}:{args.stage} → {_display(path)}")

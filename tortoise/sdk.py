@@ -11675,8 +11675,8 @@ def _capture_filing_block(proj, session_id, extracted, meta) -> dict:
     could NOT produce counts. Reporting any of these as a clean zero would hide
     the regression the block exists to surface:
       * a claim the extractor marked ``new`` came back WITH NO ID (a broken
-        provenance stamp) — nothing can be looked up, so the shape is unknown,
-        not absent;
+        provenance stamp, ``… but carry no id``) — nothing can be looked up, so
+        the shape is unknown, not absent;
       * ``measure()`` was handed ids but none is USABLE (a non-string id is
         dropped) — ``none of the N reported id(s) are usable``;
       * ``measure()`` found none of the ids in the graph (the store disagrees
@@ -11684,8 +11684,11 @@ def _capture_filing_block(proj, session_id, extracted, meta) -> dict:
       * a count raised (``count failed: …``, a store problem);
       * the measure raised here (``measurement failed: …``).
 
-    Those five are ALL of them: every ``measured=False`` return in
-    ``filing_quality.measure`` is listed, plus this function's own ``except``.
+    Those five are ALL of them: the THREE ``measured=False`` returns in
+    ``filing_quality.measure``, plus this function's own two — the
+    unstamped-claim return above, and the ``except``. Pinned by
+    ``test_the_docstring_names_every_unmeasurable_cause``, which counts them
+    from the source rather than trusting this sentence.
 
     ``empty`` is the one real reading of nothing: nothing was extracted at all.
 

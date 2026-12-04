@@ -286,6 +286,10 @@ def measure(proj: Any, ids: Iterable[Any], *,
     Never raises: a store error is returned as ``measured=False`` with the
     reason, because the caller is a receipt writer whose contract is fail-soft.
     """
+    # Materialise ONCE: `ids` may be a generator, and the refusal below reports
+    # how many were reported — a second pass over an exhausted generator would
+    # say "none of the 0 reported id(s)" about three.
+    ids = list(ids) if not isinstance(ids, (list, tuple)) else ids
     node_ids = _clean_ids(ids)
     if not node_ids:
         # ⛔ Name what happened, not "the ingest reported nothing": the caller
@@ -293,7 +297,7 @@ def measure(proj: Any, ids: Iterable[Any], *,
         # dropped by `_clean_ids`), and the wrong string sends a triager to the
         # extractor. The upstream split that matters is provenance stamping
         # (`unmeasurable` at the capture seam), not this one.
-        dropped = len(list(ids)) if not isinstance(ids, (list, tuple)) else len(ids)
+        dropped = len(ids)
         return FilingShape(
             session_id=session_id, measured=False,
             reason=(f"none of the {dropped} reported id(s) are usable "

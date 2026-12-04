@@ -325,3 +325,40 @@ def test_the_report_counts_not_applicable_once_and_separately():
     # the not-applicable row is rendered in its own section, not the gap one
     na = out.split("NOT APPLICABLE:")[1].split("UNMEASURABLE:")[0]
     assert "no extraction ran" in na and "store unavailable" not in na
+
+
+def test_the_usable_id_refusal_counts_the_ids_it_was_given(proj):
+    """A generator is consumed once: reporting "none of the 0 reported id(s)"
+    about three would send the reader looking for an empty ingest."""
+    shape = fq.measure(proj, (i for i in [123, None, ""]))
+    assert "none of the 3 reported id(s)" in (shape.reason or ""), shape.reason
+
+
+def test_the_docstring_names_every_unmeasurable_cause():
+    """The docstring is the only written list of when the receipt declines to
+    measure. Cycle 5 added a cause and cycle 6 found the "those five are ALL of
+    them" sentence accounted for four — so the list is now checked BOTH ways
+    against the code, not restated from memory."""
+    import inspect
+
+    from tortoise import sdk as sdk_mod
+
+    doc = sdk_mod._capture_filing_block.__doc__ or ""
+    src = inspect.getsource(fq.measure) + inspect.getsource(
+        sdk_mod._capture_filing_block)
+    causes = {
+        "no id": "carry no",                       # broken provenance stamp
+        "usable": "are usable",                    # no usable ids
+        "in the graph": "in the graph",            # ids not found
+        "count failed": "count failed",            # a count raised
+        "measurement failed": "measurement failed",  # the measure raised
+    }
+    for name, token in causes.items():
+        assert token in src, f"{name!r} is not in the code any more"
+        assert token in doc, f"{name!r} is not named in the docstring"
+    # ...and `measure()` really has exactly three `measured=False` RETURNS (the
+    # docstring mentions the phrase too, so count the returns, not the text)
+    returns = [ln for ln in inspect.getsource(fq.measure).splitlines()
+               if ln.strip().startswith(("return ", "session_id=session_id,"))
+               and "measured=False" in ln]
+    assert len(returns) == 3, returns

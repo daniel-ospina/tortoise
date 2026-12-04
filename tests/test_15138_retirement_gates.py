@@ -569,11 +569,18 @@ def test_a_copy_out_on_the_wrong_stage_is_refused(capsys):
                   "--dumped-copy-path", "/archive/v.dump"])
     assert rc == 2
     assert "read only on --stage tombstone_verified" in capsys.readouterr().err
-    # ...and on the stage that owns it, it works
+    # ...and on the stage that owns it, it works — when it does not contradict
+    # the OTHER copy field, which the projected-ledger check refuses.
     rc = rg.main(["record", "--graph", "acl-verify", "--stage",
                   "tombstone_verified", "--evidence", "copied it",
-                  "--dumped-copy-path", "/archive/v.dump"])
+                  "--dumped-copy-path", "/archive/x.dump"])
     assert rc == 0
+    # a DIFFERENT path on the other stage is the ambiguity the gate refuses at
+    # RECORD time now, not only at purge time
+    rc = rg.main(["record", "--graph", "acl-verify", "--stage",
+                  "tombstone_verified", "--evidence", "copied it again",
+                  "--dumped-copy-path", "/archive/v.dump"])
+    assert rc == 2
 
 
 def test_the_vet_guidance_names_the_stage_that_owns_the_row():
@@ -767,3 +774,93 @@ def test_the_printed_row_shape_is_the_one_the_predicate_reads():
     src = inspect.getsource(rg._purge_predicate_failures)
     for field in rg._PURGED_ROW_SHAPE:
         assert f'"{field}"' in src, field
+
+
+# ── cycle-6 findings, pinned ───────────────────────────────────────────
+
+def test_the_clear_form_the_refusal_prints_actually_works(capsys):
+    """MEASURED P2: the refusal said `--row '' to clear it`, and `--row ''` was
+    itself refused (falsy → "no row given" → the same refusal) — so the only
+    route off a stale row was hand-editing the ledger."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    rc = rg.main(["record", "--graph", "acl-verify", "--stage", "tombstoned",
+                  "--evidence", "the namespace came back", "--row", ""])
+    assert rc == 0
+    assert "row_observed" not in rg.read_ledger("acl-verify")["stages"][
+        "tombstoned"]
+    # ...and with the row gone, `tombstone_verified` refuses instead of
+    # validating a row that is no longer recorded
+    ok, why = rg.gate("acl-verify", "tombstone_verified",
+                      rg.read_ledger("acl-verify"))
+    assert ok is False and "needs the ROW" in why
+
+
+def test_a_first_record_without_a_row_does_not_claim_one_exists(capsys):
+    """MEASURED P2: the refusal fired on a stage with NO row, telling the
+    operator it 'already records a row_observed' over an empty ledger."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    rg.write_ledger("live-v5", {"graph": "live-v5", "stages": {
+        "dumped": {}, "frozen": {}, "declared": {}, "rehomed": {},
+        "dumped_verified": {"copied_out_to": "/b.dump"}}})
+    rc = rg.main(["record", "--graph", "live-v5", "--stage", "tombstoned",
+                  "--evidence", "deleted it, row not read yet"])
+    assert rc == 0                     # nothing to carry forward
+    assert "row_observed" not in rg.read_ledger("live-v5")["stages"][
+        "tombstoned"]
+    assert "already records" not in capsys.readouterr().err
+
+
+def test_a_second_purge_must_re_observe(capsys):
+    """MEASURED P2: `purged` OWNS its row too. Carrying the first purge's
+    `purged_at` forward under the SECOND purge's evidence attests the first
+    event as if it were the second."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    assert rg.main(["record", "--graph", "acl-verify", "--stage", "purged",
+                    "--evidence", "first", "--row",
+                    json.dumps(_purged_row())]) == 0
+    rc = rg.main(["record", "--graph", "acl-verify", "--stage", "purged",
+                  "--evidence", "SECOND purge after the namespace returned"])
+    assert rc == 2
+    assert "already records a row_observed" in capsys.readouterr().err
+    # the honest re-record
+    rc = rg.main(["record", "--graph", "acl-verify", "--stage", "purged",
+                  "--evidence", "SECOND purge after the namespace returned",
+                  "--row", json.dumps(_purged_row(purged_at="2026-02-01T00:00:00Z"))])
+    assert rc == 0
+    assert rg.read_ledger("acl-verify")["stages"]["purged"][
+        "row_observed"]["purged_at"] == "2026-02-01T00:00:00Z"
+
+
+def test_a_record_that_would_create_the_ambiguity_is_refused(capsys):
+    """MEASURED P2: the write that CREATED the two-different-copies state
+    exited 0 with "recorded", and every later gate then refused."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)  # /archive/x.dump
+    rc = rg.main(["record", "--graph", "acl-verify", "--stage",
+                  "tombstone_verified", "--evidence", "the new copy",
+                  "--dumped-copy-path", "/archive/NEW.dump"])
+    assert rc == 2
+    assert "would leave the ledger inconsistent" in capsys.readouterr().err
+    assert "dumped_copy_path" not in rg.read_ledger("acl-verify")["stages"][
+        "tombstone_verified"]
+    # ...and the resolve path it names (re-assert one path on the wrong stage)
+    # clears the ambiguity
+    rc = rg.main(["record", "--graph", "acl-verify", "--stage",
+                  "dumped_verified", "--evidence", "re-taken dump",
+                  "--copied-out-to", "/archive/NEW.dump"])
+    assert rc == 0
+    assert rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
+                   acknowledge_store_wide=True, now=1796400000.0)[0] is True
+
+
+def test_the_clear_form_cannot_bypass_the_stage_guard(capsys):
+    """A clear aimed at the owning stage but passed with the wrong `--stage`
+    used to succeed silently against a stage where no gate reads the field."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    led = rg.read_ledger("acl-verify")
+    led["stages"]["dumped_verified"]["dumped_copy_path"] = "/archive/nobody-reads-this"
+    rg.write_ledger("acl-verify", led)
+    rc = rg.main(["record", "--graph", "acl-verify", "--stage",
+                  "dumped_verified", "--evidence", "clear it",
+                  "--dumped-copy-path", ""])
+    assert rc == 2
+    assert "read only on --stage tombstone_verified" in capsys.readouterr().err
