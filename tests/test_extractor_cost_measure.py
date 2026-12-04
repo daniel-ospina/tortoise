@@ -1743,7 +1743,11 @@ def test_the_subtraction_illustration_is_a_RENDER_of_the_artifact():
             "(#15145 review, P2). Perturb it to a value the artifact does not "
             f"hold (live: {live[field]!r}).")
     perturbed = json.loads(json.dumps(dec))
-    perturbed["source_transcript"].update(perturbations)
+    # A dict MERGE, not `.update(`: `tools/sdk_privatise.py --check` RATCHETS the count of
+    # untyped `.update(`/`.query(`/`.delete(` receivers, and a call here is new residue it reds
+    # (observed: `perturbed['source_transcript'].update`, baseline 0 -> 1). The guard names its
+    # remedy as "type the receiver, or convert the call", and a JSON dict has no type to decide.
+    perturbed["source_transcript"] = {**perturbed["source_transcript"], **perturbations}
     rendered = m.render_decompose(perturbed)
     assert "7 of 42 documents carry a SOURCE TRANSCRIPT block" in rendered, (
         f"the counts are not read from the artifact. Rendered:\n{rendered}")
