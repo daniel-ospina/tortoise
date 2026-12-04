@@ -584,7 +584,7 @@ scheme.**
    derivation of it now lives in `tortoise/graph_identity.py`. ⛔ **It is NOT yet CALLED by every
    reader, and this line used to say it was** — §7.5's producer/consumer inventory is the list.
    Measured: `namespace_for` has exactly ONE production caller today
-   (`acl_graph_users._graph_namespace`, `tortoise/acl_graph_users.py:264`); the write path resolves
+   (`acl_graph_users._graph_namespace`, `tortoise/acl_graph_users.py:273`); the write path resolves
    through `supabase_control._graph_namespace_for`, the backup sweep's DEFAULT pointer is still its
    own `organizations.graph_name` reader (§7.5's last bullet), and the census consumes only the
    id-shape guard

@@ -2905,9 +2905,9 @@ def resolve_active_graph(source, org_id: str, graph_id: str) -> dict[str, Any]:
     if invalid_seen:
         raise ValueError(
             f"graph {graph_id!r} is ACTIVE but its `public.graphs.namespace` is "
-            f"not a storage name for THIS graph (it is either shaped like a graph "
-            f"ID or it embeds another graph's id), so the sweep "
-            f"cannot dump or measure it -- repair that row first (#15138)")
+            f"not a storage name for THIS graph -- the row is id-shaped, it embeds "
+            f"ANOTHER graph's id, or it carries no usable namespace at all -- so "
+            f"the sweep cannot dump or measure it; repair that row first (#15138)")
     raise ValueError(
         f"graph {graph_id!r} is not an active graph of team {org_id} "
         "-- restore/re-baseline refused (deleted or unknown)"

@@ -462,6 +462,15 @@ def test_a_restore_of_a_row_defect_does_not_blame_a_deletion(monkeypatch):
     message = str(excinfo.value)
     assert "ACTIVE" in message and "repair" in message
     assert "deleted or unknown" not in message
+    # ⛔ The message must not BLAME A SHAPE it cannot know. `_invalid` is reached by
+    # three arms — an id-shaped namespace, a namespace embedding another graph's id,
+    # and a row with no usable namespace at all (the arm THIS fixture drives: see
+    # `namespace: ""` above) — so a parenthetical that names only the two id shapes
+    # sends the operator hunting for an id in a column that is empty. Measured: this
+    # arm's own row carries `"namespace": ""`, and the message used to read "it is
+    # either shaped like a graph ID or it embeds another graph's id" (#15138 review).
+    assert "no usable namespace" in message
+    assert "either" not in message
 
 
 # ── the shape the id guard alone let through: a DIFFERENT graph's id ───────
