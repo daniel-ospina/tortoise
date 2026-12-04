@@ -571,8 +571,8 @@ def test_a_purged_row_must_be_a_purged_TOMBSTONE(capsys):
     other = dict(_purged_row(), id="g_someone_elses_graph")
     assert rg.main(["record", "--graph", "acl-verify", "--stage", "purged",
                     "--evidence", "x", "--row", json.dumps(other)]) == 2
-    # ...as is one stamped inside the restore window, when a purge would SKIP it
-    early = _purged_row(purged_at="2026-01-03T00:00:00Z")
+    # ...as is one stamped in the FUTURE
+    early = _purged_row(purged_at="2099-01-03T00:00:00Z")
     assert rg.main(["record", "--graph", "acl-verify", "--stage", "purged",
                     "--evidence", "x", "--row", json.dumps(early)]) == 2
     assert "purged" not in rg.read_ledger("acl-verify")["stages"]
@@ -589,14 +589,45 @@ def test_a_string_residual_is_not_the_absence_of_residue():
     assert "purged_residual" in why
 
 
-def test_an_evidence_only_rerecord_keeps_the_copy_out():
-    """MEASURED P2: re-recording `dumped_verified` to update its evidence
-    dropped `copied_out_to`, after which the purge refused "no copy-out" over a
-    copy that exists — and the obvious remedy is hand-editing the ledger, the
-    bypass this tool exists to prevent."""
+def test_an_evidence_only_rerecord_neither_drops_nor_invents_a_copy_out(capsys):
+    """MEASURED P2 (cycle 3): re-recording `dumped_verified` to update its
+    evidence dropped `copied_out_to`, after which the purge refused "no
+    copy-out" over a copy that exists — and the obvious remedy is hand-editing
+    the ledger, the bypass this tool exists to prevent.
+
+    Silent carry-forward would be worse in the other direction (the fail-OPEN
+    version): a re-record after a RE-TAKEN dump would keep the path of the copy
+    of the OLD one, and the purge would read that as evidence the current dump
+    is safe outside the pool. So it refuses and asks."""
     _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
     rc = rg.main(["record", "--graph", "acl-verify", "--stage",
                   "dumped_verified", "--evidence", "re-read the manifest"])
-    assert rc == 0
+    assert rc == 2
+    assert "already records a copied_out_to" in capsys.readouterr().err
+    # the ledger is untouched
     assert rg.read_ledger("acl-verify")["stages"]["dumped_verified"][
         "copied_out_to"] == "/archive/x.dump"
+    # re-supplying it (confirming the copy is still the verified dump's) works
+    rc = rg.main(["record", "--graph", "acl-verify", "--stage",
+                  "dumped_verified", "--evidence", "re-read the manifest",
+                  "--copied-out-to", "/archive/x.dump"])
+    assert rc == 0
+    # ...and so does explicitly clearing it
+    rc = rg.main(["record", "--graph", "acl-verify", "--stage",
+                  "dumped_verified", "--evidence", "dump must be re-taken",
+                  "--copied-out-to", ""])
+    assert rc == 0
+    assert "copied_out_to" not in rg.read_ledger("acl-verify")["stages"][
+        "dumped_verified"]
+
+
+def test_a_short_grace_purge_is_still_recordable():
+    """⛔ The predicate must NOT require the full 7-day gap: the endpoint takes
+    an operator `grace_days` override below the standard window (with
+    `confirm_short_grace`), so a REAL purge can sit inside it. Requiring the gap
+    would make a genuine purge unrecordable."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    row = _purged_row(purged_at="2026-01-02T00:00:00Z")  # 1 day, short grace
+    ok, why = rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
+                      acknowledge_store_wide=True, recording=True, row=row)
+    assert ok is True, why

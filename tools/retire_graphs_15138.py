@@ -411,7 +411,7 @@ def gate(graph: str, stage: str, ledger: dict[str, Any], *,
                 "graph's bytes are gone.")
         bad = _purge_predicate_failures(row, graph,
                                         done.get("tombstoned", {})
-                                        .get("row_observed") or {})
+                                        .get("row_observed") or {}, now=now)
         if bad:
             return False, (
                 "the row is not a PURGED tombstone: "
@@ -438,7 +438,8 @@ def _predicate_failures(row: dict[str, Any]) -> list[str]:
 
 
 def _purge_predicate_failures(row: dict[str, Any], graph: str,
-                              tombstone_row: dict[str, Any]) -> list[str]:
+                              tombstone_row: dict[str, Any], *,
+                              now: float | None = None) -> list[str]:
     """What a row must say to be *this* graph, purged, with its bytes gone.
 
     Deliberately as strict as ``_predicate_failures`` for the tombstone: the
@@ -471,12 +472,17 @@ def _purge_predicate_failures(row: dict[str, Any], graph: str,
                     "purged_at precedes deleted_at — a graph cannot be purged "
                     "before it was tombstoned, so this row belongs to another "
                     "operation")
-            if purged_ts - (deleted_ts or purged_ts) < PURGE_GRACE_DAYS * 86400:
-                bad.append(
-                    f"purged_at is inside the {PURGE_GRACE_DAYS}-day restore "
-                    f"window the product requires before a purge erases "
-                    f"anything — the purge SKIPS such a row, so this stamp is "
-                    f"not from a purge")
+            # ⛔ NOT `purged_at - deleted_at >= PURGE_GRACE_DAYS`: the endpoint
+            # accepts an operator `grace_days` override below the standard
+            # window (with `confirm_short_grace`), so a legitimately purged row
+            # can sit inside it. Requiring the full gap would make a REAL purge
+            # unrecordable — the same "unrecordable stage" class as cycle 2's
+            # P1, from the other side. What the row cannot legitimately show is
+            # a stamp from the FUTURE.
+            import time as _time
+            if purged_ts > (now if now is not None else _time.time()) + 300:
+                bad.append(f"purged_at={row.get('purged_at')!r} is in the "
+                           f"future — not an observation")
     if row.get("purged_residual") not in (None, False):
         bad.append(f"purged_residual={row.get('purged_residual')!r}: the "
                    f"ownership guard RETAINED the namespace because it no "
@@ -701,11 +707,19 @@ def main(argv: list[str] | None = None) -> int:
                     rec[field] = prev[field]
                     print(f"note: no --row given — keeping the row_observed "
                           f"already on {graph}:{args.stage}", file=sys.stderr)
-            elif isinstance(prev.get(field), str) and prev[field]:
-                rec[field] = prev[field]
-                print(f"note: no --copied-out-to given — keeping the "
-                      f"copied_out_to already on {graph}:{args.stage}",
-                      file=sys.stderr)
+            elif isinstance(prev.get(field), str) and prev[field] and \
+                    args.copied_out_to is None:
+                # ⛔ REFUSED, not carried forward. Carry-forward here would be
+                # the fail-OPEN version of the bug just fixed: a `dumped_verified`
+                # re-recorded after a RE-TAKEN dump would keep the path of the
+                # copy of the OLD one, and the purge would read it as evidence
+                # that the current dump is safe outside the pool.
+                print(f"⛔ {graph}:{args.stage} already records a copied_out_to "
+                      f"({prev[field]!r}) and this call would silently keep it. "
+                      f"Re-supply --copied-out-to <path> to confirm the copy "
+                      f"still corresponds to the dump you verified, or "
+                      f"--copied-out-to '' to clear it.", file=sys.stderr)
+                return 2
         ledger.setdefault("stages", {})[args.stage] = rec
         path = write_ledger(graph, ledger)
         print(f"recorded {graph}:{args.stage} → {_display(path)}")
