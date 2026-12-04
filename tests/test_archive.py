@@ -1253,6 +1253,19 @@ class TestRestoreDependenciesResolve:
                 local.add(node.name)
             elif isinstance(node, (ast.Import, ast.ImportFrom)):
                 local.update(a.asname or a.name.split(".")[0] for a in node.names)
+            elif isinstance(node, ast.Lambda):
+                # ⛔ A LAMBDA'S PARAMETERS ARE BOUND NAMES. Without this arm the `r` of
+                # `abuse_weight=lambda r, a, k: …` (the b13-last-door frozen handler,
+                # #14919) reads as a FREE name, so the arm demands a module-level `r`
+                # that no module has or should have — a FALSE red on a correct archive.
+                lam = node.args
+                # A set UNION, not `.update(`: `tools/sdk_privatise.py --check` counts
+                # untyped receivers on a ratchet and this file sits at its baseline.
+                local |= {a.arg for a in (*lam.posonlyargs, *lam.args,
+                                         *lam.kwonlyargs)}
+                for extra in (lam.vararg, lam.kwarg):
+                    if extra is not None:
+                        local.add(extra.arg)
         loads = {n.id for n in ast.walk(handler)
                  if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
         return loads - local - set(dir(builtins))
