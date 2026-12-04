@@ -118,7 +118,12 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # line at `:29517` with 13 (the narrowed `undeclared_relation` exemption). So every address
     # in `(14258 … 29516]` rotates `+28` and every address ABOVE `29516` rotates `+28+12 = +40`.
     # ⛔ THE TWO BANDS ARE THE POINT: a single flat `+28` would have left every row in the upper
-    # band 12 lines short, and `SUBSTRATE-REBUILD-MAP.md`'s seven rows all live there. Re-derived
+    # band 12 lines short, and `SUBSTRATE-REBUILD-MAP.md`'s seven rows all live there. ⛔ AND THE
+    # UPPER-BAND ROWS BELOW MOVED `+53`, NOT `+40` — the extra `13` is INHERITED, not this PR's:
+    # `main`'s rows in that band were ALREADY 13 short (measured: `git show origin/main:tortoise/sdk.py
+    # | sed -n 38277p` is the `:Document` line, while `main`'s row pinned `:38264`, the line ABOVE it;
+    # likewise `:37795` -> `:37808`, `:38263` -> `:38276`). So `+13` (stale on `main`) `+40` (this
+    # PR's shift) is the `+53` each of them moved. Re-derived
     # by CONTENT at this head — each pinned fragment was grepped in `tortoise/sdk.py` and the pin
     # re-anchored on the line that carries it; the offsets above are the EXPLANATION, not the
     # method. The documents and this table moved TOGETHER, as every rotation here has.
@@ -247,9 +252,10 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # --- tortoise/entity_verdict.py — the THIRD address for that same D-1 filter line, and the one
     # `docs/00_index.md:122` hands the reader ("the bullet is `entity_verdict.py:43`"). It carried
     # `sdk.py:28635`, which names the filter at NO head measured here: `28870` on the revision BEFORE
-    # this branch's base (`8cc534c11bdb`), and `28907` both at the base this branch is cut from
-    # (`origin/main` `f0753381ca09`) and at this head — the move is `#14943`'s `+196/-67` on `sdk.py`,
-    # and this branch touches no `sdk.py` line. So it was stale on that base already, and following the
+    # this branch's base (`8cc534c11bdb`), and `28907` at the base this branch is cut from
+    # (`origin/main` `f0753381ca09`) — the move is `#14943`'s `+196/-67` on `sdk.py` — while at THIS
+    # head it is `28959`, where this branch's own `sdk.py` edits have carried it (they are not
+    # `+196/-67`'s, and the row below is pinned on the moved value). So it was stale on that base already, and following the
     # index chain landed inside `_belief_timeline` at every head measured here: at `8cc534c11bdb`'s
     # `:28635` that line is `# CORRECTS chain so the timeline keeps the outdated belief (#1080)`, and at
     # this head's it is the `_belief_timeline` comment about an id-less stub. Same file, a function the
