@@ -204,10 +204,13 @@ it is a `null` dressed as a `0`, the same defect this section's table is careful
    promoted (`_default_graph_name` → `None`, `#10180`). So the product *writes* to
    `org_3326…` (86 MB) while the row *declares* `team_3326…` (36 MB) — the pre-#3543
    spelling, which no data migration rewrote.
-2. **`live-v4` is the fleet's live memory, not residue.** Retiring it without a dump is the only
-   retirement on the board that destroys a graph **still taking writes** — it is not the only
-   irreversible one: `live-v5` holds **7,388 Points**, so retiring *it* without a dump loses data
-   too. What is unique to `live-v4` is that it is a live write target and growing while measured.
+2. **`live-v4` is the fleet's live memory, not residue.** It is the one row **observed growing
+   while measured**, which makes a dump-before-retire mandatory rather than tidy — and it is not
+   the only row that needs one, nor the only writable one: `live-v5` is writable too (`tk_eb30094`
+   still holds `graphs:write` on it, §2), and its content is **unmeasured** — the 7,388-Point
+   reading exists, but the key it was credited to cannot have served it (last used 2026-11-17) and
+   the probe's credential is bound to `live-v4`. Retiring `live-v5` without a dump therefore
+   destroys a graph whose contents no reading recorded here establishes.
 3. **Nothing on this box can enumerate blind spots.** `org_3326…`'s 86 MB is visible only
    because it appears in the MCP listing; a namespace that appears in neither that list
    nor the control plane is still invisible from here. `tools/graph_topology_census.py`
