@@ -175,8 +175,11 @@ KNOWN_STALE_TOOL_NAMES = {
         # bundle…", at line 581 of BOTH copies: the in-repo mirror
         # `website/apps/dashboard/public/skills/how-to-use-tortoise/SKILL.md` and its
         # upstream source `skills/how-to-use-tortoise/SKILL.md` in the authoring repo
-        # (`upstream_path` in `config/served-skills-upstream.yml`; there is no repo-root
-        # `skills/` tree here, so the upstream spelling is NOT a path to cite alone).
+        # (`upstream_path` in `config/served-skills-upstream.yml`, repo-relative to
+        # `daniel-ospina/tortoise-skills-and-integrations`; the repo-root `skills` entry is
+        # a TRACKED symlink — mode 120000 — to a machine path under `agent-infra/`, so
+        # resolving the upstream spelling there names a DIFFERENT repo's copy of the same
+        # skill name, never this pin's file, whether or not it happens to resolve).
         # BOTH names are dead, aged 14 days apart: `sdk.ingest` went on 2026-11-20 with
         # `127294cc` (#12901, the 105 → 39 SDK retirement) and `tortoise_ingest` on
         # 2026-12-04 with `6524b41a` (#15164, issue #14919, the archive of the last
