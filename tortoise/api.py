@@ -1481,6 +1481,60 @@ class EventAPI:
         self._svbp = None
 
     # -- internals -----------------------------------------------------------
+    def _refuse_event_state(self, props: dict, record_map: dict, *,
+                            door: str, degrade_read: bool = False) -> None:
+        """Refuse an ILLEGAL ``:Event`` lifecycle write, with the node's STORED half.
+
+        The decision state table (#15147 S3) is decided by THREE fields —
+        ``status``, ``endedAt``, ``outcome`` — and a record routinely declares
+        only ONE of them, because the writer applies ``SET n += $props`` over the
+        node it already has. So the door must judge the row that will RESULT, not
+        the delta, or `ARM 2` of :func:`~tortoise.live.refuse_event_lifecycle_state`
+        never runs and a shipped public door stores rows
+        `docs/ONTOLOGY.md` §4.5 declares impossible.
+
+        ⛔ EVERY DOOR THAT CAN UPDATE AN EXISTING ``:Event`` REACHES THIS — the
+        `EventRecorded` chokepoint itself, the `EntityMutated` state-op arm, and
+        their two eager twins on ``emit_belief``; every other Event door's write
+        passes the chokepoint, so it is covered without a call of its own
+        (``add_event`` refuses the WORD eagerly, with the declared half only, so
+        it reads no node on the create path). Measured at #15179's review, and
+        again one arm over by this lane: the state-op doors stored a concluded
+        decision as `deprecated` WITH its outcome, and `EventRecorded` on an
+        existing decision's id stored the same impossible row — the class this
+        file's comments keep recording, where a door LIST is not a boundary.
+
+        ``props`` is the map whose keys are applied (the ``state`` map for a state
+        op, the record map for `EventRecorded`); ``record_map`` locates the node
+        (``id``, else the ``eventId`` ``_upsert_event`` also reads). ONE read —
+        :func:`tortoise.decision_lifecycle.stored_event_lifecycle` — so this door,
+        the two state-op arms and ``sdk._update_entity`` cannot disagree about
+        which fields the table sees, which is how the `status` omission that made
+        a word-less delta a FALSE refusal got in.
+
+        ``degrade_read`` is the eager ``emit_belief`` posture: those arms sit
+        OUTSIDE that door's best-effort ``except``, so an unreadable handle must
+        not become the one I/O failure the door lets escape (measured at
+        ``3f5c61601``: `OSError` out of a public method, journal delta 0). ``_emit``
+        re-runs this at its commit point, where PROPAGATING is correct — aborting
+        before a write is the atomicity rule the guards beside this one state.
+        """
+        from .decision_lifecycle import stored_event_lifecycle
+
+        _id = record_map.get("id")
+        if _id is None:
+            _id = record_map.get("eventId")
+        try:
+            _stored = stored_event_lifecycle(
+                getattr(self.projection, "g", None), _id)
+        except OSError:
+            if not degrade_read:
+                raise
+            _stored = None
+        refuse_event_lifecycle_state(
+            props, door=door, event_kind=record_map.get("eventKind"),
+            stored=_stored)
+
     def _refuse_unapproved_kinds(self, payload: dict, *,
                                 graph_reads: bool = True) -> None:
         """#5475 (residual): a journal-first write may not install a pack.
@@ -1670,13 +1724,16 @@ class EventAPI:
                     continue
                 _inner = _map.get("event")
                 _record_map = _inner if isinstance(_inner, dict) else _map
-                # #15147: the EVENT KIND drives the decision state table, and a
-                # create door has no stored node to merge — the declared values
-                # ARE the resulting triple here.
-                refuse_event_lifecycle_state(
-                    _record_map,
-                    door=f"the `{type_}` envelope",
-                    event_kind=_record_map.get("eventKind"))
+                # #15147: the EVENT KIND drives the decision state table. A
+                # create door has no stored node, and `_upsert_event` MERGEs by
+                # `id`/`eventId` — so a record naming an EXISTING event can
+                # UPDATE it, and the stored half is what makes the declared
+                # `status`/`endedAt`/`outcome` merge the row that results
+                # (measured at #15179: `EventRecorded` on a concluded decision's
+                # id stored `deprecated` + its outcome, the same impossible row
+                # the state-op arms stored).
+                self._refuse_event_state(_record_map, _record_map,
+                                         door=f"the `{type_}` envelope")
         # ── #11825 (review cycle 3, P1; moved to this chokepoint in cycle 6) ──
         # The FIFTH shape — a STATE OP on an `:Event`. Gating on
         # `type_ == "EventRecorded"` left the seam open one record type over. A
@@ -1736,7 +1793,6 @@ class EventAPI:
         # Measured at the head that added the splice (review: conflict-sweep lane F):
         # ``'a string'``/``42``/``None`` each raised ``TypeError``, and the guard
         # whose comment explains why such a container is refused was unreachable.
-        from .decision_lifecycle import stored_event_lifecycle
         _guards = [payload, *record]
         if record and isinstance(record[0], dict):
             _guards.append({**payload, **record[0]})
@@ -1762,30 +1818,14 @@ class EventAPI:
                     and label_names_an_event(_map.get("label"))
                     and _op in _ENTITY_MUTATION_STATE_OPS):
                 _state = _map.get("state")
-                # ── #15179 review P1: the STATE arm needs the NODE ────────
-                # The table judges the triple that will RESULT, and a restatus
-                # record carries the delta only — `state` is one or two of
-                # `status`/`endedAt`/`outcome`. Without the stored half this arm
-                # read `eventKind` as `None`, `names_a_decision(None)` was False,
-                # and ARM 2 NEVER RAN: only the four-word arm was applied.
-                # Measured at the reviewed head: a concluded decision (live +
-                # endedAt + outcome) accepted `state={"status": "deprecated"}` and
-                # stored EXACTLY the row §4.5 declares impossible, and a
-                # called-off decision accepted `state={"status": "live"}` and
-                # became the ambiguity the outcome slot exists to remove. Nothing
-                # reds on those rows — the consistency gate compares the WORD and
-                # the word is legal; the COMBINATION is what only the table judges.
-                # `stored=` is the same read `sdk._update_entity` passes (ONE
-                # helper, `decision_lifecycle.stored_event_lifecycle`), so the
-                # three doors cannot disagree about which fields the table sees.
-                # I/O PROPAGATES here: this seam is the commit point, and aborting
-                # before a write is the atomicity rule the arms beside it state.
-                refuse_event_lifecycle_state(
-                    _state if isinstance(_state, dict) else {},
-                    door=f"the `{type_}` envelope",
-                    event_kind=_map.get("eventKind"),
-                    stored=stored_event_lifecycle(
-                        getattr(self.projection, "g", None), _map.get("id")))
+                # #15179 review P1: the STATE arm needs the NODE, not the delta —
+                # `state` carries one or two of `status`/`endedAt`/`outcome`, so
+                # without the stored half `eventKind` read as None,
+                # `names_a_decision(None)` was False, ARM 2 never ran, and only
+                # the four-word arm applied. See `_refuse_event_state`.
+                self._refuse_event_state(
+                    _state if isinstance(_state, dict) else {}, _map,
+                    door=f"the `{type_}` envelope")
         if record:
             if len(record) > 1:
                 raise TypeError(
@@ -2326,10 +2366,12 @@ class EventAPI:
         if type_ == "EventRecorded":
             _inner = payload.get("event")
             _record_map = _inner if isinstance(_inner, dict) else payload
-            refuse_event_lifecycle_state(
-                _record_map,
-                door="EventAPI.emit_belief",
-                event_kind=_record_map.get("eventKind"))
+            # `degrade_read`: this arm is OUTSIDE the best-effort `except` below,
+            # and `_emit` re-runs the same guard at its commit point. See
+            # `_refuse_event_state`.
+            self._refuse_event_state(_record_map, _record_map,
+                                     door="EventAPI.emit_belief",
+                                     degrade_read=True)
         # ── #11825 (review cycle 3, P1): the FIFTH shape — a STATE OP on an `:Event` ──
         # Gating on `type_ == "EventRecorded"` left the seam open one record type
         # over. A caller can hand this door the canonical state-op record for ANY
@@ -2381,37 +2423,17 @@ class EventAPI:
         if label_names_an_event(payload.get("label")) \
                 and isinstance(payload.get("op"), str) \
                 and payload.get("op") in _ENTITY_MUTATION_STATE_OPS:
-            _state = payload.get("state")
-            from .decision_lifecycle import stored_event_lifecycle
             # ── #15179 review P1: the STORED half, at this door too ───────
-            # Same read, same merge, same table as `_emit`'s state-op arm — this
+            # The same read, merge and table as `_emit`'s state-op arm — this
             # call exists to answer with a refusal that NAMES the door the caller
-            # used, before the best-effort `except` below can swallow it.
-            # ⛔ THE READ IS DEGRADED HERE, NOT PROPAGATED. This call sits
-            # OUTSIDE that `try`, and `_emit` re-runs the identical read at its
-            # commit point — so an unreadable handle here must not become the one
-            # I/O failure this door lets escape `ep.run()`, the measured class at
-            # `3f5c61601` (journal delta 0, an `OSError` out of a public method).
-            # The residual is stated rather than hidden: when this read fails the
-            # eager refusal cannot fire, and `_emit`'s own refusal would then be
-            # logged-and-dropped by that same `except` — the identical trade the
-            # money / percent / kind gates above record (a deterministic payload
-            # refusal swallowed there is the F2 divergence). It is narrow on
-            # purpose: the read and `_emit`'s read are the same query on the same
-            # handle milliseconds apart, so a difference means the node went away
-            # between them — and then there is no node left to write an illegal
-            # row onto, which is why the collapse is to "no stored half" rather
-            # than to a false refusal.
-            try:
-                _stored = stored_event_lifecycle(
-                    getattr(self.projection, "g", None), payload.get("id"))
-            except OSError:
-                _stored = None
-            refuse_event_lifecycle_state(
-                _state if isinstance(_state, dict) else {},
-                door="EventAPI.emit_belief",
-                event_kind=payload.get("eventKind"),
-                stored=_stored)
+            # used, before the best-effort `except` below can swallow it. The
+            # read is DEGRADED rather than propagated (`degrade_read`), for the
+            # I/O post the arm above documents; `_emit` re-reads at its commit
+            # point.
+            self._refuse_event_state(
+                payload.get("state") if isinstance(payload.get("state"), dict)
+                else {}, payload, door="EventAPI.emit_belief",
+                degrade_read=True)
         try:
             self._emit(type_, **payload)
         except Exception as exc:  # noqa: BLE001, RUF100

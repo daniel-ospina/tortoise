@@ -442,6 +442,26 @@ class TestTheStateOpDoor:
                                   "op": "restatus",
                                   "state": {"status": "deprecated"}})
 
+    def test_a_re_record_cannot_land_the_same_impossible_row(self, sdk):
+        """The SAME root cause, one arm over: `EventRecorded` on an existing id.
+
+        `_upsert_event` MERGEs by `id`/`eventId`, so a re-record is an UPDATE of
+        the node's declared keys — and with the declared half judged alone the
+        caller's `deprecated` + `endedAt` looked like the legal "called off" row
+        while the node kept its `outcome`. Measured at this branch's own head
+        before the fix: the node ended `deprecated` WITH the outcome.
+        """
+        eid = _decision(sdk, status="live")
+        sdk.update_knowledge(eid, endedAt=_DECIDED_AT, outcome="opt-a",
+                             status="live")
+        before = _event_props(sdk, eid)
+        with pytest.raises(ValueError, match="NEVER carries an outcome"):
+            self._api(sdk).emit_belief(
+                "EventRecorded", id=eid, eventKind="decision",
+                status="deprecated", endedAt=_DECIDED_AT,
+                content="re-recorded", startedAt=_DECIDED_AT)
+        assert _event_props(sdk, eid) == before, "refused BEFORE the write"
+
     def test_the_legal_conclude_still_lands(self, sdk):
         """Control: no over-block on the row the table DEFINES.
 
