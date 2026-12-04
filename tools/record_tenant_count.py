@@ -271,7 +271,8 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="one JSON object on stdout (for a scheduled runner). "
                         "`rows_nodes_scoped` is the `node_identity` ROW count — "
                         "the field comparable to `--graph-resident`, and not a "
-                        "node count, which is smaller")
+                        "six-label node count, which is smaller (an ALL-labels "
+                        "one can exceed the record instead)")
     p.add_argument("--connect-timeout", type=_non_negative_seconds,
                    default=None,
                    metavar="S",
@@ -709,7 +710,8 @@ def _render(result: dict[str, Any], graph_resident: int | None = None) -> str:
             lines.append(
                 "  (no --graph-resident given: an empty record is UNJUDGED, not "
                 "healthy. Re-run with the graph's IDENTITY-ROW count on the six "
-                "recorded labels — not a node count, which understates — to get "
+                "recorded labels — not a six-label node count, which understates "
+                "(and not an all-labels one, which can overstate) — to get "
                 "RECORD-GAP or a clean scope.)")
         else:
             lines.append(
