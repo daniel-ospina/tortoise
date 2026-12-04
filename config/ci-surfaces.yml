@@ -221,7 +221,7 @@ version: 1
 # LANE'S. Measured on this tree rather than inherited, from the SET DIFFERENCE: the pool
 # delta over `origin/main` is ONE added `core` registration — `set(fast_pool(head)) -
 # set(fast_pool(main))` returns `['test_15170_record_tenant_count.py']` (`fast_pool` yields the
-# manifest's own entries, which carry the `.py`; only `push_legs` strips it), and the reverse returns `[]`. The three `core` rows an earlier cut
+# manifest's own entries, which carry the `.py`; `push_legs` strips it when it EMITS THE MATRIX, as `build_shard_entries` does for the carve legs), and the reverse returns `[]`. The three `core` rows an earlier cut
 # of this sentence credited to this lane (`tests/test_14984_certified_census.py`,
 # `tests/test_15097_one_walk.py`, `tests/test_core_state_decls_11927.py`) are `main`'s: `#15125`
 # (`e297d88745`) registered the `#15097`/`#11927` pair itself, so by the time this fold ran there was
@@ -578,11 +578,13 @@ version: 1
 # split from `six at 793.7 / six at 793.8` to `ten at 793.9 / two at 794.0` — and the re-derived sentence above states it. ⛔ THE `2.0` BESIDE THE ADDED
 # ROWS is stated beside them and GRADED BY NO PIN: `_row_claims` does read the files (they are named
 # in the graded clause), but `_carry_row_claims` reads only a CARRY-SHAPED claim (`… carry an
-# explicit `2.0` `durations` row`) and this header spells none — measured at this head, its
-# `positive` map is EMPTY — so the `2.0` AS SPELLED HERE is GRADED-OR-ABSENT's failing half on that
-# arm: stated, and read by nothing. ⛔ And the arm is NOT weight-blind: a carry-shaped restatement
-# WOULD be graded (a stated `2.0` beside a row moved to `3.1` reds `_carry_row_claim_violations`), so
-# nothing here says weights are ungraded — only that this seat's spelling reaches no grader; and what `#15125`'s
+# explicit `2.0` `durations` row`) and NO such claim names the ADDED row — measured at this head on
+# the header block the grader itself reads, its `positive` map holds ONE pair,
+# `test_14371_offline_embed_json.py` at `2.0`, and nothing for `test_15170_record_tenant_count.py` —
+# so the `2.0` AS SPELLED HERE is GRADED-OR-ABSENT's failing half on that arm: stated, and read by
+# nothing. ⛔ And the arm is NOT weight-blind: a carry-shaped restatement WOULD be graded (a stated
+# `2.0` beside a row moved to `3.1` reds `_carry_row_claim_violations`), so nothing here says
+# weights are ungraded — only that this seat's spelling reaches no grader; and what `#15125`'s
 # landing changed is `surfaces`, by those three `core` registrations only (`surfaces` at this head
 # are `main`'s PLUS this lane's ONE added `core` registration, measured) — and `main`'s `#14858` triple
 # is on BOTH sides, so it is not this delta. So the blanket word is the defect, and the per-key
