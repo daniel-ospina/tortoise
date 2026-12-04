@@ -35,12 +35,20 @@ The buckets are named in the vocabulary the decision uses (`SWEPT`,
 `BLIND_SPOT`, `UNRESOLVED`, `SWEEP_UNREADABLE`) and exported, so a test asserts
 on the vocabulary rather than on report substrings.
 
-⛔ READ-ONLY. This tool never creates, writes or deletes a graph: the handle comes
+⛔ IT ISSUES NO WRITE. This tool never writes and never deletes: the handle comes
 from `reap_empty_test_graphs._read_handle`, whose write-freedom is the flag PAIR
 (`skip_health_check=True, ensure_indexes=False`) — opening a graph the store does
 not hold would otherwise CREATE it through the open-time health probe (#11113).
 The only commands issued are `GRAPH.LIST`, a per-graph `MATCH (n) RETURN count(n)`,
-and one INSTANCE-WIDE `INFO memory`. The per-graph `GRAPH.MEMORY USAGE`
+and one INSTANCE-WIDE `INFO memory`.
+
+⚠️ "ISSUES NO WRITE" IS THE CLAIM, and it is deliberately narrower than "cannot
+create one": the flag pair makes the OPEN write-free, but a `MATCH (n) RETURN
+count(n)` against a graph DELETED between the `GRAPH.LIST` and that count is the
+same create-on-first-query mechanism #11113 documents. That window is narrow
+(it needs the deletion to land inside one census pass) and it is named here rather
+than implied away — a report is a read, and the honest statement of a read is that
+it issues no write, not that no write can happen. The per-graph `GRAPH.MEMORY USAGE`
 estimate is deliberately NOT issued (see WHY THIS EXISTS): it is blind to the
 vector index, and this report's memory column is the exact instance figure.
 

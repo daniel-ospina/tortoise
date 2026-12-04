@@ -725,6 +725,36 @@ def test_the_census_opens_the_store_with_the_WRITE_FREE_flag_pair(monkeypatch):
     assert seen["ensure_indexes"] is False
 
 
+def test_the_census_claims_no_write_and_NAMES_the_window_it_cannot_close():
+    """The read-only claim must be the narrow one, and it must name its own exception.
+
+    `#15138` review (F6). The module's header asserted, absolutely, "This tool never
+    creates, writes or deletes a graph". The flag PAIR makes the OPEN write-free, but
+    a `MATCH (n) RETURN count(n)` against a graph DELETED between the `GRAPH.LIST` and
+    that count is the same create-on-first-query mechanism `#11113` documents — so the
+    absolute sentence was FALSE in the one window the code cannot close, and a reader
+    trusting it would not look.
+
+    ⛔ NON-VACUOUS AGAINST THE PRE-FIX TEXT, which is why both halves are asserted:
+    the pre-fix header said `never creates, writes or deletes`, and it did NOT name
+    the window. A reword that restores the absolute claim, or drops the exception,
+    reds exactly one of the two arms.
+    """
+    from tools import graph_topology_census as census
+
+    header = census.__doc__ or ""
+    assert "never creates" not in header, (
+        "the census header restates the ABSOLUTE read-only claim. The flag pair makes "
+        "the OPEN write-free; it does not make a count against a graph deleted between "
+        "`GRAPH.LIST` and the count write-free (#11113's create-on-first-query). State "
+        "`issues no write`, which is what the code can support")
+    # …and the exception itself must stay stated, not be deleted to satisfy the arm above.
+    assert "create-on-first-query" in header and "ISSUES NO WRITE" in header, (
+        "the header no longer names the create-on-first-query window, or dropped the "
+        "`ISSUES NO WRITE` claim it narrows — deleting the exception is the same defect "
+        "as making the absolute claim, one edit later")
+
+
 def test_the_census_CALL_SITE_opens_through_the_write_free_handle(monkeypatch):
     """The OPEN itself, not only the helper (#15138 round 13, P1).
 
