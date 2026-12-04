@@ -70,9 +70,9 @@ version: 1
 # reader of the prose can see. On THIS tree — ⛔ NO MERGE COUNT IS STATED HERE, for the same reason
 # no `==` against `origin/main` is: this base is integrated by an ordinary merge whenever `main`
 # advances, so a count is false from the next fold while the emission and pool claims it supports
-# stay true. What IS stated is the MECHANISM a fold traps, not a count of folds: a merge's `--cc`
-# rendering keeps a path only where it differs from EVERY parent (anything matching ONE parent drops
-# out of it), and only `-m` shows the per-parent diff. So the
+# stay true. What IS stated is the MECHANISM a fold traps, not a count of folds: a merge's stat is
+# taken against its FIRST parent, its default patch form (`--cc`) drops any path matching just one
+# parent, and `-m` is the per-parent reading. So the
 # emission and pool claims below are re-measured here from the BYTES rather than inherited from a
 # fold, and the relation to the base is stated as the
 # OPERATION rather than as an equality a later landing falsifies — the tree ALREADY carries
@@ -472,12 +472,12 @@ version: 1
 # `durations` row without touching this clause, which is why the clause is re-derived per fold
 # rather than inferred from "nothing changed here". ⛔ AND NOT "the folds after X touched
 # nothing": that window is the same census rot one level up, and it has been false on this branch.
-# ⛔ And MEASURED, NOT with a bare `git show --stat` — for a MERGE commit that prints the COMBINED
-# form (`--cc`), which lists a file only when it differs from EVERY parent, so a file that matches
-# ONE parent is ABSENT from it; `-m` is what shows the per-parent diff. And this block's whole
-# subject is merges, so a bare stat reads "untouched"
-# over a spliced file. The safe form is
-# `git diff <sha>^1 <sha> -- config/ci-surfaces.yml`, run PER FOLD — never as "empty since X",
+# ⛔ And MEASURED, NOT by reading a merge's output at face value: its bare `--stat` is the
+# FIRST-PARENT diff (`git diff --stat <sha>^1 <sha>`), while the default PATCH body (`--cc`) keeps a
+# path only where it differs from EVERY parent — so the SAME merge can list a file in the stat and
+# omit it from the patch, and neither view is the per-parent reading `-m` gives. This block's whole
+# subject is merges, so no single view can be read as "untouched". The per-parent form is
+# `git diff <sha>^1 <sha> -- config/ci-surfaces.yml` and `…^2…`, run PER FOLD — never "empty since X",
 # which is the same census rot one level down. Each splice's figures live on the commit that
 # measured them — never carried into this derivation. THIS TREE'S DERIVATION CARRIES:
 # `#14597`'s expansion fusion over the residue RATCHET
