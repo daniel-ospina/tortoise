@@ -357,9 +357,17 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # "re-point nobody grades ships green" shape this file exists for, and the same commit added a
     # row for `list_knowledge` for that reason. Each token below occurs exactly once in the
     # document, so the uniqueness arm accepts them.
-    (_SUBSTRATE, 'mcp_server.py:4548', "tortoise/mcp_server.py", 4548,
+    # ⛔ AND IT MOVED AGAIN at `#14919` (`c4578a88f9`): the archive's RESTORE DEPENDENCIES
+    # (`INGEST_GRANULARITIES`, `INGEST_PROMOTION_POLICIES`, `_first_non_draft_status`, imported at
+    # the top of `mcp_server.py` so the frozen b13-last-door handler still resolves) added eleven
+    # lines above both anchors, so the pair is `:4559`/`:4667`. Re-derived BY CONTENT
+    # (`grep -n '# prop named "error" must not suppress the onboarding observation.'` and
+    # `grep -n 'D10 retires :Document —' tortoise/mcp_server.py`), never by an offset — which is
+    # why THIS row is edited together with the document: the token is what the uniqueness arm
+    # matches, so re-pointing the document alone reds here (`0x, not 1x`).
+    (_SUBSTRATE, 'mcp_server.py:4559', "tortoise/mcp_server.py", 4559,
      '# prop named "error" must not suppress the onboarding observation.'),
-    (_SUBSTRATE, '`:4656`', "tortoise/mcp_server.py", 4656,
+    (_SUBSTRATE, '`:4667`', "tortoise/mcp_server.py", 4667,
      'D10 retires :Document —'),
 )
 
