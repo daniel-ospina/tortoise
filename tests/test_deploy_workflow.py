@@ -35,6 +35,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -11798,4 +11799,134 @@ def test_every_citation_of_the_backup_key_pair_resolves():
         "the test-name walk resolved no citation at all — the delimiter paragraph "
         "cites its companion pin by name, so an empty walk means this leg is not "
         "looking where the citations are"
+    )
+
+
+# ---------------------------------------------------------------------------
+# `requirements.txt` must BE the export of `uv.lock` (#494, measured on #15312)
+#
+# WHY. The image installs ONLY from `requirements.txt`, and that file is
+# GENERATED: `pyproject.toml` -> `uv.lock` -> `requirements.txt` (its own header
+# says never to hand-edit a pin). `deploy-hosted.yml` enforces the chain with a
+# fail-closed parity gate that re-derives the expected file from the lock
+# (`uv lock --check`, then `uv export --frozen --no-dev --no-editable`, then a
+# diff against the committed file).
+#
+# ⛔ THAT GATE RUNS ON `push: branches: [main]` ONLY — it is not a
+# `pull_request` trigger. So a PR that moves a pin in the GENERATED file while
+# leaving `uv.lock` (the source of truth) behind is GREEN on the PR and RED on
+# `main`, where it blocks the hosted deploy. #15312 was exactly that shape at
+# head 07ff06578754: Dependabot bumped `exceptiongroup` 1.3.1 -> 1.3.2 in
+# `requirements.txt` and left `uv.lock` at 1.3.1 — measured there, `uv export
+# --frozen --no-dev --no-editable` still emitted the 1.3.1 sdist+wheel hashes,
+# so the parity diff failed on that one hunk, after the merge rather than before
+# it. (The repair is to carry the bump in `uv.lock`; this test pins the two
+# together so the next one cannot land either.)
+#
+# WHY PARSED PINS AND NOT A TEXT DIFF. A uv patch release may reformat the
+# export — `deploy-hosted.yml` pins the uv version that generated the lock for
+# precisely that reason (#493). A formatting-only red would be a FALSE BLOCK on
+# an unrelated PR, so this compares `name -> (version, hashes)` after the same
+# stripping the workflow does (comment lines and the root-project `.` line). That
+# is the contract pip actually installs, which is what the gate protects.
+#
+# A SKIP HERE IS NOT A PASS: no `uv` on PATH means the question cannot be ASKED.
+# Where it matters the tool is there — the `test` job pre-warms the uv env with
+# `pip install -e '.[test,embeddings]' uv` then `uv sync --frozen`
+# (python-ci.yml), so the shards run this assertion rather than skipping it.
+_PARITY_EXPORT_CMD = ("uv", "export", "--frozen", "--no-dev", "--no-editable")
+
+
+def _parse_requirement_pins(text: str) -> dict[str, tuple[str, frozenset[str]]]:
+    """Map ``name -> (version[; marker], hashes)`` from a pip-requirements stream."""
+    pins: dict[str, tuple[str, frozenset[str]]] = {}
+    hashes: dict[str, set[str]] = {}
+    current: str | None = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.endswith("\\"):  # pip requirements line-continuation
+            line = line[:-1].strip()
+        if not line or line.startswith("#") or line == ".":
+            continue
+        if line.startswith("--hash="):
+            if current is not None:
+                hashes.setdefault(current, set()).add(line.split("=", 1)[1])
+            continue
+        if "==" not in line:
+            continue
+        name, _, version = line.partition("==")
+        current = name.strip()
+        pins[current] = (version.strip(), frozenset())
+        hashes.setdefault(current, set())
+    return {
+        name: (version, frozenset(hashes.get(name, set())))
+        for name, (version, _) in pins.items()
+    }
+
+
+def test_requirements_txt_is_the_export_of_uv_lock() -> None:
+    """The deploy parity gate, exercised at PR time instead of after the merge."""
+    # Premise: the workflow still runs the command this test replicates. If the
+    # gate's command changes, grade the NEW command — never keep grading a
+    # command the deploy no longer runs (that would be a vacuous green).
+    workflow = _WORKFLOW.read_text(encoding="utf-8")
+    for required in ("uv lock --check", "uv export --frozen --no-dev --no-editable"):
+        assert required in workflow, (
+            f"deploy-hosted.yml no longer contains {required!r} — its dependency "
+            "parity gate (#494) moved or was retired, so this test is grading a "
+            "command the deploy does not run. Re-point it at the gate's current "
+            "command (or delete it with the gate) rather than leaving it green."
+        )
+
+    uv = shutil.which("uv")
+    if uv is None:
+        pytest.skip(
+            "`uv` is not on PATH, so `uv.lock`'s export cannot be derived and "
+            "requirements.txt cannot be checked against its source of truth. This "
+            "SKIP is not a pass — the CI `test` job installs uv (python-ci.yml: "
+            "`pip install -e '.[test,embeddings]' uv` then `uv sync --frozen`)."
+        )
+
+    proc = subprocess.run(
+        _PARITY_EXPORT_CMD,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert proc.returncode == 0, (
+        "`uv export --frozen` failed, so requirements.txt cannot be compared with "
+        "uv.lock. Either the lock is broken/stale or the uv CLI disagrees with it — "
+        "both must be resolved, not skipped (the deploy gate is fail-closed on the "
+        f"same question).\nstderr tail:\n{proc.stderr[-2000:]}"
+    )
+
+    committed = _parse_requirement_pins((ROOT / "requirements.txt").read_text(encoding="utf-8"))
+    expected = _parse_requirement_pins(proc.stdout)
+
+    only_committed = sorted(set(committed) - set(expected))
+    only_lock = sorted(set(expected) - set(committed))
+    drifted = sorted(
+        name for name in set(committed) & set(expected) if committed[name] != expected[name]
+    )
+
+    detail: list[str] = []
+    if only_committed:
+        detail.append(f"pinned in requirements.txt but ABSENT from uv.lock: {only_committed}")
+    if only_lock:
+        detail.append(f"exported from uv.lock but MISSING from requirements.txt: {only_lock}")
+    for name in drifted:
+        detail.append(
+            f"{name}: requirements.txt={committed[name][0]} "
+            f"hashes={sorted(committed[name][1])} != "
+            f"uv.lock={expected[name][0]} hashes={sorted(expected[name][1])}"
+        )
+
+    assert not detail, (
+        "requirements.txt has drifted from its source of truth (uv.lock). It is a "
+        "GENERATED file: move the bump into the lock (`uv lock --upgrade-package "
+        "<name>==<version>`), then re-export with `uv export --frozen --no-dev "
+        "--no-editable`. Merging this would fail deploy-hosted.yml's parity gate "
+        "(#494) on `main` — after the merge, where it blocks the hosted image, not "
+        "on this PR.\n  " + "\n  ".join(detail)
     )
