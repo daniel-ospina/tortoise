@@ -3089,9 +3089,13 @@ class TortoiseEP:
             ``confidence``/``alpha``/``beta``/``effective_n``,
             plus ``draft`` and a per-node ``basis`` marker so a what-if number
             can never be read as a stored belief when a caller flattens it —
-            ``"scenario"`` when the calculation derived it, ``"scenario-committed"``
-            when nothing reached it and the graph's committed belief is reported
-            instead), ``iterations``, ``converged``, ``truncated`` (always False
+            ``"scenario"`` when the calculation derived the value (a factor
+            wrote a message for the node, or the caller supplied a prior that is
+            echoed back), ``"scenario-committed"`` when nothing in this call
+            reached it and nothing was supplied, so the graph's committed belief
+            is reported instead — a persisted ``baseline_set`` prior included,
+            since a stored fact is not a derived one), ``iterations``,
+            ``converged``, ``truncated`` (always False
             — the scope is explicit, so no degeneration guard is involved),
             ``basis`` (kind, boundary mode, the
             approximation, ``ep_version`` before/after and whether it stayed
@@ -3248,8 +3252,13 @@ class TortoiseEP:
         # addressable as a boundary id here.
         if any(self._null_input_sends(f) for f in factors):
             raise self._unaddressable_claim_error("a factor's inputs")
-        boundary = sorted(i for i in participants - interior_set
-                          if i is not None)
+        # #9275 / `run()`'s own guard (ep.py:3752-3758): a hand-written graph can
+        # carry an id that is not a string (a numeric id is addressable and
+        # legitimately runnable), and a mixed-type ordering would raise a bare
+        # `TypeError: '<' not supported between instances of 'int' and 'str'`
+        # HERE — after the whole solve, in a call that promises a result dict.
+        boundary = sorted((i for i in participants - interior_set
+                           if i is not None), key=str)
 
         nodes: dict[str, dict] = {}
         iterations = 0
@@ -3304,11 +3313,17 @@ class TortoiseEP:
             # ⛔ A `{**a, **b}` merge, NOT `a.update(b)`: `tools/sdk_privatise.py
             # --check` is a ratchet on untyped `.update(` receivers and this file
             # had none at the baseline.
-            prior_evidence = {**baseline_evidence, **{
+            # The caller's OWN priors, kept separate from the persisted
+            # baseline: both take the same precedence in `prior_evidence` below,
+            # but they are not the same provenance — one is an input this call
+            # was handed, the other is a fact stored on the graph — and the
+            # per-node `basis` marker has to tell them apart.
+            constructor_priors = {
                 cid: self._evidence[cid]
                 for cid in self._evidence
                 if cid in interior_set
-            }}
+            }
+            prior_evidence = {**baseline_evidence, **constructor_priors}
             # The write record the fallback below reads, owned for exactly the
             # duration of this solve (dropped in the `finally` with the caches).
             self._scenario_touched: set[str] = set()
@@ -3375,13 +3390,27 @@ class TortoiseEP:
             # before the loop let a leftover persisted message ride along with
             # it, which is neither the committed belief nor a number any
             # assembled factor produced.
+            # ⛔ `prior_evidence` is NOT part of the test. A claim the caller
+            # supplied a prior for is still UNTOUCHED when no assembled factor
+            # wrote a message for it, and `_update_claim_posterior` sums every
+            # LOADED slot too — so exempting it let a message persisted for an
+            # operator this scope never assembled (or one skipped as degenerate)
+            # ride along on top of the prior. MEASURED: committed `(2,8)=0.2`,
+            # `evidence={'scn-sk': (2, 8)}` (which must be a no-op) and a skipped
+            # operator's persisted `msg_alpha=5.0` → `(7,8)=0.4667` stamped
+            # `basis: "scenario"`, while the SAME result dict reported
+            # `skipped_factors: ['scn-sk-op']` and `factors: 0`. A `baseline_set`
+            # twin went `(7,1)+(5,0)=(12,1)` → `0.9231`. For a node nothing moved,
+            # the only things that speak for it are the caller's own prior and the
+            # graph's committed belief, in that order.
             touched = getattr(self, "_scenario_touched", set())
-            uncomputed = [cid for cid in live_interior
-                          if cid not in touched and cid not in prior_evidence]
+            uncomputed = [cid for cid in live_interior if cid not in touched]
             if uncomputed:
-                for cid, (_a, _b) in self._read_committed_beliefs(
-                        uncomputed).items():
-                    self._node_cache[cid] = (_a, _b)
+                committed = self._read_committed_beliefs(uncomputed)
+                for cid in uncomputed:
+                    self._node_cache[cid] = constructor_priors.get(
+                        cid,
+                        committed.get(cid, self._node_cache.get(cid, (1.0, 1.0))))
 
             draft_ids = self._filter_draft_ids(set(live_interior))
             nodes = {}
@@ -3397,7 +3426,11 @@ class TortoiseEP:
                 # `float` — so it was a type impurity, not a serialisation bug.)
                 a, b = (float(v) for v in self._node_cache.get(cid, (1.0, 1.0)))
                 total = a + b
-                computed = cid in touched or cid in prior_evidence
+                # Provenance, not key-membership: a caller-SUPPLIED prior
+                # is this call's own input; a persisted `baseline_set`
+                # prior is a fact stored on the graph, and is reported as
+                # such even though both enter `prior_evidence` alike.
+                computed = cid in touched or cid in constructor_priors
                 nodes[cid] = {
                     # The same mean `_flush_cache` mirrors into
                     # `n.confidence`; here it is a number in a dict and goes

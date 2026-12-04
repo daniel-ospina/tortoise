@@ -1378,3 +1378,122 @@ def test_the_per_node_numbers_are_python_floats(sdk_factory):
         assert bases == {"scenario", "scenario-committed"}, bases
     finally:
         sdk.close()
+
+
+# ── A supplied prior is not a computation (#15151 review round 6) ──
+
+
+def _skipped_operator_with_stale_message(proj, *, baseline=False):
+    """`scn-sk` committed (2,8), its operator skipped, a stale (5,0) message.
+
+    The operator's second input is `superseded`, so the factor is skipped as
+    degenerate and this call writes no message — but the edge already carries
+    one, and `_update_claim_posterior` sums every LOADED slot.
+    """
+    proj.g._query(
+        "CREATE (c:Point {id:'scn-sk', is_operator:false, status:'live', "
+        "confidence:0.2, baseline_set:$b, ep_alpha:$ea, ep_beta:1.0, "
+        "posterior_alpha:2.0, posterior_beta:8.0})",
+        params={"b": bool(baseline), "ea": 7.0 if baseline else 2.0})
+    proj.g._query(
+        "CREATE (d:Point {id:'scn-sk-dead', is_operator:false, "
+        "status:'superseded', confidence:0.5, baseline_set:false, "
+        "ep_alpha:1.0, ep_beta:1.0})")
+    proj.g._query(
+        "MATCH (c:Point {id:'scn-sk'}) "
+        "CREATE (op:Point {id:'scn-sk-op', op_type:'NAND', is_operator:true, "
+        "direction:'<->', status:'live'})-[:NAND {idx:0, msg_alpha:5.0, "
+        "msg_beta:0.0}]->(c)")
+    proj.g._query(
+        "MATCH (op:Point {id:'scn-sk-op'}), (d:Point {id:'scn-sk-dead'}) "
+        "CREATE (op)-[:NAND {idx:1}]->(d)")
+
+
+def test_a_constructor_prior_is_not_moved_by_a_skipped_factors_stale_message(
+        sdk_factory):
+    """`evidence=` equal to the committed belief must be a NO-OP.
+
+    MEASURED before this fix: committed `(2,8)=0.2`, `evidence={'scn-sk':
+    (2,8)}` and a skipped operator's persisted `(5,0)` message → `(7,8)=0.4667`
+    stamped `basis: "scenario"`, while the same result dict reported
+    `skipped_factors: ['scn-sk-op']` and `factors: 0`. A number no assembled
+    factor produced, presented as this call's calculation.
+    """
+    sdk, proj, _unused, _ids = _open(sdk_factory)
+    try:
+        _skipped_operator_with_stale_message(proj)
+        bare = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6)
+        supplied = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50,
+                              tol=1e-6, evidence={"scn-sk": (2.0, 8.0)})
+        base = bare.scenario(["scn-sk"])
+        assert base["basis"]["factors"] == 0, base["basis"]
+        assert [f["operator_id"] for f in base["skipped_factors"]] == [
+            "scn-sk-op"], base
+        assert base["skipped_factors"][0]["reason"] == "degenerate", base
+        assert base["nodes"]["scn-sk"]["confidence"] == pytest.approx(0.2), base
+        assert base["nodes"]["scn-sk"]["basis"] == "scenario-committed", base
+        # A prior that says exactly what the graph already commits must not move
+        # the number — and must not smuggle the stale message in either.
+        same = supplied.scenario(["scn-sk"])
+        assert same["nodes"]["scn-sk"]["alpha"] == pytest.approx(2.0), same
+        assert same["nodes"]["scn-sk"]["beta"] == pytest.approx(8.0), same
+        assert same["nodes"]["scn-sk"]["confidence"] == pytest.approx(0.2), same
+        # ...and a prior that DIFFERS is echoed verbatim, not summed with it.
+        other = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6,
+                           evidence={"scn-sk": (1.0, 9.0)})
+        assert other.scenario(["scn-sk"])["nodes"]["scn-sk"][
+            "confidence"] == pytest.approx(0.1)
+    finally:
+        sdk.close()
+
+
+def test_a_stored_baseline_nothing_moved_is_reported_as_committed(sdk_factory):
+    """A persisted `baseline_set` prior is a STORED fact, not a calculation.
+
+    MEASURED before this fix: immutable prior `(7,1)`, committed posterior
+    `(2,8)`, skipped operator with a stale `(5,0)` message → `(12,1)=0.9231`
+    stamped `basis: "scenario"` — prior plus a message this call never wrote,
+    while `_read_committed_beliefs` on the same node returns `(2,8)`.
+    """
+    sdk, proj, _unused, _ids = _open(sdk_factory)
+    try:
+        _skipped_operator_with_stale_message(proj, baseline=True)
+        ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6)
+        res = ep.scenario(["scn-sk"])
+        node = res["nodes"]["scn-sk"]
+        assert res["basis"]["factors"] == 0, res["basis"]
+        assert node["alpha"] == pytest.approx(2.0), node
+        assert node["beta"] == pytest.approx(8.0), node
+        assert node["basis"] == "scenario-committed", node
+    finally:
+        sdk.close()
+
+
+def test_a_numeric_boundary_participant_does_not_break_the_boundary_sort(
+        sdk_factory):
+    """`run()` supports a numeric id (ep.py:3752-3758); the boundary sort must too.
+
+    MEASURED before this fix: a numeric node that is a BOUNDARY participant
+    beside string ones raised `TypeError: '<' not supported between instances of
+    'int' and 'str'` — after the whole solve, from `sorted(boundary)`. The scope
+    KEY has its own guard and its own test; this is the other ordering.
+    """
+    sdk, proj, _unused, ids = _open(sdk_factory)
+    try:
+        proj.g._query(
+            "CREATE (n:Point {id:4242, is_operator:false, status:'live', "
+            "confidence:0.4, baseline_set:false, ep_alpha:4.0, ep_beta:6.0, "
+            "posterior_alpha:4.0, posterior_beta:6.0})")
+        proj.g._query(
+            "CREATE (o:Point {id:'scn-numop', op_type:'IMPL', is_operator:true, "
+            "direction:'bidirectional', status:'live'})")
+        proj.g._query(
+            "MATCH (o:Point {id:'scn-numop'}), (n:Point {id:4242}), "
+            "(m:Point {id:'scn-mid'}) "
+            "CREATE (o)-[:IMPL {idx:0}]->(n), (o)-[:IMPL {idx:1}]->(m)")
+        ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6)
+        res = ep.scenario([ids["mid"]])
+        assert 4242 in res["boundary"]["ids"], res["boundary"]
+        assert ids["mid"] in res["nodes"], res["nodes"]
+    finally:
+        sdk.close()
