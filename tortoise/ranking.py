@@ -1001,8 +1001,8 @@ def _superseded_below_successor(ann: list[dict], *,
     # page whose last row moves, and what keeps ``-1`` out of the two tag guards is
     # the in-loop correction block below (``if prv[edge] == s … elif tag[s] <
     # tag[edge]: edge = prv[edge]``), NOT this initialisation. Measured with a line
-    # tracer: ``edge == n - 1`` is read ~2.4e5 times per suite at the body lines and
-    # ZERO times at the guard lines, and ``edge == -1`` never occurs. Deleting the
+    # tracer over this file's suite: ``edge == n - 1`` is read on the BODY lines and
+    # ZERO times on the guard lines, and ``edge == -1`` never occurs. Deleting the
     # correction block reds the random-pages differential; clamping the ADVANCE
     # instead changes nothing. So the two mechanisms are both load-bearing and
     # neither is "structural" on its own.

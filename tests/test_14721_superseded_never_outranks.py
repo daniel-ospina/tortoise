@@ -978,7 +978,7 @@ def test_an_unordered_page_limit_is_refused_rather_than_served():
     `test_a_page_limit_beyond_float_range_is_served_like_the_shipped_guard`
     invites — would pass every other test while silently reversing a decision.
 
-    The two behaviours, both measured:
+    The three behaviours, all measured:
       * `_reference_placement(page_limit=nan)` does NOT raise and returns the SAME
         order as `page_limit=None` — the whole page served. That is an accident of
         an unordered comparison (`there >= nan` is False everywhere), not a rule;
