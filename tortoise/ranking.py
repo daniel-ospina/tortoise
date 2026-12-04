@@ -897,7 +897,7 @@ def _superseded_below_successor(ann: list[dict], *,
     "close" one by adding a call that does nothing, and does not read this list
     as exhaustive without checking the carrier:
       * ``entity_type="subject"`` rows — the SUBJECT branch of the entity fetch
-        (``sdk.py:49746-49752``) reads ``id, name, subjectKind`` and no
+        (``sdk.py:49826-49829``) reads ``id, name, subjectKind`` and no
         ``status``/``supersededBy`` at all, so there is no carrier to resolve:
         that is a CARRIER gap, not a name gap, and it is NOT fixed by the name
         arm below. (``entity_type="object"`` rows USED to be here for the same
@@ -906,8 +906,8 @@ def _superseded_below_successor(ann: list[dict], *,
       * ``search_knowledge(mode="full_text")`` and ``mode="tag"`` — raw
         ``properties(p)`` rows, no carrier dict at all.
       * the ``ended_scope`` and ``_commitment_scope`` served pages INSIDE
-        ``_tortoise_fts_query`` (``sdk.py:47618`` and ``sdk.py:47677``, the
-        ``#13557`` routing arms) — not reached by any call site, and inert on
+        ``_tortoise_fts_query`` (``sdk.py:47337`` and ``sdk.py:47748`` /
+        ``sdk.py:47859``, the ``#13557`` routing arms) — not reached by any call site, and inert on
         today's data for the ``kind=`` reason, but they are the two pages of the
         SAME function this inventory would otherwise read as complete. The ended
         page's carrier is ``ended.py:267-269``'s ``successorId`` /
@@ -1001,9 +1001,21 @@ def _superseded_below_successor(ann: list[dict], *,
     # ⛔ A BLANK-ONLY NAME IS NOT A NAME, on either side. Stripping makes `"   "`
     # into the empty key, and an unguarded version let a whitespace-only CARRIER
     # resolve to a whitespace-only-NAMED row (measured: `blank` moved above
-    # `stale`). The write door cannot produce one (``_supersede_entity`` refuses an
-    # empty stripped name), so this is the raw/imported shape — but the arm's own
-    # contract is that a name nobody can pronounce on is inert.
+    # `stale`). ⛔ BOTH HALVES ARE NOT THE SAME KIND OF SHAPE, and the difference
+    # was measured rather than assumed: a blank CARRIER cannot be written
+    # (``_supersede_entity`` refuses an empty stripped name, and a carrier without
+    # a superseding status is refused too), while a blank-NAMED row IS creatable —
+    # ``_create_object("   ")`` is ACCEPTED and lands a real ``:Object``, because
+    # that door does no name validation. So only the carrier half is the
+    # raw/imported shape.
+    #
+    # ⛔ THE TWO GUARDS ARE A PAIR, and that is stated because it was MEASURED:
+    # removing EITHER side alone leaves 70/70 green (an empty-key lookup needs a
+    # non-empty stripped carrier, so neither side is independently load-bearing),
+    # while removing BOTH reds ``test_a_BLANK_ONLY_carrier_or_name_is_inert`` and
+    # nothing else. They are kept together because each one alone would silently
+    # reopen the hole if the other side's rule ever changes — the same
+    # belt-and-braces the addressability check uses.
     name_hits: dict[tuple[str | None, str], int] = {}
     by_name: dict[tuple[str | None, str], int] = {}
     for i, row in enumerate(ann):

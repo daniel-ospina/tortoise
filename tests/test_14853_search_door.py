@@ -1186,10 +1186,17 @@ def test_a_BLANK_ONLY_carrier_or_name_is_inert():
 
     Stripping turns `"   "` into the empty key, and before this guard a
     whitespace-only CARRIER resolved to a whitespace-only-NAMED row (measured:
-    `blank` moved above `stale`). The write door cannot produce either shape
-    (`_supersede_entity` refuses an empty stripped name), so this is the
-    raw/imported one — but the arm's contract is that a name nobody can pronounce
-    on is inert, and an empty key is the one key that would match anything padded.
+    `blank` moved above `stale`). The two halves are NOT the same kind of shape,
+    measured: a blank CARRIER cannot be written (`_supersede_entity` refuses an
+    empty stripped name), while a blank-NAMED row IS creatable —
+    `_create_object("   ")` is accepted. The arm's contract is still that a name
+    nobody can pronounce on is inert, and an empty key is the one key that would
+    match anything padded.
+
+    ⛔ THE GUARDS ARE A PAIR, measured: removing either side alone leaves 70/70
+    green (an empty-key lookup needs a non-empty stripped carrier), removing both
+    reds this test and nothing else. Declared here so the pair reads as the
+    deliberate belt-and-braces it is, not as two independently load-bearing rules.
     """
     blank_carrier = [
         {"id": "stale", "content": "old claim", "superseded_by": "   "},
