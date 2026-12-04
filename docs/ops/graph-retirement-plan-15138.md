@@ -300,7 +300,7 @@ This is `set_graph_recording` (`supabase_control.py:5283`): it sets the per-grap
 working — and nothing else stops.** It **stops** one gate, the capture handler
 (`hosted_api._session_recording_allowed`); the column is also *read
 back* by `graph_metadata` (`supabase_control.py:4494`), `GET /v1/graphs`
-(`hosted_api.list_graphs`) and the SDK's graph list (`sdk.py:52612`), and none of those gates a
+(`hosted_api.list_graphs`) and the SDK's graph list (`sdk.py:52613`), and none of those gates a
 write. A direct write verb (`tortoise_create_point`, an ingest, a diary write) still lands
 on a frozen graph. ⛔ **So do not read this step as "the graph is quiet"** — the verify below is
 the proof, and a `total` that still moves means a writer this override does not gate, which
@@ -648,8 +648,18 @@ multi-tenant graph databases (Neo4j, FalkorDB, JanusGraph, Neptune).
   inference from the owner-measured table plus `moved_default_namespace`'s documented
   legacy arm — confirm it in the same read that runs step 2's verification.
 - **Row 3's measurement disagrees with the document that establishes which graph row 3 IS,
-  by 5,413 Points like for like (4,294 non-operator + 1,119 operators), and nothing in this
-  bundle reconciles them.**
+  by 5,413 Points like for like (4,294 non-operator + 1,119 operators), and no reading in this
+  bundle establishes which of several explanations happened.**
+  ⛔ **THE FIRST CANDIDATE IS IN THIS DOCUMENT, NOT IN THE CAP:** §3 (`:154-156`) already records
+  that this namespace **was hand-deleted and came back** — the row stayed `active`, so storage was
+  retired without retiring the graph — and `#15138` comment `7395722046` measures the recreation at
+  **38,168 nodes / 11,331 Points / 71 MB** on 2026-12-03. That figure is the bridge: **11,331**
+  Points on 12-03 → **11,574** on 12-04T04:07 is the same graph growing, whereas **19,595** belongs
+  to the graph that existed *before* a recreation whose date is not recorded anywhere here. So the
+  "at its node cap … refuses writes" reading and the "growing +47 Points in three minutes" reading
+  are not a paradox: they describe the graph on either side of a rebuild. ⚠️ It does not CLOSE the
+  gap — the recreation's date is not established, so it is a candidate with evidence behind it, not
+  a reconciliation.
   `docs/architecture/CURATION-11469.md:45-53` measures the same namespace
   (`org_3326a01ea34ae595d84de5d8f9_g_2b7e4c9d1a6f8035`, identified at `:36-37`) at
   **19,595 Points** (15,868 non-operator + 3,727 operators), `Object` 5,379, `Subject` 26 —
@@ -680,7 +690,8 @@ multi-tenant graph databases (Neo4j, FalkorDB, JanusGraph, Neptune).
   nodes (#1977)`). So "at cap" may
   describe the ORG while the two Points counts describe collections read through different scopes.
   **Reconciling them is a precondition of this row's verified dump** (a re-read of the cap counter
-  and the operator layer on one handle, plus whether the cap was raised or Points evicted between
+  and the operator layer on one handle, plus whether the graph was **deleted and recreated
+  mid-window** (the §3 candidate above), the cap raised, or Points evicted between
   **2026-11-06** and 2026-12-04 — the window opens at the FIRST recorded appearance of that
   `19,595 / 15,868` split, the `#10175` comment dated 2026-11-06, not at `CURATION-11469.md`'s own
   2026-11-08 measurement; opening it there would exclude exactly the interval an eviction would
