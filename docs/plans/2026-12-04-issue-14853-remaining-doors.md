@@ -129,8 +129,8 @@ right once. At the commit that wrote (c) (`d4cb40a92eb`), `sdk.py:49828-49829` w
 `or pt.get("superseded_by") or None` sat 55 lines away at `49883`; `ranking.py:937-938` was the
 `succ_of` build, while the dict read (`isinstance(succ, dict)`) is at `939-940` there. The real
 locations were `sdk.py:49883` (now `50035-50036`, the served-row carrier read) and
-`ranking.py:939-940` (now `1002-1003`, the dict arm). The name→id resolver (c) called "a
-**feature**, declared out of scope" is built — the NAME arm at `ranking.py:1000-1024` — and the
+`ranking.py:939-940` (now `1005`, the dict read). The name→id resolver (c) called "a
+**feature**, declared out of scope" is built — the NAME arm at `ranking.py:1004-1008` — and the
 subject arm that carries a NAME to the served row is `#15217`'s (`sdk.py:49851-49852`). The scope
 call was right for its moment and is superseded by the two merges it named (`#15184`, `#15217`).
 
@@ -178,7 +178,7 @@ Each step's test fails without its change (PROVE re-measures every row).
 5. **One ordering call for both `_suggest_entry_points` arms**, placed **after** the
    `graph_ranker.rerank` call and before `_ledger_record`; the carrier is then removed from every
    served row with exactly `row.pop("superseded_by", None)` — **never a rebuild from the four key
-   names**, because the `graph_ranker` arm's rows legitimately carry a fifth key today (`ranking.py:1537-1538`
+   names**, because the `graph_ranker` arm's rows legitimately carry a fifth key today (`ranking.py:1645`
    `copy = dict(r)` + `copy["graph_ranking"]`, pinned by `tests/test_ranking.py:248`). *Test:*
    `test_the_graph_ranker_arm_cannot_undo_the_order` (stub ranker re-leads the replaced row; the
    final page still has the successor first — reds if the call moves above the rerank).
@@ -205,9 +205,9 @@ Each step's test fails without its change (PROVE re-measures every row).
    that reds if a page is read twice (attaching on BOTH gaps arms takes `query=` to 2) or if the read
    moves above the pool cut.
 8. **Degradation is not silent** (R4): on the arms that read the carrier, a non-empty page whose map
-   comes back **empty** is the producer's failure answer (`search_engine.py:8123-8126` swallows and
+   comes back **empty** is the producer's failure answer (`search_engine.py:8132-8135` swallows and
    returns a partial/empty map) — the door logs a warning and leaves the order untouched, the
-   `#8487` rule the sibling consumer states at `sdk.py:49957-49972`. *Test:*
+   `#8487` rule the sibling consumer states at `sdk.py:49959-49972`. *Test:*
    `test_an_unreadable_carrier_map_is_loud_and_changes_nothing` (producer monkeypatched to `{}`: page
    served unchanged **and** the warning fires).
 9. **Prose close-out**: `ranking.py` inventory; `mcp_server.py:5017-5018` order sentence.

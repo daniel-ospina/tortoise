@@ -889,23 +889,25 @@ def _superseded_below_successor(ann: list[dict], *,
         confidence sort both re-lead a replaced claim, so the call runs after
         every re-sorter (including ``graph_ranker.rerank``). That surface's row
         contract is ``{id, name, kind, confidence}``, so the carrier is read for
-        the ORDER and removed again before the rows are returned.
+        the ORDER and removed again before the rows are returned (the pop is
+        ``sdk.py:45930-45931``, after the call at ``45929``);
+      * ``_tortoise_fts_query``'s ``entity_type="subject"`` page (``sdk.py``) —
+        the SUBJECT branch of the entity fetch reads ``n.status,
+        n.supersededBy`` and writes the same two keys the object arm does
+        (``sdk.py:49827-49853``), so its carrier is the successor's NAME and the
+        NAME arm below resolves it. Added by ``#15217``; before it, a replaced
+        Subject was served with no status and no successor. Both families are
+        page-scoped, so their names cannot collide; two same-named Subjects
+        collapse to a count of 2 and fail closed.
     So the invariant holds for ``recall(mode="state")`` and for
     ``recall(mode="gaps")``/``search_knowledge(mode="hybrid")``/
     ``search_knowledge(mode="entry_points")`` **on the arms named above**.
 
     ⛔ WHAT IS STILL OUT OF REACH, WITH THE REASON — so the next lane does not
     "close" one by adding a call that does nothing, and does not read this list
-    as exhaustive without checking the carrier:
-      * ``entity_type="subject"`` rows USED to be a CARRIER gap for the same
-        reason ``entity_type="object"`` rows did: the SUBJECT branch of the
-        entity fetch read ``id, name, subjectKind`` and no
-        ``status``/``supersededBy``, so a replaced Subject was served with no
-        status and no successor. It now reads both (``sdk.py:49827-49853``) and
-        writes the same two keys the object arm does, so its carrier is the
-        successor's NAME and the NAME arm below resolves it. Both families are
-        page-scoped, so their names cannot collide; two same-named Subjects
-        collapse to a count of 2 and fail closed.
+    as exhaustive without checking the carrier. (Two former residents — the
+    ``:Object`` NAME carrier and the ``:Subject`` arm — are CLOSED and are listed
+    above with the servants, where a reader looking for coverage will find them.)
       * ``search_knowledge(mode="full_text")`` and ``mode="tag"`` — raw
         ``properties(p)`` rows, no carrier dict at all.
       * the ``ended_scope`` and ``_commitment_scope`` served pages INSIDE

@@ -850,13 +850,13 @@ def test_an_unreadable_carrier_map_is_loud_and_changes_nothing(monkeypatch, capl
 
     ⛔ Not "nothing was superseded": `fetch_point_epistemic_state` emits ONE entry
     per requested id and sets `superseded_by` to `None` when nothing replaced it
-    (`search_engine.py:7986-7996`), so a healthy page with no supersession comes
+    (`search_engine.py:8002`), so a healthy page with no supersession comes
     back NON-empty. `{}` means no requested id matched or the read raised — the
-    producer swallows that failure (`search_engine.py:8123-8126`) and returns
+    producer swallows that failure (`search_engine.py:8132-8135`) and returns
     what it has. A silent door would therefore serve a failed read as "nothing
     was superseded" and let the replaced claim lead with no signal at all. The
     page must be served unchanged AND the failure must be audible — the `#8487`
-    rule the sibling consumer applies at `sdk.py:49957-49972`.
+    rule the sibling consumer applies at `sdk.py:49959-49972`.
 
     ⛔ And a pin that fired on the WRONG reading would be worse than none: warn
     on "no successor found" and every healthy page cries wolf. The producer's

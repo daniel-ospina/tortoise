@@ -45844,11 +45844,11 @@ class TortoiseSDK:
             if _pids and not _pstate:
                 # #8487's rule, applied here: the producer emits ONE entry per
                 # requested id and sets ``superseded_by`` to ``None`` when
-                # nothing replaced it (``search_engine.py:7986-7996``), so an
+                # nothing replaced it (``search_engine.py:8002``), so an
                 # EMPTY map for a NON-empty page of ``:Point`` ids means the read
                 # DID NOT RUN — it swallows the failure and returns what it has
-                # (``search_engine.py:8123-8126``). The sibling consumer states
-                # the same rule at ``sdk.py:49957-49972``. Silence would let a
+                # (``search_engine.py:8132-8135``). The sibling consumer states
+                # the same rule at ``sdk.py:49959-49972``. Silence would let a
                 # failed read pass as "nothing was superseded", and the replaced
                 # claim would then lead with no signal at all.
                 _logger.warning(
@@ -45924,7 +45924,7 @@ class TortoiseSDK:
         # The carrier is an INTERNAL input to that ordering and is popped again —
         # a ``pop``, never a rebuild from the four key names, because the
         # ``graph_ranker`` arm's rows legitimately carry ``graph_ranking``
-        # (``ranking.py:1537-1538``, pinned by ``tests/test_ranking.py:248``).
+        # (``ranking.py:1645``, pinned by ``tests/test_ranking.py:248``).
         from .ranking import _superseded_below_successor as _order_served_page
         results = _order_served_page(results)
         for r in results:
@@ -52100,11 +52100,11 @@ class TortoiseSDK:
             if _gids and not _gstate:
                 # #8487's rule: the producer emits ONE entry per requested id
                 # (``superseded_by: None`` when nothing replaced it —
-                # ``search_engine.py:7986-7996``), so an EMPTY map for a
+                # ``search_engine.py:8002``), so an EMPTY map for a
                 # NON-empty page of ``:Point`` ids means the read DID NOT RUN;
                 # it swallows the failure and returns what it has
-                # (``search_engine.py:8123-8126``). The sibling consumer states
-                # the same rule at ``sdk.py:49957-49972``. Silence would let a
+                # (``search_engine.py:8132-8135``). The sibling consumer states
+                # the same rule at ``sdk.py:49959-49972``. Silence would let a
                 # failed read pass as "nothing was superseded" and the replaced
                 # claim would lead with no signal at all.
                 _logger.warning(
