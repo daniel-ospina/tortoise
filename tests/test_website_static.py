@@ -19980,9 +19980,10 @@ class TestHeroVideoFullscreenLetterboxes:
         # A MARKUP-FREE FIXTURE OF ITS OWN (#15115 review, MEASURED). Every
         # parked fixture above spells its rule as `<noscript><style>…`, so the
         # rule's PRELUDE carries `<` and `_MARKUP_IN_PRELUDE_RE` refuses it
-        # BEFORE the `inert` bucket is ever consulted. Measured: deleting the
-        # `brace`-in-`inert` check left this entire test GREEN before these
-        # fixtures existed (1 passed, 335 deselected), and REDs it with them in
+        # BEFORE the `inert` bucket is ever consulted. Measured on this PR's
+        # base (`origin/main` = `1889697e750e`): deleting the `brace`-in-`inert`
+        # check left this entire test GREEN before these fixtures existed
+        # (1 passed, 335 deselected), and REDs it with them in
         # place (1 failed) — a mechanism presented as the live one with no
         # assertion behind it, which is the exact class row 6 of #15115 claims
         # to have closed. (A peer review reported the same deletion reds it on

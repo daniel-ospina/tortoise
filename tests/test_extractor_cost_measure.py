@@ -1719,19 +1719,27 @@ def test_the_subtraction_illustration_is_a_RENDER_of_the_artifact():
         "not being counted or is being subtracted twice")
     # Perturb every field the sentence prints. A render that reads the artifact
     # follows all five; a literal follows none, whatever its value.
+    # ⛔ AND EVERY PERTURBED VALUE MUST DIFFER FROM THE LIVE ONE. `tokens_per_call_max`
+    # was perturbed to `1976` — the committed artifact's own value — so the
+    # constant-replacement mutant this assertion exists to kill (replace
+    # `{st['tokens_per_call_max']:,}` with `1,976` in `render_decompose`) emitted
+    # the identical sentence and left the assert GREEN: a constant compared with
+    # a constant, dead weight that claims a field is covered (#15145 review, P2).
     perturbed = json.loads(json.dumps(dec))
     perturbed["source_transcript"].update({
         "documents_with_a_tail": 7,
         "documents": 42,
-        "tokens_per_call_max": 1976,
+        "tokens_per_call_max": 1234,
         "story_with_the_tail": 4242.0,
         "story_after_the_subtraction": 4343.0,
     })
     rendered = m.render_decompose(perturbed)
     assert "7 of 42 documents carry a SOURCE TRANSCRIPT block" in rendered, (
         f"the counts are not read from the artifact. Rendered:\n{rendered}")
-    assert "up to 1,976 tokens per call" in rendered, (
-        "the tail's own size is not read from the artifact")
+    assert "up to 1,234 tokens per call" in rendered, (
+        "the tail's own size is not read from the artifact — a literal "
+        "`1,976` in `render_decompose` re-emits the committed size whatever "
+        f"the artifact says. Rendered:\n{rendered}")
     assert "measured: 4,242 → 4,343 tokens per S2 call" in rendered, (
         "the before/after pair is not a render of "
         "`source_transcript.story_with_the_tail` / "

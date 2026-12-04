@@ -2516,6 +2516,14 @@ def decompose(rows: list[dict], *, arm: str = "cold",
         every mean per-call figure upward — the mean S1 call is 11,673 tokens
         against a median of 7,138. A mean would describe that document's
         leverage; the issue is about the median document.
+
+        ⛔ `subtract_tail=False` is the SAME median with the SOURCE TRANSCRIPT
+        tail left IN — the subtraction's "before" term (`story_with_the_tail`).
+        It is a flag on this function rather than a second copy of the formula
+        because **one owner per statistic** is this file's rule (the table rows
+        are declared by `_STATIC_ROW_SLOTS`): the token source, the population
+        and the median then cannot describe different quantities, which is how
+        a hand-copied "before" literal outlived a regeneration (#15115).
         """
         calls, pc, oc = [], [], []
         for r in docs:
