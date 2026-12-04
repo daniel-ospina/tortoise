@@ -146,6 +146,13 @@ def armed(monkeypatch):
                                raw_rows=holder.get("raw_rows", 0),
                                scoped_by_table=holder.get("scoped_by_table"),
                                bypassing=holder.get("bypassing", False))
+        #: EVERY handle, not only the newest: the Finding 1 pin reads
+        #: `autocommit_seen` per handle, so a census that opened a SECOND handle
+        #: and ran its twelve unscoped counts there would have those statements
+        #: invisible to an assertion scoped to `holder["conn"]` alone — measured
+        #: as a passing mutant (`raw` census on its own `autocommit = True`
+        #: handle) in the #15206 review. Folding over all of them closes it.
+        holder.setdefault("conns", []).append(holder["conn"])
         return holder["conn"]
 
     monkeypatch.setattr(record_writer, "_default_connect", _connect)
@@ -803,15 +810,20 @@ def test_each_census_statement_is_bounded(armed):
     # left `conn.autocommit = True` on the measurement path green (measured,
     # #15196 review cycle 3), and pinning only the flag AT EXIT is half a pin:
     # a tool that set it for the census and restored it before returning still
-    # passes. So the property is asserted over EVERY statement the run issued.
-    seen = armed["conn"].autocommit_seen
+    # passes. So the property is asserted over EVERY statement the run issued —
+    # and over EVERY HANDLE it issued them on: a census that opened a second
+    # handle and ran its unscoped counts there was invisible to a pin scoped to
+    # the newest handle alone (measured as a passing mutant in the #15206 review).
+    conns = armed["conns"]
+    assert conns, "the census opened no connection — this assertion would be vacuous"
+    seen = [mode for c in conns for mode in c.autocommit_seen]
     assert seen, "the census issued no statements — this assertion would be vacuous"
     assert not any(seen), (
         "every census statement must run on a NON-autocommit handle: on an "
         "autocommit one, `set_config(..., true)` bounds NOTHING — its own implicit "
         "transaction ends with the statement — so the unscoped counts run unbounded")
-    assert armed["conn"].autocommit is False, (
-        "the measurement must not leave (or put) the handle in autocommit mode")
+    assert all(c.autocommit is False for c in conns), (
+        "the measurement must not leave (or put) a handle in autocommit mode")
     # ⚠️ …and the bound must be CONFIGURABLE, from both surfaces. The assertion
     # above compares the default constant with itself, so a tool that ignored
     # `statement_timeout_ms` entirely (and `main()`'s `--statement-timeout` with
