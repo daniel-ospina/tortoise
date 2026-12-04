@@ -277,8 +277,10 @@ def test_unjudged_text_matches_whether_a_residency_was_given(armed, capsys):
     unnegated = [
         m for m in re.finditer(
             r"the graph (?:holds|has|files) no (?:node|identity rows?)\b", text)
-        if not re.search(r"(?:is not|isn't|does not mean|never)\s*$",
-                         text[:m.start()])
+        if not re.search(
+                r"(?:is not|isn't|does not mean|never)\b"
+                r"(?:(?!\b(?:but|yet|however|so|therefore|thus)\b)[^.;]){0,40}$",
+                text[:m.start()])
     ]
     assert not unnegated, (
         "0 identity rows is not 0 nodes; the branch may not claim the graph "
@@ -291,14 +293,20 @@ def test_unjudged_text_matches_whether_a_residency_was_given(armed, capsys):
     # — the FIRST warning glyph is the bookkeeping one, so on a record holding a
     # cursor row the split cuts the leading clause off entirely, and the pin would
     # red a correct render (#15208 review round 11).
-    at = text.index("\u26a0 0 identity rows")
+    at = text.index("0 identity rows")     # the phrase the caution pin requires,
+                                            # not a glyph+space+literal (`⚠️  Note: …`
+                                            # made the old anchor raise ValueError)
     lead = text[text.rindex("(", 0, at) + 1:at]
     assert re.search(r"identity[- ]rows?\b", lead), (
         "the branch must name the supplied figure in the RECORD's unit", lead)
-    # A deny beside the affirm: the failure is naming a NODE count there, and no
-    # correct spelling does.
-    assert "node count" not in lead, (
-        "the leading clause may not call the supplied figure a node count", lead)
+    # A deny beside the affirm, PER MENTION and negation-guarded: the failure is
+    # calling the supplied figure a node count, and an honest gloss ("(an
+    # identity-row count, not a node count)") does the opposite — it red a blanket
+    # substring deny (#15208 review round 12).
+    for _m in re.finditer(r"\bnode count", lead):
+        assert re.search(r"\b(?:not|never|rather than|instead of)\b[^.;]{0,20}$",
+                         lead[:_m.start()]), (
+            "the leading clause may not call the supplied figure a node count", lead)
     # …and the caution must state that the two zeroes differ, in either direction.
     # Either spelling of the same true statement: "0 identity rows is not 0
     # nodes" or "0 identity rows does not mean the graph holds no node". Pinning
@@ -347,8 +355,17 @@ def test_unjudged_text_matches_whether_a_residency_was_given(armed, capsys):
         "the hint must scope the node-count comparison to the six labels", hint)
     # …and it may not PRESCRIBE the operand it warns about, in any phrasing: the
     # round-7 defect returned green under the "for this tenant" deny above.
-    assert not re.search(r"re-?run with[^.]{0,60}node count", hint.lower()), (
-        "the hint may not tell the operator to supply a node count", hint)
+    # …PER MENTION and negation-guarded, not a proximity deny. Two measured
+    # failures shaped this: an honest "… the six-label identity-row count, NOT a
+    # node count, to get RECORD-GAP" FORBIDS the operand and red the unguarded
+    # arm, while "… just take the graph's six-label node count, to get RECORD-GAP"
+    # PRESCRIBES it and slipped past a "re-run with …" window. So every mention of
+    # a node count in the hint must be negated where it stands.
+    for _m in re.finditer(r"\bnode count", hint.lower()):
+        assert re.search(r"\b(?:not|never|rather than|instead of)\b[^.;]{0,20}$",
+                         hint.lower()[:_m.start()]), (
+            "the hint may not tell the operator to SUPPLY a node count; every "
+            "mention must be a forbidding one ('not a six-label node count')", hint)
 
 
 def test_rows_present_is_present_even_when_the_graph_is_empty():
@@ -1241,9 +1258,12 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
             f"{what} introduces a `:Tag` FILING with an adversative ({what}'s "
             f"'but'/'yet'/'anyway') — the take-back contradicts the claim", window)
 
-    # ⛔ THE GUARDS AND THE VERB SET ARE NOW FALSIFIABLE, exercised on text with
-    # their own shape — no document in this repo contains one, so reverting them
-    # left the suite green (#15208 review round 11, P2). Both directions:
+    # ⛔ ARMS 2 AND 3 ARE NOW FALSIFIABLE, exercised on text with their own shape —
+    # no document in this repo contains one, so reverting a guard left the suite
+    # green (#15208 review round 11, P2). Both directions. Residual, stated: the
+    # VERB LIST is exercised by representative (`creates`, `carries`), not per
+    # verb, so dropping one verb from the middle of the alternation is caught by
+    # review and not by this file.
     _true_denial = (":tag contributes no identity row of its own; "
                     "the record files no row for it")
     _tag_claim(_true_denial, "the detector")      # TRUE — must not raise
@@ -1251,6 +1271,19 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
                  "the record creates one for it anyway")
     with pytest.raises(AssertionError):
         _tag_claim(_takeback, "the detector")     # take-back — must raise
+    # ⛔ And ARM 3's OWN shape, which the two above never reach: an adversative
+    # introducing a filing whose subject is NOT "the record" (ARM 2 keys on that
+    # subject). Round 12 measured that removing ARM 3's guard, emptying its
+    # adversative list, or dropping `records?` from its verb set each left 32
+    # passed — coverage the sentence above claimed and the suite did not have.
+    _arm3_takeback = (":tag contributes no identity row of its own, "
+                      "but point 7 carries one anyway")
+    with pytest.raises(AssertionError):
+        _tag_claim(_arm3_takeback, "the detector")     # ARM 3 — must raise
+    # …and ARM 3's negation guard, which is what spares this TRUE sentence.
+    _arm3_true = (":tag contributes no identity row of its own, "
+                  "though it files no row for it")
+    _tag_claim(_arm3_true, "the detector")             # ARM 3 guard — must not raise
 
     def _tag_windows(text):
         """Every `:Tag` claim in *text*, cut at the next `:Document` claim."""
@@ -1309,7 +1342,7 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
     # say "six-label" (a bare `in flat_help` stayed green when the `--json` help
     # lost its qualifier — measured, round 10).
     # The argument's OWN help string, not a character window over the formatted
-    # text: a 400-char window from `rows_nodes_scoped` ran 197 chars into
+    # text: a 400-char window from `rows_nodes_scoped` ran INTO
     # `--connect-timeout`'s entry, so the qualifier could be moved between them
     # and the pin stayed green (measured, #15208 review round 11).
     json_help = next(a.help for a in rtc._build_parser()._actions
