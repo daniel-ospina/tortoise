@@ -664,7 +664,8 @@ def test_the_token_span_arm_reds_on_a_row_that_grades_another_line() -> None:
     The synthetic rows name `_SUBSTRATE` rather than `_AUDIT` (the deleted document) because
     `_rows_outside_their_token` reads only the token, target and line; the doc field is carried for
     the error message. The `:37534` row below is the REAL shipped one, from the surviving
-    `SUBSTRATE-REBUILD-MAP.md`; the document has since re-pointed the address to `:37877`, which
+    `SUBSTRATE-REBUILD-MAP.md`; the document has since re-pointed that address — `:37877` at
+    `#14381`, `:37930` at `#14428`, `:38437` at this head — which
     is why the control's token is synthetic and reads no document.
     """
     stale = (_SUBSTRATE, "`:31496`", _SDK, 31551, "MATCH (p:Point)-[:TAGGED]->(t:Tag {name:$tag})")
