@@ -170,7 +170,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # carries reds as "gone".
     # ⛔ AND `+4` MORE AT `#15136` (`7fb3b0a913`), in the SAME `sdk.py` and by the SAME mechanism:
     # its `_record_vector_searcher` hunk inserts FOUR lines at `:1230`, ABOVE EVERY `sdk.py` row
-    # in this table — `_INDEX`'s `:22368` included, which the `#15117` insert could not reach but
+    # in this table — `_INDEX`'s `:22372` included, which the `#15117` insert could not reach but
     # this one does. Two independent lanes derived the `#15117` value (`38277`) and BOTH were made
     # stale by this later insert, which is why every row is measured per-fragment at THIS head
     # rather than carried from either cut. `main` was RED on this file when this rebase started
