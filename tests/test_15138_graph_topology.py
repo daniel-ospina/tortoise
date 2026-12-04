@@ -423,3 +423,85 @@ def test_a_restore_of_a_row_defect_does_not_blame_a_deletion(monkeypatch):
     message = str(excinfo.value)
     assert "ACTIVE" in message and "repair" in message
     assert "deleted or unknown" not in message
+
+
+# ── the shape the id guard alone let through: a DIFFERENT graph's id ───────
+# A row whose namespace EMBEDS another graph's id (`org_{other}_{other_gid}`) is
+# not id-SHAPED, so `assert_openable_graph_name` passed it at the four seams that
+# called only that guard: the sweep dumped and METERED that graph under this org's
+# key, and REST/MCP opened it, while the ACL — which resolves through
+# `namespace_for`/`accepts_as_namespace` — fell back to this tenant's derived
+# pattern. `assert_tenant_locator` is the same rule plus the embedded-id check.
+OTHER_GID = "g_ffffffffffffffff"
+EMBEDDING_FOREIGN = f"org_othertenant_{OTHER_GID}"
+
+
+def test_a_namespace_embedding_a_DIFFERENT_graph_id_is_refused():
+    from tortoise.graph_identity import assert_tenant_locator
+
+    for name in (EMBEDDING_FOREIGN, f"org_{ORG}_{OTHER_GID}",
+                 f"team_{ORG}_{OTHER_GID}"):
+        with pytest.raises(GraphIdentityError):
+            assert_tenant_locator(name, org_id=ORG, graph_id=GID)
+    # The row's OWN id, in either spelling, is the name it may open.
+    for name in (f"org_{ORG}_{GID}", f"team_{ORG}_{GID}", f"org_{ORG}"):
+        assert assert_tenant_locator(name, org_id=ORG, graph_id=GID) == name
+
+
+def test_a_freely_named_graph_and_the_stored_shapes_are_left_alone():
+    """The narrow guard's whole point, and the FALSE-BLOCK regression pin.
+
+    `accepts_as_namespace` additionally requires the name to belong to THIS
+    tenant, and the repo's stored data does not always satisfy it —
+    `tests/test_backup_sweep.py` pins `team_s_g_a` for org `team_s` and
+    `team_myapp`/`team_beta` for defaults, and `organizations.graph_name` is a
+    free-form stored NAME. A tenant-prefix test refused 8 of those fixtures when
+    measured, so this guard refuses only a mismatched EMBEDDED id — pinned here so
+    the tightening cannot creep back.
+    """
+    from tortoise.graph_identity import assert_tenant_locator
+
+    for name in ("tortoise", "registry_tortoise", "live-v5",
+                 "team_s_g_a", "team_myapp", "team_beta",
+                 # a foreign locator with the SAME or no id is the documented
+                 # residual: a control-plane defect, not a string predicate.
+                 f"org_othertenant_{GID}"):
+        assert assert_tenant_locator(name, org_id=ORG, graph_id=GID) == name
+
+
+def test_the_sweep_fails_closed_on_a_namespace_naming_another_graph():
+    """The row this guard exists for: another graph's id on this org's row."""
+    from tortoise.backup_sweep import _sweep_graph_list, org_graph_name
+
+    source = _FakeSource(org_graph_name=f"org_{ORG}",
+                         graphs=[{"graph_id": GID, "kind": "custom",
+                                  "namespace": EMBEDDING_FOREIGN}])
+    rows = _sweep_graph_list(source, ORG)
+    custom = [r for r in rows if r.get("graph_id") == GID]
+    assert custom and custom[0].get("_invalid") is True
+    assert custom[0]["graph_name"] == ""
+    # …and a restore of that row blames the COLUMN, not a tombstone.
+    with pytest.raises(ValueError) as excinfo:
+        from tortoise import backup_sweep
+        backup_sweep.resolve_active_graph(source, ORG, GID)
+    assert "repair" in str(excinfo.value)
+    # …and the fixture shapes the sweep is pinned on still sweep (no false block).
+    source = _FakeSource(org_graph_name="team_myapp",
+                         graphs=[{"graph_id": GID, "kind": "custom",
+                                  "namespace": f"team_{ORG}_{GID}"}])
+    rows = _sweep_graph_list(source, ORG)
+    assert rows[0]["graph_name"] == "team_myapp"
+    assert org_graph_name(source, ORG) == "team_myapp"
+
+
+def test_the_rest_and_mcp_lanes_refuse_the_same_embedded_id(monkeypatch):
+    """Both refuse, and they refuse the SAME row: no lane opens what another won't."""
+    from tortoise.hosted_api import _data_graph_name
+
+    assert _data_graph_name({"org_id": ORG, "graph_id": GID,
+                             "graph_namespace": EMBEDDING_FOREIGN}) is None
+    monkeypatch.setattr(mcp_auth, "_current_org_id", _Const(ORG))
+    monkeypatch.setattr(mcp_auth, "_current_graph_id", _Const(GID))
+    monkeypatch.setattr(mcp_auth, "_current_graph_namespace", _Const(EMBEDDING_FOREIGN))
+    with pytest.raises(mcp_auth.AuthorizationError):
+        mcp_auth._get_org_sdk()

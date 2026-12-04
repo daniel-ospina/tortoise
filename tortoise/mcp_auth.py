@@ -242,16 +242,17 @@ def _get_org_sdk() -> TortoiseSDK:
         # the row, never to read a graph no other surface can name.
         from tortoise.graph_identity import (
             GraphIdentityError,
-            assert_openable_graph_name,
+            assert_tenant_locator,
         )
 
         try:
-            ns = assert_openable_graph_name(ns, where="mcp_auth._get_org_sdk")
+            ns = assert_tenant_locator(
+                ns, org_id=org_id, graph_id=gid, where="mcp_auth._get_org_sdk")
         except GraphIdentityError as exc:
             raise AuthorizationError(
-                "This credential is bound to a graph whose stored name is a graph "
-                f"ID rather than a storage namespace ({exc}). The graph row needs "
-                "repair before this key can be used.") from exc
+                "This credential is bound to a graph whose stored name is not a "
+                f"storage namespace this tenant may open ({exc}). The graph row "
+                "needs repair before this key can be used.") from exc
         # #7951 P0: pass the journal so `_get_proj`'s `_bind_journal` ARMS
         # §17.1's guard on THIS lane. Without it the MCP surface built a
         # journal-backed-intent SDK with no `event_log_path`, so the guard was

@@ -1277,24 +1277,36 @@ def org_graph_name(source, org_id: str) -> str:
         # write path could open — otherwise the backup archives a graph nobody
         # reads (or, worse, is refused for a graph the fleet does read). Fail
         # closed: a control-plane value that is a graph ID is a row defect for a
-        # human, never a dump target.
-        return _assert_dumpable_namespace(str(graph_name), org_id=org_id)
-    return _assert_dumpable_namespace(f"org_{org_id}", org_id=org_id)
+        # human, never a dump target. A namespace that EMBEDS a DIFFERENT graph's
+        # id is the same class of defect and is refused by the same call.
+        return _assert_dumpable_namespace(str(graph_name), org_id=org_id,
+                                          graph_id=None)
+    return _assert_dumpable_namespace(f"org_{org_id}", org_id=org_id, graph_id=None)
 
 
-def _assert_dumpable_namespace(name: str, *, org_id: str) -> str:
-    """Refuse to dump/meter a graph name that is a control-plane ID (#15138).
+def _assert_dumpable_namespace(name: str, *, org_id: str,
+                              graph_id: str | None = None) -> str:
+    """Refuse to dump/meter a graph name that is not this tenant's locator (#15138).
 
     The sweep, the storage meter and the ACL must all name the SAME graph for a
     tenant (`graph_identity`). A control-plane value shaped like a graph id is a
     row defect, and dumping it would publish an archive of a graph the product
     never opens as if it were the tenant's data — the "backup of nothing"
     direction that is worse than no backup, because it looks like one.
+
+    ⛔ The id shape was not the only way to name the WRONG graph: a namespace that
+    EMBEDS another graph's id (`org_{other}_{other_gid}`) is not id-shaped, so the
+    id guard alone archived and METERED that graph under this org's key while the
+    ACL fell back to this tenant's derived pattern. `assert_tenant_locator`
+    applies both refusals; a name claiming no tenant at all (`tortoise`, a human
+    name) is still left alone.
     """
-    from tortoise.graph_identity import GraphIdentityError, assert_openable_graph_name
+    from tortoise.graph_identity import GraphIdentityError, assert_tenant_locator
 
     try:
-        return assert_openable_graph_name(name, where=f"backup_sweep({org_id})")
+        return assert_tenant_locator(
+            name, org_id=org_id, graph_id=graph_id,
+            where=f"backup_sweep({org_id})")
     except GraphIdentityError as exc:
         raise RuntimeError(str(exc)) from exc
 
@@ -1711,10 +1723,15 @@ def _sweep_graph_list(source, org_id: str) -> list[dict[str, Any]]:
         # the phantom third scheme this issue measured — fail THIS graph closed so
         # the sweep never publishes an archive of a graph the writer cannot open,
         # and never starts metering a name nothing else resolves.
-        from tortoise.graph_identity import GraphIdentityError, assert_openable_graph_name
+        # ⛔ A namespace that EMBEDS a DIFFERENT graph's id is not id-shaped, so the
+        # id guard alone accepted it and the sweep archived and METERED that graph
+        # under this org's key while the ACL fell back to this tenant's derived
+        # pattern (#15138 review). `assert_tenant_locator` applies both refusals.
+        from tortoise.graph_identity import GraphIdentityError, assert_tenant_locator
 
         try:
-            ns = assert_openable_graph_name(ns, where=f"sweep({org_id}/{gid})")
+            ns = assert_tenant_locator(
+                ns, org_id=org_id, graph_id=gid, where=f"sweep({org_id}/{gid})")
         except GraphIdentityError:
             logger.warning(
                 "sweep: graph %s/%s declares an id-shaped namespace %r — "

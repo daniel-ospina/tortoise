@@ -1701,13 +1701,19 @@ def _data_graph_name(org: dict) -> str | None:
         # id — the phantom "third naming scheme" this issue measured. Refusing it
         # here fails CLOSED (the caller raises 403 GRAPH_NOT_FOUND) instead of
         # widening onto a graph no other surface can name.
+        # ⛔ The ID was not the only wrong name: a namespace that EMBEDS another
+        # graph's id is not id-shaped, so the id guard alone opened it here while
+        # the ACL fell back to this tenant's derived pattern. `assert_tenant_locator`
+        # refuses both (a freely-named graph is untouched).
         from tortoise.graph_identity import (
             GraphIdentityError,
-            assert_openable_graph_name,
+            assert_tenant_locator,
         )
 
         try:
-            return assert_openable_graph_name(name, where="_data_graph_name")
+            return assert_tenant_locator(
+                name, org_id=org["org_id"], graph_id=org.get("graph_id"),
+                where="_data_graph_name")
         except GraphIdentityError as exc:
             # ⛔ ONCE per (org, graph), and at WARNING: this runs on the request
             # path (the admission gate and `_capture_session_key` both call it), so

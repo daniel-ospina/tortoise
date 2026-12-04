@@ -181,6 +181,59 @@ def accepts_as_namespace(org_id: str, graph_id: str | None, name: Any) -> bool:
     return False
 
 
+#: The tail of a locator that EMBEDS a graph id (`org_{org}_{gid}`, `team_…`).
+#: Anchored to the end, so it can only match the id a namespace is FOR.
+EMBEDDED_GRAPH_ID = re.compile(r"_(g_[0-9a-f]{8,32})\Z", re.IGNORECASE)
+
+
+def assert_tenant_locator(name: Any, *, org_id: str, graph_id: str | None = None,
+                          where: str = "graph name") -> str:
+    """`assert_openable_graph_name` PLUS: a name may not embed a DIFFERENT graph's id.
+
+    `assert_openable_graph_name` refuses only an id-SHAPED value, because a graph
+    name is free-form on a self-host deployment. That narrowness is right for a
+    free name and wrong for a name that already embeds an identity: a row whose
+    namespace is `org_{other_org}_{other_gid}` is not id-shaped, so the narrow
+    guard passed it, and the four seams that called only that guard (the sweep's
+    two arms, the REST data path, the MCP opener) opened a graph **named for a
+    different graph id** while the ACL — which resolves through `namespace_for` /
+    `accepts_as_namespace` — fell back to `per_graph_namespace(org, gid)`. That is
+    the same "the ACL governs a graph the writer does not" divergence this module
+    exists to remove, one shape over. `accepts_as_namespace` already calls a
+    mismatched id "a control-plane defect, and opening it would write graph A
+    while filing the record under graph B"; this seam is that same refusal
+    available to callers that hold an `org_id` and a `graph_id`.
+
+    ⛔ **Deliberately NOT `accepts_as_namespace`, and the difference is measured.**
+    That predicate also requires the name to belong to THIS tenant, which the
+    repo's stored data does not always satisfy: `tests/test_backup_sweep.py` pins
+    a custom graph of org `team_s` under the namespace `team_s_g_a` and a default
+    under `team_myapp`, and `organizations.graph_name` is a stored NAME the
+    product lets be free-form (`team_beta`). A tenant-prefix test would refuse all
+    three — refusing live rows to close a shape that is a naming choice. So this
+    guard refuses exactly what has no benign reading: a namespace that ends in a
+    graph id other than the one the row claims. The residual is stated rather than
+    implied: a foreign locator with an ABSENT or MATCHING id, and a foreign bare
+    default, are not refused here — they are control-plane defects, repaired in
+    the row.
+
+    Raised rather than silently replaced by the derivation: a mismatched id is a
+    defect for a human, never something to open (or dump, or meter) under a name
+    no resolver minted.
+    """
+    checked = assert_openable_graph_name(name, where=where)
+    if graph_id is None:
+        return checked
+    embedded = EMBEDDED_GRAPH_ID.search(checked)
+    if embedded is None or embedded.group(1) == graph_id:
+        return checked
+    raise GraphIdentityError(
+        f"{where}: {checked!r} embeds graph id {embedded.group(1)!r}, but the row "
+        f"is graph {graph_id!r} of org {org_id!r}. A namespace naming a DIFFERENT "
+        "graph is a control-plane defect: opening, dumping or metering it works on "
+        "another graph while the record files under this one. Repair the row.")
+
+
 def namespace_for(org_id: str, graph_id: str | None, declared: Any = None, *,
                   where: str = "graph name") -> str:
     """THE resolver: the name to open, for `(org_id, graph_id)`.
