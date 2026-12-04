@@ -67,9 +67,10 @@ version: 1
 # ⛔ THAT IS A PER-TREE MEASUREMENT, not a constant — re-measured on the tree this block MERGES
 # INTO, never carried from the branch that first wrote it, and never spliced from BOTH parents: a
 # fold that keeps two re-derivations makes the guard read the clause twice, which is a red no
-# reader of the prose can see. On THIS tree — cut from `origin/main` with NO merge commit on this
-# branch (the fold paragraph below measures it, and states the relation as the OPERATION rather than
-# as an equality a later landing falsifies) — the tree ALREADY carries
+# reader of the prose can see. On THIS tree — NO merge commit on this branch (measured:
+# `git log --merges origin/main..HEAD` is empty), so the emission and pool claims below are
+# re-measured here rather than inherited from a fold, and the relation to the base is stated as the
+# OPERATION rather than as an equality a later landing falsifies — the tree ALREADY carries
 # `tests/test_14691_structure_evidence.py` (`core`) as #14723's row, not as this
 # lane's (#14587 review cycle 11, P2: the
 # possessive spelling here credited the fold's own row to this branch. ⛔ NOT because "the two
@@ -207,9 +208,9 @@ version: 1
 # (and equally an "N commits off" count) is false from the next push while the emission and pool
 # claims it supports stay true — which is the rot class this block retires. Measured on this tree:
 # at THIS head the SET DIFFERENCE against `origin/main` is EMPTY IN BOTH DIRECTIONS — the three
-# `core` registrations `#15125` added, the ONE `#10893` added, and `#14916`'s one `api` row plus
-# its four retirements are all `main`'s now. That is the ONE statement of this head's delta in this
-# block; the other sites point here rather than restating it.
+# `core` registrations `#15125` added, the TWO registrations `#10893` added (ONE pool member), and
+# `#14916`'s one `api` row plus its four retirements are all `main`'s now. That is the ONE statement
+# of this head's delta in this block, and no site below restates the reading.
 # ⛔ THE `#15125` LANDING'S DELTA IS A HISTORY BOUND TO THE SHAS IT WAS MEASURED AT: over its own
 # base `5ab9f09aece` it gained THREE `core` registrations —
 # `tests/test_14984_certified_census.py`, plus `tests/test_15097_one_walk.py` and
@@ -238,7 +239,7 @@ version: 1
 # `core` rows that landing added re-packed the greedy bins by +0.5 s without moving the worst shard
 # off 27 m — the headroom ratio was 2.05 there against 2.04 here (measured with
 # `--emit-push-matrix` on all three trees).
-# ⛔ NEITHER FOLD LINEAGE'S SPELLING HAS TO BE RECONCILED HERE (`origin/main`'s copy does, verb for
+# ⛔ NEITHER FOLD LINEAGE'S SPELLING HAS TO BE RECONCILED HERE (`origin/main`'s copy MATCHES verb for
 # verb, and is what the sentence above re-derived against), and the SPAN is stated ONCE — above, in the
 # sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING `main`'s
 # own registrations of `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk`, and
@@ -316,20 +317,21 @@ version: 1
 # therefore in BOTH pools, so no set difference can name them — and the single entry the
 # `#14587`/`#14916` fold added was `tests/test_14924_nand_constraint.py`: one `core` registration,
 # ONE pool member, and NO `durations` row of its own (so it took the header default). ⛔ That is that
-# fold's reading; `#15125`'s three `core` rows and `#10893`'s one are `main`'s at THIS head (stated
-# once, above), and none of them carries a `durations` row either — the two `durations` maps are IDENTICAL row for row, measured,
+# fold's reading; `#15125`'s three `core` registrations and `#10893`'s two are `main`'s at THIS head
+# (stated once, above), and none of them carries a `durations` row either — the two `durations` maps are IDENTICAL row for row, measured,
 # zero keys differing in either direction. `tests/test_11609_p12_query_destination.py` and
 # the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph credited
 # them to this lane (`#14978` re-review round 43, P1). Reading any of `main`'s rows as this
 # lane's delta would credit the move to a row that did not cause it.
 # ⛔ THE GRADED CLAUSE IS A CLAIM ABOUT THIS HEAD; the rest of this paragraph is a MEASUREMENT
-# RULE. On THIS tree — `origin/main` is the base this branch was cut from, no merge commit joining
-# them (measured: `git log --merges origin/main..HEAD` is empty) — no `==` equality and no commit
-# count is offered for that ref, which is also why no sha is restated here: a named one rots into
-# the stale attribution a reader then quotes as a fact (#14723 review, P2 twice: first a base two
-# folds behind, then a "LAST de-spliced" ordinal the NEXT fold falsified) — the clause above is a
-# fresh RE-DERIVATION with `--emit-push-matrix`, never a pick-a-side of two spliced copies. Fold
-# provenance lives on the commit that measured it, which is where any "which fold" answer belongs.
+# RULE. On THIS tree — `origin/main` is the OTHER SIDE of a set difference, never a commit
+# identity: the comparison is `set(fast_pool(HEAD)) - set(fast_pool(origin/main))`, and no `==`
+# equality and no commit count is offered for that ref, which is also why no sha is restated here: a
+# named one rots into the stale attribution a reader then quotes as a fact (#14723 review, P2 twice:
+# first a base two folds behind, then a "LAST de-spliced" ordinal the NEXT fold falsified) — the
+# clause above is a fresh RE-DERIVATION with `--emit-push-matrix`, never a pick-a-side of two spliced
+# copies. Fold provenance lives on the commit that measured it, which is where any "which fold"
+# answer belongs.
 # ⛔ NO POOL SIZE, NO ROW COUNT AND NO FOLD LIST here either — the rule the paragraph below states,
 # and the reason it is stated twice: an earlier spelling of this sentence named a fold as "the
 # newest" that was not, and credited another with a splice its file never took.
@@ -503,12 +505,13 @@ version: 1
 # differed one each way (`tests/test_11609_p12_query_destination.py` added and the four retired
 # suites removed), which was `#14916`'s delta and false here (`#14978` re-review round 43, P1).
 # ⛔ `tests/test_key_revocation_cascade_8694.py` is NOT one of them either: its row reads the same
-# flat default on BOTH sides, and the `#8694` sentence above already says that row is not this lane's. ⛔ THE
-# LAST MOVED at `#15125`'s landing, and it is the `core` rows that landing added that moved it (three
-# rows, none carrying a `durations` row) — earlier landings moved it too, so "moved" is scoped to the
-# last move rather than to the only one: the pool's total weight rose, the greedy packer re-packed the
-# bins, and the worst shard stayed at 27 m. ⛔ At THIS head the emission is `main`'s own, so nothing moves here — which is
-# what the re-derived sentence above states. ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
+# flat default on BOTH sides, and the `#8694` sentence above already says that row is not this lane's.
+# ⛔ THE EMISSION LAST MOVED at `#10893`'s landing (`1cae28f4b511`, `#15081`), which took the split
+# from `792.4 / 792.5` to `792.5 / 792.6`, and at `#15125`'s landing before it, which took it from
+# `791.9 / 792.0` to `792.4 / 792.5`; each time the `core` registrations that landing added raised
+# the pool's total weight, the greedy packer re-packed the bins, and the worst shard stayed at 27 m.
+# ⛔ At THIS head the emission is `main`'s own, so nothing moves here — which is what the re-derived
+# sentence above states. ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
 # ROWS either: `_row_claims` does read them (the files are named in the graded clause), but
 # `_carry_row_claims` is blind to the row's own weight, so a seconds figure beside it would be
 # GRADED-OR-ABSENT's failing half on that arm — stated, and read by nothing — and what `#15125`'s
