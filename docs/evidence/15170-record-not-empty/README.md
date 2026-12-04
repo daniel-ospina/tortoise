@@ -52,9 +52,10 @@ Live, 2026-12-04T03:53:51Z, `GET https://api.premiselabs.co/health` → `.record
 ```
 
 *Elided keys:* this excerpt keeps the fields cited below and drops the rest of the block
-(`cache_leg_failures`, `counters_error`, `refusal_error`, `tenancy_error`, `armed_but_uncut`,
-`armed_but_halted`, `fetched_at`, …). It is **abridged, not filtered** — nothing was removed to change
-a reading, and §4 cites two of the elided keys from the same response.
+(`cache_leg_failures`, `counters_error`, `refusal_error`, `tenancy_error`, `armed_but_halted`,
+`fetched_at`, …). It is **abridged, not filtered** — nothing was removed to change a reading. The ONE
+key §4 cites that is *not* elided is `armed_but_uncut`, which the block above prints as `0`; only
+`armed_but_halted` is absent from this excerpt.
 
 **`record_writes_applied: 3099`, and `record_last_write_at` is the instant of the request.** The
 process that answered has committed 3,099 record writes. `record_non_journal_skips: {}` rules out
@@ -229,8 +230,8 @@ is the signal §5 adds.
 `record_cursor` row is `seeded`/`halted`/absent is refused `write_failed` **before any statement** — the
 first thing to rule out, and `armed_but_uncut: 0` / `armed_but_halted: 0` do **not** rule it out (they
 count uncut/halted *observations* on graphs this process has seen, not the refusal itself —
-`tortoise/record_writer.py:3218`; both keys ride the same `/health` response but are elided from the §1
-excerpt above, which is **abridged**).
+`tortoise/record_writer.py:3218`; `armed_but_uncut` is printed in the §1 excerpt above, `armed_but_halted`
+is elided from it, and both come from the same response).
 
 ---
 
@@ -308,10 +309,13 @@ instrument that returns zero by design"** — §2/§5.
 
 ---
 
-⚠️ The health surface is `GET /health` → `.record` (`monitoring.metrics()`'s record block). It is
-fetched here anonymously; `docs/infra-runbook.md` §9 is "Restore a lost cache graph from the record",
-and the record's connecting role is documented under `## Secrets Matrix` at `docs/infra-runbook.md:5800`
-("The record's connecting role").
+⚠️ The health surface is `GET /health` → `.record`, the block built by
+`hosted_api._record_health()` (`tortoise/hosted_api.py:8546`, published at `:9711`) — **not**
+`monitoring.metrics()`, whose own key list carries no `record` (`monitoring.py:9079-9485`); the counters
+inside it come from `monitoring`, the block does not. It is fetched here anonymously;
+`docs/infra-runbook.md` §9 is "Restore a lost cache graph from the record", and the record's connecting
+role is documented under `## Secrets Matrix` at `docs/infra-runbook.md:5800` ("The record's connecting
+role").
 
 ### The signal, run
 
