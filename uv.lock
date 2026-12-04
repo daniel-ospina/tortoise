@@ -1,10 +1,10 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'win32'",
-    "python_full_version == '3.14.*' and sys_platform == 'win32'",
     "python_full_version >= '3.15' and sys_platform != 'win32'",
+    "python_full_version == '3.14.*' and sys_platform == 'win32'",
     "python_full_version == '3.14.*' and sys_platform != 'win32'",
     "python_full_version == '3.13.*' and sys_platform == 'win32'",
     "python_full_version == '3.13.*' and sys_platform != 'win32'",
@@ -2679,6 +2679,7 @@ dependencies = [
     { name = "fastmcp" },
     { name = "httpcore" },
     { name = "httpx" },
+    { name = "httpx2" },
     { name = "numpy" },
     { name = "posthog" },
     { name = "prometheus-client" },
@@ -2750,6 +2751,7 @@ requires-dist = [
     { name = "fastmcp", specifier = "==4.2.6" },
     { name = "httpcore", specifier = ">=1.0.9" },
     { name = "httpx", specifier = ">=0.27" },
+    { name = "httpx2", specifier = ">=2.18" },
     { name = "jax", marker = "extra == 'quadrature'", specifier = ">=0.4" },
     { name = "markdown-it-py", marker = "extra == 'test'", specifier = ">=4" },
     { name = "numpy", specifier = ">=1.24" },
