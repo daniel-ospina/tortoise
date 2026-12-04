@@ -269,8 +269,8 @@ version: 1
 # both trees, and the +0.2 s move is what this lane's ONE added `core` row re-packs. ⛔ THE DATA
 # REGION BELOW `fast_shards:` IS `main`'S EXCEPT for this lane's OWN two rows: ONE `core`
 # registration (`tests/test_15170_record_tenant_count.py`) and ONE `durations` row for it; nothing
-# is retired, no existing weight is re-cut and no `main` row's note is rewritten.
-# row's note is rewritten. The case count this row used to stale
+# is retired, no existing weight is re-cut and no `main` row's note is rewritten. The case count
+# this row used to stale
 # (`test_e2e_wrangler_prewarm.py`, `grep -c '^def test_'` -> 52) was repaired on `main` by the
 # landings named below before this head was cut, which is why nothing here needs to touch it.
 # `ten at 791.9 / two at 792.0` was the PRE-`#15125` base's emission (`5ab9f09aece`), and the three
@@ -650,7 +650,8 @@ version: 1
 # row as its delta, one cut against `origin/main` `4b2fba3e8a` with `#14607`'s two rows attributed
 # to that lane. Neither describes this head, and the copies disagreed on every figure. Neither side
 # is picked: the sentences above are a fresh re-derivation with `--emit-push-matrix` on THIS tree
-# (not on a merge this branch carries — it carries none), and both parents' copies are deleted
+# (not on a parent's copy, and not on a remembered emitter run), and both parents' copies are
+# deleted
 # rather than re-pointed. Each fold's own figures stay
 # on the commit that measured them — `git log` holds them, and restating one here is what produced
 # the duplicated spellings in the first place.
