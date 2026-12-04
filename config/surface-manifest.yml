@@ -951,12 +951,27 @@ response_fields:
     keeps its value
 - response: tortoise_create_entity
   field: advisories
-  emitted_when: 'a write this door cannot source is flagged — {advisories: [{code, node_id, message, advisory}]},
-    advisory-only (never a block, never a refusal, never a change to what was stored). `no_source` fires ONLY for
-    type=document (the sole type this door materializes extractedFrom for); its message names `extractedFrom=''session:<id>''`.
+  emitted_when: 'a write this door cannot source is flagged — {advisories: [...]}, advisory-only (never a block,
+    never a refusal, never a change to what was stored). MEMBERS ARE NOT UNIFORM: every member carries
+    `code`, `node_id`, `message` and `advisory`; the two provenance codes below add `entity_type` and — where a
+    performable shape exists — `remedy`; `kind_layer_routed`/`kind_other_layer` carry the four only, so read
+    `entity_type`/`remedy` off a provenance code rather than assuming them. `no_source`
+    fires for EVERY type — `document`, `subject`, `object` and `event` — because the gap it reports is real on all of
+    them: a node nothing can walk up to its source cannot be served as evidence. The REMEDY is not the same shape on
+    all four, and the payload says which door can honour it rather than advertising a shape that closes nothing:
+    `document`/`object`/`event` take the inline `source={''url'': …}`, which this door wires; a `:Subject` has NO source
+    predicate at all (`references` is Source -> Event | Object | Source, ONTOLOGY §3.4), so a subject write''s `remedy`
+    is a `references_chain` through an `:Event` (`(Source)-[:references]->(:Event)` with
+    `(Subject)-[:performs]->(:Event)`), and its message splits with it. A shape that is wired somewhere but NOT
+    by this type carries `scope={type: point}` — the `extractedFrom` alternative on `object`/`event`, which would
+    swap this note for `extracted_from_inert` and leave the gap where it was. The inline `source=` is NOT one of
+    those: this door wires it for `document`/`object`/`event` (§3.4 `references`), and for a `:Subject` no shape
+    works at all, which is why that type''s remedy is the Event chain. The `optional` quote/span keys are NOT
+    offered on an entity door, because no entity stores a span.
     `extracted_from_inert` fires on ANY type when an extractedFrom WAS declared but the type is not one this door
-    wires (subject/object/event). A type this door cannot source at all (subject/object/event with nothing declared)
-    is NOT advised — there is no in-door remedy to name, so a note would be noise (#8171, review P1). Two codes
+    wires, and its `remedy` is per-type and `kind`-tagged like `no_source`''s: `inline_source` for
+    `object`/`event` (the performable shape is the inline `source=`, not the declared ref) and `references_chain`
+    for a `:Subject`, where the inline shape mints nothing either. Two codes
     from the kind↔layer partition (#9964) ride the same key: `kind_layer_routed` when the kind the write names is
     declared EXCLUSIVELY on the other entity layer — the KIND decides the LABEL, so the node is written as a `:Subject`/`:Object`
     with the kind re-declared on that layer''s canonical prop (objectKind=''core:organization'' at type=''object''
