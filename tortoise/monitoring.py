@@ -4621,16 +4621,20 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: ``workers + backlog`` = 24), which is what makes this a concurrency cap rather
 #: than the cheap-burst edge an earlier cut described; which bursts REACH 24 in
 #: flight depends on arrival DENSITY as well as service time, so "unconditional
-#: on service time" would be false. Both sides are measured against the real pool
+#: on service time" would be false — and so would "REACH 24 in flight", which the
+#: 50 ms arm satisfies while refusing nothing; the criterion is WOULD EXCEED 24. Both sides are measured against the real pool
 #: class (``workers=8``, 40 submissions): pre-change (``B=128``) all 40 were
 #: admitted in every arm below, worst admitted wait 0.5 / 3.5 / 7.5 s at 0.1 /
 #: 0.7 / 1.5 s service — every one inside the 10 s budget. Post-change: strictly
 #: simultaneous arrivals admit 16 and refuse 24 (no worker has taken a slot yet);
-#: **1-10 ms** apart at 0.7-1.5 s service admit 24 and refuse 16 (the bound is
-#: the SATURATION window: at 0.7 s service the drain rate is ~11.4/s, so a gap
-#: wide enough to let the queue drain between arrivals admits everything —
-#: measured 20 ms -> 28/12, 40 ms -> 36/4, 50 ms -> 40/0 — and 1.5 s tolerates a
-#: wider gap still); at 0.2-0.3 s with 10 ms spacing admit 32 and refuse 8; and
+#: **1-10 ms** apart at 0.7-1.5 s service admit 24 and refuse 16. The bound is
+#: NOT the saturation window (the arrival rate meets the ~11.4/s drain only at
+#: ~87.5 ms): it is where a 40-arrival burst's concurrency would exceed 24, i.e.
+#: a gap of about ``service/40`` — 17.5 ms at 0.7 s, 37.5 ms at 1.5 s, measured.
+#: Past it the burst simply ENDS before the first completion: 20 ms -> 28/12,
+#: 40 ms -> 36/4, 50 ms -> 40/0, and at 50 ms the queue is still FULL (16 deep,
+#: 24 in flight) while nothing is refused, because no arrival is left to be
+#: refused. At 0.2-0.3 s with 10 ms spacing admit 32 and refuse 8; and
 #: at 0.1 s with 10 ms spacing the queue drains between arrivals and all 40 are
 #: admitted. So the population this regresses is "any burst whose concurrency
 #: WOULD exceed 24 submissions in flight" — which

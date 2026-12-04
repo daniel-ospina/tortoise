@@ -188,10 +188,13 @@ def test_graph_backlog_admits_a_burst_of_one_submission_per_worker():
     # (``workers=8``, 40 submissions): the lane admits at most ``workers +
     # backlog`` = 24 IN FLIGHT (16 when the arrivals are strictly simultaneous,
     # because no worker has taken a slot yet), and the excess is refused whatever
-    # it would have cost. Which bursts REACH 24 in flight depends on arrival
-    # density AND service time — 1-10 ms apart at 0.7-1.5 s service refuse 16 of
-    # 40, at 0.2-0.3 s with 10 ms spacing refuse 8, and at 0.1 s with 10 ms
-    # spacing the queue drains between arrivals so all 40 are admitted — while
+    # it would have cost. Which bursts would EXCEED 24 in flight depends on
+    # arrival density AND service time (not "reach 24": the 50 ms arm reaches 24
+    # in flight with a full queue and refuses nothing, because no arrival is left
+    # to refuse) — 1-10 ms apart at 0.7-1.5 s service refuse 16 of 40, where the
+    # bound is a gap of about service/40 (17.5 ms at 0.7 s), at 0.2-0.3 s with
+    # 10 ms spacing refuse 8, and at 0.1 s with 10 ms spacing the queue drains
+    # between arrivals so all 40 are admitted — while
     # the pre-#10893 depth admitted all 40 in EVERY arm with a worst wait of
     # 0.5 / 3.5 / 7.5 s, all inside the 10 s budget. So this is a CONCURRENCY
     # cap, not the cheap-burst edge the constant's docstring used to describe it
