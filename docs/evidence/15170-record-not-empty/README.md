@@ -296,8 +296,17 @@ So the two conclusions do not move:
   least one DATA row", so a graph of 10,000 nodes whose record kept a single `point` row satisfies it.
   It is therefore a **necessary** condition on arming eviction and never a sufficient one: arming still
   requires a reconciliation of the record's population against the graph's. The tool prints the one
-  comparison that is dimensionally sound — `node_identity` row count (exactly one row per node) beside
-  `--graph-resident` — and warns when the record holds FEWER node rows than the graph has nodes. Its
+  comparison that is dimensionally sound — the `node_identity` row count (one row per node **of the
+  six labels that index records**: Point, Event, Subject, Object, Source, Session) beside
+  `--graph-resident` counted over those same six — and warns when the record holds FEWER of those node
+  rows than the graph has. ⛔ Both halves of that axis are load-bearing and neither is "every node":
+  `node_identity.node_label` is CHECK-restricted to those six
+  (`supabase/migrations/20261012000001_record_event_stream.sql:55`) and a graph also holds labels that
+  get NO identity row — `:Tag` has no `tag` table in `NODE_TABLES`, so "the record holds no
+  `(Tag, key)` identity" (`tortoise/record_projection.py:5578-5581`, again at `:5755`). A
+  `MATCH (n:Point)` operand makes the warning **inert** (six labels' worth can never fall below one
+  label's count) and an all-labels `MATCH (n)` makes it **false** (it fires on a complete record); both
+  were measured against `_render` by the post-merge review, and this is an eviction precondition. Its
   **absence is not proof of completeness**: it fires only on a shortfall in that one reading, and
   nothing here reconciles edges, payloads or per-label populations (#15176 review P2).
 - **No graph data may be deleted** on the assumption that the record holds it.

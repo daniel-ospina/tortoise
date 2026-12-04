@@ -2,9 +2,12 @@
 
 Real PostgreSQL 16, carrying **the repo's own record migrations in order** (applied with
 `psql -f` from `supabase/migrations/`, so the tables, the constraints, the tenancy role and the
-`*_app_tenant` RLS policies are the shipped ones — none hand-written here).
+`*_app_tenant` RLS policies are the shipped ones — none hand-written here). The role's **credential** is
+the one thing that is not: the migration ships the role `NOLOGIN` and provisioning its `LOGIN` is
+an operator act — disclosed as (3) below, because a reader replaying this on a migrations-only
+database hits `FATAL: role … is not permitted to log in` before the artifact appears.
 
-⚠️ **Two elisions, disclosed so this reads as a transcript rather than as a command you can paste**
+⚠️ **Three elisions, disclosed so this reads as a transcript rather than as a command you can paste**
 (#15176 review P2):
 
 1. **Redactions.** `org_aaa…` and the DSN's password are elided with `…`; the tool echoes `--org-id`
@@ -12,7 +15,7 @@ Real PostgreSQL 16, carrying **the repo's own record migrations in order** (appl
    redacted one. Nothing else differs between the invocation and what ran.
 2. **Parent rows, seeded before step 1 and not shown.** Every record row foreign-keys into
    `public.organizations(id)` and `public.graphs(org_id, id)`
-   (`supabase/migrations/20261012000001_record_event_stream.sql:54,71`;
+   (`supabase/migrations/20261012000001_record_event_stream.sql:53,70`;
    `20261012000003_record_epistemic.sql:183`), so the scratch database carried those two parent rows
    already. They are omitted because they are uninteresting, **not** because they were absent — the
    inserts in step 1 below would abort with `23503` without them. No migration seeds a `graphs` row
@@ -20,6 +23,19 @@ Real PostgreSQL 16, carrying **the repo's own record migrations in order** (appl
    `g_<random hex>` for orgs carrying a `graph_name`), so a reader replaying this on a fresh database
    must create the `organizations` and `graphs` rows **first**. The repo's own posture test seeds both
    for the same reason (`supabase/tests/20261022000001_record_tenancy_posture.sql:58,62`).
+3. **The app role's `LOGIN` and password, provisioned out of band and not shown.** This is the third
+   prerequisite a replaying reader cannot infer, and it is disclosed here because it fails on a
+   database carrying ONLY the migrations. The migration creates the role passwordless and `NOLOGIN`
+   on purpose — `CREATE ROLE tortoise_record_app NOLOGIN NOBYPASSRLS NOSUPERUSER NOCREATEDB
+   NOCREATEROLE` (`supabase/migrations/20261025000001_record_tenancy_role_and_guc.sql:113-114`) — and
+   says why: *"Granting the role `LOGIN` and setting its password is an OPERATOR act, done once"*
+   (`:76-78`), recorded in `docs/infra-runbook.md` → `## Secrets Matrix`, whose step 1 is exactly
+   `ALTER ROLE tortoise_record_app LOGIN` (`docs/infra-runbook.md:5827-5844`; that box's role was
+   granted it on 2026-10-26, `#9548`). So step 2's `psql -U tortoise_record_app` and step 4's DSN are
+   only reachable **after** that one operator step — on a migrations-only database the first fails with
+   `FATAL: role "tortoise_record_app" is not permitted to log in`. The tables, constraints, role and
+   policies above really are the shipped ones; the CREDENTIAL is not, and cannot be, since a password
+   in a migration is a credential in git (#15170 post-merge review, P2).
 
 ```sql
 postgres=# select policyname, cmd, qual from pg_policies where tablename='point';

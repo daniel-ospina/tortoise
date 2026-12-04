@@ -783,3 +783,149 @@ def test_a_tool_only_diff_selects_this_pin():
         "a diff to tools/record_tenant_count.py no longer selects its own pin — "
         "the `CORE_ALSO` entry was dropped or the prefix behaviour changed"
     )
+
+
+def test_every_exit_code_is_pinned_as_the_digit_a_shell_consumer_acts_on():
+    """⛔ The DIGITS, not the module's own names.
+
+    Every other assertion in this file is `assert rc == rtc.EXIT_GAP`, and the
+    constants live in the module under test, so collapsing them was invisible:
+    measured by review, `EXIT_GAP = EXIT_OK` and `EXIT_NOT_ARMED = EXIT_OK`
+    satisfied `:226`, `:309`, `:409` and `:463` (26 passed) — while only
+    `EXIT_UNJUDGED` was genuinely pinned, by `assert rc != rtc.EXIT_OK`.
+
+    That matters most for `RECORD-GAP`: it is the verdict a shell consumer of the
+    documented `if …; then evict; fi` shape acts on, so collapsing it onto 0 arms
+    an irreversible eviction (#13989) on the one state the tool exists to name.
+    A documented exit status is a PUBLIC CONTRACT — this test is the contract's
+    copy that a refactor inside the module cannot rewrite.
+    """
+    assert rtc.EXIT_OK == 0
+    assert rtc.EXIT_ERROR == 1, "an unreadable record must not look like a gap"
+    assert rtc.EXIT_USAGE == 2, (
+        "a refused invocation must not look like a measured state")
+    assert rtc.EXIT_GAP == 3, (
+        "RECORD-GAP is the eviction-gate verdict; collapsing it onto 0 arms "
+        "deletion on a state nobody measured")
+    assert rtc.EXIT_NOT_ARMED == 4, (
+        "NOT-ARMED is 'the record cannot answer', never 'the record is empty'")
+    assert rtc.EXIT_UNJUDGED == 5, (
+        "an unmeasured state may never share 0 with RECORD-PRESENT")
+    # …and every one of them is distinct, which is the property the digits above
+    # are a spelling of: two states that share a code are one state to a runner.
+    codes = (rtc.EXIT_OK, rtc.EXIT_ERROR, rtc.EXIT_USAGE, rtc.EXIT_GAP,
+             rtc.EXIT_NOT_ARMED, rtc.EXIT_UNJUDGED)
+    assert len(set(codes)) == len(codes), f"exit codes collide: {codes}"
+
+
+def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
+    """`node_identity` is one row per node OF SIX LABELS — never "per node".
+
+    `node_identity.node_label` is CHECK-restricted to
+    `('Point','Event','Subject','Object','Source','Session')`
+    (`supabase/migrations/20261012000001_record_event_stream.sql:55`), and a
+    graph also holds labels with NO identity row — the record's own code names
+    the gap (`record_projection.py:5578-5581`: ":Tag has no `tag` table, so the
+    record holds no `(Tag, key)` identity"; `:5755` repeats it).
+
+    So the floor warning's operand has to be a SIX-LABEL count. With a
+    `:Point`-only operand (this file's own README recipe) `node_identity` can
+    never fall below it and the warning is inert; with an all-labels operand
+    (what `--graph-resident`'s help used to say) it fires on a complete record.
+    Both were measured against `_render` by the post-merge review, and an
+    eviction gate reads this line.
+
+    Pinned in both directions: the labels ARE the record's declaration, and the
+    text SAYS so.
+    """
+    from tortoise.record_projection import NODE_TABLES
+
+    labels = rtc.identity_labels()
+    assert set(labels) == {label for label, _key in NODE_TABLES.values()}, (
+        "the identity labels must be the record's own declaration "
+        f"(NODE_TABLES), not a hand-kept list: {labels}")
+    assert len(labels) == 6, (
+        "six labels is the CHECK constraint's set; a seventh here (or one "
+        f"dropped) silently changes which nodes the floor warning can see: {labels}")
+
+    # …and the operator-facing surfaces name the axis, so the warning cannot be
+    # fired against the wrong operand without the reader being told.
+    help_text = rtc._build_parser().format_help()
+    assert "SIX RECORDED LABELS" in help_text, (
+        "`--graph-resident`'s help must name the six-label scope; an "
+        "all-labels count is a different operand and fires a false warning")
+    for label in labels:
+        assert label in help_text, (label, help_text)
+
+    rendered = rtc._render({
+        "verdict": rtc.VERDICT_PRESENT, "org_id": ORG, "graph_id": GRAPH,
+        "tables": {"node_identity": 5, "point": 5}, "tables_raw": {},
+        "rows_scoped": 10, "rows_data_scoped": 10, "rows_raw": 10,
+        "rows_nodes_scoped": 5, "data_tables": ["node_identity", "point"],
+        "statement_timeout_ms": rtc.DEFAULT_STATEMENT_TIMEOUT_MS,
+    }, 9)
+    assert "resident nodes of the six recorded labels" in rendered, rendered
+    for label in labels:
+        assert label in rendered, (
+            "the warning must name the axis it compared on, or the operator "
+            f"cannot tell a short record from a mis-supplied operand: {label}")
+
+
+def test_a_disabled_scan_bound_is_printed_and_never_silent(armed, capsys):
+    """`--statement-timeout 0` disables the bound — and the run SAYS so.
+
+    `if bound_ms:` is falsy for `0`, so the `set_config` never ran: twenty-four
+    `count(*)` scans went unbounded while the docstring asserted every one was
+    bounded, and neither the text render nor `--json` distinguished the run from
+    a bounded one (post-merge review, P3). The escape hatch stays — an operator
+    may need it on a slow production record — but it is no longer silent, and it
+    is no longer reachable by a typo: `type=int` accepted negatives, which
+    Postgres rejects inside `set_config` and which surfaced as "the record could
+    not be read" (exit 1) for what is really a bad flag.
+    """
+    rc = _run(armed, scoped_by_table={"node_identity": 1, "point": 1},
+              graph_resident=1,
+              argv_extra=("--statement-timeout", "0"))
+    assert rc == rtc.EXIT_OK
+    out = capsys.readouterr().out
+    assert "NO SCAN BOUND" in out, (
+        "an unbounded census must not be indistinguishable from a bounded one",
+        out)
+
+    # …and the bound really was not installed.
+    assert not [s for s, _p in armed["conn"].statements
+                if "statement_timeout" in s], (
+        "`0` must mean NO bound, so no set_config may run")
+
+    # ⛔ A NEGATIVE bound is a usage error, not a Postgres error dressed up as
+    # "the record could not be read". argparse raises `SystemExit(EXIT_USAGE)`
+    # from the `type=` failure, which is the same shape
+    # `test_a_negative_residency_is_a_usage_error` pins for the count.
+    import pytest
+
+    with pytest.raises(SystemExit) as exc:
+        rtc.main(["--org-id", ORG, "--graph-id", GRAPH,
+                  "--statement-timeout", "-5"])
+    assert exc.value.code == rtc.EXIT_USAGE, (
+        "a negative bound must be refused as usage; passing it to set_config "
+        "reports it as an unreadable record")
+    # …and the refusal happens BEFORE any statement runs: this test already drove
+    # a census above, so the check is "nothing new was executed", not "no
+    # connection exists" (`armed` is shared across the calls in one test).
+    before = len(armed["conn"].statements)
+    with pytest.raises(SystemExit):
+        rtc.main(["--org-id", ORG, "--graph-id", GRAPH,
+                  "--statement-timeout", "-5"])
+    assert len(armed["conn"].statements) == before, (
+        "a refused bound must not execute a statement")
+
+    # …and the JSON surface carries the same fact, so a scheduled runner reading
+    # only the machine surface sees it too.
+    result = rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES,
+                         statement_timeout_ms=0)
+    assert result["statement_timeout_ms"] == 0, (
+        "`--json` consumers must be able to see that the bound was disabled")
+
+    # The DEFAULT is still a bound, and it is the documented one.
+    result = rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
+    assert result["statement_timeout_ms"] == rtc.DEFAULT_STATEMENT_TIMEOUT_MS
