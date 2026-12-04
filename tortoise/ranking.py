@@ -1049,18 +1049,23 @@ def _superseded_below_successor(ann: list[dict], *,
     # together because each one alone would silently reopen the hole if the other
     # side's rule ever changes — the same belt-and-braces the addressability check
     # uses. ⛔ AN EMPTY KEY IS NOT "ANYTHING PADDED": a padded-but-non-blank name
-    # strips to its CONTENT and is unaffected (measured: `superseded_by="   "` beside
-    # `"  the new claim  "` does not move). The empty key is the one key every
-    # WHITESPACE-ONLY name collapses onto.
+    # strips to its CONTENT and still resolves (measured: `superseded_by="  the new
+    # claim  "` beside a row whose `content` is `"the new claim"` DOES move —
+    # `['succ', 'stale']` — so padding is not inert). The empty key is the one key
+    # every WHITESPACE-ONLY name collapses onto, and it is the only inert one.
     #
     # ⛔ WHY A REDUNDANT PAIR IS KEPT WHEN THE FAMILY ALLOWLIST WAS DELETED
     # (asked, so stated): the allowlist protected NOTHING — the key already gives
     # every family its own namespace, so no input could reach the difference, and a
     # guard nothing can red is exactly the vacuous pin this module has paid for.
     # This pair DOES move output: remove both and the wrong-row move returns, which
-    # is a measured red. The rule is therefore "no guard that no input can
-    # redden", not "no redundant guard" — each half here blocks a real match, it
-    # is only the COMBINATION that is over-determined.
+    # is a measured red. Each half here blocks a real match too — it is only the
+    # COMBINATION that is over-determined. ⛔ NOT A GENERAL RULE: ``ranking.py``'s
+    # own self-naming guard, ~30 lines below, is kept while being red-proof over
+    # 30 000 random pages, because there the guard protects against a FUTURE
+    # placement body rather than documenting a present one. The distinguishing
+    # question is "does its removal change any OUTPUT, now or under a plausible next
+    # body?", not "can a test red it".
     name_hits: dict[tuple[str | None, str], int] = {}
     by_name: dict[tuple[str | None, str], int] = {}
     for i, row in enumerate(ann):
