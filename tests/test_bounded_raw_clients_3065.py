@@ -91,6 +91,10 @@ _BOUND_LIVES_ELSEWHERE = {
 # 1. The one resolution point
 # ═══════════════════════════════════════════════════════════════════════════
 
+#: The resolver's name, as a constant because the scan RESOLVES a spread's local
+#: back to this call and a second spelling would silently stop grading it.
+_BOUNDED_RESOLVER = "_bounded_server_socket_kwargs"
+
 def _socket_pair(kwargs: dict) -> dict:
     """The resolver's SOCKET half, so the pinned pairs below stay about the
     bound while the retry policy is pinned separately (#2969)."""
@@ -509,7 +513,50 @@ def _constructs_a_client(node: ast.Call, aliases: dict[str, str] | None = None) 
     return _client_verb(node, aliases) is not None
 
 
-def _carries_a_read_bound(node: ast.Call) -> bool:
+def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str) -> bool:
+    """Is ``name``, in ``scope``, assigned from the shared socket-bounds resolver?
+
+    ⛔ THIS IS WHAT STOPS THE SCAN GRADING AN IDENTIFIER. The former contract
+    accepted a `**` spread whenever the string `socket_kwargs` appeared in it,
+    so `**socket_kwargs` passed whatever that local held — `{}`, or the
+    `{"socket_timeout": None}` this guard exists to reject. A caller that wants
+    to spread a LOCAL now has to show where the local came from: an assignment
+    in the same function whose value is a no-argument call to
+    ``_bounded_server_socket_kwargs``. Failing to resolve is a REFUSAL, not a
+    pass, because the whole point is that an unresolvable name is ungraded.
+    """
+    if scope is None:
+        return False
+    for node in ast.walk(scope):
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        else:
+            continue
+        if not any(isinstance(t, ast.Name) and t.id == name for t in targets):
+            continue
+        return (
+            isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Name)
+            and value.func.id == _BOUNDED_RESOLVER
+            and not value.args
+            and not value.keywords
+        )
+    return False
+
+
+def _enclosing_function(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> ast.AST:
+    """The nearest enclosing FunctionDef/AsyncFunctionDef/Module body for ``node``."""
+    current: ast.AST | None = node
+    while current is not None:
+        if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
+            return current
+        current = parents.get(current)
+    return ast.Module(body=[], type_ignores=[])
+
+
+def _carries_a_read_bound(node: ast.Call, scope: ast.AST | None = None) -> bool:
     """A bound is present as ``socket_timeout=…`` or as a ``**`` spread of the
     shared resolver (``**_bounded_server_socket_kwargs()``).
 
@@ -519,13 +566,24 @@ def _carries_a_read_bound(node: ast.Call) -> bool:
     ``recv()`` that a missing kwarg is, and accepting it would let the exact
     forbidden shape ship green. Only the LITERAL is rejected: a name may
     resolve to a real number at runtime, and this is a static scan.
+
+    A `**` spread is accepted either as the RESOLVER CALL ITSELF, or as a local
+    that ``scope`` proves was assigned from that call — see
+    ``_resolves_to_the_bounded_resolver``. ``scope`` defaults to ``None``, which
+    makes a bare name a REFUSAL; every caller in this file passes the enclosing
+    function so the resolution is real rather than assumed.
     """
     for kw in node.keywords:
         if kw.arg == "socket_timeout":
             return not (isinstance(kw.value, ast.Constant)
                         and kw.value.value is None)
-        if kw.arg is None and "socket_kwargs" in ast.unparse(kw.value):
-            return True
+        if kw.arg is None:
+            if (isinstance(kw.value, ast.Call)
+                    and _BOUNDED_RESOLVER in ast.unparse(kw.value)):
+                return True
+            if (isinstance(kw.value, ast.Name)
+                    and _resolves_to_the_bounded_resolver(scope, kw.value.id)):
+                return True
     return False
 
 
@@ -549,11 +607,17 @@ def test_every_product_client_is_constructed_with_a_read_bound():
         text = path.read_text(encoding="utf-8")
         tree = ast.parse(text, filename=str(path))
         aliases = _client_aliases(tree)
+        #: The scan resolves a `**` spread's bare local to its assignment, so it
+        #: needs the enclosing scope. One parent map per module, built once.
+        parents: dict[ast.AST, ast.AST] = {}
+        for parent in ast.walk(tree):
+            for child in ast.iter_child_nodes(parent):
+                parents[child] = parent
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call) or not _constructs_a_client(node, aliases):
                 continue
             found[rel] = found.get(rel, 0) + 1
-            if (not _carries_a_read_bound(node)
+            if (not _carries_a_read_bound(node, _enclosing_function(node, parents))
                     and rel not in _BOUND_LIVES_ELSEWHERE):
                 offenders.append(f"{rel}:{node.lineno}")
 
@@ -687,6 +751,63 @@ def test_the_guard_itself_reads_the_shapes_it_claims_to():
     # …but a NAME is not statically resolvable, so it must stay accepted.
     assert _carries_a_read_bound(
         _only_call("redis.Redis(host='h', port=1, socket_timeout=cfg.read_to)"))
+
+    # ⛔ A `**` SPREAD IS GRADED BY WHERE ITS LOCAL CAME FROM, not by its name.
+    # The former contract accepted any spread containing the string
+    # `socket_kwargs`, so `**socket_kwargs` passed whatever that local held —
+    # and a caller bent production code to satisfy the substring (spreading the
+    # resolver's CALL inline, at the cost of a SECOND resolution, which
+    # `_shared_server_client_key`'s docstring forbids). These three arms are the
+    # contract that replaces it: the resolver call passes, a local PROVABLY
+    # assigned from it passes, and a local that is unresolvable or assigned from
+    # anything else is REFUSED.
+    def _spread_of(tree: ast.Module) -> ast.Call:
+        """The call in ``tree`` carrying a `**` spread — not the resolver call."""
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and any(
+                    kw.arg is None for kw in node.keywords):
+                return node
+        raise AssertionError(ast.unparse(tree))
+
+    def _bound_in(src: str) -> bool:
+        #: ONE parse: the parent map keys on node IDENTITY, so a second
+        #: `ast.parse` of the same source yields nodes the map does not know and
+        #: every lookup silently degrades to the module scope (which resolves
+        #: nothing — the fixtures below would then fail for the wrong reason).
+        tree = ast.parse(src)
+        call = _spread_of(tree)
+        parents: dict[ast.AST, ast.AST] = {}
+        for parent in ast.walk(tree):
+            for child in ast.iter_child_nodes(parent):
+                parents[child] = parent
+        return _carries_a_read_bound(call, _enclosing_function(call, parents))
+
+    assert _bound_in(
+        "def f():\n"
+        "    guarded_client(F, host='h', **_bounded_server_socket_kwargs())\n"), \
+        "the resolver CALL at the construction site must pass"
+    assert _bound_in(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("a local PROVABLY assigned from the resolver must pass — this is the shape "
+         "`shared_server_client` uses so ONE read feeds both the cache key and the "
+         "constructor")
+    assert not _bound_in(
+        "def f():\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        "an UNRESOLVABLE bare name is refused, not passed on its spelling"
+    assert not _bound_in(
+        "def f():\n"
+        "    socket_kwargs = {}\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("a local assigned from anything but the resolver is refused — this is the "
+         "bypass the substring contract left open, whatever the local is named")
+    assert not _bound_in(
+        "def f():\n"
+        "    socket_kwargs = other.socket_kwargs()\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        "a DIFFERENT socket_kwargs provider is not the shared resolver"
 
 
 def test_every_bound_elsewhere_claim_names_a_live_test():
