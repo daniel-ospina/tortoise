@@ -2987,6 +2987,7 @@ class TortoiseEP:
                 "boundary": {"mode": self.SCENARIO_BOUNDARY_MODE,
                              "count": 0, "ids": []},
                 "skipped_factors": [], "unresolved": [],
+                "non_participating": [],
                 "basis": {
                     "kind": "scenario",
                     "boundary": self.SCENARIO_BOUNDARY_MODE,
@@ -3025,6 +3026,30 @@ class TortoiseEP:
         import hashlib  # local: this module's import surface stays unchanged
 
         ep_before = self._graph_ep_version()
+        # ── PARTICIPATION FIRST (#9269 / #2422) ─────────────────────────────
+        # `run()` never makes this decision for a caller-named id: it derives its
+        # working set from `_affected_claims`, whose operator-mediated and
+        # direct-edge arms apply `_non_operator` to the far endpoint (#9269) and
+        # whose terminal strip removes ended claims (#2422), so a non-participant
+        # cannot reach `_update_claim_posterior`. A scenario's scope is taken
+        # VERBATIM, so the same rules have to be applied HERE. Without this an id
+        # that merely RESOLVES is published as a computed node — MEASURED on the
+        # pre-fix tree: an `is_operator: true` scope id came back as
+        # `confidence 0.5, basis "scenario"` (a claim posterior for a node that
+        # is not a claim), and a `superseded` claim came back as a computed node
+        # at all, while `run()` on those same ids correctly reported
+        # `affected=[]`. The committed-belief fallback further down preserves the
+        # VALUE of an unconstrained claim, but that is a different question: it
+        # still emits a non-participant as if the arm were the source of the
+        # number.
+        participating, resolved = self._scenario_participants(interior)
+        # `unresolved` keeps its documented meaning (the id names NO epistemic
+        # node); a node that EXISTS but may not be computed is a DIFFERENT
+        # verdict and gets its own channel, so neither is silently dropped.
+        unresolved = [cid for cid in interior if cid not in resolved]
+        non_participating = [cid for cid in interior
+                             if cid in resolved and cid not in participating]
+        interior = [cid for cid in interior if cid in participating]
         interior_set = set(interior)
         # #6105: a LOCAL sink — the read-only-scope rule is that this call does
         # not touch `self._last_skipped_factors`; a local list is still honest
@@ -3039,9 +3064,17 @@ class TortoiseEP:
             # retired public SDK name) and this file had none at the baseline. A set
             # is not an SDK method, so the call is CONVERTED rather than renamed.
             participants |= set(inputs)
-        boundary = sorted(participants - interior_set)
+        # #9275: a NULL factor INPUT that SENDS is refused with the engine's own
+        # typed error, exactly as `run()` does — `sorted()` over a set holding
+        # `None` raised a bare `TypeError: '<' not supported between instances of
+        # 'str' and 'NoneType'`, so the caller lost the documented refusal and its
+        # repair recipe. A receive-only NULL is exempt there and is simply not
+        # addressable as a boundary id here.
+        if any(self._null_input_sends(f) for f in factors):
+            raise self._unaddressable_claim_error("a factor's inputs")
+        boundary = sorted(i for i in participants - interior_set
+                          if i is not None)
 
-        unresolved: list[str] = []
         nodes: dict[str, dict] = {}
         iterations = 0
         converged = True
@@ -3053,7 +3086,12 @@ class TortoiseEP:
             # would be read as zero (an un-evidenced edge) rather than as the
             # last calculation's value.
             self._load_cache(interior_set | set(boundary))
-            unresolved = [cid for cid in interior if cid not in self._node_cache]
+            # Defensive only: `interior` is already `participating` and every
+            # participating id resolved, so this adds nothing on a healthy graph —
+            # it keeps the fail-closed path if a node vanishes between the reads.
+            unresolved += [cid for cid in interior
+                           if cid not in self._node_cache
+                           and cid not in unresolved]
             live_interior = [cid for cid in interior if cid in self._node_cache]
             # Clamp: the boundary keeps the belief the graph already commits.
             # `_load_cache` hydrates `ep_alpha/ep_beta`, which for an explicit
@@ -3178,6 +3216,12 @@ class TortoiseEP:
                          "count": len(boundary), "ids": boundary},
             "skipped_factors": skipped,
             "unresolved": unresolved,
+            # Scope ids that NAME a node this arm may not compute (operator-shaped
+            # or ENDED). Untouched by the call and reported rather than dropped —
+            # `run()` ignores them for the same reason, so publishing one as a
+            # computed `basis: "scenario"` posterior would attribute to the arm a
+            # number it did not derive.
+            "non_participating": non_participating,
             "basis": {
                 "kind": "scenario",
                 "boundary": self.SCENARIO_BOUNDARY_MODE,
@@ -3198,6 +3242,63 @@ class TortoiseEP:
                 "does_not_invalidate_on": self.SCENARIO_DOES_NOT_INVALIDATE_ON,
             },
         }
+
+    def _scenario_participants(self, ids: list[str]
+                               ) -> tuple[set[str], set[str]]:
+        """Split caller-supplied scenario scope ids into participants/resolved.
+
+        Returns ``(participating, resolved)`` — every scope id that NAMES an
+        epistemic node, and the subset that is a claim this arm may compute.
+
+        The participation test is the engine's own pair, in one batched,
+        id-anchored sweep per label (so the per-(label, property) index anchors
+        each probe):
+
+        * ``_non_operator`` (#9269) — an ``is_operator = true`` node (and any
+          out-of-contract spelling the calibration gate also rejects) is not a
+          CLAIM. Absence-or-false, so a legacy property-absent Point and the
+          hybrid ``op_type`` shape stay admitted.
+        * ``_terminal_excluded`` (#2422/#13034) — a claim ENDED on either axis
+          (terminal status, the legacy ``outdated`` flag, or the position axis
+          ``isClosed`` / a terminal ``pipelineSlot``) never participates.
+
+        ⛔ Drafts are deliberately NOT excluded: they participate by design,
+        which is the entire point of the arm (``include_draft=True``).
+
+        ⛔ Why this sweep exists at all. ``run()`` applies both rules while
+        BUILDING its affected set — ``_affected_claims`` filters the far
+        endpoint of every operator-mediated and direct-edge arm, and strips
+        terminal/draft inputs — so it never has to decide them for an id the
+        CALLER named. A scenario's scope is taken VERBATIM, so without this
+        check an operator-shaped or ended id is loaded and published as a
+        computed node: MEASURED, an ``is_operator: true`` scope id came back as
+        ``confidence 0.5`` stamped ``basis: "scenario"`` — a claim posterior for
+        a node that is not a claim — while `run()` on the same id reported
+        ``affected=[]``.
+        """
+        resolved: set[str] = set()
+        participating: set[str] = set()
+        remaining = list(dict.fromkeys(ids))
+        if not remaining:
+            return participating, resolved
+        # A node carries exactly one epistemic label, so stopping at the first
+        # label that resolves matches the per-seed sweep's stop-at-first result.
+        for _label in EPISTEMIC_LABELS:
+            if not remaining:
+                break
+            rows = self._hop_query(
+                f"MATCH (n:{_label}) WHERE n.id IN $ids "
+                f"RETURN n.id, "
+                f"(({_non_operator('n')}) AND ({_terminal_excluded('n.status')}))",
+                {"ids": remaining}, hop=None,
+                phase="scenario_participants", frontier_size=len(remaining),
+            )
+            for cid, participates in rows:
+                resolved.add(cid)
+                if participates:
+                    participating.add(cid)
+            remaining = [cid for cid in remaining if cid not in resolved]
+        return participating, resolved
 
     def _read_committed_beliefs(self, node_ids: list[str]
                                 ) -> dict[str, tuple[float, float]]:

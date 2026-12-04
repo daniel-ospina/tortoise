@@ -737,3 +737,130 @@ def test_the_empty_scope_basis_reports_the_limits_this_call_ran_under(sdk_factor
         assert nonempty["basis"]["tol"] == pytest.approx(1e-2), nonempty["basis"]
     finally:
         sdk.close()
+
+
+# ── Non-participants are reported, never computed ────────────────
+
+
+def test_a_non_participating_scope_id_is_reported_not_fabricated(sdk_factory):
+    """An operator-shaped node and an ENDED claim must not become computed nodes.
+
+    `run()` never faces this decision for a caller-named id — it builds its
+    working set from `_affected_claims`, which applies `_non_operator` (#9269)
+    and the terminal strip (#2422). A scenario's scope is taken VERBATIM, so
+    without the same check an id that merely RESOLVES is loaded and published as
+    a computed node stamped `basis: "scenario"`. MEASURED before the fix: an
+    `is_operator: true` scope id returned `confidence 0.5` — a claim posterior
+    for a node that is not a claim — while `run()` on it reported `affected=[]`.
+    """
+    sdk, proj, ep, ids = _open(sdk_factory)
+    try:
+        # An ENDED claim carrying a committed belief of 0.8 (4.0 / 5.0).
+        proj.g._query(
+            "CREATE (n:Point {id:'scn-dead', is_operator:false, "
+            "                 status:'superseded', ep_alpha:4.0, ep_beta:1.0, "
+            "                 posterior_alpha:4.0, posterior_beta:1.0, "
+            "                 baseline_set:false})"
+        )
+        before = _persisted_state(proj)
+        result = ep.scenario([ids["op1"], "scn-dead"])
+        _assert_untouched(before, _persisted_state(proj))
+
+        # Neither is a computed node, and neither is "unresolved" — both
+        # resolved fine, they are simply not participants. The scope the arm
+        # answers for is empty, and it says so.
+        assert result["nodes"] == {}, result["nodes"]
+        assert result["scope"] == []
+        assert result["unresolved"] == []
+        assert set(result["non_participating"]) == {ids["op1"], "scn-dead"}
+    finally:
+        sdk.close()
+
+
+def test_a_participating_draft_is_not_mistaken_for_a_non_participant(sdk_factory):
+    """The control that keeps the participation filter honest.
+
+    Drafts are excluded from `run()`'s DEFAULT affected set but participate in
+    this arm by design, so a filter that reused the draft rule would silently
+    hollow out the feature it is meant to protect.
+    """
+    sdk, _proj, ep, ids = _open(sdk_factory)
+    try:
+        result = ep.scenario([ids["mid"], ids["dft"]])
+        assert ids["dft"] in result["nodes"]
+        assert result["nodes"][ids["dft"]]["draft"] is True
+        assert result["non_participating"] == []
+    finally:
+        sdk.close()
+
+
+def test_an_idless_factor_input_raises_the_typed_refusal(sdk_factory):
+    """`run()` raises `UnaddressableClaimError` here, so `scenario()` must too.
+
+    A bare `TypeError: '<' not supported between instances of 'str' and
+    'NoneType'` (from `sorted()` over a set holding `None`) is not a refusal: it
+    carries none of the engine's diagnosis or repair recipe.
+    """
+    from tortoise.exceptions import UnaddressableClaimError
+
+    sdk, proj, ep, ids = _open(sdk_factory)
+    try:
+        proj.g._query(
+            "MATCH (s:Point {id:$sid}) "
+            "CREATE (n:Point {is_operator:false, status:'live', "
+            "                 ep_alpha:1.0, ep_beta:1.0}) "
+            "CREATE (n)-[:IMPL {direction:'bidirectional'}]->(s)",
+            params={"sid": ids["mid"]},
+        )
+        with pytest.raises(UnaddressableClaimError):
+            ep.scenario([ids["mid"]])
+    finally:
+        sdk.close()
+
+
+# ── The clamp is load-bearing: it reads the POSTERIOR ───────────
+
+
+def test_the_boundary_clamp_reads_the_posterior_not_the_prior(sdk_factory):
+    """A boundary whose `posterior_*` differs from `ep_*` must move the interior.
+
+    `_load_cache` hydrates `ep_alpha`/`ep_beta`, but readers serve the posterior,
+    so the clamp re-reads posterior-first. Every other fixture has
+    `ep_* == posterior_*`, which is exactly the configuration where the two are
+    indistinguishable — so the preference was unobservable and could be deleted
+    with the suite green (measured: mutating `_read_committed_beliefs` to
+    `return {}` left the whole file passing).
+    """
+    sdk, proj, ep, ids = _open(sdk_factory)
+    try:
+        mid, bnd = ids["mid"], ids["bnd"]
+        # `scn-bnd` ships with `ep_alpha/ep_beta = (9.0, 1.0)` and NO
+        # `posterior_*`, so `coalesce(posterior, ep)` reads 0.9 either way and the
+        # preference is invisible. Write a posterior that DIFFERS (0.5 vs 0.9).
+        proj.g._query(
+            "MATCH (n:Point {id:$id}) "
+            "SET n.posterior_alpha=1.0, n.posterior_beta=1.0",
+            params={"id": bnd},
+        )
+        clamped = ep.scenario([mid])["nodes"][mid]
+        # Control: with `posterior_*` absent the clamp reads `ep_*` (0.9).
+        proj.g._query(
+            "MATCH (n:Point {id:$id}) "
+            "REMOVE n.posterior_alpha, n.posterior_beta",
+            params={"id": bnd},
+        )
+        prior_only = ep.scenario([mid])["nodes"][mid]
+
+        assert clamped != prior_only, (
+            "the boundary clamp ignored the committed posterior — moving only "
+            f"`posterior_*` on {bnd} left the interior result unchanged "
+            f"({clamped!r})"
+        )
+        # The boundary itself is still never recomputed: clamped, not run.
+        after = proj.g.ro_query(
+            "MATCH (n:Point {id:$id}) RETURN n.ep_alpha, n.ep_beta",
+            params={"id": bnd},
+        ).result_set
+        assert after == [[9.0, 1.0]], after
+    finally:
+        sdk.close()
