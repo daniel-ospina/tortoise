@@ -156,7 +156,8 @@ version: 1
 # than by a hand re-read.
 # ⛔ THESE FIGURES ARE RE-EMITTED AFTER ONE FURTHER REGISTRATION, and this clause states its own
 # cause rather than leaving the next reader to guess: `tests/test_15170_record_tenant_count.py`
-# (`core`, from `#15176`; it also carries a `durations` row at this tree, see the region below)
+# (`core` — registered HERE, not by `#15176`, which landed the file unregistered; it also carries a
+# `durations` row at this tree, see the region below)
 # is registered in this manifest, and that registration is what re-packs all twelve bins above —
 # measured with `--emit-push-matrix` on THIS tree, not carried from the parent, and the governing
 # minute is unchanged by it: the re-pack raises the worst est by 0.2 s (793.8 -> 794.0), which does
