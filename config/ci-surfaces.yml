@@ -658,14 +658,14 @@ version: 1
 # `#11978` missing-classification class, and that registration is why THAT FILE is no longer
 # manifest drift — and took the split from `six at 792.7 / six at 792.8` to `792.9 / 793.0`; before
 # that `#13989`'s landing (`e525e5995d`, `#15135`) added `tests/test_13989_eviction_arming.py`
-# (`core`, no `durations` row) and took it from `792.5 / 792.6` to `792.7 / 792.8`; before that
-# `#10893`'s landing (`1cae28f4b511`, `#15081`) took it from `792.4 / 792.5` to `792.5 / 792.6`,
+# (`core`, no `durations` row) and took it from `792.6 / 792.5` to `792.7 / 792.8`; before that
+# `#10893`'s landing (`1cae28f4b511`, `#15081`) took it from `792.4 / 792.5` to `792.6 / 792.5`,
 # and `#15125`'s landing (`e297d88745`) took it from `791.9 / 792.0` to `792.4 / 792.5`; each time
 # the registrations that landing added raised the pool's total weight, the greedy packer re-packed
 # the bins, and the worst shard stayed at 27 m throughout. ⛔ EVERY
 # FIGURE HERE IS BOUND TO THE REVISION IT WAS MEASURED AT, because the split has moved at each of
 # them and a carried one is this block's own rot class: `792.4 / 792.5` at `e297d88745`,
-# `792.5 / 792.6` at `1cae28f4b511`, `792.7 / 792.8` at `e525e5995d`, `793.7 / 793.8` at
+# `792.6 / 792.5` at `1cae28f4b511`, `792.7 / 792.8` at `e525e5995d`, `793.7 / 793.8` at
 # `82abff1638` (and at `f4e40147fcbb6`, `#15198`'s parent — both measured, same partition),
 # `793.9 / 794.0` from `ea5ba926f28a` through `b6b1ad2a59dcf`, `794.1 / 794.0` at `adab217981017`,
 # `794.8 / 794.7` at `6524b41a38c0a` and `795.2 / 795.3` from `4926b9f369f51` on (the last five
