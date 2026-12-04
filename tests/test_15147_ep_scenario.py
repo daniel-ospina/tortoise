@@ -33,6 +33,7 @@ import random
 import pytest
 
 from tortoise.ep import TortoiseEP
+from tortoise.live import EPISTEMIC_LABELS
 
 # ── Graph fixtures ───────────────────────────────────────────────
 
@@ -116,15 +117,21 @@ def _persisted_state(proj) -> dict:
     """Every value a scenario could conceivably persist, as a comparable dict.
 
     Nodes: the served belief (``confidence``) plus both parameter pairs and the
-    dirty-flag pair. Edges: the four message slots. Epoch: ``:EpMeta``.
+    dirty-flag pair, swept over EVERY label EP's flush writes through
+    (``EPISTEMIC_LABELS`` — not just ``:Point``). Edges: the four message slots.
+    Epoch: ``:EpMeta``.
     """
     nodes = {}
-    for row in proj.g.query(
-        "MATCH (n:Point) "
-        "RETURN n.id, n.confidence, n.posterior_alpha, n.posterior_beta, "
-        "       n.ep_alpha, n.ep_beta, n.ep_dirty, n.ep_dirty_at"
-    ).result_set:
-        nodes[row[0]] = tuple(row[1:])
+    # One label-anchored query per epistemic label — the same discipline the
+    # engine's own reads use; a label-free match would full-scan.
+    for label in EPISTEMIC_LABELS:
+        rows = proj.g.query(
+            f"MATCH (n:{label}) "
+            "RETURN n.id, n.confidence, n.posterior_alpha, n.posterior_beta, "
+            "       n.ep_alpha, n.ep_beta, n.ep_dirty, n.ep_dirty_at"
+        ).result_set
+        for row in rows:
+            nodes[row[0]] = tuple(row[1:])
     edges = {}
     for row in proj.g.query(
         "MATCH (a)-[r:IMPL|NAND]->(b) "
