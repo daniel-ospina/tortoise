@@ -385,6 +385,34 @@ class TestCoreDeclarationCompiles:
         assert idx.folds_for_event("review") == []
         assert idx.pipeline_for("core:goal") is None
 
+    def test_a_malformed_pipeline_does_not_take_a_valid_statuses_axis_with_it(self):
+        """⛔ THE REFUSAL MUST REFUSE ONE AXIS, NOT THE KIND'S STATE OWNERSHIP.
+
+        A spec can declare BOTH axes (``statuses`` AND ``pipeline``), and the
+        guard above refuses the malformed pipeline. Dropping the WHOLE entry is
+        the tempting shape and it is WRONG: it compiles ``owns_state`` false for
+        that kind, and a false ``owns_state`` is what hands the kind back to the
+        built-in connector fold (``cache_projection`` reads it) — the silent
+        re-labelling ``build_status_fold_index``'s own docstring forbids, reached
+        by way of the guard meant to prevent a crash. The statuses axis is valid
+        and independent, so it survives; only the pipeline is dropped, and a
+        STAGE fold then refuses explicitly at apply time via
+        ``apply_stage_fold``'s ``no-pipeline``.
+
+        Measured on the pre-fix compile: ``owns_state('goal')`` was ``False``
+        and ``statuses_for('core:goal')`` was ``()`` — the kind silently fell
+        back to the connector fold it had declared state against.
+        """
+        both = {"statuses": ["draft", "live"],
+                "pipeline": {"stages": [{"id": "achieved"}]}}
+        idx = build_status_fold_index({}, core_decls={"goal": both})
+        assert idx.owns_state("goal"), (
+            "the statuses axis was valid, so the kind still declares a state "
+            "surface; a false owns_state hands it to the connector fold")
+        assert idx.statuses_for("core:goal") == ("draft", "live")
+        assert idx.pipeline_for("core:goal") is None, (
+            "the malformed pipeline must not be compiled onto the index")
+
     @pytest.mark.parametrize("non_map", ["nope", [], None, 7])
     def test_a_non_map_pipeline_degrades_instead_of_raising(self, non_map):
         """The other half of the same contract, and it must not be a crash

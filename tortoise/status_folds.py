@@ -733,10 +733,17 @@ def validate_core_state_decls(
 
     The validation itself is :func:`validate_status_decl` — the SAME one home a
     pack's kindDef goes through, with the two vocabularies swapped for the
-    core-owned ones. That is not a convenience: "a fold target must be declared
-    where the kind declares it" and "a fold never writes a lifecycle ending"
-    are properties of the DECLARATION, not of who owns it, and a second
+    core-owned ones — PLUS :func:`pipeline.validate_pipeline_decl` on the
+    ``pipeline`` leg below. That is not a convenience: "a fold target must be
+    declared where the kind declares it" and "a fold never writes a lifecycle
+    ending" are properties of the DECLARATION, not of who owns it, and a second
     validator is exactly how the two would come to disagree.
+    ⛔ BOTH calls are the gate, and neither is redundant:
+    ``validate_status_decl`` HARVESTS the stage ids without checking a single
+    stage's shape, so the pipeline call is what a core declaration needs to be
+    held to the same manifest standard ``pack_registry._validate`` holds a pack
+    to. Naming only the first one is how a reader concludes the gate is the one
+    they can see.
 
     ``declared_object_kinds`` is the CORE object-kind vocabulary (the caller
     passes ``pack_registry.CANONICAL_OBJECT_KINDS``, which this module cannot
@@ -990,9 +997,14 @@ def build_status_fold_index(packs, core_decls=None) -> StatusFoldIndex:
     ``core:<kind>`` is the engine's own alias for that same kind. A caller may
     pass ``{}`` to compile packs alone.
 
-    ⚠️ This function does not VALIDATE ``core_decls`` — it cannot, because the
-    core vocabularies live in ``pack_registry``, which imports this module.
-    Validation is :func:`validate_core_state_decls`, called by
+    ⚠️ This function does not validate ``core_decls`` in full — it cannot,
+    because the ownership / fold-event / fold-status vocabularies live in
+    ``pack_registry``, which imports this module. The ONE axis it CAN re-check
+    it does: a ``pipeline`` that is a map and is malformed is refused here and
+    not compiled (see the ``continue``/``spec`` narrowing below), because a
+    stage missing ``label``/``order``/``slot`` makes ``_pipeline_from_decl``
+    raise on the projection hot path. Everything else is
+    :func:`validate_core_state_decls`'s, called by
     ``pack_registry.validate_core_kind_state_decls`` and asserted clean by the
     suite; a declaration lands only through a code change in this module, so a
     test at that boundary is the same gate a manifest gets at load time.
@@ -1028,29 +1040,44 @@ def build_status_fold_index(packs, core_decls=None) -> StatusFoldIndex:
         # manifest error is DROPPED rather than loaded: a stage missing
         # ``label``/``order``/``slot`` makes ``_pipeline_from_decl`` raise
         # ``KeyError`` out of the projection's fold, i.e. on a customer's event
-        # write. Declaring NOTHING is the safe degradation (the kind then keeps
-        # the built-in connector fold); the validator that would have refused the
-        # declaration is ``validate_core_state_decls``, and this is the
-        # hot-path half that must not depend on it having been run.
+        # write. The validator that would have refused the declaration is
+        # ``validate_core_state_decls``, and this is the hot-path half that must
+        # not depend on it having been run.
         # ⛔ THIS RE-CHECKS THE PIPELINE LEG ONLY — not ``statuses`` and not the
         # fold/ownership axes, which need ``pack_registry`` and cannot be
         # imported here. ``_spec_pipeline`` has already degraded a NON-MAP
-        # ``pipeline`` to ``None``, and TWO shapes reach here: a spec with NO
-        # ``statuses``, which ``_spec_declares_state`` skips a few lines above;
-        # and a spec that DOES declare ``statuses``, which is compiled for that
-        # STATUS axis alone (``owns_state`` true, no pipeline — the same
-        # degradation a spec with no ``pipeline`` key gets; the fold refuses
-        # later, via ``apply_stage_fold``'s ``no-pipeline``). What this leg itself
-        # refuses is a pipeline that IS a map and is malformed.
+        # ``pipeline`` to ``None``, so a non-map never reaches this arm at all.
+        # The arm refuses exactly one shape: a pipeline that IS a map and is
+        # malformed.
+        # ⛔ AND IT REFUSES ONLY THE AXIS THAT IS BROKEN, which is what keeps the
+        # module's own invariant true. Dropping the WHOLE entry would compile
+        # ``owns_state`` false for that kind, and a false ``owns_state`` is what
+        # hands the kind BACK to the built-in connector fold
+        # (``cache_projection`` reads it) — the silent re-labelling this
+        # function's docstring forbids, arrived at by way of the guard meant to
+        # prevent the crash. A spec that also declares ``statuses`` therefore
+        # keeps that axis and loses only the pipeline: the kind still owns its
+        # state, its status folds still fire, and a STAGE fold on it refuses
+        # explicitly later, via ``apply_stage_fold``'s ``no-pipeline``.
         pipeline_decl = _spec_pipeline(spec)
         if pipeline_decl is not None \
                 and _validate_pipeline_decl(pipeline_decl):
+            if not _spec_statuses(spec):
+                log.warning(
+                    "core state declaration %r declares a malformed pipeline "
+                    "and no statuses axis; skipping it — the kind keeps the "
+                    "built-in connector fold (fix it with "
+                    "`pack_registry.validate_core_kind_state_decls()`, which "
+                    "names every error)", kind)
+                continue
             log.warning(
                 "core state declaration %r declares a malformed pipeline; "
-                "skipping it — no fold can fire for that kind (fix it with "
-                "`pack_registry.validate_core_kind_state_decls()`, which names "
-                "every error)", kind)
-            continue
+                "dropping that axis and keeping the declared statuses — no "
+                "stage fold can fire for that kind, and the kind still owns "
+                "its state (fix it with "
+                "`pack_registry.validate_core_kind_state_decls()`, which "
+                "names every error)", kind)
+            spec = {k: v for k, v in spec.items() if k != "pipeline"}
         _compile_state_surface(
             namespaced=f"{CORE_STATE_NAMESPACE}:{kind}", bare=kind,
             spec=spec, ns_for_events=CORE_STATE_NAMESPACE,
