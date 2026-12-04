@@ -240,7 +240,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `build_or_query` byte-identity comment block, not the filter. The pin below is anchored on the line
     # that IS the filter, so the next offset-only edit reds instead of shipping.
     # ⛔ AND +4 AGAIN AT #14721, for the same single cause as the four `_M3_BRIEF` rows above.
-    (_EVIDENCE, "search_engine.py:3174-3186", _SE, 3174, "if label in _STATUS_FILTERED_LABELS"),
+    (_EVIDENCE, "search_engine.py:3174-3189", _SE, 3174, "if label in _STATUS_FILTERED_LABELS"),
     # --- docs/evidence/13083-capability-census/README.md
     (_CENSUS, "cache_projection.py:2776", _CP, 2776, "tail_denied = forbidden | {"),
     # --- docs/00_index.md — its entity-verdict row carries a SECOND present-tense this-head address

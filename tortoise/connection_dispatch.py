@@ -1775,10 +1775,10 @@ def question_scope(embed_list: Mapping,
     ``kind: ""`` carries no ``kinds`` key at all (measured at this head: the two shapes
     differ by exactly that field). It is load-bearing — :func:`_triage_one` reads
     ``a["kinds"]`` / ``b["kinds"]`` as the DECLARED-CONSTRAINT gate's input — and the
-    measured consequence of a ``kinds``-less row is recorded in :func:`_rows_with_kinds`'s
-    own comment (`connection_dispatch.py:1427-1429`): the declaration loaded, validated and NEVER FIRED. So a
-    caller that builds rows to this description must carry the field, exactly as the
-    paragraph below requires of ``names`` and ``token_seq``.
+    measured consequence of a ``kinds``-less row is recorded in
+    :func:`_rows_with_kinds`'s own docstring (`connection_dispatch.py:1427-1429`): the declaration loaded, validated and NEVER
+    FIRED. So a caller that builds rows to this description must carry the field, exactly
+    as the paragraph below requires of ``names`` and ``token_seq``.
 
     ⛔ ``names`` AND ``token_seq`` ARE PART OF THE SHAPE, not extras (#14978 review
     round 4, finding 2). An earlier spelling of this line listed four keys and omitted
