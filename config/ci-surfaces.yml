@@ -9072,15 +9072,19 @@ surfaces:
   # `carve_out:`. Registered because an unlisted file is a `manifest-integrity`
   # red (#1262) AND runs in no leg (#1349/#2938) — green by absence.
   - test_5140_d10_relabel_migration.py
-  # #15316: the `MIGRATIONS` TARGET gate — every row's `$new` must be a spelling a
-  # declaration produces, or the migration hides the population it re-types (the
+  # #15316: the `MIGRATIONS` TARGET gate — every row's `$new` must be a spelling the
+  # READ FILTER carries, or the migration hides the population it re-types (the
   # #11679 wrong-empty). `tortoise/migrate_kinds.py` matches no SOURCE_PATTERN, so a
   # row-only diff falls through to this same `core` arm — the reason its two siblings
   # above are registered too. Pure: it loads the shipped pack registry and reads
-  # `MIGRATIONS`, builds no graph and touches no network, so it runs in BOTH the URI
-  # lane and the carve-out. Registered because an unlisted file is a
-  # `manifest-integrity` red (#1262) AND runs in no leg (#1349/#2938) — green by
-  # absence, on the one file that exists to stop a `MIGRATIONS` row revert.
+  # `MIGRATIONS`, builds no graph and touches no network, so it needs no database and
+  # runs UNCHANGED whether or not `TORTOISE_DB_URI` is set. ⛔ It is NOT in
+  # `carve_out:` — that list is an explicit enrolment, not a consequence of purity
+  # (the `test_5140_*` rows above state the same), so the URI lane is the leg that
+  # selects it; measured with a live URI it passes either way.
+  # Registered because an unlisted file is a `manifest-integrity` red (#1262) AND
+  # runs in no leg (#1349/#2938) — green by absence, on the one file that exists to
+  # stop a `MIGRATIONS` row revert.
   - test_15316_migration_targets_declared.py
   - test_ingest.py
   - test_ingest_audit.py

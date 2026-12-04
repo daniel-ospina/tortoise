@@ -1,4 +1,14 @@
-"""Every `migrate_kinds` MIGRATIONS target must be a spelling a DECLARATION produces.
+"""Every `migrate_kinds` MIGRATIONS target must be a spelling the READ FILTER carries.
+
+⚠️ WHY THAT WORDING AND NOT "a spelling a declaration produces": arm 1 grades
+`read_filter_kinds(<bare kind>)`, and that set also carries legacy STORED ALIASES
+(`pack_registry.STORED_ALIASES`), e.g. `dev:requirement` for `requirement`, which no
+declaration produces (measured: `read_filter_kinds('requirement')` carries it while the pack
+declares only `product-strategy:requirement`). Grading "declared" strictly would red a row that
+is HARMLESS, because the defect in this file is UNREADABILITY, not provenance: a target inside
+the read filter keeps the re-typed node findable under its own kind, which is the property a
+migration must not break. The stronger provenance question is arm 2's, and it is graded where
+it matters (the axis the row writes).
 
 THE DEFECT THIS PINS (#15316)
 -----------------------------
@@ -62,10 +72,12 @@ WHAT EACH ARM MEASURES
    bare: a repair row against an already-written phantom spelling is legitimate, and
    forbidding it here would foreclose the fix.
 4. `test_recorded_exceptions_are_live_and_explained` + its own non-vacuity arm —
-   `_RECORDED_EXCEPTIONS` is EMPTY at this head and is the only sanctioned way to keep an
-   undeclared target (the affordance #15316's "Done when" asks for). An entry must name a
-   row that still exists AND cite an issue, and the checker itself is graded so the arm
-   cannot be the vacuous escape hatch it would otherwise be.
+   `_RECORDED_EXCEPTIONS` is EMPTY at this head and is the only sanctioned way to keep a target
+   ARM 1 REFUSES (the affordance #15316's "Done when" asks for). ⛔ It is deliberately NOT a
+   blanket escape: arms 2 and 3 do not consult it (measured — an excused row still reds the axis
+   arm), so it cannot be used to smuggle in a target declared on the wrong axis or a malformed
+   row. An entry must name a row that still exists AND cite an issue, and the checker itself is
+   graded so the arm cannot be the vacuous escape hatch it would otherwise be.
 
 ⛔ Nothing here is imported from a manifest or transcribed from a doc: every expected
 spelling comes from the loaded registry, and the row list comes from `MIGRATIONS` — so a
@@ -168,8 +180,9 @@ def test_every_migration_target_is_declared_on_the_axis_its_row_writes(
     ⛔ Deliberately NOT `known_kinds(prop)`: that is the write validator, and it folds the
     legacy flat registry into the point bucket (`domain_loader._BASE_KINDS`), which is
     exactly the looseness that let the `workflow` row ship — measured, a re-added
-    `("workflow", "product-strategy:workflow", "point")` PASSES `known_kinds` and is caught
-    only by arm 1.
+    `("workflow", "product-strategy:workflow", "point")` PASSES `known_kinds` while both this
+    arm and arm 1 red it (`workflow` is not in `CANONICAL_POINT_KINDS`). Its point is not that
+    it catches the row `known_kinds` misses; it is that `known_kinds` cannot be the gate.
     """
     uncheckable: list[str] = []
     wrong_axis: list[str] = []
@@ -224,6 +237,17 @@ def test_the_row_shape_arms_still_hold() -> None:
         "the `dev:indicator` row is back: #7860 promoted `indicator` to a CORE Object "
         "kind and `dev` declares only `doraMetric: indicator`, so `dev:indicator` is "
         "a phantom (#15316)"
+    )
+    # ... and its REPAIR row must STAY. #15316: a graph migrated before #7860 stores
+    # `objectKind:'dev:indicator'`, which no read filter expands to; that row is the only
+    # thing in the tree that re-types it (measured on a real graph: the node goes
+    # unfindable -> findable, and the row is inert where no damage exists). Named here
+    # because a silent deletion would restore the residual while every other arm stays
+    # green — no other arm requires a `$old` that is not a stored spelling.
+    assert ("dev:indicator", "core:indicator", "object") in MIGRATIONS, (
+        "the `dev:indicator` REPAIR row is gone: without it a graph that ran the retired "
+        "`indicator` row keeps rows on a spelling no read filter carries (the #15316 "
+        "residual, #15319)"
     )
 
 

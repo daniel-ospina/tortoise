@@ -138,13 +138,26 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # row's intent — retire the bare `objectKind` to its namespaced CORE form —
     # and drops the phantom.
     # ⚠️ RESIDUAL, stated rather than implied: a graph that ALREADY ran a release
-    # with the `dev:indicator` row holds `objectKind:'dev:indicator'` nodes, and
-    # this row cannot reach them (it matches only the bare `'indicator'`). They
-    # stay invisible to `kind='indicator'` until a repair statement re-types them;
-    # that repair is a one-off on historical data, not a MIGRATIONS row (a row
-    # cannot match a spelling that no declaration produces without being the very
-    # phantom this gate forbids). Tracked on #15319.
+    # with the `dev:indicator` row holds `objectKind:'dev:indicator'` nodes, which
+    # the row above cannot reach (it matches only the bare `'indicator'`). The
+    # REPAIR ROW directly below re-types them, and it is a `MIGRATIONS` row on
+    # purpose rather than a hand-written statement: `_do_migrate` matches
+    # `{kindProp: $old}` on ANY `$old`, so a NAMESPACED source spelling is
+    # expressible, and the target is a declared, read-filter-carried spelling —
+    # i.e. the repair passes the gate in
+    # `tests/test_15316_migration_targets_declared.py` like every other row (only
+    # a row whose `$new` is undeclared would be refused, and that is the defect
+    # this file just removed). It matches NOTHING on a clean graph, so it is inert
+    # where there is no damage; #15319 keeps only the residual a row CANNOT reach
+    # (`workflow`, below, where every readable target is barred by the axis arm).
     ("indicator",    "core:indicator",                "object"),
+    # ── Repair rows: phantom spellings an EARLIER release of this tool wrote ──
+    # #15316: `dev:indicator` was `indicator`'s migration target before #7860
+    # promoted the kind to CORE, so every graph migrated by such a release stores
+    # it — and NO read filter expands to it (`read_filter_kinds('indicator')` is
+    # `{'indicator','core:indicator','dev:doraMetric'}`), so those nodes are
+    # invisible to their own kind. Idempotent: a second run matches 0.
+    ("dev:indicator", "core:indicator",               "object"),
     # #7848 owner ruling: `requirement` is an OBJECT kind declared once by
     # product-strategy (it used to be a dev pointKind). This row only matches
     # `:Object {objectKind:'requirement'}`, because `_do_migrate` derives the
@@ -202,11 +215,18 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     # re-typing a POINT with a core OBJECT spelling is the mislabelling
     # `curation.py` refuses to type with an object kind. Point→object relocation
     # is #2786's cross-layer work, exactly as for `bug`/`deployment` above.
-    # ⚠️ RESIDUAL, stated rather than implied: a graph that already ran a release
-    # with this row holds `pointKind:'product-strategy:workflow'` points, which
-    # no read filter expands to (`read_filter_kinds` has no such member) — they
-    # need the same one-off repair as the `dev:indicator` residual above, tracked
-    # on #15319. Retiring the row stops NEW damage; it does not undo that.
+    # ⚠️ RESIDUAL THAT A ROW CANNOT REACH: a graph that already ran a release with
+    # this row holds `pointKind:'product-strategy:workflow'` points — and unlike
+    # the `indicator` residual above, no `MIGRATIONS` row can re-type them. A
+    # repair row would need a readable POINT target, and there is none: the bare
+    # `workflow` is what those nodes should keep (they are already on it once the
+    # spelling is restored), and `core:workflow` is a CORE OBJECT spelling — a row
+    # writing it on the point arm is exactly what this file refuses, and it would
+    # store a core object kind on a `:Point` (the mislabelling `curation.py`
+    # refuses). So the repair is a ONE-OFF statement over historical data (or the
+    # extraction-side re-type), tracked on #15319; measured, a row shaped
+    # `('product-strategy:workflow', 'workflow', 'point')` reds the axis arm.
+    # Retiring the row stops NEW damage; it does not undo that.
     # bug is now an OBJECT kind (Problem subclass, dev 0.3.0 problem-family
     # landing) — a legacy bug POINT can no longer be re-typed dev:bug point
     # (commit-schema calibration). Legacy dev:bug points pre-date the re-
