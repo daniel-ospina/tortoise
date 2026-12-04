@@ -17217,7 +17217,7 @@ durations:
   # review, F3: two statements of one span in the same block disagreeing is the rot class this block
   # polices). At `13f112fd6b` `main` added the `surfaces.core` entries for `#15097`/`#11927` (its own
   # fold says so at the block's head) while carrying NO `durations` row for either, so at THAT base
-  # both files were packed at the implicit header default and `#15120` contributed the rows above.
+  # both files were packed at the implicit header default and `#15120` contributed the rows below.
   # At THIS head's base that fold has caught up — `origin/main` carries BOTH rows, at the same flat
   # `DEFAULT_FAST_WEIGHT` as here — so neither row is this lane's delta. The map's own doctrine —
   # "a default is not a reading" — is why the row must EXIST, and `--integrity` stays green over an

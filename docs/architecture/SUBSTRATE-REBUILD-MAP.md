@@ -505,9 +505,10 @@ The ancestry question is asked in **two probes, because one conflates two
 different things**. `git cat-file -e` asks whether the object is *in this store*
 — the only probe that can fetch the object it *asks about* — and is **bounded at
 10 s**; a locally-present sha answers in 7 ms, an absent one can cost ~24 s on a
-partial clone while git attempts a lazy fetch, so that bound exists to stop a CI
-gate hanging on a typo. A non-zero answer ends the check there, so a typo is now
-refused in milliseconds instead of waiting out a fetch it cannot complete.
+partial clone while git attempts a lazy fetch, so that bound is what stops a CI
+gate hanging on a typo. A non-zero answer ends the check there: in a complete
+clone a typo is refused in milliseconds, and on a partial clone it is refused at
+the 10 s bound instead of waiting out a fetch it cannot complete.
 `git merge-base --is-ancestor` then asks the actual question, which is a LOCAL
 walk once presence is proved **and the object's ancestors are present** — a
 present object whose *parents* this store does not carry still makes it fetch,

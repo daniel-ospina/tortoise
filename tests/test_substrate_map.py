@@ -1220,14 +1220,20 @@ def test_status_1_for_a_PRESENT_yet_grafted_commit_is_the_real_git_verdict(
 def test_an_unbounded_ancestry_probe_cannot_hang_the_gate(monkeypatch) -> None:
     """Fails if a slow/hanging git probe is allowed to read as clean — or as drift.
 
-    Reachable: measured on this box's partial clone, an absent sha makes
-    `git merge-base --is-ancestor` spend ~24 s attempting a lazy fetch. Without
-    the bound the gate blocks; with the bound as a PASS it would silently certify
-    a tree nobody verified — so the timeout must not be clean. It must not be
-    DRIFT either: the claim was never adjudicated, and "the document and the tree
-    disagree" is a false instruction about a correct document on a slow clone.
+    `_boom` raises on ANY argv, so the probe that times out is whichever runs
+    FIRST — which, now that the split asks presence before ancestry, is the
+    presence probe (`git cat-file -e`). This test therefore pins the PRESENCE
+    probe's timeout arm; the WALK's arm has its own control
+    (`test_a_walk_timeout_does_not_claim_the_object_is_missing`).
+
+    Reachable: measured on this box's partial clone, an absent sha makes the
+    presence probe spend ~24 s attempting a lazy fetch. Without the bound the gate
+    blocks; with the bound as a PASS it would silently certify a tree nobody
+    verified — so the timeout must not be clean. It must not be DRIFT either: the
+    claim was never adjudicated, and "the document and the tree disagree" is a
+    false instruction about a correct document on a slow clone.
     The split keys on git's own status (`--is-ancestor` errors with "a non-zero
-    status that is not 1"), so the timeout joins the status-128 arm below:
+    status that is not 1"), so the timeout joins the status-128 arm:
     unverified, exactly one entry, exit 2 (#5086 review P2, cycle 4).
     """
     def _boom(*a, **k):
@@ -1289,6 +1295,25 @@ def test_a_present_object_whose_walk_outruns_the_network_bound_is_not_unverified
         "bound as the network probe, which is what made a loaded runner read as "
         "an absent object"
     )
+    # ⛔ The OTHER bound, pinned separately: the walk widening is only ONE half of
+    # the split. The presence probe is the one that can lazy-fetch for the object
+    # it ASKS ABOUT, so it must keep the network bound — a test that asserted only
+    # the walk would stay green if this one were widened to
+    # `ANCESTRY_WALK_TIMEOUT_S`, letting a typo hang the required `docs` gate for
+    # the walk's bound instead (#15204 review).
+    presence_timeouts = [t for argv, t in seen if "cat-file" in argv]
+    assert presence_timeouts, f"the presence probe never ran: {seen}"
+    assert presence_timeouts[0] == smc.ANCESTRY_TIMEOUT_S, (
+        f"the presence probe was bounded at {presence_timeouts[0]}s, not "
+        f"ANCESTRY_TIMEOUT_S ({smc.ANCESTRY_TIMEOUT_S}s) — it is the probe that "
+        "can fetch the object it asks about, so widening its bound restores the "
+        "hang-on-a-typo the bound exists to stop"
+    )
+    # …and the ORDER is load-bearing: presence must be asked before the walk, or a
+    # typo pays the lazy-fetch wait to learn what `cat-file -e` answers in ~7 ms.
+    assert ["cat-file" in argv for argv, _ in seen].index(True) < [
+        "merge-base" in argv for argv, _ in seen
+    ].index(True), f"the walk ran before the presence probe: {seen}"
 
 
 def test_an_absent_object_is_refused_without_running_the_ancestry_walk(
@@ -1363,8 +1388,14 @@ def test_the_unverified_arm_carries_one_token_whichever_probe_produced_it(
 ) -> None:
     """Fails if the timeout arm's report is worded differently from the status arm's.
 
-    Reachable on a PARTIAL clone: the 10 s bound trips (measured ~24 s of lazy
-    fetch on this box), so the timeout arm — not the status-128 arm — produces
+    `_boom` raises on ANY argv, so this exercises the probe that runs FIRST — the
+    presence probe (`git cat-file -e`) — and pins that arm's token. The WALK arm's
+    token is pinned by `test_a_walk_timeout_does_not_claim_the_object_is_missing`;
+    the two arms are not asserted here in one shot, because their CAUSES differ
+    while their verdict does not.
+
+    Reachable on a PARTIAL clone: the 10 s presence bound trips (measured ~24 s of
+    lazy fetch on this box), so the timeout arm — not the status-128 arm — produces
     the `UNVERIFIED` report. Both arms mean the same thing ("this checkout cannot
     answer the claim"), and every caller keys on the token the 128 arm uses, so
     the timeout arm must carry it too. Before the fix it said only "could not be

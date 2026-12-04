@@ -660,19 +660,25 @@ def check_measured_at_commit(doc: str) -> tuple[list[str], list[str]]:
     git fetch, which is why the walk below carries a bound of its own.
 
     ⛔ **Each probe carries the bound its own failure mode needs.**
-    `git merge-base --is-ancestor` is ~7 ms for an object that is present
-    locally, but it attempts a lazy fetch for one that is
-    not: on this box's partial clone an unknown sha took **24 s** and a network
-    round trip to the promisor remote (measured, `GIT_NO_LAZY_FETCH=1` does not
-    avoid it — the cost is CPU in ref enumeration, not the socket). An unbounded
-    probe inside a CI gate is a hang waiting for a typo, so the NETWORK-CAPABLE
-    probe is **bounded at `ANCESTRY_TIMEOUT_S`** — and the bound is classified
-    with the status arm, not against it: a timeout is the 128 condition arriving
-    slowly (the same absent object, the same lazy fetch), so it is UNVERIFIED,
-    exit 2, never a pass and never drift (#5086 review P2, cycle 4). The LOCAL
-    walk that follows can only fetch if the object's PARENTS are missing (a
-    partial clone), so it is guarded at `ANCESTRY_WALK_TIMEOUT_S` instead — a
-    runaway guard, not a race against the box.
+    `git cat-file -e` is the probe that can fetch THE OBJECT it asks about: it is
+    ~7 ms for an object that is present locally, but it attempts a lazy fetch for
+    one that is not — on this box's partial clone an unknown sha took **24 s** and
+    a network round trip to the promisor remote (measured, `GIT_NO_LAZY_FETCH=1`
+    does not avoid it — the cost is CPU in ref enumeration, not the socket). An
+    unbounded probe inside a CI gate is a hang waiting for a typo, so THIS probe
+    — the NETWORK-CAPABLE one — is **bounded at `ANCESTRY_TIMEOUT_S`**, and the
+    bound is classified with the status arm, not against it: a timeout is the 128
+    condition arriving slowly (the same absent object, the same lazy fetch), so it
+    is UNVERIFIED, exit 2, never a pass and never drift (#5086 review P2, cycle
+    4).
+
+    `git merge-base --is-ancestor` then asks the actual question — ~0.35 s on an
+    idle box for an object this store carries — and it is a LOCAL walk once
+    presence is proved. It can still fetch, but only for PARENTS this store does
+    not carry (a partial clone), so it is guarded at `ANCESTRY_WALK_TIMEOUT_S`
+    instead: a runaway guard, not a race against the box. Giving this walk the 10 s
+    network bound is the #15204 false red — a loaded runner's local walk exceeded
+    it with the object PRESENT.
 
     The split keys on git's own STATUS, which is what the platform guarantees:
     `--is-ancestor` *"exit[s] with status 0 if true, or with status 1 if not.
@@ -772,8 +778,11 @@ def check_measured_at_commit(doc: str) -> tuple[list[str], list[str]]:
             env=env,
         )
     except subprocess.TimeoutExpired:
-        # Not drift: the claim was never adjudicated. Same cause as the status-128
-        # arm below, arriving slowly — see this function's docstring.
+        # Not drift: the claim was never adjudicated. The object IS here (§1
+        # above), so this is NOT the absent-object case — see the ⛔ block below,
+        # which names both causes that survive presence. Same VERDICT as the
+        # absent arm (unverified, exit 2); a different cause, and the report says
+        # so rather than borrowing a reason this probe has ruled out.
         #
         # ⛔ ONE reporting shape across both unverified arms: the token
         # "cannot be verified here" is what a caller (and the CLI's stdout) is
