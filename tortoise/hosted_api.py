@@ -79,7 +79,12 @@ from tortoise.analytics import (  # #528 server analytics (fail-safe, no-op with
     tenant_provisioned,
 )  # E1–E8 session endpoints (D1)
 from tortoise.audit_events import AuditLogger
-from tortoise.auth import API_KEY_PREFIXES, hash_api_key
+from tortoise.auth import (
+    API_KEY_PREFIXES,
+    hash_api_key,
+    last_used_due,
+    release_last_used,
+)
 from tortoise.capture_receipts import (  # #3809: ONE key definition
     capture_last_error_key as _capture_last_error_key,
 )
@@ -4101,7 +4106,50 @@ async def _lifespan(app):
         # `submit()` with "cannot schedule new futures after shutdown".
         with suppress(Exception):
             await _stop_liveness(app)
-
+        # #10893: drain the detached telemetry writes. They are NOT awaited by
+        # the request that scheduled them, so a still-pending one would be
+        # destroyed with the loop — losing the last ``last_used_at`` bump before
+        # a deploy, which is the #1854 class (a live credential that looks
+        # never-used gets rotated first). A wedged write must not hold the
+        # shutdown open, and a telemetry drain must never become a shutdown
+        # FAILURE — hence the suppression, matching the step above.
+        with suppress(Exception):
+            # ⛔ ONLY THIS LOOP'S TASKS, RE-FILTERED INSIDE THE SUPPRESSION. A
+            # lifespan may run more than once in a process (this repo's own
+            # suite does), and a task from a closed loop makes ``asyncio.wait``
+            # raise "Event loop is closed" or pay its full timeout on every
+            # later shutdown. An entry on a CLOSED loop can never settle, so
+            # only that one is dropped; an entry on a LIVE foreign loop is left
+            # alone (see below) — this set is its only strong reference. The
+            # filter is applied here, immediately before the wait, because
+            # another thread's loop can add one between any earlier snapshot and
+            # this call.
+            _loop = asyncio.get_running_loop()
+            # ⛔ DROP ONLY UNFINISHABLE ENTRIES, AND BUILD THE WAIT LIST rather
+            # than filtering the SET: a foreign loop that is still RUNNING in
+            # another thread will settle on its own, and this set is the only
+            # strong reference keeping it from being collected before it runs —
+            # removing it would be exactly the silent drop the set exists to
+            # prevent. Only a task whose loop is CLOSED can never settle, so only
+            # that one lingers and only that one is discarded.
+            for _task in list(_DETACHED_TELEMETRY):
+                if _task.get_loop().is_closed():
+                    _DETACHED_TELEMETRY.discard(_task)
+            _waiting = [t for t in _DETACHED_TELEMETRY if t.get_loop() is _loop]
+            if _waiting:
+                _settled, pending = await asyncio.wait(_waiting, timeout=5.0)
+                if pending:
+                    _telemetry_logger.warning(
+                        "shutdown: %d detached telemetry write(s) still pending "
+                        "after 5 s — those last_used_at bumps may be lost. The "
+                        "window is NOT released here (a cancelled submission "
+                        "may still be running in its worker, so a release could "
+                        "double-submit): a CONTINUING process waits out the "
+                        "window, while a restarted one starts with an empty "
+                        "window and bumps on its first request",
+                        len(pending))
+                    for task in pending:
+                        task.cancel()
 
 app = FastAPI(title="Tortoise Hosted API", version=tortoise.__version__, lifespan=_lifespan)
 
@@ -10294,16 +10342,25 @@ async def get_current_org(request: Request) -> dict:
             await _audit_auth_failure(request, "parent_key_revoked")
             raise HTTPException(status_code=401, detail="Invalid API key")
         # #685: track last_used_at for key hygiene/rotation — write-through on
-        # every successful auth. The registry graph is small (orgs × keys) and
-        # a single indexed SET on an already-fetched node adds negligible overhead.
+        # use (NOT on every successful auth: #10893 coalesces it to one bump per
+        # key per window). The registry graph is small (orgs × keys) and a
+        # single indexed SET on an already-fetched node is cheap.
         # Best-effort only: a telemetry write must never gate authentication.
-        try:  # noqa: SIM105
-            sdk._get_registry().query(
-                "MATCH (k:APIKey {id: $id}) SET k.last_used_at = $now",
-                params={"id": key_id, "now": datetime.now(UTC).isoformat()},
-            )
-        except Exception:
-            pass
+        # #10893: the SET is SYNCHRONOUS on the event loop, so before this it
+        # stopped the loop for a round trip on every authenticated request (see
+        # ``auth.last_used_due``). ⚠️ It still stops the loop on the request
+        # that crosses the window — this gate removes the per-request cost, not
+        # the sync call. Threading it is a separate change.
+        if last_used_due(key_id):
+            try:
+                sdk._get_registry().query(
+                    "MATCH (k:APIKey {id: $id}) SET k.last_used_at = $now",
+                    params={"id": key_id, "now": datetime.now(UTC).isoformat()},
+                )
+            except Exception:
+                # #10893: the retry half — a failed bump must not sit out its
+                # window (``auth.last_used_due``'s contract for every caller).
+                release_last_used(key_id)
         # #528: activation telemetry — first successful API auth per org.
         # Dedup is in-process + thread-safe (single-worker caveat noted in
         # tortoise/analytics.py); distinct_id is the key creator's user UUID
@@ -10465,8 +10522,12 @@ async def _get_current_org_supabase(request: Request, token: str) -> dict:
         update_last_used,
     )
     try:
-        # #3498: the key resolution is 2-3 sequential PostgREST round-trips
-        # (api_keys + teams rung + the last_used_at PATCH) and is SYNCHRONOUS
+        # #3498: the key resolution is 3+ sequential PostgREST round-trips
+        # (api_keys, the orgs/teams row — up to six rungs — the default-graph
+        # row, plus a lineage read per ancestor; ``monitoring``'s seam docstring
+        # counts up to 8). The last_used_at PATCH is a SEPARATE, now detached
+        # write, so it is NOT part of this count — see the #685/#10893 block
+        # below. The resolution is SYNCHRONOUS
         # by construction — off the loop, or one slow dependency call delays
         # every request in the process (including /health). The unit of
         # offload is the RESOLUTION, not each round-trip: one thread hop keeps
@@ -10491,14 +10552,29 @@ async def _get_current_org_supabase(request: Request, token: str) -> dict:
         # #685: last_used_at write-through on api_keys.id — best-effort
         # (telemetry must never gate auth). Membership-only resolutions have
         # no api_keys row (key_id=None) → no write.
-        if org.get("key_id"):
+        #
+        # ⛔ #10893: this used to ``await`` the offload. The helper is
+        # best-effort and the pool is not the auth one, but the AWAIT made the
+        # request resume only after the worker's PATCH had RETURNED — so every
+        # authenticated request paid one full control-plane round trip for
+        # telemetry before its handler ran (145–722 ms on production
+        # 2026-12-04, on the ``/v1/points?limit=1`` path this issue is about).
+        # The write is now SCHEDULED, never awaited, and coalesced per key by
+        # ``auth.last_used_due``, so the common request pays a dict lookup and
+        # the write still lands (on the request that crosses the window).
+        # ``best_effort=True`` is unchanged: a refused or bound-missed offload
+        # is swallowed rather than mapping onto the seam's fail-closed 503.
+        if last_used_due(org.get("key_id")):
             # #3498 review P1: best-effort by contract — an OFFLOAD failure
             # (pool saturated / bound missed) must NOT become a new way for
             # telemetry to gate auth. The helper already swallows its own
             # transport errors; best_effort swallows the seam's too.
-            await _cp_offload(
+            # #10893: SCHEDULED, never awaited — ``_detach_telemetry`` keeps a
+            # strong reference so the task is not collected mid-flight.
+            _detach_telemetry(asyncio.ensure_future(_cp_offload(
                 lambda: update_last_used(get_control_plane(), org["key_id"]),
-                op="update_last_used", best_effort=True)
+                op="update_last_used", best_effort=True)),
+                op="update_last_used", key_id=org["key_id"])
         # #528: activation telemetry — first successful API auth per org.
         # created_by (key creator's user UUID) joins web + server funnels,
         # with org_id fallback for keys that predate created_by.
@@ -13924,6 +14000,108 @@ async def _cp_offload(fn, *, op: str, best_effort: bool = False,
         if unavailable is not None:
             raise unavailable() from None
         raise _control_plane_unavailable() from None
+
+
+#: #10893: strong references to the telemetry tasks this process has scheduled
+#: and not yet settled. A bare ``asyncio.ensure_future`` may be garbage
+#: collected before it runs (the loop holds only a weak reference), which for a
+#: DETACHED write is a silent drop — the same class the #3498 seam exists to
+#: make visible. Discarded the moment its task settles; the number outstanding
+#: is one per credential ADMITTED by ``auth.last_used_due`` whose write has not
+#: finished, so it is bounded by live credentials per window rather than by
+#: request rate.
+_DETACHED_TELEMETRY: set[asyncio.Task] = set()
+#: ⛔ NOT ``_logger``: that name is the MODULE's logger ("tortoise.hosted_api",
+#: set at import near the top) and 269 call sites depend on the channel an
+#: operator filters and the suite asserts. Rebinding it to give three new lines
+#: a home would move every one of them to a different namespace (#10893 review).
+_telemetry_logger = logging.getLogger("tortoise.api")
+
+
+def _detach_telemetry(task: asyncio.Task, *, op: str = "telemetry",
+                      key_id: str | None = None) -> None:
+    """Keep a scheduled telemetry task alive until it settles (#10893).
+
+    ⛔ OWNING THE OUTCOME IS THE POINT. ``best_effort=True`` swallows the
+    *offload seam's* failures (a refused submission, a missed wait bound) — NOT
+    an exception raised by the helper itself, which ``_cp_offload``'s own
+    contract lets propagate. A detached task has no caller to raise into, so
+    without this callback a helper failure ends as "Task exception was never
+    retrieved" at GC, with no ``op`` to attribute it to, and nothing retries.
+
+    So the callback retrieves the result and, when the write did NOT land
+    (refused / raised / returned False), releases the coalescing
+    window so the next request for that credential tries again
+    (``auth.release_last_used``) instead of waiting out a window in which nothing
+    was written.
+
+    ⛔ FOUR OUTCOMES, AND THE BOUND MISS IS NOT A FAILURE: ``None`` is the seam's
+    "the bound expired while the callable was STILL RUNNING" — the write may
+    still land, so it is reported and NOT released (a release would let the next
+    request submit a second concurrent PATCH for the same key).
+    """
+    _DETACHED_TELEMETRY.add(task)
+
+    def _settle(finished: asyncio.Task) -> None:
+        _DETACHED_TELEMETRY.discard(finished)
+        #: Release the coalescing window so the next request retries. Set only
+        #: for outcomes where NOTHING is still in flight for this key.
+        release = False
+        if finished.cancelled():
+            # ⛔ CANCELLATION CANCELS THE AWAIT, NEVER A STARTED THREAD
+            # (CPython #87185, documented on the seam in ``monitoring``). So a
+            # cancelled submission may be a queued one (will never run) or a
+            # RUNNING one (may still land) — indistinguishable from here. NOT
+            # released, for the same reason the bound-miss arm is not: a release
+            # would let the next request submit a second concurrent PATCH for the
+            # same key. The cost of not releasing is at most one window of
+            # staleness, and the next process starts with an empty window.
+            _telemetry_logger.warning(
+                "detached telemetry %r was cancelled; the last_used bump for "
+                "key %r may or may not have landed (a started worker cannot be "
+                "cancelled)", op, key_id)
+        else:
+            exc = finished.exception()
+            if exc is not None:
+                _telemetry_logger.warning(
+                    "detached telemetry %r failed (%s: %s); the last_used bump "
+                    "for key %r did not land",
+                    op, type(exc).__name__, exc, key_id)
+                release = True
+            else:
+                result = finished.result()
+                if result is True:
+                    pass                      # the PATCH landed
+                elif result is OFFLOAD_REFUSED:
+                    _telemetry_logger.warning(
+                        "detached telemetry %r was REFUSED by a saturated pool; "
+                        "the last_used bump for key %r did not land", op, key_id)
+                    release = True
+                elif result is None:
+                    # ⛔ THE FOURTH OUTCOME, AND NOT A FAILURE: a bound miss
+                    # means the AWAIT was abandoned while the callable is STILL
+                    # RUNNING in its worker (``refused=False``), so the write may
+                    # still land. NOT released — a release would let the next
+                    # request submit a SECOND concurrent PATCH for the same key,
+                    # the duplicate-in-flight-work shape this repo avoids.
+                    _telemetry_logger.warning(
+                        "detached telemetry %r missed its wait bound; the worker "
+                        "is still running it, so the last_used bump for key %r "
+                        "may still land", op, key_id)
+                else:
+                    # The helper RAN and swallowed its own transport failure
+                    # (``update_last_used`` returns False). Reported here because
+                    # nothing else can see it: the seam counts a returned
+                    # callable as completed.
+                    _telemetry_logger.warning(
+                        "detached telemetry %r reported its write did not land "
+                        "(the helper swallowed a transport failure); the "
+                        "last_used bump for key %r will be retried", op, key_id)
+                    release = True
+        if release and key_id is not None:
+            release_last_used(key_id)
+
+    task.add_done_callback(_settle)
 
 
 def _graph_unavailable(_exc: object | None = None) -> HTTPException:

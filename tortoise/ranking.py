@@ -851,7 +851,8 @@ def _superseded_below_successor(ann: list[dict], *,
     inserted at it; tracking a sentinel position instead of the edge ROW
     produced 7 order mismatches in 30 000 random pages (all with ``page_limit``
     set). ``edge`` therefore holds the index of the row currently at position
-    ``page_limit - 1`` and steps with each placement — and it is ``None`` when no
+    ``ceil(page_limit) - 1`` — ``page_limit - 1`` for an integer, and the last
+    SERVED position for a real (``2.5`` -> 2) — and steps with each placement — and it is ``None`` when no
     page is cut and ``-2`` when nothing is served, so the guard cannot alias
     ``tag[-1]``.
 
@@ -961,7 +962,10 @@ def _superseded_below_successor(ann: list[dict], *,
     # The placement structure (#15076): a doubly linked list over the SAME
     # indices as ``ann`` (so no row is ever copied or re-derived), a strictly
     # increasing integer tag per node as its order key, and ``edge`` = the node
-    # at position ``page_limit - 1``. Nothing below compares positions; the two
+    # at position ``ceil(page_limit) - 1`` — which for an integer ``page_limit``
+    # is ``page_limit - 1``, and for a real is the last SERVED position (``2.5``
+    # -> 2, see the ceiling note below), never ``page_limit - 1`` itself.
+    # Nothing below compares positions; the two
     # order guards compare tags, which is what makes a placement O(1).
     nxt = [*range(1, n), -1]
     prv = [-1, *range(n - 1)]
@@ -989,8 +993,8 @@ def _superseded_below_successor(ann: list[dict], *,
     #     annotates ``limit: int | None`` and ``FunctionTool.from_function``
     #     validates with pydantic, which coerces ``2.0`` to ``2`` and REFUSES
     #     ``2.5`` (``int_from_float``). ``_recall_state`` annotates ``limit: int``
-    #     but its only gate is the ``1 … 10000`` range check (``sdk.py``), which
-    #     admits ``2.5``, and ``StateRanker.rerank`` takes ``page_limit`` from it.
+    #     and its doors (``_whole_limit``, ``sdk.py``) refuse a non-integral float,
+    #     so ``2.5`` arrives only from a DIRECT ``StateRanker.rerank`` call.
     #     The shipped guard compared a POSITION against the limit, so for ``2.5``
     #     the last SERVED position is 2 — not 1 (truncation) and not the row at
     #     2.5 (an index);
