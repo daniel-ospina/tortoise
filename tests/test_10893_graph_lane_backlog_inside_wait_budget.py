@@ -28,10 +28,12 @@ where a queued request could still answer in time.
 
 ⛔ SCOPE OF THE PINS BELOW — read before trusting them. Tests 1 and 5 are the
 REGRESSION pins, one per half of the change: test 1 reds if the backlog is
-reverted, test 5 reds if the ``Retry-After`` header is. Tests 2-4 are guards for
-different failure modes (over-blocking, wiring, fail-fast behaviour) and take the
-constant as their own input, so they stay green on a plain revert. Do not read
-five green tests as five independent proofs.
+reverted, test 5 reds if the ``Retry-After`` header is. Test 2 is the
+over-blocking guard AND a second revert detector, because it pins the in-flight
+ceiling (``WORKERS + BACKLOG == 24``) that the blast-radius reading was taken
+at — so a reverted depth reds there too, for a different reason than test 1's.
+Tests 3-4 take the constant as their own input and do stay green on a plain
+revert. Do not read five green tests as five independent proofs.
 """
 import math
 import threading
@@ -56,12 +58,17 @@ _GRAPH_DRAIN_FLOOR_PER_S = 3.0
 
 #: The part of the caller's 10 s budget this pin does NOT model, charged back
 #: explicitly so the pin cannot certify a depth that only fits if the overhead is
-#: free: ``pre_handler`` 0.148 s (measured p50 at rest, the 401 probe) plus the
-#: post-submission retrieval <= 0.92 s (measured). ⛔ Without this term the pin's
+#: free: ``pre_handler`` plus the post-submission retrieval <= 0.92 s (measured).
+#: ⛔ The ``pre_handler`` term is the AT-REST reading (0.152 s), not the smaller
+#: during-burst one (0.148 s) the header above also quotes: this is a charge for
+#: overhead the pin does not model, so it takes the pessimistic of the two —
+#: labelled here because the two figures sit one screen apart and "0.148 s at
+#: rest" was wrong in both directions (it is the burst reading).
+#: ⛔ Without this term the pin's
 #: own 1 s convention could hold at the LANE level while the REQUEST total
 #: exceeded the budget — a narrow band of drain floors, but exactly the false PASS
 #: this file exists to prevent.
-_PER_REQUEST_OVERHEAD_S = 0.148 + 0.92
+_PER_REQUEST_OVERHEAD_S = 0.152 + 0.92
 
 #: Minimum lane-level headroom the worst admitted submission must leave inside
 #: the caller's 10 s budget — and it must be at least ``_PER_REQUEST_OVERHEAD_S``,
@@ -166,13 +173,39 @@ def test_graph_backlog_admits_a_burst_of_one_submission_per_worker():
     """Over-block guard: sizing the queue must not refuse ordinary parallelism.
 
     A burst of one submission per worker is the shape a healthy fan-in takes, and
-    refusing it would convert working concurrency into 503s. ⛔ Does NOT detect a
-    revert of the fix — test 1 does (see the module docstring).
+    refusing it would convert working concurrency into 503s. ⛔ It DOES also red
+    on a plain revert, for a different reason than test 1: the ceiling pinned
+    below (``WORKERS + BACKLOG``) is the one the blast-radius reading was taken
+    at, so a reverted depth reds here too (see the module docstring's scope note).
     """
     assert monitoring.CONTROL_PLANE_GRAPH_BACKLOG >= monitoring.CONTROL_PLANE_GRAPH_WORKERS, (
         f"backlog {monitoring.CONTROL_PLANE_GRAPH_BACKLOG} is below the lane's "
         f"{monitoring.CONTROL_PLANE_GRAPH_WORKERS} workers: a one-per-worker "
         f"burst would be refused at admission")
+
+    # ⛔ AND THE BLAST RADIUS IS PINNED HERE, because it is a COST and a cost that
+    # lives only in prose drifts silently. Measured against the REAL pool class
+    # (``workers=8``, 40 submissions): the lane admits at most ``workers +
+    # backlog`` = 24 IN FLIGHT (16 when the arrivals are strictly simultaneous,
+    # because no worker has taken a slot yet), and the excess is refused whatever
+    # it would have cost. Which bursts REACH 24 in flight depends on arrival
+    # density AND service time — >= 1 ms apart at 0.7-1.5 s service refuse 16 of
+    # 40, at 0.2-0.3 s with 10 ms spacing refuse 8, and at 0.1 s with 10 ms
+    # spacing the queue drains between arrivals so all 40 are admitted — while
+    # the pre-#10893 depth admitted all 40 in EVERY arm with a worst wait of
+    # 0.5 / 3.5 / 7.5 s, all inside the 10 s budget. So this is a CONCURRENCY
+    # cap, not the cheap-burst edge the constant's docstring used to describe it
+    # as, and it is density-relative rather than unconditional on service time.
+    # This number is what the post-deploy re-measure has to re-derive, and a
+    # depth change that widens it has to move the prose beside the constant too.
+    assert (monitoring.CONTROL_PLANE_GRAPH_WORKERS
+            + monitoring.CONTROL_PLANE_GRAPH_BACKLOG) == 24, (
+        f"the lane's in-flight ceiling is now "
+        f"{monitoring.CONTROL_PLANE_GRAPH_WORKERS + monitoring.CONTROL_PLANE_GRAPH_BACKLOG}, "
+        f"not the 24 the measured blast-radius reading (0.1/0.7/1.5 s service, "
+        f"40-way) was taken at: re-derive that reading AND "
+        f"``CONTROL_PLANE_GRAPH_BACKLOG``'s cost paragraph before trusting the "
+        f"new depth (#10893)")
 
 
 def test_the_graph_pool_is_built_with_the_bounded_backlog(monkeypatch):

@@ -4588,8 +4588,10 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: backlog of 8 refuses none of an 8-way burst), so the derivation admits 8..16
 #: and 16 is taken as the LARGEST — the budget forces it, not a preference.
 #: ⛔ That 8.0 s is the LANE's share, not the caller's whole wait: the same
-#: request also pays its ``pre_handler`` (0.148 s measured p50 at rest) and its
-#: post-submission retrieval (<= 0.92 s measured), so ~9.1 s of the 10 s budget is
+#: request also pays its ``pre_handler`` (0.148 s measured p50 DURING the burst,
+#: 0.152 s at rest — the larger figure is the one the pin charges, see
+#: ``_PER_REQUEST_OVERHEAD_S``) and its post-submission retrieval (<= 0.92 s
+#: measured), so ~9.1 s of the 10 s budget is
 #: spent and the true request-level headroom is ~0.9 s. Stated because the 2 s is
 #: the number the depth is being justified with.
 #:
@@ -4614,11 +4616,27 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: 503** — on work that costs 0.63-0.79 s. The alternative it replaces is stated
 #: PER REGIME, because one sentence cannot describe both: in the saturated arm the
 #: tail was already failing (2 `504` + 6 `429` of 40 in arm 1, 8 `504` in arm 2),
-#: while a burst of CHEAP reads previously drained in ~2-3 s and previously
-#: succeeded — for that population this is a real regression, not a trade against
-#: a 504, and it is the reason the cheap-burst case is on the post-deploy
-#: re-measure list. Sizing the WAIT rather than the DEPTH is the better design and
-#: is NOT what this constant does.
+#: while a burst that previously drained INSIDE the budget now loses its tail.
+#: ⛔ The quantity that decides a refusal is IN-FLIGHT CONCURRENCY (at most
+#: ``workers + backlog`` = 24), which is what makes this a concurrency cap rather
+#: than the cheap-burst edge an earlier cut described; which bursts REACH 24 in
+#: flight depends on arrival DENSITY as well as service time, so "unconditional
+#: on service time" would be false. Both sides are measured against the real pool
+#: class (``workers=8``, 40 submissions): pre-change (``B=128``) all 40 were
+#: admitted in every arm below, worst admitted wait 0.5 / 3.5 / 7.5 s at 0.1 /
+#: 0.7 / 1.5 s service — every one inside the 10 s budget. Post-change: strictly
+#: simultaneous arrivals admit 16 and refuse 24 (no worker has taken a slot yet);
+#: >= 1 ms apart at 0.7-1.5 s service admit 24 and refuse 16; at 0.2-0.3 s with
+#: 10 ms spacing admit 32 and refuse 8; and at 0.1 s with 10 ms spacing the queue
+#: drains between arrivals and all 40 are admitted. So the population this
+#: regresses is "any burst that holds more than 24 submissions in flight" — which
+#: includes the 1.5 s arm (the upper end of the at-rest windows this lane quotes,
+#: 1.28-1.57 s) but not a burst cheap AND sparse enough to drain between
+#: arrivals. That is why the post-deploy re-measure has to cover BOTH arms —
+#: the cheap burst and the high-service one — and why the PR body's re-measure
+#: list names both; a list naming only the cheap arm would leave the 1.5 s
+#: reading above unverified in production. Sizing the WAIT rather than the DEPTH
+#: is the better design and is NOT what this constant does.
 #:
 #: The cost is stated rather than hidden: past this depth the lane answers the
 #: graph 503 (``graph_unavailable``, retryable, and it now carries a
