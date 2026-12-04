@@ -1778,7 +1778,7 @@ def clear_cache_fold_denial() -> None:
     _CACHE_FOLD_DENIED.set(None)
 
 
-def publish_cache_fold_denial(denial: "CacheFoldDenial | None") -> None:
+def publish_cache_fold_denial(denial: CacheFoldDenial | None) -> None:
     """Re-publish a verdict that the gate returned, in the CALLER's context.
 
     ⛔ WHY THIS EXISTS AT ALL (#13134). ``enforce_allowances`` sets the ContextVar
@@ -2149,7 +2149,7 @@ def enforce_allowances(
         meters: Mapping[str, Callable[[str], MeterReading | None]] | None = None,
         truth_carried: bool = False,
         make_room: MakeRoom | None = None,
-) -> "CacheFoldDenial | None":
+) -> CacheFoldDenial | None:
     """Apply every CONFIGURED dimension allowance. Unconfigured ones are inert.
 
     Args:
@@ -2318,7 +2318,7 @@ def _enforce_each_dimension(
         meters: Mapping[str, Callable[[str], MeterReading | None]] | None,
         truth_carried: bool, published: list[bool],
         make_room: MakeRoom | None = None,
-) -> "CacheFoldDenial | None":
+) -> CacheFoldDenial | None:
     """The dimension loop of :func:`enforce_allowances`.
 
     Split out ONLY so the caller can make "a denial never outlives the write it

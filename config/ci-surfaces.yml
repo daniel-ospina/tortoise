@@ -1391,6 +1391,21 @@ surfaces:
   # FULL matrix and selects this file either way. DB-FREE: doubles and the gate's
   # own `meters=` seam.
   - test_13829_cache_cap_at_fold.py  # #13829: dual: core
+  # #13134: the capture door on the graph cap, and its over-cap arm as the FOLD.
+  # DUAL-REGISTERED `api` + `core` for the #13829 reason MEASURED again here:
+  # `tortoise/quota.py` is an EXACT `api` SOURCE_PATTERN that REPLACES the `core`
+  # fallback in `select()`, so a diff to the seam the `truth_carried`/returned-
+  # verdict passthrough lives in would collect this file only through `api` —
+  # while `tortoise/allowance_gate.py` (`core`, no SOURCE_PATTERN) needs the other
+  # arm. `tortoise/sdk.py` and `tortoise/hosted_api.py` ARE claimed by other
+  # surfaces, so the write-lane half also needs the `core` fallback.
+  # ⛔ NO CASE COUNT IN THIS COMMENT — derive it
+  # (`grep -c '^def test_' tests/test_13134_capture_cache_fold.py`); a literal
+  # goes stale the moment a test is added.
+  # DB-FREE: the gate halves use the `meters=` seam and doubles; the write-lane
+  # halves use the embedded SDK + a journal + a `write_live_record` double (no
+  # DSN, no Postgres driver, no model).
+  - test_13134_capture_cache_fold.py  # #13134: dual: core
   # #13526: the ruled-dimension refusal's FACTS on the health surface — the
   # dimension that refused, the figures the gate COMPARED, and a reason string
   # that may not be cut mid-number. DUAL-REGISTERED with `core` for the same
@@ -5119,6 +5134,13 @@ surfaces:
   # the gate's own `meters=` seam, and the door halves are SOURCE-order pins via
   # `inspect.getsource`. No DSN, no graph, no model.
   - test_13829_cache_cap_at_fold.py
+  # #13134: the `core` arm of the DUAL registration (see this file's `api:`
+  # block for the measured classification). `core` is what a diff to
+  # `tortoise/allowance_gate.py` (no SOURCE_PATTERN) resolves to, and it is the
+  # arm that runs the capture write lane's fold decisions against the embedded
+  # SDK. DB-FREE: embedded graph in a tmp dir, a journal file, and a
+  # `record_writer.write_live_record` double — no DSN and no Postgres driver.
+  - test_13134_capture_cache_fold.py
   # #13526: the `core` arm of the DUAL registration (see this file's `api:`
   # block for the measured classification). `core` is what a diff to
   # `tortoise/allowance_gate.py` resolves to — that module has no named
