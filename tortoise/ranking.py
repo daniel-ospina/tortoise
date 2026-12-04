@@ -955,8 +955,10 @@ def _superseded_below_successor(ann: list[dict], *,
     # map would let a name shared by one addressable row and one UNaddressable
     # row read as unique — the wrong-row move this rule exists to prevent, on
     # exactly the raw/imported graph that mints id-less ``:Object`` stubs (the
-    # ``MERGE (o:Object {name:$name})`` shape a hand-import can leave behind — the
-    # LIVE writer merges on ``id`` since #3590, ``projection/entities.py``). So a
+    # ``MERGE (o:Object {name:$name})`` shape a LEGACY/RAW/HOSTED write leaves
+    # behind — a hand-import, or a pre-#3590 capture write; the LIVE writer merges
+    # on ``id``, ``projection/entities.py``, and ``entity_identity`` carries the
+    # "legacy/hosted-stub" vocabulary for exactly these rows). So a
     # name with two candidates never resolves, however many are addressable.
     #
     # ⛔ FAMILY-SCOPED BY THE KEY, on both sides, because ``_recall_state`` serves
