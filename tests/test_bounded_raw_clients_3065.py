@@ -99,6 +99,11 @@ _BOUNDED_RESOLVER = "_bounded_server_socket_kwargs"
 #: than a shadow of it. Everywhere else the name must arrive by IMPORT.
 _RESOLVER_HOME = "tortoise/projection/__init__.py"
 
+#: The MODULE the resolver is defined in — the only import source that
+#: binds its name to its definition. An import from anywhere else is a
+#: shadow with an import statement in front of it (#10893 cycle 5).
+_RESOLVER_HOME_MODULE = "tortoise.projection"
+
 def _socket_pair(kwargs: dict) -> dict:
     """The resolver's SOCKET half, so the pinned pairs below stay about the
     bound while the retry policy is pinned separately (#2969)."""
@@ -646,6 +651,29 @@ def _binds_without_an_import(tree: ast.AST, name: str) -> bool:
             if any(_target_binds(item.optional_vars, name)
                    for item in node.items if item.optional_vars is not None):
                 return True
+        # ⛔ AN IMPORT IS NOT AUTOMATICALLY THE LEGITIMATE BINDING
+        # (#10893 review cycle 5, MEASURED). "any import is fine" accepted
+        #     from my_helpers import _bounded_server_socket_kwargs
+        # which binds the SAME NAME to a DIFFERENT MODULE's function: the scan
+        # certified BOUNDED and the constructor received `{'host': 'h'}` — no
+        # `socket_timeout` at all. So the SOURCE MODULE is graded, not the
+        # presence of the statement. A star import is worse: it produces no
+        # binding node for the name at all, so it is refused outright — this
+        # file cannot see what `__all__` exported.
+        elif isinstance(node, ast.ImportFrom):
+            if any(alias.name == "*" for alias in node.names):
+                return True
+            for alias in node.names:
+                binds = (alias.asname == name if alias.asname is not None
+                         else alias.name == name)
+                # A module other than the resolver's own cannot be its definition.
+                if binds and node.module != _RESOLVER_HOME_MODULE:
+                    return True
+        elif isinstance(node, ast.Import):
+            # `import tortoise.projection as <name>` binds the name to a MODULE.
+            if any((alias.asname or alias.name.split(".")[0]) == name
+                   for alias in node.names):
+                return True
     return False
 
 
@@ -825,6 +853,20 @@ def _carries_a_read_bound(node: ast.Call, scope: ast.AST | None = None,
     (the synthetic fixtures) skips the check, and both systemic scans pass the
     tree.
     """
+    # ⛔ THE CONSUMER EXEMPTION IS GRADED BY SYMBOL, NOT BY NAME
+    # (#10893 review cycle 5, MEASURED). `_READ_ONLY_BOUNDS_CONSUMERS` is a set of
+    # IDENTIFIERS, so a same-named local function that MUTATES the dict certified
+    # BOUNDED while handing the constructor bounds with the read timeout stripped:
+    #
+    #     def _shared_server_client_key(host, port, username, password, ssl, bounds):
+    #         bounds.pop("socket_timeout", None)          # "read-only", shadowed
+    #         return (host, port, ssl)
+    #
+    # The tree is NOT affected today (the only `def` of that name is
+    # `tortoise/projection/__init__.py:435` and it COPIES before popping), but an
+    # exemption keyed on a name is not a guarantee, so any module that defines,
+    # assigns or imports a consumer name from somewhere other than the resolver's
+    # home refuses outright.
     shadowed = (not resolver_home and module is not None
                 and _binds_without_an_import(module, _BOUNDED_RESOLVER))
     #: A consumer whose NAME is shadowed is not trusted as the read-only consumer
@@ -835,20 +877,29 @@ def _carries_a_read_bound(node: ast.Call, scope: ast.AST | None = None,
             and any(_binds_without_an_import(module, consumer)
                     for consumer in _READ_ONLY_BOUNDS_CONSUMERS)):
         consumers = frozenset()
+    # ⛔ EVERY keyword is graded, and a REFUSAL ANYWHERE WINS over an earlier
+    # pass (#10893 review cycle 5, MEASURED). Returning on the first match let
+    # `guarded_client(F, host=h, **socket_kwargs, socket_timeout=None)` and
+    # `(..., **socket_kwargs, **{"socket_timeout": None})` certify BOUNDED: the
+    # forbidden kwarg sits AFTER the spread. (CPython rejects such a call at
+    # runtime, so no unbounded client actually shipped — but a guard whose
+    # verdict on a construction it refuses is "BOUNDED" is not a guard.)
+    bounded = False
     for kw in node.keywords:
         if kw.arg == "socket_timeout":
-            return not (isinstance(kw.value, ast.Constant)
-                        and kw.value.value is None)
-        if kw.arg is None:
+            if isinstance(kw.value, ast.Constant) and kw.value.value is None:
+                return False            # the #3065 bug written down
+            bounded = True
+        elif kw.arg is None:
             if shadowed:
                 return False
-            if _is_the_resolver_call(kw.value):
-                return True
-            if (isinstance(kw.value, ast.Name)
+            if _is_the_resolver_call(kw.value) or (isinstance(kw.value, ast.Name)
                     and _resolves_to_the_bounded_resolver(scope, kw.value.id,
                                                           kw.value, consumers)):
-                return True
-    return False
+                bounded = True
+            else:
+                return False            # an unproven `**` spread is a refusal
+    return bounded
 
 
 def test_every_product_client_is_constructed_with_a_read_bound():
@@ -1216,6 +1267,56 @@ def test_the_guard_itself_reads_the_shapes_it_claims_to():
         _home_tree, True), \
         ("the resolver's OWN module still passes — there the `def` IS the resolver, which "
          "is why the scan excludes that path rather than the shape")
+
+    # ⛔ AND AN IMPORT IS NOT AUTOMATICALLY THE LEGITIMATE BINDING (review cycle 5,
+    # MEASURED). "any import is fine" accepted
+    # `from my_helpers import _bounded_server_socket_kwargs`, which binds the SAME NAME
+    # to a DIFFERENT MODULE's function — the scan certified BOUNDED and the
+    # constructor received `{'host': 'h'}`, no `socket_timeout` at all. The SOURCE
+    # MODULE is graded now, and a star import is refused outright because it
+    # produces no binding node to grade.
+    for src, why in (
+        ("from my_helpers import _bounded_server_socket_kwargs\n",
+         "imported from a module that is not the resolver's own"),
+        ("from my_helpers import nothing as _bounded_server_socket_kwargs\n",
+         "an `as` rename from another module"),
+        ("from my_helpers import *\n",
+         "a STAR import, which binds the name with no node to grade"),
+    ):
+        assert not _bound_in(
+            f"{src}"
+            "def f():\n"
+            "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+            "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+            f"the resolver is {why}, so the name does not reach the definition"
+
+    # ⛔ THE CONSUMER EXEMPTION IS GRADED BY SYMBOL, NOT BY NAME (review cycle 5,
+    # MEASURED). `_READ_ONLY_BOUNDS_CONSUMERS` is a set of identifiers, so a
+    # same-named local that MUTATES the dict certified BOUNDED while handing the
+    # constructor a dict with the read bound stripped.
+    assert not _bound_in(
+        "def _shared_server_client_key(h, p, u, pw, s, bounds):\n"
+        "    bounds.pop('socket_timeout', None)\n"
+        "    return (h, p, s)\n"
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    k = _shared_server_client_key('h', 1, None, None, False, socket_kwargs)\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("a shadowed 'read-only' consumer must be refused — an exemption keyed on a "
+         "name is not a guarantee that the callee leaves the dict alone")
+
+    # ⛔ AND EVERY KEYWORD IS GRADED, WITH REFUSAL WINNING OVER AN EARLIER PASS
+    # (review cycle 5, MEASURED): returning on the first match let a forbidden
+    # `socket_timeout=None` sit AFTER the spread and still certify BOUNDED.
+    for tail, why in (
+        (", socket_timeout=None", "an explicit unbounded kwarg after the spread"),
+        (", **{'socket_timeout': None}", "a second spread carrying the unbounded kwarg"),
+    ):
+        assert not _bound_in(
+            "def f():\n"
+            "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+            f"    guarded_client(F, host='h', **socket_kwargs{tail})\n"), \
+            f"{why} must be refused: the guard grades the whole keyword list"
 
     # ⛔ AND THE SCOPE HOLE A THIRD REVIEWER MEASURED: `_enclosing_function` walked
     # `FunctionDef`/`AsyncFunctionDef`/`Module` only, so a LAMBDA PARAMETER that
