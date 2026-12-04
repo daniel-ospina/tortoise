@@ -851,7 +851,8 @@ def _superseded_below_successor(ann: list[dict], *,
     inserted at it; tracking a sentinel position instead of the edge ROW
     produced 7 order mismatches in 30 000 random pages (all with ``page_limit``
     set). ``edge`` therefore holds the index of the row currently at position
-    ``page_limit - 1`` and steps with each placement — and it is ``None`` when no
+    ``ceil(page_limit) - 1`` — ``page_limit - 1`` for an integer, and the last
+    SERVED position for a real (``2.5`` -> 2) — and steps with each placement — and it is ``None`` when no
     page is cut and ``-2`` when nothing is served, so the guard cannot alias
     ``tag[-1]``.
 
@@ -961,7 +962,10 @@ def _superseded_below_successor(ann: list[dict], *,
     # The placement structure (#15076): a doubly linked list over the SAME
     # indices as ``ann`` (so no row is ever copied or re-derived), a strictly
     # increasing integer tag per node as its order key, and ``edge`` = the node
-    # at position ``page_limit - 1``. Nothing below compares positions; the two
+    # at position ``ceil(page_limit) - 1`` — which for an integer ``page_limit``
+    # is ``page_limit - 1``, and for a real is the last SERVED position (``2.5``
+    # -> 2, see the ceiling note below), never ``page_limit - 1`` itself.
+    # Nothing below compares positions; the two
     # order guards compare tags, which is what makes a placement O(1).
     nxt = [*range(1, n), -1]
     prv = [-1, *range(n - 1)]

@@ -39,8 +39,18 @@ order.insert([_row_id(r) for r in order].index(succ_of[k]) + 1, row)   # :938
 
 `n` rows with `n-1` violations ⇒ `n + (n−1)(2n−1)` `_row_id` calls (19 801 at `n = 100`, measured)
 and three positional scans per placement. The width is reachable: `_recall_state` reads a pool of
-`max(limit * 3, 30)` (`sdk.py:51205`) with `limit <= 10000` (`:51175`), i.e. **30 000 rows**, where a
-single chain spent **160.96 s** against #3834's 10 s wait bound. The previous pin stopped at
+`max(limit * 3, 30)` (`sdk.py:51427` at this head, `:51205` at `6da99c4b8`, the commit this section is
+about) with `limit <= 10000` (`:51393` here, `:51175` at that same commit), i.e. **30 000 rows**, where a
+single chain spent **160.96 s** against #3834's 10 s wait bound. ⚠️ **Both anchors are named because a
+reader checking one will meet the other**: the same two statements sit at `sdk.py:51267` and `:51233` at
+`1b1ca93e` (the reviewed #15109 head) and at `:51351`/`:51317` once `origin/main` was integrated there
+(`90b39cea`). Each of those is an immutable commit rather than "the head", because a base merge moves
+every line number in this file — the branch's `_whole_limit` header above the SDK class plus `main`'s own
+`sdk.py` additions keep pushing them down — so a head-relative number is true only until the next
+integration. The two greps that read them, at whatever head you are on:
+`grep -n 'pool = max(limit \* 3, 30)' tortoise/sdk.py` and
+`grep -n 'if limit < 1 or limit > 10000:' tortoise/sdk.py` (three doors match the second — the
+`_recall_state` one is the line inside `def _recall_state(`, `:51283` here). The previous pin stopped at
 `n = 300`, where the quadratic term cannot be seen — which is why the cost shipped twice.
 
 ## 2. The fix
@@ -55,6 +65,10 @@ position `page_limit - 1`), never as a constant position. Both order guards beco
 | `if page_limit is not None and there >= page_limit: continue` | `if tag[s] > tag[edge]: continue` |
 | `order.pop(here)` + `insert(...index...)` | pointer splice (`prv`/`nxt`) |
 | re-derive the id list per placement | `ids`/`where` derived ONCE, `s = where[succ_of[k]]` |
+
+The page edge tracked as a **ROW** — `edge` = the node at position `ceil(page_limit) - 1`, which for an
+integer `page_limit` **is** `page_limit - 1`, and for a real is the last SERVED position (`2.5` → 2,
+never `1.5`) — not as a constant position.
 
 The edge rule is the part a first design got **wrong**: a sentinel at the edge is positional, and a row
 pushed across the boundary by an insertion at it produced **7 order mismatches in 30 000 random pages**
