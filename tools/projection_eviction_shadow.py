@@ -1241,11 +1241,17 @@ def _publish(report: dict[str, Any], out: str | None) -> bool:
     ⛔ RETURNS WHETHER IT WROTE (review round 14, P3). An unwritable `--out`
     (`PermissionError`, a full disk, a path through a file) used to escape `main`
     as a traceback — exit 1, outside this tool's closed vocabulary (0 measured ·
-    2 usage or refusal · 3 could not measure) — AFTER the run had dialled and
-    measured, so the caller lost the whole artifact AND got a code it cannot
-    branch on. A destination the tool cannot write is a USAGE refusal (2), and it
-    is reported on stderr, beside the print that always happens when no `--out`
-    is given.
+    2 usage or refusal · 3 could not measure). A destination the tool cannot write
+    is a USAGE refusal (2).
+
+    ⛔ AND A LATE FAILURE STILL EMITS THE MEASUREMENT ON STDOUT (review round 16,
+    P2). This used to print only the OS error and return `False`, so a write that
+    failed at the END — after `--execute` had already `GRAPH.DELETE`d and rebuilt
+    the named graph — threw away the whole artifact while reporting `2` ("usage,
+    nothing happened"). The blob is now printed on stdout on that path too, which
+    is what this docstring always promised; the destination is ALSO pre-flighted
+    before anything dials (`_preflight_out`), so the destructive-then-lose order
+    cannot happen in the first place.
     """
     blob = json.dumps(report, indent=2, sort_keys=True, default=str)
     if out:
@@ -1254,11 +1260,36 @@ def _publish(report: dict[str, Any], out: str | None) -> bool:
             Path(out).write_text(blob + "\n")
         except OSError as exc:
             print(f"could not write the report to {out}: {exc}", file=sys.stderr)
+            print(blob)
             return False
         print(f"wrote {out}")
         return True
     print(blob)
     return True
+
+
+def _preflight_out(out: str | None) -> str | None:
+    """`None` when the destination can be written, else the reason it cannot.
+
+    ⛔ BEFORE ANYTHING DIALS (review round 16, P2). `--out` was the only operator
+    input with no pre-flight: `--port`, `--cap-mb`/`--retired-mb`/`--shed-mb`, the
+    protected name and `--host` are all validated before the first connection, and
+    each is pinned to fire `opened == []`. The destination was first touched at
+    the very end, so an unwritable one let an `--execute` run `GRAPH.DELETE` and
+    rebuild the named graph and THEN lose the entire report — and answered `2`,
+    which reads as "usage error, nothing happened". A re-run would repeat the
+    destructive step. Creates the parent (this tool has always created it) and
+    opens in append mode, which proves writability without truncating anything a
+    previous run left.
+    """
+    if not out:
+        return None
+    try:
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+        Path(out).open("a").close()
+    except OSError as exc:
+        return f"{type(exc).__name__}: {exc}"
+    return None
 
 
 # ── entry point ────────────────────────────────────────────────────────────
@@ -1555,6 +1586,20 @@ def main(argv: list[str] | None = None) -> int:
                   f"{'positive' if strict else 'non-negative'} number of MB; a "
                   f"figure that cannot be one is not a measurement", file=sys.stderr)
             return 2
+
+    # ⛔ THE REPORT DESTINATION IS PRE-FLIGHTED TOO, BEFORE ANYTHING DIALS (review
+    # round 16, P2). It was the only operator input with no guard here, and the
+    # consequence was not a message: an unwritable `--out` let an `--execute` run
+    # `GRAPH.DELETE` and rebuild the named graph FIRST, and then discarded the whole
+    # report at the end while answering 2 ("usage — nothing happened"). A re-run
+    # would repeat the destructive step for the same nothing.
+    out_refusal = _preflight_out(args.out)
+    if out_refusal is not None:
+        print(f"refusing --out {args.out!r} — the report could not be written "
+              f"there ({out_refusal}); refusing BEFORE the run so a destructive "
+              f"--execute cannot happen and then lose its own artifact",
+              file=sys.stderr)
+        return 2
 
     if protected_name(args.graph) and args.mean_it != args.graph:
         print(f"refusing to address {args.graph!r} — it is a protected graph name "

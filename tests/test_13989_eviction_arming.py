@@ -736,31 +736,39 @@ def test_a_run_without_execute_issues_NO_graph_delete():
 
 def test_an_unwritable_out_is_a_USAGE_refusal_not_exit_1(monkeypatch, tmp_path,
                                                        capsys):
-    """⛔ THE REPORT DESTINATION IS INSIDE THE EXIT-CODE CONTRACT TOO.
+    """⛔ THE REPORT DESTINATION IS PRE-FLIGHTED, BEFORE ANYTHING DIALS.
 
-    (review round 14, P3) `_publish` called `mkdir`/`write_text` unguarded on the
-    success path, AFTER the run had dialled and measured, so an unwritable `--out`
-    left through a `PermissionError`/`IsADirectoryError` traceback — exit 1, which
-    is not in this tool's closed vocabulary (0 measured · 2 usage or refusal · 3
-    could not measure) — and the caller lost the whole artifact to a code it cannot
-    branch on. An unwritable destination is a usage refusal (2), and the OS error
-    is named on stderr so the operator can see which one it was.
+    (review round 14, P3 → round 16, P2) `_publish` was unguarded I/O, so an
+    unwritable `--out` exited 1 after the run had dialled and measured. Guarding
+    `_publish` alone answered `2` but still let the harm through: the destination
+    was first touched at the END, so an `--execute` run `GRAPH.DELETE`d and rebuilt
+    the named graph and THEN discarded the entire report, while `2` reads as "usage
+    error, nothing happened". The destination is now pre-flighted in the guard
+    block with the other operator inputs, so a refused one means NOTHING dialled
+    and NOTHING mutated — which is what this arm asserts, rather than the message.
     """
     import tortoise.projection as projection_module
 
     tool = _tool()
-    proj = _FakeProj()
-    monkeypatch.setattr(projection_module, "FalkorProjection", lambda **kw: proj)
+    opened: list[dict] = []
+    monkeypatch.setattr(projection_module, "FalkorProjection",
+                        lambda **kw: opened.append(kw) or _FakeProj())
     monkeypatch.setattr(tool, "_reading", lambda _proj: _reading(50.0))
-    # A DIRECTORY as the destination: `write_text` on it raises IsADirectoryError,
-    # an `OSError` the tool must answer, on every platform and without needing a
-    # permission bit (root ignores those).
+    # A DIRECTORY as the destination: opening it raises IsADirectoryError, on every
+    # platform and without needing a permission bit (root ignores those).
     code = tool.main(["--graph", "sha13989a", "--org", "o", "--cap-mb", "20",
                       "--points", "4", "--hubs", "0", "--sources", "0",
-                      "--port", "16393", "--out", str(tmp_path)])
+                      "--port", "16393", "--out", str(tmp_path),
+                      # ⛔ `--execute` ON PURPOSE: that is the shape whose whole
+                      # measurement used to be lost after the DELETE.
+                      "--execute"])
     assert code == 2, f"an unwritable --out answered {code}, not 2 (usage)"
-    assert "could not write the report" in capsys.readouterr().err, (
+    assert "refusing --out" in capsys.readouterr().err, (
         "the refusal must name the destination it could not write")
+    assert opened == [], (
+        "a refused --out still OPENED the projection — the guard must fire before "
+        f"anything dials, or a destructive --execute happens and loses its own "
+        f"artifact: {opened}")
 
 
 def test_the_boundary_verdict_is_the_EXACT_predicate_not_a_reconstruction():
@@ -2005,7 +2013,9 @@ def test_an_UNWRITABLE_out_is_2_not_a_traceback(monkeypatch, tmp_path, capsys):
     already dialled and measured. Measured on the pre-fix code:
     `FileNotFoundError: '/proc/nope'`, exit 1, no report. The measurement is
     complete and the operator named a destination this process cannot write, which
-    is a USAGE refusal (`2`), the same verdict a bad `--cap-mb` gets.
+    is a USAGE refusal (`2`), the same verdict a bad `--cap-mb` gets. Round 16
+    moved the check to the guard block, so the refusal now happens before anything
+    dials and the message says so.
     """
     import tortoise.projection as projection_module
 
@@ -2019,7 +2029,7 @@ def test_an_UNWRITABLE_out_is_2_not_a_traceback(monkeypatch, tmp_path, capsys):
                       "--points", "4", "--hubs", "0", "--sources", "0",
                       "--port", "16393", "--out", "/proc/nope/report.json"])
     assert code == 2, f"an unwritable --out answered {code}, not 2"
-    assert "could not write the report" in capsys.readouterr().err
+    assert "refusing --out" in capsys.readouterr().err
 
 
 def test_stage_D_publishes_which_probes_never_ANSWERED(monkeypatch):

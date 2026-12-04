@@ -83,14 +83,20 @@ by BOTH statement doors (`:5063` at `proj.db.select_graph(...)`, `:6256` at
 `proj.g`): while it is `False` an undeclared write is recorded and allowed, and it
 `raise`s `DirectCacheWriteRefused` (`:4349`) once armed. ⛔ **Do not grep for that
 name to find its state — read it, or read the census.** Round 12 concluded it was
-"DEFINED NOWHERE" from `grep -rn '_HANDLE_GUARD_ENFORCES *='`, which matches nothing
-because the declaration carries a `: bool` annotation between the name and the `=`;
-the pattern was wrong, not the constant. The census is
+"DEFINED NOWHERE" from `grep -rn '_HANDLE_GUARD_ENFORCES *='`, which matches
+nothing **in `tortoise/`** (it matches only test monkeypatches and one comment
+elsewhere — `git grep -n '_HANDLE_GUARD_ENFORCES *='` finds eight lines, six files,
+and one of them is `projection._HANDLE_GUARD_ENFORCES = True` in a test) because
+the declaration carries a `: bool` annotation between the name and the `=`; the
+pattern was wrong, not the constant. The census is
 `tortoise/projection/__init__.py:4488` `undeclared_handle_writes()` — the map that
 today records each violation instead of refusing it. An undeclared `DETACH DELETE`
 at `proj.g` is that violation: the eviction executor writes the cache directly with
-no declared lane. So an arm-shaped fix must route through
-`proj.db.select_graph(...)`, or declare a lane. ⛔ **And not by copying
+no declared lane. So an arm-shaped fix must hold a handle the guard can SEE (not a
+raw second client, which it is blind to) **and declare a lane** — ⛔ *the lane is
+what authorises the write; routing through `proj.db.select_graph(...)` changes
+nothing, because `:5063` is that same door and `:5066` raises on it:* the guard's
+own refusal text names `select_graph` as a FORBIDDEN spelling. ⛔ **And not by copying
 `tools/cache_evict.py`, which this paragraph cited until round 11: that file never
 opens a projection — it resolves a URI (`_endpoint`) and builds a RAW client
 (`_connection()` in `tools/cache_eviction_census.py:228-232`, returning
