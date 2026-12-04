@@ -1,3 +1,14 @@
+---
+title: "#15170 — the record store HAS been written; the 0-row reading is a silent empty read"
+type: evidence
+domain: platform
+doc_status: final
+created: 2026-12-04
+subjects.team: epistemic-team
+aboutSubjects: Tortoise record store, tenancy boundary
+aboutObjects: "#15170, `tortoise_record_app`, `write_failed`, `durability: lost`"
+---
+
 # #15170 — the record store HAS been written; the 0-row reading is a silent empty read
 
 **Measured:** 2026-12-04T03:53:51Z against the production app (`tortoise-y4mjjq`),

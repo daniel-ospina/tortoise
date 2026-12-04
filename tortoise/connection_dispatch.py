@@ -1384,6 +1384,11 @@ def _assertion_rows(embed_list: Mapping) -> list[dict]:
             rows.append({
                 "index": i, "section": section, "content": content,
                 "tokens": tokens, "names": names,
+                # ⛔ the SOURCE this assertion came from (`doc_id` / `source_id` /
+                # `source_ref`) — the standing a replacement must have. Graded by
+                # `_same_source`; an unstated side is not treated as sameness.
+                "source_ref": (item.get("doc_id") or item.get("source_id")
+                               or item.get("source_ref")),
                 "token_seq": tuple(_content_tokens(content))})
     return rows
 
@@ -1703,13 +1708,26 @@ def nand_candidates(embed_list: Mapping,
             "no cardinality hint is recorded for this batch")
     if _decls is not None:
         for _scope in kept:
-            # ⛔ ONE CAPTURE IS ONE SOURCE. Every assertion in a batch came from the same
-            # session/document, so a state change inside it is the same author updating
-            # its own earlier value — the standing a replacement must have. CROSS-source
-            # supersession needs the source identity this path does not carry, which is
-            # why "two different sources disagreeing is a conflict, never a replacement"
-            # is unaffected: that decision is made per capture, and the source identity
-            # is what the caller supplies when it has one.
+            # ⛔ ONE CAPTURE IS ONE SOURCE — but NOT because the batch carries the
+            # identity that proves it. The one production caller (`extractor_v2`'s
+            # `dispatch_connections(complete_list)`) hands this batch the OUTPUT_CONTRACT
+            # shape, whose `points` / `events` carry no `doc_id`, `source_id` or
+            # `source_ref`, so BOTH sides of a pair are unstated here and `_same_source`
+            # takes its last line (`return True`). The `source_ref: "session.md"` stamps
+            # live on the WRITE payload entries those points become — built later and
+            # separately — and never reach this batch. An earlier version of this comment
+            # said they did, which gave the right OUTCOME the wrong REASON (#15108 review,
+            # P3; asserting reachability the caller does not have is exactly what item 3
+            # of this PR is about).
+            # ⛔ The guard is real for a caller that SUPPLIES a source: `_same_source`
+            # grades the two SIDES, refusing a replacement when they differ and refusing
+            # one stated on only ONE side — that is what keeps "two different sources
+            # disagreeing is a conflict, never a replacement" true for a multi-document
+            # batch, rather than only for a single-document capture. ⚠️ The corollary is
+            # named, not hidden: a multi-document caller that labels NONE of its items is
+            # indistinguishable from a single capture and still replaces across documents.
+            # Threading an episode identity into this batch's items is the fix for that, and
+            # it is not done here.
             _scope.setdefault("same_author", True)
             _scope["cardinality"] = _cardinality_for_entities(
                 _scope.get("subject") or (), _kinds, _decls)
@@ -1747,9 +1765,20 @@ def question_scope(embed_list: Mapping,
     (its subject tokens and the connectives in :data:`ANSWER_FILLER`) — i.e. what
     each side says ABOUT the subject, which is what two sides can disagree about.
 
-    Returns ``[{subject, assertions: [{index, section, content, tokens, token_seq,
-    names, answer}]}]`` with only scopes holding at least TWO assertions (a one-
-    assertion scope cannot contradict anything). Sorted, so the plan is reproducible.
+    Returns ``[{subject, assertions: [{index, section, content, tokens, names,
+    source_ref, token_seq, answer, kinds}]}]`` with only scopes holding at least TWO
+    assertions (a one-assertion scope cannot contradict anything). Sorted, so the plan is
+    reproducible.
+
+    ⛔ ``kinds`` BELONGS ON THAT LIST AND IS CONDITIONAL. :func:`_rows_with_kinds` attaches
+    it only when the batch's entities DECLARE a kind, so a row for an entity with
+    ``kind: ""`` carries no ``kinds`` key at all (measured at this head: the two shapes
+    differ by exactly that field). It is load-bearing — :func:`_triage_one` reads
+    ``a.get("kinds") or frozenset()`` / ``b.get("kinds") or frozenset()`` as the DECLARED-CONSTRAINT gate's input — and the
+    measured consequence of a ``kinds``-less row is recorded in
+    :func:`_rows_with_kinds`'s own docstring (`connection_dispatch.py:1427-1429`): the declaration loaded, validated and NEVER
+    FIRED. So a caller that builds rows to this description must carry the field, exactly
+    as the paragraph below requires of ``names`` and ``token_seq``.
 
     ⛔ ``names`` AND ``token_seq`` ARE PART OF THE SHAPE, not extras (#14978 review
     round 4, finding 2). An earlier spelling of this line listed four keys and omitted
@@ -1871,6 +1900,59 @@ def triage_pairs(
         # above sets it on the first pair it sees.
         stats["pairs_truncated"] += total_pairs - reached
     return verdicts, stats
+
+
+def _same_source(a: Mapping, b: Mapping, scope: Mapping) -> bool:
+    """Whether the two assertions come from the SAME source — the standing a replacement
+    needs.
+
+    ⛔ Two sources disagreeing is a CONFLICT, never a replacement (owner ruling on
+    #14924). The two SIDES are graded, not the batch: distinct sources refuse the
+    replacement, and a source stated on only ONE side refuses it too (unstated is not
+    sameness).
+
+    ⛔ The BOTH-UNSTATED arm MATCHES, and that is an ASSUMPTION, not a measurement: a
+    batch whose items carry no `doc_id` / `source_id` / `source_ref` is *taken* to be one
+    capture, because nothing on the row says otherwise. It is the arm the one production
+    caller exercises (`extractor_v2`'s `dispatch_connections(complete_list)` carries the
+    OUTPUT_CONTRACT shape, which states no source — see `nand_candidates` above), so it is
+    what lets a single-capture replacement land at all. The corollary is named rather than
+    hidden: a multi-document caller that labels NONE of its items is indistinguishable
+    from a single capture and still replaces across documents; threading an episode
+    identity into the batch is what closes that, and it is not done here.
+    """
+    if scope.get("same_author") is False:
+        return False
+    src_a, src_b = a.get("source_ref"), b.get("source_ref")
+    if src_a or src_b:
+        # ⛔ FAIL-SAFE: a source stated on ONE side only is not proof of sameness. A
+        # multi-document caller that labels SOME items would otherwise still cross
+        # documents — the risky direction — so an unstated side now refuses the
+        # replacement rather than assuming it.
+        return bool(src_a and src_b and str(src_a) == str(src_b))
+    return True
+
+
+def _source_standing(a: Mapping, b: Mapping) -> str:
+    """Which `_same_source` arm ADMITTED this pair — for the record's own reason.
+
+    ⛔ The two shapes are not interchangeable evidence and an auditor reads this string as
+    one. `_same_source` admits a pair either because BOTH sides name the SAME source (a
+    measurement) or because NEITHER names one (the single-capture ASSUMPTION); a record
+    that says "the same source" on the second shape claims a measurement that never
+    happened (#15108 review, P3). The refusal arms cannot reach here — they return False —
+    but the one-sided shape is named too, so a future caller reading this cannot mistake
+    a partial label for a match.
+    """
+    src_a, src_b = a.get("source_ref"), b.get("source_ref")
+    if src_a and src_b:
+        return "and both sides name the same source"
+    if src_a or src_b:
+        # Unreachable from the state leg (`_same_source` refuses it); kept so this
+        # function answers for the arm it describes rather than raising.
+        return "and only ONE side names a source"
+    return ("and no source identity distinguishes the two sides — a single-capture "
+            "assumption, not a measurement")
 
 
 def _slot_source(scope: Mapping) -> str:
@@ -2122,7 +2204,8 @@ def _triage_one(
                          f"same ({sorted(answer_a - cue_tokens)}), so the "
                          "two sides cannot both be true")}
         stats["scope"] += 1
-    elif change_marker and not (cue_a or cue_b) and bool(scope.get("same_author", True)):
+    elif (change_marker and not (cue_a or cue_b)
+          and _same_source(a, b, scope)):
         # ── the STATE leg (#14924) ─────────────────────────────────────────
         # ⛔ AFTER the stated-denial band AND gated on NO negation cue. Being after the
         # band is not enough on its own: the band only decides a pair it can LOCALISE,
@@ -2133,10 +2216,15 @@ def _triage_one(
         record |= {
             "verdict": NLI_SUPERSEDE, "label": NLI_SUPERSEDE,
             "band": "change", "rung": "change",
+            # ⛔ THE CLAUSE DESCRIBES THE ARM THAT ACTUALLY FIRED. `_same_source` admits
+            # two shapes — both sides naming the SAME source, and NEITHER side naming one
+            # (a single-capture ASSUMPTION) — and this string used to assert the first on
+            # both, telling an auditor a sameness was MEASURED when the row carried
+            # nothing to measure (#15108 review, P3).
             "evidence": (f"the second statement is a STATE CHANGE, not a denial — it "
-                         f"carries {sorted(change_marker)} and comes from the same "
-                         "source, so it replaces the earlier value instead of "
-                         "contradicting it"),
+                         f"carries {sorted(change_marker)} "
+                         f"{_source_standing(a, b)}, so it replaces the earlier value "
+                         "instead of contradicting it"),
         }
         stats["supersede"] = stats.get("supersede", 0) + 1
     else:
@@ -2545,14 +2633,21 @@ def dispatch_connections(
                 "op_type": "NAND"}
         # ⛔ A constraint-derived NAND NAMES ITS CONSTRAINT, and the operator's label is
         # the only graph-visible slot for it (the audit's class (d) is defined as
-        # recording WHICH constraint). ⚠️ TWO stated costs, both measured: the write
-        # path's idempotency guard keys on `(op_type, src, dst)` and is LABEL-BLIND, so
-        # a second, DIFFERENT constraint on the same pair is absorbed by the first
-        # (`constraint:alpha` then `constraint:beta` → one operator, `alpha`); and the
-        # declared-relation leg reports an `undeclared_relation` WARNING for the label
-        # on every such write (warn-not-block). Both are the price of the graph being
-        # able to say which constraint made the NAND true, and both are accepted rather
-        # than hidden — an unnamed constraint-derived NAND is not class (d) at all.
+        # recording WHICH constraint). ⚠️ One LOSS, stated with its cause: the write
+        # path's idempotency probe keys on `(op_type, src, dst)` and is LABEL-BLIND
+        # (`tortoise/commit_ops.py`), so a second, DIFFERENT constraint over the same pair
+        # adds no second operator — the FIRST named constraint is the only one recorded,
+        # and class (d) UNDER-REPORTS on that shape (it cannot say a second rule
+        # independently proved the same incompatibility). Carrying more than one would need
+        # a slot the graph does not have, which is a design change, not a comment.
+        # ⛔ It is NOT a consequence of ONTOLOGY §8, and citing §8 here was an over-reach
+        # (#15108 review, P3): §8 closes the MECHANISM set — one mechanism per pair — and a
+        # second NAND is the SAME mechanism, so §8 never reaches how many rules stand
+        # behind one attack. The door's closure refusal fires only across a DIFFERENT
+        # mechanism (`sdk.py`'s `_mechanism_pair_conflicts`), and the (op_type, src, dst)
+        # probe — not §8 — is what drops the second id here. (An earlier version of this
+        # comment also listed an `undeclared_relation` warning per write as a second cost;
+        # `is_constraint_provenance_label` removed it, so that cost is deleted.)
         _constraint = (verdict.get("constraint") or {}).get("constraint")
         if _constraint:
             _row["label"] = f"constraint:{_constraint}"[:200]

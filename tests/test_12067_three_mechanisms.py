@@ -268,13 +268,27 @@ def test_the_mechanism_never_reaches_the_cypher_rel_position(monkeypatch):
     real_read = TortoiseEP._read_message
     real_write = TortoiseEP._write_message
 
-    def _spy_read(self, op_id, claim_id, rel_type="IMPL"):
+    # ⛔ FORWARD-LOOKING SYMMETRY ONLY — NOT the reason the write spy below forwards, and not a
+    # guard this pin can exercise today: `_read_message` is `(self, op_id, claim_id,
+    # rel_type="IMPL")` (tortoise/ep.py:875) and every caller passes at most a third POSITIONAL,
+    # so this `**kwargs` forwards nothing and closing it back reds no row here. It stays because
+    # the SIBLING write seam below DID grow `raw=`/`scale=` without changing this pin's subject,
+    # and a spy with a CLOSED keyword set does not merely fail to observe such an argument — it
+    # raises TypeError inside the factor, so the pin would red on a signature change that is not
+    # what it tests. `rel_type` stays EXPLICIT because it IS the property under test.
+    def _spy_read(self, op_id, claim_id, rel_type="IMPL", **kwargs):
         seen.append(rel_type)
-        return real_read(self, op_id, claim_id, rel_type)
+        return real_read(self, op_id, claim_id, rel_type, **kwargs)
 
-    def _spy_write(self, op_id, claim_id, ma, mb, rel_type="IMPL"):
+    # `**kwargs` on purpose: `_write_message` grew `raw=`/`scale=` for the
+    # #15151 non-persisting arm, and a spy with a CLOSED keyword set does not
+    # merely fail to observe the new argument — it raises TypeError inside the
+    # factor, so this pin reds on a signature change that is not its subject.
+    # `rel_type` stays EXPLICIT because it is the property under test; the
+    # remaining keywords are forwarded untouched.
+    def _spy_write(self, op_id, claim_id, ma, mb, rel_type="IMPL", **kwargs):
         seen.append(rel_type)
-        return real_write(self, op_id, claim_id, ma, mb, rel_type)
+        return real_write(self, op_id, claim_id, ma, mb, rel_type, **kwargs)
 
     monkeypatch.setattr(TortoiseEP, "_read_message", _spy_read)
     monkeypatch.setattr(TortoiseEP, "_write_message", _spy_write)

@@ -215,16 +215,16 @@ def lookup_hash(key: str) -> str:
 # this made the per-request preamble, "not retrieval", the dominant term. Re-measured
 # after the host was replaced (build ``594e2056f8b6``, its ``db.latency_ms``
 # back to 2.8–135.7) the pair INVERTS: ``/v1/team/keys`` 293 ms against
-# ``/v1/points?limit=1`` 471 ms, and the same 404 answered in 116–121 ms — so
-# what those sampled figures described was a SATURATED HOST, not a steady-state
-# ratio, and retrieval is the larger term when the host is healthy. The fix
-# below is still right on its own terms (a telemetry write must not gate
-# authentication); what it is NOT is the dominant term of a request the earlier
-# cut took it for. Its saving is bounded by ONE control-plane round trip — on a
-# healthy host the 2.8–135.7 ms range above, not the "a fifth to a half second"
-# the earlier cut read into that saturated window (0.2–0.5 s, quoted against the
-# 145–722 ms it actually measured: a rounding, and the reason this paragraph no
-# longer repeats it as if the window had produced it).
+# ``/v1/points?limit=1`` 471 ms — so what those sampled figures described was a
+# SATURATED HOST, not a steady-state ratio, and retrieval is the larger term
+# when the host is healthy. The fix below is still right on its own terms (a
+# telemetry write must not gate authentication); what it is NOT is the dominant
+# term of a request the earlier cut took it for. Its saving is bounded by ONE
+# control-plane round trip — on a healthy host the 2.8–135.7 ms range above, not
+# the "a fifth to a half second" the earlier cut read into that saturated window
+# (0.2–0.5 s, quoted against the 145–722 ms it actually measured: an
+# approximation, and the reason this paragraph no longer repeats it as if the
+# window had produced it).
 #
 # The fix is a coalescing window, not a semantic change: the write stays
 # write-through (it still happens on use, in the request that crosses the
