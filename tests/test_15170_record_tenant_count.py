@@ -49,13 +49,27 @@ _COUNTS_SQL = re.compile(r'(?<![A-Za-z0-9_])"?count"?\s*\(', re.IGNORECASE).sear
 #: claims are per-table, so "the census ran eight statements" is not the property
 #: — "it read each of the eight tables" is, and only the second one refuses a
 #: census that counts ONE table eight times (#15271 review cycle 3).
-_TABLE_READ_SQL = re.compile(r"from\s+public\.([a-z_][a-z0-9_]*)", re.IGNORECASE)
+#: ⛔ Spelling-tolerant for the same reason `_COUNTS_SQL` is: `public."point"`,
+#: `"public"."point"`, `public . point` and `FROM ONLY public.point` all read the
+#: same table — a strict form let an `ONLY`/quoted read slip past the bound pin
+#: AND refused a tool that merely quoted its identifier (#15271 review cycle 4).
+_TABLE_READ_SQL = re.compile(
+    r'from\s+(?:only\s+)?"?public"?\s*\.\s*"?([a-z_][a-z0-9_]*)"?',
+    re.IGNORECASE)
 
 
-def _tables_read(statements: list[str]) -> set[str]:
-    """The record tables `statements` read — the per-table claim's evidence."""
-    return {m.group(1).lower() for s in statements
-            for m in _TABLE_READ_SQL.finditer(s)}
+def _tables_named(statements: list[str]) -> list[str]:
+    """The record tables `statements` name, IN ORDER and WITH REPEATS.
+
+    A list, not a set: `sorted()` of it is compared against `sorted(TABLES)`, so
+    "eight statements, all counting `point`" reddens — and so does "each table
+    once, one of them twice", which a set would collapse. Repeats are exactly
+    what a duplicated count looks like, and the `raw`/`scoped` dicts are keyed by
+    table, so a duplicate overwrites its own evidence instead of showing up in a
+    total (#15271 review cycle 4).
+    """
+    return [m.group(1).lower() for s in statements
+            for m in _TABLE_READ_SQL.finditer(s)]
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "tools"))
 
@@ -250,11 +264,12 @@ def test_scoped_count_is_the_tenant_population(armed):
                     if "WHERE org_id = %s AND graph_id = %s" in s]
     #: The mirror of the raw claim: per TABLE, not per statement — the arity form
     #: of this pin refused a batched census and blessed eight counts of one table
-    #: (#15271 review cycle 3). Duplicate counting is still caught by the
-    #: `rows_scoped` total asserted above.
-    assert _tables_read(scoped_stmts) == set(TABLES), (
-        "the scoped census must READ every table it reports on: it named "
-        f"{sorted(_tables_read(scoped_stmts))} for {sorted(set(TABLES))}")
+    #: (#15271 review cycle 3). The list form (not a set) is what catches a table
+    #: counted TWICE: `raw`/`scoped` are dicts keyed by table, so a duplicate
+    #: overwrites its own evidence and no total moves (#15271 review cycle 4).
+    assert sorted(_tables_named(scoped_stmts)) == sorted(TABLES), (
+        "the scoped census must READ every table it reports on, once each: it "
+        f"named {sorted(_tables_named(scoped_stmts))} for {sorted(TABLES)}")
     for sql, params in armed["conn"].statements:
         if "WHERE org_id" in sql:
             assert params == (ORG, GRAPH), (
@@ -303,11 +318,12 @@ def test_the_unscoped_count_is_taken_first_and_reported(armed, capsys):
     assert max(raw_counts) < min(guc), (
         "every unscoped count must run BEFORE scope_connection() installs the "
         "GUC, or the raw number is already scoped and proves nothing")
-    _raw_tables = _tables_read([stmts[i] for i in raw_counts])
-    assert _raw_tables == set(TABLES), (
-        "the unscoped census must READ every table it reports on: it named "
-        f"{sorted(_raw_tables)} for {sorted(set(TABLES))} — one table's number "
-        "repeated across the population is not a census")
+    _raw_tables = _tables_named([stmts[i] for i in raw_counts])
+    assert sorted(_raw_tables) == sorted(TABLES), (
+        "the unscoped census must READ every table it reports on, once each: it "
+        f"named {sorted(_raw_tables)} for {sorted(TABLES)} — one table's number "
+        "repeated across the population is not a census, and a table counted "
+        "twice is the worst scan of the census spent twice")
     assert min(guc) < min(scoped_counts), (
         "no scoped count may run before the GUC is installed")
 
@@ -900,15 +916,55 @@ def test_each_census_statement_is_bounded(armed):
         # rather than documented as a residual of the predicate. A handle that
         # reads NO record table (`SELECT 1` health check) needs no bound and stays
         # blessed — the fold is scoped to the reads, `conns` is not.
+        #: ⛔ …and the bound only bounds a scan on a NON-AUTOCOMMIT handle and
+        #: only until its transaction ends, so all four conditions are asserted
+        #: at the READ itself, on the handle that issued it. Measured on #15271
+        #: review cycle 4, each green before this block: an autocommit handle with
+        #: a `set_config(..., true)` and then a read (a transaction-local bound on
+        #: an autocommit handle bounds NOTHING — its own transaction ends with the
+        #: setting), a SESSION-level `SET statement_timeout` then a read (the
+        #: pooled-handle leak `#15176` P3 is about), and a `rollback()` between the
+        #: bound and the read. A pin that folds over `counting` cannot see any of
+        #: them, because none of those handles issues a count.
+        #: BEFORE anything indexes them: the reads below address the two sample
+        #: lists BY STATEMENT INDEX, so a dropped append must report its own cause
+        #: here rather than die as an `IndexError` inside the loop (#15206 review
+        #: cycle 4, and again at #15271 review cycle 4 where the reads moved
+        #: ahead of the older guard).
+        assert (len(h.transaction_ends_before) == len(h.autocommit_seen)
+                == len(h.statements)), (
+            "one sample per statement — the per-statement lists must stay in step "
+            "with the statement list, or the pins below have nothing to compare: "
+            f"{len(h.transaction_ends_before)} vs {len(h.autocommit_seen)} vs "
+            f"{len(h.statements)}")
         _bound_at_stmt = [i for i, (s, _p) in enumerate(h.statements)
                           if "statement_timeout" in s]
         for _i, (_sql, _p) in enumerate(h.statements):
             if _TABLE_READ_SQL.search(_sql) is None:
                 continue
             assert _bound_at_stmt and min(_bound_at_stmt) < _i, (
-                "a record-table read ran BEFORE this handle's bound: the "
-                "transaction-local `set_config` was not installed yet, so that "
+                "a record-table read ran BEFORE this handle's bound "
+                "(statement_timeout_ms > 0 requests one; the disable mode is "
+                "owned by test_a_disabled_scan_bound_is_printed_and_never_silent): "
+                "the transaction-local `set_config` was not installed yet, so that "
                 f"scan is unbounded — exactly the #15176 defect: {_sql!r}")
+            _b = min(_bound_at_stmt)
+            assert h.statements[_b][0].rstrip().endswith("true)"), (
+                "the bound before a record-table read must be TRANSACTION-local: "
+                "a session-level SET hands this run's bound to the next pooled "
+                f"borrower, and bounds nothing here: {h.statements[_b][0]!r}")
+            assert h.autocommit_seen[_i] is False, (
+                "a record-table read ran on an AUTOCOMMIT handle: a "
+                "transaction-local `set_config` bounds NOTHING there — its own "
+                "implicit transaction ends with the statement — so the read is "
+                f"unbounded whatever the SQL says: {_sql!r}")
+            assert (h.transaction_ends_before[_i]
+                    == h.transaction_ends_before[_b]), (
+                "a transaction END (rollback or commit) ran between this handle's "
+                "bound and its record-table read: the `true` in "
+                "`set_config(..., true)` is bounded BY THE TRANSACTION, so the "
+                "read that follows is unbounded: "
+                f"{h.transaction_ends_before[_b:_i + 1]!r}")
     counting = [h for h in conns if any(_COUNTS_SQL(s) for s, _p in h.statements)]
     assert counting, "no handle issued a count — the bound assertions would be vacuous"
     bound_at: dict[int, int] = {}
@@ -917,10 +973,15 @@ def test_each_census_statement_is_bounded(armed):
         # ⛔ BEFORE the sample lists are indexed: if a future edit drops one of the
         # two per-statement appends, the diagnostic that fires must be THIS one,
         # not an `IndexError` from the loop below (#15206 review cycle 4).
-        assert len(h.transaction_ends_before) == len(h.autocommit_seen), (
+        #: …and against `len(stmts)`: comparing the two lists only with each other
+        #: is satisfied by 0 == 0, and the `IndexError` this guard exists to
+        #: prevent then fires exactly as before (#15271 review cycle 4).
+        assert (len(h.transaction_ends_before) == len(h.autocommit_seen)
+                == len(stmts)), (
             "one transaction-end sample per statement — the two lists must stay "
-            f"in step, or the pins below have nothing to compare: "
-            f"{len(h.transaction_ends_before)} vs {len(h.autocommit_seen)}")
+            "in step with the statement list, or the pins below have nothing to "
+            f"compare: {len(h.transaction_ends_before)} vs "
+            f"{len(h.autocommit_seen)} vs {len(stmts)}")
         timeouts = [(i, sql, params) for i, (sql, params) in enumerate(stmts)
                     if "statement_timeout" in sql]
         assert timeouts, (
