@@ -935,9 +935,12 @@ _ENTITY_READS_ROUTE_CITES: tuple[tuple[str, int, str], ...] = (
 _ENTITY_READS_BLOCK_START = "Enumerated PER ROUTE rather than counted"
 _ENTITY_READS_BLOCK_END = "The unit is ENTRY-POINT HELPERS"
 
-#: `#15229` arm 3: sub-cites inside ONE locus, in the order the prose describes them. Relative order
-#: is insert-invariant, so this catches a role swap (`the Subject arm at :38807 and the delegation
-#: rels at :38770` — both still inside `_provenance`, so arm 1 is silent) without pinning a number.
+#: `#15229` arm 3: the sub-cites inside ONE locus, grouped by module, listed ASCENDING. ⛔ The
+#: order of each tuple is NOT what the arm grades — `wanted = set(lines)` discards it, so this
+#: declaration carries MEMBERSHIP only (`sdk.py`'s `_provenance` rows, `ep.py`'s `_read_node`
+#: rows). The ``actual != sorted(actual)`` clause grades the TABLE's own order, which is where an
+#: out-of-order edit is caught; a role swap made in the PROSE is caught by the phrase map
+#: (`_ENTITY_READS_SUB_LOCI`) below, not by this tuple.
 _ENTITY_READS_ORDERED: tuple[tuple[str, tuple[int, ...]], ...] = (
     ("tortoise/sdk.py", (38734, 38766, 38770, 38807)),  # `_provenance`: def < same-entity < Subject < delegation
     ("tortoise/ep.py", (825, 839)),  # `_read_node`: def < its `self.g.query`
@@ -1119,10 +1122,11 @@ def test_the_entity_reads_prose_binds_each_sub_locus_to_its_own_address() -> Non
     # `sorted()`, which no edit to any artifact can falsify: an inert assertion dressing as a check.
     # ⛔ `graded` (the set of EVERY table line) used to gate the comprehension below, which made
     # that clause true for every row it iterated — an inert filter reading as if it enforced
-    # something module-scoped. The module scoping is the `m == module` clause on the next line
-    # (unexercised today: no line number appears under two modules, so deleting it produces the
-    # same `actual` for both groups); `line in wanted` only restricts to this ORDERED group's own
-    # lines, and de-duplicates nothing — a line twice in the table stays twice in `actual`.
+    # something module-scoped. The module scoping is the `m == module` clause in the `actual`
+    # comprehension below (unexercised today: no line number appears under two modules, so
+    # deleting it produces the same `actual` for both groups); `line in wanted` only restricts to
+    # this ORDERED group's own lines, and de-duplicates nothing — a line twice in the table stays
+    # twice in `actual`.
     table_rows = {(module, line) for module, line, _ in _ENTITY_READS_ROUTE_CITES}
     for module, lines in _ENTITY_READS_ORDERED:
         wanted = set(lines)
