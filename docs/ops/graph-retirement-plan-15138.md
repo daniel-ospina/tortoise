@@ -31,11 +31,18 @@ the tenancy boundary (the `app.current_org_id` GUC is set only by the record doo
 row-level `USING` predicate reads an unset GUC as "no rows" — silently, by design), while
 the store reports **4,789 applied record writes and 197 `durability.lost`** at
 2026-12-04T04:52:47Z (`record-health-20261204T045247Z.json`, in the census bundle, holds that
-read). So a rebuild from the record is **lossy, not impossible**: ≈**4% of
-write attempts** are dropped, and a graph retired without a verified dump loses whatever
-the record dropped. (This also supersedes `#15138`'s `01:58:59Z` comment, which read the
-`live-v4` recreation as proof the record could repopulate a graph from empty: it can
-repopulate most of one, with that measured loss — evidence README §4.)
+read). ⛔ **Those counters are the STORE's, not this graph's** (`single_tenant_declared:
+false`, no org or graph in the read), so they establish two things and not a third: the
+record **is written** (3,099 applied at 03:53:51Z → 4,789 at 04:52:47Z), and it **loses
+writes store-wide** (197 `durability:lost` of 4,986 attempts, cumulative at that instant).
+They do **not** measure *this* graph's coverage — that read is a scoped count or
+`record-reconcile --journal`, whose `--graph-resident N` verdict can return `RECORD-GAP`
+(graph holds rows, record holds none for the tenant), i.e. total loss for a tenant. So a
+rebuild from the record alone is **lossy at best and empty at worst**, per graph unmeasured,
+and a graph retired without a verified dump loses whatever the record dropped. (This also
+supersedes `#15138`'s `01:58:59Z` comment, which read the `live-v4` recreation as proof the
+record could repopulate a graph from empty: the store is written, but "enough to repopulate"
+is a per-graph claim it did not measure — evidence README §4.)
 
 | # | namespace | graph (id) | declared row | what it holds | reproducible? | fate |
 |---|---|---|---|---|---|---|
@@ -87,12 +94,13 @@ the key is correct.
 
 Not (A) "pick a scheme and migrate the data": there is nothing to migrate *to* — the data
 is already in one namespace (`org_{org_id}`) and the control plane simply does not declare
-it. Not (B) "one clean graph, rebuilt": **not impossible — lossy**, and `#15170` is a
-stronger version of phase 1's argument. Phase 1 said re-*extraction* was unavailable (no
-raw text); and the record, corrected, drops ≈**4% of write attempts** (197
-`durability.lost` against 4,789 applied), so even a re-*projection* re-projects a graph with
-holes in it. (B) is not a choice that is expensive; it is a choice that silently loses the
-delta.
+it. Not (B) "one clean graph, rebuilt": **per graph, unmeasured — and lossy at best**, and
+`#15170` is a stronger version of phase 1's argument. Phase 1 said re-*extraction* was
+unavailable (no raw text); and the record, corrected, is written but demonstrably lossy
+store-wide (197 `durability:lost` of 4,986 attempts at 2026-12-04T04:52:47Z) with **no
+per-graph coverage measurement at all**, so even a re-*projection* re-projects whatever the
+record happens to hold for that tenant — all of it, or none of it (`RECORD-GAP`). (B) is not
+a choice that is expensive; it is a choice whose fidelity nobody has measured.
 
 **The decision, in four clauses:**
 
@@ -107,9 +115,10 @@ delta.
    It has no row of its own (the *default* row carries it), and the product refuses to
    tombstone a default; §5.3 says why that is a fence and not an oversight.
 4. **Rebuild is deferred, and gated on a verified dump — `#15170` supplies the reason.**
-   With ≈4% of record writes `durability.lost`, the record is a *lossy* durable side: a
-   rebuild from it alone loses data, and `#13989`'s eviction must stay off (evicting into a
-   store that drops ~1 write in 25 is a deletion).
+   The record is written but store-wide lossy, and **its per-graph coverage is unmeasured**:
+   a rebuild from it alone is lossy at best and at `RECORD-GAP` at worst, which is why
+   `#13989`'s eviction must stay off (evicting out of a graph whose record coverage nobody
+   has measured is a deletion).
 
 ---
 
@@ -157,8 +166,9 @@ Order is the safety property; each step's verification is the next step's precon
 #    A dump that follows the sweep alone backs up 36 MB of residue and none of the data.
 ```
 
-**Gate:** `#15170` measured the record **lossy, not empty** (197 `durability.lost` of 4,789
-applied — ≈4%), so a dump is the **only faithful copy**. ⛔ No graph advances past this
+**Gate:** `#15170` measured the record **written but store-wide lossy** (197 `durability:lost`
+of 4,986 attempts) and **per-graph coverage unmeasured** — so a dump is the **only verified
+faithful copy**. ⛔ No graph advances past this
 step without a **verified** dump — "the sweep ran" is not verification; the artifact and
 the namespace it claims are.
 
@@ -266,11 +276,13 @@ derives from that graph id, and that is an operator question, not a retry.
    `kind='custom'` only; `restore_graph` refuses `kind='default'`). So `team_{org_id}`
    (row 2) **cannot be retired by this path while the default row points at it** — step 2
    moves the pointer off it first, and what remains is §5.4's problem.
-4. ⛔ **Retiring anything while the record is lossy and the dump is unverified.** `#15170`.
-   A graph retired today is a graph whose rebuild is missing the ≈4% the record dropped, and
-   a dump nobody verified cannot say which 4% that is.
-5. ⛔ **Arming eviction (`#13989`) to make room.** With a record that drops ~1 write in 25,
-   eviction is deletion. (Phase 1's `#15135` measured what arming it would do, and did not arm it.)
+4. ⛔ **Retiring anything while the record's per-graph coverage is unmeasured and the dump
+   is unverified.** `#15170`. A graph retired today is a graph whose rebuild is whatever the
+   record happens to hold for that tenant — all of it, most of it, or none of it at
+   `RECORD-GAP` — and a dump nobody verified cannot say which.
+5. ⛔ **Arming eviction (`#13989`) to make room.** With a record whose coverage for this
+   tenant is unmeasured, eviction is deletion. (Phase 1's `#15135` measured what arming it
+   would do, and did not arm it.)
 
 ### 5.4 The residual this plan does NOT close
 
@@ -288,7 +300,7 @@ deleted it and the row was never there to stop it coming back".
 
 | gate | blocks | owner |
 |---|---|---|
-| `#15170` (record store lossy — 197 `durability.lost` of 4,789 applied, ≈4%) | **step 0's "reproducible" answer, and every rebuild.** Steps 1–5 may proceed on a *verified dump*; a rebuild from the record alone loses ~4% and may not proceed at all | `#15170` |
+| `#15170` (record store: written, store-wide lossy — 197 `durability:lost` of 4,986 attempts; per-graph coverage UNMEASURED) | **step 0's "reproducible" answer, and every rebuild.** Steps 1–5 may proceed on a *verified dump*; a rebuild from the record alone may lose writes — or, at `RECORD-GAP`, everything — and may not proceed at all | `#15170` |
 | A **verified dump** per graph | steps 4–5 for that graph | operator (step 0) |
 | `#13989` eviction stays **off** | anything that would free capacity by eviction | `#13989` |
 | `#13082` (the graph is a capped projection) | is satisfied, not changed: retiring a projection is legitimate; the record is what must not be deleted | — |

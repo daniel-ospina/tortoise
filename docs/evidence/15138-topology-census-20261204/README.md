@@ -96,15 +96,18 @@ to (`#9340` refuses re-targeting, so every other row is a refusal — see `censu
 Every reading above, with its timestamp and its source, is in `readings.json` — including
 the intermediate ones and the window each delta covers, so the growth claim this section
 rests on is **auditable** from the artifact and not only from this table. The intermediate
-readings are a transcription of that probe's console output (the artifact says so); what
-the file adds is the timestamps and the arithmetic, not a second measurement.
+instants are the **operator's wall-clock marks at minute resolution** during that run, not
+probe output: the probe stamps `measured_at` once, at run start, and prints the whole report
+once at the end, so it emits no per-reading timestamp. What the file adds is those marks and
+the arithmetic, not a second measurement.
 
 **+64 Points in the ≈7 minutes it was measured (04:01Z → 04:07:52Z; at most 6 min 52 s,
 because the start reading is minute-precision), and +243 since the in-app reading of
 2026-12-03** (posted 01:58:59Z, so **≥ 2 h 08 m 53 s** — not a six-minute window, and the
 two figures must not be quoted as one). The graph a retirement plan would
 target is an **active write target right now**; the reading that carries a rate is the
-retirement plan's §7 (+47 Points in 3 minutes, 04:01Z → 04:04Z). Any plan that begins with "delete the
+retirement plan's **§7** (+47 Points in 3 minutes), whose window (04:01Z → 04:04Z) is
+`§1` row 3's and Step 1's. Any plan that begins with "delete the
 test graphs" begins by deleting live data — which is the second reason the order below is
 *freeze → dump → tombstone → verify → purge*, and not *delete*.
 
@@ -120,7 +123,7 @@ null` and the refusal text apart, so no reader can render them as empty):
 
 ### 4. The record store
 
-**Not empty — written, and lossy.** `#15170` corrected its own 0-row reading on
+**Not empty — written, and lossy store-wide.** `#15170` corrected its own 0-row reading on
 2026-12-04T04:12:41Z: that count was an **unscoped** read through the tenancy boundary.
 `record_projection.TENANT_GUC_SQL` (`record_projection.py:365`) is issued only by the
 record doors, and a missing `app.current_org_id` makes the row-level `USING` predicate
@@ -138,14 +141,26 @@ The second row is the read this lane took to check the first, and it is committe
 command are in it).
 
 So the answer to the rebuild question is neither `#15138`'s 01:58:59Z inference (*"the
-record store retains enough to repopulate a graph from empty"*) nor "the record is empty":
-it holds enough to repopulate **most** of a graph, with a measured loss of **≈4% of write
-attempts** (197 `durability.lost` against 4,789 applied — 3.95%; that 3,099 → 4,789 between
-the two readings is itself the evidence that the store is live, not stalled). A rebuild
-from the record alone
-is therefore **lossy, not impossible**, and that is why the plan treats it as a gate
-rather than an assumption: a **verified dump is the only faithful copy**, and `#13989`'s
-eviction must stay off — an eviction into a store that drops ~1 write in 25 is a deletion.
+record store retains enough to repopulate a graph from empty"*) nor "the record is
+empty": the store **is written**, and it has **lost writes** — 197 `durability:lost` of
+4,986 attempts (4,789 applied + 197 lost = 3.95%, cumulative since the process started at
+that instant).
+
+⛔ **But these counters are the STORE's, not a graph's.** The same read carries
+`single_tenant_declared: false` and a DSN hash — no org, no graph, no tenant — so nothing
+here says *which* writes were lost or whether any particular graph is fully covered. That
+is a different read, and `#15170` names it: a scoped count or `record-reconcile --journal`
+(its `--graph-resident N` verdict, exit 3 `RECORD-GAP` when the graph holds rows for the
+tenant and the record holds none). A tenant at `RECORD-GAP` loses **everything**, and
+nothing in either artifact excludes it — `#15170`'s own operative sentence is the weaker
+one: *"no graph data may be deleted assuming the record holds it."*
+
+So the state is: **the record is written; its per-graph coverage is not measured here; its
+store-wide loss is.** That is exactly why the plan treats it as a gate rather than an
+assumption — a **verified dump is the only verified faithful copy** (a rebuild from the
+record alone is lossy at best, and at `RECORD-GAP` at worst), and `#13989`'s
+eviction must stay off: an eviction into a store whose coverage for this tenant is
+unmeasured is a deletion.
 ⛔ The earlier reading should not be quoted as "0 rows in every table": rendered that way
 it is a `null` dressed as a `0`, the same defect this section's table is careful about.
 
