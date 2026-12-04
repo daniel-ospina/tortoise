@@ -13277,7 +13277,7 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # widens nor narrows what the arm can read today; if a future block reintroduces a key-count
     # claim beside a pool delta, that is a NEW arm, not this one (review cycle 5, P3).
     r"|(?:fast_pool|pool)[^.\n]{0,80}empty\s+in\s+both\s+directions"
-    r"|(?:fast_pool|pool)[^.\n]{0,80}gains\s+NO\s+row(?!\s+in\b)"
+    r"|(?:fast_pool|pool)[^.\n]{0,80}gains\s+NO\s+row(?!\s+in\s+(?:that|the)\s+map\b)"
     # ⛔ `surfaces` IS SCOPED IN TOO, and unlike `durations` it is SAFE to match here in practice:
     # this head's `surfaces` genuinely differ from `main`'s (one added `core` row), so the
     # UNQUALIFIED sentence is false whenever it appears beside a stated delta — it sat five lines
@@ -13291,13 +13291,20 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # fixtures at the bottom of this test, because an arm whose refusal side is tested and whose
     # acceptance side is not is half a gate.
     # ⚠️ DECLARED RESIDUAL, not a guarantee: this alternative is SUBJECT-scoped, not HEAD-scoped, so
-    # a head whose `surfaces` legitimately ARE `main`'s can be refused if the block also carries a
-    # HISTORY delta spelling (`returns exactly ONE entry`, the fold paragraph's own form, which
-    # survives on every head). That direction is a FALSE RED, never a false PASS — the arm grades
-    # self-consistency and says so at the bottom of this test — and it cannot be closed here without
-    # head-scoping the whole delta family, which is a new arm (review cycle 7, P3).
+    # a head whose `surfaces` legitimately ARE `main`'s is refused if the block also carries a delta
+    # spelling. That direction is a FALSE RED, never a false PASS (the arm grades self-consistency,
+    # as its docstring says). Closing it means head-scoping the whole delta family — a new arm, not
+    # this one (review cycle 8, P2).
     r"|`surfaces`\s+(?:are|is)\s+`main`'s"
-    r"(?![\s,]*(?:\w+\s+){0,3}(?:plus|except|apart|outside|save|but|other|bar|beyond|differ)\b)",
+    # ⛔ THE QUALIFIER MUST COMPOSE WITH THE CLAIM: bare `but`/`other`/`differ` do not, so a lookahead
+    # that excused them accepted two FALSE blankets at this head (`surfaces.core` = `main`'s + one
+    # added `core` row) — "`surfaces` are `main`'s but the pool gains one `core` row" is still the
+    # unqualified claim. Only postpositions that qualify the noun phrase (`plus`, `except`,
+    # `apart from`, `outside`, `save`, `bar`, `beyond`) and the two COMPOSED conjunctions
+    # (`but for`, `other than`) are excluded here (review cycle 8, P2; both escapes pinned below).
+    r"(?![\s,]*(?:\w+\s+){0,2}(?:plus|except|apart(\s+from)?|outside|save|bar|beyond)\b"
+    r"|[\s,]*(?:\w+\s+){0,2}but\s+for\b"
+    r"|[\s,]*(?:\w+\s+){0,2}other\s+than\b)",
     re.IGNORECASE)
 #: A claim that this tree's delta against `main` is NON-empty — the registration family the block's
 #: own re-derivation states. A block may carry either family or neither; carrying BOTH is the defect.
@@ -13402,6 +13409,25 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "the checker does not read the `surfaces`-subject blanket (`this head's `surfaces` are "
         "`main`'s`), which is FALSE on any head whose lane registers a row — the sentence that "
         "shipped beside this head's own measurement")
+    # ⛔ …AND THE TWO ESCAPES THE PREVIOUS LOOKAHEAD LEFT OPEN (review cycle 8, P2/P3). Each is
+    # FALSE at this head — `surfaces` carry one added `core` row, and the POOL gains exactly one row
+    # (only the `durations` map gains none) — and each was ACCEPTED before this fix.
+    # ⚠️ NOT PINNED, and the limit is the arm's own: a clause QUALIFIED BY THE WRONG NOUN
+    # ("`surfaces` are `main`'s, other than one `durations` row") is still excused, because a
+    # matcher can see that a qualifier is present but not that it names the right thing. This arm
+    # grades SELF-CONSISTENCY (both families claimed in one block), never the truth of a qualifier
+    # — the declared residual in its docstring — so the mis-qualified form is out of its reach and
+    # belongs to a truth-checking arm, not this one.
+    for false_blanket in (
+        "this head's `surfaces` are `main`'s but the pool gains one `core` row. The pool delta "
+        "over `origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
+        "the fast pool gains NO row in this head — the added file carries no `durations` entry. "
+        "The pool delta over `origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
+    ):
+        assert _zero_delta_contradiction(_emission_block_header(false_blanket)) is not None, (
+            f"the checker ACCEPTS a false blanket: {false_blanket!r} — a qualifier lookahead that "
+            "excuses bare `but`/`other`, or a negation scoped on the preposition instead of the "
+            "claim's object, is a false PASS, the direction this arm exists to close")
     # ⛔ AND IT MUST READ THIS TREE'S OWN SECTION OF THAT CLASS — the FOLD paragraph's spelling,
     # which none of the three alternatives above matched (measured 2026-12-04 at `64b80cef57`: the
     # injected block below returned `None`, so this arm was GREEN over a block carrying BOTH
@@ -13463,8 +13489,9 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "`origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
         "`surfaces` are `main`'s apart from ONE added `core` row; everything else is unchanged. "
         "The pool delta over `origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
-        # …and a `durations`-SCOPED negated count is true here too (the added file carries no row),
-        # so the negated alternative is scoped to membership rather than to the bare tokens.
+        # …and a negated count scoped to the DURATIONS MAP is true here (the added file carries no
+        # row THERE, while the pool itself gains one), which is why the exclusion bounds the map
+        # rather than the word `in` (review cycle 8, P2).
         "the pool gains NO row in that map — the added file carries no `durations` entry at all. "
         "The pool delta over `origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
         # the QUOTED record of the deleted spelling is not a live claim — `_unquoted_block` masks it
