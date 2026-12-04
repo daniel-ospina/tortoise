@@ -84,11 +84,14 @@ by BOTH statement doors (`:5063` at `proj.db.select_graph(...)`, `:6256` at
 `raise`s `DirectCacheWriteRefused` (`:4349`) once armed. ⛔ **Do not grep for that
 name to find its state — read it, or read the census.** Round 12 concluded it was
 "DEFINED NOWHERE" from `grep -rn '_HANDLE_GUARD_ENFORCES *='`, which matches
-nothing **in `tortoise/`** (it matches only test monkeypatches and one comment
-elsewhere — `git grep -n '_HANDLE_GUARD_ENFORCES *='` finds eight lines, six files,
-and one of them is `projection._HANDLE_GUARD_ENFORCES = True` in a test) because
-the declaration carries a `: bool` annotation between the name and the `=`; the
-pattern was wrong, not the constant. The census is
+nothing **in `tortoise/`** because the declaration carries a `: bool` annotation
+between the name and the `=`; the pattern was wrong, not the constant. (Outside
+`tortoise/` the same grep matches test monkeypatches and comments — and one
+ASSIGNMENT, `projection._HANDLE_GUARD_ENFORCES = True` in
+`tests/test_9124_declared_live_doors.py`, which is how a reader would have found
+the home. ⛔ NO COUNT IS TYPED FOR THAT SET: this sentence is itself a match for the
+pattern, so any number written here changes the number it states — the same rot
+this file bans everywhere else.) The census is
 `tortoise/projection/__init__.py:4488` `undeclared_handle_writes()` — the map that
 today records each violation instead of refusing it. An undeclared `DETACH DELETE`
 at `proj.g` is that violation: the eviction executor writes the cache directly with
