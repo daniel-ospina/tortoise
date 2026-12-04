@@ -787,7 +787,7 @@ def _binds_without_an_import(tree: ast.AST, name: str) -> bool:
                 # undeclared_handle_writes as _bounded_server_socket_kwargs` names the
                 # resolver's own module and binds the resolver's name, and that symbol
                 # is a real no-argument function returning `{}`
-                # (`tortoise/projection/__init__.py:4805`) — a client with NO read
+                # (`tortoise/projection/__init__.py:4811`) — a client with NO read
                 # bound, certified BOUNDED. A module does not bind a name to a
                 # definition; the ALIAS does.
                 if node.module != _RESOLVER_HOME_MODULE or alias.name != name:
@@ -1146,7 +1146,7 @@ def _carries_a_read_bound(node: ast.Call, scope: ast.AST | None = None,
     #         return (host, port, ssl)
     #
     # The tree is NOT affected today (the only `def` of that name is
-    # `tortoise/projection/__init__.py:450` and it COPIES before popping), but an
+    # `tortoise/projection/__init__.py:456` and it COPIES before popping), but an
     # exemption keyed on a name is not a guarantee, so any module that defines,
     # assigns or imports a consumer name from somewhere other than the resolver's
     # home refuses outright.
