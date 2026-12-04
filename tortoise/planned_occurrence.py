@@ -383,9 +383,12 @@ def plan_position(stage_id, *, outcome=None, is_closed=False,
         # was restored). `is_plan_kind` normalises identically, one predicate
         # over; the writer passes the raw key, so this is the READER being
         # stricter about the VALUE, exactly as it is about the kind.
-        bound_elsewhere = (pipeline_key is None
-                           or not _pipeline._same_kind(
-                               str.__str__(pipeline_key), PLAN_PIPELINE_KEY))
+        # ⛔ NO `pipeline_key is None` HERE: `None` never reaches this
+        # expression — the non-`str` arm above takes it (and is pinned by the
+        # "cleared" row). Carrying the disjunct over from the pre-#15215 byte
+        # equality read as if `None` were judged here, one arm below where it is.
+        bound_elsewhere = not _pipeline._same_kind(
+            str.__str__(pipeline_key), PLAN_PIPELINE_KEY)
     unresolvable = bool(stage_id) and (stage is None or bound_elsewhere)
     resolved_slot = stage.slot if stage is not None else None
     # ⛔ WHICH input failed, because the repairs differ: an unknown STAGE ID is
@@ -595,11 +598,14 @@ def create_plan(sdk, name: str, *, title: str | None = None,
         # requires the CANONICAL kind (this module's spelling policy — a
         # namespaced-but-non-canonical kind like 'core:Plan' is refused too), so
         # returning a positioned bare-kind record as a create's SUCCESS payload
-        # left the caller holding a plan whose very next write refused with
-        # "…no pipeline can bind … create it with `create_plan`" — which returned
-        # this same record again: a refusal loop with no exit, and the docstring
-        # contract ("only a *staged* plan if the advance actually applied") broken
-        # on the first arm (#13100 review round 3, F1(a)). Falling through BINDS
+        # left the caller holding a plan whose very next write refused — with
+        # "…no pipeline can bind … create it with `create_plan`" as the refusal
+        # THEN read (it is NOT the current text: `_resolve_plan` now says the
+        # stored kind is not the canonical one and names that a spelling policy,
+        # not a capability limit) — which returned this same record again: a
+        # refusal loop with no exit, and the docstring contract ("only a
+        # *staged* plan if the advance actually applied") broken on the first arm
+        # (#13100 review round 3, F1(a)). Falling through BINDS
         # it: `create_entity` re-mentions the record and the door's
         # `objectKind` is the namespaced one, so the kind is repaired rather than
         # reported as a success.
