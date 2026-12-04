@@ -77,20 +77,20 @@ the real post-sweep flow
 conclusion therefore rests on those tests, not on this run.
 
 ⚠️ **The handle-level guard does NOT refuse today** (`#9124` part 2), so the delete
-through `proj.g` is COUNTED AND LOGGED, not refused. ⛔ **Check that state through
-the census, not by grepping a constant: round 12 measured that
-`_HANDLE_GUARD_ENFORCES` — the name this paragraph used, and the name the projection
-docstrings still use in prose — is DEFINED NOWHERE in `tortoise/`**
-(`grep -rn '_HANDLE_GUARD_ENFORCES *=' tortoise/` is empty), so an implementer
-following it establishes nothing. The two checkable facts are
-`tortoise/projection/__init__.py:4488` `undeclared_handle_writes()` — the census that
-today records the violation and logs it — and
-`tortoise/projection/__init__.py:4349` `DirectCacheWriteRefused`, the exception the
-statement door raises once it is armed. An undeclared `DETACH DELETE` at `proj.g` is
-that violation: the eviction executor writes the cache directly with no declared
-lane. So an arm-shaped fix must route through `proj.db.select_graph(...)`, or
-declare a lane — and it is the CENSUS, not a constant, that tells you whether the
-guard is armed at your head. ⛔ **And not by copying
+through `proj.g` is COUNTED AND LOGGED, not refused. The arming switch is
+`tortoise/projection/__init__.py:4412` `_HANDLE_GUARD_ENFORCES: bool = False`, read
+by BOTH statement doors (`:5063` at `proj.db.select_graph(...)`, `:6256` at
+`proj.g`): while it is `False` an undeclared write is recorded and allowed, and it
+`raise`s `DirectCacheWriteRefused` (`:4349`) once armed. ⛔ **Do not grep for that
+name to find its state — read it, or read the census.** Round 12 concluded it was
+"DEFINED NOWHERE" from `grep -rn '_HANDLE_GUARD_ENFORCES *='`, which matches nothing
+because the declaration carries a `: bool` annotation between the name and the `=`;
+the pattern was wrong, not the constant. The census is
+`tortoise/projection/__init__.py:4488` `undeclared_handle_writes()` — the map that
+today records each violation instead of refusing it. An undeclared `DETACH DELETE`
+at `proj.g` is that violation: the eviction executor writes the cache directly with
+no declared lane. So an arm-shaped fix must route through
+`proj.db.select_graph(...)`, or declare a lane. ⛔ **And not by copying
 `tools/cache_evict.py`, which this paragraph cited until round 11: that file never
 opens a projection — it resolves a URI (`_endpoint`) and builds a RAW client
 (`_connection()` in `tools/cache_eviction_census.py:228-232`, returning

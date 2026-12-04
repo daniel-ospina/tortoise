@@ -16,7 +16,7 @@ per-ORG while eviction is per-GRAPH, (3) arming needs a live per-graph
 measurement, which had only ever been run by hand inside the Fly app.
 
 This tool turns those three statements into **measurements**, on a lane-local
-FalkorDB (never production, never `live-v5`), in four stages:
+FalkorDB (never production, never `live-v5`), in five stages:
 
     A  the SEAM: does the eviction actually remove the coldest nodes from a real
        graph, hold the hot/pinned ones back, and leave every evicted key
@@ -27,6 +27,8 @@ FalkorDB (never production, never `live-v5`), in four stages:
     C  the UNITS: what a per-org budget means for a per-graph pass, on the shape
        `#13989` measured in production (a data-rich live graph beside a retired
        one whose bytes are still counted in the org's figure).
+    E  the SIGNAL: can the SANCTIONED ranking signal (`usage_signal`) rank the
+       same pool the ledger fold does — or is the fold the only thing that can?
     D  the SHADOW: with the policy's real inputs, what WOULD it evict — and what
        does it see on a deployment with the defaults (no usage signal anywhere)?
 
@@ -1137,15 +1139,30 @@ def _unmeasured_reason(reading: Any) -> str | None:
     return str(getattr(reading, "error", None) or "no reading")[:300]
 
 
-def _publish(report: dict[str, Any], out: str | None) -> None:
-    """Write the report, so a run that could not measure still leaves evidence."""
+def _publish(report: dict[str, Any], out: str | None) -> bool:
+    """Write the report, so a run that could not measure still leaves evidence.
+
+    ⛔ RETURNS WHETHER IT WROTE (review round 14, P3). An unwritable `--out`
+    (`PermissionError`, a full disk, a path through a file) used to escape `main`
+    as a traceback — exit 1, outside this tool's closed vocabulary (0 measured ·
+    2 usage or refusal · 3 could not measure) — AFTER the run had dialled and
+    measured, so the caller lost the whole artifact AND got a code it cannot
+    branch on. A destination the tool cannot write is a USAGE refusal (2), and it
+    is reported on stderr, beside the print that always happens when no `--out`
+    is given.
+    """
     blob = json.dumps(report, indent=2, sort_keys=True, default=str)
     if out:
-        Path(out).parent.mkdir(parents=True, exist_ok=True)
-        Path(out).write_text(blob + "\n")
+        try:
+            Path(out).parent.mkdir(parents=True, exist_ok=True)
+            Path(out).write_text(blob + "\n")
+        except OSError as exc:
+            print(f"could not write the report to {out}: {exc}", file=sys.stderr)
+            return False
         print(f"wrote {out}")
-    else:
-        print(blob)
+        return True
+    print(blob)
+    return True
 
 
 # ── entry point ────────────────────────────────────────────────────────────
@@ -1735,8 +1752,11 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         proj.close()
 
-    _publish(report, args.out)
-    return 0
+    # ⛔ AN UNWRITABLE `--out` IS A USAGE REFUSAL, not exit 1 (review round 14,
+    # P3). The measurement is complete and the report exists — the operator named a
+    # destination this process cannot write, which is `2`, the same verdict a bad
+    # `--cap-mb` gets. `_publish` reports the OS error on stderr either way.
+    return 0 if _publish(report, args.out) else 2
 
 
 if __name__ == "__main__":

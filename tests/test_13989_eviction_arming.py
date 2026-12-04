@@ -99,6 +99,18 @@ def test_an_unmeasured_graph_is_not_zero():
     (23.0, 68.0, None),
     (-1.0, 68.0, 20.0),
     (23.0, -68.0, 20.0),
+    # ⛔ NON-FINITE IS REFUSED LIKE NEGATIVE (review round 14, P3). It used to pass
+    # through: every comparison against a `nan` is False, so the function returned
+    # `nan` — which is neither the `None` a caller must stop on nor a number it can
+    # compare. `make_room` admits on `total_mb <= target_mb`, i.e. False against a
+    # `nan` target, so the consequence was a pass sweeping to its bound and
+    # reporting "still over target".
+    (float("nan"), 68.0, 20.0),
+    (float("inf"), 68.0, 20.0),
+    (23.0, float("nan"), 20.0),
+    (23.0, float("inf"), 20.0),
+    (23.0, 68.0, float("nan")),
+    (23.0, 68.0, float("inf")),
 ])
 def test_bad_figures_raise_rather_than_guess(graph, used, target):
     with pytest.raises(ProjectionPolicyError):
@@ -680,15 +692,54 @@ def test_a_run_without_execute_issues_NO_graph_delete():
         "previous run's nodes are still there")
 
 
+def test_an_unwritable_out_is_a_USAGE_refusal_not_exit_1(monkeypatch, tmp_path,
+                                                       capsys):
+    """⛔ THE REPORT DESTINATION IS INSIDE THE EXIT-CODE CONTRACT TOO.
+
+    (review round 14, P3) `_publish` called `mkdir`/`write_text` unguarded on the
+    success path, AFTER the run had dialled and measured, so an unwritable `--out`
+    left through a `PermissionError`/`IsADirectoryError` traceback — exit 1, which
+    is not in this tool's closed vocabulary (0 measured · 2 usage or refusal · 3
+    could not measure) — and the caller lost the whole artifact to a code it cannot
+    branch on. An unwritable destination is a usage refusal (2), and the OS error
+    is named on stderr so the operator can see which one it was.
+    """
+    import tortoise.projection as projection_module
+
+    tool = _tool()
+    proj = _FakeProj()
+    monkeypatch.setattr(projection_module, "FalkorProjection", lambda **kw: proj)
+    monkeypatch.setattr(tool, "_reading", lambda _proj: _reading(50.0))
+    # A DIRECTORY as the destination: `write_text` on it raises IsADirectoryError,
+    # an `OSError` the tool must answer, on every platform and without needing a
+    # permission bit (root ignores those).
+    code = tool.main(["--graph", "sha13989a", "--org", "o", "--cap-mb", "20",
+                      "--points", "4", "--hubs", "0", "--sources", "0",
+                      "--port", "16393", "--out", str(tmp_path)])
+    assert code == 2, f"an unwritable --out answered {code}, not 2 (usage)"
+    assert "could not write the report" in capsys.readouterr().err, (
+        "the refusal must name the destination it could not write")
+
+
 def test_the_ONLY_graph_delete_in_the_tool_is_inside_the_execute_gate():
-    """The gate above is worth nothing if a second DELETE exists elsewhere."""
+    """The gate above is worth nothing if a second DELETE exists elsewhere.
+
+    ⛔ BOUND TO THE OPERATION, NOT TO ONE SPELLING (review round 14, P3). The count
+    used to be `source.count('"GRAPH.DELETE"')`, so a second delete written
+    `'GRAPH.DELETE'` (single quotes) — or reached through a variable — counted 0 and
+    left this guard green. That is the same "matcher grades a spelling" class the
+    tool's own delta-claim matcher was widened to close, so the guard now matches
+    the CALL and either quote.
+    """
     from pathlib import Path
 
     source = (Path(__file__).resolve().parent.parent
               / "tools" / "projection_eviction_shadow.py").read_text()
-    assert source.count('"GRAPH.DELETE"') == 1, (
+    found = _re.findall(
+        r"execute_command\(\s*['\"]GRAPH\.DELETE['\"]", source)
+    assert len(found) == 1, (
         "the tool issues GRAPH.DELETE from more than one place — the --execute "
-        "gate in reset_graph() only governs its own")
+        f"gate in reset_graph() only governs its own: {found}")
     tool = _tool()
     gated = tool.reset_graph.__doc__ or ""
     assert "--execute" in gated, "reset_graph's docstring must state the gate"
