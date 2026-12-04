@@ -669,6 +669,49 @@ def _isolate_process_env():
             os.environ[k] = v
 
 
+# ⛔ NO process-global reset for `#10893`'s shared graph connection here.
+#
+# A per-test autouse `reset_shared_server_clients()` lived at this spot from
+# review cycle 4 (`e2b43b0`-era, head `e2efb13c4353`) until it was removed here.
+# THE RECORD OF WHY, because an earlier cut of this comment got it wrong:
+#
+#  * ⛔ CI's `test (a)` and `test-carve-out` reds were **NOT** this fixture, and
+#    an earlier revision of this comment claimed they were. Measured from the run
+#    logs at the parent head `3875a1b8a3a8`: shard `a` failed exactly the three
+#    tests that base `82abff163863` also fails (`test_curation_11469`'s census,
+#    and two in `test_status_as_reported_single_declaration_10524` — `ONTOLOGY.md:1181`
+#    and `audit.py:582` pointer drift), and `test-carve-out` failed
+#    `test_12067_three_mechanisms::test_the_mechanism_never_reaches_the_cypher_rel_position`
+#    (`TypeError: …_spy_write() got an unexpected keyword argument 'raw'`), which
+#    also reproduced at base `82abff163863` (its `_spy_write` took no `**kwargs`).
+#    ⛔ It is NOT red on the head this branch now stands on: `main` has since given
+#    that spy `**kwargs`, so `pytest tests/test_12067_three_mechanisms.py` is 67
+#    passed here (measured). Base-owned, all.
+#  * The LOCAL observation that motivated the removal, stated as what it is: two
+#    full shard-`a` runs WITH the fixture each failed ONE extra test, a DIFFERENT
+#    one each time (`test_6110_key_identity`'s key-index seek; then
+#    `test_w4_why_enrichment`'s bounded batch read), while the same pool without
+#    the fixture failed exactly the three base-owned ones. ⚠️ UNATTRIBUTED: a
+#    later attempt to reproduce it by re-injecting the identical fixture produced
+#    only the three, so this is an intermittent local observation, not a law —
+#    and neither of those two files references the cache seam at all.
+#  * What IS reproducible is the MECHANISM the fixture risks: a client the cache
+#    published can be held by a handle outside the test that reset it, and
+#    closing it under that handle surfaces as
+#    `RuntimeError: Connection closed` on the next query (measured). A teardown
+#    that runs after EVERY test is the wrong place to own that.
+#
+# ⛔ AND THE PROTECTION THE FIXTURE GAVE WAS REAL, so it is now LOAD-BEARING in
+# the two places it is needed and must stay there: a test that counts
+# `guarded_client`/`ConnectionPool` constructions is VACUOUS if an earlier test
+# published a client for the same endpoint (`built == 0`, and the count assertion
+# passes over nothing — the same shape `tests/test_bounded_raw_clients_3065.py`
+# documents for `session_indexer`). `tests/test_10893_shared_graph_connection.py`
+# resets in its own autouse fixture, and
+# `tests/test_13722_projection_open_round_trips.py` resets before measuring a
+# stamped pool. ANY NEW test of that kind must reset first.
+
+
 @pytest.fixture(autouse=True)
 def _isolate_last_used_gate():
     """⛔ THE #10893 COALESCING WINDOW MUST NOT CROSS TESTS.

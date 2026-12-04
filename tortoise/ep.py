@@ -1287,8 +1287,13 @@ class TortoiseEP:
         # in this pass) for `_update_nary_factor` to classify with (#15151 r6).
         _pass_scales = getattr(self, '_pass_scales', None)
         if _pass_scales is not None:
+            # Keyed by (operator, claim): the register is reset per PASS, so a
+            # claim-only key would let an EARLIER operator in the same pass
+            # contribute the scale an n-ary write for a different operator then
+            # classifies with (#15199).
             for _cid, _sc in ((id_a, scale_a), (id_b, scale_b)):
-                _pass_scales[_cid] = max(_pass_scales.get(_cid, 1.0), _sc)
+                _sc_key = (op_id, _cid)
+                _pass_scales[_sc_key] = max(_pass_scales.get(_sc_key, 1.0), _sc)
 
         d = self.damping
         if direct:
@@ -1461,8 +1466,9 @@ class TortoiseEP:
             # absolute floor caused (#15151 r6). `_update_factor` records the
             # scale of each subtraction it actually performed; use that.
             _scales = getattr(self, '_pass_scales', None) or {}
-            self._write_message(op_id, c, *damped, _rel_c, raw=new_eta,
-                                scale=_scales.get(c, max(abs(ea), abs(eb), 1.0)))
+            self._write_message(
+                op_id, c, *damped, _rel_c, raw=new_eta,
+                scale=_scales.get((op_id, c), max(abs(ea), abs(eb), 1.0)))
 
     def _update_claim_posterior(self, claim_id: str,
                                  run_evidence: dict | None = None) -> None:
@@ -3381,7 +3387,7 @@ class TortoiseEP:
             # inferred from `run()`'s `run_evidence.update(evidence)` — an
             # EXPLICIT call-level `evidence=` argument does override, by design —
             # it is read from the SDK's CANONICAL hydration, which is what this
-            # arm mirrors: `_hydrate_evidence` (sdk.py:42557-42560) loads the
+            # arm mirrors: `_hydrate_evidence` (sdk.py:42673) loads the
             # graph's `baseline_set=true` rows with `if pid not in self._evidence`,
             # so the persisted baseline only fills claims the CONSTRUCTOR did not
             # already name. Hence baseline FIRST and constructor SECOND below.
@@ -3435,6 +3441,18 @@ class TortoiseEP:
                 for cid in live_interior
             }
             rng = random.Random(seed)  # NEVER the module-global stream
+            # ⛔ SEED the pin BEFORE the first factor pass. The re-pin below runs
+            # only after a posterior update, so without this the FIRST pass
+            # derives its messages from `_load_cache`'s `ep_alpha/ep_beta` while
+            # the arm REPORTS the posterior-first value — the reported/propagated
+            # split the in-loop pin exists to close, one iteration earlier
+            # (#15199). MEASURED on the pre-fix tree, `B` with `ep=(9,1)` and
+            # `posterior=(1,9)`, one `IMPL direction='->'` B->T, `max_iter=1`:
+            #     scenario([B, T]) -> B 0.100 "scenario-committed", T 0.5867159
+            #     scenario([T])    -> T 0.4132841  (B clamped to that same 0.1)
+            # — the same question answered two ways, differing by 0.173.
+            for cid, _ab in fallback.items():
+                self._node_cache[cid] = _ab
             if live_interior:
                 for _iteration in range(self.max_iter):
                     prev = {cid: self._node_cache.get(cid, (1.0, 1.0))
