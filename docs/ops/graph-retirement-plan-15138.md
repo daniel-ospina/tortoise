@@ -246,13 +246,15 @@ changes behaviour**; the change is that the meter and the sweep stop naming
 `team_{ORG}` and start naming the graph the data is actually in (§1.1). ⛔ The ACL is the
 fourth leg and it does **not** follow yet — see the verify below.
 
-⛔ **This step has no product verb, and that is stated rather than papered over.** No
-surface writes a default row's `namespace`: `GraphPatch` accepts only `name` and `recording`
-(`hosted_api.py:33633`, `extra="forbid"`), `set_graph_name`'s docstring says the namespace is
-*"NEVER touched by a rename"* (`supabase_control.py:5152`), and `_provision_graph` derives
-every minted namespace as `org_{org_id}_{gid}` (`hosted_api.py:32995`) — so nothing produces
-the bare `org_{ORG}` a mint creates no row for. So the change is an operator
-control-plane edit, applied with the four-way verification below as its gate.
+**Do this by minting the canonical row and promoting it — never by rewriting the default
+row's namespace in place.** An in-place edit would strip `team_{ORG}` of its only row, drop
+36 MB out of the sweep and the meter, and contradict §5 item 2's "never row 2"; none of the
+verification legs below would catch it. That is also the only shape available: no product
+verb writes a default row's `namespace` — `GraphPatch` accepts only `name` and `recording`
+(`hosted_api.py:33633`, `extra="forbid"`), `set_graph_name` never touches the namespace
+(`supabase_control.py:5152`), and every mint derives `org_{org_id}_{gid}`
+(`hosted_api.py:32995`) — so the canonical row is an operator control-plane write, promoted
+by the product.
 
 ⚠️ And **a rename is not this path** (the namespace is never touched by one). The shape that
 *does* work, with one operator row-write first: create a `graphs` row whose `namespace` is
@@ -272,8 +274,8 @@ takes no declared-namespace argument and always answers `org_{org}_{gid}`, so
 `_reconcile_acl_users_sync` mints an ACL user over a namespace that holds no data. The seam
 that fixes it is the **open** PR `#15141`'s `declared=` argument; until that lands, record
 this as a known divergence — do not open the four-way agreement on paper and then verify it
-away. This is the agreement `#15141`'s test asserts; it is the runbook check for the live
-instance. Then confirm the sweep's own artifact names `org_{ORG}` — a green agreement and a
+away. It is the runbook check for the live instance. Then confirm the sweep's own artifact
+names `org_{ORG}` — a green agreement and a
 dump of the old name is still a backup of nothing. (PR `#15141`'s test asserts three of these
 legs — sweep, ACL and the REST data path — and not the `graph_metadata` default-row leg; do
 not read "the test asserts it" as covering all four.)
@@ -329,14 +331,20 @@ to `active` and the purge skips it.
 
 ⛔ **This verb is STORE-WIDE: it is not the per-graph purge §4's order implies.** It erases
 every expired tombstone — `deleted_at` older than `grace_days`, default 7 — across **every
-enumerable org**, and the HTTP path has no graph and no org parameter at all
-(`hosted_api.backups_purge`, `hosted_api.py:51968-51996`: the only body field it reads is
-`grace_days`; `run_graph_purge`'s `org_ids` is what narrows it, `backup_sweep.py:4125-4152`,
-and the endpoint never passes it — `org_ids=None` → `enumerate_orgs(registry)`). ⛔ So before
-running it for one graph, check that **no other tenant holds an expired-but-restorable
-tombstone**: `restore_graph` refuses on `kind`/`status`/`purged_at` and applies **no age
-test** (`supabase_control.py:5060`), so a tombstone past 7 days is still restorable right up
-until this call erases it. Run it only when that check is clean, and record the check.
+enumerable org**, and the HTTP path accepts no graph and no org parameter at all
+(`hosted_api.backups_purge`, `hosted_api.py:51968-52020`; `run_graph_purge`'s `org_ids` is
+what narrows a run, `backup_sweep.py:4125-4152`, and the endpoint never passes it —
+`org_ids=None` → `enumerate_orgs(registry)`).
+
+✅ **What it cannot do is erase a still-restorable tombstone.** The restore window and the
+purge cutoff are the same constant by construction — `hosted_api.py:35131-35137` aliases
+`backup_sweep._GRAPH_PURGE_GRACE_DAYS` as `_TRASH_GRACE_DAYS` — the purge skips every tombstone
+inside the window (`backup_sweep.py:4177-4179`), and restore refuses a past-window row with
+**410** (`hosted_api.py:35381-35390`, #2465). ⛔ **The one way to erase a still-recoverable
+tombstone is to shorten the window in the request**: `grace_days` below
+`_TRASH_GRACE_DAYS` is refused unless the body also carries `confirm_short_grace: true`
+(`hosted_api.py:51996-52006`). So **send no body** — as the command below does — and record
+that: no `grace_days`, no `confirm_short_grace`.
 
 ```bash
 curl -m 300 -X POST "$API/v1/internal/backups/purge" \
@@ -345,7 +353,7 @@ curl -m 300 -X POST "$API/v1/internal/backups/purge" \
 #    (`hosted_api.py:7631`) reads the `authorization` header and 401s anything
 #    else. -m 300 because /v1/internal/ is exempt from the app's transport wait
 #    bound (#4939), so this timeout is the request's only bound
-#    (docs/ops/registry-backup-dr.md:35).
+#    (docs/ops/registry-backup-dr.md:38).
 ```
 
 (`hosted_api.backups_purge` → `run_graph_purge` → `_purge_tombstone`: re-verify tombstone →
@@ -410,7 +418,7 @@ back".
 | gate | blocks | owner |
 |---|---|---|
 | `#15170` (record store: written, store-wide lossy — 197 `durability.lost` of 4,986 attempts; per-graph coverage UNMEASURED) | **the "reproducible" answer, and every rebuild.** Freeze, declare, re-home, tombstone and purge may proceed once a **post-freeze** dump is verified; a rebuild from the record alone may lose writes — or, at `RECORD-GAP`, everything — and may not proceed at all | `#15170` |
-| A **verified dump** per graph | steps 4–5 for that graph | operator (**step 1's Verify** — the step 0 copy is insurance, not the gate's artifact) |
+| A **verified dump** per graph | step 4 for that graph (step 5 is one store-wide call) | operator (**step 1's Verify** — the step 0 copy is insurance, not the gate's artifact) |
 | `#13989` eviction stays **off** | anything that would free capacity by eviction | `#13989` |
 | `#13082` (the graph is a capped projection) | is satisfied, not changed: retiring a projection is legitimate; the record is what must not be deleted | — |
 
