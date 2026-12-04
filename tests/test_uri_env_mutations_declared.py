@@ -134,6 +134,27 @@ def _scan_key(path: Path) -> str:
 # one declared regex. The regexes are site-CLASS patterns (robust to line
 # drift); the lane intent is documented per entry.
 DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
+    # #14919: the REST-ingest refusal contracts. Two cases assert the route refuses
+    # WITHOUT a database ("no container yet" → 503, and the credential-scope refusal
+    # that must precede any DB touch), so the module strips an ambient URI with
+    # `monkeypatch` for the duration of the case and restores it after. DELIBERATE_
+    # EMBEDDED_LANE intent: the ABSENCE of a URI is the assertion's subject, not a
+    # fallback — the earlier spelling of this block left the service-construction
+    # path unable to reach the refusal at all, so the case passed on the wrong arm.
+    # `monkeypatch`-scoped, so no lane state leaks.
+    "test_14919_rest_ingest.py": [
+        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+    ],
+
+    # #13989: the eviction-arming measurement's two shim cases build a service with
+    # NO database reachable so the arming decision is isolated from lane state —
+    # an ambient URI would let the shard resolve a server graph and the arming
+    # assertion would grade whatever the shared lane held. DELIBERATE_EMBEDDED_LANE
+    # intent, `monkeypatch`-scoped. Declared here because the file landed without
+    # the declaration and this guard redded on `main` once the file was censused.
+    "test_13989_eviction_arming.py": [
+        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
+    ],
     # #12855: the stored-rows rewrite drives `main` against a TEMP embedded DB and
     # a TEMP journal — a URI redirect would fold the run onto the shared server
     # graph and the tool would rewrite somebody else's data. The delenv IS the
