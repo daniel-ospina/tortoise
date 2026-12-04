@@ -575,7 +575,15 @@ def test_a_forked_child_gets_its_own_lock_and_no_inherited_clients(fake_clients)
 
 
 def test_the_fork_hook_is_registered_on_this_platform():
-    """The hook must be wired at import, not merely defined (POSIX only)."""
+    """The hook must be WIRED at import, not merely defined (POSIX only).
+
+    ⛔ `callable(...)` does NOT grade this: it is true with the registration
+    deleted, so an earlier cut of this arm passed on a no-op. A reviewer
+    measured exactly that — removing the `os.register_at_fork(...)` call left it
+    green. The registration sets `_FORK_HOOK_REGISTERED`, so the assertion below
+    fails when the wiring is removed and when the hook is renamed out from under
+    it.
+    """
     import os
 
     if not hasattr(os, "register_at_fork"):
@@ -583,3 +591,6 @@ def test_the_fork_hook_is_registered_on_this_platform():
     assert callable(proj_mod._reinit_shared_server_state_after_fork), (
         "the after_in_child hook is not importable — it is registered at import "
         "time, so a rename here silently drops the registration")
+    assert proj_mod._FORK_HOOK_REGISTERED is True, (
+        "the hook is DEFINED but never REGISTERED — a forked child would keep "
+        "the parent's lock and its pooled clients")

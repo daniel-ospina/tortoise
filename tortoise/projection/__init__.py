@@ -400,9 +400,20 @@ def _reinit_shared_server_state_after_fork() -> None:
     map is the mirror problem — its entries are the PARENT's pooled sockets, and
     a child must not reuse or close them (closing would close the parent's).
 
-    Every other module-global lock in this package registers the same hook
+    Every module-global lock added by this package registers the hook
     (`log.py`, `monitoring.py`, `embedded_lifecycle.py`, `projection_worker.py`);
-    these two were added later and were the only ones missing it.
+    these two were the only ones THIS CHANGE introduced without it.
+
+    ⛔ THAT IS NARROWER THAN "the only ones missing it", which an earlier cut of
+    this docstring claimed and a reviewer falsified. FIVE pre-existing
+    module-global locks in THIS module still have no at-fork reset —
+    `_VECTOR_INDEX_GAP_LOCK`, `_VECTOR_INDEX_DROP_FAILED_LOCK`,
+    `_VECTOR_INDEX_PAIR_LOCK`, `_UNDECLARED_HANDLE_WRITES_LOCK` and
+    `_JOURNAL_BACKED_KEYS_LOCK` — so the deadlock class this hook closes
+    persists for them, including on the journal-backed path referred to above.
+    That is a pre-existing hazard, tracked rather than silently fixed here:
+    each of those locks may guard state that ALSO needs clearing in the child,
+    which is a per-lock decision and not a copy of this one.
     """
     global _SHARED_SERVER_LOCK
     _SHARED_SERVER_CLIENTS.clear()
@@ -410,8 +421,10 @@ def _reinit_shared_server_state_after_fork() -> None:
 
 
 # POSIX only: Windows has no ``fork``, so there is nothing to reinitialise.
+_FORK_HOOK_REGISTERED = False
 if hasattr(os, "register_at_fork"):        # pragma: no branch - platform
     os.register_at_fork(after_in_child=_reinit_shared_server_state_after_fork)
+    _FORK_HOOK_REGISTERED = True
 
 
 def _credential_digest(password: str | None) -> str:
