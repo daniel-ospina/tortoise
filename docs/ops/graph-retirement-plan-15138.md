@@ -60,7 +60,8 @@ is a per-graph claim it did not measure — evidence README §4.)
 
 One row is **not** in this table because it is not a graph: the bare
 `g_311d79c684de4d0e8953d189ed` from the issue's table is a **graph id**, not a
-namespace, and no code mints an id as a name (PR `#15141`, §"two namespaces and one id").
+namespace, and no code mints an id as a name (PR `#15141`, "The measurement that changed the
+question" — *"So there are two legal namespaces and one id"*).
 
 ### 1.1 The backup sweep and the meter address the WRONG namespace — confirmed, not assumed
 
