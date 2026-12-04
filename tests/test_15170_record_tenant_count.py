@@ -754,3 +754,32 @@ def test_the_row_sum_label_matches_what_this_run_counted(armed, capsys):
     assert rc == rtc.EXIT_OK
     text = capsys.readouterr().out
     assert "data rows, all data tables: 2" in text, text
+
+
+def test_a_tool_only_diff_selects_this_pin():
+    """A diff to `tools/record_tenant_count.py` must select the file that pins it.
+
+    `tools/` is a flat `NON_PYTHON_PREFIXES` entry, so `_keep_changed` DROPS a
+    tool-only path and `select()` takes the docs-only early return. MEASURED
+    before the `CORE_ALSO` entry this test pins:
+    `--changed-files tools/record_tenant_count.py` -> `surfaces: []`, and this
+    file ABSENT from `test_files` — so the tool's scoped/raw pair,
+    `EMPTY-SCOPE-UNJUDGED` and the `RECORD-GAP` exit 3 could all be weakened on
+    a tool-only diff with every falsifier asleep (the #1349/#3332/#3616
+    silent-drop class). This is the fail-OPEN direction for THIS tool: deciding
+    whether a deployment's record is empty is its whole job, so the diff most
+    worth guarding is an edit to the deciding code.
+    """
+    from tools import ci_selection
+
+    selection = ci_selection.select(
+        ["tools/record_tenant_count.py"], "pull_request", ci_selection.load_manifest()
+    )
+    assert "core" in (selection.get("surfaces") or []), selection.get("surfaces")
+    files = selection.get("test_files")
+    if files == "ALL":
+        return
+    assert "test_15170_record_tenant_count.py" in files, (
+        "a diff to tools/record_tenant_count.py no longer selects its own pin — "
+        "the `CORE_ALSO` entry was dropped or the prefix behaviour changed"
+    )
