@@ -1571,6 +1571,35 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
         assert "write_knowledge_batch" in dir(TortoiseSDK), (
             "the approved SDK row (beta-sdk-surface row 13) is gone from the declaration — "
             "re-derive `tortoise_ingest`'s destination before touching this table")
+        # ⛔ THE REASON'S OTHER HALF (#11609 lane P17 review). "The SDK is a database" is only
+        # half of reason 1; the reason also says the CALLER holds no database handle — and
+        # nothing measured that. Measured: inserting a live `TortoiseSDK()` into
+        # `tools/curate_graph.py` left every leg green, which is the conversion.
+        # ⛔ GRADE NAMES, NOT TEXT: the CLI's prose already says "FalkorDB" in several places,
+        # so a substring check would red on a comment. `ast` names cannot.
+        from pathlib import Path
+
+        cli = (Path(__file__).resolve().parent.parent
+               / "tools" / "curate_graph.py").read_text()
+        handles = {"TortoiseSDK", "db_path", "_db_uri", "TORTOISE_DB_URI",
+                   "write_knowledge_batch"}
+        named: set[str] = set()
+        for node in ast.walk(ast.parse(cli)):
+            if isinstance(node, ast.ImportFrom):
+                named.update(a.name for a in node.names)
+                named.add(node.module or "")
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    named.add(alias.name)
+                    named.update(alias.name.split("."))
+            elif isinstance(node, (ast.Name, ast.arg)):
+                named.add(node.id if isinstance(node, ast.Name) else node.arg)
+        held = sorted(named & handles)
+        assert not held, (
+            f"`tools/curate_graph.py` now names a DATABASE handle ({held}). Reason 1 records "
+            "that the SDK is a library call over a database WHILE the caller holds no "
+            "handle — if the caller has one now, the conversion is mechanical and reason 1 "
+            "may be false. Re-measure reasons 2, 3 and 4 before archiving the door")
 
     def test_the_curation_writer_still_reaches_the_wire_through_the_tool(self):
         """Reason 2 — the one production caller names the tool, so the door has a caller."""
