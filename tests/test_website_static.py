@@ -17790,19 +17790,10 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
                 # counts as an ident continuation.
                 # ⛔ A BLANKED LEADING CDO IS THE PRELUDE'S START, NOT WHITESPACE
                 # (#15049 review 43, P3, MEASURED): the CDO is replaced by spaces,
-                # so `<!--\!x, #video:fullscreen` looked like "space before the
-                # escape" and was refused, while Chrome consumes the CDO and
-                # KEEPS the rule (n=1).
-                _prefix_before = structural[:index].replace("\\", "")
-                if not _prefix_before.strip():
-                    had_space = False
-                    previous = ""
-                    continues_ident = False
-                    starts_ident = True
-                    if brackets == 0 and not starts_ident:
-                        return True
-                    if enclosing:
-                        pass
+                # so `<!--\!x, #video:fullscreen` looked "space-preceded" and was
+                # refused, while Chrome consumes the CDO and KEEPS the rule
+                # (n=1, all three spellings).
+                if not structural[:index].replace("\\", "").strip():
                     continue
                 had_space = False
                 escaped_space = False
@@ -17854,18 +17845,35 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
                 # those is Chrome `n=0`.
                 if previous and previous in ">+~":
                     cursor_before = cursor - 1
+                    # ⛔ AN ESCAPED CHARACTER IS NOT WHITESPACE HERE EITHER
+                    # (#15049 review 44, P3): `-\ >\!x` is Chrome n=1 and the
+                    # base credited it, so the look-back stops rather than
+                    # walking over the escape.
                     while (cursor_before >= 0
-                           and structural[cursor_before] in " \t\n\r\f"):
+                           and structural[cursor_before] in " \t\n\r\f"
+                           and _is_unescaped_at(structural, cursor_before)):
                         cursor_before -= 1
                     before = structural[cursor_before:cursor_before + 1]
                     # ⛔ "FOLLOWS A COMPOUND" IS CHECKED, NOT ASSUMED (#15049
-                    # review 43, P3, MEASURED): a sigil or operator with nothing
-                    # to attach to is NOT a compound end — `# >\!x`, `% >\!x`,
-                    # `= >\!x`, `: >\!x`, `. >\!x` and `- >\!x` are all Chrome
-                    # n=0, while `.a >\!x`, `[data-x] >\!x` and `* >\!x` are kept.
+                    # reviews 43/44, P3, MEASURED): a sigil or operator with
+                    # nothing to attach to is NOT a compound end — `# >\!x`,
+                    # `% >\!x`, `= >\!x`, `: >\!x`, `. >\!x`, `- >\!x` and
+                    # `0 >\!x` are all Chrome n=0, while `.a >\!x`,
+                    # `[data-x] >\!x` and `* >\!x` are kept. ⛔ DECLARED LIMIT:
+                    # a compound that is ITSELF invalid for grammar reasons this
+                    # reader does not model (`.0a >\!x`, a class name starting
+                    # with a digit) is still credited — PRE-EXISTING, and a
+                    # selector-grammar gap rather than this arm's.
                     starts_ident = bool(before) and (
-                        before.isalnum() or not before.isascii()
-                        or before in "-_)]*&")
+                        before.isalpha() or not before.isascii()
+                        # A backslash here is the ESCAPED character itself
+                        # (`-\ >\!x`), which is an ident code point.
+                        or before in "_)]*&\\"
+                        or (before == "-" and cursor_before - 1 >= 0
+                            and structural[cursor_before - 1] in "-_"
+                            + "abcdefghijklmnopqrstuvwxyz"
+                            + "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                            + "0123456789"))
                 elif had_space:
                     starts_ident = continues_ident or (
                         bool(previous) and previous in "),](&*")
@@ -19402,6 +19410,11 @@ class TestHeroVideoFullscreenLetterboxes:
       and the row goes GREEN with the crop live. PRE-EXISTING (identical before
       this PR) and owned by #15133, whose fix is member-level reduction in the
       CREDITING arm — a different seam from the `!`/escape arm this PR hardens.
+    * ⚠️ A DOUBLE ESCAPE before the escaped `!` is refused although Chrome keeps
+      the rule (#15049 review 44, P3, MEASURED): `-\\ >\\!x` is n=1 and the base
+      credited it, but the look-back stops at the escaped character and judges
+      the escape dangling. It is the one shape this arm makes STRICTER than the
+      engine, and it is a refusal — never a false PASS.
     * `_css_strings_blanked` decides where a string ENDS with a regex that also
       treats a quote preceded by a backslash as an OPENER, so a prelude such as
       `#video\'x, #video:fullscreen!important, z'` can hide a raw `!` from this
@@ -19822,6 +19835,13 @@ class TestHeroVideoFullscreenLetterboxes:
                 # a sigil with nothing to attach to is n=0, a real compound is
                 # kept.
                 ("#video:fullscreen, ", "# >\\!x", False),
+                ("#video:fullscreen, ", "- >\\!x", False),
+                ("#video:fullscreen, ", "0 >\\!x", False),
+                # ⛔ AND THE SPACED SIGILS THE COMMENT NAMES (#15049 review 44,
+                # P3): `# \!x`, `. \!x`, `| \!x` are Chrome n=0 and had no row.
+                ("#video:fullscreen, ", "# \\!x", False),
+                ("#video:fullscreen, ", ". \\!x", False),
+                ("#video:fullscreen, ", "| \\!x", False),
                 ("#video:fullscreen, ", ".a >\\!x", True),
                 ("#video:fullscreen, ", "[data-x] >\\!x", True)):
             _sheet = f"<style>{_prefix}{_member} {{ object-fit: contain }}</style>"
