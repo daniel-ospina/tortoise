@@ -1717,8 +1717,8 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
             # population above the cache's max both resolve cold every time, and
             # there the pre-#10893 code did bump per request) — the gate is
             # belt-and-braces against the REST lane's window, not the removal of
-            # a per-call cost on the cold path. What it removes
-            # is the same-key PATCH on the loop the first time each window opens.
+            # a per-call cost on the cold path. What REMAINS is the same-key
+            # PATCH on the loop the first time each window opens.
             # ⛔ THE REAL PER-WINDOW LOOP BLOCK ON THIS BRANCH IS STILL THERE:
             # ``resolve_api_key`` above is UN-threaded (3+ sequential PostgREST
             # round trips on the event loop — ``api_keys``, the orgs row, the

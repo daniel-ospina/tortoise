@@ -699,9 +699,10 @@ def _drain_detached_telemetry():
     so a task still pending when a test ends would call the NEXT test's
     monkeypatched control plane with the PREVIOUS test's key id — order-dependent
     state deciding a result, and a later write-through assertion could pass for
-    the wrong reason. Cancelling is correct (a cancelled bump is released, so the
-    next request retries); a task from a closed loop is skipped rather than
-    raised over.
+    the wrong reason. A cancelled bump may or may not land (cancellation cancels
+    the await, never a started worker), so the ``reset_last_used_gate()`` that
+    follows this drain — not the cancel — is what makes the next test start
+    clean; a task from a closed loop is skipped rather than raised over.
     """
     try:
         from tortoise import hosted_api as _ha

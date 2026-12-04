@@ -364,6 +364,9 @@ def test_a_refused_or_failed_detached_write_releases_the_window(monkeypatch):
         # the next request fire a SECOND concurrent PATCH for the same key.
         return None
 
+    async def _never_settles():
+        await asyncio.sleep(3600)   # cancelled before it can return
+
     async def _landed():
         return True      # the PATCH landed: the window must STAY closed
 
@@ -385,17 +388,25 @@ def test_a_refused_or_failed_detached_write_releases_the_window(monkeypatch):
         for coro, key in ((_boom(), "key-boom"), (_refused(), "key-refused"),
                           (_helper_said_failed(), "key-swallowed"),
                           (_bound_miss(), "key-boundmiss"),
-                          (_landed(), "key-landed")):
+                          (_landed(), "key-landed"),
+                          (_never_settles(), "key-cancelled")):
             assert auth_mod.last_used_due(key) is True
             assert auth_mod.last_used_due(key) is False, "precondition"
             task = asyncio.ensure_future(coro)
             ha._detach_telemetry(task, op="update_last_used", key_id=key)
+            if key == "key-cancelled":
+                # ⛔ CANCELLATION CANCELS THE AWAIT, NEVER A STARTED WORKER, so
+                # the submission may still land. The window must therefore STAY
+                # closed; a release would let the next request submit a second
+                # concurrent PATCH for the same key (#10893 review cycles 4-5).
+                await asyncio.sleep(0)
+                task.cancel()
             # The boom case re-raises into the await; the callback retrieved it
             # already, so retrieving twice is a no-op.
             with contextlib.suppress(BaseException):
                 await task
             await asyncio.sleep(0.01)  # let the done-callback run
-            if key in ("key-boundmiss", "key-landed"):
+            if key in ("key-boundmiss", "key-landed", "key-cancelled"):
                 assert auth_mod.last_used_due(key) is False, (
                     f"{key}: the window was RELEASED when nothing was left in "
                     "flight — the next request re-admits and submits another "
@@ -407,7 +418,7 @@ def test_a_refused_or_failed_detached_write_releases_the_window(monkeypatch):
 
     asyncio.run(_run())
     assert sum(("did not land" in m) or ("may still land" in m)
-               for m in logged) == 4, (
+               or ("may or may not have landed" in m) for m in logged) == 5, (
         f"a dropped detached write was not reported: {logged}")
 
 

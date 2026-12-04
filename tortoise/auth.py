@@ -325,8 +325,8 @@ def release_last_used(key_id: str | None) -> None:
     """Un-mark ``key_id`` because its bump did NOT land.
 
     The retry half of :func:`last_used_due`. Called from the write's completion
-    handler when the submission was refused, the worker raised, or the task was
-    cancelled — so the next request for that credential tries again instead of
+    handler when the submission was refused, the worker raised, or its write
+    reported that it did not land — so the next request for that credential tries again instead of
     sitting out a window in which nothing was written. Bounded in what it can
     cost: releasing early can only cause one extra attempt, never a loop
     (a re-admission always re-stamps).

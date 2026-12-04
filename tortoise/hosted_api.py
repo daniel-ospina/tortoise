@@ -4123,19 +4123,28 @@ async def _lifespan(app):
             # immediately before the wait, because another thread's loop can add
             # one between any earlier snapshot and this call.
             _loop = asyncio.get_running_loop()
+            # ⛔ DROP ONLY UNFINISHABLE ENTRIES, AND BUILD THE WAIT LIST rather
+            # than filtering the SET: a foreign loop that is still RUNNING in
+            # another thread will settle on its own, and this set is the only
+            # strong reference keeping it from being collected before it runs —
+            # removing it would be exactly the silent drop the set exists to
+            # prevent. Only a task whose loop is CLOSED can never settle, so only
+            # that one lingers and only that one is discarded.
             for _task in list(_DETACHED_TELEMETRY):
-                if _task.get_loop() is not _loop:
+                if _task.get_loop().is_closed():
                     _DETACHED_TELEMETRY.discard(_task)
-            if _DETACHED_TELEMETRY:
-                _settled, pending = await asyncio.wait(
-                    list(_DETACHED_TELEMETRY), timeout=5.0)
+            _waiting = [t for t in _DETACHED_TELEMETRY if t.get_loop() is _loop]
+            if _waiting:
+                _settled, pending = await asyncio.wait(_waiting, timeout=5.0)
                 if pending:
                     _telemetry_logger.warning(
                         "shutdown: %d detached telemetry write(s) still pending "
                         "after 5 s — those last_used_at bumps may be lost. The "
-                        "RETRY is not lost: the window is released for those "
-                        "keys (or resets with the process), so the next request "
-                        "bumps again immediately",
+                        "window is NOT released here (a cancelled submission "
+                        "may still be running in its worker, so a release could "
+                        "double-submit): a CONTINUING process waits out the "
+                        "window, while a restarted one starts with an empty "
+                        "window and bumps on its first request",
                         len(pending))
                     for task in pending:
                         task.cancel()
@@ -10511,9 +10520,12 @@ async def _get_current_org_supabase(request: Request, token: str) -> dict:
         update_last_used,
     )
     try:
-        # #3498: the key resolution is 2-3 sequential PostgREST round-trips
-        # (api_keys + teams rung; the last_used_at PATCH is a SEPARATE, now
-        # detached write — see the #685/#10893 block below) and is SYNCHRONOUS
+        # #3498: the key resolution is 3+ sequential PostgREST round-trips
+        # (api_keys, the orgs/teams row — up to six rungs — the default-graph
+        # row, plus a lineage read per ancestor; ``monitoring``'s seam docstring
+        # counts up to 8). The last_used_at PATCH is a SEPARATE, now detached
+        # write, so it is NOT part of this count — see the #685/#10893 block
+        # below. The resolution is SYNCHRONOUS
         # by construction — off the loop, or one slow dependency call delays
         # every request in the process (including /health). The unit of
         # offload is the RESOLUTION, not each round-trip: one thread hop keeps
@@ -14016,7 +14028,7 @@ def _detach_telemetry(task: asyncio.Task, *, op: str = "telemetry",
     retrieved" at GC, with no ``op`` to attribute it to, and nothing retries.
 
     So the callback retrieves the result and, when the write did NOT land
-    (refused / raised / returned False / cancelled), releases the coalescing
+    (refused / raised / returned False), releases the coalescing
     window so the next request for that credential tries again
     (``auth.release_last_used``) instead of waiting out a window in which nothing
     was written.
