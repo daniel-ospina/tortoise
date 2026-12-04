@@ -295,10 +295,11 @@ version: 1
 # ⛔ THE HEAD-DELTA IS STATED WITH THE REVISION IT WAS READ AGAINST, because the two readings below
 # are both true and only their BASES tell them apart. Against `origin/main` `189d8831`, the tip this
 # resolution takes, BOTH directions are `[]`: no added registration and no added `durations` key,
-# because the data region below `fast_shards:` IS that tree's. Against `803cfd8f`, the base this
-# branch's last content commit was cut on, the forward difference is ONE member —
-# `tests/test_15144_filing_discipline.py`, `#15144`'s `sdk` registration, which `main` landed while
-# this PR sat — and the backward direction is `[]` there too. Neither reading is carried: each
+# because the data region below `fast_shards:` IS that tree's. Against `adab217981017`, the parent of
+# this branch's last content commit, the forward difference is TWO members —
+# `tests/test_14919_rest_ingest.py` (`#15164`) and `tests/test_15144_filing_discipline.py`
+# (`#15144`), both of which `main` landed while this PR sat — and the backward direction is `[]`
+# there too. Neither reading is carried: each
 # names its base, and neither is a blanket word about a ref that advances under it.
 # ⛔ THE `#15125` LANDING'S DELTA IS A HISTORY BOUND TO THE SHAS IT WAS MEASURED AT: over its own
 # base `5ab9f09aece` it gained THREE `core` registrations —
@@ -321,10 +322,10 @@ version: 1
 # `793.7 / 793.8` -> `793.9 / 794.0` -> `794.1 / 794.0` -> `794.8 / 794.7` -> `795.2 / 795.3`
 # chain is `#15198`'s
 # landing, then `#15214`'s, then `#15164`'s, then `#15144`'s — none of them this delta's. ⛔ THE DATA REGION BELOW
-# `fast_shards:` IS `main`'S, ROW FOR ROW: the ONE `core` registration
-# (`tests/test_15170_record_tenant_count.py`) with NO `durations` row is `main`'s since `#15198`
-# (measured: the `durations` delta is empty in both directions, so the row takes the header
-# default); nothing is
+# `fast_shards:` IS `main`'S: the ONE `core` registration
+# (`tests/test_15170_record_tenant_count.py`) arrived with `#15198` and it carries a `durations` row
+# at the flat `DEFAULT_FAST_WEIGHT` of `2.0`, added later by `#15163` (`4926b9f369f51`) — the row is on
+# BOTH sides, which is why the `durations` delta is empty rather than because no row exists; nothing is
 # retired, no existing weight is re-cut and no `main`
 # row's note is rewritten. The case count this row used to stale
 # (`test_e2e_wrangler_prewarm.py`, `grep -c '^def test_'` -> 52) was repaired on `main` by the
@@ -699,14 +700,14 @@ version: 1
 # found it false again, and a `#15125`-era branch found it false for a THIRD reason — that branch
 # registered a
 # `core` row `main` lacked, which is exactly why the blanket sentence above is corrected in place rather
-# than re-read as true. What IS true per key is narrower and is the durable form, MEASURED per
-# key at this head: EVERY surface list and EVERY weight map agrees with `main`'s —
-# `surfaces`, `durations`,
-# `durations_floors`, `tier1`, `slow_files`, `carve_out`, `uri_requiring`, `push_extra`,
-# `durations_captured_at`, `durations_held_equal` and `on_demand` each agree with `main`'s,
-# key for key and value for value. ⛔ An earlier cut of this sentence said `surfaces` was `main`'s
-# "row for row", which a `#15198`-era head's own registration falsified — the blanket word is the
-# defect every time, which is why the per-key reading is the form kept).
+# than re-read as true). ⛔ AND THE PER-KEY REPLACEMENT IT CARRIED IS DELETED TOO, for the same reason
+# one level in: "EVERY surface list and EVERY weight map agrees with `main`'s, key for key and value
+# for value" is the SAME blanket word with a longer subject, and it is ungraded — no arm parses it, so
+# it would rot on the next landing exactly as its predecessor did. The durable form is the SET
+# DIFFERENCE, stated once in the head-delta paragraph above, per direction and per key, and re-done on
+# the tree being merged into. ⛔ An earlier cut of this sentence said `surfaces` was `main`'s
+# "row for row", which a `#15198`-era head's own registration falsified — which is why no whole-map
+# equality is claimed here at all.
 # ⛔ NO POOL SIZE AND NO ROW COUNT IS STATED HERE as a claim about
 # this head, on purpose: written as figures they owe a re-measurement to whoever next moves one and
 # nothing grades them, which is exactly the rot this block's own doctrine names. ⛔ THE DELTA IS A
