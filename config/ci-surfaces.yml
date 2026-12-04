@@ -239,8 +239,8 @@ version: 1
 # from the single `core` registration that fold added (the pool is a SET, so a registration is one
 # member), with an EMPTY reverse difference.
 # ⛔ THAT IS A FACT ABOUT THAT FOLD, NOT ABOUT THIS TREE. `test_14924_nand_constraint.py` is in BOTH
-# pools here, and the delta at THIS head is stated ONCE — in the fold paragraph above (ONE added
-# `core` registration, reverse difference empty binding). A second statement of the same span is how this
+# pools here, and the delta at THIS head is stated ONCE — in the fold paragraph above (BOTH set
+# differences EMPTY, so the two trees hold the same pool). A second statement of the same span is how this
 # block came to assert one delta twice, in disagreement, with no arm grading either: the exact rot
 # class it polices, so it is not restated here.
 # ⛔ THE TWO SENTENCES THAT STOOD HERE WERE BOTH FALSE ON THIS TREE, and a re-review measured it
