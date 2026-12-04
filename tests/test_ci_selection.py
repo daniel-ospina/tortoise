@@ -13524,11 +13524,15 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "can then never fire, which is the no-op-gate class this test exists to close")
     # ⛔ DECLARED RESIDUAL — the ZERO half of this pair is still a no-op over the block it
     # grades, and #15242's review measured it rather than inheriting the note: the block ships
-    # `EMPTY IN BOTH DIRECTIONS` / `both return []` / `differ by NOTHING in either direction` /
-    # `there is NO registration this head has`, and NONE of those is read by
-    # `_ZERO_DELTA_CLAIM_RE` or `_ZERO_DELTA_MAPPED_CLAIM_RE`, so `_zero_delta_claim(<live
+    # `EMPTY IN BOTH DIRECTIONS` (five sites) and `BOTH directions are `[]``, and NEITHER is read
+    # by `_ZERO_DELTA_CLAIM_RE` or `_ZERO_DELTA_MAPPED_CLAIM_RE`, so `_zero_delta_claim(<live
     # block>)` is `None` and `_zero_delta_contradiction` returns `None` for every
     # self-contradiction spelled in the block's OWN vocabulary (five probed, all green).
+    # ⚠️ THE SPELLINGS ARE QUOTED FROM `grep -F` OVER `config/ci-surfaces.yml`, not remembered:
+    # an earlier cut of this note listed four and THREE of them (`both return []`, `differ by
+    # NOTHING in either direction`, `there is NO registration this head has`) occur nowhere in the
+    # file or in its history — invented exemplars beside a real measurement, which is the
+    # carried/unmeasured-prose class this PR spends its commits correcting.
     # The delta half is pinned above; the zero half is NOT, and pretending otherwise would be
     # the no-op gate this test is named for.
     # ⛔ IT IS NOT FIXED BY WIDENING THE REGEX HERE, and that is measured too: the block
