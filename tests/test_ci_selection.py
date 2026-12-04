@@ -13260,15 +13260,22 @@ def test_the_fast_shards_header_block_carries_no_half_deleted_parenthetical():
 _ZERO_DELTA_CLAIM_RE = re.compile(
     r"zero\s+differing"
     r"|compare\s+EQUAL\s+to\s+`main`'s"
-    # ⛔ THE BLOCK'S OTHER ZERO-DELTA SPELLINGS, which none of the two alternatives above reads
+    # ⛔ THE BLOCK'S OTHER ZERO-DELTA SPELLINGS, which neither alternative above reads
     # (measured 2026-12-04 at `c563a71ce1a6`: `_zero_delta_contradiction` returned `None` and BOTH
-    # matchers found NOTHING in the live header while it carried three of these — the no-op gate
-    # this arm exists to close, reopened by the rewrite that introduced the newer spellings).
+    # matchers found NOTHING in the live header while it carried these — the no-op gate this arm
+    # exists to close, reopened by the rewrite that introduced the newer spellings).
     # ⛔ SCOPED TO THE POOL ON PURPOSE: `durations` IS value-for-value `main`'s on this head, so a
     # TRUE sentence about it ("the key-set difference is empty in both directions", "`durations`
     # gains NO row here") must stay ACCEPTED. The blank subject is what made the blanket false
     # (measured: a subject-blind alternative refused both of those true sentences, which is the
     # class the accepted-list note at the bottom of this test condemns).
+    # ⛔ ONE SPELLING WAS DELIBERATELY NOT CARRIED OVER, and it is recorded here rather than
+    # dropped silently: `only two keys exist here that do not exist there` is a KEY-COUNT delta
+    # (`durations` differing by two rows), not a zero-delta claim about the pool — matching it here
+    # graded the wrong family, and it made a TRUE `durations` reading refuse beside a delta claim.
+    # The block no longer uses it (this lane adds no `durations` row), so dropping it neither
+    # widens nor narrows what the arm can read today; if a future block reintroduces a key-count
+    # claim beside a pool delta, that is a NEW arm, not this one (review cycle 5, P3).
     r"|(?:fast_pool|pool)[^.\n]{0,80}empty\s+in\s+both\s+directions"
     r"|(?:fast_pool|pool)[^.\n]{0,80}gains\s+NO\s+row", re.IGNORECASE)
 #: A claim that this tree's delta against `main` is NON-empty — the registration family the block's
