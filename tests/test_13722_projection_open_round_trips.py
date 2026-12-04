@@ -27,12 +27,17 @@ THE THREE THINGS THIS FILE PINS, each a way the fix could be defeated:
    FAIL the same detector, so the test measures the mechanism rather than a
    coincidence of the current string.
 3. **The open's round-trip count is bounded** against a real store — #13722's
-   own metric. One trivial read is 1 round trip; a steady-state open measured
-   11 on the docker lane, of which 6 are protocol commands (AUTH + the handshake)
-   and 5 are `GRAPH.QUERY` (enumerated below; a lane whose connection is already
-   authenticated sees the other 10). A change that makes the open cost more fails
-   here instead of after
-   a deploy.
+   own metric. One trivial read is 1 round trip. #13722 enumerated a COLD open
+   at 11 on the docker lane: 6 protocol commands (AUTH + the handshake) and 5
+   `GRAPH.QUERY`. ⛔ SINCE #10893 THE GRAPH CONNECTION IS PER-PROCESS, so the
+   6-command protocol prefix is paid ONCE, not per request: the WARM open a
+   hosted request pays is the 5 `GRAPH.QUERY` (measured below with this file's
+   own recorder; a per-request client still pays 10 on a no-password lane, 11
+   with AUTH). What this arm guarantees now is that the open stays
+   GRAPH-bounded and that an AGGREGATING statement is caught by the filter
+   below; the count bound of 12 reds on growth past it, not at 11->12, and the
+   "a fresh client per request" shape is pinned by
+   `test_10893_shared_graph_connection.py`.
 
 HOW DISCRIMINATING A REVERT IS (measured, so a later reader inherits the real
 number): reverting the probe to `count(n)` reddens **3 of these 8 arms** on a
@@ -423,14 +428,38 @@ def _live_uri():
 #:    10 GRAPH.QUERY  CALL db.idx.vector.createNodeIndex(…)
 #:    11 GRAPH.QUERY  CREATE VECTOR INDEX FOR (p:Point) …
 #:
-#: i.e. 6 protocol commands + 5 `GRAPH.QUERY` = 11 on the docker lane, where the
-#: URI carries a password and every `from_uri` builds a fresh client — so `AUTH`
-#: is on the wire, and the recorder counts it (the #13722 enumeration was taken
-#: on a lane whose connection was already authenticated, which is the other 10).
-#: A second open of the same graph costs the same 11 (measured, same enumeration).
-#: The bound is 12 so an engine that answers the vector procedure differently is
-#: not a red — that is ONE command of slack; a SECOND net-new graph-wide statement
-#: per open (11 → 13) still reds.
+#: i.e. 6 protocol commands + 5 `GRAPH.QUERY` = 11 on a COLD open of the docker
+#: lane, where the URI carries a password and `from_uri` built a fresh client — so
+#: `AUTH` was on the wire, and the recorder counts it (the #13722 enumeration was
+#: taken on a lane whose connection was already authenticated, which is the other
+#: 10).
+#:
+#: ⛔ #10893 SPLIT THAT ENUMERATION, and the split is measured on this head: the
+#: graph CONNECTION is now per-endpoint per PROCESS, so commands 1–6 are paid ONCE
+#: (on the connection's first use) instead of once per open. Measured with the
+#: same recorder on this lane:
+#:
+#:     cold open, fresh client   : 40 wire commands — a BRAND-NEW graph through
+#:                                 `from_uri` (index creation included); the 41
+#:                                 an earlier cut of this note quoted had one
+#:                                 `RETURN 1` folded in after it
+#:     warm open, shared pool    :  5 — all `GRAPH.QUERY`
+#:     per-request client (cap 0): 10 — 5 protocol + 5 `GRAPH.QUERY` on THIS
+#:                                 lane, which carries no password; add AUTH
+#:                                 (+1) on a password lane, which is the 11 the
+#:                                 #13722 enumeration above was taken at
+#:
+#: The WARM number is what a hosted request pays, and it is the five
+#: graph-bounded statements — the protocol prefix is gone from the per-request
+#: path, which is the point of #10893. The bound of 12 is therefore no longer the
+#: "ONE command of slack" this note used to claim: it now leaves seven, and it is
+#: deliberately NOT tightened, because tightening it would red an engine that
+#: answers the vector procedure differently (the reason it was 12) on the very
+#: shape that is now legitimate. What this arm still guarantees is the property
+#: it was written for and the one #10893 must not regress: the open stays
+#: GRAPH-BOUNDED (no unbounded fan-out per request) and the read stays ONE round
+#: trip. The "a fresh client per request" regression is pinned where it belongs,
+#: by `test_10893_shared_graph_connection.py::test_one_client_is_built_for_many_projections`.
 #:
 #: ⛔ WHAT THIS ENUMERATION DOES NOT MEAN — THE OPEN IS NOT O(1). Command 8 is
 #: still GRAPH-PROPORTIONAL: `_ARRAY_FTS_PROP_PROBE` (`projection/__init__.py`) is
@@ -462,14 +491,9 @@ def test_a_steady_state_open_is_bounded_and_a_read_is_one_round_trip(
     concurrent construction to the open — which is exactly what reddened `main`
     at 5aa5ea49506e.
     """
-    from tortoise.projection import FalkorProjection
-
-    # Warm the graph so the measured open takes the schema-current fast path —
-    # the shape every request after the first one takes in production.
-    warm = FalkorProjection.from_uri(_live_uri, graph_name=_GRAPH)
-    warm.g.query("RETURN 1")
-
     import redis.connection as rc
+
+    from tortoise.projection import FalkorProjection
 
     #: (command, argument, POOL OBJECT) — three elements because the open is
     #: attributed to its own pool; see `_sends_on_pool`.
@@ -499,6 +523,25 @@ def test_a_steady_state_open_is_bounded_and_a_read_is_one_round_trip(
     monkeypatch.setattr(rc.ConnectionPool, "make_connection", make_connection)
     monkeypatch.setattr(rc.Connection, "send_command", counting)
 
+    # ⛔ #10893: the shared CONNECTION must be built under the stamps too. An
+    # earlier test in this process may already have cached this endpoint's
+    # client, whose connections predate `make_connection` — `reset_...` drops it
+    # so the pool below is created inside the stamped window. (This is the seam
+    # #10893 added for exactly this: a test that needs a FRESH pool.)
+    from tortoise.projection import reset_shared_server_clients
+    reset_shared_server_clients()
+
+    # The WARM projection is built AFTER the two stamps, on purpose.
+    # The graph CONNECTION is now per-endpoint per process, so the measured
+    # projection reuses the warm one's pool — and `make_connection` only stamps
+    # connections it creates. Warming first left every connection of the shared
+    # pool unstamped, so the attribution below found no command on its own pool
+    # and this arm could not measure the open it names. The warm step still runs
+    # first in LOGICAL order (the measured open is steady-state); it just runs
+    # inside the stamped window, and `before_open` is taken after it.
+    warm = FalkorProjection.from_uri(_live_uri, graph_name=_GRAPH)
+    warm.g.query("RETURN 1")
+
     before_open = len(sent)
     proj = FalkorProjection.from_uri(_live_uri, graph_name=_GRAPH)
     # The pool the open itself issued through. Read off the projection's OWN
@@ -523,9 +566,10 @@ def test_a_steady_state_open_is_bounded_and_a_read_is_one_round_trip(
         f"{[s[0] for s in read_sends]!r}")
     assert len(open_sends) <= _OPEN_ROUND_TRIPS_MAX, (
         f"a projection open issued {len(open_sends)} wire commands (bound "
-        f"{_OPEN_ROUND_TRIPS_MAX}): {[s[0] for s in open_sends]!r}. Every "
-        "hosted request pays this — URI mode builds a fresh SDK per request — "
-        "so growth here is a per-request latency multiplier (#13722).")
+        f"{_OPEN_ROUND_TRIPS_MAX}): {[s[0] for s in open_sends]!r}. Since "
+        "#10893 the per-request path shares the connection, so what is measured "
+        "here is the GRAPH-bounded work each request still pays — growth is a "
+        "per-request latency multiplier (#13722).")
 
     offending = _aggregating_graph_sends([(n, c) for (n, c, _p) in open_sends])
     assert offending == [], (

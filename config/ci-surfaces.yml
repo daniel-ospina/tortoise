@@ -163,6 +163,13 @@ version: 1
 # `ceil(794.7/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
 # (1620 / 794.7 = 2.0385) on every one of the twelve shards, so the two agree by construction
+# `manifest-integrity` drift the registration repairs), and beside THIS head's own
+# `tests/test_10893_shared_graph_connection.py` (`core`, #15214 — the shared-connection lane's
+# pin; it holds NO `durations` entry, so it takes the header default) — the verb
+# packs ten shards at 794.1 s (a, b, c, d, f, g, h, j, k, l) and two shards at 794.0 s (e, i), so
+# `ceil(794.1/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
+# (1620 / 794.1 = 2.0400) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
@@ -295,6 +302,13 @@ version: 1
 # `durations` row on either side (measured: the `durations` delta is ONE key — this lane's
 # `tests/test_15147_participation_predicate.py` at `9.0` — so the `#15170` file takes the header
 # default on both sides); nothing is
+# they read `ten at 794.1 / two at 794.0` here against `origin/main`'s `ten at 793.9 / two at
+# 794.0` — this head's ONE added `core` row re-packs the greedy bins, moving the two light shards
+# from `(f, l)` to `(e, i)` (the head-delta paragraph below states the delta once).
+# ⛔ THE DATA REGION BELOW `fast_shards:` IS `main`'S EXCEPT for this head's OWN row: ONE `core`
+# registration (`tests/test_10893_shared_graph_connection.py`) added, and NO `durations` row
+# on either side (measured: the `durations` delta is empty in both directions, so the
+# file takes the header default); nothing is
 # retired, no existing weight is re-cut and no `main`
 # row's note is rewritten. The case count this row used to stale
 # (`test_e2e_wrangler_prewarm.py`, `grep -c '^def test_'` -> 52) was repaired on `main` by the
@@ -599,6 +613,9 @@ version: 1
 # `792.5 / 792.6` at `1cae28f4b511`, `792.7 / 792.8` at `e525e5995d`, and `793.9 / 794.0` on
 # `origin/main` at THIS head; this head itself emits `794.7 (eight shards) / 794.6 (four)` — the two
 # are NOT equal at this delta, which is why BOTH figures are written (stated once, above). ⛔ NONE OF THOSE IS
+# `792.5 / 792.6` at `1cae28f4b511`, `792.7 / 792.8` at `e525e5995d`, `793.9 / 794.0` on
+# `origin/main`, and `794.1 / 794.0` here — this head's ONE added `core` row re-packs the bins,
+# which is why TWO figures are written for the pair (stated once, above). ⛔ NONE OF THOSE IS
 # "the last move": each landing that adds a `core` registration raises the pool's total weight and
 # the greedy packer re-packs the bins again, so no successor figure is promised here. ⛔ An earlier
 # cut of this clause spelled `#13989`'s step as `792.5 / 792.6` -> `792.8 / 792.7`, which is not
@@ -613,19 +630,18 @@ version: 1
 # `_carry_row_claims` is blind to the row's own weight, so a seconds figure beside it would be
 # GRADED-OR-ABSENT's failing half on that arm — stated, and read by nothing — and what `#15125`'s
 # landing changed is `surfaces`, by those three `core` registrations only (this head's
-# `surfaces` are `main`'s EXACTLY, measured: the per-surface comparison against `origin/main` is
-# EQUAL on all eight surfaces, `test_15170_record_tenant_count.py` included, which is why no row is
-# added here) — and `main`'s `#14858` triple
+# `surfaces` are `main`'s PLUS one row, measured: the only per-surface difference against
+# `origin/main` is `core` -> `test_10893_shared_graph_connection.py`) — and `main`'s `#14858` triple
 # is on BOTH sides, so it is not this delta. So the blanket word is the defect, and the per-key
 # reading is the durable form, because it is what settles which of the two a given head is — re-done
 # per head with a per-key parse of the two manifests, never remembered (#14587 review cycle 10, P2:
 # that cycle found the blanket word TRUE because the row registering it had landed; #14855's branch
 # found it false again, and the PRE-FOLD head of THIS lane found it false for a THIRD reason — that
-# head registered a `core` row `main` lacked. ⛔ THIS head finds the blanket word TRUE, and that is
-# why the reading is kept per key rather than as the word: the ONE row this lane queued
-# (`test_15170_record_tenant_count.py`) is `main`'s own `#15198` landing, so `surfaces` compares
-# EQUAL on every one of the eight. What IS durable is the FORM — MEASURED per
-# key at this head: `surfaces`, `durations`,
+# head registered a `core` row `main` lacked. ⛔ THIS head ALSO finds the blanket word FALSE, for
+# that same reason: this lane registers
+# `tests/test_10893_shared_graph_connection.py` on `core`, which `main` does not carry, so
+# `surfaces` is NOT `main`'s row for row. What IS durable is the FORM — MEASURED per
+# key at this head: `surfaces` differs by exactly ONE `core` row, while `durations`,
 # `durations_floors`, `tier1`, `slow_files`, `carve_out`, `uri_requiring`, `push_extra`,
 # `durations_captured_at`, `durations_held_equal` and `on_demand` each compare EQUAL to `main`'s,
 # key for key and value for value. ⛔ An earlier cut of this sentence said `surfaces` was `main`'s
@@ -3734,6 +3750,7 @@ surfaces:
   # it guards span `tortoise/` — a battery-only or sdk-only change must run it.
   - test_vector_write_seam_4520.py
   core:
+  - test_10893_shared_graph_connection.py
   - test_13192_consent_bookkeeping.py
   - test_13094_graphevent_record_home.py
   - test_13989_projection_eviction.py
