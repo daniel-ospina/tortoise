@@ -198,14 +198,24 @@ insurance, the post-freeze one is the artifact the retirement rests on.
 #   the backup sweep is the product path:
 #     run_backup_sweep(db=…, registry=…, storage=…, config=…, org_ids=[ORG])
 # verify: the R2 key exists AND its manifest lists the graph's namespace
-#         backups/{ORG}/{GID}/… and the manifest's graph_name == the namespace
+#         backups/{ORG}/{GID}/… for a custom row, or backups/{ORG}/default/… for the
+#         synthesized default entry (whose namespace is organizations.graph_name —
+#         team_{ORG} BEFORE step 2, org_{ORG} after), and manifest.graph_name == it.
 #         ⛔ Step 5 DELETES this prefix — copy the verified dump out of the
 #            product's backup pool first (Step 5 carries the requirement).
 #
 # ⛔ AND `org_{ORG}` BY NAME, SEPARATELY: §1.1 — the sweep enumerates
 #    organizations.graph_name (= team_{ORG}) plus the active `graphs` rows, so the
 #    86 MB namespace the tenant actually writes to is NOT in its list until step 2 lands.
-#    A dump that follows the sweep alone backs up 36 MB of residue and none of the data.
+#    ⛔ And the sweep CANNOT take it even by asking: `run_backup_sweep` has no target
+#       argument (backup_sweep.py:3014-3024) and its list is `_sweep_graph_list` +
+#       `graph_metadata` (:1666-1691), so a namespace with NO row has no entry at all.
+#       The by-name copy is `hosted_backup.dump_graph(g, graph_name="org_{ORG}")`
+#       (hosted_backup.py:549), which returns a dict YOU must store — record the key you
+#       chose, and note it cannot live under backups/{ORG}/{GID}/ because there is no GID.
+#    So: sweep for the rows it can see, PLUS that by-name dump for the namespace the
+#    tenant actually writes to. A dump that follows the sweep alone backs up 36 MB of
+#    residue and none of the data.
 ```
 
 **Gate:** `#15170` measured the record **written but store-wide lossy** (197 `durability.lost`
@@ -248,8 +258,12 @@ pre-freeze copy, is the artifact Step 0's gate names and the one the tombstone r
 
 Make the org's default pointer — and the row that ends up `kind='default'` — name
 `org_{ORG}`, the string `_data_graph_name` already opens, so **no DATA-PLANE read or write
-path changes behaviour**; the change is that the meter and the sweep stop naming
-`team_{ORG}` and start naming the graph the data is actually in (§1.1). ⛔ The ACL is the
+path changes behaviour**; the change is that the **default entry** of the meter and of the
+sweep stop naming `team_{ORG}` and start naming the graph the data is actually in (§1.1).
+⛔ The DEMOTED row keeps `team_{ORG}` **in the custom-row list**, so both still dump and
+count it — that is intended, and §5.4 is where it is retired, not a leftover to tidy. The demoted
+row is also a LIVE `kind='custom'` row, so the org's custom-graph count moves by one
+(`graph_count` counts custom-active only) — quota-visible, not a data change. ⛔ The ACL is the
 fourth leg and it does **not** follow yet — see the verify below. ⛔ **And the RECORD tenant
 does change with the row**: a promotion moves `default_graph_id` to the promoted row's id,
 so an org-wide credential's record writes start filing under the NEW graph while every
@@ -280,9 +294,10 @@ and moves both the `kind='default'` row and `organizations.graph_name` in one tr
 **Do this before any sweep's output is trusted as the gate** — until it lands, `run_backup_sweep`
 backs up the residue and misses the data, and the storage meter under-reports the tenant.
 
-**Verify — three legs today, and the fourth named as a residual:** `backup_sweep._sweep_graph_list(cp, ORG)`,
-`graph_metadata(cp, ORG)`'s default row and `hosted_api._data_graph_name(org)` must all name
-`org_{ORG}`. ⛔ **The ACL leg cannot pass at this head**, and a 3-of-4 must not be read as
+**Verify — three legs today, and the fourth named as a residual:** `backup_sweep._sweep_graph_list(cp, ORG)`'s
+**default entry**, `graph_metadata(cp, ORG)`'s default row and `hosted_api._data_graph_name(org)` must
+all name `org_{ORG}`. ⛔ The list ALSO carries the demoted `team_{ORG}` as a custom row —
+that is correct, not a failed verify. ⛔ **The ACL leg cannot pass at this head**, and a 3-of-4 must not be read as
 agreement: `acl_graph_users._graph_namespace(org_id, graph_id)` (`acl_graph_users.py:231`)
 takes no declared-namespace argument and always answers `org_{org}_{gid}`, so
 `_reconcile_acl_users_sync` mints an ACL user over a namespace that holds no data. The seam
