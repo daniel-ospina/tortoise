@@ -248,11 +248,13 @@ def build_report(*, org_filter: str | None = None, proj=None, cp=None) -> dict:
 
     from tortoise.backup_sweep import enumerate_orgs
 
-    orgs = [str(o) for o in enumerate_orgs(cp)]
+    all_orgs = [str(o) for o in enumerate_orgs(cp)]
     if org_filter:
-        orgs = [o for o in orgs if o == org_filter]
+        orgs = [o for o in all_orgs if o == org_filter]
         if not orgs:
             raise RuntimeError(f"org {org_filter!r} is not in the org census")
+    else:
+        orgs = all_orgs
 
     names = _list_graphs(proj)
     if not names:
@@ -263,16 +265,24 @@ def build_report(*, org_filter: str | None = None, proj=None, cp=None) -> dict:
             "store (a per-graph tenant key is refused this command); nothing was "
             "classified")
 
-    sweep_index, failed = _sweep_index(orgs, source=cp)
-    if orgs and len(failed) == len(orgs):
+    # ⛔ THE SWEEP INDEX IS BUILT OVER EVERY ORG, even when ONE org is reported.
+    # `classify` reads "an org OWNS this name" from the INSTANCE-WIDE ownership
+    # index (`_namespace_owners`), so narrowing the ORG LIST before enumerating
+    # sweep lists consulted only the filtered tenant's — and then every OTHER
+    # tenant's swept graph matched "an org's row claims this name, the sweep omits
+    # it" and was reported as `blind-spot` when the sweep was never asked. A false
+    # blind spot is the bucket a human is meant to ACT on (#15141 review, P2), so
+    # the filter narrows the ROWS below, never the inputs to the classification.
+    sweep_index, failed = _sweep_index(all_orgs, source=cp)
+    if all_orgs and len(failed) == len(all_orgs):
         # The docstring's own contract: if not one org's sweep list could be
         # produced, every graph would land in SWEEP_UNREADABLE and `main` would
         # still exit 0. A run that measured NOTHING is a tool failure.
         raise RuntimeError(
             f"every org's sweep list was unreadable ({len(failed)} of "
-            f"{len(orgs)}) — nothing could be classified")
+            f"{len(all_orgs)}) — nothing could be classified")
     owners = _namespace_owners(cp)
-    for org_id in orgs:
+    for org_id in all_orgs:
         for spelling in _own_spellings_for(org_id):
             owners.setdefault(spelling, {"org": org_id, "gid": None})
 
@@ -280,6 +290,8 @@ def build_report(*, org_filter: str | None = None, proj=None, cp=None) -> dict:
     for name in names:
         verdict = classify(name, sweep_index=sweep_index,
                           namespace_index=owners, failed_orgs=failed)
+        if org_filter and org_filter not in verdict["orgs"]:
+            continue
         rows.append({
             "graph": name,
             **verdict,
@@ -294,6 +306,8 @@ def build_report(*, org_filter: str | None = None, proj=None, cp=None) -> dict:
     counts = {b: sum(1 for r in rows if r["bucket"] == b) for b in BUCKETS}
     return {
         "orgs_censused": len(orgs),
+        "org_filter": org_filter,
+        "graphs_on_instance": len(names),
         "orgs_sweep_unreadable": failed,
         "graphs_total": len(rows),
         "instance_used_memory": _used_memory(proj),
@@ -311,7 +325,15 @@ def _own_spellings_for(org_id: str) -> tuple[str, ...]:
 
 def _print_markdown(report: dict) -> None:
     c = report["counts"]
-    print(f"# Graph topology census — {report['graphs_total']} graphs on the instance\n")
+    if report.get("org_filter"):
+        # A filtered run must not read as "N graphs on the instance": the rows are
+        # this tenant's, while `graphs_on_instance` is what the store answered.
+        print(f"# Graph topology census — {report['graphs_total']} graphs for org "
+              f"`{report['org_filter']}` (of "
+              f"{report.get('graphs_on_instance', report['graphs_total'])} on the "
+              f"instance)\n")
+    else:
+        print(f"# Graph topology census — {report['graphs_total']} graphs on the instance\n")
     print(f"- orgs censused: **{report['orgs_censused']}**")
     if report["orgs_sweep_unreadable"]:
         print(f"- ⚠️ sweep list UNREADABLE for: {', '.join(report['orgs_sweep_unreadable'])}")

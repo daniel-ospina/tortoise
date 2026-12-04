@@ -454,6 +454,52 @@ def test_a_census_that_measured_no_sweep_list_at_all_is_a_tool_failure(monkeypat
     assert "nothing could be classified" in str(excinfo.value)
 
 
+def test_the_org_filter_reports_one_tenant_without_inventing_a_blind_spot(monkeypatch):
+    """`--org A` must not grade B's SWEPT graph as a blind spot (#15141 review, P2).
+
+    `classify` reads "an org OWNS this name" from the INSTANCE-WIDE ownership
+    index, so narrowing the ORG LIST before the sweep enumeration consulted only
+    the filtered tenant's sweep list — and then every OTHER tenant's swept graph
+    matched "an org's row/spelling claims this name, the sweep omits it" and was
+    reported as `BLIND_SPOT` when the sweep was never asked. That bucket is what a
+    human is meant to ACT on, and the runbook's retirement order is stated as
+    forced by the blind spots, so a false one is a durability action aimed at
+    another tenant's graph. The filter narrows the ROWS, never the inputs.
+    """
+    from tools import graph_topology_census as census
+
+    other = "org_bbbbbbbbbbbbbbbbbbbbbbbb"
+    monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled",
+                        lambda: True, raising=False)
+    monkeypatch.setattr("tortoise.backup_sweep.enumerate_orgs",
+                        lambda source: [ORG, other])
+    monkeypatch.setattr(census, "_list_graphs",
+                        lambda proj: [f"org_{ORG}", f"org_{other}"])
+    # `_namespace_index` yields the ORG ROW under `org` (`_namespace_owners` reads
+    # `org.get("id")`), so the fake mirrors that shape rather than a bare id.
+    monkeypatch.setattr(census, "_namespace_index", lambda cp: {
+        f"org_{ORG}": {"org": {"id": ORG}, "gid": None},
+        f"org_{other}": {"org": {"id": other}, "gid": None},
+    })
+    monkeypatch.setattr(census, "_node_count", lambda proj, name: 1)
+    monkeypatch.setattr(census, "_used_memory", lambda proj: 0)
+    monkeypatch.setattr("tortoise.backup_sweep._sweep_graph_list",
+                        lambda source, org_id: [{"graph_id": f"{org_id}-g",
+                                                 "kind": "default",
+                                                 "namespace": f"org_{org_id}",
+                                                 "graph_name": f"org_{org_id}"}])
+
+    report = census.build_report(org_filter=ORG, cp=object(), proj=object())
+
+    assert report["orgs_censused"] == 1
+    assert report["org_filter"] == ORG
+    # every graph the store answered is still ACCOUNTED for in the header figure …
+    assert report["graphs_on_instance"] == 2
+    # … while the rows are this tenant's only, and B's swept graph is NOT a blind spot
+    assert {r["graph"]: r["bucket"] for r in report["rows"]} == {
+        f"org_{ORG}": census.SWEPT}
+
+
 def test_a_restore_of_a_row_defect_does_not_blame_a_deletion(monkeypatch):
     """An `_invalid` row is a ROW DEFECT; "deleted or unknown" sends the operator
     looking for a tombstone that does not exist (#15138 review F4)."""

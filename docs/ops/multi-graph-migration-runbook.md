@@ -630,7 +630,7 @@ Two consequences the table above makes visible:
 - **`team_3326…` exists on disk with NO control-plane row** — it is in the
   discovery list and absent from the reachable-graph set.
 
-### 7.2 Two blind spots this exposes (both category A)
+### 7.2 The two blind spots this exposed — one CLOSED here, one category A and open
 
 1. **An unrowed namespace is unmetered and unbacked-up.** The sweep and the
    storage meter enumerate control-plane rows (`graph_metadata`: the default from
@@ -639,13 +639,24 @@ Two consequences the table above makes visible:
    billed. Live instance: `team_3326…`. **This is a backup of nothing, in the
    direction the issue did not expect** — not a wrong name in the sweep, but a
    real graph outside it.
-2. **The ACL derives a name the writer reads.** `acl_graph_users._graph_namespace`
-   computes `org_{org_id}_{graph_id}`; the write path opens
-   `graphs.namespace` verbatim. They agree on every row this repo mints, and
-   disagree on a pre-#3543 `team_{org_id}_{gid}` row — which `_moved_default_namespace`
-   states is *still stored for older graphs*. On such a row the tenant's ACL
-   user is confined to a graph that holds nothing while the graph holding the data
-   is unguarded by that pattern.
+2. **The ACL derived a name the writer reads — ⛔ CLOSED by this PR, and the
+   residual is stated rather than declared away.** `acl_graph_users._graph_namespace`
+   used to compute `org_{org_id}_{graph_id}` while the write path opens
+   `graphs.namespace` verbatim. They agreed on every row this repo mints, and
+   disagreed on a stored pre-#3543 `team_{org_id}_{gid}` row — which
+   `moved_default_namespace` states is *still live for older graphs*. On such a
+   row the tenant's ACL user was confined to a graph that holds nothing while the
+   graph holding the data was ungoverned by that pattern. The ACL now resolves
+   through `graph_identity.namespace_for` and takes the ROW's own declared
+   namespace (`_graph_namespace(..., declared=…)`), which is the value the writer
+   opens: the provisioning mint and the reconcile both pass it
+   (`hosted_api._declared_graph_namespace`, `_reconcile_acl_users_sync`), and
+   `tests/test_15138_graph_topology.py` pins the legacy row end to end. ⛔ **What
+   remains, named:** a caller that cannot produce a declared row (a disabled or
+   unreadable control plane) falls back to the derivation — the pre-#15138
+   behaviour, never worse — and §7.5's other seams still READ their own sources
+   rather than calling the one resolver. This item was written in the present
+   tense before the fix landed and would otherwise assert a defect this PR closes.
 
 ⚠️ **The pointer guard amplifies, so the remedy is urgent.** An id-shaped
 `organizations.graph_name` now raises from `org_graph_name`, which fails that
