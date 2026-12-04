@@ -123,7 +123,9 @@ version: 1
 # tree: `test_10893_…` sits in the pool at BOTH revisions, so it is `main`'s and nothing this head
 # can measure attributes it to this change. ⛔ The row `#15135` landed on `main` — the `#13989`
 # arming measurement's pins — is not this lane's either, and it is on both sides of this fold; THIS
-# lane's manifest contribution is the ONE `durations` row the fold paragraph below names.
+# head's manifest contribution is stated ONCE, in the head-delta paragraph below: ONE added `core`
+# registration, and nothing in `durations` — the two rows an earlier cut credited here belong to
+# `main` (`#15125` registered them before this head was cut).
 # This sentence is re-scoped rather than left as it stood, so the block keeps its record of what
 # `main` claimed and why it does not describe this head. ⛔ `main`'s rows include `#8694`'s
 # `tests/test_key_revocation_cascade_8694.py` on `api`/`core`/`sdk` (three registrations, ONE pool
@@ -576,6 +578,14 @@ version: 1
 # it from `792.4 / 792.5` to `792.5 / 792.6`, and `#15125`'s landing took it from
 # `791.9 / 792.0` to `792.4 / 792.5`; each time the `core` registrations that landing added raised
 # the pool's total weight, the greedy packer re-packed the bins, and the worst shard stayed at 27 m.
+# ⛔ THE EMISSION'S HISTORY BEFORE THIS HEAD, re-measured per tree rather than carried: `#15125`'s
+# landing (`e297d88745`) packed `792.4 / 792.5`, `#10893`'s (`1cae28f4b511`) `792.5 / 792.6`, and
+# `#13989`'s (`e525e5995d`, `#15135`) `792.7 / 792.8`; `origin/main` sits at `793.7 / 793.8` and
+# THIS head at `793.9 / 794.0` (stated once, above). ⛔ NONE OF THOSE IS "the last move", and an
+# earlier cut of this clause claiming `#13989`'s landing WAS the last one was already false: each
+# landing that adds a `core` registration raises the pool's total weight and the greedy packer
+# re-packs the bins again, so a successor figure is never promised here. The worst shard stayed at
+# 27 m across all of them, which is why the watchdog moved for none.
 # ⛔ At THIS head the emission moves ONCE from `main`'s — this head's ONE added `core` row takes
 # the split from `793.7 / 793.8` to `793.9 / 794.0` — and the re-derived sentence above states it.
 # ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
@@ -3750,6 +3760,11 @@ surfaces:
   # carries `merge=union` (#5373), and `duplicate_entries` documents the measured rule that the SAME
   # row at two DIFFERENT positions survives as TWO rows — so matching the anchor is what makes a fold
   # DEDUPE instead of redding `manifest-integrity` on whoever lands second.
+  # ⛔ IDENTICAL SPELLINGS ONLY, and this is MEASURED with git's own union merge: bare ↔ bare at one
+  # anchor collapses to ONE row, while bare ↔ `- test_15170_record_tenant_count.py  # <note>` yields
+  # TWO and `duplicate_entries` reds `core: test_15170_record_tenant_count.py`. #15208 is the one
+  # sibling that spells the row WITH an inline comment plus continuation lines, so IT must drop that
+  # comment (or be folded in by hand) — matching the anchor alone does not rescue that pair.
   # #15170: the tenant-count artifact and the guard on it — the scoped count is
   # scoped by `record_projection.scope_connection` (the one declaration), the
   # raw read is kept so `raw 0 / scoped N` stays visible, and an empty record
