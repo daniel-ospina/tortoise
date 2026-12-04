@@ -17211,26 +17211,20 @@ durations:
   # sentence claims.
   test_14904_pi_loader_path.py: 2.0
   test_recall_neighborhood.py: 1.6
-  # ⛔ THESE TWO ROWS ARE `main`'s AT THIS HEAD. The sentences below are the HISTORY of how they
-  # arrived, re-cut because an earlier spelling stated their absence in the PRESENT tense — it said
-  # `main` carries NO `durations` row for either, which at this head's base is false ("two
-  # statements of one span in the same block disagreeing" is the rot class this block polices). At
-  # `13f112fd6b` `main` added the `surfaces.core` entries for `#15097`/`#11927` (its own fold says so
-  # at the block's head) while carrying NO `durations` row for either, so at THAT base both files
-  # were packed at the implicit header default and `#15120` contributed the rows below. At THIS
-  # head's base that fold has caught up — `origin/main` carries BOTH rows, at the same flat
-  # `DEFAULT_FAST_WEIGHT` as here. The map's own doctrine — "a default is not a reading" — is why
-  # the row must EXIST, and `--integrity` stays green over an absent one, so the row is the only
-  # record of the weight. Both take the flat `DEFAULT_FAST_WEIGHT` and NOT a local reading
-  # (`#3400`/`#4348`: a file the refresher's push-to-main window has never sampled cannot carry a
+  # ⛔ THESE TWO ROWS ARE WHAT #15120 STILL CONTRIBUTES AFTER `origin/main` (`13f112fd6b`) REGISTERED
+  # both files itself: `main` added the `surfaces.core` entries for `#15097`/`#11927` (its own fold
+  # says so at the block's head), but it carries NO `durations` row for either, so both files were
+  # being packed at the implicit header default. The map's own doctrine — "a default is not a
+  # reading" — is why the row must EXIST, and `--integrity` stays green over an absent one, so this
+  # row is the only record of the weight. Both take the flat `DEFAULT_FAST_WEIGHT` and NOT a local
+  # reading (#3400/#4348: a file the refresher's push-to-main window has never sampled cannot carry a
   # junit reading, and this map forbids a local number as a SHARD-LAYOUT input);
   # `tools/ci_timing.py --refresh-durations` replaces them from the first push-to-main junit sweep
-  # that includes either file. ⚠️ Their WEIGHTS are identical to the implicit default, so these rows
-  # move NO shard. ⛔ THIS CORRECTION IS SCOPED TO THE `durations`-ROW CLAIM ABOVE. The lane-delta
-  # figures elsewhere in this block (the `fast_pool` difference, the `+0.2 s` bin move and the
-  # emission it moves) narrate `#15198`'s fold and were taken before that landing was on `main`;
-  # they are that fold's record, NOT a reading of this head, and this note neither restates nor
-  # re-derives them — a second statement of that span is the splice this block polices.
+  # that includes either file. ⚠️ Their WEIGHTS are identical to the implicit default, so adding
+  # these rows moves NO shard: at this head `origin/main` emits six at 793.7 s / six at 793.8 s and
+  # THIS tree ten at 793.9 s / two at 794.0 s — the +0.2 s move is #15198's ONE added `core`
+  # registration (`test_15170_record_tenant_count.py`) being packed, not these rows. Measured with
+  # `--emit-push-matrix`, not assumed.
   test_15097_one_walk.py: 2.0  # ⚠️ NOT wholly hermetic, and the weight must not be read as if it were:
   # every case takes the `sdk` fixture, which opens a REAL EMBEDDED FalkorDB
   # (`TortoiseSDK(str(tmp_path / "one_walk.db"))`, one redislite `redis-server` spawn per case) and
