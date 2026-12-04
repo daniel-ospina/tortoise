@@ -118,14 +118,19 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # line at `:29517` with 13 (the narrowed `undeclared_relation` exemption). So every address
     # in `(14258 … 29516]` rotates `+32` and every address ABOVE `29516` rotates `+28+12+4 = +44`
     # (this PR's `+28`/`+40` PLUS the `+4` that `main`'s own comment insert at `sdk.py:1230` added
-    # before this branch merged it).
+    # before this branch merged it; `main` also added `+2` at `:39035`, so an address ABOVE that
+    # moves `+46` — no row here lives there, but the next re-derivation will need it).
     # ⛔ THE TWO BANDS ARE THE POINT: a single flat shift would have left every row in the upper
-    # band 12 lines short, and `SUBSTRATE-REBUILD-MAP.md`'s seven rows all live there. ⛔ AND THE
-    # UPPER-BAND ROWS BELOW MOVED `+57`, NOT `+44` — the extra `13` is INHERITED, not this PR's:
-    # `main`'s rows in that band were ALREADY 13 short (measured: `git show origin/main:tortoise/sdk.py
-    # | sed -n 38277p` is the `:Document` line, 13 lines below the `:38264` `main` pinned;
-    # likewise `:37795` -> `:37808`, `:38263` -> `:38276`). So `+13` (stale on `main`) `+44` (this
-    # merge's shift) is the `+57` each of them moved. Re-derived
+    # band 12 lines short, and `SUBSTRATE-REBUILD-MAP.md`'s seven rows all live there. ⛔ AND EVERY
+    # UPPER-BAND ROW BELOW MOVED EXACTLY `+44` — measured, not inferred: `38277`→`38321`,
+    # `38319`→`38363`, `37777`→`37821`, `37808`→`37852`, `38257`→`38301`, `38276`→`38320`,
+    # `38297`→`38341`. ⛔ AN EARLIER CUT OF THIS NOTE SAID `+57` AND BLAMED `13` LINES OF INHERITED
+    # STALENESS; that was TRUE OF AN EARLIER BASE (where `main` pinned `:38264` while its tree
+    # carried `:38277`, `#15081`'s re-derivation) and is FALSE HERE, because `main` has since
+    # RE-DERIVED those rows: at this base `origin/main` pins `:38277`, which is `4` short of
+    # `main`'s own tree (`git show origin/main:tortoise/sdk.py | sed -n 38281p` is the `:Document`
+    # line, `38277` is `Args:`), i.e. exactly main's own `+4`. So the movement is this merge's
+    # `+44`, and the residue to inherit is `4`, not `13`. Re-derived
     # by CONTENT at this head — each pinned fragment was grepped in `tortoise/sdk.py` and the pin
     # re-anchored on the line that carries it; the offsets above are the EXPLANATION, not the
     # method. The documents and this table moved TOGETHER, as every rotation here has.
