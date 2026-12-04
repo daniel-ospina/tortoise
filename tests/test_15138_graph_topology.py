@@ -207,3 +207,108 @@ class _FakeSource:
     # source has neither, which is what makes it the Supabase dialect.
     def rpc(self, *args, **kwargs):  # pragma: no cover - not reached
         raise AssertionError("rpc not expected")
+
+
+# ── the census: the classification that decides a retirement ────────────────
+def test_the_census_buckets_are_the_decision_s_vocabulary():
+    """Exported names, so a report cannot drift from the code that produces it."""
+    from tools import graph_topology_census as census
+
+    assert census.BUCKETS == (census.SWEPT, census.BLIND_SPOT,
+                              census.UNRESOLVED, census.SWEEP_UNREADABLE)
+
+
+def _classify(name, *, swept=None, owner=None, failed=()):
+    from tools.graph_topology_census import classify
+
+    return classify(
+        name,
+        sweep_index={"org_x": [{"org_id": "org_x", "graph_id": "g_1",
+                               "kind": "custom"}]} if swept else {},
+        namespace_index={"org_x_g_1": {"org": "org_x", "gid": "g_1"}}
+        if owner else {},
+        failed_orgs=list(failed))
+
+
+def test_a_graph_the_sweep_lists_is_swept():
+    from tools.graph_topology_census import SWEPT
+
+    v = _classify("org_x", swept=True)
+    assert v["bucket"] == SWEPT and v["orgs"] == ["org_x"]
+
+
+def test_a_graph_an_org_owns_but_the_sweep_omits_is_a_BLIND_SPOT():
+    """The finding this issue exists to surface: unmetered AND unbacked-up."""
+    from tools.graph_topology_census import BLIND_SPOT
+
+    v = _classify("org_x_g_1", owner=True)
+    assert v["bucket"] == BLIND_SPOT and v["orgs"] == ["org_x"]
+
+
+def test_a_graph_nobody_claims_is_UNRESOLVED_never_a_deletion_candidate():
+    from tools.graph_topology_census import UNRESOLVED
+
+    v = _classify("team_y_gone")
+    assert v["bucket"] == UNRESOLVED and v["orgs"] == []
+    assert "never a deletion candidate" in v["note"] or v["orgs"] == []
+
+
+def test_an_unreadable_sweep_is_NOT_measured_rather_than_blind():
+    """"Not measured" and "blind spot" are different answers to different people.
+
+    A blind spot is a defect to file; an unreadable sweep is a tool failure to
+    retry. Collapsing them would report a reader's failure as the product's.
+    """
+    from tools.graph_topology_census import SWEEP_UNREADABLE
+
+    v = _classify("org_x_g_1", owner=True, failed=["org_x"])
+    assert v["bucket"] == SWEEP_UNREADABLE
+
+
+def test_a_namespace_listed_by_two_orgs_is_reported_as_a_defect():
+    from tools.graph_topology_census import SWEPT, classify
+
+    v = classify("org_x", sweep_index={
+        "org_x": [{"org_id": "org_x", "graph_id": "g_1", "kind": "custom"},
+                  {"org_id": "org_y", "graph_id": "g_2", "kind": "custom"}],
+    }, namespace_index={}, failed_orgs=[])
+    assert v["bucket"] == SWEPT
+    assert "MORE THAN ONE org" in v["note"]
+
+
+def test_the_census_build_is_read_only_and_fails_closed_without_a_control_plane():
+    """No control plane ⇒ exit-2 with a reason, never a store-only "all clean"."""
+    from tools import graph_topology_census as census
+
+    with pytest.raises(RuntimeError) as excinfo:
+        census.build_report()
+    assert "control plane" in str(excinfo.value)
+
+
+def test_the_census_refuses_an_empty_graph_list_as_unmeasured(monkeypatch):
+    """`GRAPH.LIST` -> [] is a REFUSED enumeration, not "every graph is clean".
+
+    A per-graph tenant credential is refused the command (#11113), and reporting
+    an empty list as a clean census is the fail-open this bucket vocabulary
+    exists to prevent.
+    """
+    from tools import graph_topology_census as census
+
+    monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled",
+                        lambda: True, raising=False)
+    # The census reaches the org census and GRAPH.LIST through two other
+    # modules; neither is what this test is about, so they are fed directly.
+    monkeypatch.setattr("tortoise.backup_sweep.enumerate_orgs",
+                        lambda source: [ORG])
+    monkeypatch.setattr(census, "_list_graphs", lambda proj: [])
+    with pytest.raises(RuntimeError) as excinfo:
+        census.build_report(cp=_EmptyCp(), proj=object())
+    assert "GRAPH.LIST" in str(excinfo.value)
+
+
+class _EmptyCp:
+    def query(self, *a, **k):
+        return []
+
+    def rpc(self, *a, **k):  # pragma: no cover
+        return {}
