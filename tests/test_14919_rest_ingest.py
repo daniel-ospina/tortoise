@@ -52,6 +52,14 @@ import tortoise.hosted_api as ha
 from tests._http_fixtures import patched_tortoise_sdk
 from tests.fake_control_plane import FakeControlPlane
 from tests.test_export_delete import _close_seed_sdks, _enable_supabase
+from tests.test_invites_http import _seed_team
+
+# ⛔ `_seed_team` is the repo's EXISTING registry-lane `:Team` seeder, imported rather than
+# copied: a new copy would +1 the untyped-receiver ratchet `tools/sdk_privatise.py --check`
+# enforces, and that ratchet has no pin to re-cut (`_seed_team` issues its `reg.query(...)`
+# in ITS module, where it is already counted). Importing a sibling test module's helper is
+# this file's established pattern — the `_enable_supabase`/`_close_seed_sdks` import above
+# is the same shape.
 
 TEAM = "team-14919"
 OTHER_TEAM = "team-14919-other"
@@ -90,8 +98,7 @@ def _credential(**over) -> dict:
            "legacy_full_access": True, "delegation_depth": None,
            "tier": "free", "max_points": 100000, "max_sessions": None,
            "graph_id": None}
-    ctx.update(over)
-    return ctx
+    return {**ctx, **over}
 
 
 @pytest.fixture
@@ -131,13 +138,13 @@ def reg(monkeypatch):
                 "SUPABASE_SERVICE_ROLE_KEY", "TORTOISE_CONTROL_PLANE"):
         monkeypatch.delenv(var, raising=False)
     quiesce_testclient_background_work(monkeypatch)
-    with tempfile.TemporaryDirectory() as tmpdir:
-        with patched_tortoise_sdk(os.path.join(tmpdir, "reg.db")):
-            try:
-                with TestClient(ha.app) as tc:
-                    yield tc
-            finally:
-                _close_seed_sdks()
+    with tempfile.TemporaryDirectory() as tmpdir, \
+            patched_tortoise_sdk(os.path.join(tmpdir, "reg.db")):
+        try:
+            with TestClient(ha.app) as tc:
+                yield tc
+        finally:
+            _close_seed_sdks()
 
 
 @pytest.fixture(autouse=True)
@@ -430,8 +437,10 @@ def test_a_phase_one_violation_writes_nothing_and_lists_every_violation(sb):
     # Nothing landed: the graph holds none of the refused bundle.
     sdk = ha._make_sdk(graph_name=f"org_{TEAM}_{CUSTOM_ID}")
     try:
-        rows = sdk._get_proj().g.query("MATCH (p:Point) RETURN count(p)").result_set
-        assert rows[0][0] == 0, rows
+        # A PUBLIC read, not `_get_proj().g.query(...)`: the privatisation ratchet
+        # (`tools/sdk_privatise.py --check`) counts untyped receivers and has no pin
+        # to re-cut, so a raw count query here would red it on every PR.
+        assert sdk.list_knowledge(kind="claim", limit=5)["total"] == 0
     finally:
         sdk.close()
 
@@ -449,19 +458,20 @@ def test_the_route_works_in_the_registry_lane_without_a_record_tenant(reg, monke
     try:
         # The quota lane reads limits off the org's `:Team` node; a graph with
         # no owning org is refused before any write (#310), so both are seeded.
-        sdk._get_registry().query(
-            "CREATE (t:Team {id:$tid, tier:'free', max_points:100000, max_users:5, "
-            "max_graphs:5, max_api_keys:5, max_sessions:null})",
-            params={"tid": TEAM})
-        sdk._get_registry().query(
-            "CREATE (g:Graph {id:$gid, org_id:$tid, name:'reg', kind:'custom', "
-            "namespace:$ns, status:'active'})",
-            params={"gid": CUSTOM_ID, "tid": TEAM,
-                    "ns": f"org_{TEAM}_{CUSTOM_ID}"})
+        # ⛔ NEITHER SEED IS A RAW QUERY HERE. `_seed_team` is the repo's existing
+        # registry seeder (`tests/test_invites_http.py`), reused rather than copied —
+        # an eighth copy would +1 the privatisation ratchet
+        # (`tools/sdk_privatise.py --check`, untyped `.query(` receivers, no pin to
+        # re-cut). The Graph node is minted through the PUBLIC
+        # `create_memory_graph`, so its id is the one the route is addressed with.
+        _seed_team(sdk._get_registry(), TEAM, tier="free")
+        target = sdk.create_memory_graph(TEAM, "reg", kind="custom")
     finally:
         sdk.close()
+    graph_id = target["graph_id"]
+    assert graph_id and graph_id != "default", target
 
-    r = reg.post(f"/v1/graphs/{CUSTOM_ID}/ingest",
+    r = reg.post(f"/v1/graphs/{graph_id}/ingest",
                  json={"bundle": _bundle("registry lane"),
                        "promotion_policy": "auto"})
     assert r.status_code == 200, r.text

@@ -443,7 +443,7 @@ Grouped by **who reaches them**. This is the ranking that matters for cutting: e
 | `TortoiseSDK.adjust_relationship` | reached by no registered MCP tool; caller categories: other-tooling | tooling, docs | **review** | no MCP tool binds it; callers: other-tooling |
 | `TortoiseSDK.delete_knowledge` | reached by no registered MCP tool; caller categories: other-tooling | tooling, docs | **review** | no MCP tool binds it; callers: other-tooling |
 | `TortoiseSDK.refresh_confidence` | reached by no registered MCP tool; caller categories: other-tooling | tooling, docs | **review** | no MCP tool binds it; callers: other-tooling |
-| `TortoiseSDK.write_knowledge_batch` | reached by no registered MCP tool; caller categories: other-tooling | tooling, docs | **review** | no MCP tool binds it; callers: other-tooling |
+| `TortoiseSDK.write_knowledge_batch` | reached by no registered MCP tool; caller categories: other-tooling, tenant-rest | tooling, docs | **review** | no MCP tool binds it; callers: other-tooling |
 
 ### no-caller-found — 10
 
