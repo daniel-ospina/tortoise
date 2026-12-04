@@ -427,20 +427,22 @@ class TestCoreDeclarationCompiles:
         totality that keeps a write from raising.
 
         ⛔ AND THE MECHANISM IS PINNED IN THE SAME ROW, because it is the half
-        that can FAIL. A non-map ``pipeline`` never reaches the builder's
-        malformed-pipeline arm at all — ``_spec_pipeline`` has already
-        degraded it to ``None``, so this shape compiles an EMPTY surface
-        rather than being skipped by a guard (measured: replacing that skip
-        with a ``raise`` leaves this row GREEN, which is why an earlier cut of
-        this docstring, crediting the skip, named a mutant that does not bite;
-        and naming a helper whose own behaviour no edit here can move is rule
-        3's dead weight, not a fix). So the degradation itself is asserted
-        below — its mutant is ``_spec_pipeline`` returning the raw value
-        (``return decl`` instead of ``decl if isinstance(decl, dict) else
-        None``), which reds THIS row on THREE of its four params — the ``None``
-        one is indistinguishable from the degraded value, which is why the
-        mutant is measured rather than assumed — and the builder assertion then
-        rests on a mechanism that is actually pinned."""
+        that can FAIL — and the guard that produces the outcome is NOT the one
+        an earlier cut of this docstring named. A non-map ``pipeline`` never
+        reaches the malformed-pipeline arm at all: ``_spec_pipeline`` degrades
+        it to ``None``, so ``_spec_declares_state`` answers ``False`` and the
+        entry is skipped at the ``if not _spec_declares_state(spec): continue``
+        ABOVE that arm — before any compile, not "compiled empty". Measured,
+        which is why the sentence is written this way: replacing the
+        malformed-pipeline arm's ``continue`` with a ``raise`` leaves this row
+        GREEN (4 passed — the arm is unreachable here), while replacing the
+        ``_spec_declares_state`` ``continue`` with a ``raise`` reds all four
+        params (4 failed). The degradation is asserted below too, because it is
+        the mechanism the skip rests on and it is directly falsifiable:
+        ``_spec_pipeline`` returning the raw value reds this row on THREE of
+        its four params (the ``None`` param is indistinguishable from the
+        degraded value), so that count is measured rather than assumed.
+        """
         assert _spec_pipeline({"pipeline": non_map}) is None, (
             "a non-map pipeline must degrade to 'no pipeline' — this is the "
             "half of the contract the builder's totality rests on")
