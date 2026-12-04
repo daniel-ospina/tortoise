@@ -28,9 +28,10 @@ database hits `FATAL: role … is not permitted to log in` before the artifact a
    `TORTOISE_RECORD_DSN=… uv run python` prefix §4 spells in full (`…` is the DSN password, item 1).
    It is abbreviated because §5 is about the verdict, not the invocation — §4 is where the
    invocation is the subject.
-4. **The app role's `LOGIN` and password, provisioned out of band and not shown.** This is the third
-   prerequisite a replaying reader cannot infer, and it is disclosed here because it fails on a
-   database carrying ONLY the migrations. The migration creates the role passwordless and `NOLOGIN`
+4. **The app role's `LOGIN` and password, provisioned out of band and not shown.** This is the
+   second prerequisite a replaying reader cannot infer (item 2, the parent rows, is the first —
+   item 3 is explicitly neither), and it is disclosed here because it fails on a database carrying
+   ONLY the migrations. The migration creates the role passwordless and `NOLOGIN`
    on purpose — `CREATE ROLE tortoise_record_app NOLOGIN NOBYPASSRLS NOSUPERUSER NOCREATEDB
    NOCREATEROLE` (`supabase/migrations/20261025000001_record_tenancy_role_and_guc.sql:113-114`) — and
    says why: *"Granting the role `LOGIN` and setting its password is an OPERATOR act, done once"*
