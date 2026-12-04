@@ -223,9 +223,11 @@ def plan_kinds() -> frozenset[str]:
 
     ⛔ THIS HAS NO PRODUCT CALLER at this head (measured): the operator-promotion
     gate uses :func:`is_plan_kind` (`sdk.py`'s `_promote_incident_operators`), and
-    nothing calls this function. Kept as the single reader-facing spelling list so
-    that a future Q5 consumer cannot re-spell it. Named by FUNCTION, not by line:
-    the line cite this paragraph first carried was already stale one merge later.
+    no product code calls this function — `git grep -n plan_kinds` returns the
+    definition plus the two asserting tests in `test_13100_planned_occurrences`,
+    and nothing else. Kept as the single reader-facing spelling list so that a
+    future Q5 consumer cannot re-spell it. Named by FUNCTION, not by line: the line
+    cite this paragraph first carried was already stale one merge later.
     """
     return PLAN_KINDS
 
@@ -378,11 +380,19 @@ def plan_position(stage_id, *, outcome=None, is_closed=False,
         # ⛔ ``str.__str__`` IS KEPT, not an artefact of the old expression: the
         # store keeps what a caller wrote, so a ``str`` SUBCLASS that lies to
         # ``__eq__`` must not become this pipeline's key — and ``_same_kind``
-        # opens with ``a == b``, which such a subclass controls (measured: a
-        # `Lying('venture:deal')` answered bound=True before the normalisation
-        # was restored). `is_plan_kind` normalises identically, one predicate
-        # over; the writer passes the raw key, so this is the READER being
-        # stricter about the VALUE, exactly as it is about the kind.
+        # opens with ``a == b``, which such a subclass controls. Say which variable
+        # answered, because they answer OPPOSITE ways: with a
+        # ``Lying('venture:deal')``, ``_same_kind`` answers **True**, so the ``not``
+        # here makes ``bound_elsewhere`` **False** — the liar IS adopted as this
+        # pipeline's key. Normalised, ``_same_kind`` answers False and
+        # ``bound_elsewhere`` becomes True, so the foreign key is refused. (The name
+        # in scope answers the opposite of "bound", so "bound=True before" — the
+        # wording this comment carried — described the polarity backwards.)
+        # `is_plan_kind` normalises identically, one predicate over; the writer
+        # passes the raw key, so this is the READER being stricter about the VALUE,
+        # exactly as it is about the kind. Pinned by
+        # `test_a_str_SUBCLASS_key_cannot_become_this_pipelines_key`, because the
+        # mutant dropping this passes every other test in the suite.
         # ⛔ NO `pipeline_key is None` HERE: `None` never reaches this
         # expression — the non-`str` arm above takes it (and is pinned by the
         # "cleared" row). Carrying the disjunct over from the pre-#15215 byte
