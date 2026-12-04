@@ -250,6 +250,74 @@ def test_the_non_vacuity_arm_blames_the_RECORD_gate_when_the_row_is_gone():
         assert held["cause"] == "record-held", held
         assert "the record cannot serve" in " ".join(held["errors"]), held
         assert "unresolvable" not in " ".join(held["errors"]), held
+        # ⛔ AND THE SELECTION WAS THE DROPPED ROW'S KEY (review round 6, P2-1):
+        # the policy chooses from `rank(folded)` alone, so a fold carrying MORE
+        # than this key is how the executor came to select a node nobody had
+        # dropped a row for. `presented` is measured off the fold itself and
+        # `considered` is the policy's own count of it.
+        assert held["presented"] == ["Point/k0"], held
+        assert held["considered"] == 1, held
+    finally:
+        proj.close()
+
+
+@pytest.mark.skipif(not _has_falkor(), reason="redislite falkordb unavailable")
+def test_the_non_vacuity_arm_AFTER_a_REAL_sweep_blames_the_RECORD_gate():
+    """⛔ THE REAL FLOW: the arm runs AFTER the sweep deleted `rank`'s HEAD.
+
+    `stage_a_seam` arms the non-vacuity probe only when ``execute and gone`` —
+    i.e. once the pass has already deleted the cold prefix of `rank(folded)`.
+    Handing the executor the FULL fold there made `select(batch=1)` pick
+    `rank(folded)[0]`, a node the SAME RUN had just deleted: the resolver returned
+    None, the pass reported `unresolvable`, and the arm published
+    `still_resident: true` with `cause: unresolvable` — the answer it exists to
+    RULE OUT. `record-held` was reachable only from a hand-built PRE-sweep state
+    (the test above), so every real `--execute` run reported the wrong answer.
+
+    Here the sweep is the real `make_room` over the same fold, and the test first
+    asserts that `rank`'s head is GONE — otherwise it pins nothing.
+    """
+    tool = _tool()
+    proj = _proj_with(6)
+    try:
+        record = tool.FakeRecord("o", "g")
+        keys = [f"k{i}" for i in range(6)]
+        for key in keys:
+            record.put("Point", key)
+        folded = _fold(keys)
+        measure = _by_node_count(proj, 40.0)
+        # The pass `stage_a_seam` runs before it arms the probe: three coldest
+        # keys leave (the fixture's `:Meta` node is counted by `measure` too, so
+        # 7 nodes × 40 MB → a target of 160 MB leaves exactly 3).
+        sweep = make_room(
+            proj.g, target_mb=measure().total_mb - 40.0 * 3, measure=measure,
+            record_probe=tool.record_probe(record, "o", "g"),
+            folded=folded, tenant=None, batch=3, max_passes=1, dry_run=False)
+        assert sweep.removed == 3, sweep.as_dict()
+        head = rank(folded)[0]
+        assert proj.g.query(
+            "MATCH (n:Point) WHERE n.id = $k RETURN n LIMIT 1",
+            {"k": head.key}).result_set == [], (
+            f"the sweep must have deleted rank's HEAD ({head.key}), or this test "
+            "does not reach the defect it pins")
+
+        held = tool._non_vacuity(
+            proj, record, folded, org_id="o", graph_id="g",
+            handle=proj.g, measure=measure)
+        # THE MEASUREMENT: the record gate, not the handle.
+        assert held["cause"] == "record-held", held
+        assert "unresolvable" not in " ".join(held["errors"]), held
+        assert "the record cannot serve" in " ".join(held["errors"]), held
+        # …on a key the sweep did NOT delete, presented as the only candidate.
+        assert held["key"] != head.key, held
+        assert held["presented"] == [f"Point/{held['key']}"], held
+        assert held["considered"] == 1, held
+        # The executor's own counts, and the boolean beside them: the gate
+        # withheld exactly the one candidate it was given, and the node is still
+        # there because the gate held it.
+        assert held["held"] == 1, held
+        assert held["removed"] == 0, held
+        assert held["still_resident"] is True, held
     finally:
         proj.close()
 
@@ -273,6 +341,14 @@ def test_the_non_vacuity_arm_on_the_PROJECTION_handle_is_UNRESOLVABLE():
         assert held["removed"] == 0, held
         assert held["cause"] == "unresolvable", held
         assert "unresolvable" in " ".join(held["errors"]), held
+        # ⛔ THE TWO CAUSES NOW DISAGREE ON `held` TOO (review round 6, P3-A).
+        # `held` used to be `still_resident` as an integer, so this leg published
+        # `held: 1` about a node the pass never REACHED — indistinguishable, at
+        # `held`, from the record gate's answer. It is now the executor's own
+        # count out of the verdict line, and an unresolved id never reaches the
+        # record gate at all.
+        assert held["held"] == 0, held
+        assert held["still_resident"] is True, held
     finally:
         proj.close()
 
@@ -1057,6 +1133,7 @@ def test_the_port_default_is_the_LANES_OWN_not_a_hard_coded_number(monkeypatch):
 # to read a PRODUCTION graph.
 
 
+@pytest.mark.skipif(not _has_falkor(), reason="redislite falkordb unavailable")
 def test_a_read_only_run_opens_the_projection_with_the_flag_PAIR(
         monkeypatch, tmp_path):
     """⛔ MEASURED ON THE REAL CONSTRUCTOR, not through a fake that cannot see it.
@@ -1199,6 +1276,23 @@ def test_the_non_vacuity_zeros_say_WHY_they_are_zero(monkeypatch):
                               measure=lambda: _reading(50.0))
     assert other["cause"] == "no-resident-candidate", other
     assert other["cause"] != out["non_vacuity"]["cause"], other
+
+    # …and a THIRD zero, which is a different fact from the second (review round
+    # 6, P2-1). Here something IS resident — but every still-resident key has
+    # been READ, and `select` skips those (``heat > hot_floor``), so the policy
+    # would evict nothing. Measuring the record gate there would report a
+    # working-set refusal as a record-gate result.
+    read_fold = LedgerFold()
+    from datetime import UTC, datetime
+
+    read_fold.rows[(None, "Point", "p000")] = StockRow(
+        label="Point", key="p000", read_count=3,
+        last_read_at=datetime.now(UTC).isoformat())
+    warm = tool._non_vacuity(_FakeProj(), record, read_fold, org_id="o",
+                             graph_id="g", handle=_FakeProj().g,
+                             measure=lambda: _reading(50.0))
+    assert warm["cause"] == "no-cold-resident-candidate", warm
+    assert warm["checked"] == 0, warm
 
 
 def test_the_help_and_refusal_text_promise_only_what_the_CODE_does(capsys):
