@@ -13288,7 +13288,16 @@ _DELTA_CLAIM_RE = re.compile(
     # widening red self-consistent TRUE prose — the one spelling a lane that registers nothing would
     # naturally write (measured 2026-12-04; the `zero-only` fixture below survives only because it
     # omits the `gains …` clause, so it could not have caught this).
-    r"|the\s+pool\s+gains\s+(?!no\b|zero\b|none\b)\w+\s+`?core`?\s+registration", re.IGNORECASE)
+    # ⛔ THE NOUN IS OPTIONAL AND THE COUNT WORD IS OPEN (#15138 round 6, P2). The last alternative
+    # required the literal `` `core` `` before `registration`, and this block spells its delta
+    # "the pool gains TWO registrations over `origin/main`" and "the pool gains TWO rows" — neither
+    # matched, so the DELTA half was `None` on the live block and `_zero_delta_contradiction` was
+    # structurally incapable of firing on the very block it polices (measured: injecting the
+    # zero-delta sentence into the live header returned `None`). That is the same one-spelling
+    # no-op gate this test's own note records twice; the alternative is widened to the shape the
+    # block writes, and the fixture below plants the pair into the LIVE header rather than into a
+    # synthetic one, so the next rewording of it reds here.
+    r"|the\s+pool\s+gains\s+(?!no\b|zero\b|none\b)\w+\s+(?:`?core`?\s+)?(?:registrations?|rows?)\b", re.IGNORECASE)
 
 
 def _zero_delta_contradiction(header: str) -> str | None:
@@ -13382,6 +13391,25 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "the checker does not read the `durations`-IDENTICAL spelling, so the block can ship "
         "\"both maps hold the same keys\" beside its own added row and stay GREEN — verified on "
         "the shipped block before #15138's round-5 fix, where this returned `None`")
+    # ⛔ THE PAIR PLANTED INTO THE LIVE BLOCK — the only fixture that cannot go stale with a
+    # rewording, because it grades the delta spelling THIS tree ships (#15138 round 6, P2). The
+    # synthetic fixtures above are bound to spellings the block has stopped using; a matcher that
+    # reads `gains ONE `core` registration` and misses `gains TWO registrations` is the no-op gate
+    # this whole test exists to close, and it shipped that way once already.
+    live_text = cs.MANIFEST.read_text(encoding="utf-8")
+    planted = live_text.replace(
+        "\nfast_shards:",
+        "\n# every surface list compares EQUAL to `main`'s, value by value, zero differing.\n"
+        "\nfast_shards:", 1)
+    assert planted != live_text, "the fixture could not find the `fast_shards` key to plant beside"
+    assert _zero_delta_contradiction(_emission_block_header(planted)) is not None, (
+        "the zero-delta arm cannot fire on THIS tree's own delta spelling — inject the "
+        "zero-delta sentence into the live header and it is not read, so the arm is "
+        "decoration over the one block it exists to grade")
+    # …while the live block itself states ONE family (the measured delta), so it is accepted.
+    assert _zero_delta_contradiction(header) is None, (
+        "the live block is refused by the arm it must pass — the widening reads a claim this "
+        "block does not make")
     # ⛔ AND THE RESIDUE IS NON-EMPTY WHEN THE DELTA SPELLING COMES FIRST — the window used to run
     # from `zero.start()` to `delta.end()`, which is the EMPTY STRING once the two sit more than
     # 120 characters apart in that order, and `""` is falsy: a consumer writing

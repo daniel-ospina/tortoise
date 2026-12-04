@@ -576,6 +576,14 @@ def test_the_org_filter_reports_one_tenant_without_inventing_a_blind_spot(monkey
     human is meant to ACT on, and the runbook's retirement order is stated as
     forced by the blind spots, so a false one is a durability action aimed at
     another tenant's graph. The filter narrows the ROWS, never the inputs.
+
+    ⛔ AND THIS FIXTURE ALONE DOES NOT GRADE THAT FIX (measured, #15138 round 6): every org here is
+    given its OWN namespace in `_sweep_graph_list`, so narrowing the sweep index to the filtered
+    tenant produces the same report and this test stays green under the pre-fix call shape. The
+    discriminating case is the CROSS-ORG listing, and it lives in
+    `test_the_org_filter_classifies_with_the_WHOLE_instance_s_sweep` below — kept separate rather
+    than folded in, because the two assert different properties (row selection here, bucket
+    truth there) and merging them would hide which one a change broke.
     """
     from tools import graph_topology_census as census
 
@@ -609,6 +617,71 @@ def test_the_org_filter_reports_one_tenant_without_inventing_a_blind_spot(monkey
     # … while the rows are this tenant's only, and B's swept graph is NOT a blind spot
     assert {r["graph"]: r["bucket"] for r in report["rows"]} == {
         f"org_{ORG}": census.SWEPT}
+
+
+def test_the_org_filter_classifies_with_the_WHOLE_instance_s_sweep(monkeypatch):
+    """The filter narrows the ROWS, never the sweep the classification reads (#15138 round 6, P3).
+
+    ⛔ THE SIBLING TEST ABOVE DOES NOT DISCRIMINATE, and a round-6 review measured it: its
+    fixture gives every org its OWN namespace in `_sweep_graph_list`, so narrowing the sweep
+    index to the filtered tenant produces the same report. Re-run with the pre-fix call shape
+    (sweep index built from `orgs = [org_filter]`) and that test is still GREEN — measured.
+
+    The case the fix exists for is a CROSS-ORG listing: the graph is `org_{ORG}` in the store and
+    ORG owns it, but ORG's own sweep list does not name it — ANOTHER tenant's does. Then
+    - pre-fix (index narrowed to ORG): nothing swept it, so "an org claims this name, the sweep
+      omits it" holds and it is reported `blind-spot`;
+    - this code (index built over `all_orgs`): the other tenant's own list names it, so it is
+      `swept` — which is the truth, and which the runbook's retirement order depends on, since a
+      false blind spot aims a durability action at a graph somebody is already dumping.
+    """
+    from tools import graph_topology_census as census
+
+    other = "org_bbbbbbbbbbbbbbbbbbbbbbbb"
+    monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled",
+                        lambda: True, raising=False)
+    monkeypatch.setattr("tortoise.backup_sweep.enumerate_orgs",
+                        lambda source: [ORG, other])
+    monkeypatch.setattr(census, "_list_graphs", lambda proj: [f"org_{ORG}"])
+    monkeypatch.setattr(census, "_namespace_index", lambda cp: {
+        f"org_{ORG}": {"org": {"id": ORG}, "gid": None},
+    })
+    monkeypatch.setattr(census, "_node_count", lambda proj, name: 1)
+    monkeypatch.setattr(census, "_used_memory", lambda proj: 0)
+
+    def _sweep(source, org_id):
+        # ONLY the other tenant lists ORG's graph — the cross-org case the fixture above misses.
+        if org_id == other:
+            return [{"graph_id": f"{other}-g", "kind": "default",
+                     "namespace": f"org_{ORG}", "graph_name": f"org_{ORG}"}]
+        return []
+
+    monkeypatch.setattr("tortoise.backup_sweep._sweep_graph_list", _sweep)
+
+    report = census.build_report(org_filter=ORG, cp=object(), proj=object())
+    # ⛔ The row is NOT in the report at all once the sweep attributes it to `other` — the filter
+    # narrows ROWS by owner, so a graph another tenant already dumps is not this tenant's row. The
+    # graded property is therefore the ABSENCE of a false blind spot, not the presence of a row:
+    # `BLIND_SPOT` here is the bucket a human is meant to ACT on, and it must never appear for a
+    # graph somebody is already dumping.
+    assert census.BLIND_SPOT not in {r["bucket"] for r in report["rows"]}, report["rows"]
+    assert report["counts"][census.BLIND_SPOT] == 0, report["counts"]
+
+    # ⛔ NON-VACUITY, the other direction: with the PRE-FIX narrowing the SAME fixture must
+    # produce `blind-spot`. Without this the assertion above could pass for the wrong reason (a
+    # bucket that is `swept` however the index is built), which is exactly what made the sibling
+    # test decoration.
+    real_index = census._sweep_index
+    monkeypatch.setattr(
+        census, "_sweep_index",
+        lambda orgs, *, source: (real_index([o for o in orgs if o == ORG], source=source)[0], []))
+    narrowed = census.build_report(org_filter=ORG, cp=object(), proj=object())
+    monkeypatch.setattr(census, "_sweep_index", real_index)
+    assert {r["graph"]: r["bucket"] for r in narrowed["rows"]} == {
+        f"org_{ORG}": census.BLIND_SPOT}, (
+        "the pre-fix narrowing does NOT reproduce the false blind spot, so this fixture does "
+        "not discriminate the fix — it is grading something else: "
+        f"{[r for r in narrowed['rows']]}")
 
 
 def test_a_restore_of_a_row_defect_does_not_blame_a_deletion(monkeypatch):

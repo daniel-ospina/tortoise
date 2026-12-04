@@ -2158,9 +2158,13 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     and nineteen lines off, because a previous round added only `#15076`'s `+34` to
     the numbers the document carried and missed `#15136`'s `+4` `sdk.py` insert (and
     never re-derived the `live.py` pair at all).
-    ⛔ RE-MEASURED AGAIN at the `#15138` merge onto `main`: `main`'s own copy was a
-    uniform 80 short of the tree it merged (its `sdk.py` cites only — the `live.py`
-    pair was already right), so every number here is grepped at the merged head.
+    ⛔ THE `sdk.py` CITES DID **NOT** NEED RE-DERIVING AT THE `#15138` MERGE, and a
+    round-6 review measured this paragraph's earlier claim false: `main`'s own copy of
+    THIS file already carried `:38395` / `:38437` (its rows for the move list's eighth
+    item), and `tortoise/sdk.py` is byte-identical on both sides, so nothing here moved
+    and `#15189` is what had already made `main`'s tables whole. What this merge DID move
+    is the `mcp_server.py` pair (→ `:4583` / `:4691`, +34), which is re-derived BY
+    CONTENT above; every `sdk.py` number here is grepped at this head rather than carried.
     `test_the_move_lists_second_copy_cites_the_lines_that_carry_document` pins all
     four by content AND by address, so this copy can no longer rot silently while
     the document's copy stays graded), the eighth, whose `Args:` block for

@@ -157,15 +157,20 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `:Document`; `grep -nF 'D10: a document is a ``:Source``, not a'` returns the line ABOVE the
     # `:Document` one, which is how the +35-instead-of-+36 arithmetic was introduced and never caught).
     # Pinned by CONTENT on the line that carries `:Document`, so the next re-measure by that phrase reds.
-    # ⛔ AND THE WHOLE BLOCK BELOW ROTATED AGAIN AT THE `#15138` MERGE — re-measured at the merged
-    # head. `main` carried every `sdk.py` address below ~80 short of its OWN tree when this branch
-    # merged it (measured: `main`'s table cites `:37815` while `main`'s `sdk.py` carries that
-    # fragment at `:37895`), and this branch adds NO `sdk.py` lines at all (`HEAD` and the merge base
-    # are both 64868 lines, and `_whole_limit` — cited above as this branch's — is `main`'s, at
-    # `:14287`), so the merged numbering is exactly `main`'s, stale numbers included.
-    # Re-derived BY CONTENT at this head (each fragment grepped in `tortoise/sdk.py` and the pin
-    # re-anchored on the line that carries it), never by adding a constant: 37764→37895,
-    # 37795→37926, 38244→38375, 38263→38394, 38284→38415, 38264→38395, 38306→38437.
+    # ⛔ THE `sdk.py` ADDRESSES BELOW DID **NOT** ROTATE AT THE `#15138` MERGE, and a round-6
+    # review measured the earlier cut of this paragraph false rather than reading it. It claimed
+    # `main` was ~80 short of its own tree and cited `:37815` as what `main`'s table named; measured,
+    # `main`'s own copy of THIS file already pins `38395`/`38437`/`37895`/`37926` (its rows 178, 179,
+    # 198, 199 — `git show origin/main:tests/test_12184_shifted_cites.py`), `tortoise/sdk.py` is
+    # byte-identical on both sides (`git diff --stat origin/main...HEAD -- tortoise/sdk.py` is empty)
+    # and `:37815` in `main`'s `sdk.py` is unrelated prose (`# (`[src, src]`…`). `main`'s tables
+    # were made whole by `#15189` BEFORE this branch merged it, which is why nothing moved here.
+    # What DID move at this merge is the `mcp_server.py` pair (+34, below); no `sdk.py` address did.
+    # ⛔ These four are still re-derived BY CONTENT, not by a constant — each fragment grepped in
+    # `tortoise/sdk.py` and the pin re-anchored on the line carrying it — and this branch adds NO
+    # `sdk.py` line at any of them (`_whole_limit`, cited above as this branch's, is `main`'s at
+    # `:14287`): 37764→37895, 37795→37926, 38244→38375, 38263→38394, 38284→38415,
+    # 38264→38395, 38306→38437.
     (_SUBSTRATE, 'tortoise/sdk.py:38395', _SDK, 38395, "``:Document`` node)."),
     (_SUBSTRATE, '`:38437` in `_file_human_approval`', _SDK, 38437, "``:Document`` node)."),
     # ⛔ The SAME sentence pair carries a SECOND number that nothing graded: §5's `:38024` (since fixed

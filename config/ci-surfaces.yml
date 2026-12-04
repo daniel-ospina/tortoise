@@ -145,10 +145,12 @@ version: 1
 # this clause called them "this PR's delta", which is false and is the same possessive
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
 # `set(fast_pool(head)) - set(fast_pool(main))`, when that clause was written THIS lane's delta was
-# ONE added `core` row and nothing retired (see the fold paragraph below) — and `#10893` has since
-# added a SECOND, `tests/test_10893_graph_lane_backlog_inside_wait_budget.py` (dual `core`+`api`),
-# the addition the emission above includes; both figures were re-emitted on the head that carries
-# it, where the previous cut stated `six at 791.7 / six at 791.8`. Because `main`'s rows and this
+# ONE added `core` row and nothing retired (see the fold paragraph below). ⛔ The `#10893` clause
+# that stood here named `tests/test_10893_graph_lane_backlog_inside_wait_budget.py` as a SECOND
+# delta row, which is false on this tree at every head since `#15081` landed it: that file sits in
+# BOTH pools, so no set difference can name it, and reading it as a delta credits a pool move this
+# change did not make. Both figures were re-emitted on the head that carries each cut, where the
+# previous one stated `six at 791.7 / six at 791.8`. Because `main`'s rows and this
 # lane's rows are
 # both on this tree, no parent's last emission describes it — `main`'s clause measured a tree still
 # carrying those four suites, and this branch's measured one without `main`'s newest rows. The four
