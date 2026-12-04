@@ -179,8 +179,8 @@ first design got wrong.
    ⚠️ An earlier revision of this section REFUSED `nan` and called that a deliberate deviation from
    the reference body, which serves the whole page for it (measured: `_reference_placement(page_limit=nan)`
    returns the same order as `page_limit=None`). That deviation is withdrawn rather than kept: the
-   answer `main` and the reference both give is pinned instead, so no behaviour here is asserted that
-   `main` did not have.
+   answer the REFERENCE body gives is pinned instead — and, to be exact, that IS behaviour `main` does
+   not have: `main` (post-`#15112`) raises `ValueError` on `nan`, so the pin's authority is the reference body.
 
 Two false-PASS shapes were found and closed **during** PROVE, not assumed:
 

@@ -908,10 +908,10 @@ def test_a_real_valued_page_limit_is_served_like_the_shipped_guard():
 
 
 def test_a_non_finite_page_limit_answers_where_ceil_would_raise():
-    """`±inf` and `nan` must ANSWER, not raise — `main` answered for all three.
+    """`±inf` and `nan` must ANSWER, not raise — the REFERENCE body answers all three.
 
     `math.ceil` raises `OverflowError` on both infinities and `ValueError` on
-    `nan`, so a bare `ceil` turned inputs that main handled CORRECTLY into
+    `nan`, so a bare `ceil` turned inputs the reference body handled CORRECTLY into
     exceptions (#15109 review, P2). The shipped guard is `there >= page_limit`
     against an int position, which for a non-finite `page_limit` is False for
     every position except under `-inf` — so `inf`/`nan` serve the whole page and
@@ -925,8 +925,8 @@ def test_a_non_finite_page_limit_answers_where_ceil_would_raise():
     the SAME order as `page_limit=None` — the whole page served), so its
     "whole page" answer looked like an accident of an unordered comparison
     rather than a rule. It is pinned anyway: the answer is the answer, it is
-    `main`'s answer, and a pin that agrees with this file's reference body is
-    what the equivalence claim rests on.
+    the REFERENCE body's — NOT `main`'s, which raises `ValueError` on `nan` here
+    — and a pin that agrees with that body is what the equivalence claim rests on.
 
     Both arms are graded against the shipped body, which is this file's
     authority for the equivalence claim — a pin on our own new guard would only

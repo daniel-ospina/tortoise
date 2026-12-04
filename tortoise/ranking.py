@@ -987,10 +987,10 @@ def _superseded_below_successor(ann: list[dict], *,
         # ``limit: int | None`` and ``FunctionTool.from_function`` validates with
         # pydantic, which coerces ``2.0 → 2`` and REFUSES ``2.5``/``inf``/``nan``
         # (``int_from_float``) — so the real that reaches here is an IN-PROCESS
-        # caller: a DIRECT ``StateRanker.rerank(page_limit=2.0)``, or
-        # ``_recall_state(limit=…)``, whose own gate is the ``1 … 10000`` range
-        # check (``sdk.py``) and which admits ``2.5``. ``main`` raised a
-        # ``TypeError`` (float list index) from that call until this change. The
+        # caller: a DIRECT ``StateRanker.rerank(page_limit=2.0)``. NOT
+        # ``_recall_state(limit=…)``: its ``_whole_limit`` door (``sdk.py``)
+        # refuses a non-integral one, admitting ``2.0`` but not ``2.5``; that door
+        # also refuses ``±inf``/``nan``, so the direct call is the only route. The
         # shipped guard compared a POSITION against the limit, so for ``2.5`` the
         # last SERVED position is 2 — not 1 (truncation) and not the row at 2.5 (an
         # index). And when the ceiling reaches ``n`` the whole page is served,
