@@ -362,9 +362,12 @@ version: 1
 # STILL `main`'S RECORD, NOT THIS LANE'S — those merges bring `main`'s rows in, which does not make
 # them this lane's. ⛔ THE RELATION IS STATED AS THE
 # ⛔ THE READINGS BELOW ARE TAKEN FROM THE FILES, AND A MERGE COMMIT IN `origin/main..HEAD` IS NOT
-# EVIDENCE OTHERWISE — this branch's history carries ONE (`8c46411…`, second parent `82abff1638`)
-# that was RECORDED as having merged `main` while its tree still held ELEVEN files at their
-# pre-merge blobs: a merge's `--stat` renders the COMBINED form (`--cc`) by default, and there a
+# EVIDENCE OTHERWISE — ⛔ NO COUNT OF MERGE COMMITS IS STATED HERE, for the same reason no `==`
+# against `origin/main` is: this base is integrated by an ordinary merge whenever `main` advances,
+# so a total rots on the next fold while still reading as a claim about the tree. What is stated is
+# the ONE DEFECTIVE MERGE this history carries — (`8c46411…`, second parent `82abff1638`) was
+# RECORDED as having merged `main` while its tree still held ELEVEN files at their pre-merge blobs:
+# a merge's `--stat` renders the COMBINED form (`--cc`) by default, and there a
 # file appears only if it differs from EVERY parent — `-m` is what shows the per-parent diff — so the
 # eleven, which matched
 # the FIRST parent,
