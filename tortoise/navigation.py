@@ -11,7 +11,8 @@ from typing import Any, NamedTuple
 
 # #11702: the ONE Python belief reader — `belief_value`, which applies the
 # shared presence predicate AND the #2206 precedence — so this surface cannot
-# re-decide either for itself.
+# re-decide either for itself. Imported in the module header, not beside its
+# first use: a module-level import below any statement is an E402 finding.
 from .search_engine import belief_value
 
 _logger = logging.getLogger(__name__)
