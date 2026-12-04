@@ -345,6 +345,7 @@ version: 1
 # copy: the added `#15147` `ep` row and its `durations` weight re-pack the greedy bins by +0.8 s
 # without moving the worst shard off 27 m (measured, `--emit-push-matrix` on both trees).
 # they read `ten at 793.4 / two at 793.5` here and `two at 792.5 / ten at 792.6` in `main`'s own
+# they read `ten at 793.6 / two at 793.5` here and `six at 792.8 / six at 792.7` in `main`'s own
 # copy: this tree carries the `#15147` `ep` row and its `durations` weight that `main` does not,
 # which re-packs the greedy bins without moving the worst shard off 27 m (measured,
 # `--emit-push-matrix` on both trees).
