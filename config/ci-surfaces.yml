@@ -472,13 +472,17 @@ version: 1
 # fold's reading; at THIS head the pool gains NO row at all (the set difference is empty in both
 # directions, stated once above) and no `durations` row either — the two `durations` rows an earlier
 # cut credited here, `tests/test_15097_one_walk.py` and `tests/test_core_state_decls_11927.py`, both
-# at the flat `DEFAULT_FAST_WEIGHT` worth 2.0, are `main`'s (`#15125`) and sit at 2.0 on BOTH sides —
+# at the flat `DEFAULT_FAST_WEIGHT` worth 2.0, are `main`'s — they entered with the `#15124` fold
+# (`8b572fd366`), the one propagation that carries them, and sit at 2.0 on BOTH sides —
 # so the two `durations` maps are IDENTICAL row for row, with no key added or removed and no existing
 # key's value changed. ⛔ TWO EARLIER CUTS OF THIS SENTENCE, BOTH CORRECTED HERE: the one that read
 # "IDENTICAL row for row, zero keys differing" was RIGHT at this head and is restored; the one that
-# credited the two `durations` rows and the pool's `core` rows to this PR was wrong, because `#15125`
-# had already taken them. So `#15125`'s three `core` registrations and `#10893`'s two — `main`'s at
-# THIS head, stated once above — carry no `durations` row either, which is why restoring the
+# credited the two `durations` rows and the pool's `core` rows to this PR was wrong, because `#15124`
+# had already landed the weights and `#15125` had already registered the files on `core`. So
+# `#15125`'s three `core` registrations and `#10893`'s two — `main`'s at
+# THIS head, stated once above — carry no `durations` row either (a registration is a surface, not a
+# weight: `git show e297d88745 -- config/ci-surfaces.yml` adds no `file: weight` line), which is why
+# restoring the
 # IDENTICAL reading is the whole correction and no per-key exception is owed. `tests/test_11609_p12_query_destination.py` and
 # the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph credited
 # them to this lane (`#14978` re-review round 43, P1). Reading any of `main`'s rows as this
