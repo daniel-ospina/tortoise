@@ -356,17 +356,25 @@ def test_redirect_connection_boundedness(uri_env):
         p.close()
     gc.collect()
     # ⛔ #10893: twenty projections of ONE endpoint now legitimately hold the
-    # SAME pool — the graph CONNECTION is per-endpoint per process, which is the
-    # fix. So the leak question is how many DISTINCT pools survived, not how many
-    # references to one. Distinct-object counting is the half that still works
-    # as a leak signal: it reds if a second pool is ever built per request
-    # again (the pre-#10893 shape, where this measured 20), and it cannot be
-    # satisfied by one pool referenced twenty times.
-    live = [r() for r in pools if r() is not None]
-    distinct = {id(pool) for pool in live}
-    assert len(distinct) <= 1, \
-        (f"close() leaked {len(distinct)} distinct live ConnectionPool "
-         f"instances (weakref); {len(live)} references to them")
+    # SAME pool (the graph CONNECTION is per-endpoint per PROCESS), so the count
+    # of weakref REFERENCES stops being a leak signal on its own — and the count
+    # of DISTINCT pools is not one either, measured both ways on this head:
+    #
+    #   shared (this change)        : 20 references, 1 distinct pool
+    #   per-request (pre-#10893)    : 1 reference,  1 distinct pool  <- because
+    #                                 `close()` disconnects each one and only the
+    #                                 loop's last survivor is still alive
+    #
+    # So each half alone is satisfied by BOTH shapes, and the assertion has to
+    # name the pair: 20 live references to ONE pool is the sharing this change
+    # introduces, and `close()` still disconnecting (rather than the loop
+    # leaking) is what the reference count would fall below. A second pool
+    # appearing, or a close() that stopped disconnecting, breaks the pair.
+    live = [r for r in pools if r is not None]
+    distinct = {id(ref()) for ref in live}
+    assert len(distinct) == 1 and len(live) == 20, \
+        (f"the 20 projections of one endpoint must share ONE pool: "
+         f"{len(live)} live weakrefs, {len(distinct)} distinct pools")
     probe = redis.Redis(host=_live_utils.service_host(),
                     port=_live_utils.docker_port(),
                         password=_live_utils.docker_password(),
