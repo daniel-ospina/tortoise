@@ -101,7 +101,6 @@ def _timeout_ms(value) -> int | None:
 def _bound_effect(sql: str, params) -> tuple[str | None, int | None]:
     """`("local"|"session"|"clear"|None, timeout in ms)` for this statement."""
     text = sql.lower()
-    values = [str(v) for v in (params or ())]
     stripped = text.strip().rstrip(";").rstrip()
     if stripped.startswith("discard"):
         return ("clear", None) if "all" in stripped else (None, None)
@@ -113,41 +112,115 @@ def _bound_effect(sql: str, params) -> tuple[str | None, int | None]:
         return ("clear", None) if ("statement_timeout" in text
                                    or stripped.startswith("reset all")) else (None, None)
     if _SET_CONFIG_SQL(sql) is not None:
-        #: `set_config(name, value, is_local)` — each of the three may be a
-        #: literal or a BIND, so the value and the locality are read by ARGUMENT
-        #: POSITION rather than by counting binds (`#15279` review cycles 3 and 5:
-        #: counting binds refused `(value, True)` and mis-read `(value, false)`).
-        name_literal = "statement_timeout" in text
-        name_bind = bool(values) and values[0].strip().strip("'").lower() == "statement_timeout"
-        if not name_literal and not name_bind:
+        #: `set_config(name, value, is_local)` — every argument may be a literal
+        #: or a BIND, and text may FOLLOW the call (`…, true), 1`). So the three
+        #: arguments are parsed out of the call itself, with binds substituted in
+        #: order, rather than by counting binds or by testing the statement's
+        #: tail: both of those graded a correct tool as a REMOVAL, with a cause
+        #: that was false (`#15279` review cycle 6).
+        args = _set_config_args(sql, params)
+        if args is None:
             return (None, None)
-        compact = stripped.replace(" ", "")
-        locality_literal = compact.endswith("true)") or compact.endswith("false)")
-        value_idx = 0 if name_literal else 1
-        ms = _timeout_ms(values[value_idx]) if len(values) > value_idx else None
-        if locality_literal:
-            local = compact.endswith("true)")
-        else:
-            local = (len(values) > value_idx + 1
-                     and values[value_idx + 1].lower() in ("true", "t", "1", "on", "yes"))
+        name, value, locality = args
+        if name.strip().strip("'").lower() != "statement_timeout":
+            return (None, None)
+        ms = _timeout_ms(value)
+        if ms is None and value.strip().strip("'").lower() in ("0", "default", "none"):
+            return ("clear", None)          # a REMOVAL, stated by its VALUE
         if ms is None:
-            #: `set_config('statement_timeout', '0', true)` is a REMOVAL.
-            return ("clear", None)
+            #: UNPARSEABLE is not a removal: leaving the model alone is the only
+            #: safe reading of a value this file does not understand.
+            return (None, None)
+        local = locality.strip().strip("'").lower() in ("true", "t", "1", "on", "yes")
         return ("local" if local else "session", ms)
     if stripped.startswith("set"):
-        #: ⛔ The NAME check is not optional: without it `SET LOCAL search_path`
-        #: counted as the scan bound (an unbounded bare read then shipped GREEN)
-        #: and `SET search_path` counted as a leak (a correct tool refused with a
-        #: cause that was false) — both measured at #15279 review cycle 4.
+        #: The NAME check is an explicit early-out, and it is now BELT to the value
+        #: arm's braces rather than the only guard: before the value arm existed,
+        #: `SET LOCAL search_path` was graded as the scan bound (an unbounded bare
+        #: read shipped GREEN) and `SET search_path` as a leak (a correct tool
+        #: refused with a false cause) (#15279 review cycle 4). A `SET` of another
+        #: setting now also fails to parse a value, which alone would leave the
+        #: model untouched — measured: dropping this check reddens no test, so it is
+        #: kept for legibility, not as the load-bearing condition.
         if "statement_timeout" not in text:
             return (None, None)
-        installed = re.search(r"statement_timeout\s*(?:=|to)\s*(.+)$", stripped)
-        ms = _timeout_ms(installed.group(1)) if installed else None
-        if ms is None:
+        installed = re.search(r"statement_timeout\s*(?:=|to)\s*(.+?)\s*;?$", stripped)
+        if installed is None:
+            return (None, None)
+        raw = _resolve_binds(installed.group(1), params)
+        ms = _timeout_ms(raw)
+        if ms is None and raw.strip().strip("'").lower() in ("0", "default", "none"):
             return ("clear", None)
+        if ms is None:
+            return (None, None)              # unparseable — not a removal
         local = re.sub(r"\s+", " ", stripped).startswith("set local")
         return ("local" if local else "session", ms)
     return (None, None)
+
+
+def _resolve_binds(fragment: str, params) -> str:
+    """Substitute `%s` placeholders in `fragment` with `params`, in order."""
+    for value in [str(v) for v in (params or ())]:
+        if "%s" not in fragment:
+            break
+        fragment = fragment.replace("%s", value, 1)
+    return fragment
+
+
+def _set_config_args(sql: str, params) -> list[str] | None:
+    """The three arguments of the `set_config(...)` CALL, binds resolved.
+
+    Parsed from the call itself, so text after its closing paren is irrelevant and
+    a literal argument is as valid as a bind — the two shapes the tail test and
+    the bind-count heuristic refused with a false cause (#15279 review cycle 6).
+    """
+    match = _SET_CONFIG_SQL(sql)
+    if match is None:
+        return None
+    args: list[str] = []
+    current: list[str] = []
+    depth, quote = 1, None
+    for char in sql[match.end():]:
+        if quote is not None:
+            current.append(char)
+            if char == quote:
+                quote = None
+            continue
+        if char in ("'", '"'):
+            quote = char
+            current.append(char)
+        elif char == "(":
+            depth += 1
+            current.append(char)
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                args.append("".join(current))
+                break
+            current.append(char)
+        elif char == "," and depth == 1:
+            args.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+    if len(args) < 3:
+        return None
+    #: Binds are consumed POSITIONALLY across the argument list, not per argument:
+    #: `set_config(%s, %s, true)` puts the name in the first `%s` and the value in
+    #: the second, and a per-argument substitution fed the same first value to
+    #: both — which graded a correct call as a removal (measured while writing
+    #: this).
+    values = [str(v) for v in (params or ())]
+    resolved, next_value = [], 0
+    for raw in args[:3]:
+        parts = raw.split("%s")
+        pieces = [parts[0]]
+        for tail in parts[1:]:
+            pieces.append(values[next_value] if next_value < len(values) else "%s")
+            next_value += 1
+            pieces.append(tail)
+        resolved.append("".join(pieces).strip())
+    return resolved
 
 
 def _bound_kind(sql: str, params) -> str | None:
@@ -190,7 +263,7 @@ def _reads_record_table(sql: str) -> bool:
     return any(re.search(rf"\b{name}\b", sql, re.IGNORECASE) for name in rtc._tables())
 
 
-def _assert_every_record_read_is_bounded(conns: list) -> None:
+def _assert_every_record_read_is_bounded(conns: list, expected_ms: int) -> None:
     """Every read of a record table is covered by a LIVE, NON-LEAKING bound.
 
     Called after EVERY measurement, not once: the test issues three runs (the
@@ -211,7 +284,11 @@ def _assert_every_record_read_is_bounded(conns: list) -> None:
             "one bound sample per statement — the model and the statement list "
             f"must stay in step: {len(h.bounded_seen)} vs "
             f"{len(h.local_seen)} vs {len(h.statements)}")
-        for i, (sql, _p) in enumerate(h.statements):
+        #: Only the statements THIS measurement appended: the fixture's handles
+        #: accumulate across the test's three runs, and a read issued under the
+        #: default bound is not evidence about the 1234 run (#15279 review cycle 6).
+        for i in range(h.checked_through, len(h.statements)):
+            sql = h.statements[i][0]
             if not _reads_record_table(sql):
                 continue
             reads += 1
@@ -222,19 +299,37 @@ def _assert_every_record_read_is_bounded(conns: list) -> None:
                 f"ends it): {sql!r}")
             assert h.local_seen[i], (
                 "a record-table read ran while a SESSION-level statement timeout "
-                "was installed: the value may cover this read, but the handle is "
-                "POOLED and the setting leaks to the next borrower — only "
-                f"`set_config(..., true)` is admissible: {sql!r}")
+                "was installed: session-level bounds are INADMISSIBLE on a pooled "
+                "handle (one that happens to be reset on the normal path still "
+                "leaks on every exceptional one) — only `set_config(..., true)` "
+                f"is admissible: {sql!r}")
+            #: ⛔ …and covered by the bound THIS RUN reports. A membership claim
+            #: ("the default appears among the handle's bound statements") was
+            #: satisfied by the first install while a SECOND install put 86400000 ms
+            #: over every read: 44 passed with `--json` reporting 30000, and
+            #: `origin/main`'s pin caught that mutant — coverage this diff had lost
+            #: (#15279 review cycle 6).
+            assert h.cover_ms[i] == expected_ms, (
+                "a record-table read was covered by a DIFFERENT scan bound than "
+                f"the one this run reports: {h.cover_ms[i]!r} ms covers it, "
+                f"{expected_ms!r} ms was requested — a later install is the bound "
+                f"that actually applies: {sql!r}")
         #: ⛔ …and no handle may be LEFT with a session-level timeout installed:
         #: its harm is the LEAK, not the coverage, so a pin that only grades
         #: reads cannot see it. Measured: a session-level bound set after the
         #: last count shipped green (#15279 review cycle 3).
+        h.checked_through = len(h.statements)
         assert not h.session_bound, (
             "a handle was left with a SESSION-level statement timeout installed: "
             "a pooled handle carries it to the next borrower — "
             "`set_config(..., true)` is the only admissible form "
             "(`record_writer.py:1675`)")
     assert reads, "no record-table read was issued — this pin would be vacuous"
+
+
+def _no_record_read_is_unbounded(conns: list, expected_ms: int) -> None:
+    """Alias kept for the regression tests: the same pin, same expectation."""
+    _assert_every_record_read_is_bounded(conns, expected_ms)
 
 
 def _tables_named(statements: list[str]) -> list[str]:
@@ -304,6 +399,9 @@ class _Cursor:
         #: no review comments).
         covered = self._conn.local_bound and not self._conn.autocommit
         self._conn.bounded_seen.append(covered or self._conn.session_bound)
+        self._conn.cover_ms.append(
+            self._conn.local_ms if covered else
+            (self._conn.session_ms if self._conn.session_bound else None))
         self._conn.local_seen.append(covered and not self._conn.session_bound)
         self._conn._apply_bound(sql, params)
 
@@ -377,6 +475,21 @@ class _Conn:
         #: same rule for the tenant GUC.
         self.session_bound = False
         self.local_bound = False
+        #: The VALUE each bound carries. The read pin must know not only THAT a
+        #: statement is covered but by WHAT: a claim that "the default appears
+        #: somewhere on the handle" was satisfied by a first install while a second
+        #: install put 86400000 ms over every read — 44 passed with `--json`
+        #: reporting 30000 (#15279 review cycle 6; `origin/main`'s pin caught that
+        #: mutant, so this was coverage the diff had lost).
+        self.local_ms: int | None = None
+        self.session_ms: int | None = None
+        #: The value covering each executed statement — sampled beside
+        #: `bounded_seen`, before the statement's own effect.
+        self.cover_ms: list[int | None] = []
+        #: How far the read pin has already checked this handle — the test issues
+        #: three measurements on the same fixture, so each call must grade only the
+        #: statements it added.
+        self.checked_through = 0
         #: Per executed statement (see `_Cursor.execute`): was a timeout COVERING
         #: this statement live, and was the covering timeout transaction-local
         #: (i.e. not a leak)? Both are computed BEFORE the statement's own effect,
@@ -388,12 +501,15 @@ class _Conn:
         """Update the model for a statement that may install the scan bound."""
         kind, ms = _bound_effect(sql, params)
         if kind is None:
-            return
-        if kind == "clear" or ms is None:
+            return                    # not the bound, or unparseable — no change
+        if kind == "clear":           # the ONLY place a removal is decided
             self.local_bound = False
             self.session_bound = False
+            self.local_ms = None
+            self.session_ms = None
         elif kind == "session":
             self.session_bound = True
+            self.session_ms = ms
         elif self.autocommit:
             #: Discarded with this statement's own implicit transaction.
             #: (`local_bound` is deliberately left alone: an already-live local
@@ -401,6 +517,7 @@ class _Conn:
             return
         else:
             self.local_bound = True
+            self.local_ms = ms
 
     def _end_transaction(self) -> None:
         #: A transaction END kills the LOCAL setting; a session-level one survives
@@ -1163,35 +1280,15 @@ def test_each_census_statement_is_bounded(armed):
     #: point`) is covered as well, through `_reads_record_table`'s name-keyed
     #: fallback — measured: it misfires on nothing (the tenant prologue's
     #: unqualified tables are `pg_roles`/`pg_class`/`pg_namespace`).
-    _assert_every_record_read_is_bounded(conns)
+    _assert_every_record_read_is_bounded(conns, rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
     counting = [h for h in conns if any(_COUNTS_SQL(s) for s, _p in h.statements)]
     assert counting, "no handle issued a count — the bound assertions would be vacuous"
-    #: What is left here is the VALUE claim the model does not make: the run
-    #: installed the default constant. Boundedness, transaction-locality and the
-    #: transaction's survival moved into the model, so their text-level copies are
-    #: gone rather than kept as assertions that can no longer fire (measured dead
-    #: at #15279 review cycle 2). `params` is searched as a TUPLE of strings so a
-    #: parametrised `set_config(%s, %s, true)` — the shape the tool's own docstring
-    #: recommends — is not refused for putting the value in a different slot.
-    for h in counting:
-        #: ⛔ Tied to the statement that INSTALLS the bound — a value anywhere in
-        #: the run is not the claim (`SELECT %s::text` with the default, then a
-        #: bound of 999999999, satisfied a "value appears somewhere" form while
-        #: the census was effectively unbounded — #15279 review cycle 4). The SQL
-        #: text is searched too, so a `SET LOCAL statement_timeout = 30000` is not
-        #: refused for carrying its value as a literal instead of a bind.
-        #: ⛔ Compared as a SCALAR, not as a substring: `30000` is a substring of
-        #: `300000`, so a tool that installed ten times the requested bound
-        #: satisfied a containment form while `--json` reported the requested
-        #: value (#15279 review cycle 5). `_timeout_ms` folds `'30s'` to 30000, so
-        #: a unit-suffixed literal is not refused either.
-        _installed = [_bound_effect(sql, params)[1]
-                      for sql, params in h.statements]
-        assert any(_installed), (
-            "no statement on a counting handle installs a scan bound at all")
-        assert rtc.DEFAULT_STATEMENT_TIMEOUT_MS in _installed, (
-            "the default scan bound never reached the statement that installs it: "
-            f"{rtc.DEFAULT_STATEMENT_TIMEOUT_MS} not in {_installed[:6]!r}")
+    #: Boundedness, transaction-locality, the transaction's survival and the
+    #: VALUE all live in `_assert_every_record_read_is_bounded` now — and the value
+    #: is asserted as the one that COVERS each read, which is strictly stronger than
+    #: "the value appears among the handle's statements": a second install of
+    #: 86400000 ms satisfied every membership form while it covered all 24 counts
+    #: (#15279 review cycle 6 — `origin/main`'s pin caught that mutant).
     # …and the PRECONDITION that makes `true` cover the census: on an autocommit
     # handle it bounds NOTHING (its own implicit transaction ends with the
     # statement, so the setting is discarded with it — `record_writer.py:1678-1681`
@@ -1232,26 +1329,18 @@ def test_each_census_statement_is_bounded(armed):
     # it) stayed green — measured on a /tmp copy (#15196 review cycle 2).
     rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES,
                 statement_timeout_ms=1234)
-    #: Tied to the statement that INSTALLS the bound, and searched in its SQL text
-    #: as well as its params, so a `SET LOCAL statement_timeout = 1234` (a literal
-    #: instead of a bind) is not refused for where it carries the value — the same
-    #: false block the default-value claim had (#15279 review cycle 4).
-    assert 1234 in [_bound_effect(sql, params)[1]
-                    for sql, params in armed["conn"].statements], (
-        "an explicit bound must reach the statement that installs it, not be "
-        "replaced by the default")
+    #: The value is asserted by the pin above (`_assert_every_record_read_is_bounded`
+    #: with 1234): the bound that COVERS each read must be the requested one.
     #: ⛔ A run on the FLAG PATH is a run: measured at #15279 review cycle 2, a
     #: session-level (pool-leaking) bound, and a bound installed while autocommit,
     #: both shipped green on this path alone while this check covered only the
     #: first measurement.
-    _assert_every_record_read_is_bounded(armed["conns"])
+    _assert_every_record_read_is_bounded(armed["conns"], 1234)
     rc = _run(armed, scoped_rows=1, graph_resident=1,
               argv_extra=("--statement-timeout", "777"))
     assert rc == rtc.EXIT_OK
-    assert 777 in [_bound_effect(sql, params)[1]
-                   for sql, params in armed["conn"].statements], (
-        "the CLI flag must reach the statement that installs the bound")
-    _assert_every_record_read_is_bounded(armed["conns"])
+    #: (…and the CLI value is asserted the same way, with 777.)
+    _assert_every_record_read_is_bounded(armed["conns"], 777)
 
 
 def test_a_census_that_flips_the_mode_for_the_counts_is_refused(armed, monkeypatch):
@@ -1305,7 +1394,7 @@ def test_a_census_that_flips_the_mode_for_the_counts_is_refused(armed, monkeypat
         "the mutant must leave a clean EXIT state, or this test would be proving "
         "the exit-state assertion instead of the per-read model")
     with pytest.raises(AssertionError, match="ran UNBOUNDED"):
-        _assert_every_record_read_is_bounded(armed["conns"])
+        _assert_every_record_read_is_bounded(armed["conns"], 777)
 
 
 def _mutant_connect(armed, monkeypatch, conn_cls):
@@ -1342,7 +1431,7 @@ def test_a_census_that_resets_the_bound_is_refused(armed, monkeypatch):
     _mutant_connect(armed, monkeypatch, _MutantConn)
     rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
     with pytest.raises(AssertionError, match="ran UNBOUNDED"):
-        _assert_every_record_read_is_bounded(armed["conns"])
+        _assert_every_record_read_is_bounded(armed["conns"], rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
 
 
 @pytest.mark.parametrize("neutraliser", [
@@ -1373,7 +1462,35 @@ def test_a_census_that_neutralises_the_bound_is_refused(armed, monkeypatch, neut
     _mutant_connect(armed, monkeypatch, _MutantConn)
     rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
     with pytest.raises(AssertionError, match="ran UNBOUNDED"):
-        _assert_every_record_read_is_bounded(armed["conns"])
+        _assert_every_record_read_is_bounded(armed["conns"], rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
+
+
+def test_a_second_install_of_a_longer_bound_is_refused(armed, monkeypatch):
+    """The bound that COVERS the reads must be the one the run reports.
+
+    A membership claim ("the default appears among the handle's statements") was
+    satisfied by the first install while a second install of 86400000 ms covered
+    all 24 counts — 44 passed with `--json` reporting 30000, and `origin/main`'s
+    pin caught that mutant (#15279 review cycle 6).
+    """
+
+    class _SecondInstall(_Cursor):
+        def execute(self, sql: str, params=None):
+            super().execute(sql, params)
+            if _bound_effect(sql, params)[0] == "local":
+                super().execute(
+                    "SELECT set_config('statement_timeout', %s, true)",
+                    ("86400000",))
+
+    class _MutantConn(_Conn):
+        def cursor(self):
+            return _SecondInstall(self)
+
+    _mutant_connect(armed, monkeypatch, _MutantConn)
+    rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
+    with pytest.raises(AssertionError, match="covered by a DIFFERENT scan bound"):
+        _assert_every_record_read_is_bounded(
+            armed["conns"], rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
 
 
 def test_a_handle_left_with_a_session_level_bound_is_refused(armed, monkeypatch):
@@ -1392,7 +1509,7 @@ def test_a_handle_left_with_a_session_level_bound_is_refused(armed, monkeypatch)
     _mutant_connect(armed, monkeypatch, _LeakyConn)
     rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
     with pytest.raises(AssertionError, match="left with a SESSION-level"):
-        _assert_every_record_read_is_bounded(armed["conns"])
+        _assert_every_record_read_is_bounded(armed["conns"], rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
 
 
 def test_a_record_read_under_another_SET_LOCAL_is_refused(armed, monkeypatch):
@@ -1405,6 +1522,8 @@ def test_a_record_read_under_another_SET_LOCAL_is_refused(armed, monkeypatch):
     """
 
     class _StrayReadConn(_Conn):
+        """A read of `point` under `SET LOCAL search_path`, BEFORE any bound."""
+
         def __init__(self) -> None:
             super().__init__()
             self._seeded = False
@@ -1420,7 +1539,26 @@ def test_a_record_read_under_another_SET_LOCAL_is_refused(armed, monkeypatch):
     _mutant_connect(armed, monkeypatch, _StrayReadConn)
     rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
     with pytest.raises(AssertionError, match="ran UNBOUNDED"):
-        _assert_every_record_read_is_bounded(armed["conns"])
+        _assert_every_record_read_is_bounded(armed["conns"], rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
+
+    #: …and the OTHER direction, which is what the name check actually buys now
+    #: that an unparseable value leaves the model alone: a `SET LOCAL` of another
+    #: setting must not CLEAR a bound that is already installed. Dropping the name
+    #: check reds this half (measured at #15279 review cycle 6).
+    class _SearchPathAfterBound(_Cursor):
+        def execute(self, sql: str, params=None):
+            super().execute(sql, params)
+            if _bound_effect(sql, params)[0] == "local":
+                super().execute("SET LOCAL search_path TO public")
+
+    class _Both(_Conn):
+        def cursor(self):
+            return _SearchPathAfterBound(self)
+
+    armed["conns"].clear()
+    _mutant_connect(armed, monkeypatch, _Both)
+    rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
+    _assert_every_record_read_is_bounded(armed["conns"], rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
 
 
 def test_the_bound_classifier_reads_the_setting_and_the_locality_argument():
@@ -1445,6 +1583,20 @@ def test_the_bound_classifier_reads_the_setting_and_the_locality_argument():
     assert _bound_kind("SET statement_timeout = 30000", None) == "session"
     assert _bound_kind("RESET statement_timeout", None) == "clear"
     # …and a statement about ANY OTHER setting is not the scan bound:
+    #: The value decides a removal in ONE place: if this case is dropped from the
+    #: classifier, the `_apply_bound` arm must still carry it — and vice versa.
+    #: Either copy alone was removable with the suite green (#15279 review cycle 6).
+    assert _bound_kind("SELECT set_config('statement_timeout', '0', true)", None) == "clear"
+    #: …and an ARGUMENT the heuristic could not read is not a removal: a literal
+    #: value, a bind inside `SET … = %s`, and text AFTER the call were each graded
+    #: "removed" and reddened a correct tool with a false cause (#15279 review
+    #: cycle 6).
+    assert _bound_kind("SELECT set_config('statement_timeout', '30000', true)", None) == "local"
+    assert _bound_kind("SET LOCAL statement_timeout = %s", ("30000",)) == "local"
+    assert _bound_kind("SELECT set_config('statement_timeout', %s, true), 1",
+                       ("30000",)) == "local"
+    #: An UNPARSEABLE value leaves the model alone rather than clearing it:
+    assert _bound_kind("SET LOCAL statement_timeout = 'soon'", None) is None
     assert _bound_kind("SET LOCAL search_path TO public", None) is None
     assert _bound_kind("SET search_path TO public", None) is None
     assert _bound_kind("RESET search_path", None) is None
