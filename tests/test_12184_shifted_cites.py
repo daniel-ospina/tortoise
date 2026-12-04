@@ -240,6 +240,14 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # that IS the filter, so the next offset-only edit reds instead of shipping.
     # ⛔ AND +4 AGAIN AT #14721, for the same single cause as the four `_M3_BRIEF` rows above.
     (_EVIDENCE, "search_engine.py:3174-3189", _SE, 3174, "if label in _STATUS_FILTERED_LABELS"),
+    # ⛔ AND THE ROW'S SECOND NUMBER WAS GRADED BY NOTHING (#15142 review round 2, P2). The sentence
+    # above states two addresses — the range, and `_STATUS_FILTERED_LABELS`'s own declaration at
+    # `:148` — and only the range had a row. `#15136`'s first hunk is `@@ -7,0 +8 @@`, ONE line at
+    # the top of the file, so everything below it (including this declaration, which sits far above
+    # the `+3` block) moved `+1` on its own, and the `:148` was left pointing at the COMMENT TAIL
+    # `#: added HERE too, or its terminal nodes stay search-visible.` MEASURED at this head:
+    # `grep -n '_STATUS_FILTERED_LABELS: tuple' tortoise/search_engine.py` -> `149:`.
+    (_EVIDENCE, "`_STATUS_FILTERED_LABELS`, `:149`", _SE, 149, "_STATUS_FILTERED_LABELS: tuple"),
     # --- docs/evidence/13083-capability-census/README.md
     (_CENSUS, "cache_projection.py:2776", _CP, 2776, "tail_denied = forbidden | {"),
     # --- docs/00_index.md — its entity-verdict row carries a SECOND present-tense this-head address
@@ -441,7 +449,7 @@ def test_the_pinned_documents_are_the_ones_this_diff_shifted() -> None:
     # 28 -> 30 at the `#14943` de-conflict: `tortoise/entity_verdict.py` carries exactly TWO `sdk.py`
     # cites and BOTH were stale on `main` — the D-1 filter (`:46`) and the merge verb's survivor
     # rejection (`:109`) — with no row for either, so re-pointing them alone would have shipped green.
-    assert len(_PINS) == 36, (
+    assert len(_PINS) == 37, (
         f"_PINS carries {len(_PINS)} rows, not 36 — a re-pointed cite was added or dropped without "
         "this count. Every re-point a branch writes must carry a content pin."
     )
