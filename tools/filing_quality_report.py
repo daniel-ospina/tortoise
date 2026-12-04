@@ -116,7 +116,8 @@ def main(argv: list[str] | None = None) -> int:
                        "verdict": verdict, "reason": reason,
                        "per_point": shape.per_point()}
             print(json.dumps(payload, indent=2) if args.json
-                  else fq.format_report([shape], title="whole-graph filing shape"))
+                  else fq.format_report([shape], title="whole-graph filing shape",
+                                        flag=False))
             return 1 if verdict in args.fail_on else 0
 
         ids = list(args.session) or recent_session_ids(proj, args.recent)

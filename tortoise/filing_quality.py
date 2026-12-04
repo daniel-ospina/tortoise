@@ -351,7 +351,7 @@ def measure_for_session(proj: Any, session_id: str) -> FilingShape:
 # ── reporting ──────────────────────────────────────────────────────────
 
 def format_report(rows: list[FilingShape], *, title: str = "filing quality",
-                  limit: int = 20) -> str:
+                  limit: int = 20, flag: bool = True) -> str:
     """A human report: totals, the verdict distribution, then the worst shapes.
 
     ⛔ A verdict distribution is NOT a health percentage — ``thin`` and
@@ -378,8 +378,11 @@ def format_report(rows: list[FilingShape], *, title: str = "filing quality",
         lines.append(
             f"structure per claim: "
             f"{(totals['operators'] + totals['objects'] + totals['subjects']) / totals['points']:.4f}")
+    # `flag=False` for a whole-GRAPH census: there the shape is the graph, so a
+    # "flagged session" list would render one anonymous row and read as a
+    # population. The verdict in the header is the finding there.
     flagged = [r for r in rows
-               if classify(r)[0] in ("points_only", "no_operator_layer")]
+               if flag and classify(r)[0] in ("points_only", "no_operator_layer")]
     if flagged:
         flagged.sort(key=lambda r: r.points, reverse=True)
         lines.append("")
