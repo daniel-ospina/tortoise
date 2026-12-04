@@ -13269,7 +13269,8 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     r"|compare\s+EQUAL\s+to\s+`main`'s"
     # ⛔ THE TWO MAPPING-BLIND SPELLINGS ARE DELIBERATELY **NOT** HERE (#15163 review F9/P3 and
     # round-3 F5, both MEASURED): `IDENTICAL row for row` and `both maps hold the same keys` name no
-    # map, and FOUR of this tree's six maps ARE identical to `main`'s (`durations_floors`, `tier1`,
+    # map, and the collections this head leaves identical ARE identical to `main`'s
+    # (`durations_floors`, `tier1`,
     # `slow_files`, `carve_out`) — so reading them unconditionally reds TRUE prose about a map that
     # really is identical. They are read by `_zero_delta_claim` below, which requires the claim's OWN
     # SENTENCE to name a map that is NOT identical here.
@@ -13297,12 +13298,15 @@ _DIFFERING_MAP_NAME_RE = re.compile(
 
 #: The manifest collections this head measures as IDENTICAL to `main`'s, so a zero-delta claim ABOUT
 #: one of them is TRUE and must not be refused (#15163 review round-4 F2: round 3 named four and
-#: implied that list was complete; the parse measures six collections as equal — `durations_floors`,
+#: implied that list was complete; the parse measures EVERY collection-shaped key as equal —
+#: `durations_floors`,
 #: `tier1`, `slow_files`, `carve_out`, `durations_held_equal`, plus the lists `on_demand`,
 #: `push_extra` and `uri_requiring`, which the block's prose does not name but a reader could).
 #: ⚠️ THIS LIST IS A CONVENIENCE, NOT THE INVARIANT: the invariant that keeps the arm sound is that a
 #: claim MENTIONING a differing map is READ whatever else it names (see `_zero_delta_claim`), so
-#: membership here cannot manufacture an escape. ⚠️ A collection that STOPS being identical must be
+#: membership here cannot manufacture an escape WITHIN THE SPELLINGS THIS GUARD DECLARES (see the
+#: residual in `_zero_delta_claim`: a paraphrase of the claim verb or the map noun is outside the
+#: class, and no such spelling appears in this block). ⚠️ A collection that STOPS being identical must be
 #: removed from here, or a true-prose red follows.
 _IDENTICAL_MAP_NAME_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:durations_floors|tier1|slow_files|carve_out|durations_held_equal"
@@ -13315,7 +13319,7 @@ def _zero_delta_claim(text: str):
 
     ⛔ WHY THIS IS NOT JUST ``_ZERO_DELTA_CLAIM_RE.search`` (#15163 reviews F9/P3 and round-3 F5,
     both MEASURED): the blanket spellings a zero-delta claim is WRITTEN in name no map, and four of
-    this tree's six maps compare identical to `main`'s — so reading them unconditionally reds TRUE
+    head leaves identical compare equal to `main`'s — so reading them unconditionally reds TRUE
     prose. Reading them only where `durations` is named lets a FALSE claim about `surfaces` through.
     So the mapping-blind pair is read when the claim's OWN SENTENCE names a map the block measures as
     DIFFERING (`durations`, `surfaces`, or the prose spelling ``the surface map``), **or names no map
@@ -13512,7 +13516,7 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
             "names `durations` — a zero-delta claim spelled that way is ungraded, which is "
             "#15163 F9 itself")
     # ⛔ AND THE MAPPING-BLIND PAIR IS NOT READ WHERE NO MAP IS NAMED (#15163 review F9/P3): four of
-    # this tree's six maps ARE identical to `main`'s, so a blanket alternative reds TRUE prose.
+    # this head leaves identical ARE identical to `main`'s, so a blanket alternative reds TRUE prose.
     for true_sentence in ("`durations_floors` and `tier1` are IDENTICAL row for row",
                           "both maps hold the same keys: `tier1` and `slow_files`"):
         assert _zero_delta_claim(true_sentence) is None, (
@@ -13546,7 +13550,7 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
             f"{injected!r}")
     # …and a claim ABOUT a collection this head really does leave identical is still accepted, so the
     # widening above cannot be satisfied by reding true prose (#15163 round-4 F2: the accept list is
-    # a convenience, and `durations_held_equal` is one of the six collections measured equal).
+    # a convenience, and `durations_held_equal` is one of the collections measured equal).
     for accepted_true in ("`durations_held_equal` compares IDENTICAL row for row to `main`'s",
                           "`tier1` and `slow_files` both hold the same keys"):
         assert _zero_delta_claim(accepted_true) is None, (
