@@ -96,10 +96,14 @@ tables rather than on the whole census: counting the cursor would have answered 
 over a record with every node table empty, and `RECORD-GAP` could never have fired (#15176 review
 P1). The transcript above is left exactly as it ran; this note is commentary, not part of it. The
 tool's render line has since gained the decisive readings — it now prints
-`scoped rows: N  (data rows: D  unscoped rows: R  graph resident: N)` (the `graph resident` field
-only when `--graph-resident` is supplied, which the invocations in §4 and §5 both do), so a reader who
-runs the tool today sees **two** more fields than the `scoped rows: 2  (unscoped rows: 0)` line above
-and than the `scoped rows: 0  (unscoped rows: 0)` line in §5.
+`scoped rows: N  (data rows, all data tables: D  unscoped rows: R  node rows: I  graph
+resident: G)` (the `node rows` and `graph resident` fields only when the census scoped
+`node_identity` / `--graph-resident` was supplied, both of which the invocations in §4 and §5 do), so a
+reader who runs the tool today sees **three** more fields than the `scoped rows: 2  (unscoped rows:
+0)` line above and than the `scoped rows: 0  (unscoped rows: 0)` line in §5. `node rows` is the one
+reading comparable to `graph resident` — `node_identity` holds exactly one row per node — while
+`data rows, all data tables` sums ≈2 rows per node plus one per edge, which is why the shortfall
+warning is keyed on the former and the latter is labelled as a row sum (#15176 review P3).
 
 ## 5. The tool also detects a REAL gap (so it is a signal, not a rubber stamp)
 
@@ -111,8 +115,9 @@ RECORD-GAP — org_id=org_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa graph_id=g_2b7e4c9d1a
 exit 3
 ```
 
-`--graph-resident 1` is the graph's node count for the tenant. Without it the same empty record is
-`EMPTY-SCOPE-UNJUDGED` (exit 0) — a count is a fact about one store; emptiness is a fact about two.
+`--graph-resident 1` is the graph's node count for the tenant, supplied by the caller — the tool
+counts the record and has no graph handle (`README.md` §5). Without it the same empty record is
+`EMPTY-SCOPE-UNJUDGED` (exit 5) — a count is a fact about one store; emptiness is a fact about two.
 
 ## What this proves, and what it does not
 
