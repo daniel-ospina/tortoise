@@ -25,13 +25,14 @@ turns on.
 `uv run python tools/graph_topology_census.py` exits **2 for a different reason** — Python's own
 `can't open file '…/tools/graph_topology_census.py': [Errno 2] No such file or directory`
 — which is **not** the refusal in the table. The refusal was captured on a tree with
-`#15141` applied, and the two `2`s must not be read as one measurement.
+`#15141` applied at head `ecc0670` (the only tree that carries the file), and the two `2`s
+must not be read as one measurement.
 
 ## What could not be measured here, and why (measured, not assumed)
 
 | surface | status | verbatim reason |
 |---|---|---|
-| `tools/graph_topology_census.py` | **refused, exit 2** | `no Supabase control plane configured — the census compares the store against the CONTROL-PLANE sweep set, so a registry/embedded deployment has nothing to compare` |
+| `tools/graph_topology_census.py` | **refused, exit 2** | `no Supabase control plane configured — the census compares the store against the CONTROL-PLANE sweep set, so a registry/embedded deployment has nothing to compare (use reap_empty_test_graphs.py for a store-only listing)` |
 | `GRAPH.LIST` (server-wide population) | **not attempted** | no surface here exposes a store-wide graph list to a tenant key: raw Cypher (`tortoise_query`) is archived (`tortoise/tool_registry.py:306`), `GET /v1/graphs` 403s (`GRAPH_LISTING_VIA_SESSION`), and MCP `section="graphs"` lists only this account's namespaces |
 | `GET /v1/graphs` (control-plane rows) | **403** | `GRAPH_LISTING_VIA_SESSION` — *"This REST endpoint lists an account's graphs from a signed-in session, so an API key cannot call it"* |
 | `GET /v1/graphs/{id}/packs` (per-graph metadata) | **403** | `dashboard_login_disabled` — *"API-key dashboard login is disabled for this team"* |
@@ -127,7 +128,7 @@ the interval is approximate in both directions), and +243 since the in-app readi
 two figures must not be quoted as one). The graph a retirement plan would
 target is an **active write target right now**; the reading that carries a rate is the
 retirement plan's **§1 row 3** (+47 Points in 3 minutes, 04:01Z → 04:04Z), repeated in
-**§4 Step 1** — §7 only repeats the figure in passing, in its external-research pass. Any plan that begins with "delete the
+**§4 Steps 0 and 1** — §7 only repeats the figure in passing, in its external-research pass. Any plan that begins with "delete the
 test graphs" begins by deleting live data — which is the second reason the order the plan
 gives is *first copy → freeze → declare → re-home → verified dump → tombstone → verify →
 purge*, and not *delete* — the verified dump sits after the re-home because a graph a write verb
@@ -178,8 +179,10 @@ drives for a count. ⛔ The verdict is THAT tool's, and
 it landed on `main` as PR `#15176` (`c6d6ac1`): its `--graph-resident N` returns `RECORD-GAP`
 (exit 3) when the graph holds rows for the tenant and the record holds none,
 `RECORD-PRESENT` when both do, `RECORD-NOT-ARMED` (exit 4) for no DSN, and
-`EMPTY-SCOPE-UNJUDGED` (exit 5) when the record is empty and no residency reading was given
-— its own code on purpose, so an unjudged empty scope is never reported as either verdict. ⛔ `record-reconcile`
+`EMPTY-SCOPE-UNJUDGED` (exit 5) when the record is empty and no residency reading was given —
+**or when `--graph-resident 0` is supplied** (its own exit table: "the record is empty and NO
+residency was given, or the graph is empty too") — its own code on purpose, so an unjudged
+empty scope is never reported as either verdict. ⛔ `record-reconcile`
 does **not** take `--graph-resident` (its flags are
 `--db`/`--org`/`--graph`/`--cache-graph`/`--journal`/`--json`/…), and its exit 3 means
 `divergence observed`, not `RECORD-GAP`. A tenant at `RECORD-GAP` loses **everything**, and

@@ -10,7 +10,7 @@ refuses outright —
 
     census: no Supabase control plane configured — the census compares the store
     against the CONTROL-PLANE sweep set, so a registry/embedded deployment has
-    nothing to compare
+    nothing to compare (use reap_empty_test_graphs.py for a store-only listing)
 
 — and no surface here exposes a store-wide graph list to a tenant key (raw Cypher
 `tortoise_query` is archived, `GET /v1/graphs` 403s, and MCP `section="graphs"`

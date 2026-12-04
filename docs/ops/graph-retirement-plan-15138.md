@@ -185,8 +185,9 @@ Points are not a candidate and reaching `acl-verify-20261027` takes `--test-org`
 against this org. That named flag is the step no row would survive. ⛔ And the sharpest of
 these, because it targets a LIVE namespace rather than scratch and carries **no name guard**:
 the fork-free promotion and the disaster-recovery swap in `hosted_backup` call
-`live_g.delete()` (`hosted_backup.py:2993` "re-delete, then confirm emptiness"; `:3738`
-"delete live graph then promote the verified temp graph").
+`live_g.delete()` (`hosted_backup.py:2993`, whose comment two lines above it (`:2991`) reads
+"Re-delete, then confirm emptiness by reading the graph"; `:3738`, comment at `:3731`: "delete
+live graph then promote the verified temp graph").
 (`projection_eviction_shadow --execute` is the second-closest to this plan, which is why §5
 item 5 exists.)
 
