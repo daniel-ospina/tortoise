@@ -888,32 +888,55 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
         "no identity", "no row", "gets no", "files no", "contributes none",
         "not counted", "does not count", "does not get", "is not counted",
         "never counted",
+        # ⚠️ A phrase list is a TRIPWIRE, not a proof: each round finds another
+        # way to deny this in English. These are the ones a reviewer named, plus
+        # the common synonyms — the point is that any of them reds, so a re-word
+        # that denies the claim is caught even when it avoids the first spelling.
+        "exempt", "skips", "skip", "omit", "exclude", "ignore", "absent",
+        "contributes nothing", "no such",
     )
 
-    def _occurrences(text, needle):
-        """Every window that starts at an occurrence of *needle* (see `_after`)."""
-        low = text.lower()
-        start = 0
-        while True:
-            i = low.find(needle.lower(), start)
-            if i < 0:
-                return
-            yield text[i:i + 190].lower()
-            start = i + 1
+    def _claim_window(text, start, cap=600):
+        """The CLAIM's own sentence, starting at index *start*: to the next `. `.
+
+        A fixed CHARACTER window is a defeatable pin — round 5 measured that a
+        denial padded 180 chars downstream falls outside a 190-char window. A
+        claim is a SENTENCE, so the window is the sentence: any denial of the
+        same claim lands inside it however far it is padded, while a denial in a
+        LATER sentence is correctly out of scope (it is not this claim). `cap`
+        only bounds the pathological case of a huge sentence.
+
+        ⛔ It takes an INDEX, not a needle: passing a slice of the token as a
+        needle re-finds the FIRST occurrence, so every mention was graded
+        against the first one's sentence and a falsified SECOND mention passed
+        (measured).
+        """
+        rest = text[start:start + cap]
+        end = rest.find(". ")
+        return (rest[:end] if end > 0 else rest).lower()
 
     def _asserts_projected_as_source(text, what):
         """EVERY `:Document` mention says it is counted under `Source`.
 
         The claim is directional — the record files this node, so a reader must
         NOT exclude it — and presence cannot tell the two apart (`Source` is in
-        the six-label list either way). Each window must name `Source` and must
-        not carry a denial of filing/counting, in either order relative to
-        `Source`. Round 4 measured that checking only the text BEFORE `Source`
-        passes a denial placed after it.
+        the six-label list either way). Each mention's SENTENCE must name
+        `Source` and must not carry a denial of filing/counting, in either order
+        relative to `Source`: round 4 measured that checking only the text BEFORE
+        `Source` passes a denial placed after it.
         """
-        seen = 0
-        for window in _occurrences(text, ":Document"):
-            seen += 1
+        low = text.lower()
+        positions = []
+        start = 0
+        while True:
+            i = low.find(":document", start)
+            if i < 0:
+                break
+            positions.append(i)
+            start = i + 1
+        assert positions, f"{what} must mention `:Document` at all"
+        for pos in positions:
+            window = _claim_window(text, pos)
             assert "source" in window, (
                 f"{what} must say a `:Document` lands under `Source`, which is "
                 f"why the record counts it: {window!r}")
@@ -922,7 +945,6 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
                     f"{what} DENIES the `:Document` claim ({denial!r}) — the "
                     f"record files this node, so a reader told otherwise "
                     f"excludes nodes it counts: {window!r}")
-        assert seen, f"{what} must mention `:Document` at all"
 
     # The six-label scope: the labels themselves are the claim; "six" is the
     # number a reader checks. Both survive any honest rewording.
