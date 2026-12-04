@@ -758,14 +758,15 @@ version: 1
 # `tests/test_15147_ep_scenario.py` `durations: 10.0` row took
 # `ten at 792.9 / two at 793.0` to `six at 793.7 / six at 793.8` — which is `origin/main`'s split at
 # this head, measured with `--emit-push-matrix` on both trees — and before that at `#15178`'s landing
-# (`76f477571c`), which added `tests/test_10893_last_used_not_in_the_path.py` (dual `api`+`core`,
-# ONE pool member, no `durations` row) and took `six at 792.7 / six at 792.8` to
+# (`76f477571c`), which registered `tests/test_10893_last_used_not_in_the_path.py` (dual
+# `api`+`core`, ONE pool member, no `durations` row — the file itself landed UNREGISTERED in
+# `caab9a0d6b`, `#15167`, so no bin moved then) and took `six at 792.7 / six at 792.8` to
 # `ten at 792.9 / two at 793.0`; before that at `#13989`'s landing
 # (`e525e5995d`, `#15135`), which added `tests/test_13989_eviction_arming.py` (`core`, no
 # `durations` row) and took the split to `792.7 / 792.8`; before it, `#10893`'s landing
 # (`1cae28f4b511`, `#15081`) took
 # it from `792.4 / 792.5` to `792.5 / 792.6`, and `#15125`'s landing took it from
-# `791.9 / 792.0` to `792.4 / 792.5`; each time the `core` registrations that landing added raised
+# `791.9 / 792.0` to `792.4 / 792.5`; each time the registrations that landing added raised
 # the pool's total weight, the greedy packer re-packed the bins, and the worst shard stayed at 27 m.
 # ⛔ At THIS head the emission moves ONCE from `main`'s — this lane's ONE added `core` row takes
 # the split from `793.7 / 793.8` to `793.9 / 794.0` — and the re-derived sentence above states it. ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
