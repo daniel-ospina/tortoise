@@ -87,7 +87,7 @@ holds the invariant, is the control that shows the difference).
    On the **`_suggest_entry_points` lanes only**, the carrier is used **for the ordering only** and is
    removed again before the rows are returned, so that lane's four-key row contract cannot change.
    On `_recall_gaps` the carrier is **kept**: the `query=` arm already serves it today (the
-   `SearchResult` shape, present-only — `search_engine.py:2200-2201`), so gaining it on the `kind=` arm
+   `SearchResult` shape, present-only — `search_engine.py:2201-2202`), so gaining it on the `kind=` arm
    is in-contract and stripping it there would REMOVE a served key from an arm declared unchanged.
 
 ## 3. Complexity + domains
@@ -205,7 +205,7 @@ Each step's test fails without its change (PROVE re-measures every row).
    that reds if a page is read twice (attaching on BOTH gaps arms takes `query=` to 2) or if the read
    moves above the pool cut.
 8. **Degradation is not silent** (R4): on the arms that read the carrier, a non-empty page whose map
-   comes back **empty** is the producer's failure answer (`search_engine.py:8132-8135` swallows and
+   comes back **empty** is the producer's failure answer (`search_engine.py:8123-8126` swallows and
    returns a partial/empty map) — the door logs a warning and leaves the order untouched, the
    `#8487` rule the sibling consumer states at `sdk.py:49959-49972`. *Test:*
    `test_an_unreadable_carrier_map_is_loud_and_changes_nothing` (producer monkeypatched to `{}`: page

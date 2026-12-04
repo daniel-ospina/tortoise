@@ -2054,16 +2054,7 @@ class SearchResult:
     # being current) and `source` (the successor's `sessionId` — which document
     # the correction came from) are additive, PRESENT-ONLY keys on this block;
     # `fetch_point_epistemic_state` is the single producer that fills them.
-    # ⛔ THE SHAPE DEPENDS ON THE FAMILY, and the annotation says so since #14853:
-    # a POINT carries the block below (``{id, content_snippet, created_at,
-    # superseded_at?, source?}``), while a non-Point entity hit — ``:Object``
-    # since #1350, ``:Subject`` since #15217 — carries the successor's NAME as a
-    # bare ``str`` (the write door stores the name verbatim, ONTOLOGY §4.2/§4.3),
-    # because a non-Point node has no dict carrier to build. A consumer that
-    # typed this as a dict and read ``["id"]`` would raise on every entity hit;
-    # ``config/surface-manifest.yml`` (``tortoise_search/superseded_by``) records
-    # the wire rule.
-    superseded_by: dict | str | None = None
+    superseded_by: dict | str | None = None  # {id, content_snippet, created_at, superseded_at?, source?} | successor NAME (non-Point entity) | None
     supersedes: list[dict] = field(default_factory=list)  # [{id, content_snippet, created_at}]
     # E6 (#1538) D5/D7: promoted validity-window fields — additive, emitted
     # only when present (undated points ⇒ empty string, no marker). Written

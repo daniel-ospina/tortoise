@@ -45844,10 +45844,10 @@ class TortoiseSDK:
             if _pids and not _pstate:
                 # #8487's rule, applied here: the producer emits ONE entry per
                 # requested id and sets ``superseded_by`` to ``None`` when
-                # nothing replaced it (``search_engine.py:8002``), so an
+                # nothing replaced it (``search_engine.py:7993``), so an
                 # EMPTY map for a NON-empty page of ``:Point`` ids means the read
                 # DID NOT RUN — it swallows the failure and returns what it has
-                # (``search_engine.py:8132-8135``). The sibling consumer states
+                # (``search_engine.py:8123-8126``). The sibling consumer states
                 # the same rule at ``sdk.py:49959-49972``. Silence would let a
                 # failed read pass as "nothing was superseded", and the replaced
                 # claim would then lead with no signal at all.
@@ -52092,7 +52092,7 @@ class TortoiseSDK:
         #     search door uses (the incoming CORRECTS edge). The key STAYS on the
         #     returned row: the ``query=`` arm already serves it, so gaining it
         #     here is in-contract (``SearchResult`` shape, present-only —
-        #     ``search_engine.py:2200-2201``).
+        #     ``search_engine.py:2201-2202``).
         if not query and len(ranked) > 1:
             from .search_engine import fetch_point_epistemic_state
             _gids = [r["id"] for r in ranked if r.get("id")]
@@ -52100,10 +52100,10 @@ class TortoiseSDK:
             if _gids and not _gstate:
                 # #8487's rule: the producer emits ONE entry per requested id
                 # (``superseded_by: None`` when nothing replaced it —
-                # ``search_engine.py:8002``), so an EMPTY map for a
+                # ``search_engine.py:7993``), so an EMPTY map for a
                 # NON-empty page of ``:Point`` ids means the read DID NOT RUN;
                 # it swallows the failure and returns what it has
-                # (``search_engine.py:8132-8135``). The sibling consumer states
+                # (``search_engine.py:8123-8126``). The sibling consumer states
                 # the same rule at ``sdk.py:49959-49972``. Silence would let a
                 # failed read pass as "nothing was superseded" and the replaced
                 # claim would lead with no signal at all.
