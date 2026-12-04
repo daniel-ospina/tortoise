@@ -76,18 +76,18 @@ domains:
     # The object arm must carry the promoted kinds or a `useCase` OBJECT matches
     # neither arm (the half-promotion #15147 S11 exists to remove; `requirement` was
     # added to that arm for the same reason in #7848).
-    # ⛔ WHO READS THIS, EXACTLY — stated because two earlier versions of this
-    # comment were each false in a different direction. (a) "No live caller reads
-    # this template" is false: `DomainRouter()` with no `domains` argument calls
-    # `load_manifest` (`tortoise/memory_orchestrator.py`), and the module-level
-    # `crossDomainQuery` helper constructs one, so the path exists. (b) "a live
-    # caller DOES read this, and the test proves it" is ALSO false: the only test
-    # injects an INLINE `domains` dict (and a pre-promotion, Point-only template),
-    # and nothing under `tests/` references `config/domain_manifest.yaml` — so the
-    # file-backed load is unexercised in CI. The honest state: the object arm is
-    # right for the declared shape and reachable on a live path, and no test
-    # proves it. Without the arm a post-promotion `useCase` Object matches neither
-    # arm and the query returns nothing. BOTH spellings of each kind are listed
+    # ⛔ WHO READS THIS, EXACTLY — measured three times, twice wrongly, so here is
+    # the fact rather than a claim. NO NON-TEST CODE constructs a `DomainRouter`
+    # (repo-wide: only `memory_orchestrator.py` itself). A TEST does load this
+    # file from disk: `tests/test_memory_orchestrator.py::test_module_level_cross_
+    # domain_query` calls the module-level `crossDomainQuery`, which builds
+    # `DomainRouter()` with no args → `load_manifest()` at the default path — and
+    # that test is registered in CI (`config/ci-surfaces.yml`). What is NOT
+    # covered is an ASSERTION about this arm: the loaded template is handed a mock
+    # db, so a wrong arm stays green. So: read by a test, exercised in CI,
+    # unasserted, and with no production caller in-tree. Without the object arm a
+    # post-promotion `useCase` Object matches neither arm and the query returns
+    # nothing. BOTH spellings of each kind are listed
     # because `migrate_kinds` rewrites the bare one to the namespaced form — the
     # same reason `product-strategy:requirement` has been here since #7848.
     cypher_template: >-

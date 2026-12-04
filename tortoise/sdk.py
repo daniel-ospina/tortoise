@@ -31889,8 +31889,11 @@ class TortoiseSDK:
         per-kind stats add up to 'total' whenever every Point carries a
         pointKind (untyped legacy Points are counted by total only).
 
-        P1 #49: gate keys are pointKind-based (jobToBeDone, useCase,
-        userJourney, workflow, requirement) after the context-string re-key.
+        P1 #49: the gate KEYS are the five product-strategy kinds (jobToBeDone,
+        useCase, userJourney, workflow, requirement) after the context-string
+        re-key. ⚠️ The KIND PROPERTY is no longer `pointKind` alone — see the
+        paragraph below; a reader who stops at this line would take away exactly
+        the assumption the later paragraph removes.
         ⛔ THE KEYS DID NOT CHANGE, BUT THE KIND PROPERTY DID (#15147 S11 + #7848).
         `jobToBeDone`/`useCase`/`userJourney` are expansion-pack OBJECT kinds now,
         and `requirement` has been one since #7848 — all four are promoted state
@@ -31901,8 +31904,8 @@ class TortoiseSDK:
         `domain_validators` uses for the chain rules.
         ⚠️ CONSEQUENCE, stated rather than implied: the gate keys count Points AND
         Objects, while `total` remains a Point-only measure ("N points") — so
-        `gate_total`, which is documented below as the pre-#2205 meaning of
-        `total`, is no longer a SUBSET of `total`. That is the honest reading of
+        `gate_total` (the bullet ABOVE, the pre-#2205 meaning of `total`) is no
+        longer a SUBSET of `total`. That is the honest reading of
         the model (these kinds are Objects now); a caller comparing the two must
         not assume containment.
         """
@@ -31938,15 +31941,35 @@ class TortoiseSDK:
         # counter sees the kind the graph actually holds. `not_operator` excludes
         # the operator shape where it can appear (`:Point`).
         for key, kind in gates:
-            spellings = self._read_filter_kinds(kind) or [kind]
-            result[key] = proj.g.query(
-                "MATCH (n) "
-                "WHERE (n:Point OR n:Object) "
-                "AND (n.pointKind IN $ks OR n.objectKind IN $ks) "
+            spellings = list(self._read_filter_kinds(kind) or [kind])
+            # ⛔ TWO LABEL-SCOPED LEGS, SUMMED — not one `MATCH (n)`.
+            # `MATCH (n) WHERE (n:Point OR n:Object) …` has no label to seed
+            # from, so it plans as `All Node Scan` over the WHOLE graph: measured
+            # on 16,501 nodes, 1.0 ms became 12.6 ms per key (5 keys → ~63 ms,
+            # scaling with graph size). That matters because this method is on a
+            # first-use HEALTH path (`_summarize_structure` is the `status()`
+            # probe), where a slow scan reports a healthy DB as degraded (#15147
+            # post-merge review, cycle 2). Each leg keeps its cheap plan: the
+            # Point leg is a `Node By Index Scan` on `pointKind`, the Object leg a
+            # `Node By Label Scan`, both bounded by the label.
+            point_leg = proj.g.query(
+                "MATCH (n:Point) "
+                "WHERE n.pointKind IN $ks "
                 f"AND {not_operator} "
                 "RETURN count(n)",
-                params={"ks": list(spellings)},
+                params={"ks": spellings},
             ).result_set[0][0]
+            # No `not_operator` on this leg: an operator is a `:Point`, so the
+            # predicate is vacuous over `:Object` (it would only add a property
+            # read per node). States it so the asymmetry is not read as an
+            # oversight.
+            object_leg = proj.g.query(
+                "MATCH (n:Object) "
+                "WHERE n.objectKind IN $ks "
+                "RETURN count(n)",
+                params={"ks": spellings},
+            ).result_set[0][0]
+            result[key] = point_leg + object_leg
         result["total"] = proj.g.query(
             "MATCH (n:Point) "
             f"WHERE {not_operator} "
