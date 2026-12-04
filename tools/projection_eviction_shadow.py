@@ -447,12 +447,17 @@ def stage_a_seam(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
         "absent_from_graph": len(gone),
         # ⛔ A CAPPED PROBE IS NOT A DELETION COUNT (review round 13, P3).
         # `_evicted_coordinates` reads one key per Cypher and is bounded at
-        # `limit=200`, so `len(gone)` read **200** on the artifact's own 2,000-node
-        # sweep while the executor's own `removed` read **2,000** — two figures under
-        # one name, one of them a ceiling nobody published. The field now carries the
-        # EXECUTOR's figure, and the ceiling is published beside the reading so a
-        # reader can see the probe is a sample.
-        "evicted_by_this_run": (
+        # `limit=200`, so `len(gone)` reads **200** on the artifact's own 2,000-node
+        # sweep while the executor's own `removed` reads **2,000** — two figures
+        # under one name, and the smaller one is a ceiling nobody published. The
+        # field carries the EXECUTOR's figure, and the ceiling is published beside
+        # the reading so a reader can see the probe is a sample.
+        # ⛔ AND THE RUN'S DELETIONS ARE NOT ONE PASS'S DELETIONS (review round 17,
+        # P3) — carried here from `#15174`, which is what this section's rebase must
+        # not drop: the non-vacuity arm runs a SECOND `make_room(dry_run=False)`
+        # (one node) and its own `removed` is added below, once that arm has run —
+        # see `evicted_by_this_run`. This is the MAIN pass's figure alone.
+        "evicted_main_pass": (
             getattr(report, "removed", None) if execute else None),
         "evicted_probe_limit": _EVICTED_PROBE_LIMIT,
         "checked_record_rows": 0,
@@ -497,6 +502,16 @@ def stage_a_seam(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
         held = {"checked": 0, "held": 0,
                 "cause": ("no-evicted-candidate" if execute
                           else "not-run-read-only")}
+    # ⛔ THE RUN'S DELETIONS ARE NOT ONE PASS'S DELETIONS (review round 17, P3).
+    # The non-vacuity arm runs a SECOND `make_room(dry_run=False)` over one node,
+    # and publishes that pass's own count under `non_vacuity.removed` — so
+    # `report.removed` alone understates what this run deleted by exactly that arm's
+    # number on any `--execute` run that reaches it. The field is the SUM, and both
+    # addends are published beside it so the arithmetic is checkable rather than
+    # asserted.
+    evicted_readable["evicted_by_this_run"] = (
+        (getattr(report, "removed", 0) or 0) + (held.get("removed") or 0)
+        if execute else None)
     return {
         "handle": type(target_handle).__name__,
         "execute": execute,

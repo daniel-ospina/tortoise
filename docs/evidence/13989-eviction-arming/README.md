@@ -87,10 +87,14 @@ name to find its state — read it, or read the census.** Round 12 concluded it 
 nothing **in `tortoise/`** because the declaration carries a `: bool` annotation
 between the name and the `=` (`_HANDLE_GUARD_ENFORCES: bool = False`) — the
 PATTERN was wrong, not the constant. ⚠️ The match COUNT is deliberately not typed
-here (review round 19): the command also matches test monkeypatches, this README's
-own paragraph and a `True` assignment in a test helper, so any count rots on the
-next edit. What matters is whether any match ASSIGNS `True` outside a test, and
-there is none. The census is
+here (review round 19, and CORRECTED in the review of its rebase): the command
+also matches test monkeypatches and a `True` assignment in a test helper, so any
+count rots on the next edit. ⛔ This README's own paragraph is **not** one of the
+matches, and an earlier cut of this sentence claimed it was: the quotation carries
+the `*` LITERALLY, so the regex cannot match the line that quotes it (the quoted
+name is followed by a space and then a `*`, never by a run of spaces ending in
+`=`). What matters is whether any match ASSIGNS `True` outside a test, and there is
+none. The census is
 `tortoise/projection/__init__.py:4488` `undeclared_handle_writes()` — the map that
 today records each violation instead of refusing it. An undeclared `DETACH DELETE`
 at `proj.g` is that violation: the eviction executor writes the cache directly with
@@ -287,9 +291,14 @@ before an arm can be justified.
     `record-unreadable` added by `_non_vacuity_cause` when the probe RAISED — that
     is the one value `record_probe_errors` below exists to make distinguishable
     from `record-held`, so a list that omits it would name the two causes a reader
-    is here to tell apart. And `not-run-read-only` belongs to the
-    PROJECTION-handle arm below, where the arm never ran; it cannot come from this
-    one), `held` (now the
+    is here to tell apart. ⛔ `not-run-read-only` IS NOT THIS ARM'S ALONE: ANY
+    `stage_a_seam` call made without `execute` publishes it from the shared
+    else-branch, so it is ALWAYS the projection-handle arm's (that arm is invoked
+    with `execute=False` unconditionally) and it is the GRAPH-handle arm's too on a
+    read-only run, where the arm was reached and had nothing to do. Read it as "the
+    non-vacuity arm did not run", never as "this is the projection handle" — an
+    earlier cut of this sentence said it "cannot come from this one", which the
+    file's own tests refute), `held` (now the
     EXECUTOR's own withheld count read out of its verdict line, not
     `still_resident` as an integer) and `removed`, `presented` / `considered`
     (the candidate set the policy was handed and its own count of it, so a reader
@@ -318,30 +327,34 @@ before an arm can be justified.
     failed reset: it is `false` whenever `--execute` was absent **as well as**
     when a delete was refused on a graph that exists — read it beside the
     report's top-level `execute`, never on its own;
-  * **`evidence` — ONE RENAME, and the fields that replace it** (rounds 9 and 13):
-    `evicted` is gone
-    (see its own bullet above — `absent_from_graph` and `evicted_by_this_run`
-    replace it), so the recorded `evicted` field has no successor by that name.
-    Round 13 moved the second field from the bounded probe's `len(gone)` to the
-    EXECUTOR's own `removed`, with `evicted_probe_limit` published beside it — a
-    200-key sample and a 2,000-node sweep are not the same figure under one name.
-    ⛔ THE RECORDED VALUES ARE NAMED HERE, because they ARE in the artifact: a
-    reader diffing must not read their absence under the new name as their loss.
-    The artifact carries `evicted` **200** on
-    the graph-handle arm and **0** on the dry-run arm (`A_seam_projection_handle`),
-    and an earlier cut of this bullet quoted a `0.0` that appears in neither — it
-    was `freed_mb`'s value beside `evicted`'s name, a conflated pair a reader
-    following this list's own instruction would catch and distrust. Read the field,
-    do not take a number from this sentence;
+  * **`evidence` — ONE RENAME, and the fields that replace it** (rounds 9, 13, 17
+    and 19): `evicted` is gone (see its own bullet above — `absent_from_graph` and
+    `evicted_by_this_run` replace it), so the recorded `evicted` field has no
+    successor by that name; and `evicted_by_this_run` carries the EXECUTOR's own
+    deletions rather than the bounded probe's count — the sum of
+    `evicted_main_pass` (the main pass's `removed`) and `non_vacuity.removed`,
+    because the non-vacuity arm runs a SECOND `make_room(dry_run=False)` and its
+    deletions belong to the run too — with `evicted_probe_limit` published beside
+    them, because a 200-key sample and a 2,000-node sweep are not one figure.
+    ⛔ THE RECORDED `evicted` VALUES ARE STATED HERE ONLY BECAUSE THEY ARE IN THE
+    ARTIFACT — **200** on the graph-handle arm and **0** on the dry-run arm
+    (`A_seam_projection_handle`) — so a reader diffing must not read their absence
+    under the new name as their loss. The successor fields' own figures are not
+    typed here. An earlier cut of this bullet quoted a `0.0` that appears in
+    neither: it was `freed_mb`'s value beside `evicted`'s name, a conflated pair a
+    reader following this list's own instruction would catch and distrust. Read the
+    field, do not take a number from this sentence;
   * **both seam arms — one field each:** `unmeasured` (always emitted, `null` or
     the map naming WHICH reading failed — `before` / `after` — so `freed_mb:
     null` is a diagnosis rather than a hole);
   * **`E_usage_signal` — one field:** `unresolved_skips` (rows the sanctioned
     signal could not key);
-  * **the record-instrument fields (rounds 14-15) — four, and they are the ones
-    that separate a BROKEN TRANSPORT from a record that answered no:**
-    `A_seam_*.record_probe_errors` and `D_shadow.instrumented /
-    D_shadow.default_deployment.record_probe_errors` (which probes never answered),
+  * **the record-instrument fields (rounds 14-15) — six field paths, and they are
+    the ones that separate a BROKEN TRANSPORT from a record that answered no:**
+    `A_seam_projection_handle.record_probe_errors`,
+    `A_seam_graph_handle.record_probe_errors`,
+    `D_shadow.instrumented.record_probe_errors` and
+    `D_shadow.default_deployment.record_probe_errors` (which probes never answered),
     plus `evidence.record_read_failures` and `evidence.record_read_errors` (a
     `read_node` that raised, counted and named, and NOT added to
     `missing_from_record`). ⚠️ Before them, a raising reader and a record holding
