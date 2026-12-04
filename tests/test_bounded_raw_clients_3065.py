@@ -677,6 +677,40 @@ def _binds_without_an_import(tree: ast.AST, name: str) -> bool:
     return False
 
 
+def _own_scope_nodes(scope: ast.AST):
+    """Every node of ``scope``'s OWN scope — never descending into a nested one.
+
+    ⛔ ``ast.walk`` DESCENDS, and that certified a construction with no bound
+    (measured): the "exactly ONE store" rule counted a store belonging to a
+    SIBLING nested ``def``, so
+
+        socket_kwargs = {}                      # module-level — the value actually read
+        def f():
+            def g():
+                socket_kwargs = _bounded_server_socket_kwargs()
+            guarded_client(F, host='h', **socket_kwargs)   # scan said BOUNDED
+
+    passed while the constructor received the module global. A nested scope binds
+    its OWN names, so its stores prove nothing about this one.
+
+    ⛔ THE RESIDUAL, STATED: a construction that reads the name as a CLOSURE over an
+    enclosing function's resolved local is now REFUSED, because that store is not in
+    the construction's own scope. It is fail-closed and no production call site has
+    the shape — every one of them resolves and consumes the dict in the same
+    function — but it is an over-block rather than a proof, so it is named here and
+    pinned as a fixture instead of being discovered as a surprise.
+    """
+    stack: list[ast.AST] = [scope]
+    while stack:
+        node = stack.pop()
+        yield node
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                  ast.Lambda, ast.ClassDef)):
+                continue            # a nested scope binds its own names
+            stack.append(child)
+
+
 def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
                                       use_node: ast.AST,
                                       consumers: frozenset[str] | set[str]
@@ -743,10 +777,10 @@ def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
             if name in binds:
                 return False      # the spread binds the PARAMETER, not the resolver
         path_node = parents.get(path_node)
-    for node in ast.walk(scope):
+    for node in _own_scope_nodes(scope):
         if isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names:
             return False        # replaceable from another scope
-    mentions = [node for node in ast.walk(scope)
+    mentions = [node for node in _own_scope_nodes(scope)
                 if isinstance(node, ast.Name) and node.id == name]
     if not mentions or not any(node is use_node for node in mentions):
         return False
@@ -762,7 +796,7 @@ def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
         return False
     store = stores[0]
     assigned_from_resolver = False
-    for node in ast.walk(scope):
+    for node in _own_scope_nodes(scope):
         if (isinstance(node, ast.Assign) and len(node.targets) == 1
                 and node.targets[0] is store):
             assigned_from_resolver = _is_the_resolver_call(node.value)
@@ -1332,13 +1366,31 @@ def test_the_guard_itself_reads_the_shapes_it_claims_to():
         ("a construction inside a LAMBDA whose parameter shadows the resolver local "
          "must be refused — the shadowing binding is what the constructor receives, "
          "and an outer-scope walk cannot see it")
-    assert _bound_in(
+    # ⛔ THE DECLARED FAIL-CLOSED RESIDUAL, PINNED RATHER THAN LEFT TO BE DISCOVERED: now that
+    # the mention and store census is this scope's OWN nodes (a nested scope's store must not
+    # prove this one — see the nested-store arm below), a construction that reads the name as a
+    # CLOSURE is refused. No production call site has the shape — every one resolves and consumes
+    # the dict in the same function — and refusing it is the safe side of the #3065 failure.
+    assert not _bound_in(
         "def f():\n"
         "    socket_kwargs = _bounded_server_socket_kwargs()\n"
         "    g = (lambda: guarded_client(F, host='h', **socket_kwargs))\n"), \
-        ("the control: a lambda that does NOT shadow the name still resolves it to the "
-         "outer resolver assignment, so `ast.Lambda` must not refuse every construction "
-         "that merely sits inside one")
+        ("a CLOSURE read inside a nested lambda is refused — this is the declared "
+         "fail-closed residual of scoping the store census to the construction's own "
+         "scope, not an over-block to be relaxed back into the fail-open it replaces")
+
+    # ⛔ AND A NESTED SCOPE'S STORE MUST NOT PROVE THIS ONE (review, MEASURED). `ast.walk`
+    # DESCENDS, so "exactly ONE store" counted a store inside a SIBLING nested `def` while the
+    # construction actually read the module global, which here is `{}`. The site was certified
+    # BOUNDED and the constructor received an unbounded dict.
+    assert not _bound_in(
+        "socket_kwargs = {}\n"
+        "def f():\n"
+        "    def g():\n"
+        "        socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+        ("a store belonging to a NESTED scope must not prove this scope's name — the "
+         "spread reads the module global here, which is `{}`")
 
 
     # ⛔ TWO MORE SHAPES A REVIEW MEASURED, each accepted while the constructor received a dict with
