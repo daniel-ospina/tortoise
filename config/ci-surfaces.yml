@@ -70,6 +70,11 @@ version: 1
 # reader of the prose can see. On THIS tree — a FOLD of `origin/main` (measured: `git log --merges
 # origin/main..HEAD` is NON-EMPTY; its newest entry folds `1a4d2c111c`), so the
 # emission and pool claims below are
+# reader of the prose can see. On THIS tree — ONE merge commit of `origin/main` (`59d02ea90c`;
+# measured with `git log --merges origin/main..HEAD`), so the emission and pool claims below are
+# reader of the prose can see. On THIS tree — whose history does carry one merge commit that
+# recorded `main` as merged WITHOUT carrying its content (see the `8c46411…` passage below: the
+# bytes are the evidence, the graph is not), so the emission and pool claims below are
 # re-measured here rather than inherited from a fold, and the relation to the base is stated as the
 # OPERATION rather than as an equality a later landing falsifies — the tree ALREADY carries
 # `tests/test_14691_structure_evidence.py` (`core`) as #14723's row, not as this
@@ -344,6 +349,14 @@ version: 1
 # PASSAGE ABOVE IS
 # STILL `main`'S RECORD, NOT THIS LANE'S — those merges bring `main`'s rows in, which does not make
 # them this lane's. ⛔ THE RELATION IS STATED AS THE
+# ⛔ THE READINGS BELOW ARE TAKEN FROM THE FILES, AND A MERGE COMMIT IN `origin/main..HEAD` IS NOT
+# EVIDENCE OTHERWISE — this branch's history carries ONE (`8c46411…`, second parent `82abff1638`)
+# that was RECORDED as having merged `main` while its tree still held ELEVEN files at their
+# pre-merge blobs: `git show --stat` prints NO diff for a merge unless given `-m`, so the fold read
+# as "untouched" over a spliced tree, and a later commit on the branch restored the content — not
+# that one. That is the trap this block documents at the top, met in the flesh, so no merge count
+# and no `==` is offered here as evidence about the tree, and every figure below is re-derived from
+# the bytes. ⛔ AND EVERY PASSAGE ABOVE IS `main`'S RECORD, NOT THIS LANE'S. ⛔ THE RELATION IS STATED AS THE
 # OPERATION, never as an equality to `origin/main`: that ref advances on every landing, so `==`
 # (and equally an "N commits off" count) is false from the next push while the emission and pool
 # claims it supports stay true — which is the rot class this block retires. Measured on this tree:
