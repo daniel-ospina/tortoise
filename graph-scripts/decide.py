@@ -77,7 +77,6 @@ import json
 import os
 
 
-
 def _load_input(args) -> dict:
     """Load decision data from --input file or inline JSON arguments."""
     if args.input:

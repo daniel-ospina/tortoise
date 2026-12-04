@@ -33,7 +33,6 @@ duplicate the very edge this guards.
 """
 from __future__ import annotations
 
-
 # ═══════════════════════════════════════════════════════════════════════════
 # #15147 S5 — WHAT THE DECISION'S NODES ARE (one implementation, both doors)
 #
