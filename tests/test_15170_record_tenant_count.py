@@ -822,21 +822,38 @@ def test_each_census_statement_is_bounded(armed):
     # review — the guard was unreachable while the appending call created the key).
     conns = armed["conns"]
     assert conns, "the census opened no connection — this assertion would be vacuous"
-    stmts = armed["conn"].statements
-    timeouts = [(i, sql, params) for i, (sql, params) in enumerate(stmts)
-                if "statement_timeout" in sql]
-    assert timeouts, "no statement_timeout was set"
-    assert min(i for i, _s, _p in timeouts) < next(
-        i for i, (s, _p) in enumerate(stmts) if "count(*)" in s), (
-        "the bound must be installed BEFORE the first scan, or it bounds nothing")
-    # ⛔ TRANSACTION-local (`...', %s, true)`), not session-local: the handle is
-    # POOLED and `close()` returns it, so a session-level SET hands this run's
-    # 30 s bound to the next borrower (#15176 review P3).
-    for _i, sql, params in timeouts:
-        assert sql.rstrip().endswith("true)"), (
-            "the bound must be transaction-local; a session-level SET leaks "
-            f"onto the next pooled borrower: {sql!r}")
-        assert params and params[0] == str(rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
+    # ⛔ The bound is checked on EVERY handle that counted, not on `armed["conn"]`
+    # alone: a handle opened earlier and made to run an unbounded `count(*)` would
+    # be invisible to a check that reads only the newest one — measured on #15206
+    # (a second handle opened FIRST, issuing an unscoped `count(*)` with no
+    # `set_config` on it, left all 35 tests green). A handle that issued no count
+    # needs no bound: a census may take a second handle for a non-census read.
+    counting = [h for h in conns if any("count(*)" in s for s, _p in h.statements)]
+    assert counting, "no handle issued a count — the bound assertions would be vacuous"
+    bound_at: dict[int, int] = {}
+    for h in counting:
+        stmts = h.statements
+        timeouts = [(i, sql, params) for i, (sql, params) in enumerate(stmts)
+                    if "statement_timeout" in sql]
+        assert timeouts, (
+            "no statement_timeout was set on a handle that counted — an unbounded "
+            f"handle is exactly the #15176 defect: {stmts[:2]!r}")
+        assert min(i for i, _s, _p in timeouts) < next(
+            i for i, (s, _p) in enumerate(stmts) if "count(*)" in s), (
+            "the bound must be installed BEFORE the first scan, or it bounds nothing")
+        # ⛔ TRANSACTION-local (`...', %s, true)`), not session-local: the handle is
+        # POOLED and `close()` returns it, so a session-level SET hands this run's
+        # 30 s bound to the next borrower (#15176 review P3).
+        for _i, sql, params in timeouts:
+            assert sql.rstrip().endswith("true)"), (
+                "the bound must be transaction-local; a session-level SET leaks "
+                f"onto the next pooled borrower: {sql!r}")
+            assert params and params[0] == str(rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
+        #: The transaction end-count AS OF the bound — the baseline the pin below
+        #: compares against. An end BEFORE the bound is harmless and must stay
+        #: green (verified: a `commit()` right after connect reddened a
+        #: compare-against-zero pin with a cause that was not true of that run).
+        bound_at[id(h)] = h.transaction_ends_before[min(i for i, _s, _p in timeouts)]
     # …and the PRECONDITION that makes `true` cover the census: on an autocommit
     # handle it bounds NOTHING (its own implicit transaction ends with the
     # statement, so the setting is discarded with it — `record_writer.py:1678-1681`
@@ -857,7 +874,9 @@ def test_each_census_statement_is_bounded(armed):
     # `conns = [armed["conn"]]` turns it green again — the pre-fold pin cannot
     # see the stray handle at all.
     seen = [mode for c in conns for mode in c.autocommit_seen]
-    assert seen, "the census issued no statements — this assertion would be vacuous"
+    assert seen, (
+        "the census issued no statements, or the fake recorded no per-statement "
+        "samples — either way this assertion would be vacuous")
     assert not any(seen), (
         "every census statement must run on a NON-autocommit handle: on an "
         "autocommit one, `set_config(..., true)` bounds NOTHING — its own implicit "
@@ -881,11 +900,20 @@ def test_each_census_statement_is_bounded(armed):
     assert len(ends) == len(seen), (
         "one transaction-end sample per statement — the two lists must stay in "
         "step, or the pin below has nothing to compare")
-    assert not any(ends), (
-        "no census statement may run after a transaction end: the `true` in "
-        "`set_config(..., true)` is bounded BY THE TRANSACTION, so a ROLLBACK or "
-        "a COMMIT between the bound and the counts unbounds every statement that "
-        "follows it — even though the handle is still non-autocommit")
+    # …compared AGAINST THE BOUND, not against zero: only an end at or after the
+    # `set_config` discards the setting, and a pin that refused a transaction end
+    # BEFORE it would over-block a legitimate defensive release at connect time.
+    for h in counting:
+        start = next(i for i, (s, _p) in enumerate(h.statements)
+                     if "statement_timeout" in s)
+        base = bound_at[id(h)]
+        assert all(n == base for n in h.transaction_ends_before[start:]), (
+            "no census statement may run after a transaction end that FOLLOWS the "
+            "bound: the `true` in `set_config(..., true)` is bounded BY THE "
+            "TRANSACTION, so a ROLLBACK or a COMMIT between the bound and the "
+            "counts unbounds every statement that follows it — even though the "
+            "handle is still non-autocommit: "
+            f"{h.transaction_ends_before[start:]!r} vs bound at {base}")
     # ⚠️ …and the bound must be CONFIGURABLE, from both surfaces. The assertion
     # above compares the default constant with itself, so a tool that ignored
     # `statement_timeout_ms` entirely (and `main()`'s `--statement-timeout` with
