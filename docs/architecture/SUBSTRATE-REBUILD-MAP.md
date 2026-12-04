@@ -254,7 +254,7 @@ none.
 `aboutDocument` **edge** is retargeted at `:Source` — that asymmetry is the
 whole fold, and it is why L1 and L2 could close. The retirement mechanism is a
 symbol pair this guard does check: the writers' retired-key allowlist
-`_DOC_RETIRED_KEYS` (`projection/entities.py:2379`, at this head — re-derived by
+`_DOC_RETIRED_KEYS` (`projection/entities.py:2383`, at this head — re-derived by
 `grep -nF '_DOC_RETIRED_KEYS: frozenset' tortoise/projection/entities.py`, which
 returns that one line; the sentence has followed the symbol through `2297` → `2313` →
 `2343` as `#13971`'s review round corrected the capture path's own docstring above and then
@@ -288,7 +288,7 @@ and the reason is measured: `:Document` occurs on **77** lines across **24**
 files under `tortoise/` (`git grep -n ':Document' -- tortoise/` → 77 lines,
 `git grep -l ':Document' -- tortoise/` → 24 files — the file count is not the line count).
 It was **55** across **17** when this was first measured at `4f68a2aa7`, and
-ten moves have since been made, one per workstream: the #10976
+nine moves have since been made, one per workstream: the #10976
 census's own note on why node labels do not partition the node set
 (`cache_eviction.py:956`, which is also one of those that lifted the file
 count, being a new file), #8447's ingest door (`tortoise/ingest.py`, the
@@ -296,8 +296,8 @@ count, being a new file), #8447's ingest door (`tortoise/ingest.py`, the
 `tortoise/hosted_backup.py` — a file the population had not previously reached,
 carrying no `:Document` mention at `4f68a2aa7`, whose served-label bound added
 the pre-D10 dump/restore refusal and repair prose — #11682's BM25 corpus-join
-comment (`tortoise/search_engine.py:3544` — the counted `:Document` line; the block opens at
-`:3542`, one added line in an existing file, re-measured at this head because the
+comment (`tortoise/search_engine.py:3562` — the counted `:Document` line; the block opens at
+`:3560`, one added line in an existing file, re-measured at this head because the
 `:2107`/`:2109` this sentence used to carry was true only at `d06c001ff9` and had
 drifted since) — #12015's edge-vector prose, which added three lines to that same
 `hosted_backup.py` bound and one to `tortoise/cache_projection.py` (a file the
@@ -308,29 +308,22 @@ the two files this population had never reached: the KIND and STATUS rules that
 now say which layers carry a `status` family, and name the retired label where
 they say what does NOT (`live.KIND_PROPERTIES`' scope note, `kind_expression`'s
 docstring, and `_entity_label`'s record of why the local copy of the canonical
-map had to go) — measured at this head as `tortoise/live.py:1390` and `:1400`, and
+map had to go) — measured at this head as `tortoise/live.py:1506` and `:1516`, and
 `tortoise/why.py:200`. That move is the same kind as the five before it — prose that
 names the retired label in order to explain a rule about it — and it is the first
 one whose point is a WIDENING rather than a retirement. The seventh, #12434's `:Document`
-retirement prose in `tortoise/mcp_server.py:4657`, IS a retirement. The eighth
+retirement prose in `tortoise/mcp_server.py:4656`, IS a retirement. The eighth
 is #12915's (`#4282` Phase 2, lane B) `record_decision` docstring —
-`tortoise/sdk.py:38395` and `_file_human_approval`'s `:38437`, one line each in a file this population already
+`tortoise/sdk.py:38443` and `_file_human_approval`'s `:38485`, one line each in a file this population already
 reached (⛔ **the `:4382` and `:36687,36718` addresses this sentence carried are
-DELETED, re-measured at this head: `mcp_server.py:4549` is the `# prop named "error"
+DELETED, re-measured at this head: `mcp_server.py:4548` is the `# prop named "error"
 must not suppress the onboarding observation.` comment and the
-`:Document` retirement prose is at `:4657`; `sdk.py:37895` is a
-``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:37926`
+`:Document` retirement prose is at `:4656`; `sdk.py:37943` is a
+``# `[a, a, b]` was answered with the `[a, b, b]` operator`` comment and `:37974`
 is `conds.append("o.label IS NULL")`, neither naming `:Document` — the two
-`:Document` docstring lines are `:38395` in `record_decision` (opening `:38375`;
-`:38394` is the `:Source` line immediately above it) and `:38437` in `_file_human_approval`
-(opening `:38415`)**) — ⛔ RE-DERIVED AGAIN at `#15158` (`8b19a3887b`), whose `+80` `sdk.py`
-insert (hunks at `:31909` / `:31923` / `:31964`: below `11609-STRUCTURAL-BLOCKERS.md`'s
-`sdk.py:31422` (`TortoiseSDK.list_knowledge`), which therefore did NOT move, and above all
-seven `sdk.py` addresses in this paragraph) moved the eight this cut re-anchors — those seven
-plus `write_knowledge_batch`'s `:36039` in `11609-STRUCTURAL-BLOCKERS.md`; each was re-anchored BY CONTENT at
-that head — the fragment grepped and the pin re-anchored on the line carrying it — never by
-adding the constant, and the merged `:31964` hunk's `+54` on top of the earlier `+26` is why
-the offset is not the `+34` the previous pass carried — and this eighth move's
+`:Document` docstring lines are `:38264` in `record_decision` (opening `:38423`;
+`:38442` is the `:Source` line immediately above it) and `:38485` in `_file_human_approval`
+(opening `:38463`)**), whose
 `Args:` block for `artifact_id` says the artifact may be "the url of the document
 Source" and parenthesises the D10 rule ("a document is a ``:Source``, not a
 ``:Document`` node") because the retired label is what a reader arriving from the

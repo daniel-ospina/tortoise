@@ -1,3 +1,14 @@
+---
+title: "#15170 — the record store HAS been written; the 0-row reading is a silent empty read"
+type: evidence
+domain: platform
+doc_status: live
+created: 2026-12-04
+subjects.team: epistemic-team
+aboutSubjects: Tortoise record store, production health reading
+aboutObjects: "#15170, docs/evidence/15170-record-not-empty/reproduction.md, api.premiselabs.co/health"
+---
+
 # #15170 — the record store HAS been written; the 0-row reading is a silent empty read
 
 **Measured:** 2026-12-04T03:53:51Z against the production app (`tortoise-y4mjjq`),

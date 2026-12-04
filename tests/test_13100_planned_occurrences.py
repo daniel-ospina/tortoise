@@ -1117,22 +1117,51 @@ class TestThePlanPipeline:
 # ── acceptance 2: no :Event carries a lifecycle word ────────────────────────
 
 
-class TestNoEventCarriesALifecycleWord:
-    @pytest.mark.parametrize("word", ["draft", "live", "scheduled",
-                                      "completed", "superseded", "in_progress"])
-    def test_the_create_door_refuses_every_word(self, sdk, word):
-        with pytest.raises(ValueError, match=":Event"):
+class TestAnEventCarriesALifecycleWord:
+    """⚠️ **REVERSED by #15147** — this class used to be
+    ``TestNoEventCarriesALifecycleWord`` and pinned #13100's refusal of EVERY
+    ``status`` on an ``:Event``. The owner reversed that on 2026-12-03: a
+    deliberation is one record whose pre-open, open, concluded and called-off
+    states must read through the same id, so an Event now carries the ordinary
+    four-word lifecycle. What survives from #13100 here is the VOCABULARY half —
+    ``scheduled`` / ``completed`` / ``in_progress`` were never lifecycle words
+    and are still refused (a position word gets the stage to advance) — and the
+    plan route, which stays the right home for a scheduled occurrence with no
+    deliberation attached.
+
+    The decision state TABLE (a finished ``live`` decision must carry an outcome;
+    a ``deprecated`` one never does) is pinned in
+    ``tests/test_15147_decision_state_table.py`` and
+    ``tests/test_15147_event_lifecycle.py``.
+    """
+
+    @pytest.mark.parametrize("word", ["draft", "live"])
+    def test_the_create_door_stores_a_lifecycle_word(self, sdk, word):
+        node = sdk.create_entity("event", f"E-{word}",
+                                 eventKind="deployment", status=word)["node"]
+        eid = node.get("eventId") or node.get("id")
+        assert sdk._get_proj().g.query(
+            "MATCH (e:Event {eventId:$e}) RETURN e.status",
+            params={"e": eid}).result_set[0][0] == word
+
+    @pytest.mark.parametrize("word", ["scheduled", "completed", "in_progress"])
+    def test_the_create_door_refuses_a_NON_lifecycle_word(self, sdk, word):
+        """The vocabulary half of #13100 is unchanged: these were never the four
+        words, and `in_progress` is a POSITION (the refusal names the stage)."""
+        with pytest.raises(ValueError, match="refused"):
             sdk.create_entity("event", f"E-{word}", eventKind="deployment",
                               status=word)
         assert not sdk._get_proj().g.query(
             "MATCH (e:Event {name:$n}) RETURN count(e)",
             params={"n": f"E-{word}"}).result_set[0][0]
 
-    def test_the_update_door_refuses_and_clear_still_works(self, sdk):
+    def test_the_update_door_stores_the_word_and_clear_still_works(self, sdk):
         eid = sdk.create_entity("event", "Legacy", eventKind="deployment")[
             "node"]["id"]
-        with pytest.raises(ValueError, match=":Event"):
-            sdk.update_knowledge(eid, status="live")
+        sdk.update_knowledge(eid, status="live")
+        assert sdk._get_proj().g.query(
+            "MATCH (e:Event {id:$e}) RETURN e.status",
+            params={"e": eid}).result_set[0][0] == "live"
         # A legacy row (raw/out-of-tree writer) can still be CLEARED — the
         # reader net stays wider than the write door (#2977).
         sdk._get_proj().g.query(
@@ -1142,17 +1171,22 @@ class TestNoEventCarriesALifecycleWord:
             "MATCH (e:Event {id:$e}) RETURN e.status",
             params={"e": eid}).result_set[0][0] is None
 
-    def test_the_read_surface_still_reports_no_status_family(self):
-        assert status_as_reported(None, label="Event") == ""
-        # …and a stored legacy word is echoed, not invented.
+    def test_the_read_surface_reports_the_status_family(self):
+        """#15147: Event is IN `STATUS_CARRYING_EPISTEMIC_LABELS`, so an absent
+        status READS live like every other knowledge kind (it used to report
+        ``""``, "this layer exposes no status")."""
+        assert status_as_reported(None, label="Event") == "live"
+        # …and a stored word is echoed, not invented.
         assert status_as_reported("draft", label="Event") == "draft"
+        assert status_as_reported("superseded", label="Event") == "superseded"
 
-    def test_the_clear_route_works_and_the_refusal_names_it(self, sdk):
+    def test_the_clear_route_works_and_only_the_update_door_removes(self, sdk):
         """R4: the advertised repair must be PERFORMABLE at the door it names.
 
         Only the UPDATE door removes a property; the record doors drop a null on
-        the way to the fold, so a clear sent there writes nothing. The refusal
-        text says which is which, and this pin holds both halves.
+        the way to the fold, so a clear sent there writes nothing. This half of
+        the pin is unchanged by #15147 — it never depended on the word being
+        refused.
         """
         from tortoise.api import EventAPI
         from tortoise.log import EventLog
@@ -1162,11 +1196,6 @@ class TestNoEventCarriesALifecycleWord:
         g = sdk._get_proj().g
         g.query("MATCH (e:Event {id:$e}) SET e.status='superseded'",
                 params={"e": eid})
-
-        with pytest.raises(ValueError) as exc:
-            sdk.update_knowledge(eid, status="live")
-        assert "update_knowledge" in str(exc.value), (
-            "the refusal must name the door that can actually clear the word")
 
         api = EventAPI(EventLog(os.path.join(sdk._test_root, "clear.jsonl")),
                        initiated_by="user", projection=sdk._get_proj())
@@ -1179,13 +1208,27 @@ class TestNoEventCarriesALifecycleWord:
         assert g.query("MATCH (e:Event {id:$e}) RETURN e.status",
                        params={"e": eid}).result_set[0][0] is None
 
-    def test_the_refusal_teaches_the_plan_route(self, sdk):
-        """AX (#10183): a refusal names the remedy, and the remedy is the plan."""
+    def test_the_refusal_names_the_repair_and_still_teaches_the_plan_route(self, sdk):
+        """AX (#10183): a refusal names the remedy.
+
+        ⚠️ RETARGETED by #15147: ``scheduled`` is refused by the VOCABULARY door
+        now (it was never one of the four words), so the per-word repair is the
+        ``eventStatus`` / plan guidance rather than a blanket ban. The plan route
+        stays advertised, because it is still the right home for a scheduled
+        occurrence with no deliberation attached.
+        """
         with pytest.raises(ValueError) as exc:
             sdk.create_entity("event", "Future thing", eventKind="meeting",
                               status="scheduled")
         message = str(exc.value)
-        assert "plan" in message and "eventStatus" in message
+        assert "draft" in message and "live" in message and "superseded" in message, (
+            "the vocabulary refusal must name the four words a caller can pass")
+
+        # …and the plan/`eventStatus` guidance is still on the door's own text,
+        # where a lane reading the guard meets it.
+        from tortoise.live import _EVENT_LIFECYCLE_STATE_REFUSAL
+        assert "planned_occurrence" in _EVENT_LIFECYCLE_STATE_REFUSAL
+        assert "eventStatus" in _EVENT_LIFECYCLE_STATE_REFUSAL
 
 
 # ── acceptance 3: the promotion suppression is re-homed, not dropped ────────

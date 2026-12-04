@@ -893,15 +893,15 @@ def test_a_point_addressed_by_its_event_id_is_guarded_too(env):
                   {"when": "2031-01-01T00:00:00Z"}):
         with pytest.raises(ValueError, match="terminal"):
             sdk.update_knowledge("evt-review-9649", **props)
-    # ⛔ The `status` half of this probe is answered EARLIER now, and that is a
-    # deliberate narrowing rather than a lost pin: since #13100 an `:Event`
-    # carries no lifecycle at all, so the door refuses ANY `status` on this
-    # hybrid at its Event arm, before the address resolution runs. Both refusals
-    # leave the dead claim alone — which is what this test exists for — and the
-    # resolution half is still pinned by the three temporal props above (plus
-    # the `url` arm's own test below). The status-arm claims that used to ride
-    # this hybrid live on the `:Source` arm, the door's other secondary key.
-    with pytest.raises(ValueError, match=":Event"):
+    # ⛔ The `status` half of this probe answers through the POINT guard now, and
+    # that is a deliberate re-point rather than a lost pin: #15147 (which reverses
+    # #13100) lets an `:Event` carry the four lifecycle words, so the door no
+    # longer refuses `status` at its Event arm — the write reaches the terminal
+    # Point this hybrid also is, and `#2498`'s one-way rule refuses it there
+    # (`… is already terminal (superseded)`). The property this test exists for is
+    # unchanged and is still asserted below: the dead claim is left alone. What
+    # MOVED is which guard says so.
+    with pytest.raises(ValueError, match="terminal"):
         sdk.update_knowledge("evt-review-9649", status="live")
     assert _row(sdk, old) == before, (
         "the eventId-addressed write must leave the dead claim alone")

@@ -1,6 +1,8 @@
-"""#11825 → #13100 — an `:Event` carries no lifecycle state, so `status` is refused.
+"""#11825 → #13100 → #15147 — an `:Event`'s lifecycle: refused, then GIVEN BACK.
 
-Measured at #11825's head, on three doors:
+THIS FILE HAS PINNED A REVERSAL TWICE, AND THE HISTORY IS THE POINT.
+
+**#11825 measured the half-state.** At its head, on three doors:
 
 ```
 update_knowledge(<event>, status='superseded')                     -> ACCEPTED
@@ -10,24 +12,68 @@ EventAPI.add_event(id, kind, status='superseded')               -> ACCEPTED
 EventAPI.add_event(id, kind, outdated=True)                     -> ACCEPTED
 ```
 
-and the stored state was then **half-believed**: `ep.py` strips a terminal node from every factor
-label-blindly (``status in TERMINAL_EXCLUDED_STATUSES or bool(outdated)``), while no retrieval leg
-filters an ``:Event`` (``search_engine._STATUS_FILTERED_LABELS`` omits it). A node dead to belief and
-live to every read.
+and the stored state was then **half-believed**: `ep.py` strips a terminal node from
+every factor label-blindly (``status in TERMINAL_EXCLUDED_STATUSES or bool(outdated)``),
+while no retrieval leg filters an ``:Event`` (``search_engine._STATUS_FILTERED_LABELS``
+omitted it). A node dead to belief and live to every read. #11825 refused the
+**terminal** half of the vocabulary and left a non-terminal ``status`` riding the prop
+lane, because ``_promote_incident_operators`` read it as the live/draft gate
+(#7853/#10828).
 
-The boundary this file pins has MOVED once, and the move is the record worth
-keeping. #11825 refused only the **terminal** half of the vocabulary and left a
-non-terminal ``status`` riding the prop lane, because ``_promote_incident_operators``
-read it as the live/draft gate (#7853/#10828). #13100 (S7, the approved model §8)
-retires the key outright: *a thing that has not happened yet is not an event — it
-is a plan*. So the whole declaration is refused before any write, ``status=None``
-stays the repair route for a legacy row, and the suppression is re-homed onto the
-plan's position (``live.endpoint_permits_operator_promotion``, pinned by
-``tests/test_13100_planned_occurrences.py``).
+**#13100 (S7, the approved model §8) retired the key outright** — *a thing that has not
+happened yet is not an event — it is a plan* — so the whole declaration was refused
+before any write, and the suppression was re-homed onto the plan's position
+(``live.endpoint_permits_operator_promotion``, pinned by
+``tests/test_13100_planned_occurrences.py``). That is the boundary the first two
+revisions of this file pinned.
 
-⛔ Every refusal test here goes RED if the guard is removed: the write is ACCEPTED at the parent head.
-⛔ T5 is the other half — the guard must not over-block a Point or a Subject, and it must
-still accept ``status=None`` (the documented clear route for a legacy Event).
+⛔ **#15147 / 2026-12-03 REVERSED #13100 (owner ruling).** A deliberation is ONE record
+whose pre-open, open, concluded and called-off states must read through the SAME id —
+the shipped plan+event pair split it at exactly the state that matters — so an `:Event`
+now carries the same four-word lifecycle every knowledge kind does. Two `OVERRIDES`
+lines carry the departure, on #15147 and on #13100:
+
+* **OVERRIDES:** *"an `:Event` carries no lifecycle at all" (#13100 / design §8)* — an
+  `:Event` accepts `draft` / `live` / `deprecated` / `superseded`, because a decision's
+  whole point is that those four states must be readable off one id.
+* **OVERRIDES:** *"a dated fact is corrected by a later fact, never by a status flip on
+  an earlier one" — reversed only for SUPERSESSION* — the earlier decision event is
+  written `superseded` (and `endedAt`, if it had not ended) so a replaced decision is
+  findable AS replaced; the payload and `startedAt` of a past event are still never
+  edited, and a revised decision is still a NEW event.
+
+**WHAT THIS FILE NOW PINS — five axes, none of them a vocabulary re-statement:**
+
+1. **the `outdated` half is UNCHANGED.** `outdated=True` on an `:Event` is still refused
+   (it names an ending without saying whether anything replaced it), and a non-boolean
+   `outdated` is still refused rather than half-read. This is what the file was, minus
+   the part the reversal lifted — and the reason the guard did not simply disappear.
+2. **the KEY-rendering axis is UNCHANGED.** A `str`-subclass key, a `bytes` key, or an
+   aliased key that RENDERS as `status`/`outdated` cannot smuggle a value past the
+   guard, and every declaration in a map is judged rather than the last. Every test
+   that used `superseded`/`deprecated`/`archived`/`retracted` merely as the TRIGGER for
+   "this write is refused" now uses `outdated` — still refused, still a word the read
+   layers would honour — so the shape it was really about is unchanged.
+3. **the vocabulary is the ONE vocabulary door.** An `:Event` goes through
+   `lifecycle_vocabulary.read_caller_status`, so `'LIVE'` and `archived` land silently
+   (as `live` / `deprecated`), `outdated` is refused with BOTH repairs named, and a
+   position word is refused with the stage to advance.
+4. **the DECISION STATE TABLE at the bundle door.** For `eventKind: decision` the
+   `(endedAt, outcome, status)` triple must be one of the five rows — `draft`+nothing,
+   `live`+nothing, `live`+endedAt+outcome, `deprecated`+endedAt and NO outcome,
+   `superseded`+endedAt — and `sdk._validate_bundle` now refuses the same two things the
+   door refuses, at Phase 1, so `ingest` cannot half-commit a bundle it would then
+   raise on. `tests/test_15147_decision_state_table.py` pins the pure predicate and every
+   row of the table; this file pins the DOORS.
+5. **no over-block.** A `:Point` / `:Subject` / `:Object` still takes a terminal status,
+   `status=None` still CLEARS (the legacy repair route), and an ordinary dated fact
+   carrying `endedAt` and no outcome is left alone — the table is the DECISION model,
+   not a rule for every Event.
+
+⛔ Every refusal test here goes RED if the guard is removed: the write is ACCEPTED at the
+parent head. The tests that flipped under #15147 (a lifecycle word on an Event is now
+ACCEPTED) are marked `⛔ FLIPPED` in their docstring so the next reader can see that the
+assertion reversed rather than eroded.
 
 Runnable (URI-less embedded), or through the lane container:
 
@@ -46,6 +92,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 
+import tortoise.lifecycle_vocabulary as lifecycle_vocabulary
 from tortoise import live
 from tortoise.api import EventAPI
 from tortoise.live import (
@@ -58,34 +105,57 @@ from tortoise.live import (
 from tortoise.log import EventLog
 from tortoise.sdk import POINT_STATUS_VALUES, TortoiseSDK
 
-#: ANY refusal answers "can this key smuggle a terminal status?".
+#: ANY refusal answers "can this key smuggle a state word past the guard?".
 #:
-#: Three guards can be the one that fires, in an order the production code owns:
+#: Five guards can be the one that fires, in an order the production code owns:
 #:
-#: * `not writable on an :Event` — this PR's arm, once the key reaches the `:Event`
-#:   gate;
-#: * `not an exact `str`` — `EventAPI.add_event`'s KEY-TYPE guard (main's
-#:   #12106/#12133), deliberately STRICTER and firing before the `:Event` arm;
+#: * `status … was refused` — the ONE vocabulary door
+#:   (`lifecycle_vocabulary.read_caller_status`), which since #15147 the `:Event`
+#:   arm delegates to. A word outside the four, a retired word, a position word,
+#:   a non-string: all of them come out here;
+#: * `not writable on an :Event` — the `outdated=True` arm, unchanged by #15147;
+#: * `not a legal value on an :Event` — the non-boolean `outdated` arm;
+#: * `not an exact `str`` — `EventAPI`'s KEY-TYPE guard (main's #12106/#12133),
+#:   deliberately STRICTER and firing before the `:Event` arm;
 #: * `CONFLICTING status write` — `_sanitize_props`'s doubled-field refusal
 #:   (#13065 review finding 3), which fires at the payload boundary when two keys
 #:   in ONE call render as the same word and ask for different ones; a `str`
 #:   subclass whose content and `__str__` differ is exactly that shape.
+#: * `decision state refused` — the #15147 state table, reached through the same
+#:   predicate.
 #:
-#: All three are correct answers to the question these tests ask, and none may be
+#: All of them are correct answers to the question these tests ask, and none may be
 #: weakened: the assertion is the STATE (nothing stored, nothing journalled), so
 #: the pattern accepts any of them and the ordering is the production code's to
-#: decide — a fourth wording is a matter of adding it here, not of relaxing the
+#: decide — a sixth wording is a matter of adding it here, not of relaxing the
 #: state assertion.
-_EITHER_REFUSAL = r"(not writable on an :Event|not an exact `str`|CONFLICTING status write)"
+_EITHER_REFUSAL = (
+    r"(status .{0,120}was refused"
+    r"|not writable on an :Event"
+    r"|not a legal value on an :Event"
+    r"|not an exact `str`"
+    r"|CONFLICTING status write"
+    r"|decision state refused)"
+)
 
-#: The terminal half, as a sorted tuple so a parametrized id list is stable.
-_TERMINAL = tuple(sorted(TERMINAL_EXCLUDED_STATUSES))
+#: The FOUR lifecycle words, which #15147 makes WRITABLE on an `:Event`.
+#:
+#: Kept as a named tuple (rather than inline tuples) so the reopening is one diff
+#: line, and so a future relaxation has to face every door that parametrizes it.
+_LIFECYCLE_WORDS = ("draft", "live", "deprecated", "superseded")
 
-#: The words that KEPT working under #11825's interim boundary (terminal refused,
-#: non-terminal accepted). #13100 retires the whole key, so every one of these is
-#: refused now — the tuple is kept as the parametrization of THAT refusal, so
-#: relaxing it again would have to face all four at the door and at Phase 1.
-_RETIRED_WORDS = ("draft", "live", "scheduled", "completed")
+#: The words that are STILL refused at the Event door, one per refusal CLASS, so a
+#: parametrized id list is stable and each row exercises a different arm.
+#:
+#: ⛔ `outdated` is the load-bearing member. It is the READ vocabulary's terminal
+#: word (`TERMINAL_EXCLUDED_STATUSES` — still a member) and it is NOT writable, so
+#: the net stays wider than the door (#2977). That is exactly what makes it a
+#: faithful stand-in for the `superseded`/`deprecated`/`archived`/`retracted`
+#: triggers the #11825/#13100 revisions of this file used: the write is still
+#: refused, still before any write, and the value is still one EP and the retrieval
+#: legs would honour if it ever landed. `scheduled` / `garbage` are not lifecycle
+#: words at all; `completed` is a POSITION word (refused with the stage to advance).
+_REFUSED_WORDS = ("outdated", "scheduled", "completed", "garbage")
 
 
 @pytest.fixture()
@@ -108,6 +178,13 @@ def _event(sdk, name="DeployFailed", **props):
     return node.get("eventId") or node.get("id")
 
 
+def _decision(sdk, name="ChooseHost", **props):
+    """A `decision` Event — the kind the #15147 state TABLE governs."""
+    props.setdefault("eventKind", "decision")
+    node = sdk.create_entity("event", name, **props)["node"]
+    return node.get("eventId") or node.get("id")
+
+
 def _journal_lines(path):
     """Every record written to ``path`` so far (empty when it does not exist)."""
     if not path or not os.path.exists(path):
@@ -119,10 +196,11 @@ def _journal_lines(path):
 def _legacy_status(sdk, eid, word):
     """Put a status on an Event BELOW the doors — a legacy/out-of-tree row.
 
-    The reader net stays wider than the write door (#2977): no value can be
-    WRITTEN any more (#13100), and the guards must still answer correctly about a
-    row that already carries one, so the fixtures for those tests need a write
-    the doors cannot be used for.
+    The reader net stays wider than the write door (#2977): rows written before
+    #15147 (or by raw Cypher) still carry words no door mints any more —
+    ``archived``, ``retracted``, ``outdated`` — and the guards must still answer
+    correctly about a row that already carries one, so the fixtures for those
+    tests need a write the doors cannot be used for.
     """
     sdk._get_proj().g.query(
         "MATCH (e:Event {eventId:$e}) SET e.status=$st",
@@ -142,61 +220,163 @@ def _props(sdk, eid):
 
 
 class TestTheRefusalPredicate:
-    def test_a_novel_terminal_status_is_refused_without_touching_this_module(self, monkeypatch):
-        """The decision is DELEGATED to `is_terminal_status`, not re-spelled.
+    def test_the_word_decision_is_DELEGATED_to_the_one_vocabulary_door(self, monkeypatch):
+        """The rule is DELEGATED, not re-spelled in `live` or here.
 
-        Adding a member to the vocabulary must refuse on the write door the
-        moment the reader starts honouring it — so this patches the declaration
-        the mirror reads and asserts the guard follows. (The earlier version of
-        this test compared ``set(_TERMINAL)`` to the set it was derived from,
-        which could never fail. Review cycle 1, P3.)
+        Under #13100 this test patched ``TERMINAL_EXCLUDED_STATUSES`` and asserted
+        the door FOLLOWED the read vocabulary: the guard's promise was that a new
+        terminal word needs no edit in two places. #15147 moves the declaration the
+        door follows — the four words live in
+        ``lifecycle_vocabulary.LIFECYCLE_STATUS_SET``, and
+        ``refuse_event_lifecycle_state`` delegates its WORD arm to
+        :func:`read_caller_status` — so a fifth word must be accepted by the Event
+        door the moment it is declared there, with no edit in ``tortoise/live.py``.
+
+        (The #11825-era version compared ``set(_TERMINAL)`` to the set it was
+        derived from, which could never fail. Review cycle 1, P3.)
         """
+        # …the four declared words are accepted through the predicate…
+        for value in _LIFECYCLE_WORDS:
+            refuse_event_lifecycle_state({"status": value}, door="test",
+                                         event_kind="deployment")
+        # …a word ADDED to the ONE declaration is accepted with no edit in `live`…
         monkeypatch.setattr(
-            live, "TERMINAL_EXCLUDED_STATUSES",
-            live.TERMINAL_EXCLUDED_STATUSES | {"novel_terminal"})
-        with pytest.raises(ValueError, match=":Event"):
-            refuse_event_lifecycle_state({"status": "novel_terminal"}, door="test")
-        # …and the pre-existing members are still refused (the vocabulary grew,
-        # it did not move)
-        for value in _TERMINAL:
-            with pytest.raises(ValueError, match=":Event"):
-                refuse_event_lifecycle_state({"status": value}, door="test")
+            lifecycle_vocabulary, "LIFECYCLE_STATUS_SET",
+            lifecycle_vocabulary.LIFECYCLE_STATUS_SET | {"novel_lifecycle"})
+        refuse_event_lifecycle_state({"status": "novel_lifecycle"}, door="test",
+                                     event_kind="deployment")
+        # …and a word OUTSIDE the declaration is still refused, by name.
+        with pytest.raises(ValueError, match="was refused"):
+            refuse_event_lifecycle_state({"status": "garbage"}, door="test",
+                                         event_kind="deployment")
 
-    def test_it_does_not_invent_an_event_status_family(self):
-        """A write-side refusal is not a status family.
+    def test_an_event_now_DECLARES_the_status_family(self):
+        """⛔ #15147 reverses the DECLARATION, not only the write door.
 
-        `:Event` stays OUT of `STATUS_CARRYING_EPISTEMIC_LABELS`, and the
-        rendering contract is unchanged: an Event still REPORTS no status.
-        Without this pin the guard's placement next to the constant reads as a
-        claim that Event is status-carrying (found by PLAN-VERIFY round 1).
+        #13100 kept `:Event` OUT of `STATUS_CARRYING_EPISTEMIC_LABELS`, so an
+        Event with no status rendered ``""`` — "this layer exposes no status".
+        The reversal puts it IN: an ABSENT status on an Event now READS ``live``,
+        exactly as on a Point, because the layer genuinely exposes the family now
+        (design note §1.1). Without this pin the guard's relaxation reads as a
+        write-only exception and a future reader would "restore" the carve-out.
+
+        (This test was ``test_it_does_not_invent_an_event_status_family`` under
+        #13100 — same door, opposite declaration.)
         """
-        assert "Event" not in STATUS_CARRYING_EPISTEMIC_LABELS
-        assert set(EPISTEMIC_LABELS) == set(STATUS_CARRYING_EPISTEMIC_LABELS) | {"Event"}
-        # An ABSENT status on an Event reports "" — "this layer exposes no
-        # status" — exactly as before; a stored value is echoed, unchanged.
-        assert status_as_reported(None, label="Event") == ""
-        assert status_as_reported("live", label="Event") == "live"
+        assert "Event" in STATUS_CARRYING_EPISTEMIC_LABELS
+        assert set(EPISTEMIC_LABELS) == set(STATUS_CARRYING_EPISTEMIC_LABELS)
+        # An ABSENT status on an Event reads `live` — the same answer as every
+        # other knowledge kind, and the same answer an unnamed label gives.
+        assert status_as_reported(None, label="Event") == "live"
         assert status_as_reported(None) == "live"
+        # A stored word is echoed unchanged, whatever its spelling.
+        assert status_as_reported("live", label="Event") == "live"
+        assert status_as_reported("deprecated", label="Event") == "deprecated"
 
-    @pytest.mark.parametrize("value", _RETIRED_WORDS)
-    def test_every_retired_word_is_refused_by_the_predicate(self, value):
-        """#13100: the whole key, not just the terminal half.
+    @pytest.mark.parametrize("value", _LIFECYCLE_WORDS)
+    def test_the_four_lifecycle_words_are_accepted_by_the_predicate(self, value):
+        """⛔ THE REVERSAL. Every one of these was REFUSED at #13100's head.
 
-        Each word here was ACCEPTED under #11825's boundary — that is exactly why
-        they are the parametrization: the reopening is visible in the diff.
+        Kept as a parametrization for the same reason the old refusal tuple was:
+        the reopening is visible in the diff one word at a time, so relaxing the
+        rule again would have to face all four at the predicate, at Phase 1 and at
+        the five doors.
         """
-        with pytest.raises(ValueError, match=":Event"):
-            refuse_event_lifecycle_state({"status": value}, door="test")
+        refuse_event_lifecycle_state({"status": value}, door="test",
+                                     event_kind="deployment")
+
+    @pytest.mark.parametrize("caller,stored", [
+        ("LIVE", "live"),
+        (" Live ", "live"),
+        ("Archived", "deprecated"),
+        ("archived", "deprecated"),
+        ("retracted", "deprecated"),
+    ])
+    def test_the_event_door_reuses_the_ONE_vocabulary_door(self, caller, stored):
+        """A re-spelling and a declared synonym land SILENTLY, as on any kind.
+
+        #15147's word arm delegates to ``lifecycle_vocabulary.read_caller_status``
+        rather than re-spelling the four words in ``live.py``, so an Event gets
+        the same normalisation every other knowledge kind gets — and the map is
+        REWRITTEN to the canonical word, so the node and the journal agree and no
+        reader has to normalise case at read time.
+        """
+        props = {"status": caller}
+        refuse_event_lifecycle_state(props, door="test",
+                                     event_kind="deployment")
+        assert props["status"] == stored
+
+    @pytest.mark.parametrize("value", _REFUSED_WORDS)
+    def test_a_word_outside_the_four_is_refused_by_the_predicate(self, value):
+        """The other half of the reversal: the door is not a free pass.
+
+        ``outdated`` is the retired word (both repairs named), ``scheduled`` and
+        ``garbage`` are not lifecycle words at all, ``completed`` is a POSITION
+        word. All four were refused at #13100 too — this pins that the widening
+        stopped at the closed set rather than at "any string".
+        """
+        with pytest.raises(ValueError, match="was refused"):
+            refuse_event_lifecycle_state({"status": value}, door="test",
+                                         event_kind="deployment")
+
+    def test_a_position_word_is_refused_with_the_STAGE_to_advance(self):
+        """AX rule 2's third part: the refusal must be performable.
+
+        ``in_progress`` names a place in a pipeline, not a lifecycle state, so the
+        repair is the stage to advance — not "pass a lifecycle word" alone.
+        """
+        with pytest.raises(ValueError, match="advance_stage"):
+            refuse_event_lifecycle_state({"status": "in_progress"}, door="test",
+                                         event_kind="deployment")
+
+    def test_outdated_is_refused_with_BOTH_repairs_named(self):
+        """`outdated` says *ended* and not *what replaced it* — never picked for
+        the caller (AX §2). Both writable endings are named, and the successor
+        route with them."""
+        with pytest.raises(ValueError) as info:
+            refuse_event_lifecycle_state({"status": "outdated"}, door="test",
+                                         event_kind="deployment")
+        message = str(info.value)
+        assert "`deprecated`" in message, message
+        assert "`superseded`" in message, message
+        assert "supersededBy" in message, message
+
+    def test_the_decision_table_is_applied_at_the_same_predicate(self):
+        """#15147 S3 — for a DECISION the word is only one of three fields.
+
+        The TABLE lives in `lifecycle_vocabulary` (pinned row by row in
+        `tests/test_15147_decision_state_table.py`); what this pins is that the
+        door consults it, and that it is scoped to `eventKind: decision`.
+        """
+        # row 1: planned, not opened — `draft` with nothing else.
+        refuse_event_lifecycle_state({"status": "draft"}, door="test",
+                                     event_kind="decision")
+        # row 3 is violated: a FINISHED `live` decision must name an outcome.
+        with pytest.raises(ValueError, match="outcome"):
+            refuse_event_lifecycle_state(
+                {"status": "live", "endedAt": "2026-12-03T00:00:00Z"},
+                door="test", event_kind="decision")
+        # ⛔ …and an ordinary dated fact with the same fields is NOT refused:
+        # the table is the DECISION model, not a rule for every Event.
+        refuse_event_lifecycle_state(
+            {"status": "live", "endedAt": "2026-12-03T00:00:00Z"},
+            door="test", event_kind="deployment")
 
     def test_only_a_clear_and_an_absent_key_ride_through(self):
         # a clear (the legacy repair route) and an absent key are both fine
-        refuse_event_lifecycle_state({"status": None}, door="test")
+        refuse_event_lifecycle_state({"status": None}, door="test",
+                                     event_kind="deployment")
         refuse_event_lifecycle_state({}, door="test")
         # `outdated=False` is not a terminal marker; `ep.py` reads truthiness
         refuse_event_lifecycle_state({"outdated": False}, door="test")
 
     def test_the_outdated_flag_is_refused_by_the_same_predicate(self):
-        """The vocabulary's OTHER terminal marker — `ep.py` honours it identically."""
+        """The vocabulary's OTHER terminal marker — `ep.py` honours it identically.
+
+        ⛔ UNCHANGED by #15147: the reversal lifted the `status` refusal, not this
+        one. `outdated` names an ending without saying whether anything replaced
+        it, so the write door cannot know which of the two words was meant.
+        """
         with pytest.raises(ValueError, match="not writable on an :Event"):
             refuse_event_lifecycle_state({"outdated": True}, door="test")
 
@@ -209,7 +389,8 @@ class TestTheRefusalPredicate:
         them by truthiness (LIVE). A truthiness-only gate therefore let a value
         through that one half of the system called terminal — through the one
         door that has no `_sanitize_props`. ``outdated`` is contractually a
-        boolean, so a non-boolean is refused rather than half-read.
+        boolean, so a non-boolean is refused rather than half-read. Unchanged by
+        #15147.
         """
         with pytest.raises(ValueError, match="not a legal value on an :Event"):
             refuse_event_lifecycle_state({"outdated": value}, door="test")
@@ -219,9 +400,14 @@ class TestTheRefusalPredicate:
 
 
 class TestTheCreateDoors:
-    @pytest.mark.parametrize("status", _TERMINAL)
+    @pytest.mark.parametrize("status", _REFUSED_WORDS)
     def test_create_entity_refuses_a_terminal_status(self, sdk, status):
-        with pytest.raises(ValueError, match=":Event"):
+        """A refused word never mints a node. `outdated` is still TERMINAL in the
+        READ vocabulary (`TERMINAL_EXCLUDED_STATUSES`) while no door can write
+        it — the net stays wider than the door (#2977), which is what makes it a
+        faithful stand-in for the `superseded` trigger this test used before
+        #15147 made the four lifecycle words writable."""
+        with pytest.raises(ValueError, match=_EITHER_REFUSAL):
             sdk.create_entity("event", f"E-{status}", eventKind="deployment",
                               status=status)
         # T6: refused BEFORE any write — nothing was minted, nothing journalled
@@ -231,10 +417,10 @@ class TestTheCreateDoors:
         ).result_set[0][0]
         assert _journal_lines(sdk._test_log) == []
 
-    @pytest.mark.parametrize("status", _TERMINAL)
+    @pytest.mark.parametrize("status", _REFUSED_WORDS)
     def test_create_event_alias_refuses_too(self, sdk, status):
         """`create_event` relays through `create_entity(type='event')` — one guard."""
-        with pytest.raises(ValueError, match=":Event"):
+        with pytest.raises(ValueError, match=_EITHER_REFUSAL):
             sdk._create_event(f"Alias-{status}", "deployment", status=status)
 
     def test_create_refuses_the_outdated_flag(self, sdk):
@@ -242,15 +428,69 @@ class TestTheCreateDoors:
             sdk.create_entity("event", "Flagged", eventKind="deployment",
                               outdated=True)
 
-    @pytest.mark.parametrize("status", _RETIRED_WORDS)
-    def test_a_non_terminal_status_is_refused_at_the_create_door(self, sdk, status):
-        """#13100 reopens #11825's non-terminal allowance — nothing is minted."""
-        with pytest.raises(ValueError, match=":Event"):
-            sdk.create_entity("event", f"Ok-{status}", eventKind="deployment",
-                              status=status)
+    @pytest.mark.parametrize("status", _LIFECYCLE_WORDS)
+    def test_a_lifecycle_word_is_ACCEPTED_at_the_create_door(self, sdk, status):
+        """⛔ FLIPPED under #15147 (was `test_a_non_terminal_status_is_refused_at_
+        the_create_door`).
+
+        #13100 refused every word here; #15147 reverses that, so the SAME
+        assertion now runs the other way: the write is accepted AND the word
+        reaches the node. The old parametrization mixed accepted and refused
+        words (`draft`/`live` vs `scheduled`/`completed`); the refused half lives
+        in `test_create_entity_refuses_a_terminal_status` above.
+
+        Asserting the STORED word (not merely "no exception") is the point: a
+        door that accepted and dropped the value is the half-honoured shape
+        #11825 itself records.
+        """
+        eid = _event(sdk, name=f"Ok-{status}", status=status)
+        assert _props(sdk, eid)["status"] == status
+
+    def test_the_fourth_word_is_the_synonym_the_door_stores(self, sdk):
+        """A declared synonym is written CANONICAL at the door, not at read time.
+
+        `archived` / `retracted` mean *ended, and nothing replaced it* — i.e.
+        `deprecated` — so the node keeps `deprecated` and the journal agrees.
+        """
+        eid = _event(sdk, name="Synonym", status="archived")
+        assert _props(sdk, eid)["status"] == "deprecated"
+        eid = _event(sdk, name="Respelled", status="LIVE")
+        assert _props(sdk, eid)["status"] == "live"
+
+    def test_a_decision_is_born_draft(self, sdk):
+        """#15147 row 1 — *planned, not opened*: `draft`, no `endedAt`, no
+        `outcome`. This is the row that replaces the retired plan+event pair."""
+        eid = _decision(sdk, name="Decision-planned", status="draft")
+        stored = _props(sdk, eid)
+        assert stored["status"] == "draft"
+        assert "endedAt" not in stored and "outcome" not in stored
+
+    def test_a_decision_that_ENDED_without_an_outcome_is_refused(self, sdk):
+        """#15147 row 3's consequence — *a finished `live` decision MUST carry an
+        outcome*, because "was a menu weighed?" is answered by the OUTCOME slot
+        and not by the word (both an open and a concluded decision read `live`).
+
+        Refused BEFORE any write: nothing minted, nothing journalled, which is the
+        property every other refusal test here pins.
+        """
+        with pytest.raises(ValueError, match="outcome"):
+            _decision(sdk, name="Decision-ended", status="live",
+                      endedAt="2026-12-03T00:00:00Z")
         assert not sdk._get_proj().g.query(
-            "MATCH (e:Event {name:$n}) RETURN count(e)",
-            params={"n": f"Ok-{status}"},
+            "MATCH (e:Event {name:'Decision-ended'}) RETURN count(e)",
+        ).result_set[0][0]
+        assert _journal_lines(sdk._test_log) == []
+
+    def test_the_outdated_flag_is_still_refused_on_a_DECISION(self, sdk):
+        """⛔ The `outdated` half survives the reversal, and the DECISION kind is
+        no exception: the table gives the word no row either, so both arms refuse
+        it — `outdated` is neither a lifecycle word nor a shortcut to
+        `deprecated`/`superseded`."""
+        with pytest.raises(ValueError, match="not writable on an :Event"):
+            sdk.create_entity("event", "Decision-flag", eventKind="decision",
+                              outdated=True)
+        assert not sdk._get_proj().g.query(
+            "MATCH (e:Event {name:'Decision-flag'}) RETURN count(e)",
         ).result_set[0][0]
 
 
@@ -269,13 +509,18 @@ class TestTheUpdateDoor:
     change exists to prevent reachable.
     """
 
-    def _multi_label(self, sdk, name, *, event_id: bool, status="live"):
+    def _multi_label(self, sdk, name, *, event_id: bool, status="live", **extra):
         node = sdk._create_point("statement", name, status=status)
         pid = (node.get("node") or {}).get("id") or node.get("id")
         g = sdk._get_proj().g
         g.query("MATCH (p:Point {id:$p}) SET p:Event", params={"p": pid})
         if event_id:
             g.query("MATCH (n {id:$p}) SET n.eventId = $p", params={"p": pid})
+        if extra:
+            g.query(
+                "MATCH (n {id:$p}) SET " +
+                ", ".join(f"n.{k} = ${k}" for k in extra),
+                params={"p": pid, **extra})
         return pid
 
     def _state(self, sdk, pid):
@@ -288,24 +533,57 @@ class TestTheUpdateDoor:
     @pytest.mark.parametrize("event_id", [False, True])
     def test_a_terminal_update_is_refused_on_a_multi_label_event(
             self, sdk, event_id):
+        """`outdated` is still TERMINAL and still unwritable (#15147), so the
+        structural property is unchanged: the `:Event` arm must refuse BEFORE the
+        Point arm's `SET n += $props` writes. The trigger value moved from
+        `superseded` (now writable) to `outdated` — the four lifecycle words are
+        writable now; the write-ordering axis this test exists for is not."""
         pid = self._multi_label(sdk, f"Multi-{event_id}", event_id=event_id)
         before = self._state(sdk, pid)
         records_before = len(_journal_lines(sdk._test_log))
-        with pytest.raises(ValueError, match=":Event"):
-            sdk.update_knowledge(pid, status="superseded")
+        with pytest.raises(ValueError, match=_EITHER_REFUSAL):
+            sdk.update_knowledge(pid, status="outdated")
         assert self._state(sdk, pid) == before, (
             "the Point arm wrote before the :Event guard could refuse")
         assert len(_journal_lines(sdk._test_log)) == records_before, (
             "a refused update must not journal a restatus the fold would replay")
 
-    def test_a_non_terminal_update_is_refused_on_a_multi_label_event(self, sdk):
-        """#13100: the multi-label arm refuses every word, not just the terminal ones."""
+    def test_the_decision_table_refuses_on_a_multi_label_event(self, sdk):
+        """⛔ #15147 — a refusal the POINT arm cannot produce.
+
+        On a `:Point:Event` the two label arms now share one vocabulary, so an
+        `outdated` write is refused by either. The DECISION table is different: it
+        is the `:Event` arm's alone. This node is a `decision` that already
+        concluded (stored `outcome`), so `status='deprecated'` (called off) is
+        refused at the Event arm while the Point vocabulary would happily store
+        it — which is what makes the ordering assertion non-vacuous.
+        """
+        pid = self._multi_label(
+            sdk, "MultiDecision", event_id=False, status="draft",
+            eventKind="decision", endedAt="2026-12-03T00:00:00Z",
+            outcome="opt-1")
+        before = self._state(sdk, pid)
+        records_before = len(_journal_lines(sdk._test_log))
+        with pytest.raises(ValueError, match="decision state refused"):
+            sdk.update_knowledge(pid, status="deprecated")
+        assert self._state(sdk, pid) == before, (
+            "the Point arm wrote the word before the :Event table could refuse")
+        assert len(_journal_lines(sdk._test_log)) == records_before
+
+    def test_a_lifecycle_update_is_ACCEPTED_on_a_multi_label_event(self, sdk):
+        """⛔ FLIPPED under #15147 (was `test_a_non_terminal_update_is_refused_on_
+        a_multi_label_event`).
+
+        #13100 refused `live` here; the reversal makes the four words writable, so
+        the SAME fixture now asserts the promotion LANDS. The multi-label shape is
+        kept because it is the one where a label-blind guard would either
+        over-block or write before refusing.
+        """
         pid = self._multi_label(sdk, "Multi-live", event_id=False,
                                 status="draft")
         assert self._state(sdk, pid)[0] == "draft"
-        with pytest.raises(ValueError, match=":Event"):
-            sdk.update_knowledge(pid, status="live")
-        assert self._state(sdk, pid)[0] == "draft"
+        sdk.update_knowledge(pid, status="live")
+        assert self._state(sdk, pid)[0] == "live"
 
     def test_a_refused_rename_costs_no_status_write(self, sdk):
         """#12222: every refusal on this surface precedes every write.
@@ -330,12 +608,12 @@ class TestTheUpdateDoor:
         assert len(_journal_lines(sdk._test_log)) == records_before, (
             "a refused rename must not journal the restatus it refused to pair")
 
-    @pytest.mark.parametrize("status", _TERMINAL)
+    @pytest.mark.parametrize("status", _REFUSED_WORDS)
     def test_update_entity_refuses_a_terminal_status(self, sdk, status):
         eid = _event(sdk, name=f"Upd-{status}")
         before = _props(sdk, eid)
         records_before = len(_journal_lines(sdk._test_log))
-        with pytest.raises(ValueError, match=":Event"):
+        with pytest.raises(ValueError, match=_EITHER_REFUSAL):
             sdk.update_knowledge(eid, status=status)
         # T6: the refusal precedes the write — the node is byte-identical, and
         # no EntityMutated record was emitted (the journal half of R5).
@@ -346,14 +624,14 @@ class TestTheUpdateDoor:
     def test_the_refusal_also_covers_update(self, sdk):
         """`update()` is the documented alias of `update_knowledge()`."""
         eid = _event(sdk, name="Aliased")
-        with pytest.raises(ValueError, match=":Event"):
-            sdk._update(eid, status="superseded")
+        with pytest.raises(ValueError, match=_EITHER_REFUSAL):
+            sdk._update(eid, status="outdated")
 
     def test_nested_props_cannot_slip_past_the_guard(self, sdk):
         """T1 — the MCP `props={…}` convention flattens before the guard runs."""
         eid = _event(sdk, name="Nested")
-        with pytest.raises(ValueError, match=":Event"):
-            sdk.update_knowledge(eid, props={"status": "retracted"})
+        with pytest.raises(ValueError, match=_EITHER_REFUSAL):
+            sdk.update_knowledge(eid, props={"status": "outdated"})
         assert "status" not in _props(sdk, eid)
 
     def test_the_guard_resolves_the_write_s_own_key(self, sdk):
@@ -367,18 +645,48 @@ class TestTheUpdateDoor:
         g.query(
             "MERGE (e:Event {eventId:'ev-key-only'}) "
             "SET e.eventKind='deployment', e.name='KeyOnly'")
-        with pytest.raises(ValueError, match=":Event"):
-            sdk.update_knowledge("ev-key-only", status="superseded")
+        with pytest.raises(ValueError, match=_EITHER_REFUSAL):
+            sdk.update_knowledge("ev-key-only", status="outdated")
         assert "status" not in g.query(
             "MATCH (e:Event {eventId:'ev-key-only'}) RETURN properties(e)"
         ).result_set[0][0]
 
-    @pytest.mark.parametrize("status", _RETIRED_WORDS)
-    def test_a_non_terminal_update_is_refused(self, sdk, status):
+    @pytest.mark.parametrize("status", _LIFECYCLE_WORDS)
+    def test_a_lifecycle_word_is_ACCEPTED_on_an_event(self, sdk, status):
+        """⛔ FLIPPED under #15147 (was `test_a_non_terminal_update_is_refused`).
+
+        The same fixture, the opposite assertion: a restatus to one of the four
+        words lands on the node AND emits one journal record the fold replays.
+        """
         eid = _event(sdk, name=f"Restatus-{status}")
-        with pytest.raises(ValueError, match=":Event"):
-            sdk.update_knowledge(eid, status=status)
-        assert "status" not in _props(sdk, eid)
+        records_before = len(_journal_lines(sdk._test_log))
+        sdk.update_knowledge(eid, status=status)
+        assert _props(sdk, eid)["status"] == status
+        assert len(_journal_lines(sdk._test_log)) == records_before + 1, (
+            "an accepted restatus must be journalled — the fold replays it")
+
+    def test_a_concluded_decision_cannot_be_CALLED_OFF(self, sdk):
+        """#15147 row 4, read off the STORED half of the triple.
+
+        A delta write is judged against the node it lands on — the merge
+        `SET n += $props` performs. This decision already recorded `outcome='opt-1'`
+        and the caller declares only `status='deprecated'`; `deprecated` means
+        *called off*, and "called off" NEVER carries an outcome, so the write is
+        refused and the node is untouched. Without the stored read the door would
+        see `deprecated` with no outcome in the payload and wrongly call it legal.
+        """
+        eid = _decision(sdk, name="Decision-concluded", status="live",
+                        endedAt="2026-12-03T00:00:00Z", outcome="opt-1")
+        before = _props(sdk, eid)
+        records_before = len(_journal_lines(sdk._test_log))
+        with pytest.raises(ValueError, match="decision state refused"):
+            sdk.update_knowledge(eid, status="deprecated")
+        assert _props(sdk, eid) == before
+        assert len(_journal_lines(sdk._test_log)) == records_before
+        # CONTROL: the other ending IS legal on the same node — `superseded` may
+        # carry an outcome, so the refusal is the TABLE and not "an ending".
+        sdk.update_knowledge(eid, status="superseded")
+        assert _props(sdk, eid)["status"] == "superseded"
 
 
 # ── The lifecycle doors: retract / supersede / invalidate ────────────────────
@@ -393,6 +701,10 @@ class TestTheLifecycleDoors:
     Measured at review cycle 11 on a `:Point:Event`:
     `retract_point` → `['retracted', ['Point','Event']]`, a node the belief layer
     reads as dead and every retrieval leg serves as live.
+
+    ⛔ Unchanged by #15147: the reversal gives an Event a lifecycle, but a Point's
+    own terminalization verbs still may not write a Point word onto a node that is
+    also an Event — that would be the hybrid state #11825 records, not a decision.
     """
 
     def _multi_label(self, sdk, name):
@@ -462,11 +774,11 @@ class TestTheEventApiDoor:
         log = EventLog(os.path.join(root, "events.jsonl"))
         return EventAPI(log, initiated_by="user", projection=sdk._get_proj())
 
-    @pytest.mark.parametrize("status", _TERMINAL)
+    @pytest.mark.parametrize("status", _REFUSED_WORDS)
     def test_add_event_refuses_a_terminal_status(self, sdk, status):
         api = self._api(sdk)
         eid = f"ev-api-{status}"
-        with pytest.raises(ValueError, match=":Event"):
+        with pytest.raises(ValueError, match=_EITHER_REFUSAL):
             api.add_event(eid, "deployment", status=status)
         assert not sdk._get_proj().g.query(
             "MATCH (e:Event {eventId:$e}) RETURN count(e)",
@@ -480,7 +792,8 @@ class TestTheEventApiDoor:
     def test_add_event_refuses_a_non_boolean_outdated(self, sdk, value):
         """Review cycle 1, P1 — measured reachable at the previous head: this
         door stored `outdated=''` / `0` / `0.0`, which the Cypher terminal
-        predicate reads as TERMINAL and the Python mirror reads as LIVE."""
+        predicate reads as TERMINAL and the Python mirror reads as LIVE.
+        Unchanged by #15147."""
         api = self._api(sdk)
         with pytest.raises(ValueError, match="not a legal value on an :Event"):
             api.add_event("ev-api-nonbool", "deployment", outdated=value)
@@ -516,7 +829,7 @@ class TestTheEventApiDoor:
     def test_add_event_refuses_the_outdated_flag(self, sdk):
         """Measured reachable at #11825's head: this door had NO refusal for it
         (the SDK doors get one from `_sanitize_props`; this one writes the
-        envelope straight onto the node)."""
+        envelope straight onto the node). Unchanged by #15147."""
         api = self._api(sdk)
         with pytest.raises(ValueError, match=":Event"):
             api.add_event("ev-api-flag", "deployment", outdated=True)
@@ -524,23 +837,31 @@ class TestTheEventApiDoor:
             "MATCH (e:Event {eventId:'ev-api-flag'}) RETURN count(e)"
         ).result_set[0][0]
 
-    def test_add_event_refuses_a_non_terminal_status(self, sdk):
+    def test_add_event_accepts_a_lifecycle_word(self, sdk):
+        """⛔ FLIPPED under #15147 (was `test_add_event_refuses_a_non_terminal_
+        status`).
+
+        `scheduled` is still refused (it is not a lifecycle word — see the
+        parametrized refusal test above); `live` is one of the four and now
+        lands, node and journal both.
+        """
         api = self._api(sdk)
-        with pytest.raises(ValueError, match=":Event"):
-            api.add_event("ev-api-ok", "deployment", status="scheduled")
-        assert not sdk._get_proj().g.query(
-            "MATCH (e:Event {eventId:'ev-api-ok'}) RETURN count(e)"
-        ).result_set[0][0]
+        api.add_event("ev-api-ok", "deployment", status="live")
+        assert _props(sdk, "ev-api-ok")["status"] == "live"
+        assert _journal_lines(sdk._test_log), (
+            "an accepted record must be journalled")
 
     def test_a_nested_props_map_is_inert_at_this_door(self, sdk):
         """`add_event` never flattens, so `props={…}` is not a status lane here.
 
         Pinned so nobody "fixes" the guard against a shape that cannot land —
-        the lane that CAN is `event={…}`, below.
+        the lane that CAN is `event={…}`, below. The value is `outdated` on
+        purpose: if `props` ever became a lane, this call would RAISE rather than
+        pass silently, so the pin is stronger than an accepted-word control.
         """
         api = self._api(sdk)
         api.add_event("ev-api-props", "deployment",
-                      props={"status": "superseded"})
+                      props={"status": "outdated"})
         assert "status" not in _props(sdk, "ev-api-props")
 
     def test_the_nested_record_key_is_unwrapped_and_refused(self, sdk):
@@ -549,12 +870,14 @@ class TestTheEventApiDoor:
         `_upsert_event` reads `inner = event.get("event", event)`, so
         `add_event(id, kind, event={"status": "superseded"})` put the status on
         the node while a top-level-only guard saw nothing. Measured at the
-        previous head; refused now by the `_emit` chokepoint.
+        previous head; refused now by the `_emit` chokepoint. (#15147 moved the
+        trigger value to `outdated`: the four lifecycle words are writable now,
+        the unwrapping axis this test exists for is not.)
         """
         api = self._api(sdk)
-        with pytest.raises(ValueError, match=":Event"):
+        with pytest.raises(ValueError, match=_EITHER_REFUSAL):
             api.add_event("ev-api-nested", "deployment",
-                          event={"id": "ev-api-nested", "status": "superseded"})
+                          event={"id": "ev-api-nested", "status": "outdated"})
         assert not sdk._get_proj().g.query(
             "MATCH (e:Event {eventId:'ev-api-nested'}) RETURN count(e)"
         ).result_set[0][0]
@@ -573,10 +896,12 @@ class TestTheEventApiDoor:
         (no door name, no remedy) and a hashable one stored an unnameable value.
 
         Both are PERSISTABLE, so both would land on the node — the test is
-        scoped to those, see the drop pin below.
+        scoped to those, see the drop pin below. Since #15147 the refusal is the
+        shared vocabulary door's ("a status must be a plain string"), which is the
+        same answer every other knowledge kind gives.
         """
         api = self._api(sdk)
-        with pytest.raises(ValueError, match="not writable on an :Event"):
+        with pytest.raises(ValueError, match="must be a plain string"):
             api.add_event("ev-api-typed", "deployment", status=value)
         assert _journal_lines(sdk._test_log) == []
 
@@ -593,7 +918,7 @@ class TestTheEventApiDoor:
         would have appended a record).
         """
         api = self._api(sdk)
-        with pytest.raises(ValueError, match="not writable on an :Event"):
+        with pytest.raises(ValueError, match="must be a plain string"):
             api.add_event("ev-api-unencodable", "deployment", status=value)
         assert _journal_lines(sdk._test_log) == []
 
@@ -616,7 +941,7 @@ class TestTheEventApiDoor:
                  "Decimal": lambda: Decimal("0.25")}[factory]()
         eid = _event(sdk, name=f"Transport-{factory}")
         _legacy_status(sdk, eid, "draft")
-        with pytest.raises(ValueError, match="not writable on an :Event"):
+        with pytest.raises(ValueError, match="must be a plain string"):
             sdk.update_knowledge(eid, status=value)
         assert _props(sdk, eid)["status"] == "draft"
 
@@ -633,6 +958,9 @@ class TestTheEventApiDoor:
         ``create_entity('event')``, and the flag variant hid the same way. The
         KEY is now rendered exactly as the writer renders it; the VALUE keeps its
         base content (``str.__str__``), because that is what the writer keeps.
+
+        #15147 moved the value to `outdated`: the four lifecycle words are
+        writable now; the KEY-rendering axis this test exists for is unchanged.
         """
 
         class _KeyLiar(str):
@@ -641,14 +969,14 @@ class TestTheEventApiDoor:
 
         eid = _event(sdk, name="KeyRenders")
         _legacy_status(sdk, eid, "draft")
-        with pytest.raises(ValueError, match="not writable on an :Event"):
-            sdk.update_knowledge(eid, **{_KeyLiar("x"): "superseded"})
+        with pytest.raises(ValueError, match="was refused"):
+            sdk.update_knowledge(eid, **{_KeyLiar("x"): "outdated"})
         assert _props(sdk, eid)["status"] == "draft"
 
         api = self._api(sdk)
         _before = len(_journal_lines(sdk._test_log))
         with pytest.raises(ValueError, match=_EITHER_REFUSAL):
-            api.add_event("ev-kliar", "deployment", **{_KeyLiar("x"): "superseded"})
+            api.add_event("ev-kliar", "deployment", **{_KeyLiar("x"): "outdated"})
         assert len(_journal_lines(sdk._test_log)) == _before, (
             "a refused call must append nothing to the journal")
 
@@ -660,9 +988,12 @@ class TestTheEventApiDoor:
         masked by a later non-terminal one: measured, `{status: superseded,
         <alias whose content is status>: live}` was ACCEPTED and the node landed
         `status='superseded'` — live, and again after `rebuild_all` — at six of
-        the seven doors. The guard now refuses if ANY declaration is terminal,
-        and the same rule covers `outdated` (`{outdated: True, <alias
+        the seven doors. The guard now refuses if ANY declaration is refused, and
+        the same rule covers `outdated` (`{outdated: True, <alias
         outdated>: False}`), symmetric with the Phase-1 arm.
+
+        #15147 moved the first pair's value to `outdated` — the four lifecycle
+        words are writable now, the every-declaration axis is not.
         """
 
         class _AliasHarmless(str):
@@ -693,7 +1024,7 @@ class TestTheEventApiDoor:
         # Both are refusals to the same question, and the state assertion below is
         # the one that must hold either way (the file's `_EITHER_REFUSAL` rationale).
         with pytest.raises(ValueError, match=_EITHER_REFUSAL):
-            sdk.update_knowledge(eid, **{"status": "superseded",
+            sdk.update_knowledge(eid, **{"status": "outdated",
                                       _AliasHarmless("status"): "live"})
         assert "status" not in _props(sdk, eid)
 
@@ -723,8 +1054,8 @@ class TestTheEventApiDoor:
                 return "harmless"
 
         eid = _event(sdk, name="ReplaySplit")
-        with pytest.raises(ValueError, match="not writable on an :Event"):
-            sdk.update_knowledge(eid, **{_ReplayKey("status"): "superseded"})
+        with pytest.raises(ValueError, match="was refused"):
+            sdk.update_knowledge(eid, **{_ReplayKey("status"): "outdated"})
         stored = _props(sdk, eid)
         assert "harmless" not in stored and "status" not in stored, stored
 
@@ -761,9 +1092,9 @@ class TestTheEventApiDoor:
         write committed before the ``**`` splat raised), i.e. a replay-invisible
         terminal Event. Refused now, before any write, and nothing is stored.
         """
-        with pytest.raises(ValueError, match="not writable on an :Event"):
+        with pytest.raises(ValueError, match="was refused"):
             sdk.create_entity("event", "BytesKey", eventKind="deployment",
-                              props={b"status": "superseded"})
+                              props={b"status": "outdated"})
         assert sdk._get_proj().g.query(
             "MATCH (e:Event {name:'BytesKey'}) RETURN count(e)").result_set[0][0] == 0
 
@@ -780,21 +1111,23 @@ class TestTheEventApiDoor:
         eid = _event(sdk, name="PosRecord")
         _legacy_status(sdk, eid, "draft")
         api = self._api(sdk)
-        with pytest.raises(ValueError, match="not writable on an :Event"):
+        with pytest.raises(ValueError, match="was refused"):
             api._emit("EntityMutated", {"id": eid, "label": "Event",
                                         "op": "restatus",
-                                        "state": {"status": "superseded"}})
+                                        "state": {"status": "outdated"}})
         assert _props(sdk, eid)["status"] == "draft"
 
     def test_no_door_drops_a_status_any_more(self, sdk):
-        """#13100 — the "accepted but dropped" asymmetry is GONE.
+        """A value no writer keeps is still a DECLARATION, and it is refused.
 
         #11825 accepted a MAP `status` (a value no writer keeps) and pinned the
         two doors' different outcomes: the fold left an existing status
         untouched, the live door cleared it. Both were legal because the
-        declaration itself was legal. Since #13100 the declaration is the defect,
-        so every door refuses it and neither outcome is reachable — the caller is
-        told to drop the key instead of having it silently discarded.
+        declaration was then being narrowed rather than judged. Since #13100 the
+        declaration goes through the vocabulary door, so a non-string is refused
+        by TYPE at every door — the caller is told what to pass instead of having
+        it silently discarded. #15147 keeps that half: only the four words (and
+        their declared spellings) are acceptable values.
         """
         api = self._api(sdk)
         with pytest.raises(ValueError, match=_EITHER_REFUSAL):
@@ -805,7 +1138,7 @@ class TestTheEventApiDoor:
 
         eid = _event(sdk, name="DropLive")
         _legacy_status(sdk, eid, "draft")
-        with pytest.raises(ValueError, match="not writable on an :Event"):
+        with pytest.raises(ValueError, match=_EITHER_REFUSAL):
             sdk.update_knowledge(eid, status={"a": 1})
         assert _props(sdk, eid)["status"] == "draft", (
             "a refused write must leave the legacy word untouched")
@@ -818,17 +1151,21 @@ class TestTheEventApiDoor:
         ``TypeError`` at every door. Pre-existing — the original predicate had
         the same hole — but it falsifies the claim that this gate never leaks an
         un-named 500-class, so the value is now normalised with
-        ``str.__str__`` and a TERMINAL one is still refused, by name. A
-        ``TypeError`` escaping here fails this test rather than passing it.
+        ``str.__str__`` and a refused one is still named. A ``TypeError``
+        escaping here fails this test rather than passing it.
+
+        (#15147: the trigger is `outdated` — still refused, and it is the ONE
+        word whose refusal goes through a dedicated arm, so it also proves the
+        subclass does not route around that arm.)
         """
 
         class _UnhashableStr(str):
             __hash__ = None
 
         api = self._api(sdk)
-        with pytest.raises(ValueError, match="not writable on an :Event"):
+        with pytest.raises(ValueError, match="was refused"):
             api.add_event("ev-api-subclass", "deployment",
-                          status=_UnhashableStr("superseded"))
+                          status=_UnhashableStr("outdated"))
         assert _journal_lines(sdk._test_log) == []
 
     def test_a_str_subclass_KEY_cannot_smuggle_a_terminal_status(self, sdk):
@@ -866,13 +1203,13 @@ class TestTheEventApiDoor:
         for key in (_ConstHashKey("status"), _LyingEqKey("status")):
             api = self._api(sdk)
             with pytest.raises(ValueError, match=_EITHER_REFUSAL):
-                api.add_event("ev-api-keyed", "deployment", **{key: "superseded"})
+                api.add_event("ev-api-keyed", "deployment", **{key: "outdated"})
             assert _journal_lines(sdk._test_log) == []
 
         eid = _event(sdk, name="KeyedUpdate")
         _legacy_status(sdk, eid, "draft")
-        with pytest.raises(ValueError, match="not writable on an :Event"):
-            sdk.update_knowledge(eid, **{_ConstHashKey("status"): "superseded"})
+        with pytest.raises(ValueError, match="was refused"):
+            sdk.update_knowledge(eid, **{_ConstHashKey("status"): "outdated"})
         assert _props(sdk, eid)["status"] == "draft"
 
     def test_a_str_subclass_that_lies_about_hash_and_eq_is_still_refused(self, sdk):
@@ -901,31 +1238,26 @@ class TestTheEventApiDoor:
             __ne__ = __eq__
 
         api = self._api(sdk)
-        with pytest.raises(ValueError, match="not writable on an :Event"):
+        with pytest.raises(ValueError, match="was refused"):
             api.add_event("ev-api-lying", "deployment",
-                          status=_LyingStr("superseded"))
+                          status=_LyingStr("outdated"))
         assert _journal_lines(sdk._test_log) == []
     @pytest.mark.parametrize("value", [{"a": 1}, {"a": {"b": []}}])
     def test_a_non_persistable_status_is_ALSO_refused(self, sdk, value):
-        """#13100 REOPENS #7925's over-rejection rule here, and this is the record.
+        """A map is not a spelling, so the vocabulary door refuses it by TYPE.
 
         #7925 round 4 fixed a real over-rejection: under a VALUE-scoped guard, a
         map no writer keeps was filtered out before the `SET`, so refusing it
         rejected a write the writers accepted. That rule governed a guard whose
         question was "can this value make the Event terminal?".
 
-        #13100 changes the question to "was a lifecycle DECLARED at all?", and on
-        that question the value is irrelevant: a caller passing
-        `status={"a": 1}` is asking for a lifecycle the model does not have, and
-        "accepted and then silently dropped" is the half-honoured shape #11825
-        itself records. So the arm refuses it — and the sibling pin in
-        `tests/test_ingest_event_endpoint.py` now covers `:Object` only, which is
-        where #7925's rule still applies unchanged.
+        The question is now "is this a lifecycle word?", and on that question the
+        value is a plain failure: "accepted and then silently dropped" is the
+        half-honoured shape #11825 itself records. So the arm refuses it — and the
+        sibling pin in `tests/test_ingest_event_endpoint.py` now covers `:Object`
+        only, which is where #7925's rule still applies unchanged.
         """
         api = self._api(sdk)
-        # #13100 refuses the DECLARATION, not the value: a map no writer keeps is
-        # still a caller asking for a lifecycle the model does not have, and
-        # "accepted and then dropped" was the half-honoured shape #11825 records.
         with pytest.raises(ValueError, match=_EITHER_REFUSAL):
             api.add_event("ev-api-dropped", "deployment", status=value)
         assert not sdk._get_proj().g.query(
@@ -947,11 +1279,11 @@ class TestTheBeliefSeam:
         log = EventLog(os.path.join(sdk._test_root, "belief.jsonl"))
         return EventAPI(log, initiated_by="user", projection=sdk._get_proj())
 
-    @pytest.mark.parametrize("status", _TERMINAL)
+    @pytest.mark.parametrize("status", _REFUSED_WORDS)
     def test_emit_belief_refuses_a_terminal_status_loudly(self, sdk, status):
         eid = _event(sdk, name=f"Belief-{status}")
         before = _props(sdk, eid)
-        with pytest.raises(ValueError, match=":Event"):
+        with pytest.raises(ValueError, match=_EITHER_REFUSAL):
             self._api(sdk).emit_belief(
                 "EventRecorded", id=eid, eventKind="deployment", status=status)
         assert _props(sdk, eid) == before
@@ -965,11 +1297,11 @@ class TestTheBeliefSeam:
 
     def test_emit_belief_unwraps_the_nested_record_key(self, sdk):
         eid = _event(sdk, name="BeliefNested")
-        with pytest.raises(ValueError, match=":Event"):
+        with pytest.raises(ValueError, match=_EITHER_REFUSAL):
             self._api(sdk).emit_belief(
                 "EventRecorded",
                 event={"id": eid, "eventKind": "deployment",
-                       "status": "superseded"})
+                       "status": "outdated"})
         assert "status" not in _props(sdk, eid)
 
     def test_emit_belief_is_not_gated_for_other_record_types(self, sdk):
@@ -984,17 +1316,17 @@ class TestTheBeliefSeam:
     # `projection._journal_entity_mutation` emits, and the fold reads it through
     # `state["status"]` → `restatus` — so these pins hold the fifth door shut.
 
-    @pytest.mark.parametrize("status", _TERMINAL)
+    @pytest.mark.parametrize("status", _REFUSED_WORDS)
     def test_emit_belief_refuses_a_terminal_state_op(self, sdk, status):
         eid = _event(sdk, name=f"BeliefState-{status}")
         before = _props(sdk, eid)
-        with pytest.raises(ValueError, match=":Event"):
+        with pytest.raises(ValueError, match=_EITHER_REFUSAL):
             self._api(sdk).emit_belief(
                 "EntityMutated", id=eid, label="Event", op="restatus",
                 state={"status": status})
         assert _props(sdk, eid) == before
 
-    @pytest.mark.parametrize("status", _TERMINAL)
+    @pytest.mark.parametrize("status", _REFUSED_WORDS)
     def test_an_event_record_carrying_the_state_op_shape_is_refused_too(
             self, sdk, status):
         """Conflict-sweep lane F, P1 — the two guarded shapes OVERLAP.
@@ -1015,7 +1347,7 @@ class TestTheBeliefSeam:
         eid = _event(sdk, name=f"BeliefBoth-{status}")
         before = _props(sdk, eid)
         journal_before = len(_journal_lines(sdk._test_log))
-        with pytest.raises(ValueError, match=":Event"):
+        with pytest.raises(ValueError, match=_EITHER_REFUSAL):
             self._api(sdk).emit_belief(
                 "EventRecorded", id=eid, eventKind="deployment",
                 label="Event", op="restatus", state={"status": status})
@@ -1040,10 +1372,10 @@ class TestTheBeliefSeam:
         for door in ("_emit", "emit_belief"):
             eid = _event(sdk, name=f"LabelLie-{door.strip('_')}")
             before = _props(sdk, eid)
-            with pytest.raises(ValueError, match=":Event"):
+            with pytest.raises(ValueError, match=_EITHER_REFUSAL):
                 getattr(self._api(sdk), door)(
                     "EntityMutated", id=eid, label=Lie("Event"), op="restatus",
-                    state={"status": "superseded"})
+                    state={"status": "outdated"})
             assert _props(sdk, eid) == before, door
 
     def test_the_chokepoint_refuses_the_same_state_op(self, sdk):
@@ -1058,13 +1390,13 @@ class TestTheBeliefSeam:
         so each channel and the split variants are pinned here.
         """
         payload = {"label": "Event", "op": "restatus",
-                   "state": {"status": "superseded"}}
+                   "state": {"status": "outdated"}}
         shapes = {
             "kwargs": ((), dict(payload, id=None)),
             "positional": ((dict(payload),), {}),
             "label-in-record": (({"label": "Event", "op": "restatus"},),
-                                {"state": {"status": "superseded"}}),
-            "state-in-record": (({"state": {"status": "superseded"}},),
+                                {"state": {"status": "outdated"}}),
+            "state-in-record": (({"state": {"status": "outdated"}},),
                                 {"label": "Event", "op": "restatus"}),
         }
         for name, (args, kwargs) in shapes.items():
@@ -1076,7 +1408,7 @@ class TestTheBeliefSeam:
             else:
                 args = tuple((dict(args[0], id=eid) if args else None,)) + args[1:] \
                     if args else args
-            with pytest.raises(ValueError, match=":Event"):
+            with pytest.raises(ValueError, match=_EITHER_REFUSAL):
                 self._api(sdk)._emit("EntityMutated", *args, **kwargs)
             assert _props(sdk, eid) == before, name
 
@@ -1107,30 +1439,40 @@ class TestTheBeliefSeam:
                 state={"outdated": True})
         assert "outdated" not in _props(sdk, eid)
 
-    def test_emit_belief_state_op_with_a_non_terminal_status_is_refused(self, sdk):
-        """#13100: the state-op shape is one of the SIX doors, and all six refuse."""
+    def test_emit_belief_state_op_with_a_LIFECYCLE_status_is_accepted(self, sdk):
+        """⛔ FLIPPED under #15147 (was `test_emit_belief_state_op_with_a_non_
+        terminal_status_is_refused`).
+
+        The state-op shape is one of the doors, and all of them now accept the
+        four words — so the assertion reverses: `state={"status": "live"}` reaches
+        the fold and the node carries it.
+        """
         eid = _event(sdk, name="BeliefStateLive")
-        with pytest.raises(ValueError, match=":Event"):
-            self._api(sdk).emit_belief(
-                "EntityMutated", id=eid, label="Event", op="restatus",
-                state={"status": "live"})
-        assert "status" not in _props(sdk, eid)
+        self._api(sdk).emit_belief(
+            "EntityMutated", id=eid, label="Event", op="restatus",
+            state={"status": "live"})
+        assert _props(sdk, eid)["status"] == "live"
 
 
 # ── the bundle door: Phase 1 must refuse what step 3 would refuse mid-write ──
 
 
 class TestTheBundleValidationDoor:
-    """Review cycle 3, P1 — `_validate_bundle` passed a terminal Event item.
+    """Review cycle 3, P1 — `_validate_bundle` passed a refused Event item.
 
-    The guard sat only at the DOOR, so a bundle item carrying a terminal status
+    The guard sat only at the DOOR, so a bundle item carrying a refused status
     passed Phase 1 and raised in step 3 AFTER the point items had committed —
     the #2422/#7925 partial-mutation class, which is why the `:Subject`
     vocabulary arm next to this one was put in Phase 1. Measured before the
     fix: `_validate_bundle` returned `[]` and `ingest` left `Point 1` written.
+
+    ⛔ Since #15147 the arm asks the SAME TWO questions the door asks: the
+    VOCABULARY (is this one of the four words?) and, for a `decision` item, the
+    STATE TABLE (does `(endedAt, outcome, word)` have a row?). A Phase 1 that
+    asked only one of them would still half-commit the other's refusals.
     """
 
-    @pytest.mark.parametrize("status", _TERMINAL)
+    @pytest.mark.parametrize("status", _REFUSED_WORDS)
     def test_a_terminal_event_item_is_a_phase_1_violation(self, sdk, status):
         violations = sdk._validate_bundle({
             "points": [{"content": "first"}],
@@ -1142,6 +1484,36 @@ class TestTheBundleValidationDoor:
             f"a bundle item with status={status!r} passed Phase 1 — ingest would "
             "then raise mid-write with the point already committed")
         assert any("event" in v["message"].lower() for v in violations)
+
+    def test_a_decision_item_with_no_row_in_the_table_is_a_phase_1_violation(
+            self, sdk):
+        """#15147's SECOND question at Phase 1 — the state table.
+
+        `live` + `endedAt` + no `outcome` is row-less (a finished `live` decision
+        must name an outcome), and the DOOR refuses it. Phase 1 must too, or
+        `ingest` commits the point items and then raises in step 3 — the
+        partial-mutation class this arm exists to prevent. The CONTROL on the same
+        fixture is the legal row: `live` + `endedAt` + an outcome is clean.
+        """
+        illegal = sdk._validate_bundle({
+            "points": [{"content": "must-not-commit"}],
+            "entities": [{"ref": "e1", "type": "event", "name": "DecisionEnded",
+                          "eventKind": "decision", "status": "live",
+                          "endedAt": "2026-12-03T00:00:00Z"}],
+        })
+        assert illegal, (
+            "a `decision` item with no row in the state table passed Phase 1 — "
+            "ingest would then raise with the point already committed")
+        assert any("outcome" in v["message"] for v in illegal), illegal
+
+        legal = sdk._validate_bundle({
+            "points": [{"content": "must-not-commit"}],
+            "entities": [{"ref": "e1", "type": "event", "name": "DecisionDone",
+                          "eventKind": "decision", "status": "live",
+                          "endedAt": "2026-12-03T00:00:00Z",
+                          "outcome": "opt-1"}],
+        })
+        assert legal == [], legal
 
     def test_the_type_is_resolved_the_way_its_writer_resolves_it(self, sdk):
         """Review cycle 8/9 — CONTENT, in both directions, since that is the rule.
@@ -1156,6 +1528,11 @@ class TestTheBundleValidationDoor:
         two-renderer name — the API arms are right to ask the union there — but
         the TYPE is a content string, and one rule per side is what keeps this arm
         from disagreeing with the door it mirrors.
+
+        ⛔ #15147 moved the EVENT item's value to `outdated` (the four lifecycle
+        words are writable now); the `:Object` items keep `superseded`, which is
+        legal for them — so the two directions are still told apart by the arm the
+        item reaches, not by the value.
         """
         class Lie(str):
             def __str__(self):
@@ -1165,12 +1542,12 @@ class TestTheBundleValidationDoor:
             def __str__(self):
                 return "event"
 
-        terminal_event = {
+        refused_event = {
             "points": [{"content": "must-not-commit"}],
             "entities": [{"type": Lie("event"), "name": "ContentEvent",
-                          "eventKind": "deployment", "status": "superseded"}],
+                          "eventKind": "deployment", "status": "outdated"}],
         }
-        assert sdk._validate_bundle(terminal_event), (
+        assert sdk._validate_bundle(refused_event), (
             "content='event' passed Phase 1 — step 3 routes it to the :Event door")
 
         object_by_content = {
@@ -1225,10 +1602,10 @@ class TestTheBundleValidationDoor:
                    "entities": [{"type": LieStripReverse("event"),
                                  "name": "StripEvt",
                                  "eventKind": "deployment",
-                                 "status": "superseded"}]}
+                                 "status": "outdated"}]}
         assert sdk._validate_bundle(refused), (
             "content 'event' with a `strip()` that says 'object' passed Phase 1 "
-            "- T5 says a terminal status on an :Event is not writable")
+            "- a refused status on an :Event is not writable")
 
     def test_every_phase_1_arm_resolves_the_type_by_content(self, sdk):
         """Review cycle 10, P1 — the rule is per-ARM, and four arms still used `str()`.
@@ -1270,9 +1647,9 @@ class TestTheBundleValidationDoor:
             bundle = {"points": [{"content": "must-not-commit"}],
                       "entities": [item]}
             violations = sdk._validate_bundle(bundle)
-            # `:Object` has a lifecycle (T5) so a terminal status is legal for it;
-            # what must hold for BOTH is that the arm SAW the item at all — a
-            # `__str__`-only read skips it silently, and that silence is the bug.
+            # `:Object` has a lifecycle so a legal word is fine for it; what must
+            # hold for BOTH is that the arm SAW the item at all — a `__str__`-only
+            # read skips it silently, and that silence is the bug.
             if str.__str__(item["type"]) == "subject":
                 assert violations, (
                     f"{why}: the item passed Phase 1 and step 3 would then raise "
@@ -1287,8 +1664,8 @@ class TestTheBundleValidationDoor:
         Review cycle 13 measured this read unpinned: reverting `t =
         _type_text(type)` to the bound `(type or "").strip().lower()` left 290
         tests green while `create_entity(LieStrip("object"), …, status=
-        "superseded")` flipped from an accepted `:Object` (T5: it HAS a
-        lifecycle) to a refusal, because the subclass's `strip()` said `event`.
+        "superseded")` flipped from an accepted `:Object` (it HAS a lifecycle)
+        to a refusal, because the subclass's `strip()` said `event`.
         Both directions are asserted, and the node's label is, so a pass cannot
         come from the write merely being refused.
         """
@@ -1321,10 +1698,6 @@ class TestTheBundleValidationDoor:
             def __str__(self):
                 return "harmless"
 
-        class LieStrip(str):
-            def strip(self, *a, **k):
-                return "event"
-
         bundle = {
             "points": [{"ref": "p1", "content": "endpoint claim"}],
             "entities": [{"ref": "s1", "type": Lie("subject"),
@@ -1343,16 +1716,29 @@ class TestTheBundleValidationDoor:
         # it pinned a different arm (review cycle 13). The writer-side `strip()` is
         # pinned by `test_the_writer_resolves_the_type_by_content_too`.
 
-    def test_a_non_terminal_event_item_is_a_violation(self, sdk):
-        """#13100: the door refuses `scheduled`, so Phase 1 must too — otherwise
-        `ingest` commits the earlier items and THEN raises (partial mutation)."""
+    def test_a_lifecycle_word_event_item_is_NOT_a_violation(self, sdk):
+        """⛔ FLIPPED under #15147 (was `test_a_non_terminal_event_item_is_a_
+        violation`).
+
+        #13100 refused `scheduled` (and `live`) at the door, so Phase 1 had to
+        refuse them too. The reversal makes the four words writable, so Phase 1
+        must now call the same bundle CLEAN — an arm that still refused it would
+        be the over-rejection class (#7925), and would block every decision
+        bundle ingest writes.
+        """
+        assert sdk._validate_bundle({
+            "entities": [{"ref": "e1", "type": "event", "name": "Live",
+                          "eventKind": "deployment", "status": "live"}],
+        }) == [], "a lifecycle word on an Event item passed Phase 1 as a violation"
+        # …and the refused words are still refused, so the flip is not a blanket
+        # "the Event arm is gone".
         assert sdk._validate_bundle({
             "entities": [{"ref": "e1", "type": "event", "name": "Sched",
                           "eventKind": "deployment", "status": "scheduled"}],
-        }), "a non-terminal Event status passed Phase 1"
+        }), "a non-lifecycle Event status passed Phase 1"
 
     def test_an_object_item_with_a_terminal_status_is_not_a_violation(self, sdk):
-        """`:Object` has a lifecycle — its writer stores the value (T5)."""
+        """`:Object` has a lifecycle — its writer stores the value."""
         assert sdk._validate_bundle({
             "entities": [{"ref": "o1", "type": "object", "name": "PolicyV2",
                           "objectKind": "policy", "status": "superseded"}],
@@ -1397,10 +1783,10 @@ class TestTheBundleValidationDoor:
         """Review cycle 6, P1 — the TYPE dimension of the same door.
 
         `refuse_event_lifecycle_state` refuses a PERSISTABLE non-string status,
-        because an int glides through the vocabulary test and stores a status no
-        reader can name. Phase 1 did not mirror that dimension, so this bundle
-        passed validation and raised in step 3 with the point already committed
-        (`phase1: []` then `ValueError`, point count 0 → 1).
+        because an int would otherwise store a status no reader can name. Phase 1
+        did not mirror that dimension, so this bundle passed validation and raised
+        in step 3 with the point already committed (`phase1: []` then
+        `ValueError`, point count 0 → 1).
         """
         bundle = {
             "points": [{"content": "must-not-commit"}],
@@ -1411,16 +1797,16 @@ class TestTheBundleValidationDoor:
         assert violations, (
             f"status={status!r} passed Phase 1 — ingest would then raise "
             "mid-write with the point already committed")
-        assert any("carries no lifecycle" in v["message"] for v in violations)
+        assert any("must be a plain string" in v["message"] for v in violations)
 
     @pytest.mark.parametrize("status", [{"a": 1}, {"a": {"b": []}}])
     def test_a_non_persistable_status_is_also_refused(self, sdk, status):
-        """#13100 refuses the DECLARATION, not the value.
+        """A map is not a spelling.
 
         Under #11825's value-based boundary a map no writer keeps was accepted
         and dropped — the "accepted and half-honoured" shape #11825 itself
-        records, since the caller asked for a lifecycle the model does not have.
-        The door now refuses it, so Phase 1 does too; no value escapes the rule.
+        records. The door now refuses it by TYPE, so Phase 1 does too; no value
+        escapes the vocabulary rule.
         """
         assert sdk._validate_bundle({
             "entities": [{"ref": "e1", "type": "event", "name": "Drop",
@@ -1443,7 +1829,7 @@ class TestTheBundleValidationDoor:
                           "eventKind": "deployment", "status": status}],
         })
         assert violations, f"status={status!r} passed Phase 1"
-        assert any("carries no lifecycle" in v["message"] for v in violations)
+        assert any("must be a plain string" in v["message"] for v in violations)
 
     def test_phase_1_refuses_an_aliased_key_the_door_would_refuse(self, sdk):
         """Review cycle 6, P1 — the Phase-1 readers hashed the literal name.
@@ -1466,20 +1852,23 @@ class TestTheBundleValidationDoor:
         base = {"ref": "e1", "type": "event", "name": "A",
                 "eventKind": "deployment"}
         # (0) the SAME key at both levels: `_coerce_props` fills absent keys from
-        # the nested map, so the TOP-LEVEL value wins — a top terminal is a
-        # violation, and a top non-terminal shadows the nested terminal exactly as
-        # the writer shadows it.
+        # the nested map, so the TOP-LEVEL value wins — a top refused word is a
+        # violation…
         assert sdk._validate_bundle({"entities": [
-            {**base, "status": "superseded", "props": {"status": "live"}},
-        ]}), "the door refuses the top-level terminal status; Phase 1 must too"
+            {**base, "status": "outdated", "props": {"status": "live"}},
+        ]}), "the door refuses the top-level refused word; Phase 1 must too"
+        # …and a top LEGAL word SHADOWS the nested refused one exactly as the
+        # writer shadows it. #15147 makes this observable (both words used to be
+        # refused, so the precedence could not be told apart from "the arm read
+        # the nested scope too").
         assert sdk._validate_bundle({"entities": [
-            {**base, "status": "live", "props": {"status": "superseded"}},
-        ]}), ("`live` is refused too since #13100 — Phase 1 must mirror the door, "
-              "not the retired non-terminal allowance")
-        # (a) an aliased `status: live` plus a nested terminal status: the door
-        # merges both and refuses, so Phase 1 must too.
+            {**base, "status": "live", "props": {"status": "outdated"}},
+        ]}) == [], ("the top-level `live` shadows the nested word the writer never "
+                    "reads — Phase 1 must not refuse a bundle the writer lands")
+        # (a) an aliased refused word plus a nested legal one: the door sees BOTH
+        # declarations and refuses, so Phase 1 must too.
         assert sdk._validate_bundle({"entities": [
-            {**base, _KeyStat("x"): "live", "props": {"status": "superseded"}},
+            {**base, _KeyStat("x"): "outdated", "props": {"status": "live"}},
         ]}), "the door refuses this bundle; Phase 1 must not call it clean"
         # (b) the aliased server-managed flag.
         assert sdk._validate_bundle({"entities": [
@@ -1493,14 +1882,15 @@ class TestTheBundleValidationDoor:
         `emit_belief` — the un-named 500-class the eager refusal exists to
         replace with a diagnosis. The value is outside this PR's surface (it is
         the `op` field, not `status`), so the pin is only that it no longer
-        escapes as a `TypeError`.
+        escapes as a `TypeError`. (#15147 moved the state value to `outdated`, so
+        the record is refused for the status too — the assertion is unchanged.)
         """
         eid = _event(sdk, name="BadOp")
         _log = EventLog(os.path.join(sdk._test_root, "badop.jsonl"))
         api = EventAPI(_log, initiated_by="user", projection=sdk._get_proj())
         try:
             api.emit_belief("EntityMutated", id=eid, label="Event",
-                            op=["restatus"], state={"status": "superseded"})
+                            op=["restatus"], state={"status": "outdated"})
         except TypeError as exc:  # pragma: no cover - the regression
             pytest.fail(f"bare TypeError escaped the state-op gate: {exc}")
         except ValueError:
@@ -1517,6 +1907,8 @@ class TestTheBundleValidationDoor:
         to prevent (measured: `phase1: []` then ``ValueError``, points 0 -> 1).
         And ``status: None`` is the DOCUMENTED clear route the door ACCEPTS, so
         flagging it was this file's own over-rejection class (#7925).
+
+        #15147 moved the value to `outdated` (a refused word, same shape).
         """
 
         class _HashLiar(str):
@@ -1526,9 +1918,9 @@ class TestTheBundleValidationDoor:
         base = {"ref": "e1", "type": "event", "name": "A",
                 "eventKind": "deployment"}
         for label, item in (
-                ("subclass value", {**base, "status": _HashLiar("superseded")}),
-                ("subclass key", {**base, _HashLiar("status"): "superseded"}),
-                ("bytes key", {**base, b"status": "superseded"}),
+                ("subclass value", {**base, "status": _HashLiar("outdated")}),
+                ("subclass key", {**base, _HashLiar("status"): "outdated"}),
+                ("bytes key", {**base, b"status": "outdated"}),
         ):
             violations = sdk._validate_bundle({"entities": [item]})
             assert violations, f"{label} passed Phase 1 but the door refuses it"
@@ -1539,7 +1931,7 @@ class TestTheBundleValidationDoor:
     def test_every_connection_shape_still_gets_a_diagnosis(self, sdk):
         """COVERAGE is pinned, not the message count (review cycle 5 P1).
 
-        The arm must fire for EVERY shape that ends up writing a terminal
+        The arm must fire for EVERY shape that ends up writing a refused
         `:Event` in step 3 — and one shape it must not miss is a connection the
         OTHER Event arm never inspects: that one runs only for a DIRECT-route
         connection carrying an `operator`, so `reify: true` and
@@ -1551,7 +1943,7 @@ class TestTheBundleValidationDoor:
         vocabulary arm next door accepts it.
         """
         item = {"ref": "evt", "type": "event", "name": "Launch",
-                "eventKind": "sessionCaptured", "status": "superseded"}
+                "eventKind": "sessionCaptured", "status": "outdated"}
         point = {"ref": "pX", "kind": "statement", "content": "must-not-commit"}
         object_item = {"ref": "o", "type": "object", "name": "Delta"}
         shapes = {
@@ -1568,25 +1960,30 @@ class TestTheBundleValidationDoor:
                       "connections": [conn]}
             msgs = [v["message"] for v in sdk._validate_bundle(bundle)]
             assert msgs, f"the {name!r} shape produced NO violation — step 3 would half-commit"
-            assert any("declares status 'superseded'" in m for m in msgs), (name, msgs)
+            assert any("declares status 'outdated'" in m for m in msgs), (name, msgs)
         # …and the unreferenced shape, which no connection arm can ever see.
         alone = {"points": [dict(point)], "entities": [dict(item)]}
-        assert any("declares status 'superseded'" in m
+        assert any("declares status 'outdated'" in m
                    for m in (v["message"] for v in sdk._validate_bundle(alone))), (
-            "an unreferenced terminal Event item passed Phase 1")
+            "an unreferenced refused Event item passed Phase 1")
 
     def test_the_violation_names_EVERY_declaration_when_one_masks_another(
             self, sdk):
         """Conflict-sweep lane F, P3 — the message rendered `_status_values[-1]`.
 
-        The arm tests EVERY declaration for terminality (an `any`), because the
+        The arm tests EVERY declaration for a refusal (an `any`), because the
         writer applies every key of the map and two keys can both render to
         `status` — but it rendered the LAST value. When the last declaration is a
         LEGAL one, the message indicted that legal value and then advised the
-        caller to pass it, while the offending terminal declaration never appeared
-        — the one datum the repair needs. Measured before the fix, with an item
+        caller to pass it, while the offending declaration never appeared — the
+        one datum the repair needs. Measured before the fix, with an item
         declaring `superseded` and, via the liar key below, `live`: "declares
         status 'live' for an :Event … use a non-terminal value".
+
+        #15147 flipped the value roles: the refused declaration is `outdated` and
+        the LEGAL masking one is `live`, which is the shape that actually reaches
+        the bug now — the message must still name BOTH, because the caller has to
+        drop the refused one and the `live` one was never the fault.
         """
         class SaysStatus(str):
             """Content is distinct; only `str()` renders to `status`.
@@ -1600,30 +1997,26 @@ class TestTheBundleValidationDoor:
                 return "status"
 
         item = {"ref": "evt", "type": "event", "name": "Launch",
-                "eventKind": "sessionCaptured", "status": "superseded"}
+                "eventKind": "sessionCaptured", "status": "outdated"}
         item[SaysStatus("harmless")] = "live"    # the MASKING, legal value
         bundle = {"points": [{"ref": "pX", "kind": "statement",
                                "content": "must-not-commit"}],
                   "entities": [item]}
         msgs = [v["message"] for v in sdk._validate_bundle(bundle)]
-        assert msgs, "the masked-terminal item passed Phase 1 entirely"
+        assert msgs, "the masked item passed Phase 1 entirely"
         event_msg = [m for m in msgs if "for an :Event" in m]
         assert event_msg, msgs
-        # #13100: BOTH declarations are refused, so the message names both —
-        # the caller has to drop the whole key, not pick the "legal" one.
-        assert any("'superseded'" in m for m in event_msg), (
-            "the message must NAME every declaration that failed", event_msg)
-        assert any("'live'" in m for m in event_msg), (
-            "the second declaration is refused too, and must be named", event_msg)
-
-
-# ── T5: no over-block on the other labels ───────────────────────────────────
+        assert any("'outdated'" in m for m in event_msg), (
+            "the message must NAME the declaration that failed", event_msg)
+        # The masking declaration is legal now, and is still rendered — that is
+        # the datum that tells the caller which key to keep.
+        assert any("'live'" in m for m in event_msg), event_msg
 
 
 # ── T5: no over-block on the other labels ───────────────────────────────────
 
 class TestTheGuardDoesNotOverBlock:
-    """#11825's guard is about :Events; it must not narrow the other labels.
+    """The Event guard is about :Events; it must not narrow the other labels.
 
     ⛔ #12592 narrowed ONE thing these cases touch: a bare
     ``status='superseded'`` is now refused on every label (ONTOLOGY §4.3 — the
@@ -1642,7 +2035,8 @@ class TestTheGuardDoesNotOverBlock:
         assert row[0][0] == "superseded"
 
     def test_a_point_still_refuses_an_undeclared_status(self, sdk):
-        """The Point door validates through the SHARED four-word door (#11824 S0)."""
+        """The Point door validates through the SHARED four-word door (#11824 S0),
+        which is now the SAME door the :Event arm delegates to (#15147)."""
         pid = sdk._create_point("statement", "a claim", status="live")["id"]
         # #11824 S0: the message comes from `lifecycle_vocabulary`, which every
         # knowledge kind now shares — same refusal, one home, and its third part
@@ -1691,29 +2085,36 @@ class TestTheGuardDoesNotOverBlock:
         assert row[0][0] != "superseded"
 
     def test_a_legacy_terminal_event_can_still_be_repaired(self, sdk):
-        """The repair route survives the widening: ``status=None`` CLEARS.
+        """The repair route survives — and #15147 ADDS one.
 
-        A pre-fix head — or raw Cypher — can leave a status on an Event. No value
-        can be written again (#13100), but the word can be CLEARED, which is the
-        only route a tenant has. ``status=None`` is therefore still accepted, and
-        pinned here: an allowlist of legal words would have made the state
-        permanent for existing data (PLAN-VERIFY round 1, finding 7).
+        A pre-#15147 head (or raw Cypher) can leave a word on an Event that no
+        door mints any more — `outdated` here. Two repairs exist and both are
+        pinned: a refused legacy word can be REPLACED by one of the four
+        (`deprecated`, the word `outdated`'s first repair names), and
+        ``status=None`` CLEARS it — the documented un-mark route, which an
+        allowlist-only guard would have made permanent for existing data
+        (PLAN-VERIFY round 1, finding 7).
+
+        ⛔ FLIPPED IN PART under #15147: the #13100 revision of this test asserted
+        that *no* value could be written again. The reversal makes the four words
+        writable, so the assertion is that the REFUSED word still cannot be and
+        the legal one can.
         """
         eid = _event(sdk, name="Legacy")
-        sdk._get_proj().g.query(
-            "MATCH (e:Event {eventId:$e}) SET e.status='superseded'",
-            params={"e": eid})
-        assert _props(sdk, eid).get("status") == "superseded"
-        # no value can be written again — terminal or not…
-        for word in ("superseded", "live"):
-            with pytest.raises(ValueError, match=":Event"):
-                sdk.update_knowledge(eid, status=word)
-        # …and the legacy mark can be lifted
+        _legacy_status(sdk, eid, "outdated")
+        assert _props(sdk, eid).get("status") == "outdated"
+        # the legacy word itself can never be written again…
+        with pytest.raises(ValueError, match="was refused"):
+            sdk.update_knowledge(eid, status="outdated")
+        assert _props(sdk, eid)["status"] == "outdated"
+        # …but the row can be brought onto the vocabulary, and then cleared
+        sdk.update_knowledge(eid, status="deprecated")
+        assert _props(sdk, eid)["status"] == "deprecated"
         sdk.update_knowledge(eid, status=None)
         assert "status" not in _props(sdk, eid)
 
     def test_the_whole_terminal_vocabulary_is_a_subset_of_the_point_vocabulary(self):
-        """Documents the boundary: the Point door validates, the Event door denies.
+        """Documents the boundary: the READ vocabulary is wider than the WRITE one.
 
         `TERMINAL_EXCLUDED_STATUSES` is the READ vocabulary; `POINT_STATUS_VALUES`
         is the WRITE one, and #11824 S0 made the read set strictly WIDER than the
@@ -1721,6 +2122,8 @@ class TestTheGuardDoesNotOverBlock:
         backfill), so `retracted`/`outdated`/`archived` still read as dead while no
         door can mint them any more. `deprecated` used to be the single member
         outside the write set; it is now IN it, which is the reversal S0 records.
+        #15147 adds nothing here — an `:Event` shares the same four words, so the
+        read set's extra three are still exactly the legacy spellings.
         """
         extra = TERMINAL_EXCLUDED_STATUSES - POINT_STATUS_VALUES
         assert extra == {"retracted", "outdated", "archived"}

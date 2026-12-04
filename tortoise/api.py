@@ -1669,9 +1669,14 @@ class EventAPI:
                 if not isinstance(_map, dict):
                     continue
                 _inner = _map.get("event")
+                _record_map = _inner if isinstance(_inner, dict) else _map
+                # #15147: the EVENT KIND drives the decision state table, and a
+                # create door has no stored node to merge — the declared values
+                # ARE the resulting triple here.
                 refuse_event_lifecycle_state(
-                    _inner if isinstance(_inner, dict) else _map,
-                    door=f"the `{type_}` envelope")
+                    _record_map,
+                    door=f"the `{type_}` envelope",
+                    event_kind=_record_map.get("eventKind"))
         # ── #11825 (review cycle 3, P1; moved to this chokepoint in cycle 6) ──
         # The FIFTH shape — a STATE OP on an `:Event`. Gating on
         # `type_ == "EventRecorded"` left the seam open one record type over. A
@@ -2298,9 +2303,11 @@ class EventAPI:
         # `_emit`, so the two cannot disagree about which map is the record.
         if type_ == "EventRecorded":
             _inner = payload.get("event")
+            _record_map = _inner if isinstance(_inner, dict) else payload
             refuse_event_lifecycle_state(
-                _inner if isinstance(_inner, dict) else payload,
-                door="EventAPI.emit_belief")
+                _record_map,
+                door="EventAPI.emit_belief",
+                event_kind=_record_map.get("eventKind"))
         # ── #11825 (review cycle 3, P1): the FIFTH shape — a STATE OP on an `:Event` ──
         # Gating on `type_ == "EventRecorded"` left the seam open one record type
         # over. A caller can hand this door the canonical state-op record for ANY
@@ -3085,9 +3092,12 @@ class EventAPI:
         leg keeps serving it. Both are refused here, through the ONE shared
         predicate the SDK doors use (`live.refuse_event_lifecycle_state`), so a
         fourth door cannot be wired with half of it. Since #13100 (S7) the rule
-        is the WHOLE key: any non-``None`` ``status`` is refused, because a
-        thing that has not happened yet is a PLAN
-        (``tortoise/planned_occurrence.py``), not an Event with a progress word.
+        is the LIFECYCLE VOCABULARY plus, for a ``decision`` event, the state
+        table: ``draft`` / ``live`` / ``deprecated`` / ``superseded`` are
+        accepted (the reversal of #13100, #15147), and a finished ``live``
+        decision must carry an outcome while a ``deprecated`` one never does. A
+        thing that has not happened yet may still be a PLAN
+        (``tortoise/planned_occurrence.py``).
 
         ⛔ This door is not "internal": `EventAPI` is a shipped public class,
         the MCP server constructs it for `mine_conversation`, and
@@ -3099,7 +3109,8 @@ class EventAPI:
         _refuse_caller_named_funnel_keys(extra, "`add_event`")
         # #11825: refused BEFORE the emit, so a refused call appends nothing to
         # the journal and writes nothing to the graph.
-        refuse_event_lifecycle_state(extra, door="EventAPI.add_event")
+        refuse_event_lifecycle_state(extra, door="EventAPI.add_event",
+                                     event_kind=event_kind)
         self._emit("EventRecorded",
                    id=event_id,
                    eventKind=event_kind,

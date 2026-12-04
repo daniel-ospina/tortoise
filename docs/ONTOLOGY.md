@@ -1,17 +1,17 @@
 ---
-title: "Tortoise — Canonical Ontology v3.39"
+title: "Tortoise — Canonical Ontology v3.40"
 type: data
 domain: data
 status: live
 created: 2026-08-05
-updated: 2026-12-03
+updated: 2026-12-04
 ownedBy: epistemic-team
 aboutSubjects: epistemic-team
 aboutObjects: tortoise
 doc_status: live
 ---
 
-# Tortoise — Canonical Ontology v3.39
+# Tortoise — Canonical Ontology v3.40
 
 > **Status:** LIVE — canonical. Co-located with the code it governs (tortoise repo).
 > **Supersedes:** ONTOLOGY_v2.5.md (eldato repo, deprecated).
@@ -523,6 +523,8 @@ node TOPOLOGY (two addresses for one document), not merely the edge.
 | `eventKind` | string | ✅ | — | Core vocabulary in **§5** (meeting, decision, deployment, turn, humanApproval, …) + pack eventKinds |
 | `format` | string | — | `dc:format` | Storage format (jsonl default, markdown) |
 | `startedAt` / `endedAt` | ISO8601 | — | `prov:startedAtTime` / `schema:startDate` | Valid-time extent — Event's **named alias** of `validFrom`/`validTo` (§4.7), not a distinct axis |
+| `status` | `draft` \| `live` \| `deprecated` \| `superseded` | — | — | **The lifecycle word — a projection-owned state field since #15147.** The same closed four-word vocabulary every knowledge kind carries (§4.1/§4.2/§4.3), written through `lifecycle_vocabulary.read_caller_status`. Absent READS `live`. It says whether the RECORD is current — never that the occurrence did not happen — and it is **never the whole state**: `endedAt` and `outcome` decide that (see *the decision state table* below) |
+| `outcome` | string | — | — | **The decision's outcome — what makes "concluded" decidable (#15147).** Absent = not concluded; an option id = the option the decision selected; the literal `none` = concluded without choosing anything. `none` is a VALUE, not an absence. Only meaningful on an `eventKind: decision` event, and only legal with the `(endedAt, status)` its row names |
 | `capturedAt` | ISO8601 | — | — | Event's **transaction-time start** (§4.7) — when our record of the occurrence was captured, the bi-temporal complement to `startedAt`/`endedAt` (valid time). Registered #909 §4.3 #2; written on `AgentSession` (+ extracted-occurrence) Events by the hosted capture/commit endpoint and the session indexer; not yet on every Event write path |
 | `started_at` | ISO date ≤40 | — | `prov:startedAtTime` | **Payload-level** valid time on extracted-occurrence events (E1, #1533): the extractor emits it from the session-date anchor; graph property stays `startedAt` (coalesce `started_at → captured_at → now` server-side). Registered #1533 E1; the extractor path gates it via `_valid_iso_date` |
 | `subject` | SubjectID | — | `prov:wasAssociatedWith` (inverse) | Who performed the event (mirrors `performs` edge) |
@@ -532,18 +534,57 @@ node TOPOLOGY (two addresses for one document), not merely the edge.
 
 > **agentSession Event (#909 §4.3 #1):** the canonical eventKind for session-capture Events is **`AgentSession`** — EXACT code spelling (capital A; sdk.py `ingest_corpus`, session_indexer.py); `sessionCaptured` (the core kind still written by the regex capture path) is an **alias of the same concept** — both remain valid kinds, **no migration**. The capture graph's `:Session` node (session container, `CONTAINS` → turn Points) also carries `is_episodic: true` — the quota `sessions` branch counts `MATCH (s:Session)` (plan §4.4, slice 2).
 
-**An Event is a dated fact — it carries no projection-owned state.** An Event
-records *that something happened*. The current state of the thing it concerns
-lives on the Object (or Subject) it names, never on the Event: the projection
-declares **no Event `status` field and no Event state fold** — a later Event
-does not rewrite an earlier one, and the consistency gate compares `status` only
-for the Object/Subject families. The Event MERGE handles a declared field set and
-the projection's extras lane carries the rest of the payload as **content the
-writer supplied** — a prop lane, never a projection-owned state lane. A
-writer-supplied `status` prop is therefore not projection-owned, but it is **not
-inert**: `_promote_incident_operators` (`tortoise/sdk.py`, #7853) reads an Event
-endpoint's `status` as a live/draft gate, so a `status` prop on an Event
-suppresses operator promotion exactly as a draft Point does.
+**An Event is a dated fact AND may carry a projection-owned lifecycle — the
+#15147 reversal.** This paragraph used to say the opposite (*"carries no
+projection-owned state … no Event `status` field and no Event state fold"*).
+That was the approved model of #11824 / #13100 (2026-11-16/17) and the owner
+**reversed** it on 2026-12-03: a **deliberation is one record whose pre-open,
+open, concluded and called-off states must read through the same id**, and the
+shipped plan+event pair split it at exactly the state that matters. The reversal
+is recorded with its `OVERRIDES` lines on **#15147** and on **#13100**; design of
+record: `docs/plans/2026-12-03-decision-process-and-options.md` §1.1.
+
+What the reversal changes here, and what it does **not**:
+
+* The projection **declares the Event `status` field** (the row above) and the
+  consistency gate now compares `status` for `Object` / `Subject` / **`Event`**
+  (`consistency._STATUS_COMPARED_LABELS`). An `EntityMutated` state op replays the
+  word through the same generic `SET n += $state` arm, so a status write survives
+  `rebuild_all`.
+* **A later Event still does not rewrite an earlier one.** #13100's read rule
+  survives as a rule: a dated fact is corrected by a later fact, never by a status
+  flip on an earlier one — the payload and `startedAt` are never edited, and a
+  revised decision is a NEW decision event. The **one carve-out is supersession**,
+  which writes the word (and `endedAt` if it had not ended) on the earlier event
+  so a replaced decision is findable *as replaced* — the second `OVERRIDES` line.
+* `eventStatus` is a different field: the **ingest** marker (`pending` /
+  `indexed`), never a lifecycle word, and never compared.
+* A routine progress update still must not retire a commitment: a `deprecated`
+  write is an ENDING and is refused on a decision that recorded an outcome (see
+  the table below).
+
+**The decision state table (#15147 S3, `eventKind: decision`).** The three
+fields decide the state, and any combination outside this table is **refused at
+the write door** (`lifecycle_vocabulary.read_decision_state`) rather than
+classified:
+
+| name | `endedAt` | `outcome` | `status` |
+|---|---|---|---|
+| planned, not opened | absent | absent | `draft` |
+| open | absent | absent | `live` |
+| concluded | set | an option id, or `none` | `live`, or `superseded` if later replaced |
+| called off | set | absent | `deprecated` |
+| replaced before concluding | set | absent | `superseded` |
+
+A finished `live` decision **must** carry an outcome; a `deprecated` record
+**never** does. The reads key on the FIELDS, never the word: finished =
+`endedAt` set; concluded = `endedAt` set **and** an outcome recorded.
+
+An Event endpoint's `status` is also read by `_promote_incident_operators`
+(`tortoise/sdk.py`, #7853) as a live/draft gate, so an Ended Event endpoint
+suppresses operator promotion exactly as a dead Point does, and a `draft` one
+suppresses it as a draft Point does — now by the same vocabulary rather than by a
+prop the model disowned.
 
 > **(#2788)** The names this lane historically carried — `name`, `eventStatus`,
 > `createdAt` — are props, not projection state, and none of the three is read
@@ -553,12 +594,19 @@ suppresses operator promotion exactly as a draft Point does.
 > served package performs that match any more. `eventStatus` is an **ingest**
 > marker (`scheduled` → `completed`) written by the session/meeting indexers,
 > deliberately outside the consistency gate's `status` comparison (which is
-> Object/Subject-only), and the typed commit path cannot set it at all
+> Object / Subject / Event), and the typed commit path cannot set it at all
 > (`CommitEvent` is `extra="forbid"`). The `status` key is distinct from those
 > three: it is carried by the same extras lane, and it IS read as state by
 > `_promote_incident_operators` (#7853) — see the note above. The pack-declared
 > fold generalization (#2729) is Object-scoped and does not extend to Events —
-> the Event-carries-state question was answered **no** in #2725. The accepted-and-half-honoured state it has today — the write is accepted, belief honours it, and every retrieval leg ignores it — is tracked at **#11825**.
+> the Event-carries-state question was answered **no** in #2725 and then
+> **reversed** in #15147 (§4.5 above). The half-honoured shape this paragraph
+> used to describe (#11825: a write accepted while belief honoured it and every
+> retrieval leg ignored it) no longer describes the code: the write door enforces
+> the vocabulary and the decision table, `_STATUS_FILTERED_LABELS` includes
+> `Event`, and the parity gate compares the field. The record of that change is
+> the `v3.40` entry in `docs/ONTOLOGY-CHANGELOG.md`; this document states the
+> model, which is why the sentence above no longer carries a status.
 
 ### §4.6 Source
 

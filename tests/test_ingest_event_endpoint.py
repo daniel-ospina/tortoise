@@ -877,15 +877,20 @@ def test_direct_route_event_outdated_flag_rejected_phase1(sdk, spelling):
     assert _count(sdk, "MATCH (n:Event {name:'Launch'}) RETURN count(n)") == 0
 
 
-def test_direct_route_live_event_status_is_refused(sdk):
-    """#13100 reopens #7925's non-terminal allowance on an `:Event`.
+def test_direct_route_lifecycle_word_is_accepted_and_a_non_word_is_refused(sdk):
+    """⛔ FLIPPED BY #15147: an `:Event` now carries the four lifecycle words.
 
-    #7925 pinned that a bundle-local Event declaring `status: 'live'` was
-    accepted (only terminal words rejected). The approved model has no Event
-    lifecycle at all — a thing that has not happened yet is a PLAN — so the
-    declaration is refused at Phase 1, and nothing commits.
+    This test was ``test_direct_route_live_event_status_is_refused`` and pinned
+    #13100's Phase-1 refusal of `status: 'live'` on a bundle-local Event (the
+    approved model then had no Event lifecycle at all — a thing that had not
+    happened yet was a PLAN). The owner reversed that on 2026-12-03 (#15147,
+    whose comment carries the ``OVERRIDES`` line naming #13100 and
+    ``ONTOLOGY.md`` §4.5), so Phase 1 must now let the word through and keep
+    refusing what is NOT a word — which is the half with a failure mode: a
+    bundle the write door refuses must never commit a Point first
+    (#7925/#2422).
     """
-    bundle = {
+    accepted = {
         "entities": [
             {"ref": "evt", "type": "event", "name": "Launch",
              "eventKind": "sessionCaptured", "status": "live"},
@@ -893,8 +898,19 @@ def test_direct_route_live_event_status_is_refused(sdk):
         ],
         "connections": [{"from": "evt", "to": "o", "operator": "IMPL"}],
     }
-    violations = sdk._validate_bundle(bundle)
-    assert violations, "a non-terminal Event status passed Phase 1"
+    assert sdk._validate_bundle(accepted) == [], (
+        "a lifecycle word on a bundle Event was refused at Phase 1")
+
+    refused = {
+        "entities": [
+            {"ref": "evt", "type": "event", "name": "Launch",
+             "eventKind": "sessionCaptured", "status": "scheduled"},
+            {"ref": "o", "type": "object", "name": "Delta"},
+        ],
+        "connections": [{"from": "evt", "to": "o", "operator": "IMPL"}],
+    }
+    violations = sdk._validate_bundle(refused)
+    assert violations, "a non-word Event status passed Phase 1"
     assert any("for an :Event" in v["message"] for v in violations)
     # ZERO mutation — the point of a Phase-1 refusal.
     assert _count(sdk, "MATCH (n:Event {name:'Launch'}) RETURN count(n)") == 0

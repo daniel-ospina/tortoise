@@ -1016,10 +1016,10 @@ def _entity_node_view(props: dict) -> dict:
 
     The two consumers do NOT decide the same field set, and the difference is
     stated rather than flattened: the COMPARISON bounds ``status`` to
-    ``Object``/``Subject`` (``entity_parity_bounds["status_compared"]`` — the
-    ``Event`` leg folds no ``status`` lifecycle), while this view carries
-    ``status`` on EVERY reference-fold label, so the BASELINE sees a ``status``
-    write on an ``:Event`` too. Covering a field the comparison declares
+    ``entity_parity_bounds["status_compared"]`` (``Object`` / ``Subject`` /
+    ``Event`` since #15147), while this view carries ``status`` on EVERY
+    reference-fold label, so the BASELINE sees a ``status`` write on a label the
+    comparison does not decide too. Covering a field the comparison declares
     undecidable is deliberate on the baseline's side: a field nobody folds is
     exactly a field a graph-only write can move unnoticed.
 
@@ -1995,16 +1995,20 @@ _ENTITY_CREATION_LABELS: frozenset[str] = _REFERENCE_FOLD_ENTITY_LABELS
 #: without changing what it means.
 _NAME_MERGE_LABELS: frozenset[str] = frozenset({"Object", "Subject"})
 
-#: The labels whose ``status`` the COMPARISON decides. ``Event`` has no lifecycle
-#: at all — ``eventStatus`` is an INGEST marker (``pending`` / ``indexed``, #13100),
-#: not a state word, and the projection folds no Event status — so the
-#: status leg stays bounded to the families that model the field. ONE home (#8859
-#: follow-up review round 2, P3): the status comparison in `_compare_entities` reads
-#: this, and `entity_parity_bounds["status_compared"]` emits it — the set used to be
-#: re-typed at both, with nothing pinning them together, so a widened status leg
-#: would have left the emitted bound telling a reader the check does not decide what
-#: it does decide (the round-1 dismissal-by-out-of-scope path).
-_STATUS_COMPARED_LABELS: frozenset[str] = frozenset({"Object", "Subject"})
+#: The labels whose ``status`` the COMPARISON decides. ``Event`` joined them in
+#: #15147: the reversal gave an ``:Event`` the same four-word lifecycle every
+#: knowledge kind carries, so a status write on one is a projection-owned value
+#: the durability gate must compare like any other. The reference fold already
+#: models the field — ``EventRecorded`` reads ``status`` and the state-op arm
+#: applies ``EntityMutated {state: {status: …}}`` — so widening the comparison
+#: cannot manufacture a false red: both sides derive it from the same records.
+#: (``eventStatus`` remains the INGEST marker, ``pending`` / ``indexed``, and is
+#: never compared here.) ONE home (#8859 follow-up review round 2, P3): the
+#: status comparison in `_compare_entities` reads this, and
+#: `entity_parity_bounds["status_compared"]` emits it — the two used to be
+#: re-typed at both sites, so a widened status leg would have left the emitted
+#: bound telling a reader the check does not decide what it does decide.
+_STATUS_COMPARED_LABELS: frozenset[str] = frozenset({"Object", "Subject", "Event"})
 
 #: #7936 — the belief properties the entity leg COMPARES, read from the
 #: writer's own declarations (``_fold_confidence_changed`` writes exactly this
@@ -2262,8 +2266,21 @@ def _fold_journal_entities(events: list[dict]) -> tuple[dict, set, set]:
             # A later creation RE-CREATES the incarnation: the id is live
             # again, so an earlier journaled delete no longer owns it.
             deleted.discard((label, eid))
-            status = (payload.get("status") or payload.get("eventStatus")
-                      or default_status)
+            # ⛔ `status` FIRST, and for an `:Event` it is the ONLY source: the
+            # `eventStatus` fallback below is the INGEST marker (`pending` /
+            # `indexed`, written by the session/meeting indexers), NOT a lifecycle
+            # word, and since #15147 `Event` is a `_STATUS_COMPARED_LABELS` member
+            # — so reading the marker here compared the graph's (absent) lifecycle
+            # word against `pending` and red every healthy Event with
+            # `expected 'pending', found None`. Measured on this tree before the
+            # fix: one Event created through `create_entity` produced exactly that
+            # divergence. The two fields are distinct by design (ONTOLOGY §4.5) and
+            # nothing else on this leg spells a status anywhere but `status`.
+            status = payload.get("status")
+            if status is None and label != "Event":
+                status = payload.get("eventStatus")
+            if status is None:
+                status = default_status
             if isinstance(status, str) and status and "status" not in rec:
                 rec["status"] = status
             # #5285 cycle-6 (P1): `name` is the WRITE GATE — `title` is a
@@ -2839,15 +2856,16 @@ def _compare_entities(journal_entities, graph_entities,
                     "found": "absent-from-graph",
                 })
             continue
-        # `status` is a NODE PROPERTY for the Object AND Subject families:
-        # #1423 made the Subject's status projection-owned (`_upsert_subject`
-        # SEEDS it ON CREATE and `_SUBJECT_HANDLED` keeps a re-mention from
-        # clobbering it), so a superseded team/role/person is exactly the
-        # "buried behind a live status" shape this leg exists to catch.
-        # `Event` has no lifecycle at all (`eventStatus` is an INGEST marker,
-        # #13100) and the projection folds no Event status, so the STATUS leg
-        # stays bounded to the families that model the field. Presence is
-        # compared for every kind.
+        # `status` is a NODE PROPERTY for every reference-fold family — Object,
+        # Subject and (since #15147) Event. #1423 made the Subject's status
+        # projection-owned (`_upsert_subject` SEEDS it ON CREATE and
+        # `_SUBJECT_HANDLED` keeps a re-mention from clobbering it), so a superseded
+        # team/role/person is exactly the "buried behind a live status" shape this
+        # leg exists to catch. `Event` joined in #15147 for the same reason: an
+        # ended decision (`deprecated` / `superseded`) must not read CLEAN when the
+        # graph buried the word — and the reference fold already models the field
+        # (`EventRecorded` reads `status`; the state-op arm applies
+        # `EntityMutated {state: {status: …}}`). Presence is compared for every kind.
         # (The Object-only `ambiguous_status` bound is unaffected: a Subject
         # name-only ref is REFUSED as never-guess, so it never becomes
         # ambiguous.)
@@ -3238,10 +3256,10 @@ def check_consistency(log_path: str, projection, *,
                 + ": the Point "
                 "content fields plus, per entity, `status` and "
                 "`belief_compared` (graph-only, so a moved entity node moves "
-                "the baseline). `status` is covered on EVERY label here, "
-                "including Event, where the COMPARISON bounds it out "
-                "(`status_compared`) — so a graph-only Event `status` write "
-                "is the baseline's to catch, not the comparison's"),
+                "the baseline). `status` is covered on EVERY label here, and "
+                "since #15147 that INCLUDES Event — the comparison decides it "
+                "too (`status_compared`), so an Event `status` write is caught "
+                "by both legs rather than only by the baseline"),
             "baseline_digest_does_not_cover": (
                 "non-Point fields outside `belief_compared`+`status` (e.g. a "
                 "graph-only `name`/`eventKind` edit with no id change), "

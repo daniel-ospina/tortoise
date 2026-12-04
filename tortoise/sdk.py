@@ -28511,8 +28511,12 @@ class TortoiseSDK:
         or (since #13100) a PLAN whose position is not terminal, because a plan
         that has not reached a terminal stage has not happened. That last arm is
         the live/draft suppression RE-HOMED off the ``:Event`` non-terminal
-        ``status`` this change retires; a legacy Event row that still carries the
-        word keeps suppressing through the status arm (#2977). Unset-status
+        ``status`` #13100 retired — and since #15147, which REVERSED that
+        retirement, an Event's own word is a SUPPORTED state again rather than a
+        legacy prop: a ``draft`` decision blocks promotion, a ``live`` one permits
+        it, and a ``deprecated`` / ``superseded`` one blocks it through the same
+        arms a dead Point uses. Re-checked in #15147 (S2) because this read is the
+        reason the field was load-bearing in the first place (#7853). Unset-status
         operators are LIVE under the canonical read model (projection coalesce
         default; #944 review) and are skipped — never re-promoted into the event
         stream.
@@ -33985,16 +33989,17 @@ class TortoiseSDK:
                            f"refuses it mid-write, so the bundle is "
                            f"rejected at validation. {_status_refusal}",
             })
-        # ── #11825 / #13100: an `:Event` `status`, refused at Phase 1 ──
+        # ── #11825 / #13100 / #15147: an `:Event` `status`, judged at Phase 1 ──
         # The same class as the `:Subject` vocabulary arm directly above, and
-        # for the same measured reason: `create_event` now runs
-        # `live.refuse_event_lifecycle_state`, so an item carrying ANY status
-        # raises in step 3 AFTER the point items have committed. Since #13100 it
-        # is the whole KEY that is refused (the terminal half alone was #11825's
-        # interim boundary), so this arm and the door cannot disagree on a value
-        # or a type — the arm refuses whatever the door would. `outdated` needs
-        # no arm here: the loop above already refuses it bundle-wide on ANY point
-        # or entity item.
+        # for the same measured reason: `create_event` runs
+        # `live.refuse_event_lifecycle_state`, so an item the door refuses raises
+        # in step 3 AFTER the point items have committed. Since #15147 the door
+        # ACCEPTS the four lifecycle words (the reversal of #13100) and refuses
+        # instead (a) a value outside them and (b) — for a `decision` event — an
+        # `(endedAt, outcome, word)` triple with no row in the state table, so
+        # this arm asks exactly those two questions. `outdated` needs no arm
+        # here: the loop above already refuses it bundle-wide on ANY point or
+        # entity item.
         # ⛔ EMITTED UNCONDITIONALLY, and the duplicate for a DIRECT-route
         # operator connection is the accepted cost — the same bargain the
         # `:Subject` vocabulary arm above makes. Deferring to the connection arm
@@ -34074,31 +34079,74 @@ class TortoiseSDK:
                 _declares_status, _own_status = _item_declared_status(
                     item, _item_flatten_depth(item, "entities"))
                 _status_values = [_own_status] if _declares_status else []
+            from .lifecycle_vocabulary import (
+                decision_state_violation,
+                names_a_decision,
+                read_caller_status as _read_word,
+            )
             # `status: None` is the DOCUMENTED clear route the door ACCEPTS, so it
             # is not a violation (review cycle 5, P2).
             _status_values = [v for v in _status_values if v is not None]
-            if not _status_values:
+            # ⛔ A DECISION CAN BREAK THE TABLE WITHOUT DECLARING A WORD AT ALL:
+            # `(endedAt, outcome)` with no word is one of the refused shapes
+            # (`lifecycle_vocabulary.decision_state_violation`'s `word is None`
+            # branch), and the door raises it. Returning here on an empty word
+            # list — which is what this arm did until the #15147 review — made
+            # Phase 1 call that bundle CLEAN, so step 3 raised AFTER the point
+            # items committed: precisely the #2422/#7925 partial-mutation class
+            # the arm exists to close.
+            if not _status_values and not names_a_decision(
+                    _merged.get("eventKind") or _merged.get("event_kind")):
                 continue
-            # ⛔ EXACT PARITY WITH THE DOOR, and since #13100 that is the WHOLE
-            # axis: the door refuses any non-`None` `status` on an `:Event`
-            # (`live.refuse_event_lifecycle_state`), so Phase 1 refuses any
-            # declaration too — whatever its VALUE or TYPE. The earlier split
-            # (terminal refused, non-terminal and non-persistable values
-            # accepted) mirrored the interim #11825 boundary, and keeping it
-            # would let Phase 1 call a bundle clean that step 3 raises on AFTER
-            # the point items committed — the #2422/#7925 partial-mutation class
-            # this arm exists to prevent.
+            # ⛔ EXACT PARITY WITH THE DOOR, and since #15147 that is TWO
+            # questions, not one (the reversal of #13100): the door now ACCEPTS
+            # the four lifecycle words and refuses (a) a value that is not one of
+            # them and (b) for a `decision` event, an `(endedAt, outcome, word)`
+            # triple with no row in the design note's table
+            # (`live.refuse_event_lifecycle_state`). Phase 1 must ask BOTH, or it
+            # calls a bundle clean that step 3 raises on AFTER the point items
+            # committed — the #2422/#7925 partial-mutation class this arm exists
+            # to prevent.
+            _faults: list[str] = []
+            _stored_word: object = None
+            for _value in _status_values:
+                _word_refusal = _status_refusal_reason(
+                    _value, kind=":Event")
+                if _word_refusal is not None:
+                    _faults.append(_word_refusal)
+                    continue
+                try:
+                    _stored_word = _read_word(_value, kind=":Event",
+                                              count=False)
+                except ValueError:  # pragma: no cover - parity guard above
+                    continue
+            if not _faults and names_a_decision(
+                    _merged.get("eventKind") or _merged.get("event_kind")):
+                _fault = decision_state_violation(
+                    _merged.get("endedAt", _merged.get("ended_at")),
+                    _merged.get("outcome"),
+                    _stored_word,
+                )
+                if _fault is not None:
+                    _faults.append(_fault)
+            if not _faults:
+                continue
+            _declares = (
+                f"declares status {', '.join(repr(v) for v in _status_values)}"
+                if _status_values else
+                "declares `endedAt`/`outcome` with no lifecycle word"
+            )
             violations.append({
                 "section": "entities", "index": i,
-                "message": f"ingest: entities[{i}] declares status "
-                           f"{', '.join(repr(v) for v in _status_values)} for an "
-                           f":Event — an :Event "
-                           f"carries no lifecycle at all (#13100), so its door "
-                           f"refuses the declaration mid-write and the bundle is "
-                           f"rejected at validation. WHAT TO DO: drop `status` "
-                           f"from the item. If the thing has not happened yet, "
-                           f"create a plan (`core:plan`) and record the :Event "
-                           f"when it does; for ingest bookkeeping use "
+                "message": f"ingest: entities[{i}] {_declares} for an "
+                           f":Event — the writer refuses this mid-write and the "
+                           f"bundle is rejected at validation. "
+                           + " ".join(_faults)
+                           + " WHAT TO DO: pass one of the four lifecycle words "
+                           f"(`draft` / `live` / `deprecated` / `superseded`) with "
+                           f"the `endedAt`/`outcome` its row names; for a thing "
+                           f"that has not happened yet you may also use a plan "
+                           f"(`core:plan`); for ingest bookkeeping use "
                            f"`eventStatus` (`pending` -> `indexed`); to clear a "
                            f"legacy word pass `status: None`.",
             })
@@ -56376,23 +56424,34 @@ class TortoiseSDK:
         # is the sibling `#2104` guard's own text (`e.eventId = $id OR e.id = $id`
         # a few blocks above) — one form for one question, so the two cannot
         # disagree about which nodes are Events.
-        if declares_event_state_key(props) and proj.g.query(
+        if declares_event_state_key(props):
+            # #15147: the STORED half of the triple. The decision table is decided
+            # by `(endedAt, outcome, word)` and a write may supply only one of
+            # them, so the door reads the node's current values and lets the
+            # caller's keys override them — the merge `SET n += $props` performs.
+            # ONE query, not two: the reachability probe already runs, so the
+            # other three fields ride the same indexed read.
+            _ev = proj.g.query(
                 "MATCH (e:Event) WHERE e.eventId = $id OR e.id = $id "
-                "RETURN count(e)",
+                "RETURN count(e), head(collect(e.endedAt)), "
+                "       head(collect(e.outcome)), head(collect(e.eventKind))",
                 params={"id": id_val},
-        ).result_set[0][0]:
-            refuse_event_lifecycle_state(props, door="update_entity")
-            # ⛔ No `props` surgery here on purpose. #13100 retired #2788's
-            # non-terminal prop lane, so this guard now refuses EVERY
-            # non-`None` `status` and returns only for a CLEAR (`status=None`,
-            # the documented un-mark route for a legacy row). On a multi-label
-            # node the property is SHARED, so there is no "Point side" to keep
-            # it away from — dropping the key here would turn that clear into a
-            # silent no-op instead of a `SET n += {status:null}` that removes the
-            # word, which is why it is left to the write arms below. (One shape
-            # cannot reach the clear route: a `:Point:Event` hybrid, whose Point
-            # arm refuses `None` as a non-vocabulary word — `Invalid status
-            # None`, a pre-existing Point-side behaviour, unchanged here.)
+            ).result_set[0]
+            if _ev[0]:
+                refuse_event_lifecycle_state(
+                    props, door="update_entity",
+                    stored={"endedAt": _ev[1], "outcome": _ev[2],
+                            "eventKind": _ev[3]})
+        # ⛔ No `props` surgery here on purpose. The word arm accepts the four
+        # lifecycle words and returns only for a CLEAR (`status=None`, the
+        # documented un-mark route for a legacy row); the decision arm judges the
+        # merged triple. On a multi-label node the property is SHARED, so there
+        # is no "Point side" to keep it away from — dropping the key here would
+        # turn that clear into a silent no-op instead of a `SET n += {status:null}`
+        # that removes the word, which is why it is left to the write arms below.
+        # (One shape cannot reach the clear route: a `:Point:Event` hybrid, whose
+        # Point arm refuses `None` as a non-vocabulary word — `Invalid status
+        # None`, a pre-existing Point-side behaviour, unchanged here.)
 
         # ── #9649: this door consults the lifecycle guard (#2498/#7819) ───────
         # Measured on the pre-change tree (issue #9649, comment `6839154493`, at
@@ -58613,7 +58672,8 @@ class TortoiseSDK:
             # stored it. Refused BEFORE any write or journal emission, so a
             # refused create leaves nothing behind (the Point/Subject doors'
             # shape, #9287/#1423).
-            refuse_event_lifecycle_state(props, door="create_entity(type='event')")
+            refuse_event_lifecycle_state(props, door="create_entity(type='event')",
+                                         event_kind=eventKind)
             # Legacy create_event about* wiring — preserved verbatim (#888 W2).
             # W5 Phase F (#2104, TOCTOU): an explicit deterministic id
             # (server-ONLY channel via the ``_server_id`` keyword — the
