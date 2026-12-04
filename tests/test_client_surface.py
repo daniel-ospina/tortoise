@@ -8,6 +8,11 @@
     freshly built wheel, run from a NEUTRAL CWD (the repo tree must never
     shadow the installed wheel). Network + slow — marked `slow` (excluded
     from the fast suite) and skipped when a wheel build isn't feasible.
+(c) The client and server declare the SAME `fastmcp` protocol version, or the
+    divergence is declared with the bump that closes it (#15294).
+    `docs/client-server-split.md` §4/§5 state the parity as an invariant; prose
+    cannot red, so this section is the observable the duplicated `==3.4.6`
+    literals used to provide before #15294 replaced them with a claim.
 """
 from __future__ import annotations
 
@@ -18,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -294,4 +300,172 @@ def test_client_gate_and_allowlists_derive_their_module_set():
     for module in _staged_shared_modules():
         assert module not in verify, (
             f"verify_client.sh Gate 0 hard-codes {module} — derive the allowlist instead"
+        )
+
+
+# --- (c) client/server `fastmcp` protocol PIN PARITY (#15294) -----------------
+#
+# `docs/client-server-split.md` §4/§5 hold the two distributions' protocol pins
+# at the SAME version — the client's `fastmcp-slim[client]` at exactly the
+# server's `fastmcp` — which is also the vendor's own coupling: every `fastmcp`
+# release declares `fastmcp-slim[client,server]==<its own version>` (checked
+# against PyPI's JSON metadata for 3.4.6 and 3.4.10).
+#
+# #15294 bumped the client pin one patch ahead of the server and, in the same
+# change, replaced the duplicated `==3.4.6` literals that had made the drift
+# OBSERVABLE with prose asserting the invariant. That is why this guard exists:
+# the desync the previous lane measured left 609 tests plus
+# `client/verify_client.sh` green, because nothing compared the two pins.
+#
+# Fail-closed on every arm — each fails rather than passes when it cannot answer:
+#   * a declaration that is not an exact `==` pin (a range, an unparseable
+#     requirement, an absent dependency) is RED, because a range cannot be
+#     compared for parity and an equality check that silently finds no pin would
+#     certify nothing;
+#   * pins that differ and are not in ``_DECLARED_DESYNCS`` are RED — that is
+#     the one-sided bump class this PR is;
+#   * a declared pair whose entry names no tracking PR is RED, so the escape
+#     hatch cannot decay into a silent allowlist.
+#
+# The predicate's discriminating power is pinned too
+# (``test_the_pin_parity_guard_rejects_an_undeclared_desync``), so an edit that
+# neuters it reds here instead of certifying a drift it no longer sees.
+CLIENT_PYPROJECT = CLIENT_DIR / "pyproject.toml"
+SERVER_PYPROJECT = REPO_ROOT / "pyproject.toml"
+CLIENT_PROTOCOL_DIST = "fastmcp-slim"
+SERVER_PROTOCOL_DIST = "fastmcp"
+
+# A one-sided bump is a RELEASE WINDOW, not a licence to diverge: the two dists
+# are bumped by SEPARATE dependabot PRs, so either can land a patch ahead of the
+# other and the set closes when the partner lands. Each entry therefore names the
+# pair AND the bumps that close it; any other unequal pair is the drift this
+# section exists to catch. Equality short-circuits, so an entry needs no cleanup
+# once its window closes (leaving it only re-permits a pair that was once
+# deliberate — stated, not hidden).
+_DECLARED_DESYNCS: dict[tuple[str, str], str] = {
+    ("3.4.10", "3.4.6"): (
+        "#15294 moves the CLIENT to fastmcp-slim[client]==3.4.10 while the "
+        "server's root pin stays fastmcp==3.4.6. The server-side members of the "
+        "3.4.10 set are #15281 (root `fastmcp`) and #15283 (root "
+        "`fastmcp-slim`); the pair reconciles when they land."
+    ),
+}
+
+# `name[extras] op version` — the PEP 508 subset these two declarations use.
+_REQUIREMENT = re.compile(
+    r"^(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*"
+    r"(?P<op>===|==|~=|!=|<=|>=|<|>)?\s*(?P<version>[^\s;,]*)$"
+)
+_VERSION = re.compile(r"^\d+(?:\.\d+)+$")
+
+
+def _requirement_for(path: Path, distribution: str) -> str:
+    """The single `[project].dependencies` requirement line for `distribution`."""
+    dependencies = (
+        tomllib.loads(path.read_text(encoding="utf-8")).get("project", {}).get("dependencies")
+    )
+    assert isinstance(dependencies, list) and dependencies, (
+        f"{path} carries no [project].dependencies list — the pin-parity check "
+        "cannot read a pin that was renamed or hoisted out of it"
+    )
+    matches = []
+    for dependency in dependencies:
+        match = _REQUIREMENT.match(str(dependency).strip())
+        if match is not None and match.group("name").lower() == distribution:
+            matches.append(str(dependency))
+    assert len(matches) == 1, (
+        f"{path} declares {len(matches)} `{distribution}` requirement(s) "
+        f"({matches}); the parity check compares exactly one"
+    )
+    return matches[0]
+
+
+def _exact_pin(path: Path, distribution: str) -> str:
+    """The version `path` pins `distribution` to, or a failure explaining why not."""
+    dependency = _requirement_for(path, distribution)
+    match = _REQUIREMENT.match(dependency.strip())
+    assert match is not None  # _requirement_for only returns matching lines
+    operator, version = match.group("op"), match.group("version")
+    assert operator == "==" and _VERSION.match(version or ""), (
+        f"{path} declares `{distribution}` as {dependency!r}; the parity is "
+        "compared on an EXACT `==` pin — a range makes the comparison "
+        "meaningless and an unparseable pin would certify nothing"
+    )
+    return version
+
+
+def _pin_parity_defect(client_version: str, server_version: str) -> str | None:
+    """`None` when the pair is in lockstep or declared; the defect text otherwise."""
+    if client_version == server_version:
+        return None
+    if (client_version, server_version) in _DECLARED_DESYNCS:
+        return None
+    return (
+        f"PROTOCOL PIN DRIFT: client `{CLIENT_PROTOCOL_DIST}[client]=={client_version}` "
+        f"vs server `{SERVER_PROTOCOL_DIST}=={server_version}`. "
+        "docs/client-server-split.md §4/§5 holds them at the SAME version (the "
+        "vendor's own coupling), so a divergence must be either closed here or "
+        "declared in this module's _DECLARED_DESYNCS with the bump that closes "
+        "it. Prose asserting the invariant is what #15294 removed — it could "
+        "not red."
+    )
+
+
+def test_client_and_server_pins_are_readable_exact_pins():
+    """Both declarations exist and are exact pins (a failure here is a FINDING)."""
+    assert _exact_pin(CLIENT_PYPROJECT, CLIENT_PROTOCOL_DIST)
+    assert _exact_pin(SERVER_PYPROJECT, SERVER_PROTOCOL_DIST)
+
+
+def test_client_and_server_protocol_pins_are_in_lockstep_or_declared():
+    """The invariant the docs state, checked against the tree rather than prose."""
+    defect = _pin_parity_defect(
+        _exact_pin(CLIENT_PYPROJECT, CLIENT_PROTOCOL_DIST),
+        _exact_pin(SERVER_PYPROJECT, SERVER_PROTOCOL_DIST),
+    )
+    assert defect is None, defect
+
+
+def test_the_pin_parity_guard_rejects_an_undeclared_desync():
+    """Non-vacuity: the predicate reds a pair it has not been told about.
+
+    Without this, a predicate that grew a `return None` early would let every
+    other assertion here pass over any drift at all.
+    """
+    defect = _pin_parity_defect("9.9.9", "9.9.8")
+    assert defect is not None, (
+        "the pin-parity predicate accepted an undeclared divergence — it can no "
+        "longer fail, so every green in this section certifies nothing"
+    )
+    assert "9.9.9" in defect and "9.9.8" in defect, (
+        "the defect text must name BOTH versions for the failure to be "
+        f"actionable; got: {defect}"
+    )
+
+
+def test_the_pin_parity_guard_accepts_equality_and_every_declared_pair():
+    """The two legitimate greens, so the guard is not merely always-red."""
+    assert _pin_parity_defect("3.4.10", "3.4.10") is None
+    assert _DECLARED_DESYNCS, (
+        "the declaration table is empty while the live pins diverge — that is "
+        "the drift this section exists to report, not a configuration to accept"
+    )
+    for client_version, server_version in _DECLARED_DESYNCS:
+        assert _pin_parity_defect(client_version, server_version) is None
+
+
+def test_every_declared_desync_names_the_bump_that_closes_it():
+    """A declared window carries its tracking PR; a bare pair is an allowlist."""
+    for (client_version, server_version), reason in _DECLARED_DESYNCS.items():
+        assert client_version != server_version, (
+            f"{client_version}/{server_version} is declared as a desync but is a "
+            "lockstep pair — the entry is dead and hides that it is"
+        )
+        assert _VERSION.match(client_version) and _VERSION.match(server_version), (
+            f"{client_version}/{server_version} is not a version pair"
+        )
+        assert re.search(r"#\d+", reason), (
+            f"declared desync {client_version}/{server_version} names no tracking "
+            f"bump ({reason!r}) — an undeclared-by-issue escape hatch silently "
+            "permits the drift forever"
         )

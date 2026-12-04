@@ -108,21 +108,34 @@ tree exactly as before — `from tortoise.mcp_client import ...` keeps working
 | Distribution | Dependencies |
 |---|---|
 | `tortoise-graph` (server) | fastapi, httpx, uvicorn, numpy, scipy, falkordb, falkordblite, pyyaml, fastmcp, prometheus-client, posthog (+ extras) |
-| `tortoise-client` (client) | `fastmcp-slim[client]` at the SAME version as the server's `fastmcp` pin, `httpx>=0.27` |
+| `tortoise-client` (client) | `fastmcp-slim[client]` at the SAME version as the server's `fastmcp` pin (in a staged rollout it may lead by a patch until the partner bump lands — see below), `httpx>=0.27` |
 
 - `fastmcp-slim[client]` provides the exact `fastmcp.client` import surface
   `mcp_client.py` uses (Client + StreamableHttpTransport, with the Bearer supplied
   by a per-request `httpx.Auth` provider — never `BearerAuth`, which CAPTURES the
   string; §8a)
   **without** the server extra (uvicorn/websockets/cyclopts) and without
-  fastapi/numpy/scipy/falkordb. The pin is `==` the server's `fastmcp` pin —
+  fastapi/numpy/scipy/falkordb. The pin TARGETS `==` the server's `fastmcp` pin —
   protocol/API lockstep (§5), which is the vendor's own coupling: every
-  `fastmcp` release requires `fastmcp-slim[client,server]==<its own version>`.
-  The two pins move as a SET, and the literal lives in the two dependency
-  declarations ONLY — it is deliberately not repeated here or in
-  `client/pyproject.toml`'s comment, because a duplicated literal is falsified
-  by the next one-sided bump (the 3.4.10 set: root `fastmcp`, root
-  `fastmcp-slim`, and the client pin).
+  `fastmcp` release requires `fastmcp-slim[client,server]==<its own version>`
+  (read off PyPI's own JSON metadata for 3.4.6 and 3.4.10, 2026-12-04).
+- **Staged rollout — the state this doc is written against.** The two dists are
+  bumped by SEPARATE dependabot PRs, so either can land a patch ahead of the
+  other. At this commit `client/pyproject.toml` pins
+  `fastmcp-slim[client]==3.4.10` while root `pyproject.toml` still pins
+  `fastmcp==3.4.6` (and `requirements.txt` / `uv.lock` agree with the root pin).
+  The set closes when the server-side members land: #15281 (root `fastmcp` →
+  3.4.10) and #15283 (root `fastmcp-slim` → 3.4.10). Until then the client leads
+  the server by one patch — a **pending** lockstep, not a divergence sanctioned
+  for its own sake, and not a claim that the two are currently equal.
+- **The parity is checked, not asserted.** `tests/test_client_surface.py`
+  (`test_client_and_server_protocol_pins_are_in_lockstep_or_declared`) reads
+  both declarations and reds on any pair that is neither equal nor recorded
+  there with the bump that closes it — and it pins its own discriminating
+  power, so a neutered predicate reds rather than certifying nothing. It runs
+  on any diff that moves either pin, because neither path matches a
+  `SOURCE_PATTERN` in `config/ci-surfaces.yml` (an unknown path is a
+  fail-closed FULL-matrix selection, not a no-op).
 - `httpx>=0.27` is declared directly (transport floor — mirrors the server's
   own floor, #310/#494).
 - **Acceptance:** a clean `pip install tortoise-client` must NOT pull
@@ -142,16 +155,23 @@ pattern).** Both dists carry the same version number at release
 - The MCP tool surface is additive within a minor — the server never removes
   or renames tools mid-minor, so any patch `X.Y.z` client works against any
   patch `X.Y.z` server.
-- Both dists pin the same protocol dependency — the client's
-  `fastmcp-slim[client]` at exactly the server's `fastmcp` version, the same
-  coupling the vendor applies itself (`fastmcp` →
-  `fastmcp-slim[client,server]==<its own version>`) — the strongest mechanical
-  coupling. The pins move as a SET; each version is stated in ONE place, its
-  dist's dependency declaration, never as a duplicated literal in this doc
-  (§4).
+- Both dists pin the SAME protocol dependency — the client's
+  `fastmcp-slim[client]`, the server's `fastmcp` — and the RULE is that the
+  client's pin equals the server's version, the coupling the vendor applies
+  itself (`fastmcp` → `fastmcp-slim[client,server]==<its own version>`); that is
+  the strongest mechanical coupling available. The versions themselves live in
+  the two dependency declarations, and §4 records the live pair (currently the
+  client one patch ahead, closing when #15281 / #15283 land), so a staged
+  rollout is visible instead of implicit. The pin-parity section of
+  `tests/test_client_surface.py` reds on any pairing that is neither equal nor
+  declared there.
 - The client does NOT declare a pip dependency on `tortoise-graph` — the
   client is a separate install surface (client-only users never install the
-  server); coupling is documented + enforced by CI drift checks.
+  server); that boundary is enforced by `client/verify_client.sh` (a clean venv
+  install must import the driver and carry NO engine dep), and the protocol pin
+  coupling above is enforced by the pin-parity section of
+  `tests/test_client_surface.py`. Both are CI legs, so the two claims have a
+  mechanism behind each of them.
 - **Co-installation hazard (PR #1313 conf 78):** both dists install a
   top-level `tortoise` package. Installing `tortoise-client` AND
   `tortoise-graph` in the SAME environment overwrites files and breaks the
