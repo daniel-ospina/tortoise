@@ -85,7 +85,7 @@ to `live-v5`. Both exist: `tk_eb30094` is bound to **live-v5**, and the two `tt_
 (`tt_a889230`, `tt_e7dbea6`) to **live-v4**. The divergence is not only "fleet vs customer"
 — it runs **inside the fleet**: two credentials, two different test graphs, and the one
 in use is `live-v4`. (`tt_` is the prefix the mint gives a key with no scopes AND no graph
-binding — `hosted_api.py:21320`; both rows carry `graph_id g_2b7e4c9d1a6f8035` today, which is
+binding — `hosted_api._mint_key`; both rows carry `graph_id g_2b7e4c9d1a6f8035` today, which is
 the binding step 3 acts on, so label them by the shape the prefix records rather than by the
 binding they have since acquired. Of the two, only `tt_e7dbea6` has ever been used, and that
 use is this probe's own MCP call, 1.25 s after `census.json`'s `measured_at`.)
@@ -180,7 +180,7 @@ does **not** take `--graph-resident` (its flags are
 `--db`/`--org`/`--graph`/`--cache-graph`/`--journal`/`--json`/…), and its exit 3 means
 `divergence observed`, not `RECORD-GAP`. A tenant at `RECORD-GAP` loses **everything**, and
 nothing in either artifact excludes it — `#15170`'s own operative sentence is the weaker
-one: *"no graph data may be deleted assuming the record holds it."*
+one: *"No graph data may be deleted on the assumption that the record holds it."*
 
 So the state is: **the record is written; its per-graph coverage is not measured here; its
 store-wide loss is.** That is exactly why the plan treats it as a gate rather than an
@@ -195,7 +195,7 @@ it is a `null` dressed as a `0`, the same defect this section's table is careful
 
 1. **The canonical graph cannot be "the default row's namespace" as the row stands.**
    The row derives from `organizations.graph_name`, and the org-wide write path does
-   **not** read that value: `_data_graph_name` (`tortoise/hosted_api.py:1666`) answers
+   **not** read that value: `_data_graph_name` (`hosted_api`) answers
    `_graph_name_for_namespace(org_id)` → **`org_{org_id}`** for every org that has not
    promoted (`_default_graph_name` → `None`, `#10180`). So the product *writes* to
    `org_3326…` (86 MB) while the row *declares* `team_3326…` (36 MB) — the pre-#3543
@@ -211,7 +211,7 @@ it is a `null` dressed as a `0`, the same defect this section's table is careful
    (`backup_sweep.py:1245`) and the default row's namespace **is** that value
    (`ensure_default_graph_row`, `supabase_control.py:4677`) — so both name
    `team_3326…` (36 MB) while the org-wide write path opens `org_3326…` (86 MB,
-   `_data_graph_name` → `_graph_name_for_namespace`, `hosted_api.py:1705`). That is
+   `_data_graph_name` → `_graph_name_for_namespace`, both in `hosted_api`). That is
    `#15138`'s "backup that names the wrong namespace is a backup of nothing",
    **confirmed for the default row** — the in-app table measures that row's namespace; the
    `organizations.graph_name` value behind it is taken from that table, **not read from this

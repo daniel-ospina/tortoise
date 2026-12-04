@@ -51,7 +51,7 @@ is a per-graph claim it did not measure — evidence README §4.)
 
 | # | namespace | graph (id) | declared row | what it holds | reproducible? | fate |
 |---|---|---|---|---|---|---|
-| 1 | `org_3326a01ea34ae595d84de5d8f9` | *(none — org-SDK default)* | **no row** | **86 MB** (owner-measured inside the app); the namespace an **org-wide** credential opens (`_data_graph_name` → `_graph_name_for_namespace` = `org_{org_id}`, `hosted_api.py:1666,1705`) | **no** | **CANONICAL.** This is where the tenant's writes land. Declare it (§4 step 2); never tombstone. |
+| 1 | `org_3326a01ea34ae595d84de5d8f9` | *(none — org-SDK default)* | **no row** | **86 MB** (owner-measured inside the app); the namespace an **org-wide** credential opens (`hosted_api._data_graph_name` → `hosted_api._graph_name_for_namespace` = `org_{org_id}`) | **no** | **CANONICAL.** This is where the tenant's writes land. Declare it (§4 step 2); never tombstone. |
 | 2 | `team_3326a01ea34ae595d84de5d8f9` | *(the `default` row's namespace)* | `default` (`g_0bcdb207ef7336c3`) | **36 MB**; the **pre-#3543** org-level spelling, still stored because no data migration rewrote it | **no** | **Legacy residue.** Not the write target any more. **Not retirable while the default row points at it** (§5 item 3). After step 2 that row is DEMOTED — `kind='custom'`, still `active`, still declaring `team_{ORG}` — so the tombstone path is open on it, but the purge's ownership guard retains a bare org-level namespace and stamps `purged_residual` (§5.4). |
 | 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 Points / 2,608 operators**, and **growing while measured** (+47 Points in 3 min, 04:01Z → 04:04Z; +64 over the ≈7 minutes these readings span); the graph the fleet's own MCP keys are bound to | **no** | **Freeze → dump → re-home the fleet → tombstone.** The one row where a delete is irreversible *today*. |
 | 4 | `org_3326…_g_311d79c684de4d0e8953d189ed` | `live-v5` (`g_311d79c684de4d0e8953d189ed`) | custom, active | 7,388 nodes / 1,627 operators as measured inside the app on 2026-12-03; **not measurable from this box** (bound-credential refusal, `#9340`) | **no** | **Freeze → dump → tombstone.** Test residue by name, but it holds data, so it is not "empty". |
@@ -80,7 +80,7 @@ confirmed, and the class is worse than the custom-graph case it named:
   behind it is read from that same in-app table, not read from this box — §8 states that
   residual).
 - The org-wide **write** path does not read that value: `_data_graph_name`
-  (`hosted_api.py:1705`) answers `_graph_name_for_namespace(org_id)` = **`org_3326…`** for any
+  (`hosted_api`) ends in `_graph_name_for_namespace(org_id)` and answers **`org_3326…`** for any
   org that has not promoted (`_default_graph_name` → `None`, `#10180`).
 
 ⇒ **The sweep's default entry dumps 36 MB and the meter's total omits the 86 MB, while the
@@ -144,7 +144,7 @@ re-implementing them:**
 
 | property | where it lives |
 |---|---|
-| **Delete is a tombstone, never a drop.** `DELETE /v1/graphs/{id}` stamps `status='deleted'` + `deleted_at`, revokes the graph's keys, drops the ACL user; a default row is refused (`403`) | `hosted_api.delete_graph` (`hosted_api.py:34963`) → `supabase_control.soft_delete_graph` (`supabase_control.py:5021`) |
+| **Delete is a tombstone, never a drop.** `DELETE /v1/graphs/{id}` stamps `status='deleted'` + `deleted_at`, revokes the graph's keys, drops the ACL user; a default row is refused (`403`) | `hosted_api.delete_graph` → `supabase_control.soft_delete_graph` (`supabase_control.py:5021`) |
 | **The drop re-verifies the row first, then the ownership of the name.** Before `GRAPH.DELETE`, the purge requires the row to *still* be an unpurged tombstone, and requires the namespace to derive from *this* graph id (`org_{org}_{gid}` / `team_{org}_{gid}`) — a re-occupied namespace is RETAINED and the row stamped `purged_residual`, never dropped | `backup_sweep._purge_tombstone` (`backup_sweep.py:3995`), `_row_still_tombstoned` (`:4062`), `_drop_graph_namespace` (`:3851`) |
 | **There is a recovery window between the two.** `_GRAPH_PURGE_GRACE_DAYS = RESTORE_WINDOW_DAYS = 7` (`backup_sweep.py:3786`, `retention.py:30`); inside it `POST /v1/graphs/trash/{id}/restore` puts the row back and the purge skips it | `supabase_control.restore_graph` (`supabase_control.py:5060`) |
 
@@ -153,9 +153,9 @@ issues a storage-level drop (`GRAPH.DELETE`, `select_graph(ns).delete()`) — a 
 what the incident did, and it left the fence (the row) intact. ⛔ **The tree holds other
 drops besides the purge — this is not a complete census of them** — and none of them is a
 retirement path, and none may be pointed at these graphs: the mint/signup/provision
-rollbacks (`hosted_api.py:40985`, `:20307`, `:7829`), the restore drill's scratch cleanup
-(`hosted_api.py:52620`), the org-delete path (`hosted_api._drop_org_graph_impl`,
-`hosted_api.py:39927`), `tools/reap_empty_test_graphs.py --execute` (`:843`),
+rollbacks (`hosted_api.provision_tenant`, `hosted_api.register_user`, `hosted_api.agent_signup`),
+the restore drill's scratch cleanup (`hosted_api._drill_execute`), the org-delete path
+(`hosted_api._drop_org_graph_impl`), `tools/reap_empty_test_graphs.py --execute` (`:843`),
 `tools/projection_eviction_shadow.py --graph … --execute` (`:1377`, which `GRAPH.DELETE`s
 whatever graph its resolved port serves), `tools/ask_shape_rate.py` (`:838`), and
 `tortoise.subject_binding`'s `select_graph(…).delete()` (`:700`). The one to keep away from
@@ -222,9 +222,9 @@ curl -X PATCH "$API/v1/graphs/{GID}?org_id={ORG}" \
 This is `set_graph_recording` (`supabase_control.py:5283`): it sets the per-graph
 `session_recording` override (#2115), so **session-CAPTURE writes stop while reads keep
 working — and nothing else stops.** It **stops** one gate, the capture handler
-(`hosted_api._session_recording_allowed`, `hosted_api.py:43515`); the column is also *read
+(`hosted_api._session_recording_allowed`); the column is also *read
 back* by `graph_metadata` (`supabase_control.py:4494`), `GET /v1/graphs`
-(`hosted_api.py:35633`) and the SDK's graph list (`sdk.py:52612`), and none of those gates a
+(`hosted_api.list_graphs`) and the SDK's graph list (`sdk.py:52612`), and none of those gates a
 write. A direct write verb (`tortoise_create_point`, an ingest, a diary write) still lands
 on a frozen graph. ⛔ **So do not read this step as "the graph is quiet"** — the verify below is
 the proof, and a `total` that still moves means a writer this override does not gate, which
@@ -253,12 +253,12 @@ row's namespace in place.** An in-place edit would strip `team_{ORG}` of its onl
 36 MB out of the sweep and the meter, and contradict §5 item 2's "never row 2"; none of the
 verification legs below would catch it. That is also the only shape available: no product
 verb lets you **set an existing** default row's `namespace` to a value of your choosing —
-`GraphPatch` accepts only `name` and `recording` (`hosted_api.py:33633`, `extra="forbid"`),
+`GraphPatch` accepts only `name` and `recording` (`hosted_api.GraphPatch`, `extra="forbid"`),
 and a rename never touches it (`set_graph_name`, `supabase_control.py:5152`). The verbs that
 DO write one (`ensure_default_graph_row`, and `set_graph_name` / `set_graph_recording`'s
 create-on-demand arm) insert it from `organizations.graph_name` (`supabase_control.py:4677`,
 `:5237`) — §1.1's own fact — which is why the **pointer** must move first and the promote is
-what moves it; and every custom mint derives `org_{org_id}_{gid}` (`hosted_api.py:32995`), so
+what moves it; and every custom mint derives `org_{org_id}_{gid}` (`hosted_api._provision_graph`), so
 the bare `org_{ORG}` row is the one an operator writes.
 
 ⚠️ And **a rename is not this path** (the namespace is never touched by one). The shape that
@@ -280,7 +280,7 @@ takes no declared-namespace argument and always answers `org_{org}_{gid}`, so
 that fixes it is the **open** PR `#15141`'s `declared=` argument; until that lands, record
 this as a known divergence — do not open the four-way agreement on paper and then verify it
 away. It is the runbook check for the live instance. Then confirm the sweep's own artifact
-names `org_{ORG}` — a green agreement and a
+names `org_{ORG}` — a green three-way agreement and a
 dump of the old name is still a backup of nothing. (PR `#15141`'s test asserts three of these
 legs — sweep, ACL and the REST data path — and not the `graph_metadata` default-row leg; do
 not read "the test asserts it" as covering all four.)
@@ -337,18 +337,18 @@ to `active` and the purge skips it.
 ⛔ **This verb is STORE-WIDE: it is not the per-graph purge §4's order implies.** It erases
 every expired tombstone — `deleted_at` older than `grace_days`, default 7 — across **every
 enumerable org**, and the HTTP path accepts no graph and no org parameter at all
-(`hosted_api.backups_purge`, `hosted_api.py:51968-52020`; `run_graph_purge`'s `org_ids` is
+(`hosted_api.backups_purge`; `run_graph_purge`'s `org_ids` is
 what narrows a run, `backup_sweep.py:4125-4152`, and the endpoint never passes it —
 `org_ids=None` → `enumerate_orgs(registry)`).
 
 ✅ **What it cannot do is erase a still-restorable tombstone.** The restore window and the
-purge cutoff are the same constant by construction — `hosted_api.py:35131-35137` aliases
+purge cutoff are the same constant by construction — the `_TRASH_GRACE_DAYS` import aliases
 `backup_sweep._GRAPH_PURGE_GRACE_DAYS` as `_TRASH_GRACE_DAYS` — the purge skips every tombstone
 inside the window (`backup_sweep.py:4177-4179`), and restore refuses a past-window row with
-**410** (`hosted_api.py:35381-35390`, #2465). ⛔ **The one way to erase a still-recoverable
+**410** (`hosted_api._restore_trash_graph_locked`, #2465). ⛔ **The one way to erase a still-recoverable
 tombstone is to shorten the window in the request**: `grace_days` below
 `_TRASH_GRACE_DAYS` is refused unless the body also carries `confirm_short_grace: true`
-(`hosted_api.py:51996-52006`). So **send no body** — as the command below does — and record
+(`hosted_api.backups_purge`). So **send no body** — as the command below does — and record
 that: no `grace_days`, no `confirm_short_grace`.
 
 ⛔ **It also deletes the graph's DUMP — the copy Step 0 verified.** `_purge_tombstone` calls
@@ -364,7 +364,7 @@ classification and its durable copy are both established").
 curl -m 300 -X POST "$API/v1/internal/backups/purge" \
   -H "Authorization: Bearer $INTERNAL_KEY" -H 'Content-Type: application/json'
 # ⛔ `Authorization: Bearer`, NOT `X-Internal-Key`: `_check_internal`
-#    (`hosted_api.py:7631`) reads the `authorization` header and 401s anything
+#    (`hosted_api._check_internal`) reads the `authorization` header and 401s anything
 #    else. -m 300 because /v1/internal/ is exempt from the app's transport wait
 #    bound (#4939), so this timeout is the request's only bound
 #    (docs/ops/registry-backup-dr.md:38).
