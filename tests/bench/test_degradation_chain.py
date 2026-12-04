@@ -510,9 +510,14 @@ def test_a_leg_the_collector_never_saw_is_sealed_not_absent(monkeypatch):
     release = threading.Event()
     started = threading.Event()
     #: The private trace the read handed the gated leg. Probed on the TEST
-    #: thread, never asserted inside the worker: an exception raised there is
-    #: swallowed by the per-future handler ("a leg's failure is not the read's")
-    #: and could never red this test.
+    #: thread, never asserted inside the worker: a leg's exception is captured on
+    #: its Future, retrieved by the read's per-future handler and only logged
+    #: ("a leg's failure is not the read's"), so an assert in there cannot fail
+    #: this test DIRECTLY — the assertion below is what carries the signal. (The
+    #: in-worker assert this replaced was not silent either: it sat BEFORE
+    #: ``started.set()``, so its trip surfaced as the harness-fault assertion on
+    #: ``started`` — i.e. as "the leg never ran", one cause removed from the real
+    #: one. Asserting here names the actual fault.)
     got_private: dict = {}
 
     def gated_vector(graph, query_vec, limit=20, timeout_ms=DEFAULT_CAP_MS,
