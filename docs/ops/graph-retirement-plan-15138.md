@@ -299,7 +299,16 @@ measured*; a dump of a moving graph cannot be verified, and a retirement whose p
 is still being written is a retirement that loses the delta.
 
 **Verify:** `tortoise_graph_overview(section="structure")` `total` is unchanged across two
-readings five minutes apart. ⛔ **This check is what the freeze is graded on, and it moves no
+readings five minutes apart. ⚠️ **The read needs a credential that can answer FOR the graph under
+test**, and this box has one only for `live-v4` — `census.json` `rows` records every other namespace
+as a re-target **refusal**, not a size — so each reading is an argument-less `structure` call made
+to answer its own graph, with a credential bound to that graph (the shape `tk_f397e3f` demonstrates:
+`created_via=provisioned`, `scopes=["graphs:read"]`, `graph_id` = that graph), or an unbound
+credential that can target an active graph (§8). **Establish it before step 3 and keep it usable
+until the post-cut verification passes**: step 3 re-points every live graph-bound key, so a key
+re-pointed there no longer answers the retired graph, while a read-only key writes nothing and
+therefore re-opens none of the writes that cut closes; re-point or revoke it before step 4's
+tombstone. ⛔ **This check is what the freeze is graded on, and it moves no
 step:** the verified dump is taken after step 3 cuts every remaining writer, with §5.4's carve-out
 (a graph no live key is bound to — the bare `team_{ORG}`, and `acl-verify-20261027` — whose copy is
 verified after the freeze), so a `total` that still moves is the evidence the cut was
@@ -325,7 +334,8 @@ so an org-wide credential's record writes start filing under the NEW graph while
 pre-step-2 row stays under the old id. ⛔ **The promotion DOES carry one thing, and the same docstring
 says so on its next bullet**: the org's `:OnboardingState` node and its completed-step edges are
 org-level state stored in the DEFAULT graph, so `hosted_api.promote_graph` carries them into the
-promoted namespace (`hosted_api._carry_onboarding_state` → `onboarding.copy_org_state`) and reports
+promoted namespace (`hosted_api._carry_onboarding_state` → `onboarding.state.copy_org_state`,
+`tortoise/onboarding/state.py:1356`) and reports
 `onboarding_state: {migrated: true, reason: "copied", from, to, steps}`. The docstring's *"Nothing is
 copied, moved or replayed"* is scoped to **captures in flight at the switch** — the bullet after it is
 this carry. What does not move is TENANT data: the demoted graph keeps its own copy and no Point
@@ -372,7 +382,8 @@ by the creation doors (`record_writer.provision_graph_record`, reached from
 `_provision_graph`, `ensure_default_graph_row` and the two `kind='default'` mint arms) — **a
 raw operator `graphs` row-write is not one of them**, so the promoted row is born UNCUT: no
 `record_cursor` row, and every record it writes is refused `cursor_not_active`
-(`record_writer.py:2861-2867`). `write_live_record` is fail-soft by contract, so that refusal is a
+(`record_writer.py:3551-3552`, the uncut-provision warning itself; the door's refusal arm is
+`:2861-2867`). `write_live_record` is fail-soft by contract, so that refusal is a
 COUNTER and a WARNING and never an exception (`record_writer.py:2972`) — which is why `/health`
 folds `record.ok: false` over it (`hosted_api._record_health`) — but the counter cannot point at
 THIS row, which is the whole reason for the verify below.
@@ -559,9 +570,9 @@ path that knowingly keeps the bytes** — and it is the row whose **path** the p
 to. The permission itself is general, and §4's gate grants it only because the gate bars a tombstone
 on a copy taken while something still writes: `census.json`'s `declared_keys` bind every live key to
 `live-v4` or `live-v5`, so **no live key is bound to `team_{ORG}` at all** — and none to
-`acl-verify-20261027` either — that binding, not step 1's freeze, is the ground (the freeze stops
-only the capture handler, §4 Step 1), and each such copy is taken and verified then rather than
-after a credential cut there is no key to make. Erasing it needs an
+`acl-verify-20261027` either. **That binding, not step 1's freeze, is the ground** (the freeze stops
+only the capture handler, §4 Step 1), and each such copy is taken and verified then, rather than
+after a credential cut no key exists to make. Erasing it needs an
 operator decision recorded on `#15138`, never a hand drop. Naming this is deliberately part of
 the plan: it is the difference between "we retired it" and "we deleted it and no row was there
 to stop it coming back".
