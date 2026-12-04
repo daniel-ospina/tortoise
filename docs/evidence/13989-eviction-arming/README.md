@@ -235,10 +235,10 @@ before an arm can be justified.
   this run measures what the policy does with a given distribution, which is the
   question arming needs answered.
 * **`measurement.json` is an EARLIER run's output and is not re-cut here.** No
-  count is typed here — the list is the number, which is this file's own rule and
-  the reason the counts below kept rotting. The differences come in two kinds, and
-  the first kind is the four that touch a figure THIS FILE QUOTES; every one is a
-  name or a shape, never a measured figure: `C_units.per_graph_target_at_stop_mb`
+  TOTAL count is typed here — the list is the number, which is this file's own rule
+  and the reason the counts below kept rotting. The differences come in two kinds,
+  and the first kind is the four that touch a figure THIS FILE QUOTES; every one is
+  a name or a shape, never a measured figure: `C_units.per_graph_target_at_stop_mb`
   was renamed to
   `per_graph_target_at_stop_boundary_mb` (the figure it always was — one that lands
   the org exactly ON the stop **whenever the org is over it**, which the gate
@@ -261,17 +261,27 @@ before an arm can be justified.
   than changed. All are `null`/absent in this run, so nothing measured is missing;
   regenerating the file needs a fresh lane container and would rewrite every figure
   in it, which is not this fix's call to make.
-  **⛔ THE EMITTED FIELDS THE ARTIFACT PREDATES ARE LISTED BELOW — and NO COUNT IS
-  TYPED HERE**, because the count was wrong twice: it said "five" over a list of
-  six (round 6), then "twelve" over fourteen (round 7), and it went stale again the
-  moment round 9 added `execute` and split `evicted` in two. This is the file's own
-  rule applied to itself — a typed count rots, the list is the number — so a reader
-  who runs the command above and diffs against `measurement.json` reads the list.
+  **⛔ THE EMITTED FIELDS THE ARTIFACT PREDATES ARE LISTED BELOW — and NO TOTAL
+  COUNT IS TYPED HERE**, because the total was wrong twice: it said "five" over a
+  list of six (round 6), then "twelve" over fourteen (round 7), and it went stale
+  again the moment round 9 added `execute` and split `evicted` in two. This is the
+  file's own rule applied to itself — a typed total rots, the list is the number —
+  so a reader who runs the command above and diffs against `measurement.json`
+  reads the list. (A bullet's own per-arm count — "seven fields" — is a count of
+  NAMES IT NAMES on the next line, which is checkable against itself; the total is
+  not, which is why only the total is banned.)
   Every entry is a field the recorded run PREDATES, not a figure this run lost, and
   each bullet names the fields it contributes:
   * **`non_vacuity` on the graph-handle arm — seven fields:** `cause` and `errors`
-    (the arm now names WHY it removed nothing — `record-held` / `unresolvable` /
-    `not-run-read-only` — instead of a bare `0 node(s) removed`), `held` (now the
+    (the arm now names WHY it removed nothing, instead of a bare
+    `0 node(s) removed`. ⛔ THE VOCABULARY IS NOT ENUMERATED HERE: it is
+    `_held_cause`'s, read out of the executor's own verdict line, with
+    `record-unreadable` added by `_non_vacuity_cause` when the probe RAISED — that
+    is the one value `record_probe_errors` below exists to make distinguishable
+    from `record-held`, so a list that omits it would name the two causes a reader
+    is here to tell apart. And `not-run-read-only` belongs to the
+    PROJECTION-handle arm below, where the arm never ran; it cannot come from this
+    one), `held` (now the
     EXECUTOR's own withheld count read out of its verdict line, not
     `still_resident` as an integer) and `removed`, `presented` / `considered`
     (the candidate set the policy was handed and its own count of it, so a reader
@@ -300,8 +310,10 @@ before an arm can be justified.
     report's top-level `execute`, never on its own;
   * **`evidence` — one RENAME and one new field** (round 9): `evicted` is gone
     (see its own bullet above — `absent_from_graph` and `evicted_by_this_run`
-    replace it), so the recorded `evicted` field has no successor by that name. The
-    figure is NOT typed here on purpose: the artifact carries `evicted` **200** on
+    replace it), so the recorded `evicted` field has no successor by that name.
+    ⛔ THE RECORDED VALUES ARE NAMED HERE, because they ARE in the artifact: a
+    reader diffing must not read their absence under the new name as their loss.
+    The artifact carries `evicted` **200** on
     the graph-handle arm and **0** on the dry-run arm (`A_seam_projection_handle`),
     and an earlier cut of this bullet quoted a `0.0` that appears in neither — it
     was `freed_mb`'s value beside `evicted`'s name, a conflated pair a reader

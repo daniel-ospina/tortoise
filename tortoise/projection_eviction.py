@@ -470,7 +470,7 @@ def shed_target_mb(graph_mb: float | None, org_used_mb: float,
     if target < 0 or used < 0:
         raise ProjectionPolicyError(
             f"shed_target_mb refuses a negative figure (used={used!r} "
-            f"target={target!r}")
+            f"target={target!r})")
     # ⛔ A NON-FINITE FIGURE IS REFUSED LIKE A NEGATIVE ONE (review round 12, P3).
     # It used to pass straight through: `excess = nan - target` is `nan`, every
     # comparison against it is False, and the function returned `nan` — which is

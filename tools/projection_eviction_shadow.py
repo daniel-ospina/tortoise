@@ -562,8 +562,13 @@ def _non_vacuity(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
             # ⛔ THE EXECUTOR'S OWN HELD COUNT, NOT `still_resident` AS AN INTEGER
             # (review round 6, P3-A). It used to publish `1 if still else 0`, so
             # in the `unresolvable` leg it claimed the record gate withheld a node
-            # the pass never reached — and `tests/…:236` could not tell the two
-            # apart because both fields agreed. `_held_reason` states the count it
+            # the pass never reached — and the assertion pair that pinned this
+            # (in
+            # `tests/test_13989_eviction_arming.py::test_the_non_vacuity_arm_on_the_PROJECTION_handle_is_UNRESOLVABLE`:
+            # `held == 0` beside `still_resident is True`) could not tell the two
+            # apart because both fields agreed. It cited `tests/…:236`, a line
+            # anchor that had ALREADY rotted when it was written (review round 15,
+            # P3) — an anchor rots silently, a test name does not. `_held_reason` states the count it
             # composed the verdict from, so this reads THAT number; the two causes
             # now disagree on `held` exactly where they disagree on `cause`
             # (`tests/test_13989_eviction_arming.py::
@@ -949,8 +954,8 @@ def stage_c_units(live_mb: float, *, cap_mb: float,
     # **False**. The prose said "at or under", which would have told a caller that
     # the boundary figure admits when it does not — eviction with no admission at
     # the end of it.
-    # ⛔ THE ADMISSION VERDICT IS COMPUTED ON THE UNROUNDED FIGURE, AND SO IS THE
-    # FIGURE IT IS PUBLISHED BESIDE (review round 12, P2). `hard_stop_mb` is
+    # ⛔ THE ADMISSION VERDICT IS COMPUTED ON THE ARITHMETIC, NOT ON THE 3-DP
+    # PUBLICATION (review round 12, P2). `hard_stop_mb` is
     # `cap * HARD_STOP_MULTIPLE`, unrounded; comparing a 3-dp PUBLICATION to it
     # flips the verdict at a fractional cap. At `stage_c_units(23.0, cap_mb=30.1,
     # retired_mb=45.0)` the boundary target lands the org on exactly
@@ -966,10 +971,23 @@ def stage_c_units(live_mb: float, *, cap_mb: float,
     # Rounding it left the PUBLISHED pair inconsistent with the published verdict:
     # a reader recomputing `org_after_at_stop_boundary_mb < hard_stop_mb` from the
     # JSON got `45.15 < 45.150000000000006` = True, the opposite of the
-    # `admits_at_stop_boundary: false` beside it. Unrounded, the pair is the
-    # arithmetic (`org_after` is exactly `hard_stop_mb` at the boundary) and the
-    # verdict is derivable from what is printed. At every pinned/production cap
-    # the two agree because the cap is integral.
+    # `admits_at_stop_boundary: false` beside it.
+    #
+    # ⛔ AND THE VERDICT IS THE EXACT PREDICATE, NOT A RE-DERIVATION OF THE
+    # PUBLISHED FIGURE (review round 15, P3). `org_at_stop_boundary` is
+    # `org_mb - (live_mb - at_stop)`, and that RECONSTRUCTION carries float noise:
+    # at `stage_c_units(100.0, cap_mb=7.7, retired_mb=0.0)` the stop is `11.55` and
+    # the reconstruction is `11.549999999999997` — one ulp UNDER it — so an org
+    # NINE TIMES over its stop published `admits_at_stop_boundary: true`. A sweep
+    # of 20,000 fractional-cap inputs found 201 such over-budget `true`s. The
+    # boundary figure exists to warn that the stop is a BOUNDARY, never a target,
+    # so the verdict is the semantic predicate the gate itself applies — an org
+    # STRICTLY under its stop admits (nothing needs shedding); an org AT or over it
+    # does not, because `used >= refuse_at` refuses with or without a pass — which
+    # is float-stable and is what `shed_target_mb`'s own branches say. The
+    # published figure stays the reconstruction, so the two are one ulp apart in the
+    # cases above; that is a property of floating-point subtraction, not of the
+    # policy.
     org_at_stop_boundary = (None if at_stop is None
                             else org_mb - (live_mb - at_stop))
     return {
@@ -983,8 +1001,7 @@ def stage_c_units(live_mb: float, *, cap_mb: float,
         "per_graph_target_mb": at_cap,
         "per_graph_target_at_stop_boundary_mb": at_stop,
         "org_after_at_stop_boundary_mb": org_at_stop_boundary,
-        "admits_at_stop_boundary": (org_at_stop_boundary is not None
-                                    and org_at_stop_boundary < stop),
+        "admits_at_stop_boundary": (at_stop is not None and org_mb < stop),
         "reachable": at_cap is not None,
         # `shed_target_mb` returns None exactly when the excess is not strictly
         # smaller than the graph, i.e. when no figure in [0, live) lands the org
@@ -1538,7 +1555,24 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
 
-    from tortoise.projection import FalkorProjection
+    from tortoise.projection import FalkorProjection, _is_loopback_host
+
+    # ⛔ THE HOST IS THE OTHER HALF OF THE SAME AXIS AS THE PORT (review round 15,
+    # P3). The port gets a named-or-refuse rule because a guessed one can reach a
+    # SIBLING lane's container; the host got nothing, so `--execute --host
+    # 203.0.113.9` reset and rebuilt a graph on any server that answered — the
+    # tool's own docstring says it never touches production, and only the NAME
+    # guard stood between the two. One predicate, already shared by the redirect
+    # and the session tripwire (`tortoise.projection._is_loopback_host`), so a
+    # typo'd or remote box is refused at the same point the port is. Placed after
+    # this import and before ANY construction, so nothing has dialled yet.
+    if args.execute and not _is_loopback_host(args.host):
+        print(f"refusing --execute on {args.host!r} — a mutating run may only "
+              f"reset and rebuild a graph on a LOOPBACK store; this tool measures "
+              f"a lane-local FalkorDB, never a remote or production box. Drop "
+              f"--execute to measure the graph read-only, or point --host at "
+              f"localhost/127.0.0.1/::1.", file=sys.stderr)
+        return 2
 
     # ⛔ THE FLAG PAIR, NOT `--execute` ALONE — the constructor writes for the tool
     # when it is not told otherwise. BOTH constructions used to omit
@@ -1669,6 +1703,10 @@ def main(argv: list[str] | None = None) -> int:
         # WHICH port this measured, and how it was known — so a figure can be
         # audited on the axis that decides whether it is OURS. `"fallback"` can
         # only ever appear on a read-only run (a mutating one is refused above).
+        # ⛔ AND WHICH HOST (review round 15, P3): the port alone cannot tell a
+        # lane-local store from a remote one, so an artifact from another box was
+        # indistinguishable from ours. `host` is the other half of that axis.
+        "host": args.host,
         "port": args.port, "port_source": port_source,
         # What the graph HOLDS (read back) beside what the fixture was asked to
         # create — a failed/partial reset shows up as a gap between them instead

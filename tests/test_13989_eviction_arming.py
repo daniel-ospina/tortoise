@@ -763,6 +763,73 @@ def test_an_unwritable_out_is_a_USAGE_refusal_not_exit_1(monkeypatch, tmp_path,
         "the refusal must name the destination it could not write")
 
 
+def test_the_boundary_verdict_is_the_EXACT_predicate_not_a_reconstruction():
+    """⛔ FLOAT NOISE IN THE RECONSTRUCTION MUST NOT DECIDE THE VERDICT.
+
+    (review round 15, P3) `org_after_at_stop_boundary_mb` is
+    `org_mb - (live_mb - at_stop)` — a RECONSTRUCTION, and float subtraction puts
+    it one ulp off the stop. At `(100.0, cap_mb=7.7, retired_mb=0.0)` the stop is
+    `11.55` and the reconstruction is `11.549999999999997`, so an org NINE TIMES
+    over its stop published `admits_at_stop_boundary: true` — the field that exists
+    to say "the stop is a BOUNDARY, never a target" reporting the opposite. A
+    20,000-input sweep found 201 such over-budget `true`s. The verdict is now the
+    semantic predicate (`org_mb < stop`), which no float arithmetic can flip.
+    """
+    tool = _tool()
+    over = tool.stage_c_units(100.0, cap_mb=7.7, retired_mb=0.0)
+    assert over["org_sum_mb"] > over["hard_stop_mb"], over
+    assert over["org_after_at_stop_boundary_mb"] < over["hard_stop_mb"], (
+        "this arm is only worth pinning while the reconstruction is the one-ulp "
+        f"figure it was written for: {over}")
+    assert over["admits_at_stop_boundary"] is False, (
+        "an org over its stop was published as admitting at the boundary: "
+        f"{over}")
+
+    # …and the under-budget arm is unchanged: nothing to shed, so it admits.
+    under = tool.stage_c_units(23.0, cap_mb=100.0, retired_mb=0.0)
+    assert under["org_sum_mb"] < under["hard_stop_mb"], under
+    assert under["admits_at_stop_boundary"] is True, under
+
+
+def test_a_mutating_run_refuses_a_NON_LOOPBACK_host(monkeypatch, capsys):
+    """⛔ THE HOST IS THE OTHER HALF OF THE AXIS THE PORT IS GUARDED ON.
+
+    (review round 15, P3) `--execute` required a NAMED port because a guessed one
+    can land on a sibling lane's container, but nothing constrained the HOST: a
+    reachable remote server would be reset and rebuilt, while the tool's own
+    docstring says it never touches production. Refused (exit 2) before anything
+    dials, and the host is published in the report so an artifact from another box
+    cannot pass for a lane-local one.
+    """
+    import tortoise.projection as projection_module
+
+    tool = _tool()
+    opened: list[dict] = []
+    monkeypatch.setattr(projection_module, "FalkorProjection",
+                        lambda **kw: opened.append(kw) or _FakeProj())
+    code = tool.main(["--graph", "sha13989a", "--org", "o", "--cap-mb", "20",
+                      "--points", "4", "--hubs", "0", "--sources", "0",
+                      "--host", "203.0.113.9", "--port", "16393",
+                      "--execute"])
+    assert code == 2, f"--execute on a remote host answered {code}, not 2"
+    assert "LOOPBACK" in capsys.readouterr().err
+    assert opened == [], (
+        f"a refused host still OPENED a projection: {opened}")
+
+    # …and a loopback host is still allowed through the guard, and recorded.
+    monkeypatch.setattr(tool, "_reading", lambda _proj: _reading(50.0))
+    out = tempfile.mkdtemp(prefix="tortoise_13989_host_") + "/r.json"
+    code = tool.main(["--graph", "sha13989a", "--org", "o", "--cap-mb", "20",
+                      "--points", "4", "--hubs", "0", "--sources", "0",
+                      "--host", "127.0.0.1", "--port", "16393",
+                      "--out", out])
+    assert code == 0, f"a loopback read-only run answered {code}, not 0"
+    with open(out) as handle:
+        report = json.loads(handle.read())
+    assert report["host"] == "127.0.0.1", report.get("host")
+    assert report["port"] == 16393, report.get("port")
+
+
 def test_the_ONLY_graph_delete_in_the_tool_is_inside_the_execute_gate():
     """The gate above is worth nothing if a second DELETE exists elsewhere.
 
