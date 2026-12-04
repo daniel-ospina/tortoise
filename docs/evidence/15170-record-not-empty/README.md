@@ -223,6 +223,30 @@ would have saved:
    PostgreSQL 16 with these migrations: `RECORD-PRESENT` on a seeded row, `RECORD-GAP` after deleting
    it (`reproduction.md` §§4-5).
 
+## 6. ⛔ What this does NOT unblock: eviction stays off
+
+It would be easy to read "the record is being written" as "the record is a complete copy, so `#13989`'s
+eviction can be armed". **It is not, and it must not be.**
+
+`record_write_failures.write_failed: 161`, every one with `durability: "lost"` — 161 writes whose
+journal line exists and whose record row does not (`record_write_failures_durability` splits the family
+by exactly that fact, `#14860`). Against `record_writes_applied: 3099` that is roughly one in twenty.
+Evicting a node "to Postgres" while one write in twenty never reached Postgres is still deletion — the
+fraction is smaller than `#15170` assumed and it is not zero.
+
+So the two conclusions do not move:
+
+- **`#13989`'s eviction stays UNARMED** until `record_write_failures` is flat at zero with
+  `durability: "lost"` empty, and `tools/record_tenant_count.py` reports `RECORD-PRESENT` for every
+  tenant whose graph is over the cap.
+- **No graph data may be deleted** on the assumption that the record holds it.
+
+The only thing `#15170`'s correction changes is *which* problem to fix first: not "build the record",
+which is built, but **"stop it losing one write in twenty"** — §4 — and **"stop measuring it with an
+instrument that returns zero by design"** — §2/§5.
+
+---
+
 ⚠️ The health surface is `GET /health` → `.record` (`monitoring.metrics()`'s record block). It is
 fetched here anonymously; `docs/infra-runbook.md` §9 owns the operator procedure.
 
