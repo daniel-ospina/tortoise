@@ -254,12 +254,14 @@ retirement rests on.
 
 **Gate:** `#15170` measured the record **written but store-wide lossy** (197 `durability.lost`
 of 4,986 attempts) and **per-graph coverage unmeasured** — so a dump is the **only verified
-faithful copy**. ⛔ No graph is **TOMBSTONED** (or purged) on a copy taken before Step 3's
-cut — "the sweep ran" is not verification; the artifact and
-the namespace it claims are. The dump that satisfies this gate is the one re-taken after
-Step 1's freeze **and** Step 3's credential cut (below), not the pre-freeze copy above; §6's
-first row is the same statement — the copy taken here is what lets the declare and the re-home
-proceed, and step 1's Verify is why the cut sits in that chain.
+faithful copy**. ⛔ No graph is **TOMBSTONED** (or purged) on a copy taken while something
+still writes to it — "the sweep ran" is not verification; the artifact and
+the namespace it claims are. So the dump that satisfies this gate is the one re-taken once no
+writer remains: after Step 1's freeze **and** Step 3's credential cut (below) wherever a live
+key is still bound to the graph, or after step 1's Verify alone for §5.4's row 2, which no live
+key writes — never the pre-freeze copy above. §6's first row is the same statement — the copy
+taken here is what lets the declare and the re-home proceed, and step 1's Verify is why the cut
+sits in that chain.
 
 ### Step 1 — FREEZE (stop the bleed before the dump is trusted)
 
