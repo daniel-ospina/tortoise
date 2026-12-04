@@ -1310,14 +1310,20 @@ class _StubControlPlane:
     def __init__(self, default_id: str = "g_0123456789abcdef") -> None:
         self.default_id = default_id
 
-    def query(self, table, *, select=None, filters=None, order=None):
-        # ⛔ THE REAL SIGNATURE, not a tolerant copy (#11609 lane P17 review). This was
-        # `def query(self, table, select=None, filters=None, **_kw)` — positional-tolerant and
-        # it swallowed any unknown keyword — while the client it stands in for is
-        # `def query(self, table: str, *, select=…, filters=…, order=…)`. Two production
-        # regressions graded GREEN under the tolerant copy: renaming `graph_metadata`'s
-        # `select=` to `columns=` (a TypeError on the real client), and dropping the row's
-        # `status='active'` filter, which `graph_metadata`'s own comment calls load-bearing.
+    def query(self, table, *, select=None, filters=None, method="GET", json_body=None,
+              order=None, limit=None, timeout=None):
+        # ⛔ THE REAL SIGNATURE, not a tolerant copy (#11609 lane P17 review) — but the real
+        # signature has SEVEN keywords, not three: `SupabaseControlPlane.query` also takes
+        # `method`, `json_body`, `limit` and `timeout`. A stub that modelled only three raised
+        # `TypeError` on a LEGAL call, `graph_metadata`'s own `except Exception` swallowed it,
+        # and the leg then reded blaming `stable_id` — exactly the misattribution
+        # `_ContractViolation` exists to prevent (measured: adding `limit=1` to the default-row
+        # query produced that wrong-cause red). `_resolve_default_row` additionally pins this
+        # signature against the real one, so it cannot drift silently.
+        # ⛔ `**_kw` is still REFUSED on purpose: an unmodelled NAME must be a loud TypeError,
+        # which is what made `select=`→`columns=` a red instead of a silent unprojected row.
+        # `method`/`json_body`/`limit`/`timeout` are accepted because they are LEGAL on the
+        # real client; this stub does not grade them, it only declines to explode on them.
         where = {k: v for k, _op, v in (filters or [])}
         if table == "organizations":
             rows = [{"id": where.get("id", "o"), "graph_name": "org_o"}]
@@ -1357,12 +1363,22 @@ def _resolve_default_row() -> dict:
     Asserting on a hand-written row therefore proves nothing — it reads back its own input.
     """
     from tortoise.mcp_auth import resolve_graph_target
-    from tortoise.supabase_control import graph_metadata
+    from tortoise.supabase_control import SupabaseControlPlane, graph_metadata
+
+    # ⛔ THE STUB'S SIGNATURE MUST COVER THE CLIENT'S, or a LEGAL call it does not model
+    # raises a TypeError that `graph_metadata`'s `except Exception` swallows — surfacing as a
+    # red that blames the row builder for a stub defect. Pinned rather than restated so the
+    # two cannot drift.
+    real = set(inspect.signature(SupabaseControlPlane.query).parameters) - {"self"}
+    stub = set(inspect.signature(_StubControlPlane.query).parameters) - {"self"}
+    assert real <= stub, (
+        "`_StubControlPlane.query` does not stand in for `SupabaseControlPlane.query` — "
+        f"missing {sorted(real - stub)}. A legal call using one of those raises a TypeError "
+        "that the builder swallows, and this leg then blames `stable_id`")
 
     rows = graph_metadata(_StubControlPlane(), "o")
     assert rows, "`graph_metadata` returned no rows for a stub org — it cannot be graded"
     return resolve_graph_target("o", "default", rows=rows)
-
 
 def _called_attributes(src: str) -> set[str]:
     """Attribute names that `src` directly calls as `x.foo(...)` → `"foo"`.
@@ -1486,12 +1502,12 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
             "the SDK, the door's blocker is FALSE — archive it in this batch")
         cli = (Path(__file__).resolve().parent.parent
                / "tools" / "curate_graph.py").read_text()
-        # ⛔ THE WIRING, PARSED (#11609 lane P17 review). This leg used to assert that two
-        # substrings existed ANYWHERE in the file — `def _live_call_tool(` and
-        # `mcp_client.call_tool(name, args or {})` — neither of which the writer's actual
-        # injection point has to use. Measured: replacing the repo's only `IngestWriter(...)`
-        # construction with an in-process SDK writer left all four legs GREEN, while that
-        # conversion is precisely what clears reason 2. The wiring is now graded as wiring.
+        # ⛔ THE WIRING AND THE WIRE (#11609 lane P17 review). The first version of this
+        # check graded only the NAME and the INJECTION — and dropped the substring check on
+        # `mcp_client.call_tool(...)` that preceded it, so a transport swap inside
+        # `_live_call_tool` (the exact conversion that clears reason 2) left all four legs
+        # GREEN. Measured: replacing its body with an in-process SDK call passed. The wire hop
+        # is graded below, inside `_live_call_tool`'s own body.
         tree = ast.parse(cli)
         assert any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
                    and n.name == "_live_call_tool" for n in ast.walk(tree)), (
@@ -1518,6 +1534,21 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
             "`tools/curate_graph.py` no longer injects `_live_call_tool` into `IngestWriter`. "
             "If the CLI now writes through the SDK in-process, reason 2 is FALSE — that is "
             "ONE of four reasons, so re-measure 1, 3 and 4 before archiving the door")
+        # ⛔ THE LAST HOP: the name and the injection can both survive a TRANSPORT SWAP, so the
+        # WIRE call is graded inside `_live_call_tool`'s own body (#11609 lane P17 review).
+        live = next(n for n in ast.walk(tree)
+                    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and n.name == "_live_call_tool")
+        assert any(isinstance(n, ast.Call)
+                   and isinstance(n.func, ast.Attribute)
+                   and n.func.attr == "call_tool"
+                   and isinstance(n.func.value, ast.Name)
+                   and n.func.value.id == "mcp_client"
+                   for n in ast.walk(live)), (
+            "`_live_call_tool` no longer reaches the surface through "
+            "`mcp_client.call_tool(...)`. The name and the injection survive a transport "
+            "swap, so reason 2 has to be read at the WIRE: a CLI writing through the SDK "
+            "in-process is the conversion that clears it. Re-measure reasons 1, 3 and 4")
 
     def test_no_rest_route_carries_a_structured_bundle(self):
         """Reason 3 — there is no REST destination, so archiving removes the only path."""
