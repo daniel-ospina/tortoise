@@ -288,9 +288,11 @@ before an arm can be justified.
     `record-unreadable` added by `_non_vacuity_cause` when the probe RAISED — that
     is the one value `record_probe_errors` below exists to make distinguishable
     from `record-held`, so a list that omits it would name the two causes a reader
-    is here to tell apart. And `not-run-read-only` belongs to the
-    PROJECTION-handle arm below, where the arm never ran; it cannot come from this
-    one), `held` (now the
+    is here to tell apart. And `not-run-read-only` belongs to a run WITHOUT
+    `--execute` rather than to one arm — `stage_a_seam`'s gate is per CALL, so BOTH
+    handle arms carry it then, which is exactly what
+    `tests/test_13989_eviction_arming.py::
+    test_a_run_without_execute_WRITES_NOTHING_at_all` asserts for this one), `held` (now the
     EXECUTOR's own withheld count read out of its verdict line, not
     `still_resident` as an integer) and `removed`, `presented` / `considered`
     (the candidate set the policy was handed and its own count of it, so a reader

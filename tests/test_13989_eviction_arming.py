@@ -1249,7 +1249,14 @@ def test_the_eviction_count_is_the_EXECUTORS_and_the_probe_ceiling_is_published(
     graph_storage_orig = graph_storage.measure_projection_storage
     try:
         graph_storage.measure_projection_storage = lambda _proj: _reading(50.0)
-        keys = [f"p{i:03d}" for i in range(3)]
+        # ⛔ THE FIXTURE MUST BE BIGGER THAN THE PROBE'S CEILING (review round 17,
+        # P2). With three keys the two figures coincided (`len(gone) ==
+        # removed == 3`), so the PRE-FIX body — `len(gone)` — passed this pin and the
+        # regression would have republished a 200-key sample as a 2,000-node sweep
+        # count with CI green. At `_EVICTED_PROBE_LIMIT + 5` keys the probe saturates
+        # at the ceiling while the executor's own figure stays 3, which is the only
+        # shape in which the two can disagree at all.
+        keys = [f"p{i:03d}" for i in range(tool._EVICTED_PROBE_LIMIT + 5)]
         record = tool.FakeRecord("o", "g")
         for key in keys:
             record.put("Point", key)
@@ -1260,9 +1267,14 @@ def test_the_eviction_count_is_the_EXECUTORS_and_the_probe_ceiling_is_published(
     finally:
         graph_storage.measure_projection_storage = graph_storage_orig
     evidence = out["evidence"]
+    assert evidence["absent_from_graph"] == tool._EVICTED_PROBE_LIMIT, evidence
     assert evidence["evicted_by_this_run"] == out["report"]["removed"], (
         "the eviction figure must be the executor's own count, not the bounded "
         f"probe's: {evidence} vs removed={out['report']['removed']}")
+    # ⛔ THE TWO FIGURES MUST BE ABLE TO DIFFER, or this pin is decoration.
+    assert evidence["evicted_by_this_run"] != evidence["absent_from_graph"], (
+        "the fixture collapsed the sample and the count into one number, so the "
+        f"pre-fix body would pass: {evidence}")
     assert evidence["evicted_probe_limit"] == tool._EVICTED_PROBE_LIMIT, evidence
 
 
@@ -1425,6 +1437,39 @@ def test_a_run_without_execute_WRITES_NOTHING_at_all(monkeypatch, tmp_path):
     # ⛔ The residual zeros say WHICH zero they are (round 5, P3-E).
     assert report["stages"]["A_seam_graph_handle"]["non_vacuity"]["cause"] == (
         "not-run-read-only"), report["stages"]["A_seam_graph_handle"]
+
+
+def test_the_non_vacuity_arm_stays_SHUT_without_execute_even_when_keys_ARE_gone(
+        monkeypatch):
+    """⛔ THE `execute` CONJUNCT IS NOT DECORATION (review round 17, P3).
+
+    `stage_a_seam` arms its non-vacuity pass on `if execute and gone:`. The arm
+    above cannot pin the `execute` half, because its fake answers RESIDENT to every
+    probe — `gone` is empty, so the branch is already skipped on the other conjunct
+    and dropping `execute` leaves the suite green. A read-only run over a graph
+    whose coldest keys are genuinely ABSENT is the only shape that reaches the
+    branch: there, `if gone:` alone would run a mutating pass in a run the tool
+    calls read-only, and publish `record-held` instead of `not-run-read-only`.
+    """
+    import tortoise.graph_storage as graph_storage
+
+    tool = _tool()
+    monkeypatch.setattr(
+        graph_storage, "measure_projection_storage", lambda _proj: _reading(23.0))
+    keys = [f"p{i:03d}" for i in range(5)]
+    record = tool.FakeRecord("o", "g")
+    for key in keys:
+        record.put("Point", key)
+    proj = _FakeProj()
+    proj.g.resident = 0   # every probe: NOT resident, i.e. `gone` is non-empty
+    out = tool.stage_a_seam(proj, record, _fold(keys), org_id="o", graph_id="g",
+                            target_mb=1.0, execute=False, handle=proj.g)
+    assert proj.g.deletes() == [], (
+        f"a run WITHOUT --execute issued a DELETE: {proj.g.deletes()}")
+    assert out["non_vacuity"]["cause"] == "not-run-read-only", (
+        "the non-vacuity arm RAN on a read-only run — the `execute` conjunct is "
+        f"what stops it: {out['non_vacuity']}")
+    assert out["non_vacuity"]["checked"] == 0, out["non_vacuity"]
 
 
 def test_the_port_default_is_the_LANES_OWN_not_a_hard_coded_number(monkeypatch):
