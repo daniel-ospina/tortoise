@@ -505,3 +505,37 @@ def test_the_rest_and_mcp_lanes_refuse_the_same_embedded_id(monkeypatch):
     monkeypatch.setattr(mcp_auth, "_current_graph_namespace", _Const(EMBEDDING_FOREIGN))
     with pytest.raises(mcp_auth.AuthorizationError):
         mcp_auth._get_org_sdk()
+
+
+def test_a_defective_column_is_not_reported_as_a_MISSING_one(monkeypatch):
+    """The operator text must blame the COLUMN for the row this issue measured.
+
+    `_backup_graph` answered every `_invalid` row with "missing id/namespace", so
+    the #15138 tenant — whose `graphs.namespace` is PRESENT and wrong — was sent
+    to re-provision a row that exists (#15138 review). The two arms now carry
+    their own reason.
+    """
+    from tortoise import backup_sweep
+
+    for namespace, expect in (
+        (GID, "not a storage name"),
+        (EMBEDDING_FOREIGN, "not a storage name"),
+    ):
+        source = _FakeSource(org_graph_name=f"org_{ORG}",
+                             graphs=[{"graph_id": GID, "kind": "custom",
+                                      "namespace": namespace}])
+        row = next(r for r in backup_sweep._sweep_graph_list(source, ORG)
+                   if r.get("graph_id") == GID)
+        out = backup_sweep._backup_graph(
+            db=None, org_id=ORG, graph=row, registry=None, storage=None,
+            config=None, now=None, incidents=None)
+        assert out["status"] == "error"
+        assert expect in out["error"] and "missing" not in out["error"]
+
+    # …and a row that really IS missing its id/namespace keeps its own message.
+    missing = {"graph_id": GID, "kind": "custom", "namespace": "",
+               "graph_name": "", "_invalid": True}
+    out = backup_sweep._backup_graph(
+        db=None, org_id=ORG, graph=missing, registry=None, storage=None,
+        config=None, now=None, incidents=None)
+    assert "missing id/namespace" in out["error"]

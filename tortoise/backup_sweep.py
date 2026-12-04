@@ -1716,6 +1716,8 @@ def _sweep_graph_list(source, org_id: str) -> list[dict[str, Any]]:
                 "graph_id": gid or f"custom_{len(graphs)}",
                 "kind": r.get("kind", "custom"),
                 "namespace": "", "graph_name": "", "_invalid": True,
+                "_invalid_reason": (
+                    "custom Graph row missing id/namespace — cannot dump"),
             })
             continue
         # #15138: the row's namespace must be a NAME, not a graph ID. An id-shaped
@@ -1732,14 +1734,23 @@ def _sweep_graph_list(source, org_id: str) -> list[dict[str, Any]]:
         try:
             ns = assert_tenant_locator(
                 ns, org_id=org_id, graph_id=gid, where=f"sweep({org_id}/{gid})")
-        except GraphIdentityError:
+        except GraphIdentityError as exc:
             logger.warning(
-                "sweep: graph %s/%s declares an id-shaped namespace %r — "
-                "refused (per-graph error, never a guessed name)",
-                org_id, gid, ns, exc_info=True)
+                "sweep: graph %s/%s declares a namespace %r that is not a "
+                "storage name for this tenant (%s) — refused (per-graph error, "
+                "never a guessed name)",
+                org_id, gid, ns, exc)
             graphs.append({
                 "graph_id": gid, "kind": r.get("kind", "custom"),
                 "namespace": "", "graph_name": "", "_invalid": True,
+                # ⛔ The ROW DEFECT is the reason, not a missing column: this arm
+                # fires on a namespace that is PRESENT and wrong (an id, or a name
+                # embedding another graph's id). Reporting it as "missing" sends
+                # the operator to re-provision a row that exists (#15138 review).
+                "_invalid_reason": (
+                    "custom Graph row has a namespace that is not a storage "
+                    "name (a graph ID, or a name embedding a different graph's "
+                    "ID) — repair the row, do not re-provision it"),
             })
             continue
         graphs.append({
@@ -1930,7 +1941,8 @@ def _backup_graph(
     graph_name = graph.get("graph_name") or ""
     if graph.get("_invalid"):
         return {"status": "error", "org_id": org_id, "graph_id": graph_id,
-                "error": "custom Graph row missing id/namespace — cannot dump"}
+                "error": graph.get("_invalid_reason")
+                or "custom Graph row missing id/namespace — cannot dump"}
     if not graph_name:
         return {"status": "error", "org_id": org_id, "graph_id": graph_id,
                 "error": "no graph name resolved for graph"}

@@ -24,7 +24,7 @@ this document classifies **statements**.
 
 | what | count |
 |---|---|
-| product surface (`tortoise/**/*.py`, test modules excluded) | **328** files scanned |
+| product surface (`tortoise/**/*.py`, test modules excluded) | **329** files scanned |
 | files carrying at least one statement site | **104** |
 | **statement sites (this census)** | **1335** |
 | of those, shape **`plain`** — no traversal, no adjacency, no fulltext, no EP | **884** (597 read, 287 write) |
@@ -109,11 +109,11 @@ verb predicate   : re.compile(r"\b(?:MATCH|MERGE)\s*\(", re.IGNORECASE)
 ```
 
 ⛔ **The predicates, stated exactly as `rg_totals` runs them — and where a shell `rg` diverges.**
-The population is every TRACKED `tortoise/**/*.py` except `tortoise/test_*.py` (328 files; the tool
+The population is every TRACKED `tortoise/**/*.py` except `tortoise/test_*.py` (329 files; the tool
 prints it as `py_files`), scanned as WHOLE TEXT — so `\s` spans a newline, which a line-based `rg`
 cannot do. Measured on this tree:
 
-* `rg -o '\.(ro_)?(query|execute)\s*\(' <those 328 files>` → **1,665** across **115** files: exactly the
+* `rg -o '\.(ro_)?(query|execute)\s*\(' <those 329 files>` → **1,665** across **115** files: exactly the
 tool's number. A bare `rg … tortoise/` gives **1,671 / 116**, the 6 extra occurrences living in
 the one `tortoise/test_*.py` that exists; `--glob '!tortoise/test_*.py'` reproduces **1,665 / 115** on
 this tree, because
