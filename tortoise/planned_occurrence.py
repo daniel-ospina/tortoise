@@ -568,7 +568,7 @@ def create_plan(sdk, name: str, *, title: str | None = None,
         #
         # ⛔ AND THE BARE SPELLING FALLS THROUGH EVEN WHEN IT HAS A POSITION.
         # `is_plan_kind` accepts `plan`, but every writer's `_resolve_plan`
-        # requires the NAMESPACED kind (a pipeline keys on it, #2767), so
+        # requires the NAMESPACED kind, so
         # returning a positioned bare-kind record as a create's SUCCESS payload
         # left the caller holding a plan whose very next write refused with
         # "…no pipeline can bind … create it with `create_plan`" — which returned

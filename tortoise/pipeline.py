@@ -1125,19 +1125,38 @@ def _same_kind(a: object, b: object) -> bool:
     FIRST and keys on the caller's EXACT ``pipeline_key`` (``_read_override``,
     ``MATCH (p:Pipeline {pipelineKey:$k})``) — so a row stored ``'Goal'`` resolves
     an override spelled ``'Goal'`` with no ``declared=`` at all. The fold admits
-    EVERY case variant on those two routes, not "one more" (``'goal'``/``'GOAL'``/
-    ``'core:Goal'`` all reach them), so the PERSISTED key is the caller's, not the
-    registry's — a caller that cares about the stored spelling must pass it.
+    every casing of the KIND NAME under the canonical lowercase ``core:`` prefix,
+    not "one more" (``'goal'``/``'GOAL'``/``'core:Goal'`` all reach them;
+    ``'Core:Goal'`` does not — the prefix itself is not folded), so the PERSISTED
+    key is the caller's, not the registry's — a caller that cares about the stored
+    spelling must pass it.
 
-    ⛔ NOTHING REFUSES THE ROW IT JUST WROTE. Every comparison the STORED
-    ``pipelineStageKey`` takes part in uses this same predicate — ``advance_stage``
-    at its binding and cross-pipeline guards, and ``planned_occurrence``'s plan
-    resolver, which was a byte equality until #15215's review P1 measured that the
-    writer could stamp ``'core:Plan'`` and the resolver then refuse the plan it
-    had just admitted. The ONE exact comparison left is ``_binds_core_work_item``,
-    and it is an EXEMPTION, not a binding test: it grants the core pipeline to a
-    row already stamped with the exact key and nothing else, so it can only
-    refuse MORE than this function admits — never contradict it towards a strand.
+    ⛔ WHERE THAT ROUTES, AND WHERE IT DOES NOT. Inside ``pipeline.py`` every
+    comparison the STORED ``pipelineStageKey`` takes part in uses this predicate
+    (the binding and the three cross-pipeline guards), and so does
+    ``planned_occurrence``'s plan resolver, which was a byte equality until
+    #15215's review P1 measured that the writer could stamp ``'core:Plan'`` and
+    the resolver then refuse the plan it had just admitted.
+
+    ⛔ ``_binds_core_work_item`` IS THE ONE EXACT COMPARISON HERE, AND IT IS
+    DELIBERATELY WIDER, IN THE OTHER DIRECTION. It grants the core pipeline to a
+    row ALREADY STAMPED with the exact key, WHATEVER THE ROW'S KIND — so it
+    ADMITS rows this function REFUSES (measured: a ``dev:issue`` row the connector
+    fold stamped ``core:workitem`` has ``_same_kind('dev:issue', 'core:workitem')``
+    False and ``_binds_core_work_item`` True, and the move applies), and refuses
+    none that this function admits. Read it that way round, because the opposite
+    reading is the dangerous one: this is the route back out of a terminal stage
+    for the whole connector-folded population (#11824 S0), NOT dead code that
+    ``_same_kind`` "already covers".
+
+    ⛔ AND IT IS NOT EVERY READER — one already disagrees, in the opposite
+    direction. ``github_indexer``'s ``_declared_stage_slot`` looks the stored key
+    up in ``_PIPELINE_DECLS`` exactly, so a row a writer stamped
+    ``'core:WorkItem'`` resolves HERE and mints no issue-state transition THERE.
+    That is the #13299 class — the transition reader must resolve the way the fold
+    does — it is on the READ side, and it is tracked there rather than patched in
+    a change whose subject is the binding predicate. This paragraph is not a claim
+    that every reader folds.
 
     ⛔ WHICH IS NOT THE SAME AS "the persisted spelling is free". Comparing a
     persisted key against the DECLARATION TABLE or a GRAPH OVERRIDE is still
