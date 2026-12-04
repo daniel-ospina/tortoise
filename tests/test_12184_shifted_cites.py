@@ -944,9 +944,12 @@ _ENTITY_READS_BLOCK_END = "The unit is ENTRY-POINT HELPERS"
 #: declaration carries MEMBERSHIP only (`sdk.py`'s `_provenance` rows, `ep.py`'s `_read_node`
 #: rows). The ``actual != sorted(actual)`` clause grades the TABLE's own order, which is where an
 #: out-of-order edit is caught; a role swap between the two phrases `_ENTITY_READS_SUB_LOCI`
-#: declares is caught by that map below (any OTHER in-prose sub-cite swap is ungraded — swapping
-#: `_provenance`'s `_raw_entry_for_point` cite against its `resolve_entity_id_same_entity` cite
-#: leaves all four arms green; see the honest residual above), not by this tuple.
+#: declares is caught by that map below. ⛔ NOT every other in-prose swap is ungraded, and saying
+#: so was false: a swap that moves a declared phrase's number (`:38734` <-> `:38770` reds arm 3) or
+#: a bullet's LEADING cite (`:30948` <-> `:31033` reds arm 4) IS caught. The ungraded case is the
+#: one that moves neither — swapping `_provenance`'s `_raw_entry_for_point` cite against its
+#: `resolve_entity_id_same_entity` cite (`:38717` <-> `:38766`) leaves all four arms green; see the
+#: honest residual above — and none of this is graded by this tuple.
 _ENTITY_READS_ORDERED: tuple[tuple[str, tuple[int, ...]], ...] = (
     ("tortoise/sdk.py", (38734, 38766, 38770, 38807)),  # `_provenance`: def < same-entity < Subject < delegation
     ("tortoise/ep.py", (825, 839)),  # `_read_node`: def < its `self.g.query`
