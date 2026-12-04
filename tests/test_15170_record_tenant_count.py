@@ -29,11 +29,17 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-#: A `count(*)` in ANY spelling (`COUNT(*)`, `count (*)`, `count( * )`). The
+#: A count AGGREGATE — `count(*)` in ANY spelling (`COUNT(*)`, `count (*)`,
+#: `count( * )`) AND `count(1)` / `count(id)` / `count(DISTINCT x)`. The
 #: bound/transaction pins decide which handles NEEDED a bound from this match, so
 #: a literal lowercase substring let a differently-spelled count ride on an
 #: unbound handle with every assertion green (#15206 review cycle 4).
-_COUNTS_SQL = re.compile(r"count\s*\(\s*\*", re.IGNORECASE).search
+#: ⛔ The `*` argument is NOT part of the match: the argument a second count site
+#: picks is exactly as unconstrained as its spelling, and a `count(1)` is an
+#: unbounded scan too — measured on this branch before the widening: a stray first
+#: handle running `SELECT count(1) FROM public.point`, with no `set_config` on it,
+#: left all 35 green.
+_COUNTS_SQL = re.compile(r"\bcount\s*\(", re.IGNORECASE).search
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "tools"))
 
