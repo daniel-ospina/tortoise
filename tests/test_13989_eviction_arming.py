@@ -26,6 +26,13 @@ production graph, added after review: the tool issues **no `GRAPH.DELETE` withou
 of literals), and its non-vacuity arm reports **which gate** held a node
 (`record-held` vs `unresolvable`) instead of a bare `0 removed`.
 
+⚠️ And one guard on a write `--execute` does NOT cover: **opening the projection**.
+`FalkorProjection.__init__` issues a health-probe `GRAPH.QUERY` (which CREATES a
+missing graph) and schema DDL unless it is given the flag PAIR
+(`skip_health_check=True, ensure_indexes=False`) — so "read-only" was true of the
+tool's own statements and false of its constructor. Pinned on the REAL class
+(round 5), not through the fake that cannot see it.
+
 ⚠️ What is NOT here: no threshold, no budget number, no production flag, and no
 assertion that arming is safe. These are the blockers, not a green light.
 """
@@ -233,6 +240,11 @@ def test_the_non_vacuity_arm_blames_the_RECORD_gate_when_the_row_is_gone():
             proj, record, _fold(["k0", "k1", "k2"]), org_id="o", graph_id="g",
             handle=proj.g, measure=_by_node_count(proj, 40.0))
         assert held["still_resident"] is True, held
+        # ⛔ `held` is a COUNT of what the gate withheld, not the negation of
+        # `still_resident`: it used to publish `"held": not still`, so this arm
+        # reported `still_resident: true, held: false, removed: 0` at once and a
+        # reader taking `held` at its word read the opposite of the measurement.
+        assert held["held"] == 1, held
         assert held["removed"] == 0, held
         # THE CAUSE, not just the count: the record gate held it.
         assert held["cause"] == "record-held", held
@@ -437,6 +449,19 @@ def test_the_stop_arm_publishes_a_BOUNDARY_and_the_boundary_does_not_admit():
     assert neither["org_after_at_stop_boundary_mb"] is None
     assert neither["admits_at_stop_boundary"] is False
 
+    # ⛔ AND THE FIELD IS NOT A CONSTANT (review round 5, P3-D read this as
+    # "`org_after_at_stop_boundary_mb` is `hard_stop_mb` by construction whenever
+    # `at_stop` is not None", hence `False` always). It is not: `shed_target_mb`
+    # returns the graph's FULL SIZE when the org is already at or under the target
+    # (`projection_eviction.py:461-465`), not `size - excess` — so the under-budget
+    # arm lands on the ORG figure, not the stop, and it DOES admit. Pinned in both
+    # directions, so the field cannot quietly become a label.
+    under = tool.stage_c_units(23.0, cap_mb=100.0, retired_mb=0.0)
+    assert under["org_after_at_stop_boundary_mb"] == pytest.approx(23.0), under
+    assert under["org_after_at_stop_boundary_mb"] != pytest.approx(
+        under["hard_stop_mb"]), under
+    assert under["admits_at_stop_boundary"] is True, under
+
 
 def test_the_tool_refuses_a_protected_graph_name():
     """The measurement tool must not be pointable at production by accident."""
@@ -491,6 +516,36 @@ def test_a_run_without_execute_issues_NO_graph_delete():
     # …and `--execute` is still the mutation opt-in it says it is.
     assert tool.reset_graph(db, "sha13989a", execute=True) is True
     assert db.calls == [("GRAPH.DELETE", "sha13989a")], db.calls
+
+    # ⛔ "NOTHING TO DELETE" IS NOT "THE DELETE WAS REFUSED" (review round 5).
+    # With the constructor write-free, a first `--execute` run hits FalkorDB's
+    # `Invalid graph operation on empty key` on a graph the store does not hold —
+    # which the old path avoided only because OPENING the projection minted the
+    # graph. An absent graph means the run DID start empty, so `graph_reset` must
+    # not read as "residue survived". A refused delete on a graph that EXISTS still
+    # reports `False`, because there the previous run's nodes really are still in
+    # place.
+    class _Refuses(_DB):
+        def __init__(self, graphs: list[str]) -> None:
+            super().__init__()
+            self.graphs = graphs
+
+        def execute_command(self, *args) -> None:
+            super().execute_command(*args)
+            raise RuntimeError("ResponseError Invalid graph operation on empty key")
+
+        def list_graphs(self) -> list[str]:
+            return list(self.graphs)
+
+    absent = _Refuses([])
+    assert tool.reset_graph(absent, "sha13989a", execute=True) is True, (
+        "an ABSENT graph was reported as a failed reset — there was nothing to "
+        "delete, so the run still started empty")
+    assert absent.calls == [("GRAPH.DELETE", "sha13989a")], absent.calls
+    survivor = _Refuses(["sha13989a"])
+    assert tool.reset_graph(survivor, "sha13989a", execute=True) is False, (
+        "a REFUSED delete on a graph that exists must still report False — the "
+        "previous run's nodes are still there")
 
 
 def test_the_ONLY_graph_delete_in_the_tool_is_inside_the_execute_gate():
@@ -884,13 +939,28 @@ def test_a_run_without_execute_WRITES_NOTHING_at_all(monkeypatch, tmp_path):
     defaults) and the growth batch into whatever graph it was handed. The only
     pinned fact was the delete, so CI was green over the write: this arm asserts
     the mode over EVERY statement the fake transport saw.
+
+    ⛔ AND OVER THE CONSTRUCTOR'S ARGUMENTS (review round 5, P1-1 / P3-A). The
+    fake below replaces `FalkorProjection`, so the CONSTRUCTOR's own writes — the
+    health probe's `GRAPH.QUERY` and the schema DDL — were invisible to it by
+    construction, and the pair of flags `main` passes was pinned nowhere. The
+    factory records the kwargs `main` actually asks for, so this arm sees them;
+    the real-store arm in
+    `test_a_read_only_run_opens_the_projection_with_the_flag_PAIR` proves those
+    kwargs are the ones that keep a store untouched.
     """
     import tortoise.graph_storage as graph_storage
     import tortoise.projection as projection_module
 
     tool = _tool()
     proj = _FakeProj()
-    monkeypatch.setattr(projection_module, "FalkorProjection", lambda **kw: proj)
+    opened: list[dict] = []
+
+    def factory(**kwargs):
+        opened.append(dict(kwargs))
+        return proj
+
+    monkeypatch.setattr(projection_module, "FalkorProjection", factory)
     monkeypatch.setattr(
         graph_storage, "measure_projection_storage", lambda _proj: _reading(23.0))
 
@@ -910,6 +980,21 @@ def test_a_run_without_execute_WRITES_NOTHING_at_all(monkeypatch, tmp_path):
     # as a measurement of this fixture.
     assert report["nodes_planned"] == 0, report
     assert report["growth_points"] == 0, report
+    # ⛔ THE OPEN ITSELF IS WRITE-FREE: the PAIR, on every construction. Half the
+    # rule looks like it works — `ensure_indexes=False` alone still WRITES, via the
+    # health probe (`test_10017_turn_parity_census.py::
+    # test_write_freedom_needs_the_flag_PAIR_not_ensure_indexes_alone`).
+    assert len(opened) >= 2, opened
+    for kwargs in opened:
+        assert kwargs.get("skip_health_check") is True, (
+            "the projection was opened without `skip_health_check=True`, so its "
+            f"health probe issued a GRAPH.QUERY on a 'read-only' run: {kwargs}")
+        assert kwargs.get("ensure_indexes") is False, (
+            "the projection was opened with schema DDL enabled on a 'read-only' "
+            f"run: {kwargs}")
+    # ⛔ The residual zeros say WHICH zero they are (round 5, P3-E).
+    assert report["stages"]["A_seam_graph_handle"]["non_vacuity"]["cause"] == (
+        "not-run-read-only"), report["stages"]["A_seam_graph_handle"]
 
 
 def test_the_port_default_is_the_LANES_OWN_not_a_hard_coded_number(monkeypatch):
@@ -958,6 +1043,162 @@ def test_the_port_default_is_the_LANES_OWN_not_a_hard_coded_number(monkeypatch):
     assert tool.main(["--graph", "sha13989a", "--org", "o", "--cap-mb", "10",
                       "--port", "16499"]) == 3
     assert seen[-1] == 16499, seen
+
+
+# ── 7. the OPEN is a write too (review round 5, P1-1) ──────────────────────
+#
+# `--execute` gated the tool's OWN statements. It did not gate the CONSTRUCTOR's:
+# `FalkorProjection.__init__` runs `_auto_health_recover()` (a `GRAPH.QUERY` — and
+# on a graph the store does not hold, the first one CREATES it) unless
+# `skip_health_check=True`, then `_ensure_indexes()` (schema DDL) unless
+# `ensure_indexes=False`. Both constructions omitted `ensure_indexes`, and the
+# first omitted `skip_health_check` too, so a run promising "WRITES NOTHING" still
+# issued DDL — through the one route (`--i-mean-it org_acme`) an operator would use
+# to read a PRODUCTION graph.
+
+
+def test_a_read_only_run_opens_the_projection_with_the_flag_PAIR(
+        monkeypatch, tmp_path):
+    """⛔ MEASURED ON THE REAL CONSTRUCTOR, not through a fake that cannot see it.
+
+    The other guard in this file replaces `FalkorProjection` with `_FakeProj`, so
+    the constructor's writes are invisible BY CONSTRUCTION — the fake has no health
+    probe and no DDL, so a test over it passes whatever flags `main` passes. Here a
+    recording factory forwards to the REAL class (on an embedded store, so the
+    flags take effect for real) and snapshots `GRAPH.LIST` immediately after each
+    open: that snapshot is the constructor's whole write surface, and it is the
+    same predicate `tests/test_10017_turn_parity_census.py::
+    test_write_freedom_needs_the_flag_PAIR_not_ensure_indexes_alone` pins —
+    "`ensure_indexes=False` ALONE still WRITES — the pair is the guarantee".
+    """
+    import tortoise.projection as projection_module
+    from tortoise.projection import FalkorProjection as Real
+
+    tool = _tool()
+    # A real embedded store that HOLDS one graph, so "the target was not minted"
+    # is a statement about a store rather than about an empty directory. No
+    # TORTOISE_DB_URI: the test redirect would otherwise send this to the shared
+    # docker lane, where the graph names are the lane's and not this test's.
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    store = str(tmp_path / "open_pair.db")
+    seed = Real(store, graph_name="tortoise")
+    seed.close()
+
+    opened: list[dict] = []
+    opened_projs: list[object] = []
+    graphs_after_open: list[list[str]] = []
+
+    def factory(**kwargs):
+        opened.append(dict(kwargs))
+        # `get` with the REAL defaults on purpose: a regression must redden on the
+        # STORE assertion below (the graph got minted), not on a KeyError from a
+        # kwarg that stopped being passed — the write is the defect.
+        real = Real(store, graph_name=kwargs["graph_name"],
+                    skip_health_check=kwargs.get("skip_health_check", False),
+                    ensure_indexes=kwargs.get("ensure_indexes", True))
+        opened_projs.append(real)
+        # THE MEASUREMENT: the store's graph list the instant this open returned.
+        graphs_after_open.append(sorted(real.db.list_graphs()))
+        return real
+
+    monkeypatch.setattr(projection_module, "FalkorProjection", factory)
+    monkeypatch.setattr(tool, "_reading", lambda _proj: _reading(23.0))
+
+    out = tmp_path / "open_pair.json"
+    code = tool.main(["--graph", "sha13989a", "--org", "o", "--cap-mb", "20",
+                      "--retired-mb", "45", "--points", "4", "--hubs", "0",
+                      "--sources", "0", "--out", str(out)])
+    assert code == 0, "a read-only run is still a run that measures"
+    # ⛔ THE PROOF, ON THE STORE, FIRST — because the WRITE is the defect, not the
+    # kwarg: with either flag at its default the FIRST construction adds the graph
+    # (`sha13989a`) to `GRAPH.LIST`, and this is the assertion that reddens.
+    assert graphs_after_open, "the factory was never called"
+    for graphs in graphs_after_open:
+        assert graphs == ["tortoise"], (
+            "opening the projection MINTED the target graph — the constructor's "
+            f"health probe/DDL wrote to a 'read-only' run: {graphs}")
+    # …and the arguments the pin above rests on, so a future regression names the
+    # flag it dropped instead of only the symptom.
+    assert len(opened) >= 2, opened
+    for kwargs in opened:
+        assert kwargs.get("skip_health_check") is True, kwargs
+        assert kwargs.get("ensure_indexes") is False, kwargs
+    # ⛔ THE PROBE HANDLE IS CLOSED (round 5, P3-C). The first construction only
+    # supplied `db` to the reset and was then REBOUND, so its connection (and its
+    # atexit registration) leaked for the life of the process — every `main` call
+    # in a long-lived harness. `main` closes both handles now.
+    assert all(getattr(p, "_closed", False) for p in opened_projs), (
+        "a projection handle `main` opened was never closed: "
+        f"{[getattr(p, '_closed', None) for p in opened_projs]}")
+
+
+def test_the_signal_stage_keys_a_Source_serve_by_its_CONTRACT_field(tmp_path):
+    """⛔ EVERY ROW WAS EMITTED AS `{"id": key}` (review round 5, P3-B).
+
+    The identity contract keys `Source` on `url` and `Event` on `eventId`
+    (`read_ledger.KEY_FIELDS`, reached through `usage_signal.row_key`), so a served
+    `Source` resolved to `None`, was counted UNRESOLVED and dropped: it left
+    `served_coordinates` short and pushed the same key into `unserved_of_pool` —
+    inflating the exact gap this stage exists to measure, in the direction that
+    flatters the "the sanctioned signal cannot rank this pool" conclusion.
+    """
+    tool = _tool()
+    folded = LedgerFold()
+    folded.rows[(None, "Point", "p1")] = StockRow(
+        label="Point", key="p1", read_count=2)
+    folded.rows[(None, "Source", "https://example.test/s0")] = StockRow(
+        label="Source", key="https://example.test/s0", read_count=3)
+    folded.rows[(None, "Event", "e1")] = StockRow(
+        label="Event", key="e1", read_count=1)
+    folded.rows[(None, "Point", "p2")] = StockRow(
+        label="Point", key="p2", read_count=0)
+
+    out = tool.stage_e_signal(folded, tmpdir=tmp_path)
+    assert out["pool"] == 4, out
+    assert out["served_coordinates"] == 3, (
+        "a served Source/Event was dropped instead of counted — the contract "
+        f"field is not `id`: {out}")
+    assert out["unserved_of_pool"] == 1, out
+    assert out["unresolved_skips"] == 0, (
+        f"rows the signal could not key: {out}")
+
+
+def test_the_non_vacuity_zeros_say_WHY_they_are_zero(monkeypatch):
+    """⛔ `{"checked": 0, "held": 0}` READS THE SAME WHATEVER HAPPENED (P3-E).
+
+    A read-only run publishes exactly the zeros an arm that RAN and held nothing
+    would publish, so "measured, nothing held" and "never ran" were
+    indistinguishable — the same hole round 3 closed for `0 removed`. The zero now
+    carries its cause.
+    """
+    import tortoise.graph_storage as graph_storage
+
+    tool = _tool()
+    monkeypatch.setattr(
+        graph_storage, "measure_projection_storage", lambda _proj: _reading(50.0))
+    proj = _FakeProj()
+    record = tool.FakeRecord("o", "g")
+    record.put("Point", "p000")
+    out = tool.stage_a_seam(proj, record, _fold(["p000"]), org_id="o",
+                            graph_id="g", target_mb=1.0, execute=False,
+                            handle=proj.g)
+    assert out["non_vacuity"]["checked"] == 0, out["non_vacuity"]
+    assert out["non_vacuity"]["held"] == 0, out["non_vacuity"]
+    assert out["non_vacuity"]["cause"] == "not-run-read-only", out["non_vacuity"]
+
+    # …and a DIFFERENT zero carries a DIFFERENT cause, so this field is a
+    # measurement rather than a constant: here the arm ran and the graph held no
+    # ranked candidate at all.
+    class _EmptyGraph:
+        def query(self, *args, **kwargs):
+            return _Rows([])
+
+    empty = type("P", (), {"g": _EmptyGraph()})()
+    other = tool._non_vacuity(empty, record, _fold(["p000"]), org_id="o",
+                              graph_id="g", handle=empty.g,
+                              measure=lambda: _reading(50.0))
+    assert other["cause"] == "no-resident-candidate", other
+    assert other["cause"] != out["non_vacuity"]["cause"], other
 
 
 def test_the_help_and_refusal_text_promise_only_what_the_CODE_does(capsys):
