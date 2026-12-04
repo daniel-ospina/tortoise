@@ -600,10 +600,8 @@ def _binds_the_resolver_without_an_import(tree: ast.AST, name: str) -> bool:
                        else [node.target])
             if any(_target_binds(target, name) for target in targets):
                 return True
-        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
-            if _target_binds(node.target, name):
-                return True
-        elif isinstance(node, ast.NamedExpr):
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension,
+                               ast.NamedExpr)):
             if _target_binds(node.target, name):
                 return True
         elif isinstance(node, ast.ExceptHandler):
@@ -683,40 +681,40 @@ def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
         return False
 
     for node in mentions:
-        if node is store or node is use_node:
+        if node is store:
             continue
         parent = parents.get(node)
-        # ⛔ ANY attribute access is a refusal, not just one whose Attribute is
-        # a Call's `func`: `p = socket_kwargs.pop` then `p('socket_timeout')`
-        # extracts a bound mutator, and the narrower check could not see it
-        # because the Name's parent is the Attribute and the Attribute's parent
-        # is the ASSIGN, not a Call.
-        if isinstance(parent, ast.Attribute):
-            return False
-        # a DEFAULT ARGUMENT binds the dict into another scope: `def g(d=socket_kwargs)`
-        ancestor = parent
-        while ancestor is not None:
-            if isinstance(ancestor, ast.arguments):
-                return False
-            ancestor = parents.get(ancestor)
-        # ``socket_kwargs["socket_timeout"] = None`` / ``del socket_kwargs[...]``
-        if isinstance(parent, ast.Subscript) and parent.value is node:
-            return False
-        # an ALIAS: ``d = socket_kwargs``
-        if isinstance(parent, (ast.Assign, ast.AnnAssign, ast.AugAssign,
-                               ast.Return, ast.Tuple, ast.List)):
-            return False
-        # handed to a call: only the key consumer may receive it
+        # ⛔ THE LOOP IS AN ALLOW-LIST, AND THE DEFAULT IS REFUSAL. Four cycles in
+        # a row a DENY-list of parent node types was measured wrong: each cut
+        # enumerated the shapes someone had already thought of (alias, subscript,
+        # attribute-call, default argument) and the next walked past it — a dict
+        # literal (`holder = {"d": name}` then `holder["d"].pop(...)`), a
+        # conditional, `name or {}`, a walrus, four comprehension forms. The set of
+        # expression nodes that can carry a reference cannot be enumerated safely,
+        # so only these THREE shapes are permitted:
+        #   (1) `**name` — the callee receives a COPY, so it cannot mutate ours,
+        #       and one read may legitimately build SEVERAL clients (refusing that
+        #       would push a caller back to a second resolution — the #2969
+        #       straddle this predicate exists to prevent);
+        #   (2) a positional argument to the ONE read-only key consumer;
+        #   (3) a keyword argument to it.
+        # Anything else — whatever its parent happens to be — is refused, so a
+        # shape nobody anticipated fails closed by construction.
         if isinstance(parent, ast.keyword) and parent.value is node:
-            grand = parents.get(parent)
-            if not (isinstance(grand, ast.Call)
-                    and isinstance(grand.func, ast.Name)
-                    and grand.func.id in _READ_ONLY_BOUNDS_CONSUMERS):
-                return False
-        elif isinstance(parent, ast.Call) and node in parent.args:
-            if not (isinstance(parent.func, ast.Name)
+            call = parents.get(parent)
+            if isinstance(call, ast.Call):
+                if parent.arg is None:
+                    continue                      # (1) a `**` spread
+                if (isinstance(call.func, ast.Name)
+                        and call.func.id in _READ_ONLY_BOUNDS_CONSUMERS):
+                    continue                      # (3) a keyword to the consumer
+            return False
+        if isinstance(parent, ast.Call) and node in parent.args:
+            if (isinstance(parent.func, ast.Name)
                     and parent.func.id in _READ_ONLY_BOUNDS_CONSUMERS):
-                return False
+                continue                          # (2) a positional to it
+            return False
+        return False
     return True
 
 
@@ -1025,9 +1023,44 @@ def test_the_guard_itself_reads_the_shapes_it_claims_to():
     assert _bound_in(
         "def f():\n"
         "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n"
+        "    guarded_client(F, host='h2', port=2, **socket_kwargs)\n"), \
+        ("ONE read may feed SEVERAL constructions — refusing this would push a "
+         "caller back to a second resolver call, the #2969 straddle the whole "
+         "predicate exists to prevent")
+
+    # ⛔ THE ALLOW-LIST IS STRICTER THAN REALITY, NEVER LOOSER. A bare truthiness
+    # read is not one of the three permitted shapes, so it is REFUSED: that is
+    # the price of a default that refuses the shapes nobody anticipated, and it
+    # is the right side to err on.
+    assert not _bound_in(
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
         "    if socket_kwargs:\n"
         "        guarded_client(F, host='h', **socket_kwargs)\n"), \
-        "a single resolved local still passes when the call is nested in a branch"
+        "a bare truthiness read is outside the allow-list and must be refused"
+
+    # ⛔ THE EXPRESSION SHAPES A REVIEW MEASURED THROUGH THE DENY-LIST. Each
+    # carried a reference no enumerated parent type covered, so each was
+    # ACCEPTED and the constructor received no bound at all.
+    for src in (
+        "    holder = {'d': socket_kwargs}\n"
+        "    holder['d'].pop('socket_timeout', None)\n",
+        "    x = socket_kwargs if flag else {}\n    x['socket_timeout'] = None\n",
+        "    x = socket_kwargs or {}\n    x['socket_timeout'] = None\n",
+        "    (x := socket_kwargs)\n    x['socket_timeout'] = None\n",
+        "    ds = [socket_kwargs for _ in range(1)]\n"
+        "    ds[0]['socket_timeout'] = None\n",
+        "    g = (socket_kwargs for _ in range(1))\n",
+        "    s = {socket_kwargs for _ in range(1)}\n",
+        "    d = {i: socket_kwargs for i in range(1)}\n",
+    ):
+        assert not _bound_in(
+            "def f():\n"
+            "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+            f"{src}"
+            "    guarded_client(F, host='h', **socket_kwargs)\n"), \
+            f"this shape carries an unproven reference and must be refused:\n{src}"
 
     # ⛔ AND THE MUTATION CLASS A SECOND REVIEWER MEASURED, every one of which
     # handed the construction site a dict with NO bound while the first cut of
