@@ -3145,21 +3145,26 @@ class _EdgeHandlers:
             # part is writable here, so the refusal stays (Rule 2 permits it) and
             # says both.
             #
-            # ⛔ The route must be one that can actually record the verb. Sending
-            # a caller back to `link_entities` is CIRCULAR for a domain verb: this
-            # method is the arm `link_entities` dispatches to for anything that is
-            # not an epistemic meaning, so the caller would land here again. The
-            # two doors that record an arbitrary Layer-3 label are named instead.
+            # ⛔ The route must be one that can actually record the verb, AND one
+            # the caller can reach. The two doors this message used to name —
+            # `create_operator(op_type=..., label=<verb>)` and
+            # `create_direct_edge(...)` — were RETIRED from the approved SDK
+            # surface by `#12901`, so the third part named actions the caller
+            # could not perform: `docs/ax/ax-principles.md` §1 Rule 2's admission
+            # test, failed on the one refusal this door exists to make. Since
+            # `#15144`, `link_entities` itself writes a pack-declared DOMAIN verb
+            # (it routes it through the declaration's mechanism BEFORE reaching
+            # this writer), so naming it is performable — and no longer circular,
+            # because the pack arm intercepts the call one level up.
             raise ValueError(
                 f"Unknown predicate: {predicate}"
                 f". This writer mints the STRUCTURAL edges ONTOLOGY §3.2/§3.3 "
                 f"declare and nothing else: {', '.join(sorted(valid_predicates))}"
                 f". For a DOMAIN verb the packs declare (blocks, "
-                f"contains, fixes, addresses …) use "
-                f"create_operator(op_type=..., label=<verb>) or "
-                f"create_direct_edge(op_type, from_id, to_id, label=<verb>) "
-                f"— those record the verb as the Layer-3 label, which is where a "
-                f"pack's ontology.relations[].predicate lives (#7852)."
+                f"contains, fixes, addresses …) pass it as `relation` to "
+                f"link_entities (SDK) / tortoise_link_entities (MCP): a verb a "
+                f"pack declares is written there through its declared mechanism, "
+                f"with the verb as the Layer-3 label (#7852, #15144)."
             )
         # Resolve endpoints via index-backed labeled lookups (issue #327).
         # Source OR-set: id | eventId | url ; target OR-set: id | eventId —

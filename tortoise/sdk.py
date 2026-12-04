@@ -23243,8 +23243,18 @@ class TortoiseSDK:
                     "'refutes', 'mutuallySupportive', 'mutuallyExclusive'), "
                     "which builds it."
                     if "operator" in dropped else
-                    f" Call `TortoiseSDK.{door}` directly if you need that "
-                    f"parameter."
+                    # ⛔ NEVER name `TortoiseSDK.create_operator` /
+                    # `create_direct_edge` here: both are RETIRED from the
+                    # approved surface (#12901), so "call the writer directly"
+                    # is an action the caller cannot perform (AX Rule 2's
+                    # admission test — #15144). The performable repair is to
+                    # pick the arm that DOES record the parameter.
+                    " Those parameters ride the IMPL/NAND arm and the "
+                    "epistemic-meaning arm ('supports', 'refutes', "
+                    "'mutuallySupportive', 'mutuallyExclusive'). Resubmit with "
+                    "relation='IMPL' (or 'NAND') and `label=<the verb>`, which "
+                    "records direction/confidence/weight/batch_id, or drop the "
+                    f"{', '.join(dropped)}."
                 )
                 raise ValueError(
                     f"link_entities: the {rel!r} arm writes through `{door}`, which "
@@ -55254,6 +55264,22 @@ class TortoiseSDK:
                 raise NameAlreadyHeld(label, new_name, others, id_val)
         return renamed
 
+    def _declared_kinds_for_layer(self, layer: str) -> set[str]:
+        """Every kind the installed packs (and core) declare on ``layer``'s axis.
+
+        Used only to make a refusal's THIRD PART writable (#15144, AX Rule 2):
+        "pass eventKind=<one of: …>" is a correction a caller can act on, while
+        "requires eventKind" leaves it to guess the vocabulary. Never raises —
+        an unreadable registry yields an empty set and the message falls back to
+        naming the axis.
+        """
+        try:
+            from tortoise.domain_loader import known_kinds
+
+            return set(known_kinds(layer))
+        except Exception:  # noqa: BLE001, RUF100 — a refusal must never fail on this
+            return set()
+
     def _entity_identity_for(self, label: str, name: str, *,
                              explicit_id: str | None = None) -> str:
         """The id a create must write: the live holder's, or a freshly MINTED one.
@@ -58635,8 +58661,16 @@ class TortoiseSDK:
                     "payload and would drop the record's about* links (#8398)")
             eventKind = props.pop("eventKind", None)
             if not eventKind:
+                # AX Rule 2 (#15144): the bare sentence said what failed and
+                # nothing about what to do. The corrective third part names the
+                # argument, the declared vocabulary, and where to read it.
+                _event_kinds = sorted(_declared_kinds_for_layer("event"))
                 raise ValueError(
-                    "create_entity(type='event') requires eventKind")
+                    "create_entity(type='event') requires eventKind — an Event "
+                    "is the one epistemic label whose kind is not optional "
+                    f"(ONTOLOGY §1). Resubmit with eventKind=<one of: "
+                    f"{', '.join(_event_kinds) or 'the installed packs\' event kinds'}>."
+                )
             # #11825: the CREATE door is the other half of the same hole. A
             # terminal status supplied HERE lands on the new node directly (the
             # fold's extras lane is an open prop passer-by design, #2788), and
@@ -58812,8 +58846,14 @@ class TortoiseSDK:
         elif t == "document":
             documentKind = props.pop("documentKind", None)
             if not documentKind:
+                _doc_kinds = sorted(_declared_kinds_for_layer("document"))
                 raise ValueError(
-                    "create_entity(type='document') requires documentKind")
+                    "create_entity(type='document') requires documentKind — a "
+                    "document is a :Source and its kind is what the read "
+                    f"families filter on (D10). Resubmit with "
+                    f"documentKind=<one of: "
+                    f"{', '.join(_doc_kinds) or 'the installed packs\' document kinds'}>."
+                )
             did = self._ulid()
             node = self._create_entity("Document", did, {
                 "title": name, "documentKind": documentKind, **props},
