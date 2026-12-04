@@ -1299,6 +1299,21 @@ def org_graph_name(source, org_id: str) -> str:
     return _assert_dumpable_namespace(f"org_{org_id}", org_id=org_id, graph_id=None)
 
 
+class GraphLocatorRefused(RuntimeError):
+    """The control plane named a graph this tenant cannot open (#15138).
+
+    A SUBCLASS of ``RuntimeError`` on purpose: every existing handler of the
+    sweep's locator failures catches ``RuntimeError`` (the guard's contract is
+    fail-closed, never a guess), so raising this changes nothing for them — while
+    a REQUEST door can now tell this class apart from ``org_graph_name``'s other
+    ``RuntimeError``s (a failed lookup, a vanished row) and answer 409 for the row
+    defect instead of an unclassified 500. Measured reason it exists: the
+    guard's refusal at `hosted_api.import_org`'s call site escaped the handler's
+    ``try`` (whose only arm there is a ``finally``) as a plain 500 on a live import
+    endpoint — fail-closed in DIRECTION, unclassified in SHAPE.
+    """
+
+
 def _assert_dumpable_namespace(name: str, *, org_id: str,
                               graph_id: str | None = None) -> str:
     """Refuse to dump/meter a graph name that is not this tenant's locator (#15138).
@@ -1323,7 +1338,7 @@ def _assert_dumpable_namespace(name: str, *, org_id: str,
             name, org_id=org_id, graph_id=graph_id,
             where=f"backup_sweep({org_id})")
     except GraphIdentityError as exc:
-        raise RuntimeError(str(exc)) from exc
+        raise GraphLocatorRefused(str(exc)) from exc
 
 
 def enumerate_org_graphs(source, org_id: str) -> list[dict[str, Any]]:

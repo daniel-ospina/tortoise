@@ -38931,8 +38931,25 @@ async def import_org(org_id: str, request: Request,
             else:
                 registry_sdk = _registry_sdk()
                 cp_source = registry_sdk._get_registry()
-            from tortoise.backup_sweep import org_graph_name
-            graph_name = org_graph_name(cp_source, org_id)
+            from tortoise.backup_sweep import GraphLocatorRefused, org_graph_name
+            try:
+                graph_name = org_graph_name(cp_source, org_id)
+            except GraphLocatorRefused as e:
+                # #15138: the sweep's locator guard refuses a control-plane value
+                # that is not this tenant's graph NAME (a graph id, or a namespace
+                # embedding another graph's id). Fail CLOSED either way — and answer
+                # 409 rather than let it escape the outer `try` (whose only arm here
+                # is a `finally`) as an unclassified 500: the defect is a row a human
+                # must repair, and NOTHING has been restored, swapped or quarantined
+                # at this point (the refusal precedes the temp graph).
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Import cannot resolve this team's graph name: the "
+                        f"control-plane row is not a valid graph locator ({e}). "
+                        "Repair public.organizations.graph_name (and the "
+                        "graphs.namespace it mirrors); nothing was imported."),
+                ) from e
             # Import-mode graph_name override (logged — the migration is
             # legitimate BECAUSE the payload's selfhost graph name is not
             # matched; cross-org isolation is enforced by owner auth).
