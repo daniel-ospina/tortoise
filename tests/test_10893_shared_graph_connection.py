@@ -307,6 +307,41 @@ def test_a_different_socket_bound_never_shares_a_connection(monkeypatch, fake_cl
     assert short is not long
 
 
+def test_the_read_only_consumer_leaves_the_bounds_it_is_handed_untouched():
+    """#10893 — the key consumer must not STRIP the dict the client then spreads.
+
+    ⛔ THIS IS THE ONE THING A STATIC SCAN CANNOT PROVE, so it is measured rather
+    than asserted by shape. `shared_server_client` hands the SAME dict to
+    `_shared_server_client_key(...)` and then spreads it into the constructor, so
+    a consumer that popped `socket_timeout` instead of copying would leave the
+    client unbounded — a `recv()` that parks forever on a stalled server
+    (#3065) — while every structural guard stayed green. Review cycle 9 measured
+    exactly that on a mutated copy of the real module.
+
+    The bound is therefore graded BEHAVIOURALLY on the REAL function: the
+    argument must come back carrying every key it went in with.
+    """
+    from tortoise.projection import (
+        _DB_SOCKET_TIMEOUT_DEFAULT,
+        _bounded_server_socket_kwargs,
+        _shared_server_client_key,
+    )
+
+    bounds = _bounded_server_socket_kwargs()
+    before = dict(bounds)
+    assert bounds.get("socket_timeout") == _DB_SOCKET_TIMEOUT_DEFAULT, (
+        "precondition: the resolver produces a bounded read, else this arm proves nothing")
+
+    _shared_server_client_key("h", 6379, None, None, False, bounds)
+
+    assert bounds == before, (
+        "`_shared_server_client_key` MUTATED the dict it was handed — the client is "
+        "constructed from the same dict, so anything popped here is a bound the "
+        "connection does not carry (#3065: an unbounded recv() parks forever)")
+    assert "socket_timeout" in bounds, (
+        "the read bound specifically must survive the key computation")
+
+
 def test_the_key_and_the_client_come_from_ONE_bounds_read(monkeypatch, fake_clients):
     """⛔ ONE RESOLUTION, or the cache key describes a client nobody got.
 

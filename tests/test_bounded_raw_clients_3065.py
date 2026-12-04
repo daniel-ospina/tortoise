@@ -641,6 +641,49 @@ def _nested_mutation_exists(scope: ast.AST, name: str) -> bool:
     return False
 
 
+def _is_the_single_def(tree: ast.AST, name: str) -> bool:
+    """Is ``name`` bound in ``tree`` by EXACTLY ONE `def`, and nothing else?
+
+    The home module is exempt from the shadow checks because the resolver's own
+    `def` lives there. That exemption must not extend to a SECOND binding of the
+    same name — a duplicate `def`, a lambda, an import alias or a pattern capture
+    would all shadow it inside the one file the exemption covers.
+    """
+    defs = [node for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == name]
+    if len(defs) != 1:
+        return False
+    if _binds_through_an_import(tree, name) or _binds_through_a_pattern(tree, name):
+        return False
+    for node in ast.walk(tree):
+        # an ASSIGNMENT alias (`x = lambda: {}`, `x = partial(...)`) binds the name to
+        # something that is not the `def` the exemption is for
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            targets = (node.targets if isinstance(node, ast.Assign) else [node.target])
+            if any(_target_binds(target, name) for target in targets):
+                return False
+        # a PARAMETER of that name (a nested `def` or a lambda) is another binding
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            args = node.args
+            params = [*args.posonlyargs, *args.args, *args.kwonlyargs]
+            if any(param.arg == name for param in params):
+                return False
+            if (args.vararg is not None and args.vararg.arg == name) or \
+                    (args.kwarg is not None and args.kwarg.arg == name):
+                return False
+        elif (isinstance(node, ast.ClassDef) and node.name == name) or (isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension,
+                              ast.NamedExpr)) and _target_binds(node.target, name)):
+            return False
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            if any(_target_binds(item.optional_vars, name)
+                   for item in node.items if item.optional_vars is not None):
+                return False
+        elif isinstance(node, ast.ExceptHandler) and node.name == name:
+            return False
+    return True
+
+
 def _binds_through_a_pattern(tree: ast.AST, name: str) -> bool:
     """Does a `match` pattern in ``tree`` bind ``name``?
 
@@ -1140,16 +1183,31 @@ def _carries_a_read_bound(node: ast.Call, scope: ast.AST | None = None,
     # exemption keyed on a name is not a guarantee, so any module that defines,
     # assigns or imports a consumer name from somewhere other than the resolver's
     # home refuses outright.
-    shadowed = (not resolver_home and module is not None
-                and _binds_without_an_import(module, _BOUNDED_RESOLVER))
-    #: A consumer whose NAME is shadowed is not trusted as the read-only consumer
-    #: (review cycle 4, MEASURED — see ``_binds_without_an_import``), so the
-    #: permitted set empties and a mention of the name at that call refuses.
-    consumers: frozenset[str] | set[str] = _READ_ONLY_BOUNDS_CONSUMERS
-    if (not resolver_home and module is not None
-            and any(_binds_without_an_import(module, consumer)
-                    for consumer in _READ_ONLY_BOUNDS_CONSUMERS)):
-        consumers = frozenset()
+    # ⛔ `resolver_home` EXEMPTS ONE `def`, NOT A WHOLE 24k-LINE MODULE (review
+    # cycle 9, MEASURED). Skipping BOTH checks whenever the file is the resolver's
+    # home meant the shadow checks ran in no module at all for that file — and the
+    # file is exactly where such a name can be redefined. So the exemption is
+    # NARROWED: in the home module each trusted name must have EXACTLY ONE binding
+    # and that binding must be its own `def`; anything else (a duplicate `def`, a
+    # lambda, an import alias) empties the consumer set / sets `shadowed`.
+    if resolver_home and module is not None:
+        shadowed = not _is_the_single_def(module, _BOUNDED_RESOLVER)
+        consumers: frozenset[str] | set[str] = (
+            _READ_ONLY_BOUNDS_CONSUMERS
+            if all(_is_the_single_def(module, consumer)
+                   for consumer in _READ_ONLY_BOUNDS_CONSUMERS)
+            else frozenset())
+    else:
+        shadowed = (module is not None
+                    and _binds_without_an_import(module, _BOUNDED_RESOLVER))
+        #: A consumer whose NAME is shadowed is not trusted as the read-only consumer
+        #: (review cycle 4, MEASURED — see ``_binds_without_an_import``), so the
+        #: permitted set empties and a mention of the name at that call refuses.
+        consumers = _READ_ONLY_BOUNDS_CONSUMERS
+        if (module is not None
+                and any(_binds_without_an_import(module, consumer)
+                        for consumer in _READ_ONLY_BOUNDS_CONSUMERS)):
+            consumers = frozenset()
     # ⛔ EVERY keyword is graded, and a REFUSAL ANYWHERE WINS over an earlier
     # pass (#10893 review cycle 5, MEASURED). Returning on the first match let
     # `guarded_client(F, host=h, **socket_kwargs, socket_timeout=None)` and
@@ -1540,6 +1598,61 @@ def test_the_guard_itself_reads_the_shapes_it_claims_to():
         _home_tree, True), \
         ("the resolver's OWN module still passes — there the `def` IS the resolver, which "
          "is why the scan excludes that path rather than the shape")
+
+    # ⛔ AND THE HOME-MODULE EXEMPTION IS NARROWED TO ONE `def` (review cycle 9,
+    # MEASURED): `resolver_home` skipped BOTH shadow checks for the whole file, so a
+    # SECOND binding of a trusted name inside that file was trusted unconditionally —
+    # and that file is exactly where the consumer's only definition lives. A second
+    # `def`, a lambda alias or an import alias must revoke the exemption.
+    for _dup, _why in (
+        ("def _bounded_server_socket_kwargs():\n"
+         "    return {}\n",
+         "a SECOND `def` of the resolver"),
+        ("_bounded_server_socket_kwargs = lambda: {}\n",
+         "a lambda alias of the resolver"),
+        ("from elsewhere import x as _bounded_server_socket_kwargs\n",
+         "an import alias of the resolver"),
+    ):
+        _dup_tree = ast.parse(
+            "def _bounded_server_socket_kwargs():\n"
+            "    return {'socket_timeout': 10.0}\n"
+            f"{_dup}"
+            "def f():\n"
+            "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+            "    guarded_client(F, host='h', **socket_kwargs)\n")
+        _dup_call = _spread_of(_dup_tree)
+        _dup_parents: dict[ast.AST, ast.AST] = {}
+        for _p in ast.walk(_dup_tree):
+            for _c in ast.iter_child_nodes(_p):
+                _dup_parents[_c] = _p
+        assert not _carries_a_read_bound(
+            _dup_call, _enclosing_function(_dup_call, _dup_parents),
+            _dup_tree, True), \
+            (f"{_why} inside the resolver's OWN module must revoke the exemption — "
+             "`resolver_home` exempts one `def`, not a whole module")
+    # …and a same-named mutating CONSUMER in the home module empties the permitted set,
+    # so the key call's mention is refused rather than trusted by name.
+    _consumer_tree = ast.parse(
+        "def _bounded_server_socket_kwargs():\n"
+        "    return {'socket_timeout': 10.0}\n"
+        "def _shared_server_client_key(h, p, u, pw, s, bounds):\n"
+        "    bounds.pop('socket_timeout', None)\n"
+        "    return (h, p, s)\n"
+        "def _shared_server_client_key(h, p, u, pw, s, bounds):\n"
+        "    return (h, p, s)\n"
+        "def f():\n"
+        "    socket_kwargs = _bounded_server_socket_kwargs()\n"
+        "    k = _shared_server_client_key('h', 1, None, None, False, socket_kwargs)\n"
+        "    guarded_client(F, host='h', **socket_kwargs)\n")
+    _c_call = _spread_of(_consumer_tree)
+    _c_parents: dict[ast.AST, ast.AST] = {}
+    for _p in ast.walk(_consumer_tree):
+        for _c in ast.iter_child_nodes(_p):
+            _c_parents[_c] = _p
+    assert not _carries_a_read_bound(
+        _c_call, _enclosing_function(_c_call, _c_parents), _consumer_tree, True), \
+        ("a DUPLICATE consumer definition in the home module must empty the permitted "
+         "set — the exemption is per-`def`, not per-file")
 
     # ⛔ AND AN IMPORT IS NOT AUTOMATICALLY THE LEGITIMATE BINDING (review cycle 5,
     # MEASURED). "any import is fine" accepted
