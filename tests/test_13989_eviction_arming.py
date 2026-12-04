@@ -1385,8 +1385,7 @@ def test_the_main_pass_figure_is_None_when_the_executor_report_HAS_NO_REMOVED_FI
 
     P3 and not higher: in production `report` is always `MakeRoomReport`, whose
     `removed: int = 0` always exists (`tortoise/projection_eviction.py:366`), so
-    this path is reachable only through a substituted report — the same
-    fake-report leverage every arm in this file uses.
+    this path is reachable only through a substituted report.
 
     ⛔ ITS SIBLING `evicted_by_this_run` IS THE SAME QUESTION, AND THE ANSWER
     DIFFERS. That field coalesces an absent reading to 0 —
