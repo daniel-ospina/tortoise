@@ -116,8 +116,8 @@ ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / "docs" / "architecture" / "SUBSTRATE-REBUILD-MAP.md"
 INDEX = ROOT / "docs" / "00_index.md"
 
-#: The bound on the ONE git probe that can reach the NETWORK (§5) —
-#: `git cat-file -e`, asked first. Measured: 7 ms for a locally-present object,
+#: The bound on the ONE git probe that can reach the NETWORK FOR THE OBJECT IT
+#: ASKS ABOUT (§5) — `git cat-file -e`, asked first. Measured: 7 ms for a locally-present object,
 #: 24 s for an absent one on a partial clone (git attempts a lazy fetch). The
 #: bound exists so a typo'd sha cannot hang a CI gate, and it is a bound on a
 #: probe that CAN answer slowly, which is what makes it meaningful.
@@ -133,7 +133,9 @@ ANCESTRY_TIMEOUT_S = 10
 #: the REQUIRED `docs` job reported "cannot be verified here" about a claim that
 #: was TRUE — PR #15204, run 47317375426 on 2026-12-04, where the same job's
 #: sibling `python3 tools/...` steps took 20 s and 34 s for work that takes ~2 s.
-#: Presence is the fact that decides whether git can reach the network; slowness
+#: Presence is the fact that decides whether git can fetch THE OBJECT it asks
+#: about — it does not decide whether every fetch is POSSIBLE, because the walk
+#: can still fetch for PARENTS this store does not carry. Slowness
 #: alone is NOT absence, and scoring it as `UNVERIFIED` fails a correct document
 #: closed on the one gate that is supposed to prove it.
 #:
@@ -653,8 +655,9 @@ def check_measured_at_commit(doc: str) -> tuple[list[str], list[str]]:
     present object's local walk exceeded 10 s and the REQUIRED `docs` job reported
     "cannot be verified here" about a TRUE claim (PR #15204, run 47317375426 —
     where the same job's `python3 tools/...` siblings took 20 s and 34 s for work
-    that takes ~2 s). Presence decides whether a network fetch is possible;
-    slowness alone never does.
+    that takes ~2 s). Presence decides whether git can fetch THE OBJECT it asks
+    about; slowness alone never does — and it is not the only thing that can make
+    git fetch, which is why the walk below carries a bound of its own.
 
     ⛔ **Each probe carries the bound its own failure mode needs.**
     `git merge-base --is-ancestor` is ~7 ms for an object that is present

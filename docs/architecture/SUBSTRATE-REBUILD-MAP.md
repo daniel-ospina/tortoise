@@ -519,7 +519,8 @@ SLOWNESS as ABSENCE, and on run 47317375426 the REQUIRED `docs` job reported
 `cannot be verified here` about a claim that was **true** because a loaded runner
 took more than 10 s for a 0.35 s local walk (the same job's sibling `python3
 tools/...` steps took 20 s and 34 s for work that takes ~2 s). Presence is what
-decides whether git can fetch; slowness alone never is.
+decides whether git can fetch THAT OBJECT; it does not decide whether every fetch
+is possible, and slowness alone never is evidence of absence.
 
 A probe that hits either bound is reported as `UNVERIFIED`, exit `2`, with the
 cause NAMED — "git is trying to fetch an object it does not have" for the
