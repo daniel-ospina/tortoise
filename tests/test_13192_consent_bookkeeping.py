@@ -1524,7 +1524,6 @@ def _comment_scan(
             # directory` + `HIT`, and `bash -c 'arr=(a b)# ; echo HIT'` -> `HIT`. Three
             # red-arm mutants of that shape each gave `outside == []` GREEN, the RC=1 stub
             # receiving `resolve --title t --why REDARM`, and the whole suite `177 passed`.
-            _prev = ln[i - 1] if i else ""
             # ⛔ `=` IS THE TEST — NOT `=` AFTER A NAME (#15067 review round 43, P0/A —
             # MEASURED, end-to-end). Requiring a name character before the `=` (or `]`/`}`)
             # missed the APPEND compound assignment, whose `=` is preceded by `+`:
