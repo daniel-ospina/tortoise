@@ -206,13 +206,13 @@ before an arm can be justified.
   `null`/absent in this run, so nothing measured is missing; regenerating the file
   needs a fresh lane container and would rewrite every figure in it, which is not
   this fix's call to make.
-  **⛔ TWELVE MORE EMITTED FIELDS ARE ABSENT FROM THE ARTIFACT, and all twelve
-  are listed below** (review round 5, P3-F; the count was corrected and the two
-  `non_vacuity` fields below were added in review round 6 — it used to say "five"
-  over a list of six, which is worse than no count) so a reader who runs the
-  command above and diffs against `measurement.json` knows exactly what will
-  differ. Every one is a field the recorded run PREDATES, not a figure this run
-  lost, and each bullet names the fields it contributes:
+  **⛔ FOURTEEN MORE EMITTED FIELDS ARE ABSENT FROM THE ARTIFACT, and all fourteen
+  are listed below** (review round 5, P3-F; the count was corrected in round 6 —
+  it used to say "five" over a list of six — and re-counted in round 7, which
+  found `unmeasured` was missing from the list) so a reader who runs the command
+  above and diffs against `measurement.json` knows exactly what will differ.
+  Every one is a field the recorded run PREDATES, not a figure this run lost, and
+  each bullet names the fields it contributes:
   - **`non_vacuity` on the graph-handle arm — six fields:** `cause` and `errors`
     (the arm now names WHY it removed nothing — `record-held` / `unresolvable` /
     `not-run-read-only` — instead of a bare `0 node(s) removed`), `held` (now the
@@ -229,9 +229,14 @@ before an arm can be justified.
   - **top level — two fields:** `nodes_planned` (0 without `--execute`) and
     `graph_reset` (whether the run STARTED from an empty graph — `true` on a fresh
     run even when the named graph did not exist, since there was nothing to
-    delete; `false` only when the delete was refused on a graph that exists, where
-    the previous run's nodes survive), which separate what the fixture was ASKED
-    to create from what the graph holds;
+    delete), which separate what the fixture was ASKED to create from what the
+    graph holds. ⛔ `graph_reset` does NOT distinguish a read-only run from a
+    failed reset: it is `false` whenever `--execute` was absent **as well as**
+    when a delete was refused on a graph that exists — read it beside `execute`,
+    never on its own;
+  - **both seam arms — one field each:** `unmeasured` (always emitted, `null` or
+    the map naming WHICH reading failed — `before` / `after` — so `freed_mb:
+    null` is a diagnosis rather than a hole);
   - **`E_usage_signal` — one field:** `unresolved_skips` (rows the sanctioned
     signal could not key).
 * **The read-only promise covers the OPENER too** (review round 5).
