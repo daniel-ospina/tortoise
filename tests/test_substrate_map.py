@@ -2173,6 +2173,15 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     working: the census landed, this check reddened, and §5 was re-measured instead
     of the number being quietly widened or the guard loosened.
 
+    ⛔ AND THE TWO `sdk.py` ADDRESSES MOVED AGAIN AT `#15158` (`8b19a3887b`), whose `sdk.py` `+88/−8`
+    fold (hunks at `:31909` / `:31923` / `:31964`) sits above both of them. Re-derived BY CONTENT at
+    that head — each fragment grepped in `tortoise/sdk.py` and the pin re-anchored on the line that
+    carries it, never by adding a constant: `:38315`→`:38395`, `:38357`→`:38437`, and the document's
+    copy re-cut in the same commit, because this docstring is §5's hand-maintained second copy and the
+    two must state the same addresses. The `live.py` pair is UNMOVED by that fold (`:1390` / `:1400`),
+    re-measured rather than assumed — a `+80` that reached them would have been an artefact of assuming
+    every cite moved.
+
     ⛔ THE MOVE LIST IS A SECOND COPY OF §5's NARRATIVE. The three figure pins read
     the four FIGURES, and the address pin below reads the four addresses above — but
     nothing reads this narrative (measured before that pin existed: this docstring
@@ -2373,25 +2382,32 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
 #: The four `:Document` lines §5's move list names, as
 #: `(file, line, fragment, statement)`.
 #:
+#: ⛔ RE-DERIVED AT `#15158` (`8b19a3887b`): that fold's `sdk.py` insert (+88/−8, hunks at `:31909` /
+#: `:31923` / `:31964`) is above the two `sdk.py` addresses here and below none of them, so BOTH moved
+#: +80 (`38315`→`38395`, `38357`→`38437`) while the `live.py` pair did not — that fold DOES edit
+#: `tortoise/live.py` (`7`/`7`), but its hunks are at `:1451` / `:1495`, BELOW both cited lines, so
+#: only the pair is unmoved; do not read "the pair is unmoved" as "the file was untouched").
+#: Re-anchored by grepping each fragment, not by applying the constant — the uniform +80 is
+#: the check, and the `:38395`/`:38437` pair is separated by ORDER (the fragment ` ``:Document`` node).`
+#: occurs twice, `record_decision` first) because no per-row fragment can tell those two apart.
+#:
 #: The move-list docstring above is §5's hand-maintained SECOND COPY — its own words —
 #: and, unlike the document's copy, no row graded it. That is how it shipped citing
 #: `sdk.py:38311`/`:38353` (both `Args:` lines, four lines above the `:Document` ones)
 #: and `live.py:1371,1381` (nineteen lines above), while `test_12184_shifted_cites`
-#: was green over the document's correct `:38315`/`:38357`/`:1390`/`:1400`. Pinned BY
+#: was green over the document's then-correct `:38315`/`:38357`/`:1390`/`:1400` (`sdk.py` moved
+#: +80 under the first two at `#15158` — see the block above). Pinned BY
 #: CONTENT, the way that table grades the document's copy: the number is a claim about
 #: a line, so what is checked is the line.
 #:
 #: `statement` is the phrase the docstring must carry for that ADDRESS, and it is a
 #: separate column because a bare `f":{line}"` check cannot tell two mentions apart:
-#: `:38315` and `:38357` each occur TWICE in that paragraph (the move-list sentence and
-#: the "re-measured" recap), so reverting the move-list mention to `:38311` while
-#: leaving the recap intact kept the first version of this pin GREEN. The statement
+#: `:38395` and `:38437` each occur THREE times in that paragraph (the move-list sentence,
+#: the "re-measured" recap, and the `#15158` re-derivation chain), so reverting the
+#: move-list mention to `:38311` while leaving the recap intact kept the first version of
+#: this pin GREEN. The statement
 #: names the mention that belongs to the move, by its owner where the address is
 #: abbreviated.
-#: ⛔ AND BOTH COPIES ROTATED +80 AT `#15158` (`8b19a388`: `_summarize_structure`'s split,
-#: 88+/8- in `tortoise/sdk.py`, entirely ABOVE these two addresses). Re-derived BY CONTENT
-#: (grep the fragment, anchor on the line that carries it): `38315`→`38395`, `38357`→`38437`.
-#: The document's copy moved in the same commit, as the paragraph above requires.
 _MOVE_LIST_DOCUMENT_CITES: tuple[tuple[str, int, str, str], ...] = (
     ("tortoise/sdk.py", 38395, "``:Document`` node).", "`tortoise/sdk.py:38395`"),
     ("tortoise/sdk.py", 38437, "``:Document`` node).", "`_file_human_approval`'s `:38437`"),
