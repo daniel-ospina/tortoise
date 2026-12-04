@@ -101,9 +101,9 @@ version: 1
 # measured reading, exactly as the paragraph below describes) — so this tree holds `main`'s rows,
 # and `main`'s rows ALSO include `#14911`'s `tests/test_14911_layered_eval.py` (`core`, carrying NO
 # `durations` row, so the header default applies). ⛔ This PR's own delta is stated by the
-# SET DIFFERENCE below, not by a possessive — at THIS head it is ONE added `core` registration and
-# NO `durations` row it carries, with an EMPTY reverse difference (stated once, in the head-delta
-# paragraph below). ⛔ THE
+# SET DIFFERENCE below, not by a possessive — at THIS head it is ONE added `core` registration,
+# carrying ONE `durations` row at the flat default, with an EMPTY reverse difference (stated once, in
+# the head-delta paragraph below). ⛔ THE
 # "ADDS ONE row `tests/test_11609_p12_query_destination.py` … RETIRES FOUR suite files" READING THAT
 # ONCE STOOD HERE IS A RECORD OF THE `#14916`-ERA LANE, NOT OF THIS TREE: those four retirements and
 # that one added row came with `main` (`#14916`), and they do NOT all land the same way — the ONE
@@ -361,14 +361,17 @@ version: 1
 # therefore in BOTH pools, so no set difference can name them — and the single entry the
 # `#14587`/`#14916` fold added was `tests/test_14924_nand_constraint.py`: one `core` registration,
 # ONE pool member, and NO `durations` row of its own (so it took the header default). ⛔ That is that
-# fold's reading; at THIS head the pool gains ONE row and no `durations` key moves. The row is
-# `tests/test_15170_record_tenant_count.py`, registered `core` here because `origin/main` shipped the
-# file (`c6d6ac1b56b6`, `#15176`) with NO registration at all, so the required `manifest-integrity`
-# leg is red there for it — the #11978 class, measured: `ci_selection.py --integrity` on main prints
-# `manifest drift: ['test_15170_record_tenant_count.py']`. The two `durations` maps therefore hold
-# the SAME keys, with no key added, none removed and no value changed. ⛔ AN EARLIER CUT OF THIS SENTENCE
-# said the maps were "IDENTICAL row for row, zero keys differing", which this PR's own two rows
-# falsify, and credited the pool's `core` rows to this lane, which `#15125` had already taken.
+# fold's reading; at THIS head the pool gains ONE row, and `durations` gains exactly the ONE key that
+# row carries. The row is `tests/test_15170_record_tenant_count.py`, registered `core` here because
+# `origin/main` shipped the file (`c6d6ac1b56b6`, `#15176`) with NO registration at all, so the
+# required `manifest-integrity` leg is red there for it — the #11978 class, measured:
+# `ci_selection.py --integrity` on main prints `manifest drift:
+# ['test_15170_record_tenant_count.py']`. Measured per key by `yaml.safe_load` of both manifests:
+# ONE key ADDED (`tests/test_15170_record_tenant_count.py`, at the flat `DEFAULT_FAST_WEIGHT` — the
+# provenance record the map's own ENTRY RULE, "a default is not a reading", requires beside the
+# registration), NONE removed, NONE changed value. ⛔ THE SENTENCE THAT STOOD HERE read "no
+# `durations` key moves … the SAME keys, with no key added", which the row above falsifies; the
+# durable form is the per-key parse, re-read at each head rather than remembered.
 # `tests/test_11609_p12_query_destination.py` and
 # fold's reading; `#15125`'s three `core` registrations and `#10893`'s two are `main`'s at THIS head
 # (stated once, above), and none of them carries a `durations` row either — the two `durations` maps are IDENTICAL row for row, measured,
