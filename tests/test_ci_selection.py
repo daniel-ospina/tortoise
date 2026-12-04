@@ -13267,7 +13267,7 @@ def test_the_fast_shards_header_block_carries_no_half_deleted_parenthetical():
 _ZERO_DELTA_CLAIM_RE = re.compile(
     # ⛔ THE SHAPES THE BLOCK AND ITS RETRACTION RECORD ACTUALLY USE (#15138 round 10, P2): only
     # `zero differing` / `compare EQUAL to` / `both maps hold the same keys` matched, so four live
-    # spellings — `zero keys differing` (the sentence at `config/ci-surfaces.yml:301` that this arm
+    # spellings — `zero keys differing` (the sentence the header QUOTES as retracted, which this arm
     # exists to keep deleted), `nothing differs from `main`'s`, `no key differs`, and
     # ``maps match `main`'s row for row`` — were all accepted beside a stated delta. Each is a
     # measured no-op, so the count word is OPEN and the subject is generalised: a blanket
@@ -13305,13 +13305,23 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
 #: would read as a negation (a false ACCEPT), and the arm grades the LIVE block in both
 #: directions below, so a regression there is caught by the block's own fixtures rather than by
 #: this note.
-_IDENTICAL_TO_MAIN_RE = re.compile(r"identical\s+to\s+`main`'s", re.IGNORECASE)
+#: ⛔ AND `origin/main` AND THE BARE PREDICATE (#15138 round 11, P2). The block states its delta as
+#: "over `origin/main`", so the zero half bounding on `` `main`'s `` alone missed the SAME sentence
+#: re-spelled with the delta's own noun, and `identical row for row` / `value for value` carries the
+#: claim with no `to \`main\`'s` at all — that is literally how the retracted sentence reads.
+_IDENTICAL_TO_MAIN_RE = re.compile(
+    r"identical\s+to\s+`?(?:origin/)?main`?'s"
+    r"|identical\s+(?:row|value)\s+for\s+(?:row|value)", re.IGNORECASE)
 _NEGATION_TOKEN_RE = re.compile(
     # ⛔ `n't` is its own alternative, WITHOUT a leading `\b`: in "isn't" the `n` follows the word
     # character `s`, so no boundary exists there and the contracted forms all read as positive
     # (measured — `isn't identical` RED, the round-7/8 regression reintroduced by the rewrite).
+    # ⛔ `unlike` is NOT in this set (#15138 round 11, P2). It contrasts two SUBJECTS
+    # ("the `durations` map — unlike `durations_floors` — is identical to `main`'s"), so reading it
+    # as a negation of the phrase swallowed a blanket claim the arm exists to red on. It can never
+    # negate the literal phrase: "unlike identical to `main`'s" is not English.
     r"\b(?:not|never|none|null|nothing|nobody|nowhere|cannot|can't|hardly|barely|scarcely|"
-    r"without|unlike|by\s+no\s+means|far\s+from|anything\s+but|no\s+way)\b"
+    r"without|by\s+no\s+means|far\s+from|anything\s+but|no\s+way)\b"
     r"|n't\b|\bno\s+longer\b|\bnon-",
     re.IGNORECASE)
 #: A predicate that makes the segment its OWN clause — so the negation belongs to it, not to the
@@ -13322,10 +13332,36 @@ _PREDICATE_AFTER_NEGATION_RE = re.compile(
     r"\b(?:different|differs?|differed|differing|fewer|more|equal|equals|same|changed|changes|"
     r"matches?|matched|moved|moves)\b", re.IGNORECASE)
 _SENTENCE_BREAK_RE = re.compile(r"[.;?!]")
-#: The subjects that make an `identical to `main`'s` a PER-KEY reading rather than a blanket claim
-#: about the whole `durations` map. Measured on this tree: both compare equal to `main`'s while the
-#: pool gains two rows, so the pair is true and must not be refused (round 10).
+#: ⛔ PER-KEY IS STRUCTURAL TOO, and it has TWO shapes (#15138 round 11, P2). A claim about the
+#: `durations` MAP as a unit is a blanket claim; a claim about the pinned tables, or about "every
+#: shared key", is a per-key reading — TRUE on this tree (both compare equal while the pool gains
+#: two rows) and it must not be refused. Round 10 exempted only the two table names, so
+#: (a) "every shared `durations` key holds a value identical to `main`'s" — TRUE, refused — stayed
+#: red, and (b) mentioning a table in a CONTRAST clause ("the `durations` map -- unlike
+#: `durations_floors` -- is identical to `main`'s") swallowed the blanket claim. The quantifier is
+#: read directly, and the table names count only when nothing contrasts them.
 _PER_KEY_SUBJECT_RE = re.compile(r"\b(?:durations_floors|tier1)\b")
+#: ⛔ THE NOUN IS A PER-KEY NOUN OF THE MAP (`key`/`entry`/`row`/`file`), and the span is SHORT:
+#: a loose `every … value` read "every surface list compares EQUAL to `main`'s, value by value, zero
+#: differing" — the arm's own live-delta fixture — as a per-key reading and went blind on it
+#: (measured 2026-12-04, round 11). `value` is deliberately NOT a noun here.
+_PER_KEY_QUANTIFIER_RE = re.compile(
+    r"\b(?:every|each|all)\b[^.;]{0,32}?\b(?:key|entry|row|file)s?\b", re.IGNORECASE)
+#: A contrast marker between a per-key table name and the phrase means the table is the YARDSTICK,
+#: not the subject — so the sentence is a blanket claim about the other map.
+_CONTRAST_RE = re.compile(r"\b(?:unlike|but|whereas|while|although|instead)\b", re.IGNORECASE)
+
+
+#: ⛔ THE CLAIM NEED NOT CONTAIN `identical` (#15138 round 11, P2): "no differences remain between the
+#: two `durations` maps" is the same blanket proposition, measured to be a false negative.
+_NO_DIFFERENCE_RE = re.compile(r"\bno\s+differences?\b", re.IGNORECASE)
+
+def _is_per_key_reading(segment: str) -> bool:
+    """Is this claim about per-key entries rather than about the map as a unit?"""
+    if _PER_KEY_QUANTIFIER_RE.search(segment):
+        return True
+    return bool(_PER_KEY_SUBJECT_RE.search(segment)
+                and not _CONTRAST_RE.search(segment))
 
 
 def _subject_before(text: str, pos: int, window: int = 140) -> str:
@@ -13346,9 +13382,11 @@ def _zero_delta_claim_in(text: str):
     lane to delete the block's own durable sentence (measured 2026-12-04, round 10).
     """
     for match in _ZERO_DELTA_CLAIM_RE.finditer(text):
-        if not _PER_KEY_SUBJECT_RE.search(_subject_before(text, match.start())):
+        if not _is_per_key_reading(_subject_before(text, match.start())):
             return match
-    return _identical_to_main_stated(text)
+    # `no differences remain between the two maps` states the same claim with no `identical` in it.
+    return (_identical_to_main_stated(text)
+            or _NO_DIFFERENCE_RE.search(text))
 
 
 def _identical_to_main_stated(text: str):
@@ -13369,7 +13407,7 @@ def _identical_to_main_stated(text: str):
         # this tree (both pin maps compare equal, and the delta is two rows), and returning it as a
         # contradiction told the lane to delete the durable sentence the block itself prescribes.
         # The blanket subject is the `durations` MAP; the two per-key tables are different claims.
-        if _PER_KEY_SUBJECT_RE.search(segment):
+        if _is_per_key_reading(segment):
             continue
         return match
     return None
@@ -13497,8 +13535,11 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
     # claim, so each of these IS a zero-delta assertion beside a stated delta and must RED. Round 7
     # read both as negated (measured), i.e. the arm was blind exactly where the prose was wordiest.
     # ⛔ THE BLANKET SPELLINGS THE BLOCK'S OWN RETRACTION RECORD USES (#15138 round 10, P2): the
-    # sentence at `config/ci-surfaces.yml:301` is `zero keys differing`, and `_ZERO_DELTA_CLAIM_RE`
-    # matched only `zero differing`, so re-shipping it live would have passed this gate.
+    # sentence the header quotes as retracted reads `zero keys differing`, and
+    # `_ZERO_DELTA_CLAIM_RE` matched only `zero differing`, so re-shipping it live would have
+    # passed this gate. ⛔ CITED BY FRAGMENT, NOT BY LINE: an earlier cut pinned it to `:301`, which
+    # carries a `set(durations[main])` row — the fragment is three lines further down, and a line
+    # number in this file rots on the next fold (#15138 round 11, P3).
     for blanket in (
         "the two `durations` maps are IDENTICAL row for row, measured, zero keys differing in either direction. The pool gains TWO rows.",
         "zero rows differing in either direction. The pool gains TWO rows.",
@@ -13506,6 +13547,16 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "no key differs from `main`'s. The pool gains TWO rows.",
         "both `durations` maps match `main`'s row for row. The pool gains TWO rows.",
         "the `durations` maps hold the same keys. The pool gains TWO rows.",
+        # ⛔ AND THE FOUR ROUND-11 SPELLINGS (#15138 round 11, P2), each measured to be a false
+        # negative: the retracted sentence with its trailing clause TRIMMED (a lane rewrites that
+        # clause first), the delta's own noun (`origin/main`), the bare `row for row` predicate that
+        # needs no `to \`main\`'s` at all, and the claim with no `identical` in it.
+        "the two `durations` maps are IDENTICAL row for row, measured. The pool gains TWO rows.",
+        "`durations` is identical to `origin/main`'s, row for row. The pool gains TWO rows.",
+        "no differences remain between the two `durations` maps. The pool gains TWO rows.",
+        # …and the CONTRAST case: naming a per-key table as the yardstick does not make a claim
+        # about the map a per-key reading (round 10's exemption swallowed this one).
+        "the `durations` map -- unlike `durations_floors` -- is identical to `main`'s row for row. The pool gains TWO rows.",
     ):
         assert _zero_delta_contradiction(
             _emission_block_header(blanket + "\nfast_shards: 11\n")) is not None, (
@@ -13612,6 +13663,10 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "`durations_floors` and `tier1` are identical to `main`'s, value by value — the pool gains TWO rows.\nfast_shards: 11\n",
         "`durations_floors` and `tier1` compare EQUAL to `main`'s — the pool gains TWO rows.\nfast_shards: 11\n",
         "every `durations_floors` entry and `tier1`, value by value, zero differing — the pool gains TWO rows.\nfast_shards: 11\n",
+        # ⛔ AND THE SHARED-KEY READING (#15138 round 11, P2): TRUE here — no shared `durations` key
+        # holds a different value, and one key is present on this tree alone — so it is a per-key
+        # claim beside a true delta, and refusing it told the lane to delete the durable sentence.
+        "every shared `durations` key holds a value identical to `main`'s — ONE key is present here and absent there. The pool gains TWO rows.\nfast_shards: 11\n",
     ):
         assert _zero_delta_contradiction(_emission_block_header(accepted)) is None, (
             f"the checker REFUSES a block it must accept: {accepted!r} — it is reading a claim "
