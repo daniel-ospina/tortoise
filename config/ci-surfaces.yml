@@ -202,7 +202,7 @@ version: 1
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the ONE row `#14916` ADDED
 # (`tests/test_11609_p12_query_destination.py`, `api`, carrying the ONE `durations` row `main` has
-# that the pre-`#14916` tree did not) and the four suite files it RETIRED
+# that the pre-`#14916` tree did not) MINUS the four suite files it RETIRED FROM THE POOL
 # (`tests/test_12372_entity_type_dropped.py`,
 # `tests/test_12455_text_filters_dropped.py`, `tests/test_12500_query_args_dropped.py`,
 # `tests/test_12582_kind_typeerror.py`) — ⛔ THOSE FOUR ARE IN **NEITHER** POOL, because they sit
@@ -863,7 +863,10 @@ version: 1
 # the gate), so re-measure the delta on the tree you are merging INTO rather than carrying this
 # sentence's figure.
 # ⛔ A POOL CENSUS IS NOT A LIVE CLAIM, and stating it as one is how this block went stale twice.
-# `fast_pool()`'s FILE COUNT moves with every landing that changes pool MEMBERSHIP — a registration is
+# `fast_pool()`'s FILE COUNT is not a stable reading of MEMBERSHIP either, which is the second reason no
+# live figure is stated: a rename swaps one member for another and leaves the count identical
+# (`ea74ab9cf498` did exactly that, 1040 → 1040), so over such a landing a live census stays green
+# through a real membership change. And membership is not registration — a registration is
 # neither sufficient (a registered file in `carve_out`/`slow_files`/`on_demand` adds no member) nor
 # necessary (`tier1` alone puts a file in), and an unregistered one adds nothing
 # (`#15170`'s suite landed at `c6d6ac1b56` and the count did not move) — so a live figure here
@@ -899,9 +902,9 @@ version: 1
 # ⛔ THE LIVE CENSUS THIS CLAUSE USED TO CARRY — one `fast_pool()` file count "at this head" beside
 # a second one "on `origin/main` `ff10fb328891`", with a claimed delta of ONE entry naming this
 # PR's own `tests/test_14582_creation_hook.py` — is DELETED rather than re-pointed (#14587 review
-# P3-1), for the two reasons the paragraph above states: the file count moves whenever pool
-# MEMBERSHIP changes (not merely on an addition: a registration can be cancelled by `carve_out`, and a
-# `tier1` entry needs none), and the "more than `main`" half is zero once the branch merges. Its successor
+# P3-1), for the two reasons the paragraph above states: a count cannot even track membership (a
+# rename swaps a member with the count unchanged, `ea74ab9cf498` 1040 → 1040; and a registration can be
+# cancelled by `carve_out` while a `tier1` entry needs none), and the "more than `main`" half is zero once the branch merges. Its successor
 # states no figure at all, because there is no tree this block could name for one to be true at.
 # ⛔ HISTORICAL-POOL-CENSUS-BEGIN
 # (measured at `1c3e433cc5b0`: `fast_pool()` held 1341 files. The two copies before it are named by
