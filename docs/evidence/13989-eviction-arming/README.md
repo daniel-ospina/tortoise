@@ -275,9 +275,12 @@ before an arm can be justified.
     failed reset: it is `false` whenever `--execute` was absent **as well as**
     when a delete was refused on a graph that exists — read it beside the
     report's top-level `execute`, never on its own;
-  * **`evidence` — one RENAME and one new field** (round 9): `evicted` is gone
+  * **`evidence` — ONE RENAME, never a count** : `evicted` is gone
     (see its own bullet above — `absent_from_graph` and `evicted_by_this_run`
-    replace it), so the recorded `evicted` field has no successor by that name. The
+    replace it), so the recorded `evicted` field has no successor by that name; and
+    `evicted_by_this_run` carries the EXECUTOR's own `removed` rather than the
+    bounded probe's count, with `evicted_probe_limit` published beside it, because a
+    200-key sample and a 2,000-node sweep are not one figure. The
     figure is NOT typed here on purpose: the artifact carries `evicted` **200** on
     the graph-handle arm and **0** on the dry-run arm (`A_seam_projection_handle`),
     and an earlier cut of this bullet quoted a `0.0` that appears in neither — it

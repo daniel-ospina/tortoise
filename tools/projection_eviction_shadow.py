@@ -428,7 +428,16 @@ def stage_a_seam(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
         # the absence predates it. Publish BOTH readings under names that cannot be
         # mistaken for each other, so a read-only run cannot be read as a pass.
         "absent_from_graph": len(gone),
-        "evicted_by_this_run": len(gone) if execute else None,
+        # ⛔ A CAPPED PROBE IS NOT A DELETION COUNT (review round 13, P3).
+        # `_evicted_coordinates` reads one key per Cypher and is bounded at
+        # `limit=200`, so `len(gone)` reads **200** on the artifact's own 2,000-node
+        # sweep while the executor's own `removed` reads **2,000** — two figures
+        # under one name, and the smaller one is a ceiling nobody published. The
+        # field carries the EXECUTOR's figure, and the ceiling is published beside
+        # the reading so a reader can see the probe is a sample.
+        "evicted_by_this_run": (
+            getattr(report, "removed", None) if execute else None),
+        "evicted_probe_limit": _EVICTED_PROBE_LIMIT,
         "checked_record_rows": 0,
         "missing_from_record": 0,
     }
@@ -682,8 +691,15 @@ def _one_key_fold(item: Any) -> Any:
         first_written_at=item.first_written_at)})
 
 
+# ⛔ THE PROBE'S CEILING IS A PUBLISHED FACT, NOT A DEFAULT NOBODY RECORDS (review
+# round 13, P3): `len(gone)` was published beside the executor's `removed`, which is
+# NOT bounded, and a reader comparing the two had no way to know one was a sample.
+# One constant, so the report cannot drift from the probe.
+_EVICTED_PROBE_LIMIT = 200
+
+
 def _evicted_coordinates(proj: Any, folded: Any,
-                         *, limit: int = 200
+                         *, limit: int = _EVICTED_PROBE_LIMIT
                          ) -> tuple[list[tuple[str, str]], int]:
     """Ranked coordinates the graph no longer holds, searched coldest-first.
 

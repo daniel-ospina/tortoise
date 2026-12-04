@@ -1044,6 +1044,39 @@ def test_a_READ_ONLY_run_cannot_publish_an_EVICTION():
     assert evidence["absent_from_graph"] == len(keys), evidence
     assert evidence["evicted_by_this_run"] is None, (
         "a read-only run published an eviction count")
+    assert evidence["evicted_probe_limit"] == tool._EVICTED_PROBE_LIMIT, evidence
+
+
+def test_the_eviction_count_is_the_EXECUTORS_and_the_probe_ceiling_is_published():
+    """⛔ A CAPPED PROBE IS NOT A DELETION COUNT (review round 13, P3).
+
+    `_evicted_coordinates` reads one key per Cypher and is bounded at `limit=200`,
+    so on the artifact's own 2,000-node sweep this field would publish **200** while
+    the executor's `removed` — printed in the same JSON — publishes **2,000**: two
+    figures under one name, the smaller one a ceiling nobody declared. The field now
+    carries the executor's own figure, and the ceiling is published beside it.
+    """
+    import tortoise.graph_storage as graph_storage
+
+    tool = _tool()
+    graph_storage_orig = graph_storage.measure_projection_storage
+    try:
+        graph_storage.measure_projection_storage = lambda _proj: _reading(50.0)
+        keys = [f"p{i:03d}" for i in range(3)]
+        record = tool.FakeRecord("o", "g")
+        for key in keys:
+            record.put("Point", key)
+        proj = _FakeProj()
+        proj.g.resident = 0
+        out = tool.stage_a_seam(proj, record, _fold(keys), org_id="o", graph_id="g",
+                                target_mb=1.0, execute=True, handle=proj.g)
+    finally:
+        graph_storage.measure_projection_storage = graph_storage_orig
+    evidence = out["evidence"]
+    assert evidence["evicted_by_this_run"] == out["report"]["removed"], (
+        "the eviction figure must be the executor's own count, not the bounded "
+        f"probe's: {evidence} vs removed={out['report']['removed']}")
+    assert evidence["evicted_probe_limit"] == tool._EVICTED_PROBE_LIMIT, evidence
 
 
 def test_the_units_stage_DERIVES_the_stop_from_the_gates_band(monkeypatch):
