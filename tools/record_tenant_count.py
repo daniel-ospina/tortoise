@@ -416,10 +416,15 @@ def _render(result: dict[str, Any], graph_resident: int | None = None) -> str:
     """Render a `measure()` result — the residency is a PARAMETER, not a key.
 
     It used to be read out of `result["graph_resident"]`, a key only `main()`
-    sets, so the natural library path (`measure()` → `verdict_for()` →
-    `_render()`) printed a verdict computed WITH the residency and a trailing
-    line claiming none was given — the output contradicting itself, plus a first
-    line starting `None —` (#15176 review P3).
+    sets, so on the natural library path (`measure()` → `verdict_for()` →
+    `_render()`) the count line carried NO `graph resident` figure at all: the
+    reader who had just supplied a residency could not see what the record was
+    being compared against (#15176 review P3).
+
+    ⚠️ The caller must still stamp `result["verdict"]` via `verdict_for()` —
+    `_render` prints the verdict word and does not derive it, so an unstamped
+    result renders a first line starting `None —`. That is a caller contract, not
+    something this parameter changes (#15196 review cycle 2).
     """
     if result["verdict"] == VERDICT_NOT_ARMED:
         return (f"{VERDICT_NOT_ARMED}: {result['note']}")
@@ -435,8 +440,16 @@ def _render(result: dict[str, Any], graph_resident: int | None = None) -> str:
     # cannot be read as one reconciled pair — a healthy record holds ~2 rows per
     # node plus one per edge, so 12,000 rows beside 10,000 nodes is not a
     # surplus (#15176 review P3).
+    # ⚠️ The label is derived from what THIS run counted: `measure(tables=…)` is
+    # public and may omit data tables, so "all data tables" printed over a subset
+    # would be a completeness claim the run's own dict contradicts (#15196 review
+    # cycle 2).
+    counted = set(result.get("data_tables") or ())
+    data_label = ("data rows, all data tables"
+                  if counted == set(_data_tables())
+                  else "data rows, data tables counted")
     counts = (f"  scoped rows: {result['rows_scoped']}  "
-              f"(data rows, all data tables: {data_scoped}  "
+              f"({data_label}: {data_scoped}  "
               f"unscoped rows: {result['rows_raw']}")
     if nodes is not None:
         counts += f"  node rows: {nodes}"

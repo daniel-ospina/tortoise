@@ -493,6 +493,22 @@ def test_the_floor_warning_compares_NODES_not_a_row_sum(armed, capsys):
     text = capsys.readouterr().out
     assert "FLOOR" not in text, text
 
+    # ⚠️ `node rows` must be sourced from `node_identity` SPECIFICALLY, and with
+    # the two tables diverging, or a point-sourced count satisfies every
+    # assertion above: the two cases above deliberately keep `point` ==
+    # `node_identity`, which cannot tell them apart. Here the record holds 10
+    # node identities and ONE point beside a 5-node graph — not short, so no
+    # warning; a `point`-sourced reading would print `node rows: 1` and fire one
+    # (#15196 review cycle 2, measured: the mutation left 26 passed).
+    rc = _run(armed, scoped_by_table={"node_identity": 10, "point": 1},
+              graph_resident=5)
+    assert rc == rtc.EXIT_OK
+    text = capsys.readouterr().out
+    assert "node rows: 10" in text, text
+    assert "FLOOR" not in text, (
+        "10 node identities beside a 5-node graph is not a shortfall; a "
+        "point-sourced count would have said it was", text)
+
 
 def test_data_tables_is_the_declaration_not_a_hand_kept_list():
     """`_data_tables()` must derive from `NODE_TABLES`, not restate it.
@@ -536,6 +552,22 @@ def test_each_census_statement_is_bounded(armed):
             "the bound must be transaction-local; a session-level SET leaks "
             f"onto the next pooled borrower: {sql!r}")
         assert params and params[0] == str(rtc.DEFAULT_STATEMENT_TIMEOUT_MS)
+    # ⚠️ …and the bound must be CONFIGURABLE, from both surfaces. The assertion
+    # above compares the default constant with itself, so a tool that ignored
+    # `statement_timeout_ms` entirely (and `main()`'s `--statement-timeout` with
+    # it) stayed green — measured on a /tmp copy (#15196 review cycle 2).
+    rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES,
+                statement_timeout_ms=1234)
+    assert any("statement_timeout" in sql and params == ("1234",)
+               for sql, params in armed["conn"].statements), (
+        "an explicit bound must reach the statement, not be replaced by the "
+        "default")
+    rc = _run(armed, scoped_rows=1, graph_resident=1,
+              argv_extra=("--statement-timeout", "777"))
+    assert rc == rtc.EXIT_OK
+    assert any("statement_timeout" in sql and params == ("777",)
+               for sql, params in armed["conn"].statements), (
+        "the CLI flag must reach the statement")
 
 
 def test_scope_connection_is_the_only_scoper():
@@ -698,3 +730,27 @@ def test_render_takes_the_residency_as_a_parameter(armed):
     assert "no --graph-resident given" not in text, (
         "resident 0 IS a residency; the clause must not claim none was given",
         text)
+
+
+def test_the_row_sum_label_matches_what_this_run_counted(armed, capsys):
+    """`all data tables` may only be printed when the run counted all of them.
+
+    `measure(tables=…)` is public and a subset may omit data tables, so the label
+    has to come from `result["data_tables"]` — the tables this run ACTUALLY
+    counted — or the count line makes a completeness claim its own dict
+    contradicts (#15196 review cycle 2).
+    """
+    result = rtc.measure(org_id=ORG, graph_id=GRAPH, tables=("point",))
+    result["verdict"] = rtc.verdict_for(result, None)
+    text = rtc._render(result)
+    assert "data rows, data tables counted: 0" in text, text
+    assert "all data tables" not in text, (
+        "a one-table census may not claim it counted every data table", text)
+
+    # …and the full census still says so.
+    armed["scoped_by_table"] = {"node_identity": 1, "point": 1}
+    rc = _run(armed, scoped_by_table={"node_identity": 1, "point": 1},
+              graph_resident=1)
+    assert rc == rtc.EXIT_OK
+    text = capsys.readouterr().out
+    assert "data rows, all data tables: 2" in text, text
