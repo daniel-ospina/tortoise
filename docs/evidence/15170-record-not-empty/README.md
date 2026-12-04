@@ -373,7 +373,9 @@ migrations deliberately do not do.
 # record has none); omit it and an empty record stays UNJUDGED rather than being called
 # healthy. Either way the comparison is a FLOOR and not a reconciliation — the wording is
 # `--graph-resident`'s help, which states it exactly; the printed warning says "PRESENT is
-# a FLOOR" and, on its next line, that the operand is ROWS on the record's axis.
+# a FLOOR" and, in the SAME line, that the operand is ROWS on the record's axis. (The
+# warning line that follows carries the six labels and the `node_identity` keying, not
+# that clause.)
 uv run python tools/record_tenant_count.py \
     --org-id "$ORG_ID" --graph-id "$GRAPH_ID" \
     --graph-resident 120   # ← the graph's IDENTITY-ROW count on those six labels (a

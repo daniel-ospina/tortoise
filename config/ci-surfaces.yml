@@ -433,12 +433,25 @@ version: 1
 # said the maps were "IDENTICAL row for row, zero keys differing", and a later one said they
 # differed by those two rows; BOTH were readings of OTHER heads, which is why the figures live in
 # the one graded place and this clause does not restate them.
+# fold's reading; at THIS head the pool delta is ONE added `core` registration —
+# `tests/test_15170_record_tenant_count.py` — with an EMPTY reverse difference (stated once above),
+# and this PR's ONLY manifest contribution is that ONE registration plus the ONE `durations` row it
+# carries (at the flat `DEFAULT_FAST_WEIGHT`, 2.0) — so the two `durations` maps differ by exactly
+# that ONE key, with no key removed and no existing key's value changed. ⚠️ The
+# `tests/test_15097_one_walk.py` and `tests/test_core_state_decls_11927.py` rows an earlier cut
+# credited here are `main`'s: `#15125` registered both, and neither carries a `durations` row of its
+# own. ⛔ AN EARLIER CUT OF THIS SENTENCE
+# said the maps were "IDENTICAL row for row, zero keys differing", which this PR's own row
+# falsifies, and credited the pool's `core` rows to this lane, which `#15125` had already taken.
 # `tests/test_11609_p12_query_destination.py` and
 # fold's reading; `#15125`'s three `core` registrations and `#10893`'s two are `main`'s at THIS head
 # (stated once, above). ⛔ DO NOT READ THAT AS "no weight came with them": two of those five DO carry
 # `durations` rows — the pair the paragraph above names, both at the flat default — and those are
 # `main`'s rows as well, which is WHY the delta is empty rather than because no row exists. The
 # `durations` delta itself lives in the head-delta paragraph and is not restated here. `tests/test_11609_p12_query_destination.py` and
+# (stated once, above), and none of them carries a `durations` row either — `durations` differs by
+# exactly ONE key, the one this head adds (`tests/test_15170_record_tenant_count.py`), with no
+# existing key's value changed. `tests/test_11609_p12_query_destination.py` and
 # the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph credited
 # them to this lane (`#14978` re-review round 43, P1). Reading any of `main`'s rows as this
 # lane's delta would credit the move to a row that did not cause it.
@@ -665,6 +678,8 @@ version: 1
 # `surfaces` are `main`'s plus the ONE `core` row above, measured: the only per-surface
 # difference against `origin/main` is
 # `core` -> `test_15170_record_tenant_count.py`) — and `main`'s `#14858` triple
+# `surfaces` are `main`'s EXCEPT the ONE `core` row this head adds,
+# `tests/test_15170_record_tenant_count.py`, measured) — and `main`'s `#14858` triple
 # is on BOTH sides, so it is not this delta. So the blanket word is the defect, and the per-key
 # reading is the durable form, because it is what settles which of the two a given head is — re-done
 # per head with a per-key parse of the two manifests, never remembered (#14587 review cycle 10, P2:
@@ -682,8 +697,8 @@ version: 1
 # found it false again, and this head finds it FALSE for a THIRD reason — `durations` carries ONE
 # row `main` lacks, which is exactly why the blanket sentence above is corrected in place rather
 # than re-read as true. What IS true per key is narrower and is the durable form: `surfaces` is
-# `main`'s row for row, and no `durations` VALUE moved — only ONE key exists here that does not exist
-# there).
+# `main`'s row for row EXCEPT the ONE `core` registration this head adds, and no `durations` VALUE
+# moved — only ONE key exists here that does not exist there).
 # ⛔ NO POOL SIZE AND NO ROW COUNT IS STATED HERE as a claim about
 # this head, on purpose: written as figures they owe a re-measurement to whoever next moves one and
 # nothing grades them, which is exactly the rot this block's own doctrine names. ⛔ THE DELTA IS A

@@ -1580,6 +1580,82 @@ def test_a_disabled_scan_bound_is_printed_and_never_silent(armed, capsys):
     assert result["statement_timeout_ms"] == rtc.DEFAULT_STATEMENT_TIMEOUT_MS
 
 
+def _render_present(*, statement_timeout_ms=None, graph_resident=9):
+    """One PRESENT render, for the arms that grade the ORDER of its lines."""
+    result = {
+        "verdict": rtc.VERDICT_PRESENT, "org_id": ORG, "graph_id": GRAPH,
+        "tables": {"node_identity": 5, "point": 5}, "tables_raw": {},
+        "rows_scoped": 10, "rows_data_scoped": 10, "rows_raw": 10,
+        "rows_nodes_scoped": 5, "data_tables": ["node_identity", "point"],
+        "statement_timeout_ms": (rtc.DEFAULT_STATEMENT_TIMEOUT_MS
+                                  if statement_timeout_ms is None
+                                  else statement_timeout_ms),
+    }
+    return rtc._render(result, graph_resident)
+
+
+def test_the_no_scan_bound_line_names_where_the_census_actually_is():
+    """A pointer is a claim about the render, not only about grammar.
+
+    `#15208` round 16: `NO SCAN BOUND` said "on the `count(*)` scans **above**",
+    but the per-table census is appended by the loop AFTER that line — so the
+    word pointed at the one-line summary instead of the rows it disclaims.
+
+    This arm grades the RELATIONSHIP, not the spelling: whichever direction the
+    line names must match where the census rows actually sit, so flipping the
+    word reds unless the line moves with it. That is the gap it exists to
+    close — measured in a scratch copy at round 16, `below` -> `above` left the
+    whole suite green.
+    """
+    rendered = _render_present(statement_timeout_ms=0)
+    lines = rendered.splitlines()
+    heads = [i for i, line in enumerate(lines) if "NO SCAN BOUND" in line]
+    assert len(heads) == 1, ("exactly one NO SCAN BOUND line", rendered)
+    head = heads[0]
+    census = [i for i, line in enumerate(lines) if "scoped=" in line]
+    assert census, ("the per-table census must be printed", rendered)
+
+    if "below" in lines[head]:
+        assert min(census) > head, (
+            "the line says the scans are BELOW it, so no census row may "
+            "precede it", rendered)
+    else:
+        assert "above" in lines[head], (
+            "the line must say where the scans it disclaims are",
+            lines[head])
+        assert max(census) < head, (
+            "the line says the scans are ABOVE it, so every census row must "
+            "precede it", rendered)
+
+
+def test_the_warning_puts_the_verdict_and_the_operand_axis_in_one_line():
+    """The docs say where this clause lives — so the render has to put it there.
+
+    `#15208` round 16: `README.md` said the warning "says `PRESENT is a FLOOR`
+    and, on its next line, that the operand is ROWS on the record's axis". Both
+    clauses are ONE `lines.append` (one printed line); the FOLLOWING line
+    carries the six labels and the `node_identity` keying, not that clause. A
+    doc that names a surface for a sentence that surface does not carry is the
+    exact defect this PR removes, so the claim is pinned here rather than
+    re-worded a third time.
+
+    Mutant: split the append so the operand clause moves to its own line — this
+    reds; no other arm reads the locality.
+    """
+    rendered = _render_present()
+    lines = rendered.splitlines()
+    verdict = [i for i, line in enumerate(lines) if "PRESENT is a FLOOR" in line]
+    assert len(verdict) == 1, ("exactly one FLOOR verdict line", rendered)
+    at = verdict[0]
+    assert "operand is ROWS on the record's axis" in lines[at], (
+        "the operand clause must sit in the SAME printed line as the FLOOR "
+        "verdict, which is what `docs/evidence/15170-record-not-empty/"
+        "README.md` now states", rendered)
+    assert "operand is ROWS" not in lines[at + 1], (
+        "the line AFTER the verdict carries the labels and the keying; the "
+        "operand clause must not have been moved there", rendered)
+
+
 def test_the_runnable_recipe_never_asks_for_the_operand_the_help_forbids():
     """§5's recipe must not hand the operator the figure the help calls WRONG.
 

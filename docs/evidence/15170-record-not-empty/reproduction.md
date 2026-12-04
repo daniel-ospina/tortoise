@@ -4,10 +4,10 @@ Real PostgreSQL 16, carrying **the repo's own record migrations in order** (appl
 `psql -f` from `supabase/migrations/`, so the tables, the constraints, the tenancy role and the
 `*_app_tenant` RLS policies are the shipped ones — none hand-written here). The role's **credential** is
 the one thing that is not: the migration ships the role `NOLOGIN` and provisioning its `LOGIN` is
-an operator act — disclosed as (3) below, because a reader replaying this on a migrations-only
+an operator act — disclosed as (4) below, because a reader replaying this on a migrations-only
 database hits `FATAL: role … is not permitted to log in` before the artifact appears.
 
-⚠️ **Three elisions, disclosed so this reads as a transcript rather than as a command you can paste**
+⚠️ **Four elisions, disclosed so this reads as a transcript rather than as a command you can paste**
 (#15176 review P2):
 
 1. **Redactions.** `org_aaa…` and the DSN's password are elided with `…`; the tool echoes `--org-id`
@@ -23,7 +23,12 @@ database hits `FATAL: role … is not permitted to log in` before the artifact a
    `g_<random hex>` for orgs carrying a `graph_name`), so a reader replaying this on a fresh database
    must create the `organizations` and `graphs` rows **first**. The repo's own posture test seeds both
    for the same reason (`supabase/tests/20261022000001_record_tenancy_posture.sql:58,62`).
-3. **The app role's `LOGIN` and password, provisioned out of band and not shown.** This is the third
+3. **The command prefix in §5 is abbreviated**, and it is the one elision here that is not a
+   redaction or a prerequisite: `$ … tools/record_tenant_count.py …` stands for the same
+   `TORTOISE_RECORD_DSN=… uv run python` prefix §4 spells in full (`…` is the DSN password, item 1).
+   It is abbreviated because §5 is about the verdict, not the invocation — §4 is where the
+   invocation is the subject.
+4. **The app role's `LOGIN` and password, provisioned out of band and not shown.** This is the third
    prerequisite a replaying reader cannot infer, and it is disclosed here because it fails on a
    database carrying ONLY the migrations. The migration creates the role passwordless and `NOLOGIN`
    on purpose — `CREATE ROLE tortoise_record_app NOLOGIN NOBYPASSRLS NOSUPERUSER NOCREATEDB
