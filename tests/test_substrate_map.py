@@ -2130,14 +2130,14 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     (`tortoise/hosted_backup.py` — a file the population had not previously reached,
     carrying no `:Document` mention at `4f68a2aa7`; its added mentions are the
     dump-and-restore prose about pre-D10 artifacts), #11682's own
-    `tortoise/search_engine.py:3541` corpus-join comment (one line, an existing
-    file; the block opens at `:3539` — re-measured at this head, because the
+    `tortoise/search_engine.py:3544` corpus-join comment (one line, an existing
+    file; the block opens at `:3542` — re-measured at this head, because the
     `:2107`/`:2109` this sentence used to carry was true only at
     `d06c001ff9` and had drifted since, and so had the `:3414`/`:3413` pair a later
     re-measure left in one copy only; ⛔ and AGAIN at #14796's round 8 — +29 lines
     (22 for F1's two `SearchResult` fields and their `to_dict()` emit, then 7 for
-    that round's comment corrections, all above this block) — `3512`→`3541`,
-    `3510`→`3539`, re-cut in
+    that round's comment corrections, all above this block) — `3512`→`3544`,
+    `3510`→`3542` (+29 there, then +3 at `#15136`'s `search_engine.py` insert), re-cut in
     `docs/architecture/SUBSTRATE-REBUILD-MAP.md` §5 in the same commit, because
     this docstring is §5's hand-maintained second copy and the two must state the
     same addresses), #12015's edge-vector prose — three lines in
@@ -2149,10 +2149,10 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     point is a WIDENING rather than a retirement — and **#12434**'s `:Document`
     retirement prose in `tortoise/mcp_server.py:4657`, the seventh, whose point IS
     a retirement — and **#12915**'s (`#4282` Phase 2, lane B) `record_decision`
-    docstring at `tortoise/sdk.py:38277` and `_file_human_approval`'s `:38319`
+    docstring at `tortoise/sdk.py:38281` and `_file_human_approval`'s `:38323`
     (the `:4382` address both copies carried is DELETED, as are `:36687,36718` in the document's copy and `:36676,36718` here,
     re-measured: `mcp_server.py:4549` is the `# prop named "error"` comment, the prose is at `:4657`;
-    the two `:Document` docstring lines are `:38277` / `:38319`), the eighth, whose `Args:` block for
+    the two `:Document` docstring lines are `:38281` / `:38323`), the eighth, whose `Args:` block for
     `artifact_id` names the retired label to state the D10 rule — and **#13447**'s
     `tortoise/derived_embedding.py:3`, the ninth: the seam module's opening paragraph
     spells the five labels it spans, which is prose naming the retired label to state a
