@@ -256,6 +256,16 @@ routes:
     path: /v1/graphs/{graph_id}/packs
     class: tenant
   - method: POST
+    # #14919 / #15164 — the structured RELAY bundle (`bundle` + `granularity` +
+    # `promotion_policy`), the same write the archived `tortoise_ingest` MCP door
+    # made: `TortoiseSDK.write_knowledge_batch`. The org is the credential's and the
+    # graph is the path's (the route files the record under the graph's REAL id), so
+    # declaring it here does not widen the MCP/SDK surface (#3863) — it is the REST
+    # destination the owner ruling on #11609 removed the door onto, and the caller moved
+    # onto it in the same batch that archived the door.
+    path: /v1/graphs/{graph_id}/ingest
+    class: tenant
+  - method: POST
     # #10180 — make an existing graph the org's DEFAULT graph (moves
     # `kind='default'` and `organizations.graph_name` in one transaction).
     path: /v1/graphs/{graph_id}/promote

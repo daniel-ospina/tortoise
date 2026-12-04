@@ -24,14 +24,25 @@
 # cannot be green by construction.
 #
 #
+# LOWERED 28 → 27 (tools) on 2026-12-04 by #14919, the batch that ARCHIVED
+# `tortoise_ingest` — the LAST door outside the approved 27. The door could not leave
+# earlier because its only product caller wrote through it over the MCP wire from
+# outside the server (measured in #11609 lane P17, PR #15149); #14919 built the
+# destination the ruling wanted (`POST /v1/graphs/{graph_id}/ingest`, an HTTP route,
+# not an MCP tool — so this batch ADDS no tool), moved the caller onto it, and then
+# dropped the door. `counts:` now derives 27, matching the owner's target exactly, so
+# the pin is lowered to the count THIS tree derives — the same rule as every line
+# below: slack above the live surface is a false PASS waiting to happen.
+#
 # LOWERED 30 → 28 (tools) on 2026-12-02 by #11609 lane P12, the batch that ARCHIVED
 # `tortoise_org_create` and `tortoise_query`: `counts:` fell 30 → 28 and `cut` carried
 # the pin forward at 30, leaving exactly the two slots the archived names would land
 # under if either were re-registered. `surface-guard` step 7 only reds `live > pin`,
 # so at 30 that re-registration would have stayed GREEN over a surface that grew back.
 # Lowered to the count THIS tree derives — 28, as `counts:` states — same reason as
-# every line below. `tortoise_ingest` — the third door of the batch — is still LIVE
-# (its precondition is #14919), so it is inside both numbers and stays pinned here.
+# every line below. `tortoise_ingest` — the third door of the batch — was still
+# LIVE at that cut (its precondition was #14919); it left in #14919, one paragraph
+# above.
 #
 # LOWERED 105 → 39 (SDK methods) on 2026-11-20 by #12901's FINAL batch (PR #13899), to
 # the count THIS tree derives — 39, as `counts:` states — because the pin was left at
@@ -249,21 +260,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-# ⛔ RECORD, NOT DROP — THIS HEADER HAS NOW FOLDED TWICE, AND BOTH FOLDS ARE STATED (#14854,
-# #11609 lane P12), because the paragraph above promises exactly that and a re-cut that quietly
-# removed the record would be the failure it warns about.
-# (1) #14854's fold: `origin/main`'s `#14846` carried
-# `ee0c7d7cd382ecccf6169769f6de97e30e4c6b58` while that branch re-stamped to
-# `1d950e84ec4dff568b3ea9d5f01fc6bc4b14427c` (an ancestor of `main`, newer). Both satisfy the
-# ancestry rule above; the value kept there was the BASE's, because the rendered artifact states
-# it (`docs/product/mcp-sdk-surface.md`: "Cut against `ee0c7d7cd`") and a provenance record must
-# be one value that the artifact agrees with.
-# (2) #11609 LANE P12's re-cut (this branch): the key is re-stamped to
-# `5aa5ea49506e643e94d7f07e47aae005bfab4b24` — an ancestor of `main` and 15 commits NEWER than
-# the `ee0c7d7cd` above — and the artifact was RE-RENDERED with it, so the value and the
-# artifact still agree (`docs/product/mcp-sdk-surface.md`: "Cut against `5aa5ea495`"). One value,
-# and the artifact states it.
-cut_at_commit: 5aa5ea49506e643e94d7f07e47aae005bfab4b24
+cut_at_commit: 82abff16386399a85237a7d8ded5477b5de1b2e4
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
@@ -284,35 +281,34 @@ response_fields:
     contract); every other field of the response is byte-identical. Not flag-gated.'
 - response: tortoise_explore_connections
   field: connected.operators / connected.sessions / connected.other (entityProfile arm)
-  emitted_when: 'ALWAYS as keys (empty lists when nothing lands there) — #15097 added these three buckets
-    and narrowed `connected.points` to actual CLAIMS. The buckets are the ontology mapping of `docs/ONTOLOGY.md`
-    §2, declared once in `navigation.WALK_BUCKETS`: `operators` = a `:Point` carrying `op_type`/`is_operator`
-    (a relationship''s mechanism, NOT a peer belief), `sessions` = a `:Session` (the episodic container),
-    `other` = a label the walk does not know. ⛔ `points` NO LONGER HOLDS a `:Source`, a `:Session` or an
-    operator — before #15097 every unrecognised label fell through to it, which is how a provenance-only Point
-    read as "no connections" to a caller reading the typed buckets. `documents` now holds EVERY `:Source`
-    (D10/§4.4: a document IS a Source), not only those carrying a `documentKind`.'
-  unchanged_when_off: 'NO — three new bucket keys (each always present) and two buckets re-populated; a
-    caller that read `connected.points` as "everything" now sees only claims, and finds the rest under the
-    bucket that declares what it is. Not flag-gated.'
+  emitted_when: 'ALWAYS as keys (empty lists when nothing lands there) — #15097 added these three buckets and narrowed
+    `connected.points` to actual CLAIMS. The buckets are the ontology mapping of `docs/ONTOLOGY.md` §2, declared
+    once in `navigation.WALK_BUCKETS`: `operators` = a `:Point` carrying `op_type`/`is_operator` (a relationship''s
+    mechanism, NOT a peer belief), `sessions` = a `:Session` (the episodic container), `other` = a label the walk
+    does not know. ⛔ `points` NO LONGER HOLDS a `:Source`, a `:Session` or an operator — before #15097 every unrecognised
+    label fell through to it, which is how a provenance-only Point read as "no connections" to a caller reading
+    the typed buckets. `documents` now holds EVERY `:Source` (D10/§4.4: a document IS a Source), not only those
+    carrying a `documentKind`.'
+  unchanged_when_off: NO — three new bucket keys (each always present) and two buckets re-populated; a caller that
+    read `connected.points` as "everything" now sees only claims, and finds the rest under the bucket that declares
+    what it is. Not flag-gated.
 - response: tortoise_explore_connections
-  field: result[].bucket / result[].relationship / result[].related_type / result[].depth / result[].from /
-    result[].to (include_content=True arm)
+  field: result[].bucket / result[].relationship / result[].related_type / result[].depth / result[].from / result[].to
+    (include_content=True arm)
   emitted_when: 'ALWAYS on every entry of the expand arm (#15097). `bucket` is the SAME bucket the entityProfile
-    arm files that neighbour under (`navigation.bucket_for`) — one classifier, two views, so the arms cannot
-    disagree about what a node IS. `relationship` is the traversed edge type for a structural entry and the
-    operator''s mechanism for an epistemic one. `related_type` is the neighbour''s node label. `depth` is 1 for
-    a direct edge, 2 through the mediating operator, and the structural BFS depth otherwise. `from`/`to` are
-    the traversed edge''s two endpoint ids in the edge''s own order, present on STRUCTURAL entries only (the
-    epistemic leg carries `direction` from the operator''s idx instead) and `direction` is null there when the
-    edge does not touch the walk root, for the #14852 reason. Entries now also exist for PROVENANCE
-    (`extractedFrom`), CONTAINMENT (`CONTAINS`, `hasPart`) and ENTITY LINKS (`aboutObject`/`aboutSubject`,
-    `references`, `ownedBy`, `mitigated_by`, …), which the arm previously did not read at all.'
-  unchanged_when_off: 'NO — additive keys on each expand entry, and entries for edge families that were never
-    reported before; `predicate`/`mechanism`/`related_id`/`related_kind`/`direction`/`operator_id` on an
-    epistemic entry are byte-identical (`related_kind` and `related_content` instead come from the same
-    publishable-filtered neighbour read the profile arm uses, so a `:Source` payload is not disclosed). Not
-    flag-gated.'
+    arm files that neighbour under (`navigation.bucket_for`) — one classifier, two views, so the arms cannot disagree
+    about what a node IS. `relationship` is the traversed edge type for a structural entry and the operator''s mechanism
+    for an epistemic one. `related_type` is the neighbour''s node label. `depth` is 1 for a direct edge, 2 through
+    the mediating operator, and the structural BFS depth otherwise. `from`/`to` are the traversed edge''s two endpoint
+    ids in the edge''s own order, present on STRUCTURAL entries only (the epistemic leg carries `direction` from
+    the operator''s idx instead) and `direction` is null there when the edge does not touch the walk root, for the
+    #14852 reason. Entries now also exist for PROVENANCE (`extractedFrom`), CONTAINMENT (`CONTAINS`, `hasPart`)
+    and ENTITY LINKS (`aboutObject`/`aboutSubject`, `references`, `ownedBy`, `mitigated_by`, …), which the arm previously
+    did not read at all.'
+  unchanged_when_off: NO — additive keys on each expand entry, and entries for edge families that were never reported
+    before; `predicate`/`mechanism`/`related_id`/`related_kind`/`direction`/`operator_id` on an epistemic entry
+    are byte-identical (`related_kind` and `related_content` instead come from the same publishable-filtered neighbour
+    read the profile arm uses, so a `:Source` payload is not disclosed). Not flag-gated.
 - response: tortoise_get_entity
   field: <row>.direction (type="governance" arm)
   emitted_when: 'ALWAYS on every row of the type="governance" reply — "in" when the edge runs (entity)->(subject),
@@ -1282,12 +1278,12 @@ approval_principal: daniel-ospina
 approval_pr: '4120'
 approval_date: '2026-09-18'
 counts:
-  tools: 28
+  tools: 27
   sdk_public_methods: 39
   retired: 82
   keyword_distribution:
     fetch: 5
-    create: 5
+    create: 4
     update: 4
     delete: 2
     list: 1
@@ -1297,7 +1293,7 @@ counts:
     link: 3
     operate: 1
 high_water_counts:
-  tools: 28
+  tools: 27
   sdk_public_methods: 39
 retired:
 - name: tortoise_annotate_operator
@@ -2025,45 +2021,6 @@ rows:
   approval: null
   class: agent-reachable
   cluster_canonical: tortoise_create_entity
-- name: tortoise_ingest
-  served_from: tortoise/mcp_server.py:3aadd7ddcfec8334
-  served_attributes: c0ea3c28d0df1685
-  family: graph
-  family_rank: 2
-  served: http
-  sdk_method: _ingest
-  group_source: mapped
-  keyword: create
-  keyword_rank: 2
-  cluster: null
-  canonical: null
-  job: 'Heterogeneous bulk write (epic #888 W4) — one call writes points + entities + sources + connections coherently
-    (nodes first, then connections). Connections carrying ''operator'' (IMPL/NAND) create operator Points per the
-    reification rule (v3.5 §8); connections carrying ''relation'' stay plain structural edges. Local refs address
-    bundle items. Endpoint typing (#7925): connections on BOTH routes — operator-routed (reify:true / mitigation
-    / part-whole) and direct-edge (plain IMPL/NAND) — accept the four epistemic endpoints Point/Subject/Object/Event
-    (by node id; Sources, operator-shaped Points or entity items, and eventId-only Events stay violations). granularity=''bulk''
-    (default) returns aggregated counts; granularity=''granular'' returns per-item results. promotion_policy=''gated''
-    (default) keeps points draft and never promotes connections (operator path: promote_source=False via #780);
-    under gated ANY effective status other than ''draft'' on a point item is REJECTED (INGEST_CONTRACT row 9 — case
-    variants, nested props={...}, and terminal statuses included) — use promotion_policy=''auto'' or promote after
-    ingest via update_point(status=''live''). promotion_policy=''auto'' preserves the #131 promote-on-wire lifecycle
-    (null-status sources only — an explicit draft is never retro-promoted, #1088; terminal sources are never resurrected;
-    deduped connections never retro-promote). NOT declared idempotent: points dedup by content hash + kind, sources
-    by url and operators by input set, but the entities leg is append-only for document/event — a repeat can write
-    a second Source.'
-  dependency: declares TortoiseSDK._ingest (resolves)
-  lifecycle: active
-  used_by: never called, tooling, docs
-  recommendation: keep
-  basis: observed
-  reason: not called over MCP, but used by tooling — removing it would break that
-  recommended_family: null
-  proposed: false
-  exemption: false
-  approval: null
-  class: agent-reachable
-  cluster_canonical: null
 - name: tortoise_adjust_relationship
   served_from: tortoise/mcp_server.py:64e520fa73e4c15e
   served_attributes: 9f46e051e33934f2
@@ -3465,11 +3422,11 @@ rows:
   cluster: null
   canonical: null
   job: Public SDK method TortoiseSDK.write_knowledge_batch.
-  dependency: 'reached by no registered MCP tool; caller categories: other-tooling'
+  dependency: 'reached by no registered MCP tool; caller categories: other-tooling, tenant-rest'
   lifecycle: active
   used_by: tooling, docs
   recommendation: review
-  reason: 'no MCP tool binds it; callers: other-tooling'
+  reason: 'no MCP tool binds it; callers: other-tooling, tenant-rest'
   recommended_family: null
   proposed: false
   exemption: false
