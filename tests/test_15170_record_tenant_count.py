@@ -437,6 +437,38 @@ def test_a_negative_residency_is_a_usage_error(armed):
                      "--graph-resident", "0"]) == rtc.EXIT_UNJUDGED
 
 
+def test_a_negative_connect_timeout_is_a_usage_error(armed):
+    """`-5` must not silently REMOVE the connect bound (#15208 review, F4).
+
+    libpq's own reference (PostgreSQL 16, `libpq-connect.html`, ``connect_timeout``)
+    says *"Zero, negative, or not specified means wait indefinitely"*, so a
+    negative is not an error the driver reports — it is the bound switched off
+    with nothing on any surface saying so. `type=int` let it through, and the
+    door passes it on (`record_writer.py:1157-1158`,
+    `connect_timeout or CONNECT_TIMEOUT_SECONDS`: a negative is TRUTHY), so a
+    run could wait forever on a connect while the tool's own doctrine says no
+    bound may be removed without saying so. `0` stays legal: it is falsey
+    there, so it selects the default BOUND rather than removing one — which is
+    what makes this the same shape as the `--statement-timeout 0` pair, not a
+    copy of it.
+    """
+    with pytest.raises(SystemExit) as exc:
+        rtc.main(["--org-id", ORG, "--graph-id", GRAPH,
+                  "--connect-timeout", "-5"])
+    assert exc.value.code == rtc.EXIT_USAGE, (
+        "a negative connect timeout must be a usage error; libpq reads it as "
+        "'wait indefinitely', which removes the bound instead of setting it")
+    assert "conn" not in armed, "a refused connect bound must not open a connection"
+    # The shared core IS the parser on both flags, so the sibling's refusal is
+    # the same mechanism — the "one core" claim F4 falsified is now executable.
+    assert rtc._non_negative_seconds("0") == 0, (
+        "`0` must stay legal: the door treats it as unset and applies the "
+        "default bound, so refusing it would refuse a coherent invocation")
+    with pytest.raises(SystemExit):
+        rtc.main(["--org-id", ORG, "--graph-id", GRAPH,
+                  "--connect-timeout", "soon"])
+
+
 def test_the_bookkeeping_warning_never_contradicts_a_present_verdict(armed, capsys):
     """The warning is a REASON for a non-present verdict, never a footnote to a
     present one.
@@ -1051,7 +1083,18 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
     # The `:Tag` claim is read only up to the NEXT claim (`:Document`) — a window
     # that runs into "(there is no `tag` table …)" is satisfied by the `no` in
     # the EXPLANATION while the clause itself asserts the opposite.
-    for _tag_win in _tag_windows(flat_help):
+    # ⛔ AND THE CLAIM MUST EXIST TO BE GRADED. `_after_all` returns `[]` for a
+    # token that is absent, so `for ... in _tag_windows(text)` graded NOTHING on a
+    # surface that dropped the claim outright — measured at `9b50399955`: deleting
+    # the help's `:Tag` clause left the suite GREEN, where the pre-commit `.index()`
+    # arm raised `ValueError`. An empty window list is the "assertion whose value
+    # cannot vary" failure this file's own comments invoke (#15208 review, F2).
+    help_tag_windows = _tag_windows(flat_help)
+    assert help_tag_windows, (
+        "the help must state the `:Tag` rule at all — a pin that iterates an "
+        "empty window list grades nothing, so deleting the claim would be free",
+        help_text)
+    for _tag_win in help_tag_windows:
         _tag_claim(_tag_win, "the help")
     # `labels(n)[0]` is a CODE token an operator would type, so it is pinned
     # literally; the caution beside it is pinned by keyword, not by sentence.
@@ -1079,6 +1122,14 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
     assert "(label, key)" in rendered, (
         "the warning's row rule must be the (label, key) FILED rule; 'one row per "
         "graph node' is the reading the tool forbids", rendered)
+    # ...and the warning's claim must EXIST too, for the reason measured above: the
+    # `:Tag` sentence is new in this commit, so an absent one reds nothing unless
+    # it is asserted here (#15208 review, F2 — the same mutant left the warning
+    # half green before this pin).
+    assert _tag_windows(rendered), (
+        "the warning must state the `:Tag` rule at all — it prints immediately "
+        "before an operator arms #13989's irreversible eviction, so a silently "
+        "absent sentence is a guard that grades nothing", rendered)
     for _tag_win in _tag_windows(rendered):
         _tag_claim(_tag_win, "the warning")
     for label in labels:
@@ -1179,3 +1230,47 @@ def test_a_disabled_scan_bound_is_printed_and_never_silent(armed, capsys):
     # The DEFAULT is still a bound, and it is the documented one.
     result = rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
     assert result["statement_timeout_ms"] == rtc.DEFAULT_STATEMENT_TIMEOUT_MS
+
+
+def test_the_runnable_recipe_never_asks_for_the_operand_the_help_forbids():
+    """§5's recipe must not hand the operator the figure the help calls WRONG.
+
+    `#15208` review F1: commit `9b50399955` rewrote the five lines of §5's
+    commentary to say the operand is the RECORD's axis and then left the
+    example's own comment reading *"the tenant's node count, from the graph
+    above"* — so the recipe prescribed exactly what the help it sits under
+    forbids. The consequence is arithmetic, not style: a node count UNDERSTATES
+    the identity-row figure (a bare `:Document` files a `Source` row and scores
+    0), and the warning only fires on `rows < resident`, so following the recipe
+    keeps `row count < resident` SILENT over a real gap — the false-negative
+    direction this PR exists to remove, in the document that arms irreversible
+    eviction (#13989).
+
+    Nothing else reads this file, which is why it drifted twice; this is the
+    leg the comparable (a rustdoc doctest, which executes the fenced example)
+    would have provided. Polarity both ways: the comment must name the record
+    axis, and any mention of a node count must FORBID it.
+    """
+    readme = (REPO_ROOT / "docs/evidence/15170-record-not-empty/README.md"
+              ).read_text(encoding="utf-8")
+    assert readme.count("### The signal, run") == 1, (
+        "this pin reads the §5 section; the heading moved or was duplicated")
+    block = readme.split("### The signal, run", 1)[1].split("```", 2)[1]
+    example = [ln for ln in block.splitlines()
+               if ln.lstrip().startswith("--graph-resident") and "#" in ln]
+    assert example, (
+        "the §5 recipe must still show a `--graph-resident` example with the "
+        "operand explained beside it", block)
+    comment = example[0].split("#", 1)[1].lower()
+    # ONE arm, and it is the claim: the figure must be named on the RECORD's
+    # axis. Deliberately not a phrasing pin — two honest wordings were measured
+    # green (`the RECORD's axis (identity rows), NOT the graph's node count` and
+    # `the graph's IDENTITY-ROW count on those six labels (a NODE count is
+    # smaller and silences the warning)`), because this file's own rule is that a
+    # pin must not red an honest re-cut. The pre-fix text,
+    # `# ← the tenant's node count, from the graph above`, names only the wrong
+    # operand and reds; that is the mutant this arm exists for.
+    assert re.search(r"identity[- ]rows?\b", comment), (
+        "the recipe's figure must be stated on the RECORD's axis (identity "
+        "rows) — the help pins the same rule, and a recipe that names the "
+        "graph's node count prescribes the under-count this PR removed", comment)

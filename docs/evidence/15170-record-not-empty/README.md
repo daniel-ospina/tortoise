@@ -362,18 +362,18 @@ migrations deliberately do not do.
 # rule for that reason — `hosted_api.py:16405-16419`, #14593); the second counts a
 # multi-label node once per matching label, and multi-label nodes are REAL rather than a
 # lone raw-Cypher artifact — `cache_eviction.py:954-956` measures three (`(n:Point:Object)`,
-# `(e:Object:Event)`, `(n:Document:Source)`) and `hosted_api.py:16394-16397` names four more
+# `(e:Object:Event)`, `(n:Document:Source)`) and `hosted_api.py:16374-16376` names four more
 # (`(:Point:Source)`, `(:Object:Source)`, `(:Event:Source)`, `(:Subject:Source)`) — while the
 # identity insert is emitted ONCE per journal record under that record's single
 # `node.label` (`record_projection.py:4174-4196`). `cache_eviction.py:956-980` names
 # `sum(resident_counts().values())` as the mistake to avoid.
-# otherwise treat `--graph-resident` as a FLOOR, which is what the warning calls it.
-# ⛔ `<graph>` there is a STAND-IN for the graph's name, not shell syntax: inside
-# `$( )` a `<` is a REDIRECT, so a pasted `$(<…>)` fails with "no such file" rather
-# than looking anything up.
+# Supply it and the count becomes a verdict (`RECORD-GAP` when the graph has rows and the
+# record has none); omit it and an empty record stays UNJUDGED rather than being called
+# healthy. Either way the comparison is a FLOOR, which is what the warning calls it.
 uv run python tools/record_tenant_count.py \
     --org-id "$ORG_ID" --graph-id "$GRAPH_ID" \
-    --graph-resident 120   # ← the tenant's node count, from the graph above
+    --graph-resident 120   # ← the graph's IDENTITY-ROW count on those six labels (a NODE
+                           #    count is smaller and silences the warning)
 # exit 0 RECORD-PRESENT · 5 EMPTY-SCOPE-UNJUDGED · 3 RECORD-GAP · 4 RECORD-NOT-ARMED · 2 usage · 1 unreadable
 # each census statement is bounded transaction-locally by `--statement-timeout`
 # (default `DEFAULT_STATEMENT_TIMEOUT_MS`, 30 s): the connect bound does not bound a scan.

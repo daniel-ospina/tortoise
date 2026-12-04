@@ -158,6 +158,24 @@ def _non_negative_int(text: str) -> int:
     return value
 
 
+def _non_negative_seconds(text: str) -> int:
+    """`--connect-timeout` is a BOUND: negative is a usage error, `0` is not.
+
+    \u26d4 A negative is not a driver error the caller can see: libpq reads it as
+    "wait indefinitely" (`libpq-connect.html`, ``connect_timeout``), so `-5`
+    removed the bound quietly \u2014 the sibling of the `--statement-timeout 0` case,
+    but undocumented on every surface (#15208 review, F4). `0` stays legal
+    because the door treats a falsey value as "unset"
+    (`record_writer.py:1157-1158`, `connect_timeout or
+    CONNECT_TIMEOUT_SECONDS`), so it selects the default bound rather than
+    removing it.
+    """
+    return _non_negative(text, what="connect timeout in seconds",
+                         because="libpq reads a negative connect timeout as "
+                                 "'wait indefinitely', so it removes the bound "
+                                 "this flag exists to set")
+
+
 def _non_negative_ms(text: str) -> int:
     """`--statement-timeout` is a BOUND: negative is a usage error, `0` is not.
 
@@ -176,10 +194,20 @@ def _non_negative_ms(text: str) -> int:
 def _non_negative(text: str, *, what: str, because: str) -> int:
     """Parse `text` as an int \u2265 0, or raise argparse's usage error.
 
-    One core for both flags so the CLI cannot grow a second, laxer integer parser
-    \u2014 the class this fixes on one flag only. The `what`/`because` pair keeps each
-    message naming the operand it came from, which a shared "must be \u2265 0" would
-    not.
+    One core for EVERY integer flag, so the CLI cannot grow a second, laxer
+    integer parser. The `what`/`because` pair keeps each message naming the
+    operand it came from, which a shared "must be \u2265 0" would not.
+
+    \u26d4 THE ONE-CORE CLAIM WAS FALSE WHEN THIS DOCSTRING FIRST LANDED, and the
+    correction is the point of the sentence above (#15208 review, F4):
+    `--statement-timeout` was routed through here while `--connect-timeout` sat
+    one line away as a bare `type=int`. A negative there is not even an error \u2014
+    libpq's own reference (PostgreSQL 16, `libpq-connect.html`, ``connect_timeout``)
+    says *"Zero, negative, or not specified means wait indefinitely"* \u2014 so
+    `--connect-timeout -5` silently removed the connect bound with no surface
+    saying so. The docstring claimed a property the module did not have; every
+    integer flag now routes through this core, so the claim is true rather than
+    narrowed.
     """
     try:
         value = int(text)
@@ -241,10 +269,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p.add_argument("--json", action="store_true",
                    help="one JSON object on stdout (for a scheduled runner)")
-    p.add_argument("--connect-timeout", type=int, default=None,
+    p.add_argument("--connect-timeout", type=_non_negative_seconds,
+                   default=None,
                    metavar="S",
                    help="seconds to wait for the record (default: the door's "
-                        "own CONNECT_TIMEOUT_SECONDS)")
+                        "own CONNECT_TIMEOUT_SECONDS). It is a BOUND: a "
+                        "negative is a usage error, because libpq reads one "
+                        "as `wait indefinitely` \u2014 which would silently remove "
+                        "the bound. `0` selects the default bound, not none.")
     p.add_argument("--statement-timeout", type=_non_negative_ms, default=None,
                    metavar="MS",
                    help="bound each census statement, in milliseconds "
@@ -333,7 +365,7 @@ def identity_labels() -> tuple[str, ...]:
     it counts a multi-label node once per matching label, and multi-label nodes
     are REAL here rather than a lone raw-Cypher artifact
     (`cache_eviction.py:954-956` measures three — `(n:Point:Object)`,
-    `(e:Object:Event)`, `(n:Document:Source)` — and `hosted_api.py:16394-16397`
+    `(e:Object:Event)`, `(n:Document:Source)` — and `hosted_api.py:16374-16376`
     names four more, `(:Point:Source)`, `(:Object:Source)`, `(:Event:Source)`,
     `(:Subject:Source)`), while the identity insert is emitted ONCE per journal
     record under that record's single `node.label`
