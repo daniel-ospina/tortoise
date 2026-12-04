@@ -531,17 +531,57 @@ def test_recording_purged_without_a_row_is_refused():
     assert rc == 2
 
 
-def test_re_recording_keeps_the_row_it_did_not_replace():
-    """Updating a stage's EVIDENCE must not delete the observation the gate
-    rests on (which would silently un-verify a tombstone)."""
+def test_a_stale_tombstone_row_is_never_carried_forward(capsys):
+    """MEASURED P2 (cycle 5): `tombstoned` OWNS the row every later gate reads,
+    so carrying it forward is the fail-OPEN version of the copy-out bug — after
+    a resurrection-and-re-tombstone (the 2026-12-03 incident) the
+    `tombstone_verified` predicate would pass on a row read BEFORE the namespace
+    came back, and the purge's restore window would measure from that stamp."""
     _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
     before = rg.read_ledger("acl-verify")["stages"]["tombstoned"]["row_observed"]
     rc = rg.main(["record", "--graph", "acl-verify", "--stage", "tombstoned",
-                  "--evidence", "re-read from graph_metadata"])
+                  "--evidence", "re-tombstoned after it came back"])
+    assert rc == 2
+    assert "would keep it" in capsys.readouterr().err
+    assert rg.read_ledger("acl-verify")["stages"]["tombstoned"][
+        "row_observed"] == before          # untouched, not silently kept
+    # the honest re-record: the row as it reads NOW
+    fresh = dict(before, deleted_at="2026-05-05T00:00:00Z")
+    rc = rg.main(["record", "--graph", "acl-verify", "--stage", "tombstoned",
+                  "--evidence", "re-tombstoned after it came back",
+                  "--row", json.dumps(fresh)])
     assert rc == 0
-    after = rg.read_ledger("acl-verify")["stages"]["tombstoned"]
-    assert after["row_observed"] == before
-    assert after["evidence"] == "re-read from graph_metadata"
+    assert rg.read_ledger("acl-verify")["stages"]["tombstoned"][
+        "row_observed"]["deleted_at"] == "2026-05-05T00:00:00Z"
+
+
+def test_a_copy_out_on_the_wrong_stage_is_refused(capsys):
+    """A copy-out recorded where no gate reads it reports success and leaves the
+    precondition unmet — the state that invites the hand-edit bypass."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    rc = rg.main(["record", "--graph", "acl-verify", "--stage",
+                  "tombstone_verified", "--evidence", "copied it",
+                  "--copied-out-to", "/archive/v.dump"])
+    assert rc == 2
+    assert "read only on --stage dumped_verified" in capsys.readouterr().err
+    rc = rg.main(["record", "--graph", "acl-verify", "--stage",
+                  "dumped_verified", "--evidence", "copied it",
+                  "--dumped-copy-path", "/archive/v.dump"])
+    assert rc == 2
+    assert "read only on --stage tombstone_verified" in capsys.readouterr().err
+    # ...and on the stage that owns it, it works
+    rc = rg.main(["record", "--graph", "acl-verify", "--stage",
+                  "tombstone_verified", "--evidence", "copied it",
+                  "--dumped-copy-path", "/archive/v.dump"])
+    assert rc == 0
+
+
+def test_the_vet_guidance_names_the_stage_that_owns_the_row():
+    """Two operator-facing instructions in one tool disagreed about which stage
+    owns the row — following the `vet` one was deterministically refused."""
+    text = rg._guidance("acl-verify", "tombstone_verified")
+    assert "--stage tombstoned --row" in text
+    assert "--stage tombstone_verified --row" not in text
 
 
 def test_an_unreadable_deleted_at_does_not_skip_the_restore_window():
@@ -705,3 +745,25 @@ def test_no_other_graph_may_claim_a_residual_purge():
                       now=1796400000.0)
     assert ok is False
     assert "operator question" in why
+
+
+def test_two_different_copy_outs_are_ambiguity_not_evidence():
+    """The gate accepts either field, so both being set to DIFFERENT paths means
+    one is stale — and which one is not a gate's guess to make."""
+    _seed_tombstone("acl-verify", deleted_at=OLD_TS, copy_out=True)
+    led = rg.read_ledger("acl-verify")
+    led["stages"]["tombstone_verified"]["dumped_copy_path"] = "/archive/NEW.dump"
+    rg.write_ledger("acl-verify", led)
+    ok, why = rg.gate("acl-verify", "purged", rg.read_ledger("acl-verify"),
+                      acknowledge_store_wide=True, now=1796400000.0)
+    assert ok is False
+    assert "one of" in why and "stale" in why
+
+
+def test_the_printed_row_shape_is_the_one_the_predicate_reads():
+    """A refusal that names two of seven fields makes the operator believe the
+    observation was partial when it was the message."""
+    import inspect
+    src = inspect.getsource(rg._purge_predicate_failures)
+    for field in rg._PURGED_ROW_SHAPE:
+        assert f'"{field}"' in src, field

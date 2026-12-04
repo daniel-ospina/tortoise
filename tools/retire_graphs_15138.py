@@ -324,9 +324,27 @@ def gate(graph: str, stage: str, ledger: dict[str, Any], *,
     # Without a copy outside the product's pool, step 5 erases the only verified
     # faithful copy — which would break #15138's own acceptance line ("nothing
     # deleted until its durable copy is established").
+    # The gate accepts EITHER field, so both being set to DIFFERENT paths is
+    # ambiguity rather than evidence: one of them is stale, and which one is not
+    # something a gate may guess.
+    copies = {
+        "tombstone_verified.dumped_copy_path":
+            done.get("tombstone_verified", {}).get("dumped_copy_path"),
+        "dumped_verified.copied_out_to":
+            done.get("dumped_verified", {}).get("copied_out_to"),
+    }
+    distinct = {v for v in copies.values() if v}
+    if len(distinct) > 1:
+        return False, (
+            "two DIFFERENT copy-out paths are recorded — "
+            f"{'; '.join(f'{k}={v!r}' for k, v in copies.items())} — so one of "
+            "them is stale and the gate cannot tell which. Re-record the stage "
+            "that is wrong (an evidence-only re-record will not silently keep "
+            "the other), then run this again.")
+
     if stage == "purged" and not (
-            done.get("tombstone_verified", {}).get("dumped_copy_path")
-            or done.get("dumped_verified", {}).get("copied_out_to")):
+            copies["tombstone_verified.dumped_copy_path"]
+            or copies["dumped_verified.copied_out_to"]):
         return False, (
                 "purge requires the verified dump to be COPIED OUT of the "
                 "product's backup pool first (`backups/{ORG}/{GID}/…` is "
@@ -697,6 +715,21 @@ def main(argv: list[str] | None = None) -> int:
 
     args = p.parse_args(argv)
 
+    # ⛔ A copy-out recorded where no gate reads it reports success and leaves the
+    # precondition unmet — the state that invites the hand-edit bypass. The two
+    # fields are read at exactly two stages; everything else is refused.
+    _COPY_FIELD_STAGE = (("copied_out_to", "dumped_verified"),
+                         ("dumped_copy_path", "tombstone_verified"))
+    if args.cmd == "record":
+        for field, owner in _COPY_FIELD_STAGE:
+            if getattr(args, field, None) and args.stage != owner:
+                print(f"⛔ --{field.replace('_', '-')} is read only on --stage "
+                      f"{owner} (that is the stage whose artifact it "
+                      f"describes); you passed --stage {args.stage}, where no "
+                      f"gate reads it and the purge would still refuse. Record "
+                      f"it on {owner}.", file=sys.stderr)
+                return 2
+
     if args.cmd == "plan":
         print(plan_text())
         return 0
@@ -743,6 +776,20 @@ def main(argv: list[str] | None = None) -> int:
             if field == "row_observed":
                 if isinstance(observed, dict):
                     rec[field] = observed
+                elif args.stage == "tombstoned":
+                    # ⛔ REFUSED. `tombstoned` OWNS the row every later gate
+                    # reads, and carry-forward here is fail-OPEN with the
+                    # largest blast radius in the tool: after a
+                    # resurrection-and-re-tombstone (the 2026-12-03 incident)
+                    # `tombstone_verified` would pass on a row read BEFORE the
+                    # namespace came back, and the purge's restore-window would
+                    # measure from that stale `deleted_at`.
+                    print(f"⛔ {graph}:tombstoned already records a row_observed "
+                          f"and this call would keep it. Re-supply --row with "
+                          f"the row as it reads NOW (a re-tombstone is a new "
+                          f"observation), or --row '' to clear it.",
+                          file=sys.stderr)
+                    return 2
                 elif isinstance(prev.get(field), dict):
                     rec[field] = prev[field]
                     print(f"note: no --row given — keeping the row_observed "
@@ -878,7 +925,10 @@ def _guidance(graph: str, stage: str) -> str:
             f"  where org_id = '{org}' and id = '{gid}';\n"
             "#   required: kind='custom' AND status='deleted' AND deleted_at set\n"
             "#             AND purged_at IS NULL\n"
-            "#   then record: --stage tombstone_verified --row '<that row as JSON>'\n"
+            "#   then record the row on TOMBSTONED (it is the row the tombstone\n"
+            "#      produced, and it is the copy every later stage reads):\n"
+            "#        --stage tombstoned --row '<that row as JSON>'\n"
+            "#        --stage tombstone_verified --evidence '<the predicate above>'\n"
             "#   ⛔ a namespace that answers again with the row still active is the\n"
             "#      2026-12-03 incident (it came back at 38k nodes) — record what\n"
             "#      you saw, do not retry the drop.")

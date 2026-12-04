@@ -288,8 +288,17 @@ def measure(proj: Any, ids: Iterable[Any], *,
     """
     node_ids = _clean_ids(ids)
     if not node_ids:
-        return FilingShape(session_id=session_id, measured=False,
-                           reason="no produced ids were reported by the ingest")
+        # ⛔ Name what happened, not "the ingest reported nothing": the caller
+        # DID report ids whenever the counts differ (a non-string id is
+        # dropped by `_clean_ids`), and the wrong string sends a triager to the
+        # extractor. The upstream split that matters is provenance stamping
+        # (`unmeasurable` at the capture seam), not this one.
+        dropped = len(list(ids)) if not isinstance(ids, (list, tuple)) else len(ids)
+        return FilingShape(
+            session_id=session_id, measured=False,
+            reason=(f"none of the {dropped} reported id(s) are usable "
+                    f"(each must be a non-empty string) — nothing could be "
+                    f"looked up"))
     try:
         # The produced set, split by the canonical operator predicate — the
         # SAME one `_summarize_structure` and `ep.py` use (#943 parity): a

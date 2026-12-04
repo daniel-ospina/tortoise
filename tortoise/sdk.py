@@ -11677,10 +11677,15 @@ def _capture_filing_block(proj, session_id, extracted, meta) -> dict:
       * a claim the extractor marked ``new`` came back WITH NO ID (a broken
         provenance stamp) — nothing can be looked up, so the shape is unknown,
         not absent;
+      * ``measure()`` was handed ids but none is USABLE (a non-string id is
+        dropped) — ``none of the N reported id(s) are usable``;
       * ``measure()`` found none of the ids in the graph (the store disagrees
         with the write receipt);
       * a count raised (``count failed: …``, a store problem);
       * the measure raised here (``measurement failed: …``).
+
+    Those five are ALL of them: every ``measured=False`` return in
+    ``filing_quality.measure`` is listed, plus this function's own ``except``.
 
     ``empty`` is the one real reading of nothing: nothing was extracted at all.
 

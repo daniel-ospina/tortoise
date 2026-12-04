@@ -186,8 +186,19 @@ def test_duplicate_ids_are_not_double_counted(proj):
 def test_no_ids_is_unmeasurable_not_empty(proj):
     shape = fq.measure(proj, [])
     assert shape.measured is False
-    assert "no produced ids" in (shape.reason or "")
+    assert "none of the 0 reported id(s) are usable" in (shape.reason or "")
     assert fq.classify(shape)[0] == "unmeasurable"
+
+
+def test_unusable_ids_say_so_rather_than_blaming_the_ingest(proj):
+    """MEASURED P2 (cycle 5): a truthy non-string id passes the capture seam and
+    is dropped here, and the old reason ("no produced ids were reported by the
+    ingest") sent a triager to the EXTRACTOR for a type problem in this module —
+    and it was a fifth `unmeasurable` cause the docstring's list omitted."""
+    shape = fq.measure(proj, [123, None, ""])
+    assert shape.measured is False
+    assert "none of the 3 reported id(s) are usable" in (shape.reason or "")
+    assert "the ingest" not in (shape.reason or "")
 
 
 def test_unknown_ids_are_unmeasurable_not_zero(proj):
