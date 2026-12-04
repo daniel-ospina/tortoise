@@ -62,9 +62,11 @@ Exit codes
        tables have none
     4  the record is NOT ARMED (no `TORTOISE_RECORD_DSN`) — a named state, and
        emphatically not a zero
-    2  usage: a tenant half was empty, `--graph-resident` was negative, or the
-       DSN is malformed
-    1  the record could not be read (connect, posture refusal, statement error)
+    2  usage: a tenant half was empty, `--graph-resident` was negative, or
+       `record_dsn()` REFUSED the DSN it was given (a typo'd scheme, a hostless
+       paste, raw whitespace)
+    1  the record could not be read — a connect or posture refusal, a statement
+       error, or an armed deployment with no Postgres driver installed
 
 ⛔ Never report exit 0 from this tool as "the record is healthy" without reading
 the printed counts: `RECORD-PRESENT` means at least one row in at least one
@@ -196,9 +198,11 @@ def _count(cur: Any, table: str, *, scoped: bool,
            org_id: str, graph_id: str) -> int:
     """`count(*)` for one table, filtered by the tenant when `scoped`.
 
-    The filter is spelled HERE and not composed from caller input: `table` comes
-    from `THE_RECORD_TABLES` (a closed tuple of declared record tables), so the
-    identifier interpolation cannot be reached by anything a user typed.
+    The filter is spelled HERE and not composed from caller input: `measure()`
+    refuses any table that is not in `THE_RECORD_TABLES` before the census runs,
+    so the identifier interpolation below cannot be reached by an undeclared
+    name — not from the CLI, and not from a future caller that reads a config
+    file.
     """
     if scoped:
         cur.execute(
@@ -222,10 +226,28 @@ def measure(*, org_id: str, graph_id: str, connect_timeout: int | None = None,
     Raises `RecordWriter.NotArmed`-shaped states as its own dict (never a count)
     and lets a connect/posture/statement failure propagate — a count that cannot
     be taken is not a zero.
+
+    Raises `ValueError` for a table name that is not in `THE_RECORD_TABLES`:
+    every name is interpolated into the statement, so an undeclared one is
+    refused rather than executed. That check runs BEFORE the DSN read and before
+    any connection is opened.
     """
     from tortoise import record_projection, record_writer
 
     table_list = tuple(tables) if tables is not None else _tables()
+    # ⛔ The identifier interpolated into the SQL below is checked HERE, not
+    # assumed from the caller. `tables=` is a public parameter, so the old
+    # docstring's "cannot be reached by anything a user typed" was true only of
+    # the CLI that happens not to plumb it — the next call site reading a config
+    # file would have got identifier injection under a comment promising it was
+    # impossible (#15176 review P3). Refusing an undeclared table keeps the
+    # interpolation closed by construction.
+    unknown = [t for t in table_list if t not in _tables()]
+    if unknown:
+        raise ValueError(
+            f"not a declared record table: {sorted(unknown)!r} — the census may "
+            f"only count `THE_RECORD_TABLES`, because each name is interpolated "
+            f"into the SQL")
 
     dsn = record_writer.record_dsn()  # raises RecordWriteError when malformed
     if not dsn:
@@ -319,11 +341,18 @@ def _render(result: dict[str, Any]) -> str:
     if result["verdict"] == VERDICT_NOT_ARMED:
         return (f"{VERDICT_NOT_ARMED}: {result['note']}")
     data_scoped = result["rows_data_scoped"]
+    resident = result.get("graph_resident")
+    # The resident count is on the ALWAYS-ON line, not only in the warning: an
+    # eviction lane comparing the pair must not have to trigger a warning to see
+    # what it is comparing `data rows` against (#15176 review round 3 nit).
+    counts = (f"  scoped rows: {result['rows_scoped']}  "
+              f"(data rows: {data_scoped}  unscoped rows: {result['rows_raw']}")
+    if resident is not None:
+        counts += f"  graph resident: {resident}"
     lines = [
         f"{result['verdict']} — org_id={result['org_id']} "
         f"graph_id={result['graph_id']}",
-        f"  scoped rows: {result['rows_scoped']}  "
-        f"(data rows: {data_scoped}  unscoped rows: {result['rows_raw']})",
+        counts + ")",
     ]
     if result["rows_scoped"] > data_scoped:
         # Shown, never silently absorbed: the reader must be able to see WHY a
@@ -333,6 +362,14 @@ def _render(result: dict[str, Any]) -> str:
             f"bookkeeping/feed tables only ({', '.join(_non_data_tables(result))}"
             f") — a cursor or a feed row is not node DATA and does not satisfy "
             f"RECORD-PRESENT.")
+    if (resident is not None and result["verdict"] == VERDICT_PRESENT
+            and data_scoped < resident):
+        # PRESENT is a FLOOR. Printing the shortfall is what stops an eviction
+        # lane reading it as "the record has everything".
+        lines.append(
+            f"  ⚠️ data rows ({data_scoped}) < the graph's resident nodes "
+            f"({resident}) — PRESENT is a FLOOR, not a reconciliation: this "
+            f"tenant's record is missing rows.")
     if result.get("rls_hid_rows"):
         lines.append(
             "  ⚠️ the unscoped count is 0 while the scoped count is not — this "
@@ -343,10 +380,20 @@ def _render(result: dict[str, Any]) -> str:
         raw = result["tables_raw"].get(table, 0)
         lines.append(f"  {table:<{width}}  scoped={scoped:<8} raw={raw}")
     if result["verdict"] == VERDICT_EMPTY_UNJUDGED:
-        lines.append(
-            "  (no --graph-resident given: an empty record is UNJUDGED, not "
-            "healthy. Re-run with the graph's node count for this tenant to "
-            "get RECORD-GAP or a clean scope.)")
+        # The parenthetical must match what was ACTUALLY supplied: `--graph-resident 0`
+        # is a legal invocation, and echoing `graph resident: 0` on the line above
+        # while claiming no residency was given made the output contradict itself
+        # (#15176 review round 4).
+        if resident is None:
+            lines.append(
+                "  (no --graph-resident given: an empty record is UNJUDGED, not "
+                "healthy. Re-run with the graph's node count for this tenant to "
+                "get RECORD-GAP or a clean scope.)")
+        else:
+            lines.append(
+                f"  (the graph holds no node for this tenant either (resident "
+                f"{resident}) — an empty record with an empty graph is a "
+                f"coherent pair, not a gap.)")
     return "\n".join(lines)
 
 
@@ -365,14 +412,26 @@ def main(argv: list[str] | None = None) -> int:
               "nothing", file=sys.stderr)
         return EXIT_USAGE
 
-    from tortoise.record_writer import RecordWriteError
+    from tortoise.record_writer import RecordWriteError, record_dsn
+
+    # A malformed/absent DSN is a USAGE fact about the invocation; everything
+    # else `RecordWriteError` carries (no driver installed, a refused connect, a
+    # statement that failed) is "the record could not be read" — exit 1. The two
+    # were collapsed into EXIT_USAGE, so a host without the `postgres` extra
+    # reported a usage error for a working invocation (#15176 review P3).
+    try:
+        record_dsn()
+    except RecordWriteError as exc:
+        print(f"record_tenant_count: {exc}", file=sys.stderr)
+        return EXIT_USAGE
 
     try:
         result = measure(org_id=org_id, graph_id=graph_id,
                          connect_timeout=args.connect_timeout)
     except RecordWriteError as exc:
-        print(f"record_tenant_count: {exc}", file=sys.stderr)
-        return EXIT_USAGE
+        print(f"record_tenant_count: the record could not be read ({exc})",
+              file=sys.stderr)
+        return EXIT_ERROR
     except Exception as exc:
         print(f"record_tenant_count: the record could not be read "
               f"({type(exc).__name__}: {exc})", file=sys.stderr)

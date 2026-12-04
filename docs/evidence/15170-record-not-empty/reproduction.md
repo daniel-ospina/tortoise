@@ -4,6 +4,23 @@ Real PostgreSQL 16, carrying **the repo's own record migrations in order** (appl
 `psql -f` from `supabase/migrations/`, so the tables, the constraints, the tenancy role and the
 `*_app_tenant` RLS policies are the shipped ones — none hand-written here).
 
+⚠️ **Two elisions, disclosed so this reads as a transcript rather than as a command you can paste**
+(#15176 review P2):
+
+1. **Redactions.** `org_aaa…` and the DSN's password are elided with `…`; the tool echoes `--org-id`
+   verbatim, so the output lines below show the unredacted org id while the invocation shows the
+   redacted one. Nothing else differs between the invocation and what ran.
+2. **Parent rows, seeded before step 1 and not shown.** Every record row foreign-keys into
+   `public.organizations(id)` and `public.graphs(org_id, id)`
+   (`supabase/migrations/20261012000001_record_event_stream.sql:53,70`;
+   `20261012000003_record_epistemic.sql:183`), so the scratch database carried those two parent rows
+   already. They are omitted because they are uninteresting, **not** because they were absent — the
+   inserts in step 1 below would abort with `23503` without them. No migration seeds a `graphs` row
+   for a hand-picked `g_<hex>` (`20261028000001_graphs_default_row_stable_id.sql:133-146` inserts only
+   `g_<random hex>` for orgs carrying a `graph_name`), so a reader replaying this on a fresh database
+   must create the `organizations` and `graphs` rows **first**. The repo's own posture test seeds both
+   for the same reason (`supabase/tests/20261022000001_record_tenancy_posture.sql:58,62`).
+
 ```sql
 postgres=# select policyname, cmd, qual from pg_policies where tablename='point';
  point_read_org   | SELECT | (org_id = current_setting('app.current_org_id'::text, true))
@@ -17,16 +34,6 @@ postgres=# select rolname, rolbypassrls, rolsuper from pg_roles
 ```
 
 ## 1. A row exists — as the owner
-
-⚠️ **Prerequisite, labelled rather than elided:** both inserts below are FK-bound to tenant rows this
-instance had already created — `node_identity.org_id` → `public.organizations(id)`, and
-`point.(org_id, graph_id)` → `public.graphs(org_id, id)`
-(`supabase/migrations/20261012000001_record_event_stream.sql:53`, `:70`;
-`20261012000003_record_epistemic.sql:183`). No migration seeds a `graphs` row for a hand-picked
-`g_<hex>`: `20261028000001_graphs_default_row_stable_id.sql:133-146` inserts only `g_<random hex>` for
-orgs carrying a `graph_name`. A reader replaying this on a fresh scratch database must create the
-`organizations` and `graphs` rows **first**, or step 1 fails with `23503` (`insert or update on table
-"point" violates foreign key constraint`).
 
 ```sql
 postgres=# insert into public.node_identity (org_id, graph_id, node_label, node_key)
@@ -88,9 +95,11 @@ exists (`record_allocator.SEED_SQL`), and it is the reason the verdict is decide
 tables rather than on the whole census: counting the cursor would have answered `RECORD-PRESENT`
 over a record with every node table empty, and `RECORD-GAP` could never have fired (#15176 review
 P1). The transcript above is left exactly as it ran; this note is commentary, not part of it. The
-tool's render line has since gained the decisive reading — it now prints
-`scoped rows: N  (data rows: D  unscoped rows: 0)`, so a reader of this transcript who runs the tool
-today will see one more field than the `scoped rows: 2  (unscoped rows: 0)` line above.
+tool's render line has since gained the decisive readings — it now prints
+`scoped rows: N  (data rows: D  unscoped rows: R  graph resident: N)` (the `graph resident` field
+only when `--graph-resident` is supplied, which the invocations in §4 and §5 both do), so a reader who
+runs the tool today sees **two** more fields than the `scoped rows: 2  (unscoped rows: 0)` line above
+and than the `scoped rows: 0  (unscoped rows: 0)` line in §5.
 
 ## 5. The tool also detects a REAL gap (so it is a signal, not a rubber stamp)
 

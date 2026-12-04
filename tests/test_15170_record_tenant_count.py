@@ -148,10 +148,18 @@ def _run(holder, *, scoped_rows=0, raw_rows=0, graph_resident=None,
 
 def test_scoped_count_is_the_tenant_population(armed):
     """The count that answers the question filters on BOTH tenant halves."""
+    armed["scoped_rows"] = 1
     result = rtc.measure(org_id=ORG, graph_id=GRAPH, tables=TABLES)
     assert result["armed"] is True
-    # `_Cursor` answers `scoped_rows` ONLY for the filtered query, so a
-    # non-zero scoped total proves every scoped statement carried the filter.
+    assert result["rows_scoped"] > 0, (
+        "the fake answers `scoped_rows` ONLY for the filtered query, so a "
+        "non-zero scoped total is itself the proof that every scoped "
+        "statement carried the filter")
+    # The positive total above is what proves the filter was carried; these two
+    # pin WHICH statements ran and what they bound. (This test used to leave
+    # `scoped_rows` at 0 while its comment claimed the non-zero total was the
+    # proof — the assertions below did the work and the comment invited their
+    # deletion. #15176 review P3.)
     scoped_stmts = [s for s, _ in armed["conn"].statements
                     if "WHERE org_id = %s AND graph_id = %s" in s]
     assert len(scoped_stmts) == len(TABLES)
@@ -211,6 +219,31 @@ def test_an_empty_record_without_residency_is_unjudged_not_healthy(armed):
         rtc.VERDICT_EMPTY_UNJUDGED
 
 
+def test_unjudged_text_matches_whether_a_residency_was_given(armed, capsys):
+    """`--graph-resident 0` must not be told that no residency was given.
+
+    The parenthetical used to say "no --graph-resident given" unconditionally, so
+    once the resident count was echoed on the line above, `--graph-resident 0`
+    printed `graph resident: 0` and then claimed none was supplied — the tool's
+    own output contradicting itself in a reachable state (#15176 review round 4).
+    """
+    rc = _run(armed, scoped_rows=0, graph_resident=0)
+    assert rc == rtc.EXIT_OK
+    text = capsys.readouterr().out
+    assert "graph resident: 0" in text, text
+    assert "no --graph-resident given" not in text, (
+        "a residency WAS given; the output may not say otherwise", text)
+    # …and the replacement sentence must actually be there. Asserting only the
+    # ABSENCE above lets the whole else-branch be deleted and stay green.
+    assert "the graph holds no node for this tenant either" in text, text
+
+    # …and the no-residency message must still appear when it is true.
+    rc = _run(armed, scoped_rows=0)
+    assert rc == rtc.EXIT_OK
+    text = capsys.readouterr().out
+    assert "no --graph-resident given" in text, text
+
+
 def test_rows_present_is_present_even_when_the_graph_is_empty():
     """A populated record is never a gap, whatever the graph holds."""
     assert rtc.verdict_for({"verdict": None, "rows_data_scoped": 3}, 0) == \
@@ -260,6 +293,83 @@ def test_data_rows_alone_still_read_present(armed):
     rc = _run(armed, scoped_by_table={"point": 1, "record_cursor": 1},
               graph_resident=120, argv_extra=("--json",))
     assert rc == rtc.EXIT_OK
+
+
+def test_an_undeclared_table_is_refused_before_any_sql(armed):
+    """`measure(tables=...)` may never interpolate an undeclared identifier.
+
+    The table name is f-string'd into the statement, so the only thing keeping
+    that safe is that the names come from `THE_RECORD_TABLES`. `tables` is a
+    public parameter whose current caller happens not to plumb user input, which
+    is not a guarantee — the next caller that reads a config file would inherit
+    identifier injection (#15176 review P3).
+    """
+    with pytest.raises(ValueError):
+        rtc.measure(org_id=ORG, graph_id=GRAPH,
+                    tables=("point; DROP TABLE point",))
+    assert "conn" not in armed, (
+        "the refusal must happen before a connection is opened")
+
+
+def test_a_missing_driver_is_unreadable_not_usage(monkeypatch):
+    """No Postgres driver ⇒ exit 1 (could not read), never 2 (usage).
+
+    `record_writer._default_connect` raises `RecordWriteError` when the driver
+    is absent, and every `RecordWriteError` used to map to EXIT_USAGE — so a
+    host without the `postgres` extra reported a bad INVOCATION for a correct
+    one (#15176 review P3).
+    """
+    from tortoise import record_writer
+
+    monkeypatch.setattr(record_writer, "record_dsn",
+                        lambda *a, **k: "postgresql://app@db.example:5432/rec")
+
+    def _no_driver(dsn, *, connect_timeout=None):
+        raise record_writer.RecordWriteError(
+            "the record is armed but no Postgres driver is installed")
+
+    monkeypatch.setattr(record_writer, "_default_connect", _no_driver)
+    assert rtc.main(["--org-id", ORG, "--graph-id", GRAPH]) == rtc.EXIT_ERROR
+
+
+def test_a_malformed_dsn_is_a_usage_error(monkeypatch):
+    """A DSN the seam REFUSES is a fact about the invocation — exit 2."""
+    from tortoise import record_writer
+
+    def _bad(*a, **k):
+        raise record_writer.RecordWriteError("the record DSN names no host")
+
+    monkeypatch.setattr(record_writer, "record_dsn", _bad)
+    assert rtc.main(["--org-id", ORG, "--graph-id", GRAPH]) == rtc.EXIT_USAGE
+
+
+def test_a_shortfall_against_the_graph_resident_is_printed(armed, capsys):
+    """PRESENT is a FLOOR — so the shortfall must be SHOWN, not implied.
+
+    `RECORD-PRESENT` says "at least one data row", which a 10,000-node graph
+    whose record kept one `point` row satisfies. §6 makes that verdict an
+    eviction precondition on irreversible deletion, so the gap between the data
+    rows and the graph's resident nodes has to be visible on the surface a human
+    reads — otherwise the only place the comparison exists is `--json`
+    (#15176 review rounds 2 and 3).
+    """
+    rc = _run(armed, scoped_by_table={"point": 1}, graph_resident=10)
+    assert rc == rtc.EXIT_OK
+    text = capsys.readouterr().out
+    assert rtc.VERDICT_PRESENT in text, text
+    assert "FLOOR" in text, (
+        "a record holding fewer rows than the graph has nodes must warn", text)
+
+    # …and the warning must NOT fire when there is no shortfall, or it becomes
+    # noise nobody reads.
+    rc = _run(armed, scoped_by_table={"point": 1}, graph_resident=1)
+    assert rc == rtc.EXIT_OK
+    text = capsys.readouterr().out
+    assert "graph resident: 1" in text, (
+        "the resident count must be on the always-on line, not only in a "
+        "warning — an eviction lane has to see what `data rows` is compared "
+        "against", text)
+    assert "FLOOR" not in text, text
 
 
 def test_unarmed_is_a_named_state_with_its_own_exit(monkeypatch):
@@ -369,6 +479,15 @@ def test_json_is_the_same_verdict_the_text_prints(armed, capsys):
     assert "rows_data_scoped" in payload and "data_tables" in payload, (
         "the decisive reading must be on the machine surface, or a runner is "
         "grading the census it does not mean")
+    # The default census must be the WHOLE declaration, not a subset that still
+    # satisfies every self-referential count assertion above: dropping
+    # `journal_event`, `session_narrative` or `graph_event` from `_tables()`
+    # would otherwise leave this suite green while the documented twelve-table
+    # census stopped being what the tool counts (#15176 review P3).
+    from tortoise.record_projection import THE_RECORD_TABLES
+
+    assert set(payload["tables"]) == set(THE_RECORD_TABLES), (
+        "the default census must count every declared record table")
 
     assert rtc.main(["--org-id", ORG, "--graph-id", GRAPH]) == 0
     text = capsys.readouterr().out

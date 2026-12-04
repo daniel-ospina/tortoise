@@ -98,8 +98,8 @@ therefore subject to the same policies.
 (`tortoise/record_projection.py:365`) is the ONE spelling of that statement in production code, and
 it is executed in exactly one place — `_apply_tenant_scope` (`:8010`), reached only through
 `scope_connection()`. That function has many callers (`replay()` `:9119`, `journal_coverage()`
-`:8748`, `record_serve._read_row()` `:1133`, `read_lifecycle_events()` `:3356`,
-`read_record_view()` `:3839`, and the `record_read`/`record_vector`/`event_record`/`record_text`
+`:8748`, `record_serve._read_row()` `:1133`, `cache_projection.read_lifecycle_events()` `:3356`,
+`cache_projection.read_record_view()` `:3839`, and the `record_read`/`record_vector`/`event_record`/`record_text`
 doors): it is the record's single scoping SEAM, not a two-door special case. **What carries the
 argument is the converse, and it holds: an
 ad-hoc `psql "$TORTOISE_RECORD_DSN" -c 'select count(*) from point'` reaches NONE of them**, so
@@ -279,6 +279,12 @@ So the two conclusions do not move:
   (`node_identity`, `relation`, and `record_projection.NODE_TABLES`) — never on `record_cursor` or a
   derived feed, because the allocator's own row exists on any armed deployment, and a deletion guard
   that a bookkeeping row satisfies is not a guard (#15176 review P1).
+  ⛔ **`RECORD-PRESENT` is a FLOOR, not a reconciliation.** It states "this tenant's record holds at
+  least one DATA row", so a graph of 10,000 nodes whose record kept a single `point` row satisfies it.
+  It is therefore a **necessary** condition on arming eviction and never a sufficient one: arming still
+  requires a reconciliation of the record's population against the graph's — the tool now prints the
+  comparison (`data rows` beside `--graph-resident`) and warns when the record holds fewer rows than
+  the graph has nodes, but it does not and cannot prove equality (#15176 review P2).
 - **No graph data may be deleted** on the assumption that the record holds it.
 
 The only thing `#15170`'s correction changes is *which* problem to fix first: not "build the record",
