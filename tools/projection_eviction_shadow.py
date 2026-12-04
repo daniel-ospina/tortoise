@@ -894,9 +894,9 @@ def stage_c_units(live_mb: float, *, cap_mb: float,
     # WHOLE size, and the boundary leaves the org exactly where it already was —
     # under the stop, so `admits_at_stop_boundary` is True and nothing is shed.
     # Stated here because the field name invites the opposite reading.
-    # ⛔ THE ADMISSION VERDICT IS COMPUTED ON THE UNROUNDED FIGURE, AND ONLY THE
-    # PUBLISHED FIGURE IS ROUNDED (review round 12, P2). `hard_stop_mb` is
-    # `cap * HARD_STOP_MULTIPLE`, unrounded; comparing the 3-dp PUBLICATION to it
+    # ⛔ THE ADMISSION VERDICT IS COMPUTED ON THE UNROUNDED FIGURE, AND SO IS THE
+    # FIGURE IT IS PUBLISHED BESIDE (review round 12, P2). `hard_stop_mb` is
+    # `cap * HARD_STOP_MULTIPLE`, unrounded; comparing a 3-dp PUBLICATION to it
     # flips the verdict at a fractional cap. At `stage_c_units(23.0, cap_mb=30.1,
     # retired_mb=45.0)` the boundary target lands the org on exactly
     # `45.150000000000006` — i.e. ON the stop, where `used >= refuse_at` REFUSES —
@@ -907,10 +907,16 @@ def stage_c_units(live_mb: float, *, cap_mb: float,
     # `tests/test_13989_eviction_arming.py::
     # test_the_boundary_verdict_is_computed_on_the_UNROUNDED_org_figure` pins the
     # fractional case.
-    org_at_stop_boundary_raw = (None if at_stop is None
-                                else org_mb - (live_mb - at_stop))
-    org_at_stop_boundary = (None if org_at_stop_boundary_raw is None
-                            else round(org_at_stop_boundary_raw, 3))
+    # ⛔ THIS ONE FIELD IS NOT ROUNDED, unlike its siblings (review round 12, P3).
+    # Rounding it left the PUBLISHED pair inconsistent with the published verdict:
+    # a reader recomputing `org_after_at_stop_boundary_mb < hard_stop_mb` from the
+    # JSON got `45.15 < 45.150000000000006` = True, the opposite of the
+    # `admits_at_stop_boundary: false` beside it. Unrounded, the pair is the
+    # arithmetic (`org_after` is exactly `hard_stop_mb` at the boundary) and the
+    # verdict is derivable from what is printed. At every pinned/production cap
+    # the two agree because the cap is integral.
+    org_at_stop_boundary = (None if at_stop is None
+                            else org_mb - (live_mb - at_stop))
     return {
         "live_graph_mb": live_mb,
         "retired_graph_mb": retired_mb,
@@ -922,14 +928,23 @@ def stage_c_units(live_mb: float, *, cap_mb: float,
         "per_graph_target_mb": at_cap,
         "per_graph_target_at_stop_boundary_mb": at_stop,
         "org_after_at_stop_boundary_mb": org_at_stop_boundary,
-        "admits_at_stop_boundary": (org_at_stop_boundary_raw is not None
-                                    and org_at_stop_boundary_raw < stop),
+        "admits_at_stop_boundary": (org_at_stop_boundary is not None
+                                    and org_at_stop_boundary < stop),
         "reachable": at_cap is not None,
         # `shed_target_mb` returns None exactly when the excess is not strictly
         # smaller than the graph, i.e. when no figure in [0, live) lands the org
         # under the stop — so this IS the strict predicate, not an equality test.
         "reachable_at_stop": at_stop is not None,
         "note": (
+            # ⛔ THE "NOTHING TO DO" CASE HAS ITS OWN ARM (review round 12, P3).
+            # An org already under the cap needs no pass at all, but every arm
+            # below fired for it — `shed_target_mb` returns the graph's WHOLE
+            # size on the `excess <= 0` branch, so `at_cap` is not None and the
+            # note read "the live graph can reach the cap on its own" for a graph
+            # that was never over it. That is the default shape of a run that does
+            # not pass `--retired-mb`.
+            "the org is already under the cap — no pass is needed"
+            if org_mb < cap_mb else
             "the live graph alone cannot bring the org under the CAP or the "
             "STOP — a pass over it deletes everything the executor allows and "
             "still refuses"
@@ -1575,8 +1590,27 @@ def main(argv: list[str] | None = None) -> int:
         # ⛔ GATED: this is a WRITE, and a read-only run writes nothing, so the
         # growth is 0 points and the figure it publishes is the graph's own.
         if args.execute:
-            build_graph(proj, points=args.growth_points, hubs=0, sources=0,
-                        start=args.points)
+            # ⛔ THE GROWTH BUILD IS A WRITE ON THE SAME PATH AS THE FIXTURE, AND IT
+            # IS INSIDE THE EXIT-CODE CONTRACT TOO (review round 12, P2). The
+            # fixture build above is guarded and this one was not, so a store that
+            # refused the SECOND batch left through an uncaught traceback (exit 1)
+            # — not in the published vocabulary (0 measured · 2 usage or refusal ·
+            # 3 could not measure) — and published no report, losing the stages
+            # that would have run. `could_not_measure` and exit 3 is the verdict a
+            # caller can act on.
+            try:
+                build_graph(proj, points=args.growth_points, hubs=0, sources=0,
+                            start=args.points)
+            except Exception as exc:
+                print(f"could not measure: the growth fixture could not be "
+                      f"built in {args.graph!r} ({type(exc).__name__}: {exc})",
+                      file=sys.stderr)
+                report["could_not_measure"] = (
+                    f"the growth fixture could not be built in {args.graph!r} "
+                    f"({type(exc).__name__}: {exc}); every stage below derives "
+                    f"its figures from it, so no stage ran")
+                _publish(report, args.out)
+                return 3
             report["growth_points"] = args.growth_points
         else:
             report["growth_points"] = 0
@@ -1656,6 +1690,22 @@ def main(argv: list[str] | None = None) -> int:
         report["stages"]["C_units"] = stage_c_units(
             after_mb, cap_mb=args.cap_mb, retired_mb=args.retired_mb)
 
+    except Exception as exc:
+        # ⛔ THE STAGE BLOCK IS INSIDE THE EXIT-CODE CONTRACT TOO (review round 12,
+        # P2). The handlers above cover a failed READING; none covers a stage
+        # RAISING — a store fault mid-stage, or a defect in a stage — so an
+        # exception here left through an uncaught traceback (exit 1), which is not
+        # in the tool's published vocabulary (0 measured · 2 usage or refusal · 3
+        # could not measure) and published no report at all, discarding the stages
+        # that had already completed. The report is published with
+        # `could_not_measure` naming the failure, so a caller reads a verdict.
+        print(f"could not measure: a stage raised ({type(exc).__name__}: "
+              f"{exc})", file=sys.stderr)
+        report["could_not_measure"] = (
+            f"a stage raised ({type(exc).__name__}: {exc}); the report carries "
+            f"only the stages that completed")
+        _publish(report, args.out)
+        return 3
     finally:
         proj.close()
 

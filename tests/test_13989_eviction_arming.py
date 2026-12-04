@@ -529,9 +529,11 @@ def test_the_stop_arm_publishes_a_BOUNDARY_and_the_boundary_does_not_admit():
     # CONSTANT (review rounds 8 and 10). Two blocks used to re-run this SAME call and
     # re-assert the same three values, so the second added nothing a reader could
     # distinguish from the first. `shed_target_mb` returns the graph's FULL SIZE when
-    # the org is already at or under the target (`projection_eviction.py:477-480` —
-    # the `excess <= 0` branch, comment and `return size`; round 12 re-measured the
-    # cite, which said `:461-465`), not `size - excess` — so this arm lands on the
+    # the org is already at or under the target (`projection_eviction.py::
+    # shed_target_mb`'s `excess <= 0` branch returns the graph's FULL SIZE, not
+    # `size - excess` — cited by NAME because a line anchor here has rotted twice,
+    # first `:461-465` and then `:477-480`, each shift landing the reader on a
+    # different branch than the sentence names), not `size - excess` — so this arm lands on the
     # ORG figure, not the stop, and it DOES admit. Pinned in both directions in ONE
     # arm, so the field cannot quietly become a label.
     under = tool.stage_c_units(23.0, cap_mb=100.0, retired_mb=0.0)
@@ -543,30 +545,54 @@ def test_the_stop_arm_publishes_a_BOUNDARY_and_the_boundary_does_not_admit():
 
 
 def test_the_boundary_verdict_is_computed_on_the_UNROUNDED_org_figure():
-    """⛔ THE BOOLEAN COMPARES ARITHMETIC, NOT THE 3-DP PUBLISHED FIGURE.
+    """⛔ THE BOOLEAN COMPARES ARITHMETIC, AND THE PUBLISHED PAIR AGREES WITH IT.
 
-    `org_after_at_stop_boundary_mb` is published rounded to 3 dp; `hard_stop_mb`
-    is `cap * HARD_STOP_MULTIPLE`, unrounded. Comparing the ROUNDED figure to it
-    flips the answer at a fractional cap: at `cap_mb=30.1` the boundary target
-    lands the org on exactly `45.150000000000006` — the stop itself, where the
-    gate's `used >= refuse_at` REFUSES — while `round(…, 3)` is `45.15`, which
-    sorts strictly below it, so the field published `true` ("admits") for a figure
-    nothing admits. Every pinned cap in this file is an integer (`20.0` / `100.0`)
-    and `measurement.json` predates both fields, so neither those pins nor that
+    `hard_stop_mb` is `cap * HARD_STOP_MULTIPLE`, unrounded. When
+    `org_after_at_stop_boundary_mb` was published rounded to 3 dp, TWO things went
+    wrong at a fractional cap: the verdict compared the publication to the
+    unrounded stop (`45.15 < 45.150000000000006` -> `True`, so the field published
+    "admits" for a figure the gate refuses), and a reader recomputing the verdict
+    from the published pair got the same wrong answer independently. At
+    `cap_mb=30.1` the boundary target lands the org on exactly
+    `45.150000000000006` — the stop itself, where the gate's `used >= refuse_at`
+    REFUSES. Every pinned cap in this file is an integer (`20.0` / `100.0`) and
+    `measurement.json` predates both fields, so neither those pins nor that
     artifact could see it; this arm is the one that can.
-    `org_after_at_stop_boundary_mb` stays the rounded PUBLICATION — the fix is
-    which value the verdict reads, not what is printed.
+
+    `org_after_at_stop_boundary_mb` is now published UNROUNDED (the only `C_units`
+    figure that is), so the published pair is the arithmetic: the org lands
+    exactly ON the stop, and the verdict is derivable from what is printed.
     """
     tool = _tool()
     fractional = tool.stage_c_units(23.0, cap_mb=30.1, retired_mb=45.0)
-    # the boundary lands ON the stop, not inside it …
-    assert fractional["org_after_at_stop_boundary_mb"] == pytest.approx(
-        fractional["hard_stop_mb"]), fractional
-    # … and the published figure is still the rounded one (45.15, not 45.150000000000006)
-    assert fractional["org_after_at_stop_boundary_mb"] == 45.15
-    assert fractional["org_after_at_stop_boundary_mb"] < fractional["hard_stop_mb"]
-    # … so the verdict refuses, exactly as the integer-cap arm above does.
+    # the boundary lands ON the stop, not inside it — exactly, not approximately …
+    assert fractional["org_after_at_stop_boundary_mb"] == \
+        fractional["hard_stop_mb"], fractional
+    # … so a reader recomputing `org_after < hard_stop` from the published pair
+    # reaches the published verdict rather than contradicting it …
+    assert not fractional["org_after_at_stop_boundary_mb"] < \
+        fractional["hard_stop_mb"], fractional
+    # … and the verdict refuses, exactly as the integer-cap arm above does.
     assert fractional["admits_at_stop_boundary"] is False, fractional
+
+
+def test_an_org_already_under_the_cap_is_not_described_as_reaching_it():
+    """⛔ THE `note` MUST NOT DESCRIBE A PASS FOR AN ORG THAT NEEDS NONE.
+
+    `shed_target_mb` returns the graph's WHOLE size on its `excess <= 0` branch, so
+    `at_cap` is not None for an org that is ALREADY under the cap and the note's
+    last arm — "the live graph can reach the cap on its own" — fired for it. That
+    is the default shape of a run that does not pass `--retired-mb` (org == the
+    live graph, under any reasonable cap), so the tool's ordinary output told a
+    reader an eviction policy had something to reach.
+    """
+    tool = _tool()
+    under_budget = tool.stage_c_units(23.0, cap_mb=100.0, retired_mb=0.0)
+    assert under_budget["org_sum_mb"] < under_budget["cap_mb"]
+    assert "already under the cap" in under_budget["note"], under_budget["note"]
+    # …and the arm above it still fires for an org that IS over the cap.
+    over_budget = tool.stage_c_units(23.0, cap_mb=20.0, retired_mb=45.0)
+    assert "already under the cap" not in over_budget["note"], over_budget["note"]
 
 
 def test_the_tool_refuses_a_protected_graph_name():
@@ -1642,6 +1668,75 @@ def test_a_store_that_refuses_the_second_open_or_the_fixture_answers_3(
                       "--execute", "--port", "16393"])
     assert code == 3, f"a refused fixture answered {code}, not 3"
     assert "fixture could not be built" in capsys.readouterr().err
+
+
+def test_a_refused_GROWTH_or_a_RAISING_STAGE_is_could_not_measure(
+        monkeypatch, tmp_path, capsys):
+    """⛔ THE GROWTH BUILD AND THE STAGE BLOCK ARE INSIDE THE SAME CONTRACT.
+
+    Round 11 wrapped the second open and the fixture; the GROWTH `build_graph` on
+    the same `--execute` path and every `stage_*` call were left inside a `try`
+    whose only handler was `finally: proj.close()`. So a store that refused the
+    growth batch — or any stage that raised — left through an uncaught traceback
+    (exit 1), which is not in the tool's published vocabulary (0 measured · 2
+    usage or refusal · 3 could not measure), and published NO report at all: the
+    stages that had already completed were discarded with it. `could_not_measure`
+    and exit 3 is the verdict a caller can act on.
+    """
+    import tortoise.graph_storage as graph_storage
+    import tortoise.projection as projection_module
+
+    tool = _tool()
+    proj = _FakeProj()
+    monkeypatch.setattr(projection_module, "FalkorProjection", lambda **kw: proj)
+    monkeypatch.setattr(
+        graph_storage, "measure_projection_storage", lambda _proj: _reading(50.0))
+    argv = ["--graph", "sha13989a", "--org", "o", "--cap-mb", "20",
+            "--retired-mb", "45", "--points", "60", "--hubs", "0",
+            "--sources", "0", "--growth-points", "2", "--execute",
+            # ⛔ the port is NAMED — `--execute` on a GUESSED port is exit 2.
+            "--port", "16393"]
+
+    # ARM 1 — the SECOND build (the growth batch) is refused by the store.
+    real_build = tool.build_graph
+    builds = {"n": 0}
+
+    def build_then_refuse(*args, **kwargs):
+        builds["n"] += 1
+        if builds["n"] >= 2:
+            raise RuntimeError("store refused the growth CREATE")
+        return real_build(*args, **kwargs)
+
+    monkeypatch.setattr(tool, "build_graph", build_then_refuse)
+    out = tmp_path / "growth-refused.json"
+    code = tool.main([*argv, "--out", str(out)])
+    assert code == 3, f"a refused growth answered {code}, not 3"
+    assert "growth fixture could not be built" in capsys.readouterr().err, (
+        "the refusal must name the GROWTH, not the fixture")
+    report = json.loads(out.read_text())
+    assert report["stages"] == {}, report["stages"]
+    assert "could_not_measure" in report, report
+    assert proj.g.deletes() == [], proj.g.deletes()
+
+    # ARM 2 — the growth succeeds and a STAGE raises. The stages that completed
+    # are still published; the run is still not a verdict.
+    monkeypatch.setattr(tool, "build_graph", real_build)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("stage E blew up")
+
+    monkeypatch.setattr(tool, "stage_e_signal", boom)
+    out2 = tmp_path / "stage-raised.json"
+    code = tool.main([*argv, "--out", str(out2)])
+    assert code == 3, f"a raising stage answered {code}, not 3"
+    assert "a stage raised" in capsys.readouterr().err
+    report = json.loads(out2.read_text())
+    assert "could_not_measure" in report, report
+    # ⛔ D runs BEFORE E, so it completed and must not be lost with the failure.
+    assert "D_shadow" in report["stages"], (
+        f"the completed stage was discarded by the raising one: "
+        f"{report['stages']}")
+    assert "E_usage_signal" not in report["stages"], report["stages"]
 
 
 def test_the_signal_stage_keys_a_Source_serve_by_its_CONTRACT_field(tmp_path):

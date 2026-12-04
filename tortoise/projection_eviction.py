@@ -49,6 +49,7 @@ no second `DETACH DELETE` in this file and there must never be one.
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -466,6 +467,21 @@ def shed_target_mb(graph_mb: float | None, org_used_mb: float,
     if target < 0 or used < 0:
         raise ProjectionPolicyError(
             f"shed_target_mb refuses a negative figure (used={used!r} "
+            f"target={target!r}")
+    # ⛔ A NON-FINITE FIGURE IS REFUSED LIKE A NEGATIVE ONE (review round 12, P3).
+    # It used to pass straight through: `excess = nan - target` is `nan`, every
+    # comparison against it is False, and the function returned `nan` — which is
+    # not the `None` a caller must stop on and not a number a caller can compare.
+    # The consequence is not cosmetic: `make_room` admits on `total_mb <=
+    # target_mb`, which is False against a `nan` target, so a non-dry pass sweeps
+    # to its pass bound and reports "still over target". Reachability is closed
+    # today by the readers this function's docstring names
+    # (`allowance_gate._graph_storage_mb` raises `MeterUnavailable` on a
+    # non-finite reading), so this is a guard on the ARITHMETIC, not a live
+    # defect — and a `nan` size is refused below for the same reason.
+    if not (math.isfinite(target) and math.isfinite(used)):
+        raise ProjectionPolicyError(
+            f"shed_target_mb refuses a non-finite figure (used={used!r} "
             f"target={target!r})")
     if graph_mb is None:
         # An unmeasured graph cannot be given a share of an org excess: a 0.0
@@ -473,6 +489,9 @@ def shed_target_mb(graph_mb: float | None, org_used_mb: float,
         # `make_room` refuses to invent.
         return None
     size = float(graph_mb)
+    if not math.isfinite(size):
+        raise ProjectionPolicyError(
+            f"shed_target_mb refuses a non-finite graph size ({graph_mb!r})")
     if size < 0:
         raise ProjectionPolicyError(
             f"shed_target_mb refuses a negative graph size ({graph_mb!r})")
