@@ -195,6 +195,8 @@ insurance, the post-freeze one is the artifact the retirement rests on.
 #     run_backup_sweep(db=…, registry=…, storage=…, config=…, org_ids=[ORG])
 # verify: the R2 key exists AND its manifest lists the graph's namespace
 #         backups/{ORG}/{GID}/… and the manifest's graph_name == the namespace
+#         ⛔ Step 5 DELETES this prefix — copy the verified dump out of the
+#            product's backup pool first (Step 5 carries the requirement).
 #
 # ⛔ AND `org_{ORG}` BY NAME, SEPARATELY: §1.1 — the sweep enumerates
 #    organizations.graph_name (= team_{ORG}) plus the active `graphs` rows, so the
@@ -240,8 +242,8 @@ pre-freeze copy, is the artifact Step 0's gate names and the one the tombstone r
 
 ### Step 2 — DECLARE the canonical namespace (one org, no data moved)
 
-Set the org's default pointer and the `kind='default'` row's `namespace` to
-`org_{ORG}` — the string `_data_graph_name` already opens, so **no read or write path
+Make the org's default pointer — and the row that ends up `kind='default'` — name
+`org_{ORG}`, the string `_data_graph_name` already opens, so **no read or write path
 changes behaviour**; the change is that the meter and the sweep stop naming
 `team_{ORG}` and start naming the graph the data is actually in (§1.1). ⛔ The ACL is the
 fourth leg and it does **not** follow yet — see the verify below.
@@ -250,11 +252,14 @@ fourth leg and it does **not** follow yet — see the verify below.
 row's namespace in place.** An in-place edit would strip `team_{ORG}` of its only row, drop
 36 MB out of the sweep and the meter, and contradict §5 item 2's "never row 2"; none of the
 verification legs below would catch it. That is also the only shape available: no product
-verb writes a default row's `namespace` — `GraphPatch` accepts only `name` and `recording`
-(`hosted_api.py:33633`, `extra="forbid"`), `set_graph_name` never touches the namespace
-(`supabase_control.py:5152`), and every mint derives `org_{org_id}_{gid}`
-(`hosted_api.py:32995`) — so the canonical row is an operator control-plane write, promoted
-by the product.
+verb lets you **set an existing** default row's `namespace` to a value of your choosing —
+`GraphPatch` accepts only `name` and `recording` (`hosted_api.py:33633`, `extra="forbid"`),
+and a rename never touches it (`set_graph_name`, `supabase_control.py:5152`). The verbs that
+DO write one (`ensure_default_graph_row`, and `set_graph_name` / `set_graph_recording`'s
+create-on-demand arm) insert it from `organizations.graph_name` (`supabase_control.py:4677`,
+`:5237`) — §1.1's own fact — which is why the **pointer** must move first and the promote is
+what moves it; and every custom mint derives `org_{org_id}_{gid}` (`hosted_api.py:32995`), so
+the bare `org_{ORG}` row is the one an operator writes.
 
 ⚠️ And **a rename is not this path** (the namespace is never touched by one). The shape that
 *does* work, with one operator row-write first: create a `graphs` row whose `namespace` is
@@ -345,6 +350,15 @@ tombstone is to shorten the window in the request**: `grace_days` below
 `_TRASH_GRACE_DAYS` is refused unless the body also carries `confirm_short_grace: true`
 (`hosted_api.py:51996-52006`). So **send no body** — as the command below does — and record
 that: no `grace_days`, no `confirm_short_grace`.
+
+⛔ **It also deletes the graph's DUMP — the copy Step 0 verified.** `_purge_tombstone` calls
+`_purge_graph_storage` (`backup_sweep.py:3867`, called at `:4053`), which removes every key
+under `backups/{ORG}/{GID}/` and `ops/teams/{ORG}/graphs/{GID}/` (`:3894-3906`) — the exact
+prefix Step 0's verify names. ⛔ **So before this step, copy the verified dump OUT of the
+product's backup pool and record where it lives.** Otherwise the retirement's last step
+erases the only verified faithful copy, and §2 clause 4's deferred rebuild has no basis
+left — which would also break `#15138`'s own acceptance line ("nothing deleted until its
+classification and its durable copy are both established").
 
 ```bash
 curl -m 300 -X POST "$API/v1/internal/backups/purge" \
