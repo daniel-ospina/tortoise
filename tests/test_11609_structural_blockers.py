@@ -2935,8 +2935,6 @@ def test_every_recorded_destination_is_still_not_an_mcp_door():
     held against a destination that is not an MCP door, which is an ARCHIVE candidate, not a
     retirement candidate.
     """
-    from tools.bridge_table import DESTINATION
-
     assert NO_CONTAINER_DESTINATIONS == {}, (
         f"NO_CONTAINER_DESTINATIONS holds {sorted(NO_CONTAINER_DESTINATIONS)} — the "
         "population was emptied by #14919 and a door returning means it is held against a "

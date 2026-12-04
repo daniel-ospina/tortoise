@@ -580,8 +580,11 @@ class TestGranularResultsKeyForKey:
         }
         # re-submission against the SAME graph → deduped hit
         with self._sdk() as db:
-            first = self._ingest(db, bundle, granularity="granular",
-                                 promotion_policy="gated")
+            # the first pass is the write; only the SECOND is asserted on (its dedup),
+            # so the first result is deliberately not bound (ruff F841 caught the binding
+            # when #14919 emptied this arm's earlier use of it).
+            self._ingest(db, bundle, granularity="granular",
+                         promotion_policy="gated")
             second = self._ingest(db, bundle, granularity="granular",
                                   promotion_policy="gated")
         conn_results = [r for r in second["results"]
