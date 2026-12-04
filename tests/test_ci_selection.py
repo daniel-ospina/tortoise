@@ -13582,21 +13582,29 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         assert _zero_delta_claim(accepted_true) is None, (
             f"the reader refuses a TRUE claim about a collection that really is identical to "
             f"`main`'s: {accepted_true!r}")
-    # ⛔ AND THE ACCEPT BRANCH MUST FIRE ON THE SUBJECT THIS GUARD GRADES (#15163 round-6 F1,
-    # MEASURED): `_emission_block_header` JOINS the block into ONE line, so a newline-scoped claim was
-    # scoped by the WHOLE 66 KB block — which always names `durations` and `surfaces`. The accept path
-    # was then unreachable on the real artifact and a TRUE per-collection sentence written into the
-    # block RED the required leg. Both directions are pinned against the JOINED block itself.
+    # ⛔ AND THE ACCEPT BRANCH MUST FIRE ON THE SUBJECT THIS GUARD GRADES (#15163 round-6 F1 and
+    # round-7 F1, MEASURED): `_emission_block_header` JOINS the block into ONE line, so a
+    # newline-scoped claim was scoped by the WHOLE ~66 KB block — which always names `durations` and
+    # `surfaces`. The accept path was then unreachable on the real artifact and a TRUE per-collection
+    # sentence written into the block RED the required leg.
+    #
+    # ⛔ THE SUBJECT MUST BE THE BLOCK's OWN LINE, AND THE EXTRACTED HEADER ENDS WITH A NEWLINE — so
+    # `header + claim` puts the claim on a SECOND line and a pre-fix newline scope ACCEPTS it, i.e.
+    # the pin would not bite. Measured (round 7): with `header + claim` the whole test passed on the
+    # pre-fix graders; with the newline stripped it reds there and passes here. `rstrip` is what makes
+    # this a pin rather than decoration.
+    _block_line = header.rstrip("\n")
     for true_in_block in (" `tier1` and `slow_files` are IDENTICAL row for row.",
-                          " `durations_floors` compares IDENTICAL row for row to `main`'s."):
-        assert _zero_delta_contradiction(header + true_in_block) is None, (
+                          " `durations_floors` compares IDENTICAL row for row to `main`'s.",
+                          " `tier1` and `slow_files` both hold the same keys."):
+        assert _zero_delta_contradiction(_block_line + true_in_block) is None, (
             f"a TRUE sentence written into the block reds the required leg: {true_in_block!r} — "
             "the claim's scope must be its own sentence, not the whole joined block")
     for false_in_block in (
             " `tier1` is unchanged; the surface map compares IDENTICAL row for row to `main`'s.",
             " `surfaces` compares IDENTICAL row for row to `main`'s.",
             " This tree's map state is IDENTICAL row for row."):
-        assert _zero_delta_contradiction(header + false_in_block) is not None, (
+        assert _zero_delta_contradiction(_block_line + false_in_block) is not None, (
             f"a FALSE sentence written into the block stays green: {false_in_block!r}")
     # …and a `durations` mention in a NEIGHBOURING sentence must not lend its scope to a claim about
     # an identical map (the proximity-window leak round 2 shipped).
