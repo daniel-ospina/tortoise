@@ -348,10 +348,12 @@ migrations deliberately do not do.
 # the same operand: the first silently drops a bare `:Document` node the record counts,
 # and label ORDER is not guaranteed by the engine (this repo removed a position-keyed
 # rule for that reason — `hosted_api.py:16405-16419`, #14593); the second counts a
-# multi-label node once per predicate, and the one stored shape that carries two of the
-# six — `(n:Point:Object)` — arrives by RAW Cypher (`tests/test_sdk.py:512-520`:
-# `update_point` never adds a label), so no journal record files its second label and the
-# record holds ONE row for it, not two. `cache_eviction.py:956-980` names
+# multi-label node once per matching label, and multi-label nodes are REAL rather than a
+# lone raw-Cypher artifact — `cache_eviction.py:954-956` measures three (`(n:Point:Object)`,
+# `(e:Object:Event)`, `(n:Document:Source)`) and `hosted_api.py:16394-16397` names four more
+# (`(:Point:Source)`, `(:Object:Source)`, `(:Event:Source)`, `(:Subject:Source)`) — while the
+# identity insert is emitted ONCE per journal record under that record's single
+# `node.label` (`record_projection.py:4174-4196`). `cache_eviction.py:956-980` names
 # `sum(resident_counts().values())` as the mistake to avoid.
 # otherwise treat `--graph-resident` as a FLOOR, which is what the warning calls it.
 # ⛔ `<graph>` there is a STAND-IN for the graph's name, not shell syntax: inside

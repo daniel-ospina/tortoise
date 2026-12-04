@@ -17306,6 +17306,7 @@ durations:
   # registration (`test_15170_record_tenant_count.py`) being packed, not these rows. Measured with
   # `--emit-push-matrix`, not assumed.
   # tools/ci_timing.py --refresh-durations` replaces them from the first push-to-main junit sweep
+  # `tools/ci_timing.py --refresh-durations` replaces them from the first push-to-main junit sweep
   # that includes either file. ⚠️ The two rows this note writes sit at the implicit default weight,
   # so they move no bin; what moved the emission is this head's own added `core` registration
   # (`tests/test_15170_record_tenant_count.py`). Measured with `--emit-push-matrix`, not assumed:

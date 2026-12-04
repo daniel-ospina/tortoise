@@ -218,8 +218,10 @@ def _build_parser() -> argparse.ArgumentParser:
                         "that hides a shortfall: a six-label node count misses "
                         "the nodes the record DOES file under one of the six "
                         "without carrying the label (a bare `:Document` is "
-                        "projected as a `Source`, so the record counts it and a "
-                        "`MATCH (n:Document)` count does not), and every such "
+                        "projected as a `Source` row, so the RECORD counts it "
+                        "while a count over those six labels does not — the "
+                        "node carries `Document`, not `Source`, until "
+                        "`migrate_kinds.py:430` relabels it), and every such "
                         "omission makes the count SMALLER, so `rows < resident` "
                         "falls silent. That is why the comparison is a FLOOR "
                         "and not a reconciliation. Supplying it turns the count "
@@ -328,10 +330,15 @@ def identity_labels() -> tuple[str, ...]:
     ORDER is not guaranteed by the engine (the Cypher manual says so, and this
     repo removed a position-keyed rule for that reason,
     `hosted_api.py:16405-16419`, #14593). Nor does a per-label SUM reproduce it:
-    it counts a multi-label node once per predicate, and the one stored shape
-    that carries two of the six — `(n:Point:Object)` — arrives by RAW Cypher
-    (`tests/test_sdk.py:512-520`: `update_point` never adds a label), so no
-    journal record files the second label and the record holds ONE row for it.
+    it counts a multi-label node once per matching label, and multi-label nodes
+    are REAL here rather than a lone raw-Cypher artifact
+    (`cache_eviction.py:954-956` measures three — `(n:Point:Object)`,
+    `(e:Object:Event)`, `(n:Document:Source)` — and `hosted_api.py:16394-16397`
+    names four more, `(:Point:Source)`, `(:Object:Source)`, `(:Event:Source)`,
+    `(:Subject:Source)`), while the identity insert is emitted ONCE per journal
+    record under that record's single `node.label`
+    (`record_projection.py:4174-4196`). So a node the record filed once can be
+    counted twice or more by a label sum.
     So the resident operand is a FLOOR, derived by the projection's own rule at
     best — never an equality.
 

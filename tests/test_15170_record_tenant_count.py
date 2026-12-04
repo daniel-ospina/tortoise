@@ -874,39 +874,55 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
         i = text.lower().index(needle.lower())
         return text[i:i + span].lower()
 
-    # ⛔ POLARITY, not mere presence. `":Document" in help` and `"Source" in
-    # help` are BOTH satisfied by a sentence asserting the negation (`Source` is
-    # in the six-label list on its own), which is how an earlier cut of this
-    # test passed while the falsified claim sat in the text — measured in a
-    # scratch copy: flipping the clause to "a `:Document` gets NO identity row"
-    # left 30 passed. The discriminating phrase is therefore pinned WITH a
-    # look-behind for the negation that would invert it — a bare "any negative
-    # token in the window" guard false-blocks TRUE prose, because the very next
-    # clause says a `MATCH (n:Document)` count does not [count it] (measured:
-    # that guard red on the help as written).
-    _NEG_BEFORE_SOURCE = re.compile(r"\b(?:not|never|no)\b")
+    # ⛔ POLARITY, not mere presence, and EVERY occurrence — round 3 measured
+    # that token-presence passes a sentence asserting the negation, and round 4
+    # measured two further ways past the first attempt at this: a denial placed
+    # AFTER the word `Source` ("…projected as a `Source` LABEL only and gets NO
+    # identity row"), and a falsified SECOND `:Document` mention while the first
+    # stayed true (`.index()` reads one occurrence). So this walks every
+    # occurrence and refuses the DENIAL PHRASES themselves. A phrase list, not a
+    # bare negation token: true prose legitimately negates OTHER things nearby
+    # ("Do not derive it from `labels(n)[0]`: the engine does not guarantee
+    # label order"), and a token scan reds on those (measured).
+    _DENIALS = (
+        "no identity", "no row", "gets no", "files no", "contributes none",
+        "not counted", "does not count", "does not get", "is not counted",
+        "never counted",
+    )
+
+    def _occurrences(text, needle):
+        """Every window that starts at an occurrence of *needle* (see `_after`)."""
+        low = text.lower()
+        start = 0
+        while True:
+            i = low.find(needle.lower(), start)
+            if i < 0:
+                return
+            yield text[i:i + 190].lower()
+            start = i + 1
 
     def _asserts_projected_as_source(text, what):
-        """`:Document` is COUNTED, under `Source` — asserted with its polarity.
+        """EVERY `:Document` mention says it is counted under `Source`.
 
-        The claim is directional: the record files this node, so a reader must
-        NOT exclude it. Presence alone cannot tell the two apart (`Source` is in
-        the six-label list either way), so the test reads the text BEFORE the
-        word `source` in the `:Document` window and refuses a negation there:
-        "is NOT projected as a `Source`" / "does NOT get one, under `Source`"
-        red, while the true sentences' trailing negations ("…counts it and a
-        `MATCH (n:Document)` count does not") fall AFTER the word and are
-        correctly ignored — a token scan over the whole window false-blocks
-        that true prose (measured).
+        The claim is directional — the record files this node, so a reader must
+        NOT exclude it — and presence cannot tell the two apart (`Source` is in
+        the six-label list either way). Each window must name `Source` and must
+        not carry a denial of filing/counting, in either order relative to
+        `Source`. Round 4 measured that checking only the text BEFORE `Source`
+        passes a denial placed after it.
         """
-        window = _after(text, ":Document")
-        assert "source" in window, (
-            f"{what} must say a `:Document` lands under `Source`, which is why "
-            f"the record counts it: {window!r}")
-        before = window.split("source", 1)[0]
-        assert not _NEG_BEFORE_SOURCE.search(before), (
-            f"{what} NEGATES the `:Document` projection before naming `Source`, "
-            f"so it says the opposite of what the record does: {before!r}")
+        seen = 0
+        for window in _occurrences(text, ":Document"):
+            seen += 1
+            assert "source" in window, (
+                f"{what} must say a `:Document` lands under `Source`, which is "
+                f"why the record counts it: {window!r}")
+            for denial in _DENIALS:
+                assert denial not in window, (
+                    f"{what} DENIES the `:Document` claim ({denial!r}) — the "
+                    f"record files this node, so a reader told otherwise "
+                    f"excludes nodes it counts: {window!r}")
+        assert seen, f"{what} must mention `:Document` at all"
 
     # The six-label scope: the labels themselves are the claim; "six" is the
     # number a reader checks. Both survive any honest rewording.
@@ -937,14 +953,15 @@ def test_the_floor_comparison_states_the_six_label_axis_it_is_on():
         "the help must state the (label, key) keying that makes the operand a "
         "per-(label,key) count rather than a node count", help_text)
     _asserts_projected_as_source(flat_help, "the help")
-    # The `:Tag` claim is read only up to the NEXT claim (`:Document`), not
-    # across the whole window: a window-wide token scan is satisfied by a `not`
-    # belonging to a later sentence (measured — "…handles separately. a
-    # `:Document` does… do not derive…" passed as if it said `:Tag` contributes
-    # none).
-    _tag_win = _after(flat_help, ":Tag").split(":document")[0]
-    assert any(tok in _tag_win for tok in
-               ("none", "no row", "no identity", "not", "never", "zero")), (
+    # The `:Tag` claim is read only up to the NEXT claim (`:Document`) and up to
+    # the explanatory parenthetical, and the non-contribution token must be a
+    # WORD. Two measured ways past the first cut: a bare substring match is
+    # satisfied by "`:Tag` is the label noted above" (`"not" in "noted"`), and a
+    # window that runs into "(there is no `tag` table …)" is satisfied by the
+    # `no` in the EXPLANATION while the clause itself asserts the opposite
+    # ("…is the label noted and files a row (there is no `tag` table)").
+    _tag_win = _after(flat_help, ":Tag").split(":document")[0].split("(")[0]
+    assert re.search(r"\b(?:none|no|not|never|zero)\b", _tag_win), (
         "the help must say a `:Tag` contributes NO identity row (there is no "
         "`tag` table in NODE_TABLES)", help_text)
     # `labels(n)[0]` is a CODE token an operator would type, so it is pinned
