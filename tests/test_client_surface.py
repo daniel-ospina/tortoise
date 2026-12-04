@@ -325,7 +325,11 @@ def test_client_gate_and_allowlists_derive_their_module_set():
 #   * pins that differ and are not in ``_DECLARED_DESYNCS`` are RED — that is
 #     the one-sided bump class this PR is;
 #   * a declared pair whose entry names no tracking PR is RED, so the escape
-#     hatch cannot decay into a silent allowlist.
+#     hatch cannot decay into a silent allowlist;
+#   * a declared entry that no longer describes the live pair is RED — either the
+#     live pins diverge and the pair is undeclared (the drift), or they have
+#     reconciled and the entry is a dead permission whose staged-rollout wording
+#     is now false in the doc, the README and this dist's comment.
 #
 # The predicate's discriminating power is pinned too
 # (``test_the_pin_parity_guard_rejects_an_undeclared_desync``), so an edit that
@@ -339,9 +343,15 @@ SERVER_PROTOCOL_DIST = "fastmcp"
 # are bumped by SEPARATE dependabot PRs, so either can land a patch ahead of the
 # other and the set closes when the partner lands. Each entry therefore names the
 # pair AND the bumps that close it; any other unequal pair is the drift this
-# section exists to catch. Equality short-circuits, so an entry needs no cleanup
-# once its window closes (leaving it only re-permits a pair that was once
-# deliberate — stated, not hidden).
+# section exists to catch.
+#
+# An entry describes the live pair — it is NOT a standing permission. Once the
+# partner bump lands the pins are equal and the entry is dead, so deleting it is
+# required (`test_every_declared_desync_is_the_live_pair`), and that deletion is
+# where the "staged rollout / one patch ahead" wording the entry describes gets
+# edited in the same commit. Without that, the prose the window is stated in is
+# the one statement in this section nothing could red on — the defect class
+# #15294 was reviewed for, one commit later.
 _DECLARED_DESYNCS: dict[tuple[str, str], str] = {
     ("3.4.10", "3.4.6"): (
         "#15294 moves the CLIENT to fastmcp-slim[client]==3.4.10 while the "
@@ -446,12 +456,71 @@ def test_the_pin_parity_guard_rejects_an_undeclared_desync():
 def test_the_pin_parity_guard_accepts_equality_and_every_declared_pair():
     """The two legitimate greens, so the guard is not merely always-red."""
     assert _pin_parity_defect("3.4.10", "3.4.10") is None
-    assert _DECLARED_DESYNCS, (
-        "the declaration table is empty while the live pins diverge — that is "
-        "the drift this section exists to report, not a configuration to accept"
-    )
     for client_version, server_version in _DECLARED_DESYNCS:
         assert _pin_parity_defect(client_version, server_version) is None
+
+
+def _desync_declaration_defect(
+    client_version: str,
+    server_version: str,
+    declared: dict[tuple[str, str], str] | None = None,
+) -> str | None:
+    """`None` when the declaration table describes this pair; the defect otherwise.
+
+    `declared` is injectable so the arms below are exercised on a table the test
+    controls: a dead entry and an undeclared divergence must red no matter what
+    the live window happens to be, and pinning that on the real table would make
+    the non-vacuity check expire with the window.
+    """
+    table = _DECLARED_DESYNCS if declared is None else declared
+    if client_version == server_version:
+        if not table:
+            return None
+        return (
+            f"DEAD _DECLARED_DESYNCS ENTRY: client `{CLIENT_PROTOCOL_DIST}[client]` "
+            f"and server `{SERVER_PROTOCOL_DIST}` are BOTH {client_version}, so the "
+            f"staged rollout is closed and {sorted(table)} describes a window that "
+            "no longer exists. Delete the entry AND the 'staged rollout / one patch "
+            "ahead' wording it describes (this file's comments, "
+            "docs/client-server-split.md §4/§5, client/README.md) in the same commit "
+            "— otherwise the doc keeps asserting a window that has closed, which is "
+            "the unobservable prose this guard exists to replace."
+        )
+    if (client_version, server_version) in table:
+        return None
+    return (
+        f"UNDECLARED STAGED ROLLOUT: the live pins diverge — client "
+        f"`{CLIENT_PROTOCOL_DIST}[client]=={client_version}` vs server "
+        f"`{SERVER_PROTOCOL_DIST}=={server_version}` — but that pair is not in "
+        f"_DECLARED_DESYNCS ({sorted(table)}). Close the divergence here, or record "
+        "the pair with the bumps that close it."
+    )
+
+
+def test_every_declared_desync_is_the_live_pair():
+    """The table is a description of the live window — dead entries red."""
+    defect = _desync_declaration_defect(
+        _exact_pin(CLIENT_PYPROJECT, CLIENT_PROTOCOL_DIST),
+        _exact_pin(SERVER_PYPROJECT, SERVER_PROTOCOL_DIST),
+    )
+    assert defect is None, defect
+
+
+def test_the_desync_declaration_guard_rejects_dead_and_undeclared_entries():
+    """Non-vacuity for both arms, on a table the test controls."""
+    live = ("3.4.10", "3.4.6")
+    stale = {"9.9.9": "#1"}
+    dead = _desync_declaration_defect("9.9.9", "9.9.9", stale)
+    assert dead is not None, (
+        "a declaration whose pair is now in lockstep was accepted — a dead entry "
+        "would re-permit a pair forever and its staged-rollout wording never reds"
+    )
+    undeclared = _desync_declaration_defect("9.9.9", "9.9.8", stale)
+    assert undeclared is not None, (
+        "an undeclared divergence was accepted — the table can no longer fail"
+    )
+    assert _desync_declaration_defect(*live, {live: "#15281, #15283"}) is None
+    assert _desync_declaration_defect("9.9.9", "9.9.9", {}) is None
 
 
 def test_every_declared_desync_names_the_bump_that_closes_it():

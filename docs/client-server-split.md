@@ -132,7 +132,11 @@ tree exactly as before — `from tortoise.mcp_client import ...` keeps working
   (`test_client_and_server_protocol_pins_are_in_lockstep_or_declared`) reads
   both declarations and reds on any pair that is neither equal nor recorded
   there with the bump that closes it — and it pins its own discriminating
-  power, so a neutered predicate reds rather than certifying nothing. It runs
+  power, so a neutered predicate reds rather than certifying nothing. The
+  recorded pair is a description of the CURRENT window, not a standing
+  permission: when the partner bump lands, the entry is dead and reds until it
+  and the staged-rollout wording above are deleted together, so this section
+  cannot keep describing a window that has closed. It runs
   on any diff that moves either pin, because neither path matches a
   `SOURCE_PATTERN` in `config/ci-surfaces.yml` (an unknown path is a
   fail-closed FULL-matrix selection, not a no-op).
