@@ -450,16 +450,18 @@ version: 1
 # pre-`#15125` head.) A second statement of the same span is how this block came to assert one
 # delta twice, in disagreement, with no arm grading either: the exact rot class it polices, so it
 # is not restated here.
-# ⛔ THE TWO SENTENCES THAT STOOD HERE WERE BOTH FALSE ON THIS TREE, and a re-review measured it
+# ⛔ THE TWO SENTENCES THAT STOOD HERE WERE BOTH FALSE ON THE TREE THAT MEASURED THEM, and a
+# re-review measured it
 # rather than reading it (#14978 re-review round 43, P1). One said the forward entry was
 # `tests/test_11609_p12_query_destination.py` and that "the REVERSE difference is the FOUR suite
 # files this PR RETIRES" — that row and those four retirements are `main`'s (`#14916`), measured:
 # `git show origin/main:config/ci-surfaces.yml` registers `test_11609_p12_query_destination` ONCE
 # (on `api`; a mention count is not a registration count) and the four retired files are absent
 # from `tests/` entirely; the reverse difference is empty, not four. The other said "EMPTY at this
-# head, in BOTH directions: this lane adds no test file" — TRUE at THIS head, measured against
-# `origin/main`, and false only on the branch heads that carried a registration `main` had not yet
-# taken. A POSESSIVE IS NOT A MEASUREMENT: name the row the set difference returns, or do not state
+# head, in BOTH directions: this lane adds no test file" — TRUE on the head that wrote it (the tree
+# carried no registration of its own then) and FALSE HERE, because this head DOES carry one
+# (`test_15170_record_tenant_count.py` on `core`, measured). That is the same rot in the other
+# direction, and it is why the reading is re-done per head rather than remembered. A POSESSIVE IS NOT A MEASUREMENT: name the row the set difference returns, or do not state
 # a delta. ⚠️ An earlier cut named
 # `tests/test_5058_provider_silent_cost.py` as "the registration THIS PR adds": TRUE on #14855's own
 # branch, FALSE on this tree because #14855 landed and that row is on both sides now. And
