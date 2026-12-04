@@ -17773,13 +17773,15 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
                 cursor = index - 1
                 while cursor >= 0 and structural[cursor] == "\\":
                     cursor -= 1
-                # ⛔ WHITESPACE HERE IS THE DESCENDANT COMBINATOR (#15049 review
-                # 40, P1, MEASURED). Skipping it silently erased that signal: in
-                # `[data-x] \!x`, `* \!x` and `:is(.a) \!x` the escape begins a
-                # NEW COMPOUND, and Chrome KEEPS all three (`cssRules` n=1) while
-                # a `previous`-only test called them dangling and dropped the rule
-                # — the tightest false PASS of this chain, because the surviving
-                # `cover` competitor was then invisible to the reader.
+                # ⛔ WHITESPACE BEFORE THE ESCAPE IS ONLY A DESCENDANT COMBINATOR
+                # WHEN IT FOLLOWS A COMPOUND END (#15049 reviews 40/41, P1,
+                # MEASURED). Treating any whitespace as a new compound credited
+                # rules Chrome DROPS: `#video: \!x`, `= \!x`, `% \!x`, `@ \!x`
+                # and (pre-existing) `# \!x`, `. \!x`, `| \!x` are all
+                # `cssRules` n=0 — a sigil or an operator with nothing to attach
+                # to starts no ident, and §8.1 then kills the whole rule. What
+                # DOES end a compound is an ident code point, `]`, `)`, `*`, `&`,
+                # or a member separator `,`/`(`.
                 had_space = False
                 while cursor >= 0 and structural[cursor] in " \t\n\r\f":
                     cursor -= 1
@@ -17787,26 +17789,16 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
                 previous = structural[cursor:cursor + 1]
                 continues_ident = bool(previous) and (
                     previous.isalnum() or previous in "-_")
-                # ⛔ THE INTRODUCERS ARE MEASURED, ONE BY ONE (#15049 reviews 39
-                # and 40, headless Chrome `cssRules`). An escape begins a legal
-                # ident-token at: the PRELUDE'S START, after `,` or `(`, after
-                # `#`/`.`/`|`, after a DESCENDANT COMBINATOR (whitespace), and
-                # after a `>`/`+`/`~` that FOLLOWS A COMPOUND.
-                # NOT after `:` (that starts a pseudo-class NAME, so `:\!x` is
-                # the unknown pseudo `!x` and the rule is dropped) and NOT after
-                # `&` (a nesting selector cannot be followed by a type selector)
-                # — Chrome drops both, so those stay fatal. A LEADING combinator
-                # is invalid on its own (`#video:fullscreen, + \!x` builds no
-                # rule), so a `>`/`+`/`~` only introduces an ident when a compound
-                # precedes it.
-                # ⛔ `previous and …`, NOT `… in ">+~"`: the EMPTY string is a
-                # substring of every string, so `"" in ">+~"` is True and the
-                # branch then sliced NEGATIVE indices — reading real characters
-                # from the end of the prelude.
-                starts_ident = (not previous) or (
-                    previous and previous in ",(#.|")
-                if had_space and previous and previous not in ",>+~(":
-                    starts_ident = True
+                # ⛔ THE INTRODUCERS ARE MEASURED, ONE BY ONE (#15049 reviews 39,
+                # 40, 41, headless Chrome `cssRules`):
+                #   no space   start of prelude, `,` `(` `#` `.` `|`
+                #   space      ident end, `]` `)` `*` `&` `,` `(`
+                #   both       a `>`/`+`/`~` that FOLLOWS A COMPOUND
+                # and NOT `:` (a pseudo-class NAME, so `:\!x` is the unknown
+                # pseudo `!x`), NOT `&` without a space (a nesting selector
+                # cannot be followed by a type selector), NOT a leading
+                # combinator, and NOT an operator or sigil separated by
+                # whitespace. Each of those is Chrome `n=0`.
                 if previous and previous in ">+~":
                     cursor_before = cursor - 1
                     while (cursor_before >= 0
@@ -17814,6 +17806,12 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
                         cursor_before -= 1
                     before = structural[cursor_before:cursor_before + 1]
                     starts_ident = bool(before) and before not in ",>+~("
+                elif had_space:
+                    starts_ident = continues_ident or (
+                        bool(previous) and previous in "),](&*")
+                else:
+                    starts_ident = (not previous) or (
+                        bool(previous) and previous in ",(#.|")
                 if brackets == 0 and not (continues_ident or starts_ident):
                     return True
                 if enclosing:
@@ -19709,37 +19707,32 @@ class TestHeroVideoFullscreenLetterboxes:
             "a TOP-LEVEL `\\!` starts a valid ident, the rule keeps its "
             "fullscreen member and matches the hero — got "
             f"{_fullscreen_object_fit_declarations(_escaped_top_level)}.")
-        # ⛔ AND THE IDENT INTRODUCERS ARE PINNED ONE BY ONE, MEASURED
-        # (#15049 review 39, P2 — headless Chrome, `cssRules`). SIX positions let
-        # an escape begin a legal ident-token; three do not, and each verdict
-        # below is the engine's:
-        #   kept    -> the rule survives WITH its fullscreen member, so credit;
-        #   dropped -> the rule is gone, so the page must RED.
-        # `:` starts a pseudo-class NAME (`:\!x` is the unknown pseudo `!x`) and
-        # `&` cannot be followed by a type selector; a LEADING combinator is
-        # invalid on its own, while one after a compound is fine.
+        # ⛔ THE IDENT INTRODUCERS ARE PINNED ONE BY ONE (#15049 reviews 39-41,
+        # MEASURED — headless Chrome, `cssRules`). The rows below are the ENGINE's
+        # reading in both directions: `kept` means the rule survives WITH its
+        # fullscreen member (credit), `dropped` means the page must RED.
+        # ⛔ WHITESPACE IS A DESCENDANT COMBINATOR ONLY AFTER A COMPOUND END: an
+        # operator or sigil followed by whitespace starts no ident
+        # (`#video: \!x`, `= \!x` are n=0) while `[data-x] \!x`, `* \!x`,
+        # `& \!x` and `.a + \!x` are all KEPT.
         for _prefix, _member, _expect_credit in (
-                ("", "\\!x, #video:fullscreen", True),  # prelude start
-                ("#video:fullscreen, ", "\\!x", True),   # after a comma
-                ("#video:fullscreen, ", ".a + \\!x", True),
-                ("#video:fullscreen, ", "+ \\!x", False),
+                ("", "\\!x, #video:fullscreen", True),     # prelude start
+                ("#video:fullscreen, ", "\\!x", True),    # after a comma
+                ("#video:fullscreen, ", ".a + \\!x", True),   # combinator after a compound
+                ("#video:fullscreen, ", "+ \\!x", False),     # leading combinator
+                ("#video:fullscreen, ", "#video: \\!x", False),  # sigil + space
+                ("#video:fullscreen, ", "= \\!x", False),        # operator + space
+                ("#video:fullscreen, ", "& \\!x", True),         # nesting + space
+                ("#video:fullscreen, ", "&\\!x", False),         # nesting, no space
                 ("#video:is(:fullscreen!important, :fullscreen), ",
-                 ":\\!x", False),
-                ("#video:is(:fullscreen!important, :fullscreen), ",
-                 "&\\!x", False),
+                 ":\\!x", False),                                 # pseudo name
                 ("#video:is(:fullscreen!important, :fullscreen), ",
                  "#\\!x", True),
                 ("#video:is(:fullscreen!important, :fullscreen), ",
                  ".\\!x", True),
                 ("#video:is(:fullscreen!important, :fullscreen), ",
                  "|\\!x", True),
-                # ⛔ AND THE DESCENDANT COMBINATOR (#15049 review 40, P1,
-                # MEASURED): whitespace before the escape begins a NEW compound,
-                # so `[data-x] \\!x`, `* \\!x` and `:is(.a) \\!x` all build and
-                # their `cover` competitor must stay VISIBLE to the reader — the
-                # shape that was missing and produced the tightest false PASS of
-                # this chain.
-                ("#video:fullscreen, ", "[data-x] \\!x", True),
+                ("#video:fullscreen, ", "[data-x] \\!x", True),   # descendant
                 ("#video:fullscreen, ", "* \\!x", True),
                 ("#video:fullscreen, ", ":is(.a) \\!x", True)):
             _sheet = f"<style>{_prefix}{_member} {{ object-fit: contain }}</style>"
