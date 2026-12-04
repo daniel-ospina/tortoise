@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-15254-1796406814-p2622231-cc4aec73",
+  "_sha": "ded8caa2456f2340559ee3fb33be37fda04cc769",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-15254.log"
+    },
+    {
+      "kind": "branch",
+      "value": "dependabot/npm_and_yarn/website/apps/dashboard/cross-spawn-7.1.2"
+    },
+    {
+      "kind": "sha",
+      "value": "3a3b11c42dd87f4703f00bc9bbccf184be903dc7"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-15254"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 356,
+  "ended_at": 1796407170,
+  "exit_code": 137,
+  "heartbeat_at": 1796407170,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-15254-1796406814-p2622231-cc4aec73",
+  "lease_until": 1796443770,
+  "pid": 2622231,
+  "reason": "exit:137",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796406814,
+  "state": "FAILED",
+  "tag": "prd-daniel-ospina-tortoise-15254",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-15254"
+}
