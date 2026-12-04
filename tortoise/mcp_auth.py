@@ -235,6 +235,33 @@ def _get_org_sdk() -> TortoiseSDK:
             "not be resolved. Retry the call; if it persists, mint a key for "
             "the graph again.")
     if gid and ns:
+        # #15138: ONE guard, shared with the REST lane (`hosted_api._data_graph_name`)
+        # and the ACL — a graph-bound credential may not open a graph whose name is
+        # a control-plane ID. Refused as an authorization failure, which is what it
+        # is: the row's namespace is defective, and the sanctioned repair is to fix
+        # the row, never to read a graph no other surface can name.
+        from tortoise.graph_identity import (
+            GraphIdentityError,
+            assert_tenant_locator,
+        )
+
+        try:
+            ns = assert_tenant_locator(
+                ns, org_id=org_id, graph_id=gid, where="mcp_auth._get_org_sdk")
+        except GraphIdentityError as exc:
+            # ⛔ The REFUSAL is caller-visible (it becomes an `auth_error` result);
+            # the DIAGNOSIS is not. `exc` names the offending namespace verbatim,
+            # and for the embedded-foreign-id row this guard exists to refuse, that
+            # namespace IS another tenant's locator — so echoing it here hands the
+            # caller a name `GET /v1/graphs` never exposes. The operator gets the
+            # full text in the log; the caller gets the column to repair.
+            _logger.error(
+                "mcp_auth._get_org_sdk: this credential's graph locator is not a "
+                "namespace this tenant may open — row repair needed: %s", exc)
+            raise AuthorizationError(
+                "This credential is bound to a graph whose stored name is not a "
+                "storage namespace this tenant may open. The graph row needs "
+                "repair before this key can be used.") from exc
         # #7951 P0: pass the journal so `_get_proj`'s `_bind_journal` ARMS
         # §17.1's guard on THIS lane. Without it the MCP surface built a
         # journal-backed-intent SDK with no `event_log_path`, so the guard was

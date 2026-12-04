@@ -228,15 +228,52 @@ def _username_for(graph_id: str) -> str:
     return f"tenant_{graph_id}"
 
 
-def _graph_namespace(org_id: str, graph_id: str) -> str:
-    """The FalkorDB graph name the ACL pattern must match — the exact
-    namespace both control-plane modes derive (registry _graph_create +
-    supabase _provision_graph): org_{org_id}_{graph_id}."""
+def _graph_namespace(org_id: str, graph_id: str, *,
+                    declared: str | None = None) -> str:
+    """The FalkorDB graph name the ACL pattern must match.
+
+    ONE derivation of the locator (`tortoise.graph_identity`), used HERE first
+    (#15138). ⛔ This docstring used to say it was "shared with the write path, the
+    backup sweep and the storage meter", which is false and is the overclaim the
+    runbook §7 item 1 also carried: `namespace_for` has exactly ONE production
+    caller — this function — while the write path resolves through
+    `supabase_control._graph_namespace_for`, the sweep's default pointer reads
+    `organizations.graph_name` itself, and those seams share the module's
+    *guards*, not its derivation. Unifying the call sites is §7.5's outstanding
+    work, not a claim this module can make.
+
+    Before this, the ACL DERIVED
+    `org_{org_id}_{graph_id}` while the write path READ `graphs.namespace` — the
+    two agree on every row this repo mints and disagree on a stored pre-#3543
+    `team_{org_id}_{gid}` row, which `moved_default_namespace` states is still
+    live for older graphs. On such a row the tenant's ACL user was confined to a
+    graph holding nothing while the graph holding the data was ungoverned by it.
+
+    ``declared`` is the row's own `namespace` when the caller already has it (the
+    provisioning mint, `create_acl_user`): it WINS, because the writer opens the
+    row's value and the ACL must govern the graph the writer opens. When it is
+    absent or is not a legal locator for this tenant, the derivation is the
+    historical `org_{org_id}_{graph_id}`.
+
+    An id-shaped name is REFUSED at both ends (`graph_identity`'s guard): the
+    pattern would otherwise grant a tenant access to a graph named by a
+    control-plane ID, which is never a graph the product opens.
+    """
+    from tortoise.graph_identity import GraphIdentityError, namespace_for
+
     if not re.fullmatch(r"[0-9A-Za-z_-]+", org_id):
         raise AclLayerError(
             f"refusing to build an ACL pattern from unsafe team id "
             f"{org_id!r} — ids must be [0-9A-Za-z_-].")
-    return f"org_{org_id}_{graph_id}"
+    if not re.fullmatch(r"[0-9A-Za-z_-]+", graph_id or ""):
+        raise AclLayerError(
+            f"refusing to build an ACL username from unsafe graph id "
+            f"{graph_id!r} — ids must be [0-9A-Za-z_-].")
+    try:
+        return namespace_for(org_id, graph_id, declared,
+                             where="acl_graph_users")
+    except GraphIdentityError as exc:
+        raise AclLayerError(str(exc)) from exc
 
 
 def _admin_client():
@@ -492,7 +529,8 @@ def _user_exists_on(client, username: str) -> bool:
         return False
 
 
-def create_acl_user(graph_id: str, org_id: str) -> AclProvisionResult:
+def create_acl_user(graph_id: str, org_id: str, *,
+                    namespace: str | None = None) -> AclProvisionResult:
     """Create/upsert the per-graph ACL user (hardened recipe, D1).
 
     Returns an :class:`AclProvisionResult` — ``provisioned`` /
@@ -526,7 +564,11 @@ def create_acl_user(graph_id: str, org_id: str) -> AclProvisionResult:
     # The id guards run FIRST: they are fail-closed whatever the declared
     # posture (a rule-injection primitive is refused, not silently skipped).
     username = _username_for(graph_id)
-    graph_name = _graph_namespace(org_id, graph_id)
+    # `namespace` is the graph row's OWN `graphs.namespace` when the caller has
+    # it (the provisioning mint does) — see `_graph_namespace`. Passing it is what
+    # makes the ACL govern the graph the WRITER opens rather than one derived from
+    # the ids (#15138); omitting it keeps every existing call site's behaviour.
+    graph_name = _graph_namespace(org_id, graph_id, declared=namespace)
     if not layer_provisionable():
         return AclProvisionResult(
             status=AclStatus.ABSENT_BY_DESIGN, username=username,
@@ -695,7 +737,16 @@ def credential_for_graph(org_id: str, graph_id: str) -> dict | None:
     """C5 seam — the app-layer resolution reads {username, password, graph}
     server-side from the registry node (the per-graph key never carries the
     FalkorDB password). Returns None when unprovisioned/storage-absent
-    (C5 reads absence fail-closed)."""
+    (C5 reads absence fail-closed).
+
+    ⛔ The `graph` this answers must be the name the ACL USER is scoped to, which
+    since #15138 is the row's own `namespace` (`_graph_namespace(..., declared=…)`)
+    — not the derivation. It used to derive unconditionally, so on a stored
+    pre-#3543 `team_{org_id}_{gid}` row it would hand out a credential for a graph
+    the mint no longer governs. Latent rather than live (no caller today), but a
+    seam that answers a different name from the one its own module scopes is the
+    exact disagreement this PR removes, so it is fixed rather than noted.
+    """
     try:
         from tortoise.supabase_control import is_supabase_enabled
         if is_supabase_enabled():
@@ -704,12 +755,16 @@ def credential_for_graph(org_id: str, graph_id: str) -> dict | None:
         sdk = _make_sdk(namespace="registry")
         rows = sdk._get_registry().query(
             "MATCH (g:Graph {id:$gid, org_id:$tid}) "
-            "RETURN g.acl_user, g.acl_pass",
+            "RETURN g.acl_user, g.acl_pass, g.namespace",
             params={"gid": graph_id, "tid": org_id},
         ).result_set
         if not rows or not rows[0][0]:
             return None
+        # A node without a `namespace` property answers null here, which the
+        # resolver treats as "nothing declared" and falls back to the derivation —
+        # the pre-#15138 behaviour, never worse.
+        declared = rows[0][2] if len(rows[0]) > 2 else None
         return {"username": rows[0][0], "password": rows[0][1],
-                "graph": _graph_namespace(org_id, graph_id)}
+                "graph": _graph_namespace(org_id, graph_id, declared=declared)}
     except Exception:
         return None
