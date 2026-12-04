@@ -13277,18 +13277,28 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # widens nor narrows what the arm can read today; if a future block reintroduces a key-count
     # claim beside a pool delta, that is a NEW arm, not this one (review cycle 5, P3).
     r"|(?:fast_pool|pool)[^.\n]{0,80}empty\s+in\s+both\s+directions"
-    r"|(?:fast_pool|pool)[^.\n]{0,80}gains\s+NO\s+row"
+    r"|(?:fast_pool|pool)[^.\n]{0,80}gains\s+NO\s+row(?!\s+in\b)"
     # ⛔ `surfaces` IS SCOPED IN TOO, and unlike `durations` it is SAFE to match here in practice:
-    # this head's `surfaces` genuinely differ from `main`'s (one added `core` row), so the sentence
-    # is false whenever it appears beside a stated delta — it sat five lines above its own opposite
-    # claim, matching nothing (review cycle 6, P2).
+    # this head's `surfaces` genuinely differ from `main`'s (one added `core` row), so the
+    # UNQUALIFIED sentence is false whenever it appears beside a stated delta — it sat five lines
+    # above its own opposite claim, matching nothing (review cycle 6, P2).
+    # ⛔ BUT ONLY THE UNQUALIFIED FORM IS FALSE, so the alternative carries a lookahead
+    # (review cycle 7, P2, measured): `surfaces` ARE `main`'s PLUS this lane's one added `core` row
+    # is a TRUE reading at this head, and matching the bare token prefix refused it — the same
+    # subject-blindness this family was widened to escape, one layer down. What is false is
+    # `surfaces` are `main`'s FULL STOP, so the qualifier that rescues the sentence is excluded
+    # rather than the sentence being excused. Pinned in BOTH directions by the accepted-list
+    # fixtures at the bottom of this test, because an arm whose refusal side is tested and whose
+    # acceptance side is not is half a gate.
     # ⚠️ DECLARED RESIDUAL, not a guarantee: this alternative is SUBJECT-scoped, not HEAD-scoped, so
     # a head whose `surfaces` legitimately ARE `main`'s can be refused if the block also carries a
     # HISTORY delta spelling (`returns exactly ONE entry`, the fold paragraph's own form, which
     # survives on every head). That direction is a FALSE RED, never a false PASS — the arm grades
     # self-consistency and says so at the bottom of this test — and it cannot be closed here without
     # head-scoping the whole delta family, which is a new arm (review cycle 7, P3).
-    r"|`surfaces`\s+(?:are|is)\s+`main`'s", re.IGNORECASE)
+    r"|`surfaces`\s+(?:are|is)\s+`main`'s"
+    r"(?![\s,]*(?:\w+\s+){0,3}(?:plus|except|apart|outside|save|but|other|bar|beyond|differ)\b)",
+    re.IGNORECASE)
 #: A claim that this tree's delta against `main` is NON-empty — the registration family the block's
 #: own re-derivation states. A block may carry either family or neither; carrying BOTH is the defect.
 #: ⛔ THE FOLD PARAGRAPH'S OWN SPELLING IS IN HERE BECAUSE IT WAS NOT (measured 2026-12-04 at
@@ -13444,6 +13454,19 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
         "is ONE added `core` registration.\nfast_shards: 11\n",
         "`durations` gains NO row here — the added file takes the flat header default. The pool "
         "delta over `origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
+        # ⛔ AND THE QUALIFIED `surfaces` FORM IS TRUE AT THIS HEAD, so it must stay accepted
+        # (review cycle 7, P2): `surfaces` ARE `main`'s plus exactly one added `core` row, and a
+        # bare token-prefix alternative refused that — the same subject-blindness one layer down.
+        # Paired with the two refusals pinned below, so the arm's acceptance AND refusal sides are
+        # both driven; a fixture that only proves it refuses would have passed over the bare form.
+        "`surfaces` are `main`'s plus this lane's ONE added `core` row. The pool delta over "
+        "`origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
+        "`surfaces` are `main`'s apart from ONE added `core` row; everything else is unchanged. "
+        "The pool delta over `origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
+        # …and a `durations`-SCOPED negated count is true here too (the added file carries no row),
+        # so the negated alternative is scoped to membership rather than to the bare tokens.
+        "the pool gains NO row in that map — the added file carries no `durations` entry at all. "
+        "The pool delta over `origin/main` is ONE added `core` registration.\nfast_shards: 11\n",
         # the QUOTED record of the deleted spelling is not a live claim — `_unquoted_block` masks it
         "It read \"every surface list, every `durations` row, value by value, zero differing\", "
         "which was that fold's reading. This lane registers one `core` row.\nfast_shards: 11\n",
