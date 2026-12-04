@@ -117,16 +117,10 @@ version: 1
 # measured by the set difference below, not this PR's — and `tests/test_record_verb.py`
 # (`#14938`, dual `core`+`api`, no `durations` row) is on BOTH sides too, measured: it is in the pool
 # here and on `origin/main`, so it is not this delta either — the verb
-# packs ten shards at 792.4 s (a, b, d, f, g, h, i, j, k, l) and two at 792.5 s (c, e), so
-# `ceil(792.5/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs two shards at 792.5 s (a, i) and ten at 792.6 s (b, c, d, e, f, g, h, j, k, l), so
+# `ceil(792.6/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 792.5 = 2.0442) on every one of the twelve shards, so the two agree by construction
-# measured by the set difference below, not this PR's — beside
-# `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
-# packs two shards at 792.0 s (a, i) and ten at 792.1 s (b, c, d, e, f, g, h, j, k, l), so
-# `ceil(792.1/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
-# and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 792.1 = 2.0452) on every one of the twelve shards, so the two agree by construction
+# (1620 / 792.6 = 2.0439) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
@@ -195,8 +189,10 @@ version: 1
 # (`#14916`) — this change retires nothing.
 #
 # The emission figures are re-derived on THIS tree with the verb rather than carried, which is why
-# they read `ten at 792.4 / two at 792.5` here and `ten at 791.9 / two at 792.0` in `main`'s own
-# copy: three added `core` rows re-pack the greedy bins by +0.5 s without moving the worst shard off
+# they read `two at 792.5 / ten at 792.6` here and `ten at 792.4 / two at 792.5` in `main`'s own
+# copy: the ONE added `core` row (`tests/test_10893_graph_lane_backlog_inside_wait_budget.py`, the
+# whole of `set(fast_pool(head)) - set(fast_pool(main))` at this head — nothing retired) re-packs
+# the greedy bins by +0.1 s without moving the worst shard off
 # 27 m (measured, `--emit-push-matrix` on both trees).
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
 # sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING `main`'s
