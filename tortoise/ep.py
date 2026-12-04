@@ -886,6 +886,37 @@ class TortoiseEP:
         ).result_set
         return (float(rows[0][0]), float(rows[0][1])) if rows else (0.0, 0.0)
 
+    #: A message whose natural parameters are all below this magnitude carries no
+    #: information, so it is not a DELIVERY to the node it addressed.
+    #:
+    #: ⛔ NOT an arbitrary epsilon. It is the null message's neighbourhood, and its
+    #: scale is the module's own: `moments_to_beta` (`quadrature.py`) floors a
+    #: degenerate variance at `1e-12`, and the scenario arm's convergence test is a
+    #: RELATIVE change against `tol` (default `1e-6`) over these same natural
+    #: parameters — so a message below `1e-12` moves a node by something the arm
+    #: already refuses to call a change. MEASURED: a `weight: 0.0` direct edge — a
+    #: factor that transfers nothing *by definition* — delivered
+    #: `(-8.6e-14, -1.0e-14)` to its source, and an exact `!= (0.0, 0.0)` test
+    #: counted that as a reach.
+    SCENARIO_MESSAGE_EPSILON = 1e-12
+
+    @classmethod
+    def _message_informs(cls, msg_alpha: float, msg_beta: float) -> bool:
+        """True iff a message carries information, i.e. is not the null message.
+
+        ONE authority for BOTH write paths (`_write_message` and
+        `_write_back_message`). Two guards written separately is how the forward
+        path came to be guarded while the back path was not (#15151) — one node's
+        answer then depended on which storage edge its factor happened to use.
+
+        A `(0, 0)` write is a CLEAR, not a delivery: `_update_nary_factor` writes
+        one to the endpoint a `->` / `<-` direction does NOT reach so that the
+        direction holds. A write below `SCENARIO_MESSAGE_EPSILON` is a clear for
+        the same reason — it moves nothing — and is treated identically.
+        """
+        return (abs(float(msg_alpha)) > cls.SCENARIO_MESSAGE_EPSILON
+                or abs(float(msg_beta)) > cls.SCENARIO_MESSAGE_EPSILON)
+
     def _write_message(self, op_id: str, claim_id: str,
                        msg_alpha: float, msg_beta: float,
                        rel_type: str = "IMPL") -> None:
@@ -897,17 +928,15 @@ class TortoiseEP:
         # WRITE is the event, and this is the only place a forward message is
         # written. `run()` never sets the attribute, so it is untouched.
         _touched = getattr(self, '_scenario_touched', None)
-        if _touched is not None and (msg_alpha, msg_beta) != (0.0, 0.0):
-            # ⛔ A `(0, 0)` write is a CLEAR, not a delivery. `_update_nary_factor`
-            # writes one to the endpoint a `->` / `<-` direction does NOT reach so
-            # that the direction holds, and counting it as a reach classified that
-            # endpoint `computed`, exempted it from the committed-belief fallback,
-            # and then rebuilt it from empty natural parameters — a fabricated
-            # Beta(1,1) = 0.5 stamped `basis: "scenario"` for a node nothing
-            # reached. It also made one committed node's answer depend on the
-            # operator's ARITY: a star `->` SOURCE hit it, the same node under a
-            # binary factor did not. `(0, 0)` carries no information, so it is not
-            # a reach.
+        if _touched is not None and self._message_informs(msg_alpha, msg_beta):
+            # ⛔ A null write is a CLEAR, not a delivery. Counting one as a reach
+            # classified that endpoint `computed`, exempted it from the
+            # committed-belief fallback, and then rebuilt it from empty natural
+            # parameters — a fabricated Beta(1,1) = 0.5 stamped
+            # `basis: "scenario"` for a node nothing reached. It also made one
+            # committed node's answer depend on the operator's ARITY: a star `->`
+            # SOURCE hit it, the same node under a binary factor did not.
+            # See `_message_informs` for what counts as null, and why.
             _touched.add(claim_id)
         _cache = getattr(self, '_msg_cache', None)
         if _cache is not None:
@@ -960,10 +989,12 @@ class TortoiseEP:
         key = (src_id, tgt_id, rel_type)
         # #15151: a back-message is written ON the direct edge but bears on the
         # SOURCE claim's posterior (see `_update_claim_posterior`), so the source
-        # is what the scenario arm's touch record must name — and, as with the
-        # forward path, a loaded `(0.0, 0.0)` slot is not a write.
+        # is what the scenario arm's touch record must name — and, as on the
+        # forward path, a null message is NOT a delivery. The SAME predicate,
+        # deliberately: a separately-written guard is what let the forward path be
+        # guarded while this one was not.
         _touched = getattr(self, '_scenario_touched', None)
-        if _touched is not None:
+        if _touched is not None and self._message_informs(msg_alpha, msg_beta):
             _touched.add(src_id)
         _cache = getattr(self, '_back_cache', None)
         if _cache is not None:
@@ -3333,7 +3364,16 @@ class TortoiseEP:
             draft_ids = self._filter_draft_ids(set(live_interior))
             nodes = {}
             for cid in live_interior:
-                a, b = self._node_cache.get(cid, (1.0, 1.0))
+                # Python floats, not whatever the cache holds. `tilted_moments`
+                # (`quadrature.py`) is vectorized numpy and returns numpy scalars;
+                # they flow through `moments_to_beta` -> `_write_node` into
+                # `_node_cache`, so this arm's output dict mixed `np.float64` and
+                # `float` depending on whether a node was recomputed or read from
+                # the committed fallback. `_read_committed_beliefs` already casts
+                # on its way out; this is the same boundary, cast the same way.
+                # (`json.dumps` never broke on this — `np.float64` subclasses
+                # `float` — so it was a type impurity, not a serialisation bug.)
+                a, b = (float(v) for v in self._node_cache.get(cid, (1.0, 1.0)))
                 total = a + b
                 computed = cid in touched or cid in prior_evidence
                 nodes[cid] = {

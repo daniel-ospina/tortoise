@@ -1145,3 +1145,205 @@ def test_a_non_string_scope_id_is_reported_not_a_typeerror(sdk_factory):
                 == odd["basis"]["scope_key"])
     finally:
         sdk.close()
+
+
+# ── The n-ary directional factor: arity must not change a node's answer ──
+#
+# A `direction='->'` factor writes only to its TARGETS and a `<-` factor only to
+# its SOURCE. For an N-ARY factor that means endpoints exist which no message
+# reaches, and `_update_nary_factor` writes a null message to each of them so the
+# direction holds. Recording that null write as a REACH is what published a
+# committed belief as a fabricated uniform, and it made one node's answer depend
+# on the operator's ARITY — a star `->` source hit it while the same node under a
+# binary factor did not.
+
+
+def _committed_point(proj, cid: str, a: float, b: float) -> None:
+    """A claim whose committed belief is ``(a, b)`` — setup write, not scenario."""
+    proj.g._query(
+        "CREATE (n:Point {id:$id, is_operator:false, status:'live', "
+        "confidence:$c, baseline_set:false, ep_alpha:$a, ep_beta:$b, "
+        "posterior_alpha:$a, posterior_beta:$b})",
+        params={"id": cid, "a": a, "b": b, "c": a / (a + b)})
+
+
+def _nary_impl(proj, op_id: str, direction: str, ids: list[str]) -> None:
+    """One IMPL operator over ``ids`` (idx 0 = the source slot)."""
+    proj.g._query(
+        "CREATE (o:Point {id:$id, op_type:'IMPL', is_operator:true, "
+        "direction:$d, status:'live'})", params={"id": op_id, "d": direction})
+    for i, cid in enumerate(ids):
+        proj.g._query(
+            "MATCH (o:Point {id:$op}), (c:Point {id:$c}) "
+            "CREATE (o)-[:IMPL {idx:$i}]->(c)",
+            params={"op": op_id, "c": cid, "i": i})
+
+
+def test_an_nary_forward_factor_leaves_its_source_committed(sdk_factory):
+    """A 3-input `->` factor reaches only its targets — never its source.
+
+    MEASURED before the write-record fix: the source came back `0.5` with
+    `alpha/beta == 1.0/1.0` and `basis: "scenario"` while the same claim under a
+    BINARY `->` factor correctly reported its committed `0.9` — the defect was
+    invisible to a 2-input test, which is why the shapes here are 3-input.
+    """
+    sdk, _proj, _ep, _ids = _open(sdk_factory)
+    try:
+        proj = sdk._get_proj()
+        _committed_point(proj, "scn-nsrc", 9.0, 1.0)
+        for cid in ("scn-nt0", "scn-nt1"):
+            _committed_point(proj, cid, 1.0, 1.0)
+        _nary_impl(proj, "scn-nop", "->",
+                   ["scn-nsrc", "scn-nt0", "scn-nt1"])
+        ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6)
+        res = ep.scenario(["scn-nsrc", "scn-nt0", "scn-nt1"])
+
+        src = res["nodes"]["scn-nsrc"]
+        assert src["basis"] == "scenario-committed", src
+        assert src["alpha"] == pytest.approx(9.0), src
+        assert src["beta"] == pytest.approx(1.0), src
+        # A vacuous PASS would be "nothing was computed": the targets ARE reached
+        # and must be reported as this arm's own calculation.
+        for cid in ("scn-nt0", "scn-nt1"):
+            assert res["nodes"][cid]["basis"] == "scenario", res["nodes"][cid]
+    finally:
+        sdk.close()
+
+
+def test_an_nary_reverse_factor_leaves_its_targets_committed(sdk_factory):
+    """A 3-input `<-` factor reaches only its source — each target keeps its belief.
+
+    MEASURED before the write-record fix: targets committed at `0.9` and `0.889`
+    both came back `0.5` stamped `"scenario"`.
+    """
+    sdk, _proj, _ep, _ids = _open(sdk_factory)
+    try:
+        proj = sdk._get_proj()
+        _committed_point(proj, "scn-rsrc", 1.0, 1.0)
+        _committed_point(proj, "scn-rt0", 9.0, 1.0)
+        _committed_point(proj, "scn-rt1", 8.0, 1.0)
+        _nary_impl(proj, "scn-rop", "<-",
+                   ["scn-rsrc", "scn-rt0", "scn-rt1"])
+        ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6)
+        res = ep.scenario(["scn-rsrc", "scn-rt0", "scn-rt1"])
+
+        for cid, alpha in (("scn-rt0", 9.0), ("scn-rt1", 8.0)):
+            node = res["nodes"][cid]
+            assert node["basis"] == "scenario-committed", node
+            assert node["alpha"] == pytest.approx(alpha), node
+        # The source IS the receiving end for `<-`, so it is computed.
+        assert res["nodes"]["scn-rsrc"]["basis"] == "scenario", res["nodes"]
+    finally:
+        sdk.close()
+
+
+def test_a_null_message_is_not_a_delivery_on_EITHER_write_path(sdk_factory):
+    """Both write helpers must share ONE notion of "this message informs".
+
+    A guard written twice is how the forward path came to be guarded while the
+    back-message path was not: `_write_back_message` recorded a touch
+    unconditionally, so a null back-message made its SOURCE look computed.
+
+    ⛔ The test is on the magnitude, not on exact equality, and that is the point:
+    a `weight: 0.0` direct edge — a factor that transfers nothing BY DEFINITION —
+    delivered `(-8.6e-14, -1.0e-14)`, so an exact `!= (0.0, 0.0)` test counted it
+    as a reach. Both paths therefore go through `_message_informs`, whose floor
+    (`SCENARIO_MESSAGE_EPSILON`) is the module's own: `moments_to_beta` floors a
+    degenerate variance at `1e-12`, and the arm's own convergence test is a
+    relative change against `tol` over these same natural parameters.
+    """
+    sdk, _proj, _ep, ids = _open(sdk_factory)
+    try:
+        ep = TortoiseEP(_proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6)
+        ep._msg_cache = {}                 # cache mode: no graph write
+        ep._back_cache = {}
+        ep._scenario_touched = set()
+        # A null message, and a message below the information floor, on BOTH paths.
+        for ma, mb in ((0.0, 0.0), (-8.6e-14, -1.0e-14)):
+            ep._write_message("scn-op1", ids["mid"], ma, mb)
+            ep._write_back_message(ids["bnd"], ids["mid"], ma, mb)
+        assert ep._scenario_touched == set(), (
+            "a null message was recorded as a delivery on a write path, so a "
+            "node nothing reached would be published as this arm's calculation")
+        # A real message must still be recorded, on both paths — otherwise a
+        # computed node would be mislabelled as the graph's committed belief.
+        ep._write_message("scn-op1", ids["mid"], 3.0, 1.0)
+        assert ids["mid"] in ep._scenario_touched
+        ep._write_back_message(ids["bnd"], ids["mid"], 3.0, 1.0)
+        assert ids["bnd"] in ep._scenario_touched
+    finally:
+        sdk.close()
+
+
+def test_a_factor_that_transfers_nothing_leaves_its_endpoints_committed(
+        sdk_factory):
+    """A `weight: 0.0` direct factor moves neither endpoint — so neither is computed.
+
+    End-to-end, because the record-level guard is not sufficient on its own: the
+    message this shape produces is `(-8.6e-14, -1.0e-14)`, i.e. the null message
+    only up to floating point. MEASURED before the information floor existed: the
+    source — committed `(9, 1)` — came back `alpha 0.9999999999999517`,
+    `effective_n 2.0`, `basis: "scenario"`, a fabricated uniform.
+    """
+    sdk, _proj, _ep, _ids = _open(sdk_factory)
+    try:
+        proj = sdk._get_proj()
+        _committed_point(proj, "scn-wsrc", 9.0, 1.0)
+        _committed_point(proj, "scn-wtgt", 8.0, 1.0)
+        # An operator-less DIRECT edge: its back-message lives on the edge, so
+        # this is the path that had no guard at all.
+        proj.g._query(
+            "MATCH (s:Point {id:'scn-wsrc'}), (t:Point {id:'scn-wtgt'}) "
+            "CREATE (s)-[:IMPL {idx:0, direction:'<-', weight:0.0}]->(t)")
+        ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6)
+        res = ep.scenario(["scn-wsrc", "scn-wtgt"])
+
+        for cid, alpha in (("scn-wsrc", 9.0), ("scn-wtgt", 8.0)):
+            node = res["nodes"][cid]
+            assert node["basis"] == "scenario-committed", node
+            assert node["alpha"] == pytest.approx(alpha), node
+    finally:
+        sdk.close()
+
+
+def test_the_per_node_numbers_are_python_floats(sdk_factory):
+    """One result dict must not mix `np.float64` and `float`.
+
+    The posterior arithmetic is numpy (`tilted_moments` in `quadrature.py`), and
+    those scalars reach `_node_cache` through `_write_node`, so a node that was
+    recomputed carried `np.float64` while a node served from the committed
+    fallback carried `float`. A caller cannot then tell the two apart by type,
+    and `type(x) is float` — the check a strict serializer or an exact-schema
+    consumer makes — split on WHICH BRANCH produced the number.
+
+    ⛔ This was a type impurity, not a serialisation bug: `np.float64` subclasses
+    `float`, so `json.dumps` never failed. `exactly` is asserted rather than
+    `isinstance` on purpose — the subclass is what was wrong.
+
+    The shape is a `->` factor so BOTH branches are present in one result: its
+    SOURCE is served from the committed fallback (plain `float`) and its TARGET is
+    recomputed (numpy `float64` before the cast). A shape that computed every node
+    would only ever have exercised one branch.
+    """
+    sdk, _proj, _ep, _ids = _open(sdk_factory)
+    try:
+        proj = sdk._get_proj()
+        _committed_point(proj, "scn-fsrc", 9.0, 1.0)
+        _committed_point(proj, "scn-ftgt", 1.0, 1.0)
+        _nary_impl(proj, "scn-fop", "->", ["scn-fsrc", "scn-ftgt"])
+        ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-6)
+        res = ep.scenario(["scn-fsrc", "scn-ftgt"])
+
+        assert res["nodes"], "the scenario computed nothing"
+        bases = set()
+        for cid, node in res["nodes"].items():
+            bases.add(node["basis"])
+            for field in ("confidence", "alpha", "beta", "effective_n"):
+                assert type(node[field]) is float, (cid, field, node[field])
+            assert type(node["draft"]) is bool
+            assert type(node["basis"]) is str
+        # Both branches must be present, or the assertion above would only have
+        # exercised one of them.
+        assert bases == {"scenario", "scenario-committed"}, bases
+    finally:
+        sdk.close()
