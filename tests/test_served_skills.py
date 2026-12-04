@@ -71,8 +71,11 @@ KNOWN_STALE_TOOL_NAMES = {
         # authored HERE and only three are mirrors — which is why the pair's references
         # were RE-POINTED in this batch rather than ratcheted: there is no upstream copy
         # to re-cut, so a ratchet row for them could never shrink. The remaining names
-        # still RESOLVE through the #3883 warning shim and each warning names the
-        # container, so an agent following a MIRROR is redirected rather than broken.
+        # mostly still RESOLVE through the #3883 warning shim and each warning names the
+        # container, so an agent following a MIRROR is redirected rather than broken —
+        # EXCEPT the archived doors (`tortoise_query`, `tortoise_ingest`) and
+        # `tortoise_fts_query`, which resolve nowhere and are BROKEN (their rows below say
+        # so, and each names the destination it needs).
         # Re-cutting those three mirrors from upstream SHRINKS this map; the ratchet must
         # never grow for any other reason.
         "tortoise_audit",           # #4282 → tortoise_graph_overview(section="audit")
