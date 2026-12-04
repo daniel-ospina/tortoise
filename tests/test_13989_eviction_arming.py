@@ -1975,8 +1975,10 @@ def test_the_UNPINNED_guarded_inputs_are_refused_BEFORE_anything_dials(monkeypat
     `test_execute_on_a_GUESSED_port_is_refused` in the
     equivalent `seen == []` form. What THIS arm adds is the non-strict branch of the
     figure loop (`--retired-mb` / `--shed-mb`, where negative is refused and zero is
-    not) and both name SHAPES — the `PROTECTED_GRAPHS` literals and the `org_` /
-    `team-` prefixes the hosted door mints.
+    not) and EVERY declared name shape — the `PROTECTED_GRAPHS` literal plus all four of
+    `PROTECTED_PREFIXES` (`org_`, `org-`, `team_`, `team-`), one arm each, because a
+    guard that only ever sees two of the four separators it declares is not a check of
+    the guard.
     """
     import tortoise.projection as projection_module
 
@@ -1993,9 +1995,15 @@ def test_the_UNPINNED_guarded_inputs_are_refused_BEFORE_anything_dials(monkeypat
             ("--shed-mb negative", ["--graph", "sha13989a", "--shed-mb", "-1"]),
             ("--shed-mb nan", ["--graph", "sha13989a", "--shed-mb", "nan"]),
             ("--shed-mb inf", ["--graph", "sha13989a", "--shed-mb", "inf"]),
-            # …and the NAME guards, which had no `opened == []` at all
+            # …and the NAME guards, which had no `opened == []` at all. ⛔ ONE ARM PER
+            # DECLARED PREFIX: `PROTECTED_PREFIXES` renders BOTH separators for BOTH
+            # owners (`org_`, `org-`, `team_`, `team-`), so driving only two of them
+            # would leave half the declared shapes unpinned while a docstring claimed
+            # "both shapes" — the same over-claim one round earlier.
             ("PROTECTED_GRAPHS literal", ["--graph", "tortoise"]),
             ("hosted org_ prefix", ["--graph", "org_team_acme"]),
+            ("hosted org- prefix", ["--graph", "org-acme"]),
+            ("hosted team_ prefix", ["--graph", "team_13989"]),
             ("hosted team- prefix", ["--graph", "team-13989"])):
         code = tool.main([*bad_argv, *base])
         assert code == 2, f"{label} answered {code}, not 2 (usage or refusal)"

@@ -1327,15 +1327,16 @@ def _preflight_out(out: str | None) -> str | None:
     input with no pre-flight: `--port`, `--cap-mb`/`--retired-mb`/`--shed-mb`, the
     protected name and `--host` are all validated before the first connection, and
     each has an arm asserting that NOTHING DIALLED — `opened == []` for the figure
-    loop's three flags, the protected name (both the literals and the `org_`/
-    `team_` shapes the hosted door mints) and `--host`, and the equivalent
-    `seen == []` for `--port`. That coverage is itself measured — and because it
-    was NOT, the three gaps are named rather than left to be re-derived (round 20):
+    loop's three flags, the protected name (the `PROTECTED_GRAPHS` literal and ALL
+    FOUR of `PROTECTED_PREFIXES`: `org_`, `org-`, `team_`, `team-`, one arm each)
+    and `--host`, and the equivalent `seen == []` for `--port`. That coverage is
+    itself measured — and because it was NOT, the gaps are named rather than left
+    to be re-derived (round 20):
     `--shed-mb` appeared nowhere in the suite, `--retired-mb` only ever arrived as
     the valid `45` (both now pinned by
     `test_the_UNPINNED_guarded_inputs_are_refused_BEFORE_anything_dials`, which also
-    pins both name shapes), and the protected-name arm asserted the exit code with
-    no projection stub at all. The destination was first touched at
+    pins every declared name shape), and the protected-name arm asserted the exit
+    code with no projection stub at all. The destination was first touched at
     the very end, so an unwritable one let an `--execute` run `GRAPH.DELETE` and
     rebuild the named graph and THEN lose the entire report — and answered `2`,
     which reads as "usage error, nothing happened". A re-run would repeat the
