@@ -118,10 +118,10 @@ version: 1
 # the second no row at all, so each takes the header default) — ⛔ EVERY ONE OF THOSE IS `main`'s,
 # measured by the set difference below, not this PR's — beside
 # `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
-# packs two shards at 792.5 s (a, i) and ten at 792.6 s (b, c, d, e, f, g, h, j, k, l), so
-# `ceil(792.6/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# packs six shards at 792.7 s (a, d, f, i, k, l) and six at 792.8 s (b, c, e, g, h, j), so
+# `ceil(792.8/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 792.6 = 2.0439) on every one of the twelve shards, so the two agree by construction
+# (1620 / 792.8 = 2.0434) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
@@ -175,10 +175,16 @@ version: 1
 # cannot move.
 #
 # ⛔ THIS HEAD IS A FOLD OF `origin/main`, AND THE SENTENCES ABOVE ARE `main`'S RECORD, NOT THIS
-# LANE'S. Measured on this merged tree rather than inherited, from the SET DIFFERENCE: the pool
-# gains ONE `core` registration over `origin/main` — this PR's
-# `tests/test_10893_graph_lane_backlog_inside_wait_budget.py` (dual `core`+`api`; the pool is a
-# SET, so its two registrations are ONE member) — and the reverse difference is EMPTY. The three
+# LANE'S. Measured on this merged tree rather than inherited, from the SET DIFFERENCE against
+# `origin/main` `e525e5995dde`: the pool gains ONE member — this PR's
+# `tests/test_10893_last_used_not_in_the_path.py` (dual `api`+`core`; the pool is a SET, so its two
+# registrations are ONE member) — and the reverse difference is
+# `tests/test_13989_eviction_arming.py` (`main`'s #15135, not yet on this branch). ⛔ An earlier cut
+# of THIS paragraph named `tests/test_10893_graph_lane_backlog_inside_wait_budget.py` as this lane's
+# added member and stated the reverse difference as EMPTY; both were false — that file arrived from
+# `main` (#15081, present in the merge base `0802c9836a`), so crediting it here is the same
+# mis-attribution the sentence below warns about for `test_14924_nand_constraint.py`, and the reverse
+# difference was never empty. The three
 # rows `main` gained over ITS parent — `tests/test_14984_certified_census.py`,
 # `tests/test_15097_one_walk.py` and `tests/test_core_state_decls_11927.py` (`#14984` / `#15097` /
 # `#11927` merged them with no registration at all, so the required `manifest-integrity` was red on
@@ -191,10 +197,15 @@ version: 1
 # files the paragraph above retires, and the `api` row it credits as added, also came with `main`
 # (`#14916`) — this change retires nothing.
 #
-# The emission figures are re-derived on THIS tree with the verb rather than carried, which is why
-# they read `two at 792.5 / ten at 792.6` here and `ten at 792.4 / two at 792.5` in `main`'s own
-# copy: the pool difference between the two trees re-packs the greedy bins by +0.1 to +0.2 s without
-# moving the worst shard off 27 m (measured, `--emit-push-matrix` on both trees).
+# The emission figures are re-derived on THIS tree with the verb rather than carried. Measured on
+# BOTH trees (`--emit-push-matrix` here and on `origin/main` `e525e5995dde`): the two emissions are
+# IDENTICAL shard for shard — the same two distinct `est_seconds` values and the same shard
+# membership per bin — because this PR's one added pool member and `main`'s newest row pack to the
+# same bins. So this block states NO cross-tree packing delta. ⛔ An earlier cut of this sentence
+# claimed `main` read `ten at 792.4 / two at 792.5` and that the pool difference re-packs the greedy
+# bins by `+0.1 to +0.2 s`; both halves are false — `main`'s own copy carries no `792.4` at all
+# (`git show origin/main:config/ci-surfaces.yml | grep -c '792\.4'` → 0) and states the same
+# partition this tree emits. What the earlier cut was measuring was the MERGE BASE, not `main`.
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
 # sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING `main`'s
 # own registrations of `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk`, and
@@ -774,6 +785,15 @@ slow_shards: 5
 
 surfaces:
   api:
+  # #10893: DUAL-REGISTERED, and the two rows are load-bearing in opposite
+  # directions — MEASURED with the shipped selector, one path at a time:
+  # `select(['tortoise/auth.py'])` → surfaces `['core']` (the gate these pins
+  # drive), and `select(['tortoise/hosted_api.py'])` → `['api','onboarding']`
+  # (the call site they drive). One surface's row alone leaves the pins asleep on
+  # the other half's diff, which is the #14858 shape below. An unclassified file
+  # is `--integrity` drift, not a silent drop — `manifest-integrity` reds it, and
+  # did red it on this PR before this row existed.
+  - test_10893_last_used_not_in_the_path.py
   # #14858: DUAL-REGISTERED with `core` (see that row) — the pins' subject lives in
   # `tortoise/hosted_api.py`, which selects `api`.
   - test_14858_hosted_teardown.py
@@ -7259,6 +7279,7 @@ surfaces:
   - test_10893_read_stage_attribution.py  # #10893: the stage attribution a breach publishes — `read_stages.py` matches no SOURCE_PATTERN (→ `core`), the seams are in `hosted_api.py`/`mcp_server.py` (→ `api`) and the marks in `sdk.py` (dual: api)
   - test_10893_capture_off_loop.py  # #10893 (second cycle): the capture handler's synchronous SDK writes must not run on the event loop — `hosted_api.py` (→ `api`) holds the handler and the offload seams, `sdk.py` holds the census target, `read_stages.py`/`monitoring.py` fall through to `core` (dual: api)
   - test_10893_pre_handler_parts.py  # #10893 (second cycle): the `pre_handler` decomposition into parts — `read_stages.py` matches no SOURCE_PATTERN (→ `core`), the four note sites are in `hosted_api.py` (→ `api`) (dual: api)
+  - test_10893_last_used_not_in_the_path.py  # #10893 (third cycle): the `last_used_at` telemetry bump must not gate authentication — `auth.py` (the coalesce gate) resolves to `core` on its own, `hosted_api.py`/`supabase_control.py`/`mcp_auth.py` (the three call sites) to `api`, so neither row alone keeps the pins awake (dual: api)
   # ⛔ The `test_usage_signal.py` `core` row is NOT repeated here: this branch had added it to
   # repair the `manifest drift` red on `main` (#14011), and `origin/main` landed the SAME repair
   # first, in #14072 (`b29d141531`) — same `core` arm, plus its `durations:` row. The 2026-11-21

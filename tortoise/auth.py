@@ -202,13 +202,25 @@ def lookup_hash(key: str) -> str:
 #   ``OrgResolutionMiddleware``) ran it SYNCHRONOUSLY on the event loop — a
 #   whole round trip with the loop stopped.
 #
-# Measured on production 2026-12-04 (build ``074b916f7b00``): the control-plane
-# round trip was **145–722 ms** (``/health``'s own ``db.latency_ms``; a prior
-# lane measured 2.6–3.1 ms on the same code), so that single telemetry write was
-# a fifth to a half second of EVERY authenticated request — and an authenticated
-# route that reads no graph at all (``/v1/team/keys``, 4.65–10.6 s) was SLOWER
-# than one that reads the tenant graph (``/v1/points?limit=1``, 5.9 s), which is
-# what made the per-request preamble, not retrieval, the dominant term.
+# Measured on production (2026-12-04): the control-plane round trip was
+# **145–722 ms** while the host was saturated (``/health``'s own
+# ``db.latency_ms``; a prior lane measured 2.6–3.1 ms on the same code). That
+# single telemetry write was therefore a fifth to a half second of every
+# authenticated request in that window.
+#
+# ⛔ AND THE CONCLUSION DRAWN FROM IT WAS WRONG, WHICH IS WHY IT IS RECORDED HERE
+# RATHER THAN QUIETLY DELETED. An earlier cut of this comment argued that an
+# authenticated route reading no graph (``/v1/team/keys``, 4.65–10.6 s) was
+# SLOWER than the tenant-graph read (``/v1/points?limit=1``, 5.9 s), and that
+# this made the per-request preamble, "not retrieval", the dominant term. Re-measured
+# after the host was replaced (build ``594e2056f8b6``, its ``db.latency_ms``
+# back to 2.8–135.7) the pair INVERTS: ``/v1/team/keys`` 293 ms against
+# ``/v1/points?limit=1`` 471 ms, and the same 404 answered in 116–121 ms — so
+# what those sampled figures described was a SATURATED HOST, not a steady-state
+# ratio, and retrieval is the larger term when the host is healthy. The fix
+# below is still right on its own terms (a telemetry write must not gate
+# authentication); what it is NOT is the 40 % of a request the earlier cut
+# claimed. Its saving is bounded by ONE control-plane round trip.
 #
 # The fix is a coalescing window, not a semantic change: the write stays
 # write-through (it still happens on use, in the request that crosses the
@@ -226,6 +238,21 @@ def lookup_hash(key: str) -> str:
 # backlog refusals): without it a busy credential would drift by a window at a
 # time, and the window is the whole margin #1854's rotation has.
 LAST_USED_COALESCE_S = 60.0
+
+
+def _now() -> float:
+    """The gate's ONE clock, behind a name a test can patch.
+
+    ⛔ NOT ``time.monotonic`` DIRECTLY (#10893 review cycle 8, P3). ``auth.time``
+    *is* the stdlib module, so ``monkeypatch.setattr(auth.time, "monotonic", …)``
+    freezes ``time.monotonic()`` for the WHOLE PROCESS — including the asyncio
+    event loop's own clock — for the duration of any test that drives the
+    throttle. Nothing breaks today (no caller of the gate runs a loop), but a
+    later test that combined a frozen gate with ``asyncio.run`` would inherit a
+    stopped loop clock and hang in a place unrelated to what it asserts. The
+    indirection costs one call and makes the patch land on this module only.
+    """
+    return time.monotonic()
 #: ``key_id -> monotonic seconds of the last bump this process ADMITTED``.
 #: Bounded: a long-lived process with churning keys must not grow this without
 #: limit, and the map is only a throttle, so the eviction policy is "forget the
@@ -299,14 +326,15 @@ def last_used_due(key_id: str | None) -> bool:
 
     ⛔ A THROTTLE, NEVER A DECISION: it cannot grant access, and returning
     False skips only a telemetry write whose value the window bounds — never a
-    read the request needs. The one clock is ``time.monotonic`` (the throttle
-    compares stamps, so a wall clock that can step backwards must never reach
-    it): a stepped-back comparison would read as "recently used" and suppress a
-    live credential indefinitely.
+    read the request needs. The one clock is :func:`_now` (``time.monotonic``
+    through a module-local name, so a test can freeze it without stopping the
+    event loop's clock): the throttle compares monotonic stamps, so a wall clock
+    that can step backwards must never reach it — a stepped-back comparison
+    would read as "recently used" and suppress a live credential indefinitely.
     """
     if not key_id:
         return False
-    stamp = time.monotonic()
+    stamp = _now()
     window = last_used_coalesce_s()
     with _LAST_USED_LOCK:
         previous = _LAST_USED_SEEN.get(key_id)

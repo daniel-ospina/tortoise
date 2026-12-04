@@ -1727,6 +1727,13 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
             # for exactly this reason). Left untouched here — a separate defect,
             # not a claim of this change.
             try:
+                # ⛔ BOUND BEFORE THE ``try`` (#10893 review cycle 8, P3): the
+                # ``except`` arm below releases the window by ``_key_id``, and an
+                # assignment that happened INSIDE the ``try`` would make that arm
+                # raise ``UnboundLocalError`` — a telemetry hiccup turning a
+                # SUCCEEDED authentication into a request failure on the one path
+                # whose contract is "telemetry must NEVER gate auth". Unreachable
+                # for a real dict, and free to close.
                 _key_id = org.get("key_id")
                 if _key_id and last_used_due(_key_id):
                     from datetime import UTC, datetime
@@ -1753,7 +1760,10 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
                 # telemetry — auth already succeeded. #10893: release the
                 # coalescing window so the next resolution retries immediately
                 # instead of sitting out a window in which nothing was written.
-                release_last_used(_key_id)
+                # Guarded: ``_key_id`` is read here but assigned above, and a
+                # release with nothing to release must not raise either.
+                if _key_id:
+                    release_last_used(_key_id)
             # #308 (R5): durable suspension check — the sole rejection
             # authority. Pop the LRU entry so a re-resolution is required
             # after un-suspension; clear the signal when the fresh
