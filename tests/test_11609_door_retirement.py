@@ -385,9 +385,10 @@ PROTECTED = {
 
 #: The ONE remaining name of the registry block that is live, off the 27-target, and held
 #: for a reason with no PROPERTY to assert — its recorded destination is not a live MCP
-#: door, so there is no container to answer through and nothing that can be measured
-#: beyond "still live, still not retired" (which `TestProtectedDoorsStayLive` pins for
-#: every name in this table too). ⛔ Kept as a separate table rather than folded into
+#: door, so there is no container to answer through. What CAN be measured is its four
+#: reasons (`TestTheHeldDoorsBlockerIsMeasuredNotAsserted` below) and its liveness (pinned
+#: per name by `TestProtectedDoorsStayLive`). ⛔ Kept as a separate table rather than folded
+#: into
 #: `PROTECTED`, because `PROTECTED`'s contract is a retaining artefact this file READS BACK
 #: from the code; a name here has none, and pretending otherwise would make the table's
 #: own docstring false. What the split buys: `len(PROTECTED) + len(NO_CONTAINER_YET) == 1`
@@ -1089,7 +1090,8 @@ class TestProtectedDoorsStayLive:
         silence.
 
     The ONE remaining name (`NO_CONTAINER_YET`) has no live container at all, so the only
-    thing to measure is "still live, still not retired" — pinned below for it too. The two
+    thing to measure HERE is "still live, still not retired" — pinned below for it too. Its
+    four reasons are measured in `TestTheHeldDoorsBlockerIsMeasuredNotAsserted`. The two
     tables together are what make the enumeration checkable as a POPULATION; neither alone
     is 1 of 1.
     """
@@ -1420,13 +1422,15 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
     rested on it, so the measurement was re-derived from scratch instead of read.
 
     Each test measures ONE independent reason `tortoise_ingest` cannot be archived on this
-    tree, and each reds the moment its REASON stops being true. ⛔ A red does NOT by itself
-    mean the door is retirable — the reasons are independent, so a red on reason 1, 3 or 4 is
-    the signal that a CONVERSION ROUTE OPENED and the remaining reasons must be re-measured.
-    Only reason 2 (the caller) is a red whose clearing makes the door archiveable, because it
-    is the caller that has to move. This is the wording each leg's own failure message uses;
-    the docstring used to overstate it, and a lane following that overstatement would have
-    archived on a single leaving reason.
+    tree, and each reds when its reason is DISTURBED. ⛔ Two caveats, both measured: reasons 1
+    and 3 also red on changes that leave the reason INTACT (any new constructor parameter;
+    a route decorator without a literal path) — the deliberately cheap direction, because a
+    false red costs one read and a false green holds a door by memory. And a red does NOT
+    mean the door is retirable: a red on reason 1 or 3 MAY mean a conversion route opened,
+    while a red on reason 4 can equally mean the footgun changed for the WORSE (its own
+    `stable_id` arm says so). Re-measure the others before archiving. Only reason 2 (the
+    caller) is a red whose clearing makes the door archiveable, because it is the caller
+    that has to move.
 
     Why a reason must be able to fail: a prose precondition is a claim about a tree nobody
     re-reads. This programme's history is retirements that happened only after someone made
@@ -1496,11 +1500,21 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
         wired = [n for n in ast.walk(tree)
                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                  and n.func.attr == "IngestWriter"]
-        assert wired, (
-            "`tools/curate_graph.py` no longer constructs an `IngestWriter` — the door's ONE "
-            "production caller is gone, which may clear reason 2 of four. Re-measure reasons "
-            "1, 3 and 4 before archiving")
-        assert any(isinstance(a, ast.Name) and a.id == "_live_call_tool" for a in wired[0].args), (
+        assert len(wired) == 1, (
+            f"`tools/curate_graph.py` constructs `IngestWriter` {len(wired)} time(s). This "
+            "leg grades the ONE production caller, and its verdict must not depend on which "
+            "construction the AST walk reaches first — re-measure reason 2 per call site")
+        # ⛔ ARGUMENT **OR** KEYWORD, and through a keyword's VALUE: `wired[0].args` alone
+        # missed `IngestWriter(call_tool=_live_call_tool)` — semantically identical, since
+        # `IngestWriter.__init__(self, call_tool, *, …)` accepts it — and graded the leg red
+        # on a spelling. The cardinality assertion above is what makes `wired[0]` safe.
+        call = wired[0]
+        injected = [
+            n.id
+            for n in list(call.args) + [k.value for k in call.keywords]
+            if isinstance(n, ast.Name)
+        ]
+        assert "_live_call_tool" in injected, (
             "`tools/curate_graph.py` no longer injects `_live_call_tool` into `IngestWriter`. "
             "If the CLI now writes through the SDK in-process, reason 2 is FALSE — that is "
             "ONE of four reasons, so re-measure 1, 3 and 4 before archiving the door")
@@ -1570,8 +1584,9 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
         """
         from tortoise.record_writer import record_tenant_for
         # ⛔ THE FOOTGUN'S OWN SOURCE, CALLED — not assumed (#11609 lane P17 review). The
-        # three assertions below feed literal dicts to `record_tenant_for`, so nothing here
-        # observed WHERE the sentinel-in-`graph_id` comes from.
+        # two assertions below feed literal dicts to `record_tenant_for`, so nothing here
+        # observed WHERE the sentinel-in-`graph_id` comes from (the sentinel itself is
+        # measured through `_resolve_default_row` above).
         # ⛔ AND THE FIRST ATTEMPT AT THIS LEG WAS STILL TAUTOLOGICAL (round-2 finding): it
         # injected a row carrying the sentinel and then asserted the sentinel came back.
         # `resolve_graph_target` is a PASS-THROUGH — its id arm is literally
