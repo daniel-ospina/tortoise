@@ -1,5 +1,5 @@
 {
-  "_note": "The readings README §3's growth claim rests on, each with the window it covers and the precision it has. Only the last reading is written by the probe (census.json). The three intermediate ones are the operator's wall-clock marks at MINUTE resolution during that run — the probe stamps `measured_at` ONCE, at run start, and prints the whole report once at the end, so it emits no per-reading timestamp (`readings` here adds the timestamps and the arithmetic, not a second measurement). `operators: null` is NOT zero — the in-app comment reports Points only. `deltas[].elapsed_qualifier` states how exact each elapsed value is: `at least` (the in-app run is dated 2026-12-03, so 01:58:59Z is the latest instant it can have been taken at), `at most` (the start reading is minute-precision), or `nominal ±1 min` (both are).",
+  "_note": "The readings README §3's growth claim rests on, each with the window it covers and the precision it has. Only the last reading is written by the probe (census.json). The three intermediate ones are the operator's wall-clock marks at MINUTE resolution during that run — the probe stamps `measured_at` ONCE, at run start, and prints the whole report once at the end, so it emits no per-reading timestamp (`readings` here adds the timestamps and the arithmetic, not a second measurement). `operators: null` is NOT zero — the in-app comment reports Points only. `deltas[].elapsed_qualifier` states how exact each elapsed value is: `at least` (the in-app run is dated 2026-12-03, so 01:58:59Z is the latest instant it can have been taken at), `approximate` (a start that is minute-precision, or an end that is the probe's run-start stamp — in both cases the true instant is not known to the second), or `nominal ±1 min` (both readings are minute-precision), or `at least` (see above).",
   "graph": "live-v4 / g_2b7e4c9d1a6f8035",
   "namespace": "org_3326a01ea34ae595d84de5d8f9_g_2b7e4c9d1a6f8035",
   "metric": "Points (`tortoise_graph_overview(section=\"structure\")` -> `total`) and operators",
@@ -47,7 +47,7 @@
       "to": "2026-12-04T04:07:52.255680Z",
       "elapsed_seconds": 7733,
       "elapsed": "2 h 08 m 53 s",
-      "elapsed_qualifier": "at least",
+      "elapsed_qualifier": "at least (the in-app run is dated 2026-12-03, so 01:58:59Z is the LATEST instant it can have been taken at — and the end is the probe's run-start stamp, at or before the read, so the true span is larger still in both directions)",
       "points_delta": 243,
       "operators_delta": null
     },
@@ -56,7 +56,7 @@
       "to": "2026-12-04T04:07:52.255680Z",
       "elapsed_seconds": 412,
       "elapsed": "06 m 52 s",
-      "elapsed_qualifier": "at most",
+      "elapsed_qualifier": "approximate (start is minute-precision; the end is the probe's RUN-START stamp, so the read it labels lands at or after it)",
       "points_delta": 64,
       "operators_delta": 10
     },
@@ -74,7 +74,7 @@
       "to": "2026-12-04T04:07:52.255680Z",
       "elapsed_seconds": 232,
       "elapsed": "03 m 52 s",
-      "elapsed_qualifier": "at most",
+      "elapsed_qualifier": "approximate (start is minute-precision; the end is the probe's RUN-START stamp, so the read it labels lands at or after it)",
       "points_delta": 17,
       "operators_delta": 4
     },

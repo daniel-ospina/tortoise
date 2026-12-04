@@ -34,10 +34,14 @@ the store reports **4,789 applied record writes and 197 `durability.lost`** at
 read). ⛔ **Those counters are the STORE's, not this graph's** (`single_tenant_declared:
 false`, no org or graph in the read), so they establish two things and not a third: the
 record **is written** (3,099 applied at 03:53:51Z → 4,789 at 04:52:47Z), and it **loses
-writes store-wide** (197 `durability:lost` of 4,986 attempts, cumulative at that instant).
-They do **not** measure *this* graph's coverage — that read is a scoped count or
-`record-reconcile --journal`, whose `--graph-resident N` verdict can return `RECORD-GAP`
-(graph holds rows, record holds none for the tenant), i.e. total loss for a tenant. So a
+writes store-wide** (197 `durability.lost` of 4,986 attempts, cumulative at that instant).
+They do **not** measure *this* graph's coverage — that read is a scoped count, through one
+of the GUC-setting doors (`record-reconcile --journal`, or `tools/record_tenant_count.py` —
+`#15170`'s tool, in PR `#15176`, which declares `--graph-resident N` and reports
+`RECORD-GAP`, exit 3, when the graph holds rows for the tenant and the record holds none).
+⛔ `record-reconcile` itself takes no such flag, so do not read its exit 3 as `RECORD-GAP`:
+that code means "divergence observed". Per-graph coverage is **unmeasured** here, i.e. total
+loss for a tenant is possible and not excluded. So a
 rebuild from the record alone is **lossy at best and empty at worst**, per graph unmeasured,
 and a graph retired without a verified dump loses whatever the record dropped. (This also
 supersedes `#15138`'s `01:58:59Z` comment, which read the `live-v4` recreation as proof the
@@ -48,7 +52,7 @@ is a per-graph claim it did not measure — evidence README §4.)
 |---|---|---|---|---|---|---|
 | 1 | `org_3326a01ea34ae595d84de5d8f9` | *(none — org-SDK default)* | **no row** | **86 MB** (owner-measured inside the app); the namespace an **org-wide** credential opens (`_data_graph_name` → `_graph_name_for_namespace` = `org_{org_id}`, `hosted_api.py:1661,1700`) | **no** | **CANONICAL.** This is where the tenant's writes land. Declare it (§4 step 2); never tombstone. |
 | 2 | `team_3326a01ea34ae595d84de5d8f9` | *(the `default` row's namespace)* | `default` (`g_0bcdb207ef7336c3`) | **36 MB**; the **pre-#3543** org-level spelling, still stored because no data migration rewrote it | **no** | **Legacy residue.** Not the write target any more. **Not retirable by the tombstone path while the default row points at it** (§5.3). Dump → repoint the default off it → then treat as unrowed residue (§5.4). |
-| 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 Points / 2,608 operators**, and **growing while measured** (+47 Points in 3 min, 04:01Z → 04:04Z; +64 over the 6 min 52 s the probe ran); the graph the fleet's own MCP keys are bound to | **no** | **Freeze → dump → re-home the fleet → tombstone.** The one row where a delete is irreversible *today*. |
+| 3 | `org_3326…_g_2b7e4c9d1a6f8035` | `live-v4` (`g_2b7e4c9d1a6f8035`) | custom, **active** | **11,574 Points / 2,608 operators**, and **growing while measured** (+47 Points in 3 min, 04:01Z → 04:04Z; +64 over the ≈7 minutes the probe ran); the graph the fleet's own MCP keys are bound to | **no** | **Freeze → dump → re-home the fleet → tombstone.** The one row where a delete is irreversible *today*. |
 | 4 | `org_3326…_g_311d79c684de4d0e8953d189ed` | `live-v5` (`g_311d79c684de4d0e8953d189ed`) | custom, active | 7,388 nodes / 1,627 operators as measured inside the app on 2026-12-03; **not measurable from this box** (bound-credential refusal, `#9340`) | **no** | **Freeze → dump → tombstone.** Test residue by name, but it holds data, so it is not "empty". |
 | 5 | `org_3326…_g_d99392a8c0334f37be7efd8219` | `acl-verify-20261027` (`g_d99392a8c0334f37be7efd8219`) | custom, active | 0 in the issue's table; **not measurable from this box** | **no** | **Tombstone first** — the lowest-risk row, and it is the one to rehearse the order on. |
 
@@ -97,7 +101,7 @@ is already in one namespace (`org_{org_id}`) and the control plane simply does n
 it. Not (B) "one clean graph, rebuilt": **per graph, unmeasured — and lossy at best**, and
 `#15170` is a stronger version of phase 1's argument. Phase 1 said re-*extraction* was
 unavailable (no raw text); and the record, corrected, is written but demonstrably lossy
-store-wide (197 `durability:lost` of 4,986 attempts at 2026-12-04T04:52:47Z) with **no
+store-wide (197 `durability.lost` of 4,986 attempts at 2026-12-04T04:52:47Z) with **no
 per-graph coverage measurement at all**, so even a re-*projection* re-projects whatever the
 record happens to hold for that tenant — all of it, or none of it (`RECORD-GAP`). (B) is not
 a choice that is expensive; it is a choice whose fidelity nobody has measured.
@@ -166,7 +170,7 @@ Order is the safety property; each step's verification is the next step's precon
 #    A dump that follows the sweep alone backs up 36 MB of residue and none of the data.
 ```
 
-**Gate:** `#15170` measured the record **written but store-wide lossy** (197 `durability:lost`
+**Gate:** `#15170` measured the record **written but store-wide lossy** (197 `durability.lost`
 of 4,986 attempts) and **per-graph coverage unmeasured** — so a dump is the **only verified
 faithful copy**. ⛔ No graph advances past this
 step without a **verified** dump — "the sweep ran" is not verification; the artifact and
@@ -182,7 +186,7 @@ curl -X PATCH "$API/v1/graphs/{GID}?org_id={ORG}" \
 
 This is `set_graph_recording` (`supabase_control.py:5274`) — writes stop reaching the
 graph, reads keep working. **Why it is step 1 and not step 3:** row 3 grew **+47 Points in
-3 minutes** (04:01Z → 04:04Z) — +64 over the 6 min 52 s it was measured — *while being
+3 minutes** (04:01Z → 04:04Z), and +64 over the ≈7 minutes the probe ran — *while being
 measured*; a dump of a moving graph cannot be verified, and a retirement whose projection
 is still being written is a retirement that loses the delta.
 
@@ -300,7 +304,7 @@ deleted it and the row was never there to stop it coming back".
 
 | gate | blocks | owner |
 |---|---|---|
-| `#15170` (record store: written, store-wide lossy — 197 `durability:lost` of 4,986 attempts; per-graph coverage UNMEASURED) | **step 0's "reproducible" answer, and every rebuild.** Steps 1–5 may proceed on a *verified dump*; a rebuild from the record alone may lose writes — or, at `RECORD-GAP`, everything — and may not proceed at all | `#15170` |
+| `#15170` (record store: written, store-wide lossy — 197 `durability.lost` of 4,986 attempts; per-graph coverage UNMEASURED) | **step 0's "reproducible" answer, and every rebuild.** Steps 1–5 may proceed on a *verified dump*; a rebuild from the record alone may lose writes — or, at `RECORD-GAP`, everything — and may not proceed at all | `#15170` |
 | A **verified dump** per graph | steps 4–5 for that graph | operator (step 0) |
 | `#13989` eviction stays **off** | anything that would free capacity by eviction | `#13989` |
 | `#13082` (the graph is a capped projection) | is satisfied, not changed: retiring a projection is legitimate; the record is what must not be deleted | — |

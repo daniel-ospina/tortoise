@@ -101,8 +101,9 @@ probe output: the probe stamps `measured_at` once, at run start, and prints the 
 once at the end, so it emits no per-reading timestamp. What the file adds is those marks and
 the arithmetic, not a second measurement.
 
-**+64 Points in the ≈7 minutes it was measured (04:01Z → 04:07:52Z; at most 6 min 52 s,
-because the start reading is minute-precision), and +243 since the in-app reading of
+**+64 Points in the ≈7 minutes it was measured (04:01Z → 04:07:52Z, and the end is the
+probe's RUN-START stamp rather than a read instant — the read lands at or just after it, so
+the interval is approximate in both directions), and +243 since the in-app reading of
 2026-12-03** (posted 01:58:59Z, so **≥ 2 h 08 m 53 s** — not a six-minute window, and the
 two figures must not be quoted as one). The graph a retirement plan would
 target is an **active write target right now**; the reading that carries a rate is the
@@ -142,16 +143,21 @@ command are in it).
 
 So the answer to the rebuild question is neither `#15138`'s 01:58:59Z inference (*"the
 record store retains enough to repopulate a graph from empty"*) nor "the record is
-empty": the store **is written**, and it has **lost writes** — 197 `durability:lost` of
-4,986 attempts (4,789 applied + 197 lost = 3.95%, cumulative since the process started at
-that instant).
+empty": the store **is written**, and it has **lost writes** — 197 `durability.lost` of
+4,986 attempts (4,789 applied + 197 lost = 4,986; 197 / 4,986 = 3.95%), cumulative since
+the process started, read at that instant.
 
 ⛔ **But these counters are the STORE's, not a graph's.** The same read carries
 `single_tenant_declared: false` and a DSN hash — no org, no graph, no tenant — so nothing
 here says *which* writes were lost or whether any particular graph is fully covered. That
-is a different read, and `#15170` names it: a scoped count or `record-reconcile --journal`
-(its `--graph-resident N` verdict, exit 3 `RECORD-GAP` when the graph holds rows for the
-tenant and the record holds none). A tenant at `RECORD-GAP` loses **everything**, and
+is a different read, and `#15170` names it: a scoped count. The doors that set the tenant
+GUC are `record-reconcile --journal` and the health signal `tools/record_tenant_count.py`
+— `#15170`'s tool, in PR `#15176`, **not yet on `main`** — and it is THAT tool's
+`--graph-resident N` that makes a verdict: `RECORD-GAP` (exit 3) when the graph holds rows
+for the tenant and the record holds none, `RECORD-PRESENT` when both do, `RECORD-NOT-ARMED`
+(exit 4) for no DSN. ⛔ `record-reconcile` does **not** take `--graph-resident` (its flags
+are `--db`/`--org`/`--graph`/`--cache-graph`/`--journal`/`--json`/…), and its exit 3 means
+`divergence observed`, not `RECORD-GAP`. A tenant at `RECORD-GAP` loses **everything**, and
 nothing in either artifact excludes it — `#15170`'s own operative sentence is the weaker
 one: *"no graph data may be deleted assuming the record holds it."*
 
