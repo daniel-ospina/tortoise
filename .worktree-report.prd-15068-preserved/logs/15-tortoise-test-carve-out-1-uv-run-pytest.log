@@ -1,0 +1,284 @@
+........................................................................ [ 21%]
+........................................................................ [ 43%]
+........................................................................ [ 64%]
+.F...................................................................... [ 86%]
+.............................................                            [100%]
+=================================== FAILURES ===================================
+_ TestHeroVideoFullscreenLetterboxes.test_a_shared_prelude_is_not_one_rule_per_spelling _
+
+self = <test_website_static.TestHeroVideoFullscreenLetterboxes object at 0x7f2e81d29040>
+
+    def test_a_shared_prelude_is_not_one_rule_per_spelling(self):
+        """The combined prelude must not read as coverage — it is the bug.
+    
+        This is the row the review added (#15049 F2). The shipped form was
+        `#video:fullscreen, #video:-webkit-full-screen { object-fit: contain }`,
+        one selector LIST. A list is all-or-nothing: Firefox parses
+        `:fullscreen` and has never accepted the prefixed spelling, so it drops
+        the whole rule and keeps the inline `cover` — the crop, live, on the one
+        engine the Chromium measurement could not see (F1). A reader keyed on
+        "the pseudo-class occurs in the prelude" reported `contain` for both
+        spellings over exactly that rule, so merging the spellings back into one
+        prelude — the mutation that changes what a user sees — could not redden
+        anything. These three facts pin the reader itself, without needing a page
+        to be edited: a synthetic sheet in, the coverage map out.
+    
+        The `:is()` row is NOT decorative: it is the documented equally-correct
+        alternative (its list IS forgiving, so an unknown member costs only its
+        own alternative), and a guard that false-REDs a correct rewrite is a
+        guard a maintainer deletes.
+        """
+        combined = (
+            "#video:fullscreen, #video:-webkit-full-screen "
+            "{ object-fit: contain; background: #000 }")
+        split = ("#video:fullscreen { object-fit: contain; background: #000 }\n"
+                 "#video:-webkit-full-screen "
+                 "{ object-fit: contain; background: #000 }")
+        forgiving = (
+            "#video:is(:fullscreen, :-webkit-full-screen) "
+            "{ object-fit: contain; background: #000 }")
+    
+        assert _fullscreen_object_fit_declarations(combined) == {}, (
+            "a prelude naming both spellings in ONE comma list was read as "
+            "coverage for them. It is not: one unparseable member drops the "
+            "whole rule, so Firefox keeps the inline `cover` and centre-crops "
+            "the 9/16 clip. This is #15049 F1's shipped form.")
+    
+        # ⛔ AND THE MERGED FORM MUST STILL RED WHEN THE PAGE'S OWN RULE
+        # COMPETES (#15049 review 7, finding 1, measured). The assertion above
+        # uses a BARE sheet, a shape no real page has: every hero page also
+        # carries the state-inert `.video .frame video { object-fit: cover }`.
+        # With the two views ORed instead of ANDed, that competitor made
+        # `coverage` non-`None` and the dual-engine `contain` was reported over
+        # the `cover` Firefox actually applies — all four rows GREEN over a
+        # live crop on the largest non-Chromium engine.
+        inert = ".video .frame video { object-fit: cover }"
+        assert _fullscreen_object_fit_declarations(inert + "\n" + combined) == {
+            ":fullscreen": ("cover", None),
+            ":-webkit-full-screen": ("cover", None),
+        }, (
+            "with the page's own `.video .frame video { cover }` present, the "
+            "MERGED prelude reported `contain` — the dual-engine view winning "
+            "over the single-engine one Firefox applies. A merged prelude is "
+            "dropped whole by Firefox, so `cover` is what a user sees and the "
+            "crop is live. The two views must be ANDed, not ORed.")
+        assert set(_fullscreen_object_fit_declarations(
+            inert + "\n" + split)) == set(FULLSCREEN_PSEUDO_CLASSES), (
+            "the correct two-rule fix must stay green WITH the page's own "
+            "`.video .frame video { cover }` present — that is the real sheet, "
+            "and reddening it would block the fix.")
+        assert set(_fullscreen_object_fit_declarations(split)) == set(
+            FULLSCREEN_PSEUDO_CLASSES), (
+            "two separate rules must cover both spellings — that is the fix "
+            "shape, and reddening it would make the correct page unshippable.")
+    
+        # ⛔ AND THE SAME QUESTION ON REAL PAGE TEXT (#15049 review cycle 8,
+        # finding 1, measured). The synthetic sheet above has no state-inert
+        # competitor, which is exactly why it masked this: every real page
+        # carries `.video .frame video { object-fit: cover }`, and a coverage
+        # reader that accepted "any rule applying in the fullscreen state" was
+        # satisfied by that inline rule and never reported the merged prelude as
+        # absent. Measured on all three pages before the fix: replacing the
+        # shipped pair with the merged form still reported `contain` for BOTH
+        # spellings. The sheet here is the real page with its two rules swapped
+        # for the merged one.
+        _merged_only = (
+            "#video:fullscreen, #video:-webkit-full-screen "
+            "{ object-fit: contain; background: #000 }")
+        for page in HERO_VIDEO_PAGES:
+            page_text = page.read_text(encoding="utf-8")
+            # ⛔ THE STRIP COMES FROM THE READER'S OWN ENUMERATION (#15049
+            # review 12, finding 2, measured), not from a regex on the literal
+            # `#video:fullscreen` prelude. That regex had two measured defects:
+            # it refused the `:is(…)` and `.video .frame video:fullscreen`
+            # spellings this class blesses elsewhere — a false RED on a CORRECT
+            # page, message and all — and on the merged-prelude shape it matched
+            # only the second member of the list, deleting half a rule and
+            # folding the dangling prelude onto the next one, so the mutation
+            # was not the swap it claims.
+            _sites = _base_scope_hero_fullscreen_rule_spans(page_text)
+            assert _sites, (
+                f"{_relative(page)} carries NO base-scope rule naming a "
+                "fullscreen spelling for the hero video, so this pin has gone "
+                "stale.")
+            _stripped = page_text
+            for _start, _end in reversed(_sites):
+                _stripped = _stripped[:_start] + _stripped[_end:]
+            # ⛔ AND THE STRIP IS VERIFIED BY THE SAME PREDICATE (#15049 review
+            # 12, finding 3). The old `_stripped != page_text` could not fail
+            # once at least one rule was found — an assertion that reads as
+            # coverage and is not. This one can: it disagrees if a span was
+            # computed wrongly.
+            assert not _base_scope_hero_fullscreen_rule_spans(_stripped), (
+                f"{_relative(page)}: the strip left a base-scope fullscreen "
+                "rule behind, so the mutation below is not the swap it "
+                "claims.")
+            _mutated = _stripped.replace(
+                "</style>", f"  {_merged_only}\n</style>", 1)
+            # ⛔ THE CLAIM IS THE DELTA THE MERGED RULE CONTRIBUTES, NOT "NO
+            # `contain` ANYWHERE" (#15049 review 11, finding 4, measured). The
+            # old shape fired on ANY surviving `contain` reaching the video —
+            # a hoisted inline `contain`, a base `#video { contain }`, a
+            # letterboxing `style=` attribute — and blamed the merged prelude
+            # every time, naming a cause the page does not contain while the
+            # correctly-named rows passed. Grade the two readers' DIFFERENCE.
+            _before = _fullscreen_object_fit_declarations(_stripped)
+            _after = _fullscreen_object_fit_declarations(_mutated)
+            # ⛔ THE STRIP'S FIDELITY IS CHECKED BY THE SAME PREDICATE THAT
+            # BUILT IT (#15049 review 12, finding 3): the old
+            # `_stripped != page_text` could not fail once one rule was found —
+            # an assertion that reads as coverage and is not; this one can
+            # disagree if a span was computed wrongly.
+            # (A CONDITIONAL restatement is deliberately left in place: that is
+            # the non-defect row C must not red on, so the answer below is
+            # allowed to still say `contain` for a page carrying one — this row
+            # pins the READER's answer on real page text, while the PAGE-level
+            # defect is row C's claim.)
+            for _pseudo, (_value, _blocked) in _after.items():
+                _already = (_before.get(_pseudo) or ("", None))[0]
+                assert not (
+                    _value.strip().lower() == "contain"
+                    and _already.strip().lower() != "contain"), (
+                    f"{_relative(page)}: the MERGED prelude ALONE moved "
+                    f"`{_pseudo}` to `contain`. Gecko drops that prelude WHOLE "
+                    "(one unparseable member), keeps the inline `object-fit: "
+                    "cover`, and centre-crops 64.8% of the 9:16 clip's height "
+                    "in fullscreen — the defect this guard exists for, with "
+                    "every row green. The inline `cover` rule is a COMPETITOR, "
+                    "never coverage of the fullscreen state (#15049 review "
+                    "cycle 8).")
+        assert set(_fullscreen_object_fit_declarations(forgiving)) == set(
+            FULLSCREEN_PSEUDO_CLASSES), (
+            "`:is()`/`:where()` are FORGIVING selector lists (Selectors 4 "
+            "§16.1): each spelling still resolves through the alternatives "
+            "the engine can parse, so this form is not the defect and must "
+            "not be graded as one.")
+    
+        # ⛔ THE READER MUST RANK BY THE CASCADE, NOT BY DOCUMENT ORDER
+        # (#15049 review cycle 2, findings 1 and 2, both measured). A later
+        # `contain` rule does NOT beat an earlier, more specific `cover` one in
+        # a browser — it used to beat it here, which is a false pass on exactly
+        # the mutation this row exists for.
+        stronger_cover = (
+            ".video .frame #video:fullscreen { object-fit: cover }\n"
+            "#video:fullscreen { object-fit: contain }\n"
+            "#video:-webkit-full-screen { object-fit: contain }")
+        assert _fullscreen_object_fit_declarations(
+            stronger_cover)[":fullscreen"] == ("cover", None), (
+            "a more specific earlier rule that says `cover` out-ranks a later "
+            "`contain` (specificity (1,3,0) > (1,1,0), CSS Cascade 5 §6.1), "
+            "and a browser applies it — the 64.8%-height crop comes back. "
+            "Ranking by document order read this as green.")
+        hardened = (
+            "#video:fullscreen { object-fit: contain !important }\n"
+            "#video:-webkit-full-screen { object-fit: contain !important }")
+        # ⛔ ONE INVALID MEMBER REMOVES THE WHOLE LIST (#15049 review 25,
+        # finding 1, MEASURED). An EMPTY member is invalid (Selectors 4 §3.1), so
+        # a trailing comma makes the prelude unparseable to EVERY engine: measured
+        # on the shipped page with one trailing comma per hero rule, the row
+        # PASSED while Chrome's CSSOM held zero fullscreen rules and the inline
+        # `cover` cropped.
+        for empty_member in ("#video:fullscreen, ", "#video:fullscreen,,",
+                             ", #video:fullscreen"):
+            _empty_sheet = f"{empty_member}{{ object-fit: contain }}"
+            assert _fullscreen_object_fit_declarations(_empty_sheet) == {}, (
+                f"`{empty_member}` has an EMPTY member, which is invalid, so no "
+                "engine parses the rule and it is coverage for nothing — got "
+                f"{_fullscreen_object_fit_declarations(_empty_sheet)}.")
+        # ⛔ AND A `!` ANYWHERE OUTSIDE A STRING IS NOT A SELECTOR (#15049
+        # reviews 25, 27 and 28, measured): `#video:fullscreen!` was credited
+        # while Chrome parses no rule at all, and so was every other `!<name>`
+        # tail. ⛔ THE POSITION IS NOT THE DEFECT (css-syntax-3 §8.1: a failed
+        # `<selector-list>` makes the ENTIRE rule invalid), so a NON-TRAILING `!`
+        # is pinned in the same loop — measured at `62e5917a16`, the tail-only
+        # test credited `#video:fullscreen!important, #video:fullscreen` while
+        # Chrome dropped the rule whole.
+        for _delim in ("#video:fullscreen! { object-fit: contain }",
+                       "#video:fullscreen!important { object-fit: contain }",
+                       "#video:fullscreen !important { object-fit: contain }",
+                       "#video:fullscreen!Important { object-fit: contain }",
+                       "#video:fullscreen!IMPORTANT { object-fit: contain }",
+                       "#video:fullscreen!importnat { object-fit: contain }",
+                       # A non-trailing `!` at the HEAD and MID-LIST: these two
+                       # are the rows that DISCRIMINATE the position fix — the
+                       # tail-anchored arm credited both at `62e5917a16`.
+                       "#video:fullscreen!important, #video:fullscreen "
+                       "{ object-fit: contain }",
+                       "#video:fullscreen!imp.ortant, #video:fullscreen "
+                       "{ object-fit: contain }",
+                       # A TOTALITY pin, not a position pin: this member IS the
+                       # tail, so the tail-anchored arm already refused it. It
+                       # still catches REMOVAL of the arm, which is why it stays.
+                       "#video:fullscreen, #video:fullscreen!important "
+                       "{ object-fit: contain }",
+                       # ⛔ AN ESCAPED **NAME** IS THE SAME DEFECT, and the arm
+                       # cannot see it: `\21` is `!` and `\61` is `a`, both of
+                       # which CONTINUE the pseudo-class ident, so the rule names
+                       # `fullscreen!` / `fullscreena` — neither parses (measured:
+                       # Chrome `cssRules` empty) while a `(?![-\w])` boundary
+                       # alone credited them (#15049 review 29, P2). Closed in
+                       # `_names_spelling`, so these rows discriminate THAT arm.
+                       "#video:fullscreen\\21 { object-fit: contain }",
+                       "#video:fullscreen\\000021 { object-fit: contain }",
+                       "#video:fullscreen\\61 { object-fit: contain }",
+                       # A `:not()` list is NON-forgiving, so the whole rule dies
+                       # — the contrast with the `:is()` rows below.
+                       "#video:not(:fullscreen!important) "
+                       "{ object-fit: contain }"):
+            assert _fullscreen_object_fit_declarations(_delim) == {}, (
+                f"`{_delim.split('{')[0].strip()}` is not a selector an engine "
+                "parses (Chrome's `cssRules` for it is EMPTY — a raw `!` is a "
+                "<delim-token> no selector grammar accepts, and css-syntax-3 "
+                "§8.1 makes a failed selector-list invalidate the WHOLE rule, "
+                "so every `!<name>` — trailing or not — is the same family), "
+                "so the rule is coverage for nothing — got "
+                f"{_fullscreen_object_fit_declarations(_delim)}.")
+        # ⛔ A RAW `!` INSIDE A FORGIVING FUNCTION IS NOT FATAL — measured BOTH
+        # WAYS (#15049 review 29, P1). `:is()`/`:where()` take a
+        # `<forgiving-selector-list>` (Selectors 4 §4.2/§4.4): the bad MEMBER is
+        # dropped and the rule is still BUILT. Skipping it was a FALSE PASS over
+        # a live crop AND an over-block on a correct page, so both directions are
+        # pinned here. ⛔ THESE ROWS RED if `_bang_is_fatal` is reverted to a
+        # prelude-wide test, which is the mistake they exist to prevent.
+        _forgiving = "#video:is(:fullscreen!important, :fullscreen)"
+        assert _fullscreen_object_fit_declarations(
+            f"{_forgiving} {{ object-fit: contain }}") == {
+                ":fullscreen": ("contain", None)}, (
+            "a `!` inside `:is()` is a FORGIVING-list failure: only that MEMBER "
+            "is dropped, the rule still builds and still letterboxes, so it "
+            "must be credited — got "
+            f"{_fullscreen_object_fit_declarations(_forgiving)}.")
+        _forgiving_competitor = (
+            ".video .frame video { object-fit: cover }\n"
+            "#video:fullscreen { object-fit: contain }\n"
+            f"{_forgiving} {{ object-fit: cover }}")
+        assert _fullscreen_object_fit_declarations(
+            _forgiving_competitor)[":fullscreen"] == ("cover", None), (
+            "Chrome builds that `:is()` rule as `#video:is(:fullscreen)`, which "
+            "TIES `#video:fullscreen` on specificity and wins on source order, "
+            "so the page CROPS. Dropping the rule certified the letterbox over "
+            "a live crop — got "
+            f"{_fullscreen_object_fit_declarations(_forgiving_competitor)}.")
+        # ⛔ AND A PRELUDE THAT STILL CARRIES MARKUP IS NOT A SELECTOR (#15049
+        # review 29, P3). The no-`<style>` fallback walks the WHOLE document, so
+        # a synthetic page-shaped buffer arrives with `<!doctype html>` — a `!` —
+        # inside its first prelude. Credited at base, silently dropped by the
+        # arm, so the arm now leaves such text to the arms that speak about it.
+        _markup_prelude = (
+            "<!doctype html>#video:fullscreen { object-fit: contain }")
+>       assert _fullscreen_object_fit_declarations(_markup_prelude) == {
+            ":fullscreen": ("contain", None)}, (
+            "a prelude that still carries markup is not a selector, so the `!` "
+            "arm must not drop the rule — got "
+            f"{_fullscreen_object_fit_declarations(_markup_prelude)}.")
+E       AssertionError: a prelude that still carries markup is not a selector, so the `!` arm must not drop the rule — got {}.
+E       assert {} == {':fullscreen...ntain', None)}
+E         
+E         Right contains 1 more item:
+E         {':fullscreen': ('contain', None)}
+E         Use -v to get more diff
+
+tests/test_website_static.py:19307: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_website_static.py::TestHeroVideoFullscreenLetterboxes::test_a_shared_prelude_is_not_one_rule_per_spelling
+1 failed, 332 passed in 133.90s (0:02:13)

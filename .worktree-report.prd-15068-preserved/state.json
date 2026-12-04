@@ -1,0 +1,238 @@
+{
+  "base_sha": "2e11ebf4d266ce7ff2d1e322b735afdf9b878701",
+  "branch": "fix/15049-guard-holder-scoping",
+  "head_at_write": "fe99a0073809291a2303025e7e5412d03354e954",
+  "issue": "15068",
+  "not_done": [
+    "The required `docs` check failed ONCE at head d51152a6 on `tools/substrate_map_check.py --check` -> exit 2 UNVERIFIED (\"could not be verified within 10s\"). That is the load-dependent timeout class (#5049), NOT a regression from this diff: the same check is CLEAN locally in 0.39s at the same head, the job took 8m3s against a 0.96m p50, and the re-run at the UNCHANGED head passed (docs job 144436126955, success 17:07:34Z). No code was changed for it.",
+    "Scope change mid-lane: PR #15068 was MERGED by a peer lane at 18:13Z (merge commit bbd0ce7) while this lane was verifying its fourth review cycle, so this lane's last commit (7c95dea: the `var()` non-CSS space, a quoted `;` fabricating a declaration, and the inert `|\\Z` over-block reading `<script>` bodies) did not reach that merge. It is carried in the follow-up PR #15092 from the same branch, with its own review + attestation.",
+    "PR #15092 was merged by a CONCURRENT lane that shares this worktree (/home/cmux/tortoise/.worktrees/prd-15068, lane prd-daniel-ospina-tortoise-15068, live since 16:50Z): it pushed 6b22e5b then ca1089c and the PR merged at 18:38:24Z (merge commit e52b42650f05, head ca1089c71895b). This lane therefore could not record a review attestation at the merged head before the merge; the fresh-context review it dispatched DID land its one P0 (declared-but-unusable var() must not fall back) and the sibling commit ca1089c fixed exactly that.",
+    "Post-merge measurement found a NEW crash in the merged content: _variables_resolved raises IndexError (tests/test_website_static.py:17582 at e52b426) for any sheet text with a conditional at-rule plus a var() naming an UNDECLARED custom property \u2014 present at e52b426/ca1089c, absent at ea9fb5e. Filed as #15101 with the reproduction and the one-line fix; not fixed here because the branch is deleted and the merge is landed."
+  ],
+  "started_at": "2026-12-03T17:04:25Z",
+  "suites": [
+    {
+      "command": "TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_website_static.py -q",
+      "counts": {
+        "passed": 317
+      },
+      "duration_s": 149.5,
+      "exit": 0,
+      "finished_at": "2026-12-03T17:06:57Z",
+      "label": "tortoise-test-carve-out-1-uv-run-pytest",
+      "log": ".worktree-report/logs/01-tortoise-test-carve-out-1-uv-run-pytest.log",
+      "log_sha256": "5a2ded92b6d6703f8fc33f917449452b1106d181c4cc5b1f8dae2b6a57d15879",
+      "n": 1,
+      "started_at": "2026-12-03T17:04:27Z"
+    },
+    {
+      "command": "uv run ruff check tests/test_website_static.py",
+      "counts": null,
+      "duration_s": 0.1,
+      "exit": 0,
+      "finished_at": "2026-12-03T17:07:00Z",
+      "label": "uv-run-ruff-check-tests-test-website-sta",
+      "log": ".worktree-report/logs/02-uv-run-ruff-check-tests-test-website-sta.log",
+      "log_sha256": "82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18",
+      "n": 2,
+      "started_at": "2026-12-03T17:07:00Z"
+    },
+    {
+      "command": "TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_website_static.py -q",
+      "counts": {
+        "passed": 319
+      },
+      "duration_s": 137.7,
+      "exit": 0,
+      "finished_at": "2026-12-03T17:20:33Z",
+      "label": "tortoise-test-carve-out-1-uv-run-pytest",
+      "log": ".worktree-report/logs/03-tortoise-test-carve-out-1-uv-run-pytest.log",
+      "log_sha256": "04f2f612fb7f5685f5025d6fb199316a87061075be4a6e59b18da867f599afa9",
+      "n": 3,
+      "started_at": "2026-12-03T17:18:15Z"
+    },
+    {
+      "command": "TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_website_static.py -q",
+      "counts": {
+        "passed": 320
+      },
+      "duration_s": 133.3,
+      "exit": 0,
+      "finished_at": "2026-12-03T17:41:10Z",
+      "label": "tortoise-test-carve-out-1-uv-run-pytest",
+      "log": ".worktree-report/logs/04-tortoise-test-carve-out-1-uv-run-pytest.log",
+      "log_sha256": "025b74dfb03bdaa09b176a74a5b8e90dbca5d73281c2e59bf6c03e5ffadd262c",
+      "n": 4,
+      "started_at": "2026-12-03T17:38:57Z"
+    },
+    {
+      "command": "TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_website_static.py -q",
+      "counts": {
+        "passed": 321
+      },
+      "duration_s": 135.4,
+      "exit": 0,
+      "finished_at": "2026-12-03T18:04:26Z",
+      "label": "tortoise-test-carve-out-1-uv-run-pytest",
+      "log": ".worktree-report/logs/05-tortoise-test-carve-out-1-uv-run-pytest.log",
+      "log_sha256": "fe1340ae997a8be288776fbfccaa00f31f5083e505b5e33559624a7960b5e14d",
+      "n": 5,
+      "started_at": "2026-12-03T18:02:10Z"
+    },
+    {
+      "command": "TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_website_static.py -q",
+      "counts": {
+        "passed": 321
+      },
+      "duration_s": 136.1,
+      "exit": 0,
+      "finished_at": "2026-12-03T18:10:28Z",
+      "label": "tortoise-test-carve-out-1-uv-run-pytest",
+      "log": ".worktree-report/logs/06-tortoise-test-carve-out-1-uv-run-pytest.log",
+      "log_sha256": "a7cd869bd6fbb924425a7ee754f2b3c71c11eb995152b1f703ca95c719c12a9f",
+      "n": 6,
+      "started_at": "2026-12-03T18:08:11Z"
+    },
+    {
+      "command": "TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_website_static.py -q",
+      "counts": {
+        "passed": 330
+      },
+      "duration_s": 141.1,
+      "exit": 0,
+      "finished_at": "2026-12-03T18:28:48Z",
+      "label": "tortoise-test-carve-out-1-uv-run-pytest",
+      "log": ".worktree-report/logs/07-tortoise-test-carve-out-1-uv-run-pytest.log",
+      "log_sha256": "e58ae40053897651b3386a6a642f94202a9c8b28da92d63f415ef2918fc0f4bd",
+      "n": 7,
+      "started_at": "2026-12-03T18:26:26Z"
+    },
+    {
+      "command": "TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_website_static.py -k TestHeroVideoFullscreenLetterboxes -q",
+      "counts": {
+        "passed": 17
+      },
+      "duration_s": 21.8,
+      "exit": 0,
+      "finished_at": "2026-12-03T18:29:13Z",
+      "label": "tortoise-test-carve-out-1-uv-run-pytest",
+      "log": ".worktree-report/logs/08-tortoise-test-carve-out-1-uv-run-pytest.log",
+      "log_sha256": "7a0b7fd6db14ad128033259294d0274ee1b9513fec6e0fd52b8455a4cb99c1bb",
+      "n": 8,
+      "started_at": "2026-12-03T18:28:51Z"
+    },
+    {
+      "command": "uv run ruff check tests/test_website_static.py",
+      "counts": null,
+      "duration_s": 0.1,
+      "exit": 0,
+      "finished_at": "2026-12-03T18:29:14Z",
+      "label": "uv-run-ruff-check-tests-test-website-sta",
+      "log": ".worktree-report/logs/09-uv-run-ruff-check-tests-test-website-sta.log",
+      "log_sha256": "82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18",
+      "n": 9,
+      "started_at": "2026-12-03T18:29:14Z"
+    },
+    {
+      "command": "TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_website_static.py -q",
+      "counts": {
+        "passed": 331
+      },
+      "duration_s": 136.5,
+      "exit": 0,
+      "finished_at": "2026-12-03T18:37:55Z",
+      "label": "tortoise-test-carve-out-1-uv-run-pytest",
+      "log": ".worktree-report/logs/10-tortoise-test-carve-out-1-uv-run-pytest.log",
+      "log_sha256": "7f785f86a3594bf3054bb15f36c91c34113e32b048f9a03f3f0cf09ce48c83c9",
+      "n": 10,
+      "started_at": "2026-12-03T18:35:38Z"
+    },
+    {
+      "command": "TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_website_static.py -q",
+      "counts": {
+        "passed": 331
+      },
+      "duration_s": 143.4,
+      "exit": 0,
+      "finished_at": "2026-12-03T18:57:39Z",
+      "label": "tortoise-test-carve-out-1-uv-run-pytest",
+      "log": ".worktree-report/logs/11-tortoise-test-carve-out-1-uv-run-pytest.log",
+      "log_sha256": "901c3322d7573ac383e419c6b75cb0d76415eacf32672f7570d5b93ecd1c63ab",
+      "n": 11,
+      "started_at": "2026-12-03T18:55:16Z"
+    },
+    {
+      "command": "TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_website_static.py -q",
+      "counts": {
+        "passed": 332
+      },
+      "duration_s": 135.2,
+      "exit": 0,
+      "finished_at": "2026-12-03T19:19:42Z",
+      "label": "tortoise-test-carve-out-1-uv-run-pytest",
+      "log": ".worktree-report/logs/12-tortoise-test-carve-out-1-uv-run-pytest.log",
+      "log_sha256": "6b12cc0f68a9671f832ef280596209532dfb1f7fc67eb2e35913b17fc48f5de9",
+      "n": 12,
+      "started_at": "2026-12-03T19:17:26Z"
+    },
+    {
+      "command": "TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_website_static.py -q",
+      "counts": {
+        "passed": 332
+      },
+      "duration_s": 134.8,
+      "exit": 0,
+      "finished_at": "2026-12-03T19:40:05Z",
+      "label": "tortoise-test-carve-out-1-uv-run-pytest",
+      "log": ".worktree-report/logs/13-tortoise-test-carve-out-1-uv-run-pytest.log",
+      "log_sha256": "d315a59cd883e150de11e39ce3ef361ade5cecb0c0b33a3bf6790569105409a6",
+      "n": 13,
+      "started_at": "2026-12-03T19:37:50Z"
+    },
+    {
+      "command": "TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_website_static.py -q",
+      "counts": {
+        "passed": 332
+      },
+      "duration_s": 136.7,
+      "exit": 0,
+      "finished_at": "2026-12-03T19:53:51Z",
+      "label": "tortoise-test-carve-out-1-uv-run-pytest",
+      "log": ".worktree-report/logs/14-tortoise-test-carve-out-1-uv-run-pytest.log",
+      "log_sha256": "c2ac77eaac3c4cadd7deeaf572a0d3912c0189ce97965b4cbaaa7aaf416f0f82",
+      "n": 14,
+      "started_at": "2026-12-03T19:51:34Z"
+    },
+    {
+      "command": "TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_website_static.py -q",
+      "counts": {
+        "failed": 1,
+        "passed": 332
+      },
+      "duration_s": 135.8,
+      "exit": 1,
+      "finished_at": "2026-12-03T20:24:30Z",
+      "label": "tortoise-test-carve-out-1-uv-run-pytest",
+      "log": ".worktree-report/logs/15-tortoise-test-carve-out-1-uv-run-pytest.log",
+      "log_sha256": "372fcb3839c10141feef1988f8ff2b53286c2c7106fefccc8ec245339136164c",
+      "n": 15,
+      "started_at": "2026-12-03T20:22:14Z"
+    },
+    {
+      "command": "TORTOISE_TEST_CARVE_OUT=1 uv run pytest tests/test_website_static.py -q",
+      "counts": {
+        "passed": 333
+      },
+      "duration_s": 135.8,
+      "exit": 0,
+      "finished_at": "2026-12-03T20:29:24Z",
+      "label": "tortoise-test-carve-out-1-uv-run-pytest",
+      "log": ".worktree-report/logs/16-tortoise-test-carve-out-1-uv-run-pytest.log",
+      "log_sha256": "301d5db054027bdf981a928e909b8f879a166ac983238a250bf11d6225cade79",
+      "n": 16,
+      "started_at": "2026-12-03T20:27:08Z"
+    }
+  ],
+  "version": 1,
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-15068"
+}
