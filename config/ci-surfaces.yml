@@ -9573,8 +9573,8 @@ surfaces:
   # to `core`. The REGISTRATION is `main`'s — `e297d88745` (`#15125`) landed this row, which is
   # why `integrity()` answers `[]` on `origin/main`'s own manifest. What THIS PR contributes is the
   # `durations` weight below, not the row: `#15119` added the 428-line file with no registration of
-  # its own (`manifest drift: ['test_core_state_decls_11927.py']` was a real red on the tree it
-  # landed on), and `main` repaired that before this branch folded it in.
+  # its own, and the gate reported three unclassified files at that tree (`5ab9f09aece3`) — this one
+  # among them — which `main` repaired before this branch folded it in.
   - test_core_state_decls_11927.py
   - test_read_status.py  # #3892 (B6): the read-path status contract — the recorded four terms on search/recall (tortoise/read_status.py + tortoise/sdk.py; dual-registered with `api` for the hosted /v1/search field)
   # #7952 (§17.2 / §17.3): the completeness marker (`not-hot`, never an empty
