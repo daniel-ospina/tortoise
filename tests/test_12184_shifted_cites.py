@@ -166,8 +166,9 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # re-anchored on the line that carries it), never by adding a constant: 38264→38315,
     # 38306→38357, 37764→37815, 37795→37846, 38244→38295, 38263→38314, 38284→38335.
     # ⛔ THEN THE WHOLE BLOCK ROTATED +80 AT `#15158` (`8b19a3887b`, the `sdk.py` `+88/−8` fold whose
-    # hunks sit at `:31909` / `:31923` / `:31964` — above every address here and below the
-    # `list_knowledge` row, which is why `:31422` and the `_INDEX` rows did NOT move). Re-derived BY
+    # hunks sit at `:31909` / `:31923` / `:31964` — above every §5 / `write_knowledge_batch`
+    # address here, and below the sdk.py rows that therefore do NOT move (`:22406`'s `_INDEX` row,
+    # the `:28969`/`:29328`/`:29333` cluster, and `:31422`'s `list_knowledge` row). Re-derived BY
     # CONTENT at that head, each fragment grepped in `tortoise/sdk.py` and the pin re-anchored on the
     # line that carries it — the uniform `+80` is the CHECK on that answer, never the method: 38315→38395,
     # 38357→38437, 37815→37895, 37846→37926, 38295→38375, 38314→38394, 38335→38415, 35959→36039.
@@ -669,8 +670,8 @@ def test_the_token_span_arm_reds_on_a_row_that_grades_another_line() -> None:
     The synthetic rows name `_SUBSTRATE` rather than `_AUDIT` (the deleted document) because
     `_rows_outside_their_token` reads only the token, target and line; the doc field is carried for
     the error message. The `:37534` row below is the REAL shipped one, from the surviving
-    `SUBSTRATE-REBUILD-MAP.md`; the document has since re-pointed the address to `:38437`
-    (`:37534` → `:37877` at `#14428`, then `#15158`'s `+80`), which
+    `SUBSTRATE-REBUILD-MAP.md`; the document has since re-pointed that address — `:37877` at
+    `#14381`, `:37930` at `#14428`, `:38437` at this head — which
     is why the control's token is synthetic and reads no document.
     """
     stale = (_SUBSTRATE, "`:31496`", _SDK, 31551, "MATCH (p:Point)-[:TAGGED]->(t:Tag {name:$tag})")

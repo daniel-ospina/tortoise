@@ -2173,8 +2173,8 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     working: the census landed, this check reddened, and §5 was re-measured instead
     of the number being quietly widened or the guard loosened.
 
-    ⛔ AND ALL FOUR ADDRESSES MOVED AGAIN AT `#15158` (`8b19a3887b`), whose `sdk.py` `+88/−8` fold
-    (hunks at `:31909` / `:31923` / `:31964`) sits above every one of them. Re-derived BY CONTENT at
+    ⛔ AND THE TWO `sdk.py` ADDRESSES MOVED AGAIN AT `#15158` (`8b19a3887b`), whose `sdk.py` `+88/−8`
+    fold (hunks at `:31909` / `:31923` / `:31964`) sits above both of them. Re-derived BY CONTENT at
     that head — each fragment grepped in `tortoise/sdk.py` and the pin re-anchored on the line that
     carries it, never by adding a constant: `:38315`→`:38395`, `:38357`→`:38437`, and the document's
     copy re-cut in the same commit, because this docstring is §5's hand-maintained second copy and the
@@ -2384,8 +2384,10 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
 #:
 #: ⛔ RE-DERIVED AT `#15158` (`8b19a3887b`): that fold's `sdk.py` insert (+88/−8, hunks at `:31909` /
 #: `:31923` / `:31964`) is above the two `sdk.py` addresses here and below none of them, so BOTH moved
-#: +80 (`38315`→`38395`, `38357`→`38437`) while the `live.py` pair did not (`:1390`/`:1400`, file
-#: untouched). Re-anchored by grepping each fragment, not by applying the constant — the uniform +80 is
+#: +80 (`38315`→`38395`, `38357`→`38437`) while the `live.py` pair did not — that fold DOES edit
+#: `tortoise/live.py` (`7`/`7`), but its hunks are at `:1451` / `:1495`, BELOW both cited lines, so
+#: only the pair is unmoved; do not read "the pair is unmoved" as "the file was untouched").
+#: Re-anchored by grepping each fragment, not by applying the constant — the uniform +80 is
 #: the check, and the `:38395`/`:38437` pair is separated by ORDER (the fragment ` ``:Document`` node).`
 #: occurs twice, `record_decision` first) because no per-row fragment can tell those two apart.
 #:
