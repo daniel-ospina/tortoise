@@ -5,7 +5,7 @@ WHY THIS EXISTS
 ---------------
 `#15138` could not be decided because nobody could say, per graph, *which product
 surface resolves it*: the meter and the backup sweep enumerate control-plane rows,
-the write path opens a credential's `pages.namespace`, the ACL derives a pattern
+the write path opens a credential's `graphs.namespace`, the ACL derives a pattern
 from ids, and the discovery surface lists namespaces — so a graph can hold
 gigabytes while every billing and durability surface is blind to it.
 
