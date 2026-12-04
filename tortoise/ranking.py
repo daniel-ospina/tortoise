@@ -970,9 +970,15 @@ def _superseded_below_successor(ann: list[dict], *,
     # both bounds are compared NATIVELY, before anything is converted to a float.
     # ``page_limit`` may be
     #   * an ``int`` of ANY magnitude — ``10**400`` has no float value, and
-    #     ``math.isinf()``/``ceil()`` convert via ``PyFloat_AsDouble``, so
-    #     normalising before the bounds RE-OPENS the ``±inf`` regression one
-    #     value class over (``OverflowError`` where ``origin/main`` answered).
+    #     ``math.isinf()``/``math.isfinite()``/``float()`` convert via
+    #     ``PyFloat_AsDouble``, so normalising before the bounds RE-OPENS the
+    #     ``±inf`` regression one value class over (``OverflowError`` where the
+    #     pre-#15113 body's int↔int ``page_limit >= n`` answered — ``origin/main``
+    #     after #15113 carries that ``OverflowError``, and fixing it forward is
+    #     what this branch does). ⚠️ ``math.ceil()`` does NOT convert: it returns
+    #     an ``int`` argument UNCHANGED, so a ``ceil``-only mutant answers the huge
+    #     int like these arms and is indistinguishable from the fix — only the
+    #     CONVERTING calls raise.
     #     Pinned by ``test_a_page_limit_beyond_float_range_is_served_like_the_shipped_guard``;
     #   * a FLOAT, from an IN-PROCESS caller — not the MCP door: ``tortoise_recall``
     #     annotates ``limit: int | None`` and ``FunctionTool.from_function``
@@ -990,9 +996,10 @@ def _superseded_below_successor(ann: list[dict], *,
     # ``edge`` at ``n - 1`` there lets the pop-step advance it to ``-1`` and
     # silently alias ``tag[-1]``. ``page_limit > n - 1`` is exactly "the last row
     # is served", so that arm subsumes ``page_limit >= n`` for every type.
-    # ``nan`` is NOT ordered against either bound. On ``origin/main`` (post-#15076)
-    # it fell through both arms and was used as an index (``TypeError`` from
-    # ``tag[nan]``); here ``math.ceil(nan)`` raises ``ValueError`` — so it is
+    # ``nan`` is NOT ordered against either bound. On the pre-#15113 body (#15107's
+    # placement) it fell through both arms and was used as an index (``TypeError``
+    # from ``tag[nan]``); ``origin/main`` after #15113 and this branch both raise
+    # ``ValueError`` from ``math.ceil(nan)`` — so it is
     # refused either way. ⚠️ That is a DEVIATION from the pre-#15076 shipped body
     # (this repo's test reference), whose SINGLE ``there >= page_limit`` guard
     # falls through for ``nan`` and therefore serves the whole page — an accident

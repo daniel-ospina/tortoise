@@ -103,7 +103,8 @@ first design got wrong.
 | **hoist-only variant** (synced id list, positional moves kept) | **4 red at the pre-review head:** positional count **1 393** ≠ 0 (the intended discriminator), 30 000-chain timing **24.2 s**, plus the two helper-dependent pins that shape does not have. ⛔ **Not re-executed since**, and the arithmetic has moved: the round-2 round added a THIRD helper-dependent pin (`_relabel_tags` list-order), which this shape also lacks, so this row would be **5 red** — stated as the row's own arithmetic, not as a measurement. ⛔ The `_row_id` count pin is **GREEN** on it (100 ≤ 300) — measured, and exactly why the c_call bound was added. |
 | **array-order relabel** (`for i in range(len(tag))`, not `nxt` from `head`) | **2 red** after the code-review round: the new `_relabel_tags` list-order unit pin and the fan-in key-uniqueness pin (the relabel leaves duplicate keys once `head` has moved). Before that round it red **none** — see §5. |
 | **truncation** (`int(page_limit) - 1` instead of `ceil`) | **1 red:** the real-valued `page_limit` pin (`2.5` serves positions 0..2, so the edge is 2, not 1). |
-| **`±inf` / huge-int normalised instead of answered** (`ceil`, or a `float()` conversion, applied to every real before the bounds — what this branch's round-2 head shipped) | **2 red:** the infinite-`page_limit` pin (the round-3 regression: the shipped guard served the whole page for `inf` and nothing for `-inf`, while `math.ceil(inf)` raises `OverflowError`) and the beyond-float-range pin (the round-5 regression, one value class over: `float(10**400)` raises `OverflowError` where the shipped guard's int↔int comparison answered). |
+| **`±inf` normalised with `ceil` before the bounds** (`page_limit = math.ceil(page_limit)`) | **1 red:** the infinite-`page_limit` pin (`math.ceil(inf)` raises `OverflowError` where the shipped guard served the whole page for `inf` and nothing for `-inf`). The beyond-float-range pin stays GREEN because `math.ceil(10**400)` returns the SAME `int` — the answer the fix gives. |
+| **`±inf` / huge-int normalised through a float before the bounds** (`page_limit = float(page_limit)`, or an `isinf`/`isfinite()` arm, applied to every real before the bounds) | **1 red:** the beyond-float-range pin (the round-5 regression, one value class over: `float(10**400)` raises `OverflowError` where the pre-#15113 body's int↔int comparison answered); `±inf` stays green. |
 | **`nan` given a meaning** (mapped to `None`, i.e. the whole page) | **1 red:** the unordered-limit refusal pin. The pre-#15076 reference serves the whole page for `nan` — an accident of an unordered comparison — so the refusal is a decision that needs its own pin or it drifts back. |
 | **tail branch deleted, successor LAST** | reds the fan-in key pin — this arm did not exist before the code-review round (the mid-page fixture never reached the tail branch at all: 0 of 101 `_tag_between` calls). |
 
@@ -143,14 +144,36 @@ first design got wrong.
 5. **P2 — the `±inf` fix re-opened the SAME bug one value class over** (round 5). That head answered
    `±inf` with an explicit `math.isinf()` before the ceiling — but `math.isinf()` converts through
    `PyFloat_AsDouble`, so `10**400` (an ordinary `int`, and the declared type of
-   `rerank(page_limit=…)`) raised `OverflowError` where `origin/main`'s `page_limit >= n` — an int↔int
-   comparison — answered. This is why the bounds are compared natively instead: `±inf` and any-magnitude
+   `rerank(page_limit=…)`) raised `OverflowError` where the pre-#15113 body's `page_limit >= n` — an
+   int↔int comparison — answered (measured at `0e99134287d`, #15107's placement; `origin/main` after
+   #15113 carries that `OverflowError`, which is the regression this branch closes). This is why the
+   bounds are compared natively instead: `±inf` and any-magnitude
    ints are then the SAME arm rather than a special case that can be forgotten.
    `test_a_page_limit_beyond_float_range_is_served_like_the_shipped_guard` pins it, and it is the ONLY
    test that reds when the bounds are moved after a `float()`/`isinf` conversion (measured, 1 red).
+   ⚠️ `math.ceil()` is NOT on that list — it returns an `int` argument UNCHANGED, so a `ceil`-only
+   mutant answers the huge int exactly like the fix and leaves this pin green; the converting calls
+   (`float()`/`isinf()`/`isfinite()`) are the ones that raise.
 
-`nan` is unordered and is REFUSED before and after: `origin/main` raised `TypeError` (`tag[nan]`), this
-branch raises `ValueError`. That is a deliberate deviation from the pre-#15076 shipped body (the test
+6. **P2 — the round-5 mechanism claim was FALSE, and the mutant count followed from it** (round 6, no
+   code change). Five artifacts said `math.isinf()` **and** `math.ceil()` convert via
+   `PyFloat_AsDouble`. `math.ceil` does not: it returns an `int` argument unchanged (`math.ceil(10**400)
+   == 10**400`, measured on the repo's 3.12.3), so the `ceil`-only mutant the docstrings named answers
+   the huge int exactly like the fix and leaves the beyond-float-range pin GREEN while reddening only
+   the infinite-`page_limit` pin — a different pin from the one the shared `2 red` row implied. Measured
+   in a throwaway worktree, one mutant at a time: `page_limit = math.ceil(page_limit)` before the
+   bounds → **1 red** (`test_an_infinite_page_limit_is_served_like_the_shipped_guard` FAILED,
+   `test_a_page_limit_beyond_float_range_is_served_like_the_shipped_guard` PASSED);
+   `page_limit = float(page_limit)` before the bounds → the **mirror image**, 1 red the other way. The
+   row is now split into those two mutants. The same round corrected `origin/main` used for the
+   pre-#15113 body: `origin/main` after #15113 raises `OverflowError` for `±10**400` and `ValueError`
+   for `nan` — re-measured by running this file's big-int pin against `origin/main`'s own
+   `ranking.py`, where it FAILS at `ranking.py:997` (`math.isinf(page_limit)`) — so the "answered"
+   behaviour is cited to `0e99134287d` (#15107's placement, the pre-#15113 body) instead.
+
+`nan` is unordered and is REFUSED before and after: the pre-#15113 body raised `TypeError` (`tag[nan]`),
+`origin/main` after #15113 and this branch both raise `ValueError` from `math.ceil(nan)`. That is a
+deliberate deviation from the pre-#15076 shipped body (the test
 file's reference), whose SINGLE `there >= page_limit` guard falls through for `nan` and serves the whole
 page, identically to `page_limit=None` (measured) — an accident of an unordered comparison, not a
 meaning anyone chose. Round 5 found the deviation stated in four places and pinned in none, which is how

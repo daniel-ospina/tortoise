@@ -910,9 +910,10 @@ def test_an_infinite_page_limit_is_served_like_the_shipped_guard():
     through for `nan` (measured: `_reference_placement(page_limit=nan)` does not
     raise and returns the SAME order as `page_limit=None` — the whole page
     served), so its "whole page" answer is an accident of an unordered
-    comparison, not a rule. `origin/main` (post-#15076)
-    raised `TypeError` there instead (`tag[nan]`), and this branch raises
-    `ValueError`: an unordered limit is REFUSED rather than given a meaning, so
+    comparison, not a rule. The pre-#15113 body (#15107's placement, measured at
+    `0e99134287d`) raised `TypeError` there instead (`tag[nan]`); `origin/main`
+    after #15113 and this branch both raise `ValueError`: an unordered limit is
+    REFUSED rather than given a meaning, so
     no pin asserts a *meaning* for it — the separate pin asserts the refusal.
     """
     rows = _page(6, shape="chain")
@@ -930,17 +931,25 @@ def test_a_page_limit_beyond_float_range_is_served_like_the_shipped_guard():
 
     ⛔ THE REGRESSION THIS PINS: a normalisation that converts the limit to a
     float BEFORE comparing it against the page re-opens the `±inf` bug one value
-    class over. Both `math.isinf()` and `math.ceil()` convert through
+    class over. `float()`, `math.isinf()` and `math.isfinite()` convert through
     `PyFloat_AsDouble`, so `10**400` — a perfectly ordinary `int`, and the
-    declared type of `StateRanker.rerank(page_limit=…)` — raises
-    `OverflowError` where `origin/main`'s `page_limit >= n` (an int↔int
-    comparison) answered. Measured on the round-3 head: `origin/main` returned
-    `None` for `10**400` and `-2` for `-10**400`; the `ceil`-only head raised for
-    both.
+    declared type of `StateRanker.rerank(page_limit=…)` — raises `OverflowError`
+    where the pre-#15113 body's `page_limit >= n` (an int↔int comparison)
+    answered. Measured at `0e99134287d` (#15107's placement, `origin/main`
+    before #15113): it returned `None` for `10**400` and `-2` for `-10**400`;
+    `origin/main` after #15113 raises for both — that is the regression this
+    branch closes.
+
+    ⚠️ `math.ceil()` does NOT belong on that list: it returns an `int` argument
+    UNCHANGED (measured on the repo's interpreter: `math.ceil(10**400) == 10**400`),
+    so a `ceil`-only mutant answers the huge int exactly like this fix and leaves
+    the pin GREEN. The mutants that red it are the CONVERTING ones —
+    `page_limit = float(page_limit)`, or an `isinf`/`isfinite` arm before the
+    bounds — and the `ceil`-only shape is not a regression at all, which is why
+    the prose here names the conversion rather than the normalisation.
 
     Pinned against the shipped body (this file's reference), not against our own
-    guard — a pin on our own arithmetic would only restate it. The mutant that
-    reds this is "normalise with `isinf`/`ceil` before comparing the bounds".
+    guard — a pin on our own arithmetic would only restate it.
     """
     rows = _page(6, shape="chain")
     for page_limit in (10**400, -(10**400)):
@@ -966,8 +975,10 @@ def test_an_unordered_page_limit_is_refused_rather_than_served():
       * `_reference_placement(page_limit=nan)` does NOT raise and returns the SAME
         order as `page_limit=None` — the whole page served. That is an accident of
         an unordered comparison (`there >= nan` is False everywhere), not a rule;
-      * `origin/main` (post-#15076) raised `TypeError` from `tag[nan]`;
-      * this body raises `ValueError` from `math.ceil(nan)`.
+      * the pre-#15113 body (#15107's placement, `0e99134287d`) raised
+        `TypeError` from `tag[nan]`;
+      * this body raises `ValueError` from `math.ceil(nan)` — and so does
+        `origin/main` after #15113, which carries the same `ceil`.
     Refusing is the documented choice; this pin is what makes it a choice rather
     than a drift.
     """

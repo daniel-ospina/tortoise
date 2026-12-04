@@ -130,9 +130,13 @@ ordering of this block regressed one of them:
   none). `math.ceil(inf)` raises `OverflowError`, so normalising before the bounds regresses two
   reals in the hunk that exists to accept any real. `inf > n - 1` is `True` natively.
 - **any-magnitude `int`** — `10**400` is an ordinary `int` and the DECLARED type of
-  `rerank(page_limit=…)`, but it has no float value: both `math.ceil()` and `math.isinf()` convert
-  through `PyFloat_AsDouble`, so an `isinf`-then-`ceil` ordering raises `OverflowError` here while
-  `origin/main`'s `page_limit >= n` — an int↔int comparison — answered. ⛔ This is the same bug one
+  `rerank(page_limit=…)`, but it has no float value: `math.isinf()`, `math.isfinite()` and `float()`
+  convert through `PyFloat_AsDouble`, so an `isinf`-then-`ceil` ordering raises `OverflowError` here
+  while the pre-#15113 body's `page_limit >= n` — an int↔int comparison — answered (measured at
+  `0e99134287d`, #15107's placement; `origin/main` after #15113 carries that `OverflowError`, and
+  closing it forward is this PR). ⚠️ `math.ceil()` does NOT convert — it returns an `int` argument
+  UNCHANGED, so a `ceil`-only mutant answers the huge int exactly like this block and is
+  indistinguishable from the fix; only the converting calls raise. ⛔ This is the same bug one
   value class over, which is why `±inf` must NOT be special-cased: one arm covers both.
 - **a finite REAL** — `page_limit` may be a float from the IN-PROCESS route. Only after the bounds
   is it safe to `ceil`, and `page_limit > n - 1` is exactly "the whole page is served": the shipped
@@ -146,8 +150,9 @@ makes it unreachable, so the clamp is structural rather than a guard after the f
 `nan` is unordered — it satisfies neither bound and falls to `ceil`, which raises `ValueError`. The
 PRE-#15076 shipped body's single `there >= page_limit` guard falls through for `nan` and serves the
 whole page, identically to `page_limit=None` (measured — an accident of an unordered comparison),
-while `origin/main` and this branch both refuse it (`TypeError` from `tag[nan]` there, `ValueError`
-here). It is deliberately given no meaning, and the refusal is PINNED
+while the pre-#15113 body (#15107's placement) and this branch both refuse it (`TypeError` from
+`tag[nan]` there, `ValueError` from `math.ceil(nan)` here), as does `origin/main` after #15113, which
+carries the same `ceil`. It is deliberately given no meaning, and the refusal is PINNED
 (`test_an_unordered_page_limit_is_refused_rather_than_served`) — a stated deviation with no pin is how
 a decision reverts silently.
 
