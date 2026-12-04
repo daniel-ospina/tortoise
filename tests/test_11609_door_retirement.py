@@ -140,6 +140,7 @@ NO ARCHIVE ROW IS EXPECTED HERE. `archive/mcp-tools/` holds doors with NO destin
 (owner ruling 2026-11-12, `archive/README.md`); a forwarded name is STILL SERVED, so the
 two mechanisms must not hold the same name — `tools/archive_surface.py` enforces that.
 """
+
 from __future__ import annotations
 
 import ast
@@ -174,8 +175,7 @@ from tortoise.tool_registry import (
 #: parametrized over this table, so a door added here is covered without a second edit.
 RETIRED_THIS_WAVE: dict[str, tuple[str, str]] = {
     "tortoise_get_session": ("get_session", 'type="session"'),
-    "tortoise_find_cross_lens_candidates": (
-        "get_cross_lens_candidates", 'kind="cross_lens"'),
+    "tortoise_find_cross_lens_candidates": ("get_cross_lens_candidates", 'kind="cross_lens"'),
     "tortoise_list_batch": ("list_batch", 'kind="batch"'),
     "tortoise_create_subject": ("create_entity", 'type="subject"'),
     "tortoise_create_object": ("create_entity", 'type="object"'),
@@ -192,15 +192,15 @@ RETIRED_THIS_WAVE: dict[str, tuple[str, str]] = {
     # route. Each pointer names the container ARM that dispatches to the very method the
     # door ran, so a migrating caller keeps the whole call.
     "tortoise_issue_insight": ("search_knowledge", 'mode="issue_insight"'),
-    "tortoise_session_context": ("check_confidence", 'session=True'),
+    "tortoise_session_context": ("check_confidence", "session=True"),
     # #11609 lane P6 — the two DELETE doors. Their `NO_CONTAINER_YET` reason was
     # "`delete_knowledge` not live", and the owner's #9660 ruling executes that row by
     # KEEPING the single `tortoise_delete` entry and widening it: `TortoiseSDK.delete`
     # dispatches by LABEL, so the kept entry carries both doors' capability plus the
     # preview-then-confirm protocol. The discriminator asserted here is the protocol
     # selector — a bare `tortoise_delete(id)` is a PREVIEW, not a delete.
-    "tortoise_delete_point": ("delete", 'dry_run=True'),
-    "tortoise_delete_entity": ("delete", 'dry_run=True'),
+    "tortoise_delete_point": ("delete", "dry_run=True"),
+    "tortoise_delete_entity": ("delete", "dry_run=True"),
 }
 
 #: The `3 + 6 + 4` the module docstring states, in the table's OWN vocabulary: each key is a
@@ -253,8 +253,7 @@ RETIRED_IN_P11: tuple[str, ...] = (
 #: Every retired door whose POINTER is graded against a live signature: the P1/P6 wave's
 #: thirteen plus lane P11's nine. The union is derived, so a door added to either table is
 #: graded without a second edit to a hand-kept list.
-POINTER_GRADED: tuple[str, ...] = tuple(
-    sorted(set(RETIRED_THIS_WAVE) | set(RETIRED_IN_P11)))
+POINTER_GRADED: tuple[str, ...] = tuple(sorted(set(RETIRED_THIS_WAVE) | set(RETIRED_IN_P11)))
 
 
 def _require_non_empty(what: str, kinds: tuple[str, ...]) -> tuple[str, ...]:
@@ -269,7 +268,8 @@ def _require_non_empty(what: str, kinds: tuple[str, ...]) -> tuple[str, ...]:
         raise RuntimeError(
             f"test_11609_door_retirement: {what} yielded no kinds, so every assertion "
             "built on it would pass vacuously instead of reding — re-derive this pin "
-            "against whatever replaced the shape it reads")
+            "against whatever replaced the shape it reads"
+        )
     return kinds
 
 
@@ -280,10 +280,11 @@ def _require_non_empty(what: str, kinds: tuple[str, ...]) -> tuple[str, ...]:
 #: one selects a READ arm rather than a write.
 RETIRED_CREATE_TYPES: tuple[str, ...] = _require_non_empty(
     "the `create_*` doors' `type=` pointers",
-    tuple(match.group(1)
-          for container, pointer in RETIRED_THIS_WAVE.values()
-          if container == "create_entity"
-          and (match := re.fullmatch(r'type="([a-z_]+)"', pointer))),
+    tuple(
+        match.group(1)
+        for container, pointer in RETIRED_THIS_WAVE.values()
+        if container == "create_entity" and (match := re.fullmatch(r'type="([a-z_]+)"', pointer))
+    ),
 )
 
 
@@ -335,7 +336,8 @@ _DISPATCH_ARM_KIND = re.compile(r't == "([a-z_]+)"')
 
 
 _CREATE_ENTITY_TYPES: tuple[str, ...] = _require_non_empty(
-    "`TortoiseSDK.create_entity`'s dispatch arms", _create_entity_dispatch_arms())
+    "`TortoiseSDK.create_entity`'s dispatch arms", _create_entity_dispatch_arms()
+)
 
 #: Doors this wave deliberately does NOT retire, each with the artefact that says why.
 PROTECTED = {
@@ -464,9 +466,9 @@ NO_CONTAINER_YET = {
     # remaining work is a REST ingest route whose tenant filing is DELIBERATE, recorded on
     # #14919.
     "tortoise_ingest": "write_knowledge_batch is a library call over a DATABASE and the "
-                       "caller holds no database handle; it writes over the MCP wire from "
-                       "outside the server, and the REST replacement needs its own tenant "
-                       "filing (#14919)",
+    "caller holds no database handle; it writes over the MCP wire from "
+    "outside the server, and the REST replacement needs its own tenant "
+    "filing (#14919)",
 }
 
 
@@ -487,7 +489,8 @@ def _destination(name: str) -> str:
     assert destination, (
         f"{name} has no recorded destination in `tools/bridge_table.py`'s map, so the "
         "reason this table records for it cannot be asserted against a container — "
-        "re-derive it before retiring the door")
+        "re-derive it before retiring the door"
+    )
     return destination
 
 
@@ -520,26 +523,29 @@ class TestTheWaveIsRetiredForward:
             f"RETIRED_THIS_WAVE holds {len(RETIRED_THIS_WAVE)} doors, not the THIRTEEN "
             "this wave's prose enumerates (3 read + 6 on `create_entity` + 4 in lane "
             "P6) — a door added or dropped moves the count AND its shapes paragraph in "
-            "the same change, not silently")
-        histogram = Counter(
-            container for container, _ in RETIRED_THIS_WAVE.values())
+            "the same change, not silently"
+        )
+        histogram = Counter(container for container, _ in RETIRED_THIS_WAVE.values())
         assert dict(histogram) == RETIRED_THIS_WAVE_BY_CONTAINER, (
             f"the wave's per-container histogram is "
             f"{dict(sorted(histogram.items()))}, not "
             f"{dict(sorted(RETIRED_THIS_WAVE_BY_CONTAINER.items()))}: the docstring's "
             "THREE + SIX + FOUR is read off these containers (one READ container each, "
             "SIX doors on `create_entity`, the lane-P6 quartet), so a row whose container "
-            "is reassigned moves the group counts even while the total stays at THIRTEEN")
+            "is reassigned moves the group counts even while the total stays at THIRTEEN"
+        )
 
     @pytest.mark.parametrize("name", sorted(RETIRED_THIS_WAVE))
     def test_the_door_left_the_advertised_surface(self, name):
         live = _live()
         assert name not in live, (
-            f"{name} is still ADVERTISED — this wave's whole effect is that it is not")
+            f"{name} is still ADVERTISED — this wave's whole effect is that it is not"
+        )
         retired = {t.name: t for t in RETIRED_TOOL_REGISTRY}
         assert name in retired, (
             f"{name} left TOOL_REGISTRY without a RETIRED_USE_INSTEAD row: a caller "
-            "would then get 'unknown tool' instead of a warning naming the container")
+            "would then get 'unknown tool' instead of a warning naming the container"
+        )
         assert RETIRED_USE_INSTEAD[name] == retired[name].retired_use_instead
 
     @pytest.mark.parametrize("name", sorted(RETIRED_THIS_WAVE))
@@ -549,7 +555,8 @@ class TestTheWaveIsRetiredForward:
         assert pointer.startswith("tortoise_"), pointer
         assert discriminator in pointer, (
             f"{name} is pointed at {pointer!r}, which does not name {discriminator!r}: "
-            "the container's default arm is a DIFFERENT operation, not a smaller one")
+            "the container's default arm is a DIFFERENT operation, not a smaller one"
+        )
 
     def test_no_retired_name_is_also_archived(self):
         """Two mechanisms, one name — `tools/archive_surface.py` enforces this too."""
@@ -557,11 +564,14 @@ class TestTheWaveIsRetiredForward:
         from pathlib import Path
 
         manifest = json.loads(
-            (Path(__file__).resolve().parent.parent / "archive" / "MANIFEST.json")
-            .read_text(encoding="utf-8"))
+            (Path(__file__).resolve().parent.parent / "archive" / "MANIFEST.json").read_text(
+                encoding="utf-8"
+            )
+        )
         archived = {e["symbol"] for e in manifest["entries"] if e.get("kind") == "mcp-tool"}
         assert not (archived & set(RETIRED_USE_INSTEAD)), (
-            "a name is both archived (not served) and retired-forward (still served)")
+            "a name is both archived (not served) and retired-forward (still served)"
+        )
 
 
 class TestThePointerIsCallableAtTheContainer:
@@ -624,16 +634,18 @@ class TestThePointerIsCallableAtTheContainer:
             "module docstring enumerates (search, search_sessions, suggest_entry_points, "
             "list_batches, list_namespaces, diary_read, expand_relationships, "
             "check_structure, calibrate_summary) — a door added or dropped moves this "
-            "count in the same change, not silently")
+            "count in the same change, not silently"
+        )
         ungraded = sorted(set(RETIRED_IN_P11) - set(POINTER_GRADED))
         assert not ungraded, (
             "these lane-P11 doors are not in POINTER_GRADED, so no assertion reads "
-            f"their pointer at all: {ungraded}")
-        not_retired = sorted(name for name in RETIRED_IN_P11
-                             if name not in RETIRED_USE_INSTEAD)
+            f"their pointer at all: {ungraded}"
+        )
+        not_retired = sorted(name for name in RETIRED_IN_P11 if name not in RETIRED_USE_INSTEAD)
         assert not not_retired, (
             "these lane-P11 names carry no RETIRED_USE_INSTEAD row, so the nine-door "
-            f"claim is not the tree's: {not_retired}")
+            f"claim is not the tree's: {not_retired}"
+        )
 
     @pytest.mark.parametrize("name", POINTER_GRADED)
     def test_every_named_argument_is_one_the_container_accepts(self, name):
@@ -644,14 +656,16 @@ class TestThePointerIsCallableAtTheContainer:
         assert fn is not None, f"{target.name} is advertised but not defined on the server"
         sig = inspect.signature(fn)
         accepts_kwargs = any(
-            p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
         named = re.findall(r"(?:^|[(,]\s*)([A-Za-z_][A-Za-z0-9_]*)=(?!=)", pointer)
         assert named, f"{name}'s pointer names no argument at all: {pointer!r}"
         rejected = [kw for kw in named if kw not in sig.parameters and not accepts_kwargs]
         assert not rejected, (
             f"{name} is pointed at {pointer!r}, which passes {rejected} — "
             f"{target.name}{sig} does not take them, so a migrating caller gets a "
-            "TypeError from the pointer that is supposed to migrate them")
+            "TypeError from the pointer that is supposed to migrate them"
+        )
 
     @pytest.mark.parametrize("name,kind", sorted(REQUIRED_KIND.items()))
     def test_the_required_kind_is_carried_where_the_container_reads_it(self, name, kind):
@@ -660,10 +674,12 @@ class TestThePointerIsCallableAtTheContainer:
             f"{name} is pointed at {pointer!r} without {kind!r}: the retired door could "
             "not be called without a kind, and the container's create path DEFAULTS an "
             f"absent {kind} to 'other' (entities.py), so the caller loses the "
-            "discriminator with no error")
+            "discriminator with no error"
+        )
         assert f'props={{"{kind}": ' in pointer, (
             f"{name}'s {kind} must be INSIDE props — `tortoise_create_entity(type, name, "
-            f"props=None)` has no {kind} parameter: {pointer!r}")
+            f"props=None)` has no {kind} parameter: {pointer!r}"
+        )
 
     def test_a_renamed_argument_keeps_the_door_default(self):
         """A RENAMED argument can lose its VALUE silently, which no keyword check sees.
@@ -683,17 +699,20 @@ class TestThePointerIsCallableAtTheContainer:
         name, retired_kwarg, container_kwarg = "tortoise_diary_read", "last_n", "limit"
         pointer = RETIRED_USE_INSTEAD[name]
         door_default = inspect.signature(getattr(ms, name)).parameters[retired_kwarg].default
-        container_default = inspect.signature(
-            ms.tortoise_list_knowledge).parameters[container_kwarg].default
+        container_default = (
+            inspect.signature(ms.tortoise_list_knowledge).parameters[container_kwarg].default
+        )
         assert door_default != container_default, (
             f"{name}'s {retired_kwarg}={door_default} now equals the container's "
             f"{container_kwarg}={container_default} — the widening this pin's value "
-            "compensates for is gone, so delete this case with the fact it recorded")
+            "compensates for is gone, so delete this case with the fact it recorded"
+        )
         assert f"{container_kwarg}={door_default}" in pointer, (
             f"{name} is pointed at {pointer!r} without {container_kwarg}={door_default}: "
             f"the door defaulted {retired_kwarg}={door_default} and the container defaults "
             f"{container_kwarg}={container_default}, so a migrating caller who omits it "
-            "doubles its read with no error")
+            "doubles its read with no error"
+        )
 
 
 class TestEveryPointerResolvesInOneHop:
@@ -707,7 +726,8 @@ class TestEveryPointerResolvesInOneHop:
                 strays.append((name, pointer))
         assert not strays, (
             "these pointers name something that is not a LIVE tool, so a migrating caller "
-            f"lands on another shim (aliases are not transitive): {strays}")
+            f"lands on another shim (aliases are not transitive): {strays}"
+        )
 
     def test_the_live_count_moved_strictly_lower(self):
         """#11609's arithmetic: 55 → 48 → 46 → 44 → 40 advertised, no container row arriving.
@@ -736,7 +756,8 @@ class TestEveryPointerResolvesInOneHop:
             "advertised surface without a container, which is the difference between "
             "this batch and every forward retirement above) = 29, then 29 − 1 (P12's "
             "ARCHIVE of `tortoise_query`, after the role its pointers named moved to "
-            "`tortoise_search_knowledge`'s mode arms) = 28")
+            "`tortoise_search_knowledge`'s mode arms) = 28"
+        )
 
 
 class TestTheDestinationPerformsTheAbsorbedOperation:
@@ -750,9 +771,12 @@ class TestTheDestinationPerformsTheAbsorbedOperation:
     existing, which is exactly what the privatisation did to the public spelling.
     """
 
-    @pytest.mark.parametrize("kind,door", [
-        ("batch", "_list_batch"),
-    ])
+    @pytest.mark.parametrize(
+        "kind,door",
+        [
+            ("batch", "_list_batch"),
+        ],
+    )
     def test_list_knowledge_batch_reaches_list_batch(self, kind, door, monkeypatch):
         reached: list = []
         sdk = TortoiseSDK.__new__(TortoiseSDK)
@@ -761,6 +785,7 @@ class TestTheDestinationPerformsTheAbsorbedOperation:
             def _fn(*args, **kwargs):
                 reached.append((label, args, kwargs))
                 return {"door": label}
+
             return _fn
 
         monkeypatch.setattr(TortoiseSDK, door, record(door), raising=True)
@@ -775,21 +800,32 @@ class TestTheDestinationPerformsTheAbsorbedOperation:
             def _fn(*args, **kwargs):
                 reached.append((label, args, kwargs))
                 return {"door": label}
+
             return _fn
 
         monkeypatch.setattr(
-            TortoiseSDK, "_get_cross_lens_candidates",
-            record("get_cross_lens_candidates"), raising=True)
+            TortoiseSDK,
+            "_get_cross_lens_candidates",
+            record("get_cross_lens_candidates"),
+            raising=True,
+        )
         sdk.review_link_candidates("cross_lens", limit=3)
         assert [r[0] for r in reached] == ["get_cross_lens_candidates"], reached
 
-    @pytest.mark.parametrize("tool,arm_kwargs,door", [
-        ("tortoise_search_knowledge", {"title": "t", "mode": "issue_insight"},
-         "_issue_insight"),
-        ("tortoise_check_confidence", {"session": True}, "_session_context"),
-    ])
+    @pytest.mark.parametrize(
+        "tool,arm_kwargs,door",
+        [
+            (
+                "tortoise_search_knowledge",
+                {"title": "t", "mode": "issue_insight"},
+                "_issue_insight",
+            ),
+            ("tortoise_check_confidence", {"session": True}, "_session_context"),
+        ],
+    )
     def test_a_rest_spec_door_lands_on_the_method_it_retired_into(
-            self, tool, arm_kwargs, door, monkeypatch):
+        self, tool, arm_kwargs, door, monkeypatch
+    ):
         """Lane P6's pair: the container ARM reaches the very method the door ran.
 
         ⛔ WHY THIS IS THE ROW THE BATCH OWES. The two doors left `PROTECTED` on a
@@ -843,36 +879,41 @@ class TestTheDestinationPerformsTheAbsorbedOperation:
 
         for label, method in (("Point", "_delete_point"), ("Object", "_delete_entity")):
             monkeypatch.setattr(
-                TortoiseSDK, "_get_proj",
+                TortoiseSDK,
+                "_get_proj",
                 lambda _self, _label=label: type(
-                    "P", (),
-                    {"_resolve_entity": staticmethod(
-                        lambda *_a, _l=_label, **_k: [{"label": _l}])})(),
-                raising=True)
+                    "P",
+                    (),
+                    {"_resolve_entity": staticmethod(lambda *_a, _l=_label, **_k: [{"label": _l}])},
+                )(),
+                raising=True,
+            )
             monkeypatch.setattr(
-                TortoiseSDK, method,
+                TortoiseSDK,
+                method,
                 lambda _self, _id, _m=method: reached.append((_m, _id)) or True,
-                raising=True)
+                raising=True,
+            )
             assert TortoiseSDK._delete(sdk, f"id-{label}") is True, label
 
-        assert reached == [("_delete_point", "id-Point"),
-                           ("_delete_entity", "id-Object")], reached
+        assert reached == [("_delete_point", "id-Point"), ("_delete_entity", "id-Object")], reached
 
         # …and the MCP door's confirmation path lands on that same `sdk.delete`.
         monkeypatch.setattr(ms, "_get_org_sdk", lambda: sdk)
         monkeypatch.setattr(
-            TortoiseSDK, "_delete",
-            lambda _self, _id: reached.append(("delete", _id)) or True, raising=True)
+            TortoiseSDK,
+            "_delete",
+            lambda _self, _id: reached.append(("delete", _id)) or True,
+            raising=True,
+        )
         monkeypatch.setattr(ms, "_is_dev_mode", lambda: True)
         token = ms._deletion.issue("id-x")
-        monkeypatch.setattr(ms._deletion, "verify",
-                            lambda *_a, **_k: {"t": "id-x"})
+        monkeypatch.setattr(ms._deletion, "verify", lambda *_a, **_k: {"t": "id-x"})
         # `_safe`'s auth gate refuses when the transport mode is unset (#236) — this
         # measures DISPATCH, not auth, so name the mode as the sibling rows do.
         mode = ms._transport_mode.set("stdio")
         try:
-            assert ms.tortoise_delete("id-x", confirmation=token) == {
-                "deleted": True, "id": "id-x"}
+            assert ms.tortoise_delete("id-x", confirmation=token) == {"deleted": True, "id": "id-x"}
         finally:
             ms._transport_mode.reset(mode)
         assert reached[-1] == ("delete", "id-x"), reached
@@ -898,14 +939,18 @@ class TestTheDestinationPerformsTheAbsorbedOperation:
             ms._transport_mode.reset(token)
         assert reached == [(("s-1",), {})], reached
 
-    @pytest.mark.parametrize("entity_type,label,event_type,kind_key", [
-        ("subject", "Subject", "SubjectAdded", "subjectKind"),
-        ("object", "Object", "ObjectRegistered", "objectKind"),
-        ("event", "Event", "EventRecorded", "eventKind"),
-        ("document", "Document", "DocumentCreated", "documentKind"),
-    ])
+    @pytest.mark.parametrize(
+        "entity_type,label,event_type,kind_key",
+        [
+            ("subject", "Subject", "SubjectAdded", "subjectKind"),
+            ("object", "Object", "ObjectRegistered", "objectKind"),
+            ("event", "Event", "EventRecorded", "eventKind"),
+            ("document", "Document", "DocumentCreated", "documentKind"),
+        ],
+    )
     def test_a_create_door_lands_on_its_own_arm_and_carries_its_kind(
-            self, entity_type, label, event_type, kind_key, monkeypatch):
+        self, entity_type, label, event_type, kind_key, monkeypatch
+    ):
         """Substitute the write the container performs — for all four `create_*` doors.
 
         ⛔ THE ASSERTION PAIR A `_ENTITY_ITEM_LABELS` MEMBERSHIP CHECK CANNOT MAKE. The
@@ -933,9 +978,12 @@ class TestTheDestinationPerformsTheAbsorbedOperation:
         # graph: identity minting, the nudge query, the provenance advisory, the
         # projection object the event branch builds before it writes.
         monkeypatch.setattr(TortoiseSDK, "_create_entity", record, raising=True)
-        monkeypatch.setattr(TortoiseSDK, "_entity_identity_for",
-                            lambda _self, _l, _n, explicit_id=None: "fixed-id",
-                            raising=True)
+        monkeypatch.setattr(
+            TortoiseSDK,
+            "_entity_identity_for",
+            lambda _self, _l, _n, explicit_id=None: "fixed-id",
+            raising=True,
+        )
         # ⛔ The `object` arm resolves its target BEFORE the write (the #3590 adopt
         # path), so `resolve_or_mint` is a SECOND identity-minting leg — the
         # docstring's "identity minting" is two entry points, not one. It takes the
@@ -946,16 +994,28 @@ class TestTheDestinationPerformsTheAbsorbedOperation:
         # which is what a door creating a NEW entity is asking; `_create_entity`
         # stays the measured seam.
         from tortoise import entity_identity as _entity_identity
-        monkeypatch.setattr(_entity_identity, "resolve_or_mint",
-                            lambda _g, _label, _name, explicit_id=None: (None, True),
-                            raising=True)
-        monkeypatch.setattr(TortoiseSDK, "_get_proj",
-                            lambda _self: type("P", (), {"g": None})(), raising=True)
-        monkeypatch.setattr(TortoiseSDK, "_nudge_candidates",
-                            lambda _self, _name, exclude_ids=None: [], raising=True)
-        monkeypatch.setattr(TortoiseSDK, "_provenance_advisory",
-                            lambda _self, _node, _props, entity_type=None: None,
-                            raising=True)
+
+        monkeypatch.setattr(
+            _entity_identity,
+            "resolve_or_mint",
+            lambda _g, _label, _name, explicit_id=None: (None, True),
+            raising=True,
+        )
+        monkeypatch.setattr(
+            TortoiseSDK, "_get_proj", lambda _self: type("P", (), {"g": None})(), raising=True
+        )
+        monkeypatch.setattr(
+            TortoiseSDK,
+            "_nudge_candidates",
+            lambda _self, _name, exclude_ids=None: [],
+            raising=True,
+        )
+        monkeypatch.setattr(
+            TortoiseSDK,
+            "_provenance_advisory",
+            lambda _self, _node, _props, entity_type=None: None,
+            raising=True,
+        )
         # ⛔ THE OBJECT ARM'S IDENTITY LEG IS `resolve_or_mint`, NOT
         # `_entity_identity_for`, and stubbing only the latter left this row RED on
         # `main` (#11609 lane P1 found it there and reproduced it at
@@ -968,8 +1028,11 @@ class TestTheDestinationPerformsTheAbsorbedOperation:
         # because the arm imports the name inside its own body, at call time.
         from tortoise import entity_identity
 
-        monkeypatch.setattr(entity_identity, "resolve_or_mint",
-                            lambda _g, _label, _name, explicit_id=None: ("fixed-id", True))
+        monkeypatch.setattr(
+            entity_identity,
+            "resolve_or_mint",
+            lambda _g, _label, _name, explicit_id=None: ("fixed-id", True),
+        )
 
         sdk.create_entity(entity_type, "Ada", props={kind_key: "person"})
 
@@ -978,12 +1041,14 @@ class TestTheDestinationPerformsTheAbsorbedOperation:
         assert (got_label, got_event) == (label, event_type), (
             f"create_entity(type={entity_type!r}) wrote a {got_label!r} ("
             f"{got_event!r}), not a {label!r} ({event_type!r}) — the retired door is "
-            "pointed at an arm that creates a DIFFERENT entity")
+            "pointed at an arm that creates a DIFFERENT entity"
+        )
         assert got_props.get(kind_key) == "person", (
             f"create_entity(type={entity_type!r}, props={{{kind_key!r}: 'person'}}) "
             f"reached the write as {got_props!r}: the kind is not in the bag, so the "
             "pointer's discriminator is dropped (subject/object fold it to 'other'; "
-            "event/document refuse) and a migrating caller loses the kind silently")
+            "event/document refuse) and a migrating caller loses the kind silently"
+        )
 
     def test_the_derived_kinds_are_the_ones_the_doors_forward(self):
         """Both derivations agree, so neither is a hand-kept list that can rot alone.
@@ -995,7 +1060,8 @@ class TestTheDestinationPerformsTheAbsorbedOperation:
         assert set(_CREATE_ENTITY_TYPES) == set(RETIRED_CREATE_TYPES), (
             f"`create_entity` dispatches {sorted(_CREATE_ENTITY_TYPES)} while the doors "
             f"this wave retires forward {sorted(RETIRED_CREATE_TYPES)} — one of the two "
-            "moved, and the retirement is only safe while they are the same set")
+            "moved, and the retirement is only safe while they are the same set"
+        )
 
     @pytest.mark.parametrize("entity_type", RETIRED_CREATE_TYPES)
     def test_create_entity_routes_every_retired_create_type(self, entity_type):
@@ -1023,7 +1089,8 @@ class TestTheDestinationPerformsTheAbsorbedOperation:
         assert entity_type in arms, (
             f"create_entity no longer dispatches type={entity_type!r} "
             f"(arms {sorted(arms)}), so the door it absorbs had no container to answer "
-            "through")
+            "through"
+        )
 
     def test_an_unknown_create_type_still_refuses(self):
         """The container is a closed set — the door it replaced was one too."""
@@ -1102,23 +1169,27 @@ class TestProtectedDoorsStayLive:
             f"PROTECTED holds {sorted(PROTECTED)}: the registry block names NO door with a "
             "retaining property at this head (P11 emptied the envelope category, P12 the "
             "paged-destination one). A door gaining one belongs in the batch that changed "
-            "the code, not wherever a green run lands")
+            "the code, not wherever a green run lands"
+        )
         assert len(NO_CONTAINER_YET) == 1, (
             f"NO_CONTAINER_YET holds {sorted(NO_CONTAINER_YET)}: one name is held because "
             "its destination is not a live MCP door (`tortoise_ingest` — SDK-only "
             "destination, live hosted caller). A container landing, or an archive batch "
-            "moving its caller, moves it")
+            "moving its caller, moves it"
+        )
         both = set(PROTECTED) & set(NO_CONTAINER_YET)
         assert not both, f"a door is in both tables, which is a contradiction: {both}"
         population = set(PROTECTED) | set(NO_CONTAINER_YET)
         assert len(population) == 1, (
             f"the two tables cover {sorted(population)}, not the ONE live name off the "
             "27-target that the registry block enumerates — a live door dropped from both "
-            "is a door with NO recorded reason to stay live")
+            "is a door with NO recorded reason to stay live"
+        )
         missing = sorted(n for n in population if n not in live)
         assert not missing, (
             f"these are named as protected but are no longer live: {missing} — if they "
-            "were retired, a recorded decision was reversed; reopen it instead")
+            "were retired, a recorded decision was reversed; reopen it instead"
+        )
         retired = sorted(n for n in population if n in RETIRED_USE_INSTEAD)
         assert not retired, f"protected doors must not carry a retirement pointer: {retired}"
 
@@ -1138,7 +1209,8 @@ class TestProtectedDoorsStayLive:
         assert name in _live(), (
             f"{name} is not advertised. If you retired it, you reversed a recorded "
             f"decision ({reason}) — reopen that decision instead; the batch that "
-            "unblocks it updates this table in the same change")
+            "unblocks it updates this table in the same change"
+        )
         assert name not in RETIRED_USE_INSTEAD, name
 
     # ⛔ THE `list envelope` CATEGORY IS EMPTY AS OF #11609 LANE P11, so there is no
@@ -1170,11 +1242,13 @@ class TestProtectedDoorsStayLive:
         retired = {t.name: t for t in RETIRED_TOOL_REGISTRY}
         assert "tortoise_search" in retired, (
             "`tortoise_search` is no longer in either registry — a retirement must keep "
-            "its DECLARATION so the #3883 shim can still answer and name the successor")
+            "its DECLARATION so the #3883 shim can still answer and name the successor"
+        )
         assert getattr(retired["tortoise_search"], "rest_spec", None) is not None, (
             "`tortoise_search` no longer carries a `rest_spec` cell. That is a RECORD "
             "change, not a retirement gate — the route does not hold the door (§1.5). "
-            "Re-derive why the cell moved before retiring anything")
+            "Re-derive why the cell moved before retiring anything"
+        )
 
     # ⛔ THE `no arm` CATEGORY IS EMPTY, AND BOTH HALVES OF ITS DEPARTURE ARE ASSERTED
     # FROM THE CODE ABOVE, not from this table's silence:
@@ -1189,12 +1263,14 @@ class TestProtectedDoorsStayLive:
     #     GREEN, on the exact drift the row existed to catch).
     #   · #11609 P2 retired `compute_confidence` / `recall` when `check_confidence` grew
     #     `recompute=True` / `recall=True` — the row below.
-    @pytest.mark.parametrize("name,arm,selector", [
-        ("tortoise_compute_confidence", "recompute", ("factors", "evidence", "anchors")),
-        ("tortoise_recall", "recall", ("query", "mode")),
-    ])
-    def test_the_door_retired_only_because_the_container_grew_the_arm(
-            self, name, arm, selector):
+    @pytest.mark.parametrize(
+        "name,arm,selector",
+        [
+            ("tortoise_compute_confidence", "recompute", ("factors", "evidence", "anchors")),
+            ("tortoise_recall", "recall", ("query", "mode")),
+        ],
+    )
+    def test_the_door_retired_only_because_the_container_grew_the_arm(self, name, arm, selector):
         """The retired half of the ``no arm`` category: reason FALSE, measured.
 
         These two doors were held by an ABSENCE ("`check_confidence` does not recompute" /
@@ -1208,25 +1284,30 @@ class TestProtectedDoorsStayLive:
         """
         assert name not in PROTECTED, (
             f"{name} is still in PROTECTED, whose reason is now false — a door leaves that "
-            "table in the SAME batch that makes its stated reason untrue")
+            "table in the SAME batch that makes its stated reason untrue"
+        )
         assert name not in _live(), f"{name} is still advertised, so it did not retire"
         pointer = RETIRED_USE_INSTEAD[name]
         assert f"{arm}=True" in pointer, (
             f"{name} is pointed at {pointer!r}, which does not select the {arm} arm: the "
             "container's DEFAULT is a different operation, so the pointer would return "
-            "something else with no error")
+            "something else with no error"
+        )
         params = set(inspect.signature(ms.tortoise_check_confidence).parameters)
         assert arm in params, (
             f"`tortoise_check_confidence` no longer accepts {arm}=, so {name}'s "
-            "retirement points at an arm that does not exist")
+            "retirement points at an arm that does not exist"
+        )
         missing = sorted(set(selector) - params)
         assert not missing, (
             f"`tortoise_check_confidence` no longer accepts {missing} — the {arm} arm "
-            f"cannot carry the arguments {name} took, so a migrating caller loses them")
+            f"cannot carry the arguments {name} took, so a migrating caller loses them"
+        )
         SDK_PARAMS = set(inspect.signature(TortoiseSDK.check_confidence).parameters)
         assert {arm, *selector} <= SDK_PARAMS, (
             f"the SDK container does not carry {{{', '.join(sorted({arm, *selector} - SDK_PARAMS))}}} "
-            f"— {name}'s absorption stopped at the MCP door, so the two layers disagree")
+            f"— {name}'s absorption stopped at the MCP door, so the two layers disagree"
+        )
 
     def test_a_dropped_destination_is_a_named_assertion(self, monkeypatch):
         """`_destination()`'s assert is only reachable on the DRIFT path, so pin it here.
@@ -1269,22 +1350,26 @@ class TestProtectedDoorsStayLive:
             assert target in live, (
                 f"{retired_name} points at {target!r}, which is not advertised — the two "
                 "retired pointers are the only thing that was holding `tortoise_query` "
-                "live, and they must land on a door that exists")
+                "live, and they must land on a door that exists"
+            )
             assert discriminator in pointer, (
                 f"{retired_name}'s pointer {pointer!r} omits {discriminator}; without it "
                 "the container's DEFAULT is a different operation (ranked hybrid rather "
                 "than the exact read), so the migrated caller gets another answer with no "
-                "error")
+                "error"
+            )
             assert DESTINATION.get(retired_name) == "search_knowledge", (
                 f"the bridge table maps {retired_name} to "
                 f"{DESTINATION.get(retired_name)!r}, which must be the container its "
-                f"pointer names ({target!r})")
+                f"pointer names ({target!r})"
+            )
         params = set(inspect.signature(ms.tortoise_search_knowledge).parameters)
         missing = sorted({"mode", "offset", "limit", "tag"} - params)
         assert not missing, (
             f"`tortoise_search_knowledge` no longer accepts {missing}: both retired "
             "pointers advertise those arguments, so a caller following its own retirement "
-            "hint would get a TypeError")
+            "hint would get a TypeError"
+        )
 
 
 class _ContractViolation(BaseException):
@@ -1310,8 +1395,18 @@ class _StubControlPlane:
     def __init__(self, default_id: str = "g_0123456789abcdef") -> None:
         self.default_id = default_id
 
-    def query(self, table, *, select=None, filters=None, method="GET", json_body=None,
-              order=None, limit=None, timeout=None):
+    def query(
+        self,
+        table,
+        *,
+        select=None,
+        filters=None,
+        method="GET",
+        json_body=None,
+        order=None,
+        limit=None,
+        timeout=None,
+    ):
         # ⛔ THE REAL SIGNATURE, not a tolerant copy (#11609 lane P17 review) — but the real
         # signature has SEVEN keywords, not three: `SupabaseControlPlane.query` also takes
         # `method`, `json_body`, `limit` and `timeout`. A stub that modelled only three raised
@@ -1333,15 +1428,18 @@ class _StubControlPlane:
                     "`graph_metadata` no longer SELECTs `id` on the default-graph row. With "
                     "the real client the row would carry no `id`, so `stable_id` would be "
                     "`None` — a per-graph route would have no id to file under, which is "
-                    "this leg's own subject. Re-derive reason 4")
+                    "this leg's own subject. Re-derive reason 4"
+                )
             if ("status", "eq", "active") not in (filters or ()):
                 raise _ContractViolation(
                     "`graph_metadata` no longer filters the default-graph row to "
                     "`status='active'`. Its own comment records why that is load-bearing: a "
                     "tombstoned row is not the default graph, so `stable_id` could name a "
-                    "`status='deleted'` id that the record FK accepts")
-            rows = [{"recording": None, "name": "Default",
-                     "id": self.default_id, "namespace": "org_o"}]
+                    "`status='deleted'` id that the record FK accepts"
+                )
+            rows = [
+                {"recording": None, "name": "Default", "id": self.default_id, "namespace": "org_o"}
+            ]
         else:
             # the `kind='custom'` read, and anything else: this org has no custom graphs.
             return []
@@ -1374,11 +1472,13 @@ def _resolve_default_row() -> dict:
     assert real <= stub, (
         "`_StubControlPlane.query` does not stand in for `SupabaseControlPlane.query` — "
         f"missing {sorted(real - stub)}. A legal call using one of those raises a TypeError "
-        "that the builder swallows, and this leg then blames `stable_id`")
+        "that the builder swallows, and this leg then blames `stable_id`"
+    )
 
     rows = graph_metadata(_StubControlPlane(), "o")
     assert rows, "`graph_metadata` returned no rows for a stub org — it cannot be graded"
     return resolve_graph_target("o", "default", rows=rows)
+
 
 _WRITE_ATTRS = frozenset({"post", "put", "patch"})
 _ROUTE_DYNAMIC = frozenset({"add_api_route", "add_route"})
@@ -1431,11 +1531,17 @@ def _route_modules(root) -> tuple[tuple[str, ...], tuple[str, ...]]:
         for node in ast.walk(ast.parse(src)):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for dec in node.decorator_list:
-                    if (isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute)
-                            and dec.func.attr in _WRITE_ATTRS):
+                    if (
+                        isinstance(dec, ast.Call)
+                        and isinstance(dec.func, ast.Attribute)
+                        and dec.func.attr in _WRITE_ATTRS
+                    ):
                         literal = True
-            elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                  and node.func.attr in _ROUTE_DYNAMIC):
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in _ROUTE_DYNAMIC
+            ):
                 target = _route_target(node)
                 if target is None:
                     has_dynamic = True
@@ -1451,8 +1557,11 @@ def _route_modules(root) -> tuple[tuple[str, ...], tuple[str, ...]]:
 
 def _route_target(call):
     """The literal path of an `add_api_route`/`add_route` call, or None if it is not literal."""
-    target = call.args[0] if call.args else next(
-        (k.value for k in call.keywords if k.arg == "path"), None)
+    target = (
+        call.args[0]
+        if call.args
+        else next((k.value for k in call.keywords if k.arg == "path"), None)
+    )
     if isinstance(target, ast.Constant) and isinstance(target.value, str):
         return target.value
     return None
@@ -1492,17 +1601,22 @@ def _route_paths(src: str) -> tuple[list[str], list[str]]:
     for node in ast.walk(ast.parse(src)):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for dec in node.decorator_list:
-                if not (isinstance(dec, ast.Call)
-                        and isinstance(dec.func, ast.Attribute)
-                        and dec.func.attr in _WRITE_ATTRS):
+                if not (
+                    isinstance(dec, ast.Call)
+                    and isinstance(dec.func, ast.Attribute)
+                    and dec.func.attr in _WRITE_ATTRS
+                ):
                     continue
                 first = dec.args[0] if dec.args else None
                 if isinstance(first, ast.Constant) and isinstance(first.value, str):
                     paths.append(first.value)
                 else:
                     non_literal.append(f"{node.name}@{dec.lineno}")
-        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-              and node.func.attr in _ROUTE_DYNAMIC):
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in _ROUTE_DYNAMIC
+        ):
             target = _route_target(node)
             if target is None:
                 non_literal.append(f"{node.func.attr}@{node.lineno}")
@@ -1567,10 +1681,12 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
             "parameter can reach a REMOTE deployment, `write_knowledge_batch` may be "
             "reachable from `tools/curate_graph.py`, which is ONE of the four reasons this "
             "table records for `tortoise_ingest`. Re-measure the other three before "
-            "archiving")
+            "archiving"
+        )
         assert "write_knowledge_batch" in dir(TortoiseSDK), (
             "the approved SDK row (beta-sdk-surface row 13) is gone from the declaration — "
-            "re-derive `tortoise_ingest`'s destination before touching this table")
+            "re-derive `tortoise_ingest`'s destination before touching this table"
+        )
         # ⛔ THE REASON'S OTHER HALF (#11609 lane P17 review). "The SDK is a database" is only
         # half of reason 1; the reason also says the CALLER holds no database handle — and
         # nothing measured that. Measured: inserting a live `TortoiseSDK()` into
@@ -1579,10 +1695,8 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
         # so a substring check would red on a comment. `ast` names cannot.
         from pathlib import Path
 
-        cli = (Path(__file__).resolve().parent.parent
-               / "tools" / "curate_graph.py").read_text()
-        handles = {"TortoiseSDK", "db_path", "_db_uri", "TORTOISE_DB_URI",
-                   "write_knowledge_batch"}
+        cli = (Path(__file__).resolve().parent.parent / "tools" / "curate_graph.py").read_text()
+        handles = {"TortoiseSDK", "db_path", "_db_uri", "TORTOISE_DB_URI", "write_knowledge_batch"}
         named: set[str] = set()
         for node in ast.walk(ast.parse(cli)):
             if isinstance(node, ast.ImportFrom):
@@ -1599,7 +1713,8 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
             f"`tools/curate_graph.py` now names a DATABASE handle ({held}). Reason 1 records "
             "that the SDK is a library call over a database WHILE the caller holds no "
             "handle — if the caller has one now, the conversion is mechanical and reason 1 "
-            "may be false. Re-measure reasons 2, 3 and 4 before archiving the door")
+            "may be false. Re-measure reasons 2, 3 and 4 before archiving the door"
+        )
 
     def test_the_curation_writer_still_reaches_the_wire_through_the_tool(self):
         """Reason 2 — the one production caller names the tool, so the door has a caller."""
@@ -1610,9 +1725,9 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
         assert curation.IngestWriter.TOOL == "tortoise_ingest", (
             "`IngestWriter` no longer names `tortoise_ingest` (it is "
             f"{getattr(curation.IngestWriter, 'TOOL', None)!r}). If the writer moved onto "
-            "the SDK, the door's blocker is FALSE — archive it in this batch")
-        cli = (Path(__file__).resolve().parent.parent
-               / "tools" / "curate_graph.py").read_text()
+            "the SDK, the door's blocker is FALSE — archive it in this batch"
+        )
+        cli = (Path(__file__).resolve().parent.parent / "tools" / "curate_graph.py").read_text()
         # ⛔ THE WIRING AND THE WIRE (#11609 lane P17 review). The first version of this
         # check graded only the NAME and the INJECTION — and dropped the substring check on
         # `mcp_client.call_tool(...)` that preceded it, so a transport swap inside
@@ -1620,17 +1735,25 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
         # GREEN. Measured: replacing its body with an in-process SDK call passed. The wire hop
         # is graded below, inside `_live_call_tool`'s own body.
         tree = ast.parse(cli)
-        assert any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-                   and n.name == "_live_call_tool" for n in ast.walk(tree)), (
+        assert any(
+            isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "_live_call_tool"
+            for n in ast.walk(tree)
+        ), (
             "`tools/curate_graph.py` no longer defines `_live_call_tool` — re-read where the "
-            "curation writes go before archiving the door")
-        wired = [n for n in ast.walk(tree)
-                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-                 and n.func.attr == "IngestWriter"]
+            "curation writes go before archiving the door"
+        )
+        wired = [
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "IngestWriter"
+        ]
         assert len(wired) == 1, (
             f"`tools/curate_graph.py` constructs `IngestWriter` {len(wired)} time(s). This "
             "leg grades the ONE production caller, and its verdict must not depend on which "
-            "construction the AST walk reaches first — re-measure reason 2 per call site")
+            "construction the AST walk reaches first — re-measure reason 2 per call site"
+        )
         # ⛔ ARGUMENT **OR** KEYWORD, and through a keyword's VALUE: `wired[0].args` alone
         # missed `IngestWriter(call_tool=_live_call_tool)` — semantically identical, since
         # `IngestWriter.__init__(self, call_tool, *, …)` accepts it — and graded the leg red
@@ -1644,22 +1767,29 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
         assert "_live_call_tool" in injected, (
             "`tools/curate_graph.py` no longer injects `_live_call_tool` into `IngestWriter`. "
             "If the CLI now writes through the SDK in-process, reason 2 is FALSE — that is "
-            "ONE of four reasons, so re-measure 1, 3 and 4 before archiving the door")
+            "ONE of four reasons, so re-measure 1, 3 and 4 before archiving the door"
+        )
         # ⛔ THE LAST HOP: the name and the injection can both survive a TRANSPORT SWAP, so the
         # WIRE call is graded inside `_live_call_tool`'s own body (#11609 lane P17 review).
-        live = next(n for n in ast.walk(tree)
-                    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-                    and n.name == "_live_call_tool")
-        assert any(isinstance(n, ast.Call)
-                   and isinstance(n.func, ast.Attribute)
-                   and n.func.attr == "call_tool"
-                   and isinstance(n.func.value, ast.Name)
-                   and n.func.value.id == "mcp_client"
-                   for n in ast.walk(live)), (
+        live = next(
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and n.name == "_live_call_tool"
+        )
+        assert any(
+            isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "call_tool"
+            and isinstance(n.func.value, ast.Name)
+            and n.func.value.id == "mcp_client"
+            for n in ast.walk(live)
+        ), (
             "`_live_call_tool` no longer reaches the surface through "
             "`mcp_client.call_tool(...)`. The name and the injection survive a transport "
             "swap, so reason 2 has to be read at the WIRE: a CLI writing through the SDK "
-            "in-process is the conversion that clears it. Re-measure reasons 1, 3 and 4")
+            "in-process is the conversion that clears it. Re-measure reasons 1, 3 and 4"
+        )
 
     def test_no_rest_route_carries_a_structured_bundle(self):
         """Reason 3 — there is no REST destination, so archiving removes the only path."""
@@ -1676,11 +1806,13 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
         assert modules == ("hosted_api.py", "selfhost_api.py"), (
             f"the route-bearing module population moved: {modules}. This leg grades every "
             "module that declares a post/put/patch route, so a new one is ungraded until it "
-            "is listed here — re-measure reason 3 against it before archiving the door")
+            "is listed here — re-measure reason 3 against it before archiving the door"
+        )
         assert dynamic == ("tool_registry.py",), (
             f"dynamic route registration moved: {dynamic}. `add_api_route`/`add_route` with a "
             "NON-literal path cannot be graded by this leg, so those modules are pinned here "
-            "rather than skipped silently — re-measure reason 3 against the new one")
+            "rather than skipped silently — re-measure reason 3 against the new one"
+        )
         # ⛔ BOTH decorator families: `hosted_api.py` mounts on `app`, while
         # `selfhost_api.py` mounts on a `router` (measured — an `@app.`-only pattern matched
         # ZERO of its 9 route decorators and made this leg a green that graded nothing).
@@ -1689,14 +1821,16 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
             routes, non_literal = _route_paths(src)
             assert routes, (
                 f"no post/put/patch route was parsed out of `{module}` — this leg would grade "
-                "nothing, which is worse than not having it")
+                "nothing, which is worse than not having it"
+            )
             # ⛔ A LITERAL-PATH SUBSET IS NOT A COMPLETE READ: a route written
             # `@app.post(PATH_CONST)` has no literal path, so it would be silently ungraded.
             assert not non_literal, (
                 f"`{module}` has post/put/patch decorator(s) with no literal path "
                 f"({non_literal}) — this leg cannot read them, so a new route could look "
                 "absent. Give the route a literal path, or extend this leg to resolve the "
-                "constant")
+                "constant"
+            )
             hits = sorted(r for r in routes if "ingest" in r.lower())
             assert not hits, (
                 f"`{module}` now serves {hits}. That is a REST route for the structured "
@@ -1704,7 +1838,8 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
                 "(reason 3) — ⛔ NOT the blocker as a whole: reason 4 (the route must file "
                 "its record under the SAME tenant it wrote) is still a DESIGN (#9188, "
                 "#14919). Re-measure reasons 1, 2 and 4 before archiving; archiving on "
-                "this red alone would move the writer under a wrong-tenant write")
+                "this red alone would move the writer under a wrong-tenant write"
+            )
             # ⛔ The PATH-NAME leg above is a heuristic (a route may be named anything).
             # The semantic legs below are the real claim — and they run over their OWN
             # population (every module that names either seam), NOT over `modules`.
@@ -1728,10 +1863,12 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
         assert "sdk.py" not in graded, (
             "`sdk.py` must stay excluded from this leg: it DECLARES `write_knowledge_batch` "
             "and is the engine's only internal `_ingest` caller. Excluding it is the one "
-            "judgement this leg makes about its own population")
+            "judgement this leg makes about its own population"
+        )
         assert graded, (
             "no module under `tortoise/` names either seam — this leg would grade nothing, "
-            "which is worse than not having it")
+            "which is worse than not having it"
+        )
         for module, src in _call_population(root):
             # ⛔ GRADES A CALL, NOT A WORD (#11609 lane P17 review). This was
             # `assert "write_knowledge_batch" not in src`, a whole-file SUBSTRING test: any
@@ -1744,14 +1881,16 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
                 f"`{module}` calls the approved `write_knowledge_batch`. That may clear ONE "
                 "of the four reasons this door is held for (reason 3) — ⛔ NOT the blocker as "
                 "a whole: re-measure reasons 1, 2 and 4, and note that a live caller still "
-                "reads this door. Archiving on this red alone removes the only path it has")
+                "reads this door. Archiving on this red alone removes the only path it has"
+            )
             # ⛔ Also graded on the CALL, receiver-agnostically: the literal `"sdk._ingest("`
             # this replaces was bound to the name `sdk`, so `_data_sdk(req)._ingest(…)`,
             # `graph._ingest(…)` or `engine._ingest(…)` evaded it.
             assert "_ingest" not in called, (
                 f"`{module}` calls the engine's `_ingest` directly — a wire path for the "
                 "structured bundle exists that is not a named REST ingest route. Read it "
-                "before concluding the door still needs to exist")
+                "before concluding the door still needs to exist"
+            )
 
     def test_the_record_tenant_cannot_be_named_for_an_explicit_target_graph(self):
         """Reason 4 — and the one that makes the REST route a DESIGN, not a wrapper.
@@ -1764,6 +1903,7 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
         `graph_id` field, and the sentinel refusal below guards `default_graph_id` ONLY.
         """
         from tortoise.record_writer import record_tenant_for
+
         # ⛔ THE FOOTGUN'S OWN SOURCE, CALLED — not assumed (#11609 lane P17 review). The
         # two assertions below feed literal dicts to `record_tenant_for`, so nothing here
         # observed WHERE the sentinel-in-`graph_id` comes from (the sentinel itself is
@@ -1778,14 +1918,16 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
         # `stable_id`, this reds — which is the signal that the footgun changed shape.
         default_row = _resolve_default_row()
         assert default_row.get("graph_id") == "default", (
-            "`graph_metadata` no longer emits the `\"default\"` SENTINEL in the `graph_id` "
+            '`graph_metadata` no longer emits the `"default"` SENTINEL in the `graph_id` '
             f"field (it emits {default_row.get('graph_id')!r}) — the footgun this reason "
             "records is GONE, so a per-graph route may now be a wrapper. Re-derive reason 4 "
-            "before archiving the door")
+            "before archiving the door"
+        )
         assert default_row.get("stable_id") == "g_0123456789abcdef", (
             "the default row's real id is its `stable_id` — if that is gone, a per-graph "
             "route has NO id to file under, which is a different blocker and not the one "
-            "recorded here")
+            "recorded here"
+        )
 
         # ⛔ THE HANDOFF ITSELF, not two hand-written dicts standing in for it (#11609 lane
         # P17 review). The literals this replaced read back their own input — the same defect
@@ -1794,22 +1936,31 @@ class TestTheHeldDoorsBlockerIsMeasuredNotAsserted:
         # handoff a per-graph route would actually make.
         assert default_row.get("org_id") == "o", (
             "`graph_metadata` no longer carries `org_id` on the default row — a per-graph "
-            "route could not name its tenant even with the row in hand")
+            "route could not name its tenant even with the row in hand"
+        )
         assert record_tenant_for(default_row, control_plane_ids=True) == ("o", "default"), (
             "`record_tenant_for` no longer binds the PRODUCTION default row to the SENTINEL "
             "as a tenant id. If it now refuses, the naive rewrite fails CLOSED rather than "
             "becoming correct — filing under `stable_id` is still a design decision, so "
-            "re-derive reason 4 rather than archiving the door on this red")
+            "re-derive reason 4 rather than archiving the door on this red"
+        )
 
-        assert record_tenant_for({"org_id": "o", "graph_id": "g_0123456789abcdef"},
-                                 control_plane_ids=True) == ("o", "g_0123456789abcdef"), (
+        assert record_tenant_for(
+            {"org_id": "o", "graph_id": "g_0123456789abcdef"}, control_plane_ids=True
+        ) == ("o", "g_0123456789abcdef"), (
             "a credential that names a graph must be answered by that graph — if this "
-            "changed, re-derive the tenant rule before building a per-graph route")
-        assert record_tenant_for({"org_id": "o", "graph_id": None,
-                                  "default_graph_id": "default"},
-                                 control_plane_ids=True) is None, (
+            "changed, re-derive the tenant rule before building a per-graph route"
+        )
+        assert (
+            record_tenant_for(
+                {"org_id": "o", "graph_id": None, "default_graph_id": "default"},
+                control_plane_ids=True,
+            )
+            is None
+        ), (
             "the sentinel is refused in the `default_graph_id` arm — that is NOT the arm "
-            "a per-graph route would be using")
+            "a per-graph route would be using"
+        )
 
 
 class TestEveryReaderNamesTheLiveListingDoor:
@@ -2194,11 +2345,12 @@ class TestEveryReaderNamesTheLiveListingDoor:
     #: ⛔ NOT a general "strip all Unicode" rule: NBSP and the other spaces a reader SEES are
     #: horizontal whitespace, already covered, and are deliberately left visible here.
     INVISIBLE_PROPERTY = (
-        "(Default_Ignorable_Code_Point ∪ Cf ∪ Cc) "
-        "− Prepended_Concatenation_Mark − White_Space")
+        "(Default_Ignorable_Code_Point ∪ Cf ∪ Cc) − Prepended_Concatenation_Mark − White_Space"
+    )
     INVISIBLE_RE = regex.compile(
         r"(?V1)[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}"
-        r"--\p{Prepended_Concatenation_Mark}--\p{White_Space}]+")
+        r"--\p{Prepended_Concatenation_Mark}--\p{White_Space}]+"
+    )
 
     #: ⚠️ THE DECLARED RESIDUALS, stated so they cannot be rediscovered as findings:
     #:   · U+2800 BRAILLE PATTERN BLANK renders an EMPTY CELL, not nothing, so no property lists
@@ -2340,8 +2492,10 @@ class TestEveryReaderNamesTheLiveListingDoor:
         and what the RENDERER emits) and they are answered in one place so they cannot
         disagree — the failure mode of every earlier round that answered one of them twice.
         """
-        return [(start, end, body) for start, end, body, _shown, _rendered, _html
-                in cls._unit_records(text)]
+        return [
+            (start, end, body)
+            for start, end, body, _shown, _rendered, _html in cls._unit_records(text)
+        ]
 
     @classmethod
     def _unit_records(cls, text: str) -> list[tuple[int, int, str, str, str, bool]]:
@@ -2374,9 +2528,16 @@ class TestEveryReaderNamesTheLiveListingDoor:
         found: list[tuple[int, int, str, str, str, bool]] = []
 
         def record(begin: int, finish: int, body: str, rendered: str, is_html: bool) -> None:
-            found.append((begin, finish, body,
-                          cls._decoded_source(text[begin:finish], permissive_html=is_html),
-                          rendered, is_html))
+            found.append(
+                (
+                    begin,
+                    finish,
+                    body,
+                    cls._decoded_source(text[begin:finish], permissive_html=is_html),
+                    rendered,
+                    is_html,
+                )
+            )
 
         row_cursor: int | None = None
         row_spans: list[tuple[int, int]] = []
@@ -2471,9 +2632,11 @@ class TestEveryReaderNamesTheLiveListingDoor:
         walk and the two readings of the tree cannot drift apart. `_unblocked_spans` uses it
         to ask which gap units the parser refused to place at all.
         """
-        return {(start, end)
-                for start, end, _body, _shown, _rendered, is_html in cls._unit_records(text)
-                if is_html and end > start}
+        return {
+            (start, end)
+            for start, end, _body, _shown, _rendered, is_html in cls._unit_records(text)
+            if is_html and end > start
+        }
 
     #: CommonMark's BACKSLASH ESCAPE: a `\` before ASCII punctuation renders as the punctuation
     #: itself. Used ONLY for the GAP units (`_unblocked_spans`), which have no parser token to
@@ -2494,7 +2657,8 @@ class TestEveryReaderNamesTheLiveListingDoor:
     #: is why the guard accepts that shape. Measured (#14237 r14): the permissive decode made
     #: the SAME literal sentence red as soon as an unrelated `<br>` made its block opaque.
     CHARACTER_REFERENCE = re.compile(
-        r"&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")
+        r"&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});"
+    )
 
     @classmethod
     def _decoded_source(cls, raw: str, *, permissive_html: bool) -> str:
@@ -2521,8 +2685,7 @@ class TestEveryReaderNamesTheLiveListingDoor:
         return cls.CHARACTER_REFERENCE.sub(lambda m: html.unescape(m.group(0)), raw)
 
     @classmethod
-    def _row_cell_spans(cls, text: str, row_start: int,
-                        row_stop: int) -> list[tuple[int, int]]:
+    def _row_cell_spans(cls, text: str, row_start: int, row_stop: int) -> list[tuple[int, int]]:
         """The SOURCE span of every cell in one table row, in order.
 
         Derived by splitting the row's own source on **unescaped** pipes, not by
@@ -2640,20 +2803,26 @@ class TestEveryReaderNamesTheLiveListingDoor:
         # ONE ordered unit list: every leaf block, plus the source the parser placed in none
         # of them. `sort` keeps the reports in SOURCE order, which is what makes this
         # reader's output comparable, line for line, with the raw scan's.
-        units = [(start, end, body,
-                  cls._strip_invisible(shown), cls._strip_invisible(rendered))
-                 for start, end, body, shown, rendered, _is_html in cls._unit_records(text)]
+        units = [
+            (start, end, body, cls._strip_invisible(shown), cls._strip_invisible(rendered))
+            for start, end, body, shown, rendered, _is_html in cls._unit_records(text)
+        ]
         for start, stop in cls._unblocked_spans(text):
             raw = text[start:stop]
             # A GAP renders NOTHING, so there is no parser output to read; its `rendered` is
             # its source with BOTH spelling mechanisms resolved, which is the closest
             # counterpart of what the renderer would make of that source.
-            units.append((start, stop, "",
-                          cls._strip_invisible(
-                              cls._decoded_source(raw, permissive_html=False)),
-                          cls._strip_invisible(
-                              cls._decoded_source(cls._escape_resolution(raw),
-                                                  permissive_html=False))))
+            units.append(
+                (
+                    start,
+                    stop,
+                    "",
+                    cls._strip_invisible(cls._decoded_source(raw, permissive_html=False)),
+                    cls._strip_invisible(
+                        cls._decoded_source(cls._escape_resolution(raw), permissive_html=False)
+                    ),
+                )
+            )
         units.sort(key=lambda unit: (unit[0], unit[1]))
         for begin, finish, body, shown, rendered in units:
             raw = text[begin:finish]
@@ -2693,8 +2862,9 @@ class TestEveryReaderNamesTheLiveListingDoor:
             # whose own spelling is unusual. A name the raw scan ALREADY reds as a call inside
             # this unit is skipped: R1 reports it at its own line and a second entry would
             # report one mention twice.
-            raw_calls = {name for name, _start, end in cls.name_hits(raw)
-                         if cls.is_call_form(raw, end)}
+            raw_calls = {
+                name for name, _start, end in cls.name_hits(raw) if cls.is_call_form(raw, end)
+            }
             for name, call_end in cls._rendered_call_forms(rendered):
                 if name in raw_calls:
                     continue
@@ -2710,8 +2880,11 @@ class TestEveryReaderNamesTheLiveListingDoor:
     @classmethod
     def _rendered_call_forms(cls, rendered: str) -> list[tuple[str, int]]:
         """Every retired name the RENDERED text shows in CALL form, as ``(name, end)``."""
-        return [(name, end) for name, _start, end in cls.name_hits(rendered)
-                if cls.is_call_form(rendered, end)]
+        return [
+            (name, end)
+            for name, _start, end in cls.name_hits(rendered)
+            if cls.is_call_form(rendered, end)
+        ]
 
     @classmethod
     def _excess_mentions(cls, raw: str, judged: str) -> list[tuple[str, int]]:
@@ -2799,11 +2972,10 @@ class TestEveryReaderNamesTheLiveListingDoor:
         for name, start, end in cls.name_hits(text):
             if cls.is_call_form(text, end):
                 continue
-            body = next(
-                (body for b0, b1, body in blocks if b0 <= start < b1),
-                None)
+            body = next((body for b0, b1, body in blocks if b0 <= start < b1), None)
             if body is None or not (
-                    cls.replacements(name) & set(cls.REPLACEMENT_NAME.findall(body))):
+                cls.replacements(name) & set(cls.REPLACEMENT_NAME.findall(body))
+            ):
                 line = text.count("\n", 0, start) + 1
                 where = "NO BLOCK" if body is None else " ".join(body.split())[:120]
                 found.append(f"{name}:{line} -> {where}")
@@ -2834,7 +3006,8 @@ class TestEveryReaderNamesTheLiveListingDoor:
         assert "docs/how-to/provision-a-graph-per-end-user.md" in self.CALL_INSTRUCTION_DOCS, (
             "the guard's only parametrize source no longer names the doc — an empty "
             "parametrize SKIPS instead of failing, so the guard would silently measure "
-            "nothing (measured: `parametrize` over `()` gives `1 skipped`)")
+            "nothing (measured: `parametrize` over `()` gives `1 skipped`)"
+        )
 
     def test_the_block_model_is_the_commonmark_parser(self):
         """The block units are the PARSER's, pinned EXACTLY so a hand-written model reds.
@@ -2856,24 +3029,48 @@ class TestEveryReaderNamesTheLiveListingDoor:
         and the list item carries its continuation line.
         """
         active = self.MD.get_active_rules()["block"]
-        for rule in ("heading", "lheading", "list", "blockquote", "hr", "fence",
-                     "html_block", "table"):
+        for rule in (
+            "heading",
+            "lheading",
+            "list",
+            "blockquote",
+            "hr",
+            "fence",
+            "html_block",
+            "table",
+        ):
             assert rule in active, (rule, active)
-        text = ("note one\n\n| a | b |\n| --- | --- |\n| c | d |\n\n<details>\nitem\n"
-                "</details>\n\n```py\ncode()\n```\n\n- item note\n  continuation\n")
+        text = (
+            "note one\n\n| a | b |\n| --- | --- |\n| c | d |\n\n<details>\nitem\n"
+            "</details>\n\n```py\ncode()\n```\n\n- item note\n  continuation\n"
+        )
         assert [body for _start, _end, body in self.blocks(text)] == [
-            "note one", "a", "b", "c", "d", "", "code()\n",
+            "note one",
+            "a",
+            "b",
+            "c",
+            "d",
+            "",
+            "code()\n",
             "item note continuation",
         ], self.blocks(text)
 
-    @pytest.mark.parametrize("kind,text", [
-        ("heading",
-         "# the MCP tool `tortoise_list_graphs` lists names\n"
-         "## `tortoise_graph_overview(section=\"graphs\")` lists them\n"),
-        ("list-item",
-         "- the MCP tool `tortoise_list_graphs` lists names\n"
-         "- `tortoise_graph_overview(section=\"graphs\")` lists them\n"),
-    ], ids=["heading", "list-item"])
+    @pytest.mark.parametrize(
+        "kind,text",
+        [
+            (
+                "heading",
+                "# the MCP tool `tortoise_list_graphs` lists names\n"
+                '## `tortoise_graph_overview(section="graphs")` lists them\n',
+            ),
+            (
+                "list-item",
+                "- the MCP tool `tortoise_list_graphs` lists names\n"
+                '- `tortoise_graph_overview(section="graphs")` lists them\n',
+            ),
+        ],
+        ids=["heading", "list-item"],
+    )
     def test_each_structural_block_kind_is_its_own_block(self, kind, text):
         """The heading and list-item branches, pinned by a verdict that FLIPS.
 
@@ -2888,18 +3085,27 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         assert self.notes_missing_replacement(text), (
             f"a mention in one {kind} was cleared by the replacement in the next {kind} — "
-            "that block kind is not separated, so R2 reads the run as one block")
+            "that block kind is not separated, so R2 reads the run as one block"
+        )
 
-    @pytest.mark.parametrize("label,text", [
-        ("pipe-less",
-         "GRAPH | the MCP tool `tortoise_list_graphs` lists names\n"
-         "--- | ---\n"
-         "GRAPH | `tortoise_graph_overview(section=\"graphs\")` lists them\n"),
-        ("leading-pipe",
-         "| GRAPH | the MCP tool `tortoise_list_graphs` lists names |\n"
-         "| --- | --- |\n"
-         "| GRAPH | `tortoise_graph_overview(section=\"graphs\")` lists them |\n"),
-    ], ids=["pipe-less", "leading-pipe"])
+    @pytest.mark.parametrize(
+        "label,text",
+        [
+            (
+                "pipe-less",
+                "GRAPH | the MCP tool `tortoise_list_graphs` lists names\n"
+                "--- | ---\n"
+                'GRAPH | `tortoise_graph_overview(section="graphs")` lists them\n',
+            ),
+            (
+                "leading-pipe",
+                "| GRAPH | the MCP tool `tortoise_list_graphs` lists names |\n"
+                "| --- | --- |\n"
+                '| GRAPH | `tortoise_graph_overview(section="graphs")` lists them |\n',
+            ),
+        ],
+        ids=["pipe-less", "leading-pipe"],
+    )
     def test_a_table_row_is_a_row_with_or_without_leading_pipes(self, label, text):
         """#14237 r6 review P1 — GFM does not require the leading pipe, and that mattered.
 
@@ -2915,7 +3121,8 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         assert self.notes_missing_replacement(text), (
             f"the {label} table was read as one block, so a mention in one cell was cleared "
-            "by the replacement in another row")
+            "by the replacement in another row"
+        )
 
     def test_a_list_item_keeps_its_indented_continuation(self):
         """#14237 r6 review P2 — markdown puts an indented line INSIDE the item.
@@ -2930,12 +3137,13 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         text = (
             "- The door `tortoise_list_graphs` retired forward into\n"
-            "  `tortoise_graph_overview(section=\"graphs\")`, use that.\n"
+            '  `tortoise_graph_overview(section="graphs")`, use that.\n'
         )
         assert len(self.blocks(text)) == 1, self.blocks(text)
         assert not self.notes_missing_replacement(text), (
             "a correctly wrapped list-item note was refused because its continuation was "
-            "treated as a separate block")
+            "treated as a separate block"
+        )
 
     def test_a_hard_wrapped_line_is_NOT_a_block_boundary(self):
         """The negative control: making a bare newline a boundary must red this.
@@ -2946,12 +3154,13 @@ class TestEveryReaderNamesTheLiveListingDoor:
         measuring the rule.
         """
         text = (
-            "The live door is `tortoise_graph_overview(section=\"graphs\")`; the MCP\n"
+            'The live door is `tortoise_graph_overview(section="graphs")`; the MCP\n'
             "tool `tortoise_list_graphs` retired forward into it.\n"
         )
         assert not self.notes_missing_replacement(text), (
             "a hard-wrapped note was refused — a bare newline inside a paragraph is not a "
-            "block boundary")
+            "block boundary"
+        )
 
     def test_a_blank_line_ends_a_list_item(self):
         """The blank-line boundary, pinned — deleting it stayed GREEN before this row.
@@ -2963,14 +3172,15 @@ class TestEveryReaderNamesTheLiveListingDoor:
         fail-open closed, so it gets a row that names it.
         """
         text = (
-            "- Parent note: the live door is `tortoise_graph_overview(section=\"graphs\")`.\n"
+            '- Parent note: the live door is `tortoise_graph_overview(section="graphs")`.\n'
             "\n"
             "    tortoise_list_graphs\n"
         )
         assert len(self.blocks(text)) == 2, self.blocks(text)
         assert self.notes_missing_replacement(text), (
             "an indented line after a BLANK line was absorbed into the item above it, so "
-            "it inherited that note's replacement — a blank line ends the item")
+            "it inherited that note's replacement — a blank line ends the item"
+        )
 
     def test_a_newline_is_never_a_call_form(self):
         """`CALL_FORM`'s "horizontal only" claim, pinned (#14237 r7 review P2).
@@ -2983,17 +3193,26 @@ class TestEveryReaderNamesTheLiveListingDoor:
         text = "the MCP tool `tortoise_list_graphs`\n(graph_id=x selects one graph)\n"
         assert not self.retired_call_forms(text), (
             "a name followed by a newline was read as a call — CALL_FORM must allow "
-            "horizontal space and inline delimiters only")
+            "horizontal space and inline delimiters only"
+        )
 
-    @pytest.mark.parametrize("kind,text", [
-        ("setext-underline",
-         "note: the MCP tool `tortoise_list_graphs` retired forward into `tortoise_graph_overview(section=\"graphs\")`\n"
-         "---\n"
-         "Call `tortoise_list_graphs` for names.\n"),
-        ("blockquote",
-         "The live door is `tortoise_graph_overview(section=\"graphs\")`.\n"
-         "> Call `tortoise_list_graphs` for names.\n"),
-    ], ids=["setext-underline", "blockquote"])
+    @pytest.mark.parametrize(
+        "kind,text",
+        [
+            (
+                "setext-underline",
+                'note: the MCP tool `tortoise_list_graphs` retired forward into `tortoise_graph_overview(section="graphs")`\n'
+                "---\n"
+                "Call `tortoise_list_graphs` for names.\n",
+            ),
+            (
+                "blockquote",
+                'The live door is `tortoise_graph_overview(section="graphs")`.\n'
+                "> Call `tortoise_list_graphs` for names.\n",
+            ),
+        ],
+        ids=["setext-underline", "blockquote"],
+    )
     def test_a_setext_underline_and_a_blockquote_are_block_boundaries(self, kind, text):
         """#14237 r7 review P2 — measured with markdown-it: rendered as 2, returned as 1.
 
@@ -3003,27 +3222,46 @@ class TestEveryReaderNamesTheLiveListingDoor:
         assert len(self.blocks(text)) >= 2, self.blocks(text)
         assert self.notes_missing_replacement(text), (
             f"the {kind} did not start a block, so an instruction inside it inherited the "
-            "replacement from the note above")
+            "replacement from the note above"
+        )
 
-    @pytest.mark.parametrize("mid", [
-        "\n",                     # a blank line (a bare newline is NOT one)
-        "---\n",                  # setext underline (level 2, three dashes)
-        "-\n",                    # setext underline (level 2, ONE dash)
-        "===\n",                  # setext underline level 1
-        "***\n",                  # thematic break
-        "___\n",                  # thematic break
-        "# Heading\n",            # ATX heading
-        "- a list item\n",        # unordered item
-        "1. a list item\n",       # ordered item, dot
-        "1) a list item\n",       # ordered item, PAREN (missed until r8)
-        "-\ta list item\n",       # marker followed by a TAB (missed until r9)
-        "<details>\n",            # an HTML block (missed until r9)
-        "> a quote\n",            # blockquote
-        "| a | b |\n| --- | --- |\n",   # a REAL table (a lone pipe line is a paragraph)
-        "```\nx\n```\n",          # fence
-    ], ids=["blank", "setext-3", "setext-1", "setext-1-eq", "hr-star", "hr-underscore",
-            "heading", "ul-item", "ol-dot", "ol-paren", "tab-item", "html-block",
-            "blockquote", "table", "fence"])
+    @pytest.mark.parametrize(
+        "mid",
+        [
+            "\n",  # a blank line (a bare newline is NOT one)
+            "---\n",  # setext underline (level 2, three dashes)
+            "-\n",  # setext underline (level 2, ONE dash)
+            "===\n",  # setext underline level 1
+            "***\n",  # thematic break
+            "___\n",  # thematic break
+            "# Heading\n",  # ATX heading
+            "- a list item\n",  # unordered item
+            "1. a list item\n",  # ordered item, dot
+            "1) a list item\n",  # ordered item, PAREN (missed until r8)
+            "-\ta list item\n",  # marker followed by a TAB (missed until r9)
+            "<details>\n",  # an HTML block (missed until r9)
+            "> a quote\n",  # blockquote
+            "| a | b |\n| --- | --- |\n",  # a REAL table (a lone pipe line is a paragraph)
+            "```\nx\n```\n",  # fence
+        ],
+        ids=[
+            "blank",
+            "setext-3",
+            "setext-1",
+            "setext-1-eq",
+            "hr-star",
+            "hr-underscore",
+            "heading",
+            "ul-item",
+            "ol-dot",
+            "ol-paren",
+            "tab-item",
+            "html-block",
+            "blockquote",
+            "table",
+            "fence",
+        ],
+    )
     def test_a_paragraph_is_CLOSED_by_every_block_start(self, mid):
         """Every close of the open paragraph, pinned by a verdict that FLIPS.
 
@@ -3041,10 +3279,14 @@ class TestEveryReaderNamesTheLiveListingDoor:
         text = note + mid + "Call tortoise_list_graphs for names.\n"
         assert self.notes_missing_replacement(text), (
             f"the open paragraph was NOT closed by {mid!r}, so the instruction below it "
-            "inherited the note's replacement — that block start does not end a paragraph")
+            "inherited the note's replacement — that block start does not end a paragraph"
+        )
 
-    @pytest.mark.parametrize("mid", ["1) ", "-\n", "***\n", "___\n"],
-                             ids=["ol-paren", "setext-1", "hr-star", "hr-underscore"])
+    @pytest.mark.parametrize(
+        "mid",
+        ["1) ", "-\n", "***\n", "___\n"],
+        ids=["ol-paren", "setext-1", "hr-star", "hr-underscore"],
+    )
     def test_the_leaf_blocks_markdown_defines_all_start_a_block(self, mid):
         """#14237 r8 review P1 — three markdown leaf kinds the r7 forms missed.
 
@@ -3059,13 +3301,18 @@ class TestEveryReaderNamesTheLiveListingDoor:
         text = note + mid + "Call tortoise_list_graphs for names.\n"
         assert len(self.blocks(text)) >= 2, self.blocks(text)
         assert self.notes_missing_replacement(text), (
-            f"{mid!r} did not start a block, so an instruction under it inherited the note")
+            f"{mid!r} did not start a block, so an instruction under it inherited the note"
+        )
 
-    @pytest.mark.parametrize("text,arm", [
-        ("Call _tortoise_list_graphs_(graph_id=x) to read one graph.\n", "R1"),
-        ("Call __tortoise_list_graphs__(graph_id=x) to read one graph.\n", "R1"),
-        ("The MCP tool _tortoise_list_graphs_ lists graph names.\n", "R2"),
-    ], ids=["underscore-em", "underscore-strong", "underscore-bare"])
+    @pytest.mark.parametrize(
+        "text,arm",
+        [
+            ("Call _tortoise_list_graphs_(graph_id=x) to read one graph.\n", "R1"),
+            ("Call __tortoise_list_graphs__(graph_id=x) to read one graph.\n", "R1"),
+            ("The MCP tool _tortoise_list_graphs_ lists graph names.\n", "R2"),
+        ],
+        ids=["underscore-em", "underscore-strong", "underscore-bare"],
+    )
     def test_the_underscore_emphasis_spelling_is_still_the_name(self, text, arm):
         """`_` is a word character, so `\b` saw `_name_` as ONE token and missed it entirely.
 
@@ -3078,22 +3325,34 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         if arm == "R1":
             assert self.retired_call_forms(text), (
-                f"the emphasis spelling of a CALL was missed: {text!r}")
+                f"the emphasis spelling of a CALL was missed: {text!r}"
+            )
         else:
             assert self.notes_missing_replacement(text), (
-                f"the emphasis spelling of a dead-end NOTE was missed: {text!r}")
+                f"the emphasis spelling of a dead-end NOTE was missed: {text!r}"
+            )
 
-    @pytest.mark.parametrize("text", [
-        # #14237 r8 review P2: the replacement existed only where a reader cannot see it.
-        "<!-- the live door is `tortoise_graph_overview` -->\nCall `tortoise_list_graphs` for names.\n",
-        "[`tortoise_list_graphs`](https://example.invalid/tortoise_graph_overview)\n",
-        "Call `tortoise_list_graphs` for names. <span title=\"tortoise_graph_overview\">i</span>\n",
-        # #14237 r9 review P1: a link-REFERENCE definition is not displayed at all.
-        "[1]: https://example.invalid/tortoise_graph_overview\nCall `tortoise_list_graphs` for names.\n",
-        "See [tortoise_list_graphs][1] for names.\n\n[1]: https://example.invalid/tortoise_graph_overview\n",
-        "<!-- see > the live door is `tortoise_graph_overview` -->\nCall `tortoise_list_graphs` for names.\n",
-    ], ids=["html-comment", "link-target", "html-attribute", "ref-definition",
-            "ref-link-text", "comment-with-gt"])
+    @pytest.mark.parametrize(
+        "text",
+        [
+            # #14237 r8 review P2: the replacement existed only where a reader cannot see it.
+            "<!-- the live door is `tortoise_graph_overview` -->\nCall `tortoise_list_graphs` for names.\n",
+            "[`tortoise_list_graphs`](https://example.invalid/tortoise_graph_overview)\n",
+            'Call `tortoise_list_graphs` for names. <span title="tortoise_graph_overview">i</span>\n',
+            # #14237 r9 review P1: a link-REFERENCE definition is not displayed at all.
+            "[1]: https://example.invalid/tortoise_graph_overview\nCall `tortoise_list_graphs` for names.\n",
+            "See [tortoise_list_graphs][1] for names.\n\n[1]: https://example.invalid/tortoise_graph_overview\n",
+            "<!-- see > the live door is `tortoise_graph_overview` -->\nCall `tortoise_list_graphs` for names.\n",
+        ],
+        ids=[
+            "html-comment",
+            "link-target",
+            "html-attribute",
+            "ref-definition",
+            "ref-link-text",
+            "comment-with-gt",
+        ],
+    )
     def test_a_replacement_a_reader_cannot_SEE_is_not_a_replacement(self, text):
         """R2 intersects the block's VISIBLE text, not its markdown source.
 
@@ -3104,7 +3363,8 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         assert self.notes_missing_replacement(text), (
             "an INVISIBLE replacement satisfied R2 — the rendered block still gives the "
-            "reader the retired name and no live door")
+            "reader the retired name and no live door"
+        )
 
     # ⛔ A TABLE CANNOT INTERRUPT A LIST ITEM in CommonMark (measured: the "table" stays
     # inside the item's paragraph, so there is no second block to close it — the old
@@ -3120,13 +3380,17 @@ class TestEveryReaderNamesTheLiveListingDoor:
         that mutant leaves all 159 rows green — and a mention the parser cannot place would
         silently pass.
         """
-        text = ('[1]: https://example.invalid/`tortoise_list_graphs`\n\n'
-                'The live door is `tortoise_graph_overview(section="graphs")`.\n')
+        text = (
+            "[1]: https://example.invalid/`tortoise_list_graphs`\n\n"
+            'The live door is `tortoise_graph_overview(section="graphs")`.\n'
+        )
         assert self.notes_missing_replacement(text), (
             "a mention outside every block was treated as clean — an unplaceable mention "
-            "must fail closed")
+            "must fail closed"
+        )
         assert "NO BLOCK" in self.notes_missing_replacement(text)[0], (
-            self.notes_missing_replacement(text))
+            self.notes_missing_replacement(text)
+        )
 
     def test_an_escaped_pipe_in_a_cell_does_not_lose_the_cell(self):
         """A cell containing `\\|` is still ONE block, at its own SOURCE span.
@@ -3137,20 +3401,25 @@ class TestEveryReaderNamesTheLiveListingDoor:
         replacement in the SAME cell) as `NO BLOCK`. That is a false red on a document that
         obeys the rule; the direction is fail-closed, but the cost is a correct doc refused.
         """
-        row = ("| door | note |\n"
-               "| --- | --- |\n"
-               "| x | `tortoise_list_graphs` retired forward into a \\| b "
-               "`tortoise_graph_overview` |\n")
+        row = (
+            "| door | note |\n"
+            "| --- | --- |\n"
+            "| x | `tortoise_list_graphs` retired forward into a \\| b "
+            "`tortoise_graph_overview` |\n"
+        )
         assert not self.notes_missing_replacement(row), (
             "a correct note in a cell containing an escaped pipe was refused: "
-            f"{self.notes_missing_replacement(row)}")
+            f"{self.notes_missing_replacement(row)}"
+        )
         held = [b for b in self.blocks(row) if "tortoise_list_graphs" in b[2]]
         assert held, f"the mention's cell was not located at all: {self.blocks(row)}"
         assert all(b1 > b0 for b0, b1, _ in held), (
-            f"the cell holding the mention is a ZERO-LENGTH block: {held}")
+            f"the cell holding the mention is a ZERO-LENGTH block: {held}"
+        )
 
-    @pytest.mark.parametrize("mid", ["# Heading\n", "```\nx\n```\n", "***\n"],
-                             ids=["heading", "fence", "thematic-break"])
+    @pytest.mark.parametrize(
+        "mid", ["# Heading\n", "```\nx\n```\n", "***\n"], ids=["heading", "fence", "thematic-break"]
+    )
     def test_a_list_item_is_CLOSED_by_the_next_structural_block(self, mid):
         """A structural block CLOSES the open list item, pinned.
 
@@ -3162,12 +3431,13 @@ class TestEveryReaderNamesTheLiveListingDoor:
         so the old `table-row` param graded nothing (it was removed, not fixed, and the property
         is unchanged).
         """
-        item_note = "- note: the live door is `tortoise_graph_overview(section=\"graphs\")`.\n"
+        item_note = '- note: the live door is `tortoise_graph_overview(section="graphs")`.\n'
         instruction = "  Call tortoise_list_graphs for names.\n"
         text = item_note + mid + instruction
         assert self.notes_missing_replacement(text), (
             f"the open list item was NOT closed by {mid!r}, so an instruction indented under "
-            "it inherited the note's replacement")
+            "it inherited the note's replacement"
+        )
 
     def test_a_table_cell_is_its_own_block(self):
         """A row has no terminator, so cell scoping keeps a note from clearing an instruction.
@@ -3183,25 +3453,29 @@ class TestEveryReaderNamesTheLiveListingDoor:
         # A REAL GFM table: header row, delimiter row, then the graded row. A lone pipe
         # line is a PARAGRAPH to CommonMark — the old hand-written model called it a row,
         # which is why this fixture is spelled out (#14237 r9 review).
-        row = ("| door | note | live |\n"
-               "| --- | --- | --- |\n"
-               "| `GRAPH_LISTING` | call `tortoise_list_graphs` for names "
-               "| (`tortoise_list_graphs` retired forward into "
-               "`tortoise_graph_overview(section=\"graphs\")`) |\n")
+        row = (
+            "| door | note | live |\n"
+            "| --- | --- | --- |\n"
+            "| `GRAPH_LISTING` | call `tortoise_list_graphs` for names "
+            "| (`tortoise_list_graphs` retired forward into "
+            '`tortoise_graph_overview(section="graphs")`) |\n'
+        )
         assert not self.retired_call_forms(row), (
             "the fixture must be a BARE mention, not a call form — otherwise R1, not the "
-            "cell split, is what reds it and this row grades nothing")
+            "cell split, is what reds it and this row grades nothing"
+        )
         instruction = row.index("call `tortoise_list_graphs")
         cells = [body for start, end, body in self.blocks(row) if start <= instruction < end]
         assert len(cells) == 1, cells
         assert "tortoise_graph_overview" not in cells[0], (
             "the instruction inherited the NEXT cell's replacement, so a row-unit block "
-            "clears an instruction written beside a note — the round-2 fail-open")
+            "clears an instruction written beside a note — the round-2 fail-open"
+        )
         note = row.rindex("`tortoise_list_graphs`")
         note_cell = [body for start, end, body in self.blocks(row) if start <= note < end]
         assert len(note_cell) == 1 and "tortoise_graph_overview" in note_cell[0], (
-            "the migration note's own cell must name the replacement and must be its own "
-            "block")
+            "the migration note's own cell must name the replacement and must be its own block"
+        )
 
     def test_a_nested_list_item_is_its_own_block(self):
         """A SUB-item is a unit of its own, so the parent's replacement cannot clear it.
@@ -3214,22 +3488,25 @@ class TestEveryReaderNamesTheLiveListingDoor:
         `test_a_list_item_keeps_its_indented_continuation`.
         """
         text = (
-            "- The listing door is `tortoise_graph_overview(section=\"graphs\")`; use it.\n"
+            '- The listing door is `tortoise_graph_overview(section="graphs")`; use it.\n'
             "  - Call `tortoise_list_graphs` for names.\n"
         )
         assert not self.retired_call_forms(text), (
             "the fixture must stay a BARE mention — otherwise R1, not the block split, is "
-            "what reds it")
+            "what reds it"
+        )
         assert self.notes_missing_replacement(text), (
             "the nested sub-item borrowed its parent item's replacement — a fail-open: the "
-            "reader is told to call a retired door and R2 accepts it")
+            "reader is told to call a retired door and R2 accepts it"
+        )
         continuation = (
             "- The listing door is `tortoise_list_graphs`, retired forward into\n"
-            "  `tortoise_graph_overview(section=\"graphs\")`, which lists names.\n"
+            '  `tortoise_graph_overview(section="graphs")`, which lists names.\n'
         )
         assert not self.notes_missing_replacement(continuation), (
             "a hard-wrapped CONTINUATION was split off its item, so a correct note reds — "
-            "the over-block the round-6 review measured in three `docs/` notes")
+            "the over-block the round-6 review measured in three `docs/` notes"
+        )
 
     def test_the_PRE_FIX_text_is_a_violation(self):
         """R2 catches the defect this guard exists for — measured from commit b4da1f5c01.
@@ -3247,35 +3524,56 @@ class TestEveryReaderNamesTheLiveListingDoor:
         )
         assert not self.retired_call_forms(pre_fix), (
             "the pre-fix text carried no `(`, so R1 alone cannot see it — that is the "
-            "premise of this row")
+            "premise of this row"
+        )
         assert self.notes_missing_replacement(pre_fix), (
             "the pre-fix text named a retired door as the tool to use and never named "
-            "`tortoise_graph_overview`, so R2 must reject it")
+            "`tortoise_graph_overview`, so R2 must reject it"
+        )
         fixed = (
-            "(`keys:manage`) or the MCP tool **`tortoise_graph_overview(section=\"graphs\")`**\n"
+            '(`keys:manage`) or the MCP tool **`tortoise_graph_overview(section="graphs")`**\n'
             "(the door `tortoise_list_graphs` retired forward into it).\n"
             "\n"
             "| `GRAPH_LISTING_VIA_SESSION` | keep `graph.id` from the 201 | "
-            "`tortoise_graph_overview(section=\"graphs\")` lists names "
+            '`tortoise_graph_overview(section="graphs")` lists names '
             "(`tortoise_list_graphs` retired forward into it) |\n"
         )
         assert not self.notes_missing_replacement(fixed), (
             "the shipped repair names the live door in the same block as the note, so it "
-            "must pass — a guard that reds its own repair is an over-block")
+            "must pass — a guard that reds its own repair is an over-block"
+        )
 
-    @pytest.mark.parametrize("text,arm", [
-        ("Call `tortoise_list_graphs` for the names.\n", "R2"),
-        ("Call `tortoise_list_graphs` — it is not retired.\n", "R2"),
-        # R1, not R2: the name is followed by a delimiter run and a bracket, so it RENDERS
-        # as a call (#14237 r7 review P1) and R2 treats that shape as a call form.
-        ("Call `tortoise_list_graphs` (now retired).\n", "R1"),
-        ("Call `tortoise_list_graphs` the way `tortoise_delete` did before it retired.\n", "R2"),
-        ("Call `tortoise_list_graphs` for names, even though OTHER doors retired.\n", "R2"),
-        ("Call `tortoise_list_graphs` for now — the door retires in the next SDK wave.\n", "R2"),
-        ("Do not call `tortoise_list_graphs`; it retired forward into it.\n", "R2"),
-        ("Do not call `tortoise_list_graphs` — it retired forward into it.\n", "R2"),
-    ], ids=["bare", "negated", "parenthetical", "past-form", "other-doors", "promise",
-            "semicolon", "em-dash"])
+    @pytest.mark.parametrize(
+        "text,arm",
+        [
+            ("Call `tortoise_list_graphs` for the names.\n", "R2"),
+            ("Call `tortoise_list_graphs` — it is not retired.\n", "R2"),
+            # R1, not R2: the name is followed by a delimiter run and a bracket, so it RENDERS
+            # as a call (#14237 r7 review P1) and R2 treats that shape as a call form.
+            ("Call `tortoise_list_graphs` (now retired).\n", "R1"),
+            (
+                "Call `tortoise_list_graphs` the way `tortoise_delete` did before it retired.\n",
+                "R2",
+            ),
+            ("Call `tortoise_list_graphs` for names, even though OTHER doors retired.\n", "R2"),
+            (
+                "Call `tortoise_list_graphs` for now — the door retires in the next SDK wave.\n",
+                "R2",
+            ),
+            ("Do not call `tortoise_list_graphs`; it retired forward into it.\n", "R2"),
+            ("Do not call `tortoise_list_graphs` — it retired forward into it.\n", "R2"),
+        ],
+        ids=[
+            "bare",
+            "negated",
+            "parenthetical",
+            "past-form",
+            "other-doors",
+            "promise",
+            "semicolon",
+            "em-dash",
+        ],
+    )
     def test_an_instruction_cannot_be_talked_back_in(self, text, arm):
         """Every shape rounds 2-7 recorded as a fail-open, at once (#14237 r4-r7 reviews).
 
@@ -3294,29 +3592,34 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         if arm == "R1":
             assert self.retired_call_forms(text), (
-                f"the instruction was not caught as a copyable CALL: {text!r}")
+                f"the instruction was not caught as a copyable CALL: {text!r}"
+            )
         else:
             assert self.notes_missing_replacement(text), (
-                f"an instruction was accepted as a note: {text!r}")
+                f"an instruction was accepted as a note: {text!r}"
+            )
 
-    @pytest.mark.parametrize("text", [
-        "Call `tortoise_list_graphs(graph_id=x)` to read one graph.\n",
-        "Call `tortoise_list_graphs(section=...)` and then `tortoise_graph_overview`.\n",
-        "Call `tortoise_list_graphs (graph_id=x)` to read one graph.\n",
-        "Call `tortoise_list_graphs  (graph_id=x)` to read one graph.\n",
-        # #14237 r7 review P1: one markdown delimiter between name and bracket restored
-        # the defect on the PR's OWN guarded document, with the whole suite green.
-        "Call `tortoise_list_graphs`(graph_id=x) to read one graph.\n",
-        "Call **`tortoise_list_graphs`**(graph_id=x) to read one graph.\n",
-        "Call _`tortoise_list_graphs`_(graph_id=x) to read one graph.\n",
-        "Call *`tortoise_list_graphs`*(graph_id=x) to read one graph.\n",
-        "Call `tortoise_list_graphs` (graph_id=x) to read one graph.\n",
-        # #14237 r10 review P2: a call wrapped in inline HTML renders as the same call.
-        "Call <code>tortoise_list_graphs</code>(graph_id=x). Door: tortoise_graph_overview.\n",
-        "Call <kbd>tortoise_list_graphs</kbd>(x). Door: tortoise_graph_overview.\n",
-        "Call `tortoise_list_graphs`<br>(x). Door: tortoise_graph_overview.\n",
-        "```python\ngraph = tortoise_list_graphs(graph_id='x')\n```\n",
-    ])
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Call `tortoise_list_graphs(graph_id=x)` to read one graph.\n",
+            "Call `tortoise_list_graphs(section=...)` and then `tortoise_graph_overview`.\n",
+            "Call `tortoise_list_graphs (graph_id=x)` to read one graph.\n",
+            "Call `tortoise_list_graphs  (graph_id=x)` to read one graph.\n",
+            # #14237 r7 review P1: one markdown delimiter between name and bracket restored
+            # the defect on the PR's OWN guarded document, with the whole suite green.
+            "Call `tortoise_list_graphs`(graph_id=x) to read one graph.\n",
+            "Call **`tortoise_list_graphs`**(graph_id=x) to read one graph.\n",
+            "Call _`tortoise_list_graphs`_(graph_id=x) to read one graph.\n",
+            "Call *`tortoise_list_graphs`*(graph_id=x) to read one graph.\n",
+            "Call `tortoise_list_graphs` (graph_id=x) to read one graph.\n",
+            # #14237 r10 review P2: a call wrapped in inline HTML renders as the same call.
+            "Call <code>tortoise_list_graphs</code>(graph_id=x). Door: tortoise_graph_overview.\n",
+            "Call <kbd>tortoise_list_graphs</kbd>(x). Door: tortoise_graph_overview.\n",
+            "Call `tortoise_list_graphs`<br>(x). Door: tortoise_graph_overview.\n",
+            "```python\ngraph = tortoise_list_graphs(graph_id='x')\n```\n",
+        ],
+    )
     def test_a_copyable_call_is_rejected_even_beside_the_replacement(self, text):
         """R1 — a call form is a spelling to type, so naming the successor does not save it.
 
@@ -3325,7 +3628,8 @@ class TestEveryReaderNamesTheLiveListingDoor:
         declared residual claimed R1 rejected the copyable spelling.
         """
         assert self.retired_call_forms(text), (
-            f"a copyable call of a retired door was accepted: {text!r}")
+            f"a copyable call of a retired door was accepted: {text!r}"
+        )
 
     def test_an_HTML_block_is_opaque(self):
         """#14237 r10 review P1 — the named fixture for the fail-open an HTML block caused.
@@ -3337,21 +3641,27 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         for body in (
             '<script>const d = "tortoise_graph_overview";</script>',
-            '<style>/* tortoise_graph_overview */</style>',
-            '<!-- a > b: tortoise_graph_overview -->',
+            "<style>/* tortoise_graph_overview */</style>",
+            "<!-- a > b: tortoise_graph_overview -->",
             '<img alt="a > b" src="tortoise_graph_overview.png">',
         ):
-            text = f'<div>\nCall tortoise_list_graphs for names.\n{body}\n</div>\n'
+            text = f"<div>\nCall tortoise_list_graphs for names.\n{body}\n</div>\n"
             assert self.blocks(text) and all(b == "" for _s, _e, b in self.blocks(text)), (
-                f"an HTML block's body is not opaque: {self.blocks(text)}")
+                f"an HTML block's body is not opaque: {self.blocks(text)}"
+            )
             assert self.notes_missing_replacement(text), (
-                f"an invisible HTML construct satisfied R2: {body}")
+                f"an invisible HTML construct satisfied R2: {body}"
+            )
 
-    @pytest.mark.parametrize("hidden", [
-        '<script>const d = "tortoise_graph_overview";</script>',
-        '<style>/* tortoise_graph_overview */</style>',
-        '<span style="display:none">tortoise_graph_overview</span>',
-    ], ids=["script", "style", "display-none"])
+    @pytest.mark.parametrize(
+        "hidden",
+        [
+            '<script>const d = "tortoise_graph_overview";</script>',
+            "<style>/* tortoise_graph_overview */</style>",
+            '<span style="display:none">tortoise_graph_overview</span>',
+        ],
+        ids=["script", "style", "display-none"],
+    )
     def test_an_inline_HTML_span_is_a_block_boundary(self, hidden):
         """#14237 r11 review P1 — inline HTML is opaque, like an HTML block.
 
@@ -3367,22 +3677,27 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         text = f"Call `tortoise_list_graphs` for names. {hidden}\n"
         assert self.notes_missing_replacement(text), (
-            f"an inline HTML construct satisfied R2 invisibly: {hidden}")
+            f"an inline HTML construct satisfied R2 invisibly: {hidden}"
+        )
 
-    @pytest.mark.parametrize("hidden", [
-        # Measured ACCEPTED under the deleted r11 tag-splitter: a `>` INSIDE the comment ended
-        # the span, so the rest of the comment was emitted as a VISIBLE block holding BOTH the
-        # mention and the replacement. Now rejected because a block containing `<` is opaque.
-        "See below. <!-- a > Call tortoise_list_graphs for names. Use "
-        "tortoise_graph_overview. -->",
-        # Same fail-open through a quoted ATTRIBUTE value rather than a comment.
-        '<a title="x > Call tortoise_list_graphs for names. Use '
-        'tortoise_graph_overview.">link</a>',
-        # Control: the `>` is in the tag and the instruction is genuinely visible text that
-        # names no successor. It reds on BOTH the old and the new code — it pins that the
-        # opacity rule did not become an over-accept in the other direction.
-        '<a title="x > y">Call tortoise_list_graphs for names.</a>',
-    ], ids=["comment-with-gt", "attribute-with-gt", "attribute-with-gt-then-mention"])
+    @pytest.mark.parametrize(
+        "hidden",
+        [
+            # Measured ACCEPTED under the deleted r11 tag-splitter: a `>` INSIDE the comment ended
+            # the span, so the rest of the comment was emitted as a VISIBLE block holding BOTH the
+            # mention and the replacement. Now rejected because a block containing `<` is opaque.
+            "See below. <!-- a > Call tortoise_list_graphs for names. Use "
+            "tortoise_graph_overview. -->",
+            # Same fail-open through a quoted ATTRIBUTE value rather than a comment.
+            '<a title="x > Call tortoise_list_graphs for names. Use '
+            'tortoise_graph_overview.">link</a>',
+            # Control: the `>` is in the tag and the instruction is genuinely visible text that
+            # names no successor. It reds on BOTH the old and the new code — it pins that the
+            # opacity rule did not become an over-accept in the other direction.
+            '<a title="x > y">Call tortoise_list_graphs for names.</a>',
+        ],
+        ids=["comment-with-gt", "attribute-with-gt", "attribute-with-gt-then-mention"],
+    )
     def test_an_inline_html_span_cannot_hide_a_replacement_behind_a_gt(self, hidden):
         """A `>` inside an inline HTML span cannot buy a hidden replacement credit.
 
@@ -3401,7 +3716,8 @@ class TestEveryReaderNamesTheLiveListingDoor:
         exact shape that survived two earlier fixes.
         """
         assert self.notes_missing_replacement(hidden + "\n"), (
-            f"an inline HTML span held a hidden replacement behind a `>`: {hidden}")
+            f"an inline HTML span held a hidden replacement behind a `>`: {hidden}"
+        )
 
     def test_a_fences_INFO_STRING_is_not_a_replacement(self):
         """#14237 r11 review P2 — a fence body is the CODE, not its language tag.
@@ -3411,16 +3727,21 @@ class TestEveryReaderNamesTheLiveListingDoor:
         an info string becomes a `class` attribute and is never displayed. The body is the
         fence's CONTENT, which is what a reader sees.
         """
-        text = '```tortoise_graph_overview\nCall tortoise_list_graphs for names\n```\n'
+        text = "```tortoise_graph_overview\nCall tortoise_list_graphs for names\n```\n"
         assert self.notes_missing_replacement(text), (
-            "a fence's language tag was counted as a shown replacement")
+            "a fence's language tag was counted as a shown replacement"
+        )
 
-    @pytest.mark.parametrize("cell", [
-        '<script>var d = "tortoise_graph_overview";</script>',
-        '<style>/* tortoise_graph_overview */</style>',
-        '<span style="display:none">tortoise_graph_overview</span>',
-        '<span title="tortoise_graph_overview">i</span>',
-    ], ids=["script", "style", "display-none", "attribute"])
+    @pytest.mark.parametrize(
+        "cell",
+        [
+            '<script>var d = "tortoise_graph_overview";</script>',
+            "<style>/* tortoise_graph_overview */</style>",
+            '<span style="display:none">tortoise_graph_overview</span>',
+            '<span title="tortoise_graph_overview">i</span>',
+        ],
+        ids=["script", "style", "display-none", "attribute"],
+    )
     def test_a_TABLE_CELL_is_opaque_too(self, cell):
         """#14237 r12 review P1 — the cell path missed the rule the paragraph path had.
 
@@ -3433,15 +3754,20 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         text = f"| a | Call tortoise_list_graphs for names {cell} |\n| --- | --- |\n"
         assert self.notes_missing_replacement(text), (
-            f"a table cell's invisible {cell!r} satisfied R2")
+            f"a table cell's invisible {cell!r} satisfied R2"
+        )
 
-    @pytest.mark.parametrize("carries", [
-        "<br>",                                           # an inline HTML tag
-        "See <https://app.premiselabs.co> for details.",   # an AUTOLINK — markdown, not a tag
-        "Mail <ops@premiselabs.co> instead.",              # the email autolink spelling
-        "The id is in a code span like `<graph.id>`.",     # a code span carrying `<`
-        r"An escaped \< is plain text.",                    # an ESCAPED `<` — not markup at all
-    ], ids=["inline-tag", "autolink-url", "autolink-email", "code-span-with-lt", "escaped-lt"])
+    @pytest.mark.parametrize(
+        "carries",
+        [
+            "<br>",  # an inline HTML tag
+            "See <https://app.premiselabs.co> for details.",  # an AUTOLINK — markdown, not a tag
+            "Mail <ops@premiselabs.co> instead.",  # the email autolink spelling
+            "The id is in a code span like `<graph.id>`.",  # a code span carrying `<`
+            r"An escaped \< is plain text.",  # an ESCAPED `<` — not markup at all
+        ],
+        ids=["inline-tag", "autolink-url", "autolink-email", "code-span-with-lt", "escaped-lt"],
+    )
     def test_the_declared_over_block_is_the_price_of_the_opacity_rule(self, carries):
         """The DECLARED price of the r12 rule, pinned as a verdict rather than as prose.
 
@@ -3471,20 +3797,26 @@ class TestEveryReaderNamesTheLiveListingDoor:
         note = "The door `tortoise_list_graphs` retired into `tortoise_graph_overview`."
         assert self.notes_missing_replacement(note + "\n") == [], (
             "CONTROL: the same note with no markup must stay accepted, or this row measures "
-            "nothing but the block model")
+            "nothing but the block model"
+        )
         over_blocked = self.notes_missing_replacement(f"{note} {carries}\n")
         assert over_blocked, (
             f"the declared over-block is not real for {carries!r}: this spelling no longer "
             "costs a NOTE its replacement credit, so the rule quietly became something else "
-            "than the bound the class comment states")
+            "than the bound the class comment states"
+        )
         assert "NO BLOCK" not in over_blocked[0], over_blocked
 
-    @pytest.mark.parametrize("hidden", [
-        "![tortoise_graph_overview](x.png) <br>",
-        "[x][tortoise_graph_overview] <br>\n\n[tortoise_graph_overview]: https://x.invalid",
-        '[x](https://a.invalid/(y) "tortoise_graph_overview") <b>x</b>',
-        "`<graph.id>` here. ![tortoise_graph_overview](x.png)",
-    ], ids=["image-alt", "ref-label", "link-title", "fake-tag-in-code-span"])
+    @pytest.mark.parametrize(
+        "hidden",
+        [
+            "![tortoise_graph_overview](x.png) <br>",
+            "[x][tortoise_graph_overview] <br>\n\n[tortoise_graph_overview]: https://x.invalid",
+            '[x](https://a.invalid/(y) "tortoise_graph_overview") <b>x</b>',
+            "`<graph.id>` here. ![tortoise_graph_overview](x.png)",
+        ],
+        ids=["image-alt", "ref-label", "link-title", "fake-tag-in-code-span"],
+    )
     def test_a_markup_hidden_replacement_does_not_count(self, hidden):
         """#14237 r12 review P1 — a raw-slice segmentation re-admitted hidden text.
 
@@ -3496,7 +3828,8 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         text = f"Call tortoise_list_graphs for names. {hidden}\n"
         assert self.notes_missing_replacement(text), (
-            f"a hidden replacement satisfied R2: {hidden!r}")
+            f"a hidden replacement satisfied R2: {hidden!r}"
+        )
 
     def test_a_fenced_mention_cannot_borrow_the_note_above_it(self):
         """The r5 shape: a fence is its OWN block, and that is pinned STRUCTURALLY.
@@ -3509,41 +3842,49 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         text = (
             "(the door `tortoise_list_graphs` retired forward into "
-            "`tortoise_graph_overview(section=\"graphs\")`.)\n"
+            '`tortoise_graph_overview(section="graphs")`.)\n'
             "```python\n"
             "graph = tortoise_list_graphs(graph_id='x')\n"
             "```\n"
         )
         bodies = [body for _start, _end, body in self.blocks(text)]
         assert "graph = tortoise_list_graphs(graph_id='x')\n" in bodies, (
-            f"the fence is not its own block, so a code sample can borrow a note above it: "
-            f"{bodies}")
+            f"the fence is not its own block, so a code sample can borrow a note above it: {bodies}"
+        )
         assert self.retired_call_forms(text), (
-            "a fenced call under a migration note was accepted — a fence is its own block")
+            "a fenced call under a migration note was accepted — a fence is its own block"
+        )
         bare = (
             "(the door `tortoise_list_graphs` retired forward into "
-            "`tortoise_graph_overview(section=\"graphs\")`.)\n"
+            '`tortoise_graph_overview(section="graphs")`.)\n'
             "```\n"
             "tortoise_list_graphs\n"
             "```\n"
         )
         assert self.notes_missing_replacement(bare), (
-            "a bare retired name inside its own fence borrowed the note's replacement")
+            "a bare retired name inside its own fence borrowed the note's replacement"
+        )
         indented = (
-            "the MCP tool `tortoise_graph_overview(section=\"graphs\")` lists names\n"
+            'the MCP tool `tortoise_graph_overview(section="graphs")` lists names\n'
             "\n"
             "    tortoise_list_graphs\n"
         )
         bodies = [body for _start, _end, body in self.blocks(indented)]
         assert "    tortoise_list_graphs\n" in bodies, (
-            f"an indented code block is not its own block: {bodies}")
+            f"an indented code block is not its own block: {bodies}"
+        )
         assert self.notes_missing_replacement(indented), (
-            "an indented code sample borrowed the note's replacement")
+            "an indented code sample borrowed the note's replacement"
+        )
 
-    @pytest.mark.parametrize("spelling", [
-        "Call &#116;ortoise_list_graphs(x=1) for names.",
-        "Call tortoise&#95;list&#95;graphs(x=1) for names.",
-    ], ids=["whole-name-entity", "underscore-entities"])
+    @pytest.mark.parametrize(
+        "spelling",
+        [
+            "Call &#116;ortoise_list_graphs(x=1) for names.",
+            "Call tortoise&#95;list&#95;graphs(x=1) for names.",
+        ],
+        ids=["whole-name-entity", "underscore-entities"],
+    )
     def test_an_ENTITY_spelled_call_is_still_a_call(self, spelling):
         """MEASURED fail-open of the same class as r10/r11/r12 — the name is DECODED.
 
@@ -3565,12 +3906,17 @@ class TestEveryReaderNamesTheLiveListingDoor:
         it — a reader sees the entity text there, so there is nothing to decode and no row.
         """
         assert self.retired_call_forms(spelling + "\n"), (
-            f"an entity-spelled call was accepted as a note: {self.blocks(spelling + chr(10))}")
+            f"an entity-spelled call was accepted as a note: {self.blocks(spelling + chr(10))}"
+        )
 
-    @pytest.mark.parametrize("spelling", [
-        "The MCP tool &#116;ortoise_list_graphs lists graph names.",
-        "The MCP tool tortoise&#95;list_graphs lists graph names.",
-    ], ids=["bare-entity-mention", "bare-underscore-entity"])
+    @pytest.mark.parametrize(
+        "spelling",
+        [
+            "The MCP tool &#116;ortoise_list_graphs lists graph names.",
+            "The MCP tool tortoise&#95;list_graphs lists graph names.",
+        ],
+        ids=["bare-entity-mention", "bare-underscore-entity"],
+    )
     def test_an_ENTITY_spelled_dead_end_is_reported(self, spelling):
         """The R2 half: a bare entity-spelled mention with NO successor is a dead end.
 
@@ -3579,7 +3925,8 @@ class TestEveryReaderNamesTheLiveListingDoor:
         replacements against, so the same decode answers whether the mention is there.
         """
         assert self.notes_missing_replacement(spelling + "\n"), (
-            f"an entity-spelled dead end was accepted: {self.blocks(spelling + chr(10))}")
+            f"an entity-spelled dead end was accepted: {self.blocks(spelling + chr(10))}"
+        )
 
     def test_an_ENTITY_spelling_is_judged_ONCE_and_a_named_successor_still_clears_it(self):
         """The two controls: no double-report, and no false red on a correct note.
@@ -3599,7 +3946,9 @@ class TestEveryReaderNamesTheLiveListingDoor:
         assert self.notes_missing_replacement(amp) == [], self.notes_missing_replacement(amp)
         repaired = "The door &#116;ortoise_list_graphs retired; use `tortoise_graph_overview`.\n"
         assert self.retired_call_forms(repaired) == [], self.retired_call_forms(repaired)
-        assert self.notes_missing_replacement(repaired) == [], self.notes_missing_replacement(repaired)
+        assert self.notes_missing_replacement(repaired) == [], self.notes_missing_replacement(
+            repaired
+        )
         calls = self.retired_call_forms("Call &#116;ortoise_list_graphs(x=1).\n")
         assert len(calls) == 1, f"an entity-spelled call is reported once, not twice: {calls}"
         mixed = (
@@ -3608,14 +3957,19 @@ class TestEveryReaderNamesTheLiveListingDoor:
         )
         assert self.retired_call_forms(mixed), (
             "a PLAIN mention in the same block hid an entity-spelled call — the first cut"
-            f" of this fix gated on `name in raw` and measured exactly this miss: {mixed!r}")
+            f" of this fix gated on `name in raw` and measured exactly this miss: {mixed!r}"
+        )
 
-    @pytest.mark.parametrize("text", [
-        "Call &#116;ortoise_list_graphs(x=1) for names. <br>",
-        "Call &#116;ortoise_list_graphs(x=1) for names. See <https://x.invalid>.",
-        "<div>\nCall &#116;ortoise_list_graphs(x=1) for names.\n</div>",
-        "| a | Call &#116;ortoise_list_graphs(x=1) <br> |",
-    ], ids=["paragraph-with-br", "paragraph-with-autolink", "html-block", "table-cell"])
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Call &#116;ortoise_list_graphs(x=1) for names. <br>",
+            "Call &#116;ortoise_list_graphs(x=1) for names. See <https://x.invalid>.",
+            "<div>\nCall &#116;ortoise_list_graphs(x=1) for names.\n</div>",
+            "| a | Call &#116;ortoise_list_graphs(x=1) <br> |",
+        ],
+        ids=["paragraph-with-br", "paragraph-with-autolink", "html-block", "table-cell"],
+    )
     def test_an_ENTITY_call_in_an_OPAQUE_block_is_still_a_call(self, text):
         """R1 at the INTERSECTION of the r10 and r12 fixes — the gap both left open.
 
@@ -3633,14 +3987,19 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         assert self.retired_call_forms(text + "\n"), (
             "an entity-spelled call inside an OPAQUE block was accepted — the block's "
-            f"visible body is empty, so only its decoded source can judge it: {text!r}")
+            f"visible body is empty, so only its decoded source can judge it: {text!r}"
+        )
 
-    @pytest.mark.parametrize("text", [
-        "The MCP tool &#116;ortoise_list_graphs lists names. <br>",
-        "The MCP tool &#116;ortoise_list_graphs lists names. See <https://x.invalid>.",
-        "<div>\nThe MCP tool &#116;ortoise_list_graphs lists names.\n</div>",
-        "| a | The MCP tool &#116;ortoise_list_graphs lists names. <br> |",
-    ], ids=["paragraph-with-br", "paragraph-with-autolink", "html-block", "table-cell"])
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "The MCP tool &#116;ortoise_list_graphs lists names. <br>",
+            "The MCP tool &#116;ortoise_list_graphs lists names. See <https://x.invalid>.",
+            "<div>\nThe MCP tool &#116;ortoise_list_graphs lists names.\n</div>",
+            "| a | The MCP tool &#116;ortoise_list_graphs lists names. <br> |",
+        ],
+        ids=["paragraph-with-br", "paragraph-with-autolink", "html-block", "table-cell"],
+    )
     def test_an_ENTITY_dead_end_in_an_OPAQUE_block_is_reported(self, text):
         """R2 half of the same intersection: the dead end nobody could see.
 
@@ -3650,26 +4009,44 @@ class TestEveryReaderNamesTheLiveListingDoor:
         the opacity rule declares, applied to the mention instead of to the replacement.
         """
         assert self.notes_missing_replacement(text + "\n"), (
-            "an entity-spelled dead end inside an OPAQUE block was accepted: "
-            f"{text!r}")
+            f"an entity-spelled dead end inside an OPAQUE block was accepted: {text!r}"
+        )
 
-    @pytest.mark.parametrize("plain,entity", [
-        ('[docs](https://x.invalid "tortoise_list_graphs")',
-         '[docs](https://x.invalid "&#116;ortoise_list_graphs")'),
-        ('[docs](tortoise_list_graphs)', '[docs](&#116;ortoise_list_graphs)'),
-        ('![tortoise_list_graphs](x.png)', '![&#116;ortoise_list_graphs](x.png)'),
-        # ⛔ THE SHAPES WITH NO LEAF BLOCK AT ALL (#14237 r15 review, measured fail-open).
-        # A link-reference DEFINITION is consumed by the parser, so it is in NO block: the raw
-        # scan reports its PLAIN mention (`NO BLOCK` for a dead end, an R1 call when it carries
-        # arguments) and the entity reader never reached it, because it walked `blocks()`.
-        ('[foo]: tortoise_list_graphs\n\nSee [foo].',
-         '[foo]: &#116;ortoise_list_graphs\n\nSee [foo].'),
-        ('[tortoise_list_graphs]: https://x.invalid\n\nSee [tortoise_list_graphs].',
-         '[&#116;ortoise_list_graphs]: https://x.invalid\n\nSee [&#116;ortoise_list_graphs].'),
-        ('[foo]: tortoise_list_graphs(x=1)\n\nSee [foo].',
-         '[foo]: &#116;ortoise_list_graphs(x=1)\n\nSee [foo].'),
-    ], ids=["link-title", "link-destination", "image-alt",
-            "ref-def-destination", "ref-def-label", "ref-def-call"])
+    @pytest.mark.parametrize(
+        "plain,entity",
+        [
+            (
+                '[docs](https://x.invalid "tortoise_list_graphs")',
+                '[docs](https://x.invalid "&#116;ortoise_list_graphs")',
+            ),
+            ("[docs](tortoise_list_graphs)", "[docs](&#116;ortoise_list_graphs)"),
+            ("![tortoise_list_graphs](x.png)", "![&#116;ortoise_list_graphs](x.png)"),
+            # ⛔ THE SHAPES WITH NO LEAF BLOCK AT ALL (#14237 r15 review, measured fail-open).
+            # A link-reference DEFINITION is consumed by the parser, so it is in NO block: the raw
+            # scan reports its PLAIN mention (`NO BLOCK` for a dead end, an R1 call when it carries
+            # arguments) and the entity reader never reached it, because it walked `blocks()`.
+            (
+                "[foo]: tortoise_list_graphs\n\nSee [foo].",
+                "[foo]: &#116;ortoise_list_graphs\n\nSee [foo].",
+            ),
+            (
+                "[tortoise_list_graphs]: https://x.invalid\n\nSee [tortoise_list_graphs].",
+                "[&#116;ortoise_list_graphs]: https://x.invalid\n\nSee [&#116;ortoise_list_graphs].",
+            ),
+            (
+                "[foo]: tortoise_list_graphs(x=1)\n\nSee [foo].",
+                "[foo]: &#116;ortoise_list_graphs(x=1)\n\nSee [foo].",
+            ),
+        ],
+        ids=[
+            "link-title",
+            "link-destination",
+            "image-alt",
+            "ref-def-destination",
+            "ref-def-label",
+            "ref-def-call",
+        ],
+    )
     def test_the_verdict_does_not_depend_on_the_SPELLING(self, plain, entity):
         """⛔ MEASURED FAIL-OPEN (#14237 r14 and r15): the same mention, two spellings, two verdicts.
 
@@ -3690,11 +4067,12 @@ class TestEveryReaderNamesTheLiveListingDoor:
         plain_hits = {rule.__name__: rule(plain + "\n") for rule in rules}
         entity_hits = {rule.__name__: rule(entity + "\n") for rule in rules}
         assert any(plain_hits.values()), (
-            "NEITHER rule reports the PLAIN spelling, so this row would prove nothing: "
-            f"{plain!r}")
+            f"NEITHER rule reports the PLAIN spelling, so this row would prove nothing: {plain!r}"
+        )
         assert entity_hits == plain_hits, (
             f"the verdict depends on the SPELLING of the same mention: {entity!r} gave "
-            f"{entity_hits}, {plain!r} gave {plain_hits}")
+            f"{entity_hits}, {plain!r} gave {plain_hits}"
+        )
 
     def test_a_fenced_entity_is_reported_like_the_PLAIN_spelling(self):
         """The r14 comment's "a fenced entity is ACCEPTED, and correctly so" is SUPERSEDED here.
@@ -3724,13 +4102,15 @@ class TestEveryReaderNamesTheLiveListingDoor:
         entity = "```\n&#116;ortoise_list_graphs(x=1)\n```\n"
         assert self.retired_call_forms(plain) == ["tortoise_list_graphs:2"], (
             f"the PLAIN fenced call is no longer reported, so this row measures nothing: "
-            f"{self.retired_call_forms(plain)}")
+            f"{self.retired_call_forms(plain)}"
+        )
         assert self.retired_call_forms(entity) == ["tortoise_list_graphs:1"], (
             "an entity-spelled fenced call was accepted — the one spelling a fence would "
-            f"excuse: {self.retired_call_forms(entity)}")
+            f"excuse: {self.retired_call_forms(entity)}"
+        )
         assert not self.notes_missing_replacement(entity), (
-            "a call form was graded a dead end as well: "
-            f"{self.notes_missing_replacement(entity)}")
+            f"a call form was graded a dead end as well: {self.notes_missing_replacement(entity)}"
+        )
 
     def test_a_reference_definition_is_judged_OUTSIDE_the_block_model(self):
         """The gap unit is STRUCTURAL, and this row pins it as structure (#14237 r15, measured).
@@ -3753,30 +4133,36 @@ class TestEveryReaderNamesTheLiveListingDoor:
         definition_at = text.index("[foo]:")
         assert not any(b0 <= definition_at < b1 for b0, b1, _body in self.blocks(text)), (
             f"the definition is inside a leaf block, so this row measures the block path: "
-            f"{self.blocks(text)}")
+            f"{self.blocks(text)}"
+        )
         gaps = self._unblocked_spans(text)
         assert any(b0 <= definition_at < b1 for b0, b1 in gaps), (
-            f"the source outside every block is not a judged unit: {gaps}")
-        assert self.retired_call_forms(text) == [
-            "tortoise_list_graphs:1"], (
+            f"the source outside every block is not a judged unit: {gaps}"
+        )
+        assert self.retired_call_forms(text) == ["tortoise_list_graphs:1"], (
             "an entity-spelled CALL in a link-reference definition was accepted: "
-            f"{self.retired_call_forms(text)}")
+            f"{self.retired_call_forms(text)}"
+        )
         assert not self.notes_missing_replacement(text), (
-            "a call form was graded a dead end as well: "
-            f"{self.notes_missing_replacement(text)}")
+            f"a call form was graded a dead end as well: {self.notes_missing_replacement(text)}"
+        )
 
-    @pytest.mark.parametrize("name,bracket_open,bracket_close", [
-        # The NAME is plain and only the BRACKET is spelled unusually: the excess count above
-        # sees nothing (both counts are 1), so this is the arm that needs the RENDERED text.
-        ("tortoise_list_graphs", "&#40;", "&#41;"),
-        ("tortoise_list_graphs", r"\(", r"\)"),
-        # …and both mechanisms at once, plus markdown's other name spelling.
-        ("&#116;ortoise_list_graphs", r"\(", r"\)"),
-        (r"tortoise\_list\_graphs", "(", ")"),
-    ], ids=["entity-bracket", "escaped-bracket",
-            "entity-name-and-bracket", "escaped-name"])
+    @pytest.mark.parametrize(
+        "name,bracket_open,bracket_close",
+        [
+            # The NAME is plain and only the BRACKET is spelled unusually: the excess count above
+            # sees nothing (both counts are 1), so this is the arm that needs the RENDERED text.
+            ("tortoise_list_graphs", "&#40;", "&#41;"),
+            ("tortoise_list_graphs", r"\(", r"\)"),
+            # …and both mechanisms at once, plus markdown's other name spelling.
+            ("&#116;ortoise_list_graphs", r"\(", r"\)"),
+            (r"tortoise\_list\_graphs", "(", ")"),
+        ],
+        ids=["entity-bracket", "escaped-bracket", "entity-name-and-bracket", "escaped-name"],
+    )
     def test_a_CALL_spelled_with_an_escape_or_a_reference_is_still_a_call(
-            self, name, bracket_open, bracket_close):
+        self, name, bracket_open, bracket_close
+    ):
         """⛔ MEASURED FAIL-OPEN (#14237 r16): R1 read call form in the RAW source only.
 
         The reader sees `tortoise_list_graphs(x=1)` in every row below — markdown's inline
@@ -3796,17 +4182,26 @@ class TestEveryReaderNamesTheLiveListingDoor:
         text = f"Call {name}{bracket_open}x=1{bracket_close} for names. {replacement}\n"
         assert self.retired_call_forms(text) == ["tortoise_list_graphs:1"], (
             f"a copyable call to the retired door was accepted: {text!r} -> "
-            f"{self.retired_call_forms(text)}")
+            f"{self.retired_call_forms(text)}"
+        )
         assert self.notes_missing_replacement(text) == [], (
-            "a call form was graded a dead end as well: "
-            f"{self.notes_missing_replacement(text)}")
+            f"a call form was graded a dead end as well: {self.notes_missing_replacement(text)}"
+        )
 
-    @pytest.mark.parametrize("plain,variant", [
-        ("The tool tortoise_list_graphs lists names.",
-         "The tool tortoise\\_list\\_graphs lists names."),
-        ("Call tortoise_list_graphs(x=1) for names.",
-         "Call tortoise\\_list\\_graphs(x=1) for names."),
-    ], ids=["dead-end", "call"])
+    @pytest.mark.parametrize(
+        "plain,variant",
+        [
+            (
+                "The tool tortoise_list_graphs lists names.",
+                "The tool tortoise\\_list\\_graphs lists names.",
+            ),
+            (
+                "Call tortoise_list_graphs(x=1) for names.",
+                "Call tortoise\\_list\\_graphs(x=1) for names.",
+            ),
+        ],
+        ids=["dead-end", "call"],
+    )
     def test_the_ESCAPE_spelling_is_judged_like_the_plain_one(self, plain, variant):
         """⛔ MEASURED FAIL-OPEN (#14237 r16): a backslash-escaped NAME was invisible.
 
@@ -3824,11 +4219,12 @@ class TestEveryReaderNamesTheLiveListingDoor:
         plain_hits = {rule.__name__: rule(plain + "\n") for rule in rules}
         variant_hits = {rule.__name__: rule(variant + "\n") for rule in rules}
         assert any(plain_hits.values()), (
-            "NEITHER rule reports the PLAIN spelling, so this row would prove nothing: "
-            f"{plain!r}")
+            f"NEITHER rule reports the PLAIN spelling, so this row would prove nothing: {plain!r}"
+        )
         assert variant_hits == plain_hits, (
             f"the verdict depends on the SPELLING of the same mention: {variant!r} gave "
-            f"{variant_hits}, {plain!r} gave {plain_hits}")
+            f"{variant_hits}, {plain!r} gave {plain_hits}"
+        )
 
     def test_a_wrapped_bracket_is_still_not_a_call(self):
         """The declared bound, pinned where the r16 fix could have broken it.
@@ -3851,13 +4247,16 @@ class TestEveryReaderNamesTheLiveListingDoor:
         `test_a_newline_is_never_a_call_form` both red. Keeping the `&` would have left this
         docstring asserting a condition that no longer decides anything.
         """
-        text = ("Call tortoise_list_graphs\n(x=1) for names. "
-                'Use tortoise_graph_overview(section="graphs") instead.\n')
+        text = (
+            "Call tortoise_list_graphs\n(x=1) for names. "
+            'Use tortoise_graph_overview(section="graphs") instead.\n'
+        )
         assert self.retired_call_forms(text) == [], (
-            "a HARD-WRAPPED bracket was read as a call: "
-            f"{self.retired_call_forms(text)}")
+            f"a HARD-WRAPPED bracket was read as a call: {self.retired_call_forms(text)}"
+        )
         assert self.notes_missing_replacement(text) == [], (
-            f"a note naming its replacement was reported: {self.notes_missing_replacement(text)}")
+            f"a note naming its replacement was reported: {self.notes_missing_replacement(text)}"
+        )
 
     def test_a_code_span_keeps_its_backslash_so_it_is_not_a_call(self):
         """Why the escape is read from the PARSER and not stripped from the source.
@@ -3869,13 +4268,17 @@ class TestEveryReaderNamesTheLiveListingDoor:
         rendered text comes from the parser's own children and `_escape_resolution` is used
         only for the gap units, which have no parser output.
         """
-        text = (r"Use `tortoise_list_graphs\(x=1\)` verbatim: "
-                'tortoise_graph_overview(section="graphs").\n')
+        text = (
+            r"Use `tortoise_list_graphs\(x=1\)` verbatim: "
+            'tortoise_graph_overview(section="graphs").\n'
+        )
         assert self.retired_call_forms(text) == [], (
             "a backslash inside a CODE SPAN was resolved, inventing a call: "
-            f"{self.retired_call_forms(text)}")
+            f"{self.retired_call_forms(text)}"
+        )
         assert self.notes_missing_replacement(text) == [], (
-            f"a note naming its replacement was reported: {self.notes_missing_replacement(text)}")
+            f"a note naming its replacement was reported: {self.notes_missing_replacement(text)}"
+        )
 
     def test_a_semicolon_less_reference_is_LITERAL_in_markdown_text(self):
         """The other direction: the permissive decode INVENTED a mention in markdown text.
@@ -3890,14 +4293,15 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         literal = "Call &#116ortoise_list_graphs(x=1) for names."
         assert self.retired_call_forms(literal + "\n") == [], (
-            f"a literal `&#116ortoise…` was decoded into a mention: {literal!r}")
+            f"a literal `&#116ortoise…` was decoded into a mention: {literal!r}"
+        )
         assert self.retired_call_forms(literal + " <br>\n") == [], (
             "an unrelated `<br>` turned a literal `&#116ortoise…` into a mention — HTML5's "
-            "semicolon-optional decode applied to MARKDOWN text")
+            "semicolon-optional decode applied to MARKDOWN text"
+        )
         # …and the TERMINATED spelling in the identical position still reds, so the row above
         # is not a guard that stopped looking.
-        assert self.retired_call_forms(
-            "Call &#116;ortoise_list_graphs(x=1) for names. <br>\n")
+        assert self.retired_call_forms("Call &#116;ortoise_list_graphs(x=1) for names. <br>\n")
 
     def test_raw_HTML_is_decoded_the_way_a_browser_decodes_it(self):
         """An `html_block` is passed through as RAW HTML, so HTML5's rule is the reader's rule.
@@ -3910,11 +4314,14 @@ class TestEveryReaderNamesTheLiveListingDoor:
         (strict everywhere).
         """
         assert self.retired_call_forms(
-            '<div>Call &#116ortoise_list_graphs(x=1) for names.</div>\n'), (
+            "<div>Call &#116ortoise_list_graphs(x=1) for names.</div>\n"
+        ), (
             "a semicolon-less reference inside RAW HTML is consumed by a browser, so the name "
-            "is displayed and must be reported")
+            "is displayed and must be reported"
+        )
         assert self.retired_call_forms(
-            '<div>Call &#116;ortoise_list_graphs(x=1) for names.</div>\n')
+            "<div>Call &#116;ortoise_list_graphs(x=1) for names.</div>\n"
+        )
 
     def test_closing_the_opaque_entity_gap_does_not_widen_the_entity_rule(self):
         """The controls: the fix reports the intersection and NOTHING ELSE.
@@ -3934,8 +4341,9 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         repaired = "The door &#116;ortoise_list_graphs retired; use `tortoise_graph_overview`.\n"
         assert self.retired_call_forms(repaired) == [], self.retired_call_forms(repaired)
-        assert self.notes_missing_replacement(repaired) == [], (
-            self.notes_missing_replacement(repaired))
+        assert self.notes_missing_replacement(repaired) == [], self.notes_missing_replacement(
+            repaired
+        )
         amp = (
             "Tom &amp; Jerry: the door `tortoise_list_graphs` retired; "
             "use `tortoise_graph_overview`.\n"
@@ -3947,12 +4355,14 @@ class TestEveryReaderNamesTheLiveListingDoor:
         hidden = '<div><script>var d = "&#116;ortoise_list_graphs(x=1)";</script></div>\n'
         assert self.retired_call_forms(hidden), (
             "an entity-spelled call in a script body was accepted, so the opaque branch "
-            f"narrowed the r11 rule instead of widening the r12 one: {hidden!r}")
+            f"narrowed the r11 rule instead of widening the r12 one: {hidden!r}"
+        )
         # DECLARED PRICE: opaque block + a named successor is still reported.
         priced = "Call &#116;ortoise_list_graphs(x=1). Use `tortoise_graph_overview`. <br>\n"
         assert self.retired_call_forms(priced), (
             "an opaque block now lets a named successor clear a written call — that would "
-            "be the r11 fail-open returning through the entity path")
+            "be the r11 fail-open returning through the entity path"
+        )
 
     def test_declared_residual_a_block_may_name_both_and_still_instruct(self):
         """⚠️ DECLARED RESIDUAL — stated, not tuned (#14237 r5 review).
@@ -3968,16 +4378,20 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         text = (
             "Call `tortoise_list_graphs` for names; "
-            "`tortoise_graph_overview(section=\"graphs\")` exists too.\n"
+            '`tortoise_graph_overview(section="graphs")` exists too.\n'
         )
         assert not self.notes_missing_replacement(text)
         assert not self.retired_call_forms(text)
 
-    @pytest.mark.parametrize("split", [
-        "tortoise_list_graph*s*",
-        "tortoise_list_grap**hs**",
-        "tortoise_list_graph``s``",
-    ], ids=["emphasis-inside", "strong-inside", "code-span-split"])
+    @pytest.mark.parametrize(
+        "split",
+        [
+            "tortoise_list_graph*s*",
+            "tortoise_list_grap**hs**",
+            "tortoise_list_graph``s``",
+        ],
+        ids=["emphasis-inside", "strong-inside", "code-span-split"],
+    )
     @pytest.mark.parametrize("arm", ["call", "dead-end"])
     def test_a_name_SPLIT_by_inline_markup_is_still_the_name(self, split, arm):
         """⛔ MEASURED FAIL-OPEN (#14237 r17): markup INSIDE the name defeated the guard.
@@ -4007,17 +4421,20 @@ class TestEveryReaderNamesTheLiveListingDoor:
             call = f"Call {split}(x=1) for names. {replacement}\n"
             assert self.retired_call_forms(call) == ["tortoise_list_graphs:1"], (
                 f"a copyable call whose NAME is split by markup was accepted: {call!r} -> "
-                f"{self.retired_call_forms(call)}")
+                f"{self.retired_call_forms(call)}"
+            )
             assert self.notes_missing_replacement(call) == [], (
-                "a call form was graded a dead end as well: "
-                f"{self.notes_missing_replacement(call)}")
+                f"a call form was graded a dead end as well: {self.notes_missing_replacement(call)}"
+            )
             return
         dead_end = f"The tool {split} lists names.\n"
         assert self.retired_call_forms(dead_end) == [], (
-            f"the dead-end arm is not a call, so this row measures nothing: {dead_end!r}")
+            f"the dead-end arm is not a call, so this row measures nothing: {dead_end!r}"
+        )
         assert self.notes_missing_replacement(dead_end), (
             f"an INSTRUCTION naming only the retired door was accepted when the name was "
-            f"split by markup: {dead_end!r}")
+            f"split by markup: {dead_end!r}"
+        )
 
     def test_a_delimiter_that_does_NOT_render_as_the_name_is_accepted(self):
         """The control for the row above: only text the RENDERER produces is the name.
@@ -4033,18 +4450,23 @@ class TestEveryReaderNamesTheLiveListingDoor:
             text = f"Call {literal}(x=1) for names. {replacement}\n"
             assert self.retired_call_forms(text) == [], (
                 f"a delimiter the renderer kept LITERAL was read as the retired name in "
-                f"{literal!r}: {self.retired_call_forms(text)}")
+                f"{literal!r}: {self.retired_call_forms(text)}"
+            )
             assert self.notes_missing_replacement(text) == [], (
-                f"{literal!r} -> {self.notes_missing_replacement(text)}")
+                f"{literal!r} -> {self.notes_missing_replacement(text)}"
+            )
 
-    @pytest.mark.parametrize("space,spelling", [
-        (" ", "a plain ASCII space"),
-        ("&nbsp;", "U+00A0"),
-        ("&ensp;", "U+2002"),
-        ("&thinsp;", "U+2009"),
-    ], ids=["ascii-space", "nbsp", "en-space", "thin-space"])
-    def test_every_HORIZONTAL_space_before_the_bracket_is_still_a_call(
-            self, space, spelling):
+    @pytest.mark.parametrize(
+        "space,spelling",
+        [
+            (" ", "a plain ASCII space"),
+            ("&nbsp;", "U+00A0"),
+            ("&ensp;", "U+2002"),
+            ("&thinsp;", "U+2009"),
+        ],
+        ids=["ascii-space", "nbsp", "en-space", "thin-space"],
+    )
+    def test_every_HORIZONTAL_space_before_the_bracket_is_still_a_call(self, space, spelling):
         """⛔ MEASURED FAIL-OPEN (#14237 r17): the class was `[ \\t]`, so NBSP was accepted.
 
         `CALL_FORM` already treats `name (args)` — a name, a SPACE, a bracket — as a call, so
@@ -4059,18 +4481,24 @@ class TestEveryReaderNamesTheLiveListingDoor:
         text = f"Call tortoise_list_graphs{space}(x=1) for names. {replacement}\n"
         assert self.retired_call_forms(text) == ["tortoise_list_graphs:1"], (
             f"a call separated by {spelling} was accepted: {text!r} -> "
-            f"{self.retired_call_forms(text)}")
+            f"{self.retired_call_forms(text)}"
+        )
         assert self.notes_missing_replacement(text) == [], (
-            "a call form was graded a dead end as well: "
-            f"{self.notes_missing_replacement(text)}")
+            f"a call form was graded a dead end as well: {self.notes_missing_replacement(text)}"
+        )
 
-    @pytest.mark.parametrize("codepoint,spelling", [
-        (0x0085, "U+0085 NEL"),
-        (0x2028, "U+2028 LINE SEPARATOR"),
-        (0x2029, "U+2029 PARAGRAPH SEPARATOR"),
-    ], ids=["nel", "line-separator", "paragraph-separator"])
+    @pytest.mark.parametrize(
+        "codepoint,spelling",
+        [
+            (0x0085, "U+0085 NEL"),
+            (0x2028, "U+2028 LINE SEPARATOR"),
+            (0x2029, "U+2029 PARAGRAPH SEPARATOR"),
+        ],
+        ids=["nel", "line-separator", "paragraph-separator"],
+    )
     def test_a_LINE_TERMINATOR_that_is_not_newline_is_a_DECLARED_OVER_BLOCK(
-            self, codepoint, spelling):
+        self, codepoint, spelling
+    ):
         r"""⚠️ DECLARED OVER-BLOCK — and the shape that reported ONE mention TWICE (#14237 r24).
 
         `CALL_FORM`'s separator run is `[^\S\n\r]`, which excludes `\n` and `\r` and nothing
@@ -4090,30 +4518,51 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         ch = chr(codepoint)
         assert ch.isspace() and ch not in ("\n", "\r"), (
-            f"{spelling} is not a separator `[^\\S\\n\\r]` holds, so this row measures nothing")
+            f"{spelling} is not a separator `[^\\S\\n\\r]` holds, so this row measures nothing"
+        )
         replacement = 'Use tortoise_graph_overview(section="graphs") instead.'
         text = f"Call tortoise_list_graphs{ch}(x=1) for names. {replacement}\n"
         assert self.retired_call_forms(text) == ["tortoise_list_graphs:1"], (
             f"a {spelling} separator must yield EXACTLY ONE report of the call — the shape "
-            f"was red before and it was reported twice: {self.retired_call_forms(text)}")
+            f"was red before and it was reported twice: {self.retired_call_forms(text)}"
+        )
 
     @pytest.mark.parametrize("placement", ("inside-the-name", "before-the-bracket"))
-    @pytest.mark.parametrize("codepoint", (
-        # the six r18 shipped…
-        0x00AD, 0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF,
-        # …and one member of EVERY Cf family the hand list left ACCEPTED (#14237 r19,
-        # measured): a bidi MARK, a bidi EMBEDDING, a bidi ISOLATE, the Arabic letter MARK,
-        # an invisible MATH operator, and the Mongolian vowel separator. One per family, so
-        # a future narrowing of the property reds a NAME here rather than only a count.
-        0x200E, 0x202A, 0x2066, 0x061C, 0x2062, 0x180E,
-        # …and one member of EVERY family OUTSIDE Cf that r19 left ACCEPTED (#14237 r21,
-        # measured at the r20 head): variation selector-16 (Mn), the combining grapheme
-        # joiner (Mn), the Hangul fillers (Lo, both the choseong and the compatibility one),
-        # a Mongolian free variation selector (Mn), and U+17B4 (Mn, a Khmer inherent vowel).
-        0xFE0F, 0x034F, 0x115F, 0x3164, 0x180B, 0x17B4,
-    ))
+    @pytest.mark.parametrize(
+        "codepoint",
+        (
+            # the six r18 shipped…
+            0x00AD,
+            0x200B,
+            0x200C,
+            0x200D,
+            0x2060,
+            0xFEFF,
+            # …and one member of EVERY Cf family the hand list left ACCEPTED (#14237 r19,
+            # measured): a bidi MARK, a bidi EMBEDDING, a bidi ISOLATE, the Arabic letter MARK,
+            # an invisible MATH operator, and the Mongolian vowel separator. One per family, so
+            # a future narrowing of the property reds a NAME here rather than only a count.
+            0x200E,
+            0x202A,
+            0x2066,
+            0x061C,
+            0x2062,
+            0x180E,
+            # …and one member of EVERY family OUTSIDE Cf that r19 left ACCEPTED (#14237 r21,
+            # measured at the r20 head): variation selector-16 (Mn), the combining grapheme
+            # joiner (Mn), the Hangul fillers (Lo, both the choseong and the compatibility one),
+            # a Mongolian free variation selector (Mn), and U+17B4 (Mn, a Khmer inherent vowel).
+            0xFE0F,
+            0x034F,
+            0x115F,
+            0x3164,
+            0x180B,
+            0x17B4,
+        ),
+    )
     def test_an_INVISIBLE_character_hides_neither_the_name_nor_its_bracket(
-            self, codepoint, placement):
+        self, codepoint, placement
+    ):
         """The invisible-character class, CLOSED in BOTH places it hid the door (#14237 r18).
 
         ⛔ THIS ROW REPLACED A DECLARED RESIDUAL, at that row's own instruction ("the
@@ -4147,17 +4596,17 @@ class TestEveryReaderNamesTheLiveListingDoor:
         replacement = 'Use tortoise_graph_overview(section="graphs") instead.'
         plain = f"Call tortoise_list_graphs(x=1) for names. {replacement}\n"
         hidden = {
-            "inside-the-name":
-                f"Call tortoise{reference}_list_graphs(x=1) for names. {replacement}\n",
-            "before-the-bracket":
-                f"Call tortoise_list_graphs{reference}(x=1) for names. {replacement}\n",
+            "inside-the-name": f"Call tortoise{reference}_list_graphs(x=1) for names. {replacement}\n",
+            "before-the-bracket": f"Call tortoise_list_graphs{reference}(x=1) for names. {replacement}\n",
         }[placement]
         assert self.retired_call_forms(plain) == ["tortoise_list_graphs:1"], (
-            f"the plain control no longer reds, so this row measures nothing: {plain!r}")
+            f"the plain control no longer reds, so this row measures nothing: {plain!r}"
+        )
         assert self.retired_call_forms(hidden) == ["tortoise_list_graphs:1"], (
             f"U+{codepoint:04X} {placement} hid a copyable call to the retired door — the "
             f"reader sees `tortoise_list_graphs(x=1)` in {hidden!r}, so this is a false PASS "
-            f"of R1: {self.retired_call_forms(hidden)}")
+            f"of R1: {self.retired_call_forms(hidden)}"
+        )
 
     def test_the_invisible_class_is_DERIVED_from_UNICODE_PROPERTIES_not_a_hand_list(self):
         """The strip asks Unicode's properties, never a list and never one property alone.
@@ -4184,53 +4633,61 @@ class TestEveryReaderNamesTheLiveListingDoor:
         too (the visible control below) — the direction the placement rows alone cannot catch.
         """
         invisibles = (
-                 # one member of every Cf family: soft hyphen, ZWSP/ZWNJ/ZWJ, LRM, RLM,
-                 # Arabic letter mark, Mongolian vowel separator, bidi embeddings and
-                 # isolates, invisible math operators, word joiner, BOM.
-                 "\u00ad\u200b\u200c\u200d\u200e\u200f\u061c\u180e"
-                 "\u202a\u202b\u202c\u202d\u202e\u2060\u2061\u2062\u2063\u2064"
-                 "\u2066\u2067\u2068\u2069\ufeff"
-                 # …and one member of every family OUTSIDE Cf that renders as nothing:
-                 # variation selectors (Mn), the combining grapheme joiner (Mn), the Hangul
-                 # fillers (Lo), and Mongolian free variation selectors (Mn).
-                 "\ufe0f\ufe0e\U000e0100\u034f\u115f\u1160\u3164\u180b\u180d\u17b4"
-                 # …and one member of every Cf family Unicode EXCLUDES from
-                 # Default_Ignorable for LAYOUT reasons, which r21 therefore left open
-                 # (#14237 r22, measured ACCEPTED in both placements at `0c25ea83ba`).
-                 "\ufff9\ufffa\ufffb\U00013430\U0001343f"
-                 # …and one member of the control family, which NO property above covers
-                 # (#14237 r22, measured ACCEPTED at every earlier head).
-                 "\x07\x1b\x9f")
+            # one member of every Cf family: soft hyphen, ZWSP/ZWNJ/ZWJ, LRM, RLM,
+            # Arabic letter mark, Mongolian vowel separator, bidi embeddings and
+            # isolates, invisible math operators, word joiner, BOM.
+            "\u00ad\u200b\u200c\u200d\u200e\u200f\u061c\u180e"
+            "\u202a\u202b\u202c\u202d\u202e\u2060\u2061\u2062\u2063\u2064"
+            "\u2066\u2067\u2068\u2069\ufeff"
+            # …and one member of every family OUTSIDE Cf that renders as nothing:
+            # variation selectors (Mn), the combining grapheme joiner (Mn), the Hangul
+            # fillers (Lo), and Mongolian free variation selectors (Mn).
+            "\ufe0f\ufe0e\U000e0100\u034f\u115f\u1160\u3164\u180b\u180d\u17b4"
+            # …and one member of every Cf family Unicode EXCLUDES from
+            # Default_Ignorable for LAYOUT reasons, which r21 therefore left open
+            # (#14237 r22, measured ACCEPTED in both placements at `0c25ea83ba`).
+            "\ufff9\ufffa\ufffb\U00013430\U0001343f"
+            # …and one member of the control family, which NO property above covers
+            # (#14237 r22, measured ACCEPTED at every earlier head).
+            "\x07\x1b\x9f"
+        )
         probe = "tortoise_list_graphs" + invisibles
-        outside_the_class = [ch for ch in invisibles
-                             if not self.INVISIBLE_RE.fullmatch(ch)]
+        outside_the_class = [ch for ch in invisibles if not self.INVISIBLE_RE.fullmatch(ch)]
         assert not outside_the_class, (
             "the probe no longer spans the class's families — a green here would measure "
-            f"nothing: {[(hex(ord(c)), unicodedata.category(c)) for c in outside_the_class]}")
+            f"nothing: {[(hex(ord(c)), unicodedata.category(c)) for c in outside_the_class]}"
+        )
         # ⛔ THE CLASS IS NOT ONE PROPERTY, and this is the assertion that says so: every one of
         # these families is OUTSIDE the Default_Ignorable property, so a class that asked only
         # that property would already have gone green above while leaving them open.
-        one_property_would_miss = [ch for ch in "\ufff9\ufffb\U00013430\U0001343f\x07\x1b\x9f"
-                                   if regex.fullmatch(r"\p{Default_Ignorable_Code_Point}", ch)]
+        one_property_would_miss = [
+            ch
+            for ch in "\ufff9\ufffb\U00013430\U0001343f\x07\x1b\x9f"
+            if regex.fullmatch(r"\p{Default_Ignorable_Code_Point}", ch)
+        ]
         assert not one_property_would_miss, (
             "these probe members ARE Default_Ignorable, so they no longer prove the class is "
-            f"wider than that one property: {[hex(ord(c)) for c in one_property_would_miss]}")
+            f"wider than that one property: {[hex(ord(c)) for c in one_property_would_miss]}"
+        )
         assert self._strip_invisible(probe) == "tortoise_list_graphs", (
             "the strip is not the derived invisible set: every character in the probe renders "
             "as nothing, so a reader reads only the name, while the strip left "
-            f"{self._strip_invisible(probe)!r}")
+            f"{self._strip_invisible(probe)!r}"
+        )
         # The bound in the other direction: characters a reader SEES must survive, or the class
         # has been widened into "strip all Unicode" (an over-block that would red correct prose
         # and, worse, could shorten a token into a name).
         visible = " tortoise\u00a0list\u2003graphs\u2014x\t\n"
         assert self._strip_invisible(visible) == visible, (
             "the strip removed characters a reader SEES, which is the over-block direction: "
-            f"{self._strip_invisible(visible)!r}")
+            f"{self._strip_invisible(visible)!r}"
+        )
         # …and the Prepended_Concatenation_Mark subtraction still holds: those render a mark.
         pcm = "\u0600\u06dd\u070f\u08e2\U000110bd"
         assert all(self.INVISIBLE_RE.fullmatch(ch) is None for ch in pcm), (
             "a Prepended_Concatenation_Mark is being stripped again — that is r19's over-block "
-            f"returning: {[(hex(ord(c)), self.INVISIBLE_RE.fullmatch(c)) for c in pcm]}")
+            f"returning: {[(hex(ord(c)), self.INVISIBLE_RE.fullmatch(c)) for c in pcm]}"
+        )
 
     def test_the_invisible_class_holds_for_EVERY_member_of_its_properties(self):
         """EXHAUSTIVE where the rows above are SAMPLED — because sampling is how this class
@@ -4260,11 +4717,14 @@ class TestEveryReaderNamesTheLiveListingDoor:
         properties = ("Default_Ignorable_Code_Point", "Cf", "Cc")
         seen_as_nothing_but_excluded = ("Prepended_Concatenation_Mark", "White_Space")
         union = regex.compile("|".join(rf"\p{{{p}}}" for p in properties))
-        excluded = regex.compile(
-            "|".join(rf"\p{{{p}}}" for p in seen_as_nothing_but_excluded))
-        population = [chr(cp) for cp in range(0x110000)
-                      if not 0xD800 <= cp <= 0xDFFF
-                      and union.fullmatch(chr(cp)) and not excluded.fullmatch(chr(cp))]
+        excluded = regex.compile("|".join(rf"\p{{{p}}}" for p in seen_as_nothing_but_excluded))
+        population = [
+            chr(cp)
+            for cp in range(0x110000)
+            if not 0xD800 <= cp <= 0xDFFF
+            and union.fullmatch(chr(cp))
+            and not excluded.fullmatch(chr(cp))
+        ]
         # ⛔ VACUITY GUARDS. A property regex that silently matched nothing would make every
         # assertion below true over an EMPTY population — the "green measures nothing" failure
         # mode, and the one a derived population is most exposed to.
@@ -4272,38 +4732,54 @@ class TestEveryReaderNamesTheLiveListingDoor:
         assert len(population) > 1000 and {"Cf", "Cc"} <= categories, (
             "the derived population collapsed — the properties no longer resolve as they did, "
             f"so a green here would measure nothing: {len(population)} codepoints, "
-            f"categories {sorted(categories)}")
+            f"categories {sorted(categories)}"
+        )
         assert any(c[0] in "LM" for c in categories), (
             "every derived member is Cf/Cc — the property half of the union (variation "
             "selectors, Hangul fillers, Mongolian free variation selectors) stopped "
-            f"resolving, so the union is untested here: {sorted(categories)}")
-        survivors = [(hex(ord(ch)), unicodedata.category(ch)) for ch in population
-                     if self.INVISIBLE_RE.fullmatch(ch) is None]
+            f"resolving, so the union is untested here: {sorted(categories)}"
+        )
+        survivors = [
+            (hex(ord(ch)), unicodedata.category(ch))
+            for ch in population
+            if self.INVISIBLE_RE.fullmatch(ch) is None
+        ]
         assert not survivors, (
             "a reader sees nothing where these codepoints sit, yet the strip left them in "
             "place — so a retired name split by one of them is ACCEPTED by both rules, the "
             "false PASS this class exists to remove. It is the whole derived class or it is a "
-            f"sample again: {survivors}")
+            f"sample again: {survivors}"
+        )
         assert self._strip_invisible("".join(population)) == "", (
             "the strip is not the derived class as a whole: "
-            f"{self._strip_invisible(''.join(population))!r} survived the one pass")
+            f"{self._strip_invisible(''.join(population))!r} survived the one pass"
+        )
         # …and the bound in the OTHER direction, exhaustively too: what the class subtracts is
         # exactly "visible enough that dropping it is an over-block" — the spaces a reader sees,
         # and the Prepended_Concatenation_Marks Unicode keeps out of Default_Ignorable because
         # they render a sign or mark.
         visible = regex.compile(r"\p{White_Space}|\p{Prepended_Concatenation_Mark}")
-        must_survive = [chr(cp) for cp in range(0x110000)
-                        if not 0xD800 <= cp <= 0xDFFF and visible.fullmatch(chr(cp))]
+        must_survive = [
+            chr(cp)
+            for cp in range(0x110000)
+            if not 0xD800 <= cp <= 0xDFFF and visible.fullmatch(chr(cp))
+        ]
         assert must_survive, (
-            "the must-survive population collapsed, so the over-block half measures nothing")
-        wrongly_stripped = [(hex(ord(ch)), unicodedata.category(ch)) for ch in must_survive
-                            if self.INVISIBLE_RE.fullmatch(ch) is not None]
+            "the must-survive population collapsed, so the over-block half measures nothing"
+        )
+        wrongly_stripped = [
+            (hex(ord(ch)), unicodedata.category(ch))
+            for ch in must_survive
+            if self.INVISIBLE_RE.fullmatch(ch) is not None
+        ]
         assert not wrongly_stripped, (
             "the strip removed characters a reader SEES — a space, or a mark Unicode keeps "
-            f"visible on purpose — which is the r19 over-block returning: {wrongly_stripped}")
+            f"visible on purpose — which is the r19 over-block returning: {wrongly_stripped}"
+        )
 
-    @pytest.mark.parametrize("codepoint", (
-        0x0600, 0x0601, 0x06DD, 0x070F, 0x0890, 0x08E2, 0x110BD, 0x110CD))
+    @pytest.mark.parametrize(
+        "codepoint", (0x0600, 0x0601, 0x06DD, 0x070F, 0x0890, 0x08E2, 0x110BD, 0x110CD)
+    )
     def test_a_Cf_member_that_DESIGNS_a_visible_mark_is_NOT_stripped(self, codepoint):
         """THE OVER-BLOCK IS GONE, and it is Unicode that says so: these are
         `Prepended_Concatenation_Mark`, the Cf members Unicode itself keeps OUT of
@@ -4322,41 +4798,65 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         ch = chr(codepoint)
         assert unicodedata.category(ch) == "Cf", (
-            f"U+{codepoint:04X} is no longer Cf, so this row no longer measures what it names")
+            f"U+{codepoint:04X} is no longer Cf, so this row no longer measures what it names"
+        )
         assert regex.fullmatch(r"\p{Prepended_Concatenation_Mark}", ch), (
             f"U+{codepoint:04X} ({unicodedata.name(ch, '?')}) is no longer a "
             "Prepended_Concatenation_Mark in this regex table — the row's premise is gone, so "
-            "it now measures nothing")
+            "it now measures nothing"
+        )
         assert not self.INVISIBLE_RE.fullmatch(ch), (
             f"U+{codepoint:04X} ({unicodedata.name(ch, '?')}) was stripped: it renders a sign "
             "or mark, so the Prepended_Concatenation_Mark subtraction is gone and the "
-            f"over-blocked marks are back: {self._strip_invisible(ch)!r}")
+            f"over-blocked marks are back: {self._strip_invisible(ch)!r}"
+        )
         hidden = f"Call tortoise_list_graphs{ch}(x=1) for names."
         assert self._strip_invisible(hidden) == hidden, (
             f"U+{codepoint:04X} ({unicodedata.name(ch, '?')}) was stripped: it renders a sign "
             "or mark, so the Prepended_Concatenation_Mark subtraction is gone and the "
-            f"over-blocked marks are back: {self._strip_invisible(hidden)!r}")
+            f"over-blocked marks are back: {self._strip_invisible(hidden)!r}"
+        )
         assert self.retired_call_forms(hidden) == [], (
             f"U+{codepoint:04X} was read as a plain call, but a reader SEES the mark between "
-            f"the name and its bracket: {self.retired_call_forms(hidden)}")
+            f"the name and its bracket: {self.retired_call_forms(hidden)}"
+        )
         assert self.notes_missing_replacement(hidden), (
             "a mention carrying a visible mark was graded CLEAN — keeping the character is only "
             "correct while R2 still reports the dead end: "
-            f"{self.notes_missing_replacement(hidden)}")
+            f"{self.notes_missing_replacement(hidden)}"
+        )
 
     @pytest.mark.parametrize("placement", ("inside-the-name", "before-the-bracket"))
-    @pytest.mark.parametrize("codepoint", (
-        # the interlinear annotation anchor / separator / terminator…
-        0xFFF9, 0xFFFA, 0xFFFB,
-        # …and the Egyptian hieroglyph format controls. Unicode keeps BOTH families out of
-        # Default_Ignorable for LAYOUT reasons (ignoring them would change how adjacent text is
-        # rendered), NOT because they render a glyph of their own — so a reader sees nothing here,
-        # and r21's class left all 19 ACCEPTED in both placements (#14237 r22, measured).
-        0x13430, 0x13431, 0x13432, 0x13433, 0x13434, 0x13435, 0x13436, 0x13437,
-        0x13438, 0x13439, 0x1343A, 0x1343B, 0x1343C, 0x1343D, 0x1343E, 0x1343F,
-    ))
-    def test_a_Cf_member_Unicode_excludes_for_LAYOUT_is_STILL_invisible(
-            self, codepoint, placement):
+    @pytest.mark.parametrize(
+        "codepoint",
+        (
+            # the interlinear annotation anchor / separator / terminator…
+            0xFFF9,
+            0xFFFA,
+            0xFFFB,
+            # …and the Egyptian hieroglyph format controls. Unicode keeps BOTH families out of
+            # Default_Ignorable for LAYOUT reasons (ignoring them would change how adjacent text is
+            # rendered), NOT because they render a glyph of their own — so a reader sees nothing here,
+            # and r21's class left all 19 ACCEPTED in both placements (#14237 r22, measured).
+            0x13430,
+            0x13431,
+            0x13432,
+            0x13433,
+            0x13434,
+            0x13435,
+            0x13436,
+            0x13437,
+            0x13438,
+            0x13439,
+            0x1343A,
+            0x1343B,
+            0x1343C,
+            0x1343D,
+            0x1343E,
+            0x1343F,
+        ),
+    )
+    def test_a_Cf_member_Unicode_excludes_for_LAYOUT_is_STILL_invisible(self, codepoint, placement):
         """The gap r21 opened: excluded from Default_Ignorable ≠ renders a glyph (#14237 r22).
 
         r21 deleted r19's over-block by asking `Default_Ignorable_Code_Point`, and its prose then
@@ -4376,36 +4876,44 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         ch = chr(codepoint)
         assert unicodedata.category(ch) == "Cf", (
-            f"U+{codepoint:04X} is no longer Cf, so this row no longer measures what it names")
+            f"U+{codepoint:04X} is no longer Cf, so this row no longer measures what it names"
+        )
         assert not regex.fullmatch(r"\p{Default_Ignorable_Code_Point}", ch), (
             f"U+{codepoint:04X} became Default_Ignorable — this row's premise (a Cf member "
-            "OUTSIDE that property) is gone, so it now measures nothing")
+            "OUTSIDE that property) is gone, so it now measures nothing"
+        )
         assert not regex.fullmatch(r"\p{Prepended_Concatenation_Mark}", ch), (
             f"U+{codepoint:04X} is a Prepended_Concatenation_Mark, which renders a mark and is "
-            "pinned visible by the row above — this row would contradict it")
+            "pinned visible by the row above — this row would contradict it"
+        )
         reference = f"&#{codepoint};"
         replacement = 'Use tortoise_graph_overview(section="graphs") instead.'
         plain = f"Call tortoise_list_graphs(x=1) for names. {replacement}\n"
         hidden = {
-            "inside-the-name":
-                f"Call tortoise{reference}_list_graphs(x=1) for names. {replacement}\n",
-            "before-the-bracket":
-                f"Call tortoise_list_graphs{reference}(x=1) for names. {replacement}\n",
+            "inside-the-name": f"Call tortoise{reference}_list_graphs(x=1) for names. {replacement}\n",
+            "before-the-bracket": f"Call tortoise_list_graphs{reference}(x=1) for names. {replacement}\n",
         }[placement]
         assert self.retired_call_forms(plain) == ["tortoise_list_graphs:1"], (
-            f"the plain control no longer reds, so this row measures nothing: {plain!r}")
+            f"the plain control no longer reds, so this row measures nothing: {plain!r}"
+        )
         assert self.retired_call_forms(hidden) == ["tortoise_list_graphs:1"], (
             f"U+{codepoint:04X} {placement} hid a copyable call to the retired door — the "
             f"reader sees `tortoise_list_graphs(x=1)` in {hidden!r}, so this is a false PASS "
-            f"of R1: {self.retired_call_forms(hidden)}")
+            f"of R1: {self.retired_call_forms(hidden)}"
+        )
 
     @pytest.mark.parametrize("placement", ("inside-the-name", "before-the-bracket"))
-    @pytest.mark.parametrize("codepoint", (
-        # C0 and C1 controls: no Unicode "invisible" property covers them, and they render as
-        # nothing, so they hide the door exactly like a ZWSP does. Measured ACCEPTED in both
-        # placements at every head before r22 (#14237 r22).
-        0x0007, 0x001B, 0x009F,
-    ))
+    @pytest.mark.parametrize(
+        "codepoint",
+        (
+            # C0 and C1 controls: no Unicode "invisible" property covers them, and they render as
+            # nothing, so they hide the door exactly like a ZWSP does. Measured ACCEPTED in both
+            # placements at every head before r22 (#14237 r22).
+            0x0007,
+            0x001B,
+            0x009F,
+        ),
+    )
     def test_a_CONTROL_character_is_stripped_too(self, codepoint, placement):
         r"""The family NO property above reaches: a C0/C1 control renders as nothing (#14237 r22).
 
@@ -4425,23 +4933,24 @@ class TestEveryReaderNamesTheLiveListingDoor:
         """
         ch = chr(codepoint)
         assert unicodedata.category(ch) == "Cc", (
-            f"U+{codepoint:04X} is no longer Cc, so this row no longer measures what it names")
+            f"U+{codepoint:04X} is no longer Cc, so this row no longer measures what it names"
+        )
         assert not regex.fullmatch(r"\p{Default_Ignorable_Code_Point}", ch), (
             f"U+{codepoint:04X} became Default_Ignorable — the row's premise (a control no "
-            "invisible property covers) is gone")
+            "invisible property covers) is gone"
+        )
         replacement = 'Use tortoise_graph_overview(section="graphs") instead.'
         # A LITERAL control, not an entity: markdown-it's own entity handling rewrites some
         # control references, so the entity spelling would measure the parser, not the guard.
         hidden = {
-            "inside-the-name":
-                f"Call tortoise_list{ch}_graphs(x=1) for names. {replacement}\n",
-            "before-the-bracket":
-                f"Call tortoise_list_graphs{ch}(x=1) for names. {replacement}\n",
+            "inside-the-name": f"Call tortoise_list{ch}_graphs(x=1) for names. {replacement}\n",
+            "before-the-bracket": f"Call tortoise_list_graphs{ch}(x=1) for names. {replacement}\n",
         }[placement]
         assert self.retired_call_forms(hidden) == ["tortoise_list_graphs:1"], (
             f"U+{codepoint:04X} {placement} hid a copyable call to the retired door — a browser "
             f"renders that control as nothing, so this is a false PASS of R1: "
-            f"{self.retired_call_forms(hidden)}")
+            f"{self.retired_call_forms(hidden)}"
+        )
 
     def test_a_VISIBLE_space_inside_the_name_is_still_a_plain_mention(self):
         """The bound beside the row above, stated so the codepoint class cannot widen silently.
@@ -4457,7 +4966,8 @@ class TestEveryReaderNamesTheLiveListingDoor:
         text = f"Call tortoise&#160;_list_graphs(x=1) for names. {replacement}\n"
         assert self.retired_call_forms(text) == [], (
             "a VISIBLE space inside the name was read as the door, which is the over-block "
-            f"direction: {self.retired_call_forms(text)}")
+            f"direction: {self.retired_call_forms(text)}"
+        )
 
     def test_declared_residual_a_BLANK_GLYPH_that_is_NOT_the_property_is_accepted(self):
         """⚠️ DECLARED RESIDUAL — `tortoise_list_graphs\u2800(x=1)` is ACCEPTED (#14237 r21).
@@ -4478,12 +4988,14 @@ class TestEveryReaderNamesTheLiveListingDoor:
         ch = chr(0x2800)
         assert not self.INVISIBLE_RE.fullmatch(ch), (
             "U+2800 became Default_Ignorable — this residual is CLOSED: delete this row and say "
-            "so in `INVISIBLE_RE`'s comment instead of leaving a stale bound")
+            "so in `INVISIBLE_RE`'s comment instead of leaving a stale bound"
+        )
         replacement = 'Use tortoise_graph_overview(section="graphs") instead.'
         text = f"Call tortoise_list_graphs{ch}(x=1) for names. {replacement}\n"
         assert self.retired_call_forms(text) == [], (
             "the blank-glyph residual is CLOSED — delete this row and say so in "
-            f"`INVISIBLE_RE`'s comment: {self.retired_call_forms(text)}")
+            f"`INVISIBLE_RE`'s comment: {self.retired_call_forms(text)}"
+        )
 
     def test_declared_residual_a_LINE_BREAK_inside_the_name_is_accepted(self):
         """⚠️ DECLARED RESIDUAL — `tortoise_list_\ngraphs(x=1)` is ACCEPTED, and it should be.
@@ -4499,7 +5011,8 @@ class TestEveryReaderNamesTheLiveListingDoor:
         text = f"Call tortoise_list_\ngraphs(x=1) for names. {replacement}\n"
         assert self.retired_call_forms(text) == [], (
             "the wrapped-name residual is CLOSED — delete this row and say so in the class "
-            f"comment instead of leaving a stale bound: {self.retired_call_forms(text)}")
+            f"comment instead of leaving a stale bound: {self.retired_call_forms(text)}"
+        )
 
     @pytest.mark.parametrize("relpath", CALL_INSTRUCTION_DOCS)
     def test_no_retired_name_is_offered_as_a_copyable_call(self, relpath):
@@ -4512,7 +5025,8 @@ class TestEveryReaderNamesTheLiveListingDoor:
             f"{relpath} writes a retired door as a call the reader can copy "
             f"(name:line = {self.retired_call_forms(text)}). The name is shim-only on "
             "`get_tool` and absent from `tools/list`, so a tool-grant client cannot "
-            "follow it — re-point the call at the live door")
+            "follow it — re-point the call at the live door"
+        )
 
     @pytest.mark.parametrize("relpath", CALL_INSTRUCTION_DOCS)
     def test_every_mention_is_a_note_that_names_its_replacement(self, relpath):
@@ -4528,21 +5042,22 @@ class TestEveryReaderNamesTheLiveListingDoor:
         doc = Path(__file__).resolve().parent.parent / relpath
         text = doc.read_text(encoding="utf-8")
         mentions = sum(
-            sum(1 for hit in self.name_hits(text) if hit[0] == name)
-            for name in RETIRED_USE_INSTEAD
+            sum(1 for hit in self.name_hits(text) if hit[0] == name) for name in RETIRED_USE_INSTEAD
         )
         assert mentions, (
             f"{relpath} names no retired door at all, so this guard measured nothing — "
-            "a scan with an empty discovery set cannot pass")
+            "a scan with an empty discovery set cannot pass"
+        )
         dead_ends = self.notes_missing_replacement(text)
         assert not dead_ends, (
             f"{relpath} mentions a retired door without naming its replacement in the "
             f"same block, so the reader is told the old spelling and nothing else: "
-            f"{dead_ends}. Name the live door beside the note, or re-point the sentence")
+            f"{dead_ends}. Name the live door beside the note, or re-point the sentence"
+        )
         assert "tortoise_graph_overview" in text, (
             f"{relpath} no longer names the live listing door at all — the repair for "
-            "this guard is a RE-POINT, never a deletion")
-
+            "this guard is a RE-POINT, never a deletion"
+        )
 
 
 class TestAnAvailabilityClaimMatchesTheRegistry:
@@ -4599,11 +5114,15 @@ class TestAnAvailabilityClaimMatchesTheRegistry:
     def served_names_in(cls, sentence: str) -> list[str]:
         """LIVE tool names in `sentence` whose registry policy serves them over hosted HTTP."""
         served = {t.name for t in TOOL_REGISTRY if t.http_policy}
-        return [m.group(0).strip("_") for m in re.finditer(r"[A-Za-z0-9_]+", sentence)
-                if m.group(0).strip("_") in served]
+        return [
+            m.group(0).strip("_")
+            for m in re.finditer(r"[A-Za-z0-9_]+", sentence)
+            if m.group(0).strip("_") in served
+        ]
 
     @pytest.mark.parametrize(
-        "relpath", TestEveryReaderNamesTheLiveListingDoor.CALL_INSTRUCTION_DOCS)
+        "relpath", TestEveryReaderNamesTheLiveListingDoor.CALL_INSTRUCTION_DOCS
+    )
     def test_no_sentence_denies_a_surface_the_registry_serves(self, relpath):
         """R3 on the real document — an availability claim graded against the registry."""
         from pathlib import Path
@@ -4619,7 +5138,8 @@ class TestAnAvailabilityClaimMatchesTheRegistry:
             f"{relpath} tells the reader a door is not on hosted HTTP while `TOOL_REGISTRY` "
             f"serves it there: {violating}. Re-derive the claim from the registry — a "
             "retirement that FORKS one door into two does not fork its HTTP policy with it, "
-            "and one of `tortoise_mine_conversations`'s two successors IS on hosted HTTP")
+            "and one of `tortoise_mine_conversations`'s two successors IS on hosted HTTP"
+        )
 
     def test_the_scan_read_a_real_claim(self):
         """A scan that discovered no availability claim at all proves nothing (#14237 r5).
@@ -4634,14 +5154,17 @@ class TestAnAvailabilityClaimMatchesTheRegistry:
         claims = [
             relpath
             for relpath in TestEveryReaderNamesTheLiveListingDoor.CALL_INSTRUCTION_DOCS
-            if any(self.DENIAL.search(s)
-                   for s in self.sentences((root / relpath).read_text(encoding="utf-8")))
+            if any(
+                self.DENIAL.search(s)
+                for s in self.sentences((root / relpath).read_text(encoding="utf-8"))
+            )
         ]
         assert claims, (
             "no guarded document carries an availability claim this test can read, so the "
             "row above measured nothing — either the prose moved out of `DENIAL`'s phrase "
             "set (widen it in the same change) or the tuple no longer covers a doc that "
-            "discusses hosted-HTTP availability")
+            "discusses hosted-HTTP availability"
+        )
 
     def test_the_pre_fix_sentence_is_the_violation(self):
         """NON-VACUITY on the sentence that actually shipped, verbatim from round 5's head.
@@ -4653,16 +5176,21 @@ class TestAnAvailabilityClaimMatchesTheRegistry:
         pre_fix = (
             "Over hosted HTTP the `tortoise_mine_knowledge_from_session` and "
             "`tortoise_mine_knowledge_from_directory` tools are stdio-only for "
-            "security (#1090).")
+            "security (#1090)."
+        )
         assert self.DENIAL.search(pre_fix), (
-            f"the fixture carries no denial phrase, so it grades nothing: {pre_fix}")
+            f"the fixture carries no denial phrase, so it grades nothing: {pre_fix}"
+        )
         assert self.served_names_in(pre_fix) == ["tortoise_mine_knowledge_from_session"], (
             "the pre-fix sentence must be read as denying hosted HTTP to the SERVED door — "
-            "the row above is vacuous if this is empty")
+            "the row above is vacuous if this is empty"
+        )
 
         repaired = (
             "Over hosted HTTP, `tortoise_mine_knowledge_from_directory` is stdio-only "
             "(security #1090) — run `tortoise serve` locally (stdio) for a folder of "
-            "transcripts.")
+            "transcripts."
+        )
         assert not self.served_names_in(repaired), (
-            "the repaired sentence must not red: it names no served door in the denying clause")
+            "the repaired sentence must not red: it names no served door in the denying clause"
+        )
