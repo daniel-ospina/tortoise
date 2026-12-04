@@ -4529,26 +4529,37 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: false statement. So on THIS lane the backlog is the only guard that can fire
 #: before the caller's own budget does.
 #:
-#: ⛔ The READ lane is NOT the same problem, but it is not exempt from the class
-#: either, and saying so is the point of this paragraph. Its bound
+#: ⛔ The READ lane is the same CLASS of weakness with a smaller constant — and
+#: the two terms this paragraph needs must not be spelled with one word, which is
+#: how an earlier cut of it flipped its own conclusion. Its bound
 #: (``CONTROL_PLANE_READ_TIMEOUT_S`` = 8 s) sits below the transport budget, but
 #: it starts at SUBMISSION (``run_control_plane_call`` takes the clock there,
-#: right after ``submit``), so it lands at
-#: ``pre_handler + 8 s`` — inside the caller's budget only while the pre-handler
-#: has spent < 2 s. On the measured burst the pre-handler was 8.6-10.2 s, so even
-#: the read lane's legible refusal can land after the caller has already been
-#: given the 504. And that is the ORDINARY path: #4055's cold-setup re-arm
-#: re-awaits the same in-flight submission under a FRESH 8 s bound, so the worst
-#: case there is ``pre_handler + drain + 16 s``. Bounding the READ lane's own
+#: right after ``submit``), so it lands at ``pre_submit_overhead + 8 s``.
+#: ``pre_submit_overhead`` is the cost BEFORE the lane submits, and the nearest
+#: reading this bundle has is the AUTH-STACK control — a request with an invalid
+#: bearer, refused at 401 before it can reach any graph lane — at 0.148 s p50
+#: during the burst (0.152 s at rest). That puts the read lane at ~8.15 s,
+#: INSIDE the caller's 10 s budget, so on the measured burst its legible refusal
+#: still lands in time. ⛔ The 8.6-10.2 s figure quoted below is NOT this term: it
+#: is the GRAPH lane's own ``pre_handler`` span (queue plus event-loop parking)
+#: under its own 40-way burst, and charging it to the read lane is the error that
+#: made an earlier cut of this paragraph claim the opposite ("even the read lane's
+#: legible refusal can land after the caller has been given the 504"). ⛔ The
+#: discriminating quantity is the BOUND VALUE against the budget (30 s against
+#: 10 s), not the pre-handler. The read lane's margin is still thin:
+#: any pre-submission cost above 2 s pushes its 8 s out of the budget, which is
+#: why bounding its backlog is the same class of fix. And #4055's cold-setup
+#: re-arm re-awaits the same in-flight submission under a FRESH 8 s bound, so the
+#: worst case there is ``pre_submit_overhead + drain + 16 s``. Bounding the READ lane's own
 #: backlog is therefore the same class of fix and is deliberately NOT done here
 #: (it is a different lane, a different bound, and its own measurement) — this
 #: constant does not fix it and must not be read as fixing it. What makes the
 #: graph lane the one to fix FIRST is that it has NO bound that fits inside the
-#: caller's remaining budget: the read lane's 8 s does while the pre-handler is
-#: cheap (8 < 10 - pre_handler), whereas this lane's is 30 s, and the two call
+#: caller's remaining budget: the read lane's 8 s does while the pre-submission
+#: overhead is cheap (8 < 10 - pre_submit_overhead), whereas this lane's is 30 s, and the two call
 #: sites that DO pass a 10 s override (``CONTROL_PLANE_OFFLOAD_TIMEOUT_S``) still
-#: cannot win, because both bounds start at submission — AFTER the pre-handler has
-#: already spent part of the budget. So the discriminating quantity is the BOUND
+#: cannot win, because both bounds start at submission — AFTER the pre-submission
+#: overhead has already spent part of the budget. So the discriminating quantity is the BOUND
 #: VALUE against the budget that remains, not the clock alone (both lanes share
 #: that clock) and not the 30 s figure in isolation.
 #:
@@ -4566,8 +4577,10 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: of buffering without bound", see ``CONTROL_PLANE_BACKLOG``) could not fire
 #: before the caller had already lost. Both 40-way ``limit=100`` arms breached
 #: (p95 10.18 s with 2 `504` + 6 `429`, and p95 10.71 s with 8 `504`) and the
-#: tail of each was pure queue — ``pre_handler`` 8.6-10.2 s of a 10.3 s call
-#: against retrieval <= 0.92 s.
+#: tail of each was pure queue — the request's GRAPH-side ``pre_handler`` span
+#: (queue plus event-loop parking, NOT the pre-submission overhead the read-lane
+#: paragraph above names) was 8.6-10.2 s of a 10.3 s call against retrieval
+#: <= 0.92 s.
 #:
 #: 16 = 2 x workers, and the arithmetic is the point — but it has to be the RIGHT
 #: arithmetic. At the 3/s floor a submission's own SERVICE time is the saturation
@@ -4588,9 +4601,10 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: backlog of 8 refuses none of an 8-way burst), so the derivation admits 8..16
 #: and 16 is taken as the LARGEST — the budget forces it, not a preference.
 #: ⛔ That 8.0 s is the LANE's share, not the caller's whole wait: the same
-#: request also pays its ``pre_handler`` (0.148 s measured p50 DURING the burst,
-#: 0.152 s at rest — the larger figure is the one the pin charges, see
-#: ``_PER_REQUEST_OVERHEAD_S``) and its post-submission retrieval (<= 0.92 s
+#: request also pays its ``pre_submit_overhead`` (the 401 auth-stack control:
+#: 0.148 s measured p50 DURING the burst, 0.152 s at rest — the larger figure is
+#: the one the pin charges, see ``_PER_REQUEST_OVERHEAD_S``) and its
+#: post-submission retrieval (<= 0.92 s
 #: measured), so ~9.1 s of the 10 s budget is
 #: spent and the true request-level headroom is ~0.9 s. Stated because the 2 s is
 #: the number the depth is being justified with.
