@@ -204,10 +204,15 @@ insurance, the post-freeze one is the artifact the retirement rests on.
 #         by-name copy above — and in every case manifest.graph_name == that namespace,
 #         plus the read-back coverage `create_backup` already performed.
 #         ⛔ AND THE LABEL PROVES NOTHING BY ITSELF: `manifest.graph_name` is the string the
-#            caller passed, so the discriminating leg is the SOURCE — require
-#            `manifest.node_count` == `db.select_graph("org_{ORG}").query("MATCH (n) RETURN
-#            count(n)")`, read on the same handle you passed as `proj.g`. Without that leg a
-#            dump of `team_{ORG}` labelled `org_{ORG}` passes both of the others.
+#            caller passed, so the discriminating leg is the SOURCE — compare the dump's
+#            counts against the same handle you passed as `proj.g`:
+#              manifest.node_count + manifest.excluded_node_count == db.select_graph("org_{ORG}")
+#                  .query("MATCH (n) RETURN count(n)")
+#            ⛔ BOTH halves — the export EXCLUDES runtime markers (GraphEventMeta/TeamMeta/
+#            EpMeta, and Meta{point_fts_v2,event_fts_v2}), so `node_count` alone is SHORT of
+#            `count(n)` on any graph that has ever taken a write; comparing it alone would
+#            red a CORRECT dump and push you to re-bind toward the mirror-image error.
+#            Without this leg a dump of `team_{ORG}` labelled `org_{ORG}` passes the others.
 #         ⛔ Step 5 DELETES the per-GRAPH prefixes — copy those dumps out of the
 #            product's pool first (Step 5 carries the requirement). `backups/{ORG}/default/…`
 #            is not reachable that way: a default graph can never become a tombstone.
