@@ -55263,7 +55263,13 @@ class TortoiseSDK:
         try:
             from tortoise.domain_loader import known_kinds
 
-            return set(known_kinds(layer))
+            # The buckets are spelled by PROP (`eventKind`, `documentKind`), not by
+            # the layer name — a bare `known_kinds("event")` raises on an unknown
+            # bucket and would silently yield the empty set below.
+            _bucket = {"event": "eventKind", "document": "documentKind",
+                       "subject": "subjectKind", "object": "objectKind",
+                       "point": "pointKind"}.get(layer, layer)
+            return set(known_kinds(_bucket))
         except Exception:  # noqa: BLE001, RUF100 — a refusal must never fail on this
             return set()
 
@@ -58260,17 +58266,17 @@ class TortoiseSDK:
         # supplied none — that is the case the structured `no_source` gap
         # reports.
         _source_spec, _source_gap = self._read_inline_source(props)
-        if _source_spec and not props.get("extractedFrom"):
+        if (_source_spec and not props.get("extractedFrom")
+                and t in ("point", "diary")):
             # The POINT arms wire a declared `extractedFrom` themselves (#3263),
             # so translating the envelope into that one slot is how the easy
             # default reaches the existing materialisation instead of a second
             # writer. Entity arms ignore this slot (`_ENTITY_SOURCE_LABELS`) and
             # are wired AFTER the write, below.
-            if t in ("point", "diary"):
-                props["extractedFrom"] = _source_spec["url"]
-                for _span_key in ("quote", "span_start", "span_end"):
-                    if _span_key in _source_spec:
-                        props.setdefault(_span_key, _source_spec[_span_key])
+            props["extractedFrom"] = _source_spec["url"]
+            for _span_key in ("quote", "span_start", "span_end"):
+                if _span_key in _source_spec:
+                    props.setdefault(_span_key, _source_spec[_span_key])
         # ── #12060: the KIND GUARD — redirect a mis-filed write, never refuse ──
         # Runs BEFORE the kind<->layer routing below, because a guard decides
         # WHICH KIND (and therefore which layer) the write belongs at, while
@@ -58651,7 +58657,7 @@ class TortoiseSDK:
                 # AX Rule 2 (#15144): the bare sentence said what failed and
                 # nothing about what to do. The corrective third part names the
                 # argument, the declared vocabulary, and where to read it.
-                _event_kinds = sorted(_declared_kinds_for_layer("event"))
+                _event_kinds = sorted(self._declared_kinds_for_layer("event"))
                 raise ValueError(
                     "create_entity(type='event') requires eventKind — an Event "
                     "is the one epistemic label whose kind is not optional "
@@ -58833,7 +58839,7 @@ class TortoiseSDK:
         elif t == "document":
             documentKind = props.pop("documentKind", None)
             if not documentKind:
-                _doc_kinds = sorted(_declared_kinds_for_layer("document"))
+                _doc_kinds = sorted(self._declared_kinds_for_layer("document"))
                 raise ValueError(
                     "create_entity(type='document') requires documentKind — a "
                     "document is a :Source and its kind is what the read "
@@ -59244,7 +59250,7 @@ class TortoiseSDK:
             self._link_source_to_entity(
                 spec["url"], node_id, label,
                 source_kind=spec.get("sourceKind") or "document")
-        except Exception as exc:  # noqa: BLE001 — never fail a write that landed
+        except Exception as exc:  # noqa: BLE001, RUF100 — never fail a landed write
             return {"linked": None, "gap": {
                 "code": "source_unwired",
                 "message": (
@@ -59554,7 +59560,7 @@ class TortoiseSDK:
                 "LIMIT 400",
                 params={"ex": sorted(excluded)},
             ).result_set
-        except Exception as exc:  # noqa: BLE001 — advisory must never fail a write
+        except Exception as exc:  # noqa: BLE001, RUF100 — advisory never fails a write
             report["stored"]["checked"]["reason"] = (
                 f"the stored graph could not be read ({exc.__class__.__name__}), "
                 "so no comparison happened — this is NOT 'nothing connected'")
@@ -59754,7 +59760,7 @@ class TortoiseSDK:
                     name, pointKind=point_kind,
                     key=(_supplied_key if isinstance(_supplied_key, str)
                          and _supplied_key.strip() else None))
-            except Exception as _probe_exc:  # noqa: BLE001 — never fail the write
+            except Exception as _probe_exc:  # noqa: BLE001, RUF100 — never fails the write
                 # I1: an identity check that did not RUN is not a `minted`.
                 _point_identity.update(
                     outcome="unresolved",

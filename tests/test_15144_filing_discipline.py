@@ -293,3 +293,40 @@ def test_a_declared_structural_verb_still_takes_the_plain_edge(sdk):
         "hasPart is a structural predicate the plain-edge writer has always "
         "written; routing it through the pack arm would be a second spelling")
     assert out["edge"]["relation"] == "hasPart"
+
+
+# ── transfer 5 — the refusal audit's mechanical half ─────────────────────
+
+
+def test_a_missing_required_kind_names_the_vocabulary(sdk):
+    """Rule 2's third part: "requires eventKind" left the caller to guess which.
+
+    The audit found both kind refusals with NO third part. They are kept (the
+    value is genuinely required) and now name the axis and the declared words.
+    """
+    for type_, argument, match in (
+            ("event", "eventKind", "eventKind="),
+            ("document", "documentKind", "documentKind=")):
+        with pytest.raises(ValueError) as exc:
+            sdk.create_entity(type_, _uniq("Missing kind"))
+        message = str(exc.value)
+        assert argument in message
+        assert match in message, "the refusal must name the argument to pass"
+        # …and a word from the declared vocabulary, so the caller can act.
+        assert "one of:" in message and ", " in message.split("one of:")[1]
+
+
+def test_a_pack_verb_never_reaches_the_retired_writer_advice(sdk):
+    """The refusal's third part must be PERFORMABLE (#12901 retired both writers).
+
+    An undeclared verb still refuses; what it says must be a call the caller can
+    make on the approved surface.
+    """
+    epic = sdk.create_entity("object", _uniq("Epic"), objectKind="dev:epic")
+    issue = sdk.create_entity("object", _uniq("Issue"), objectKind="dev:issue")
+    with pytest.raises(ValueError) as exc:
+        sdk.link_entities("frobnicates", epic["node"]["id"], issue["node"]["id"])
+    message = str(exc.value)
+    assert "link_entities" in message
+    assert "create_operator" not in message
+    assert "create_direct_edge" not in message
