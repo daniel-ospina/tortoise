@@ -332,7 +332,20 @@ def test_the_read_only_consumer_leaves_the_bounds_it_is_handed_untouched():
     assert bounds.get("socket_timeout") == _DB_SOCKET_TIMEOUT_DEFAULT, (
         "precondition: the resolver produces a bounded read, else this arm proves nothing")
 
-    _shared_server_client_key("h", 6379, None, None, False, bounds)
+    # ⛔ GRADE EVERY CREDENTIAL AXIS, NOT ONE ARGUMENT SHAPE (review cycle 10,
+    # MEASURED): calling only with `username=None, password=None, ssl=False` let a
+    # consumer that strips the bound ONLY on the credentialed path pass — the mutant
+    # gated its `pop` on `password` and this arm stayed green while the client received
+    # `{}`. So the grid is exercised, and the bound is asserted after EVERY call.
+    for _ssl in (False, True):
+        for _user, _pw in ((None, None), ("u", "p"), (None, "p")):
+            _bounds = dict(before)
+            _shared_server_client_key("h", 6379, _user, _pw, _ssl, _bounds)
+            assert _bounds == before, (
+                f"`_shared_server_client_key` MUTATED the dict on the credentialed "
+                f"path (ssl={_ssl}, username={_user!r}, password={'set' if _pw else None}) "
+                "— the client spreads this SAME dict, so the connection would carry no "
+                "read bound (#3065: an unbounded recv() parks forever)")
 
     assert bounds == before, (
         "`_shared_server_client_key` MUTATED the dict it was handed — the client is "

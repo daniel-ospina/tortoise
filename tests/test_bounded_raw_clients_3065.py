@@ -585,62 +585,6 @@ def _binds_through_an_import(tree: ast.AST, name: str) -> bool:
     return False
 
 
-def _nested_mutation_exists(scope: ast.AST, name: str) -> bool:
-    """Is ``name`` MUTATED inside a nested scope of ``scope``?
-
-    ⛔ ``_own_scope_nodes`` SKIPS NESTED SCOPES, SO A NESTED WRITE IS INVISIBLE (review cycle 6,
-    MEASURED). Skipping is right for STORES — a nested scope binds its own names, which is why the
-    census is scoped — but a nested function can MUTATE the dict it closes over, and the same skip
-    hid that too:
-
-        socket_kwargs = _bounded_server_socket_kwargs()
-        def _strip():
-            socket_kwargs.pop('socket_timeout', None)   # a nested write, invisible
-        _strip()
-        guarded_client(F, host='h', **socket_kwargs)    # scan said BOUNDED
-
-    Measured ACCEPTED before this arm existed, in four forms (a nested ``def``, a nested lambda body,
-    a nested default argument, and the module-scope-helper spelling that is the most plausible of
-    them). Only the SINKS are refused HERE — attribute access (``.pop``/``.clear``/``.update``), a
-    subscript, an escape (a store into a name, an attribute, a container or a ``return``), and a
-    nested rebinding. ⛔ A NESTED READ IS REFUSED ELSEWHERE, and deliberately: review cycle 7 found
-    that the census was symmetric, so a class body's ``LOAD_CLASSDEREF`` write and an undeclared
-    closure were never graded — the caller now refuses ANY nested scope that mentions the name
-    (see the nested-scope arm below), which also refuses a harmless ``return
-    dict(socket_kwargs)``. That is a declared over-block, not an oversight: no production call site
-    reads the dict from a nested scope.
-    """
-    own_ids = {id(node) for node in _own_scope_nodes(scope)}
-    parents: dict[ast.AST, ast.AST] = {}
-    for parent in ast.walk(scope):
-        for child in ast.iter_child_nodes(parent):
-            parents[child] = parent
-    for node in ast.walk(scope):
-        if id(node) in own_ids:
-            continue
-        if not (isinstance(node, ast.Name) and node.id == name):
-            continue
-        if not isinstance(node.ctx, ast.Load):
-            return True                     # a nested rebinding or `del`
-        parent = parents.get(node)
-        if isinstance(parent, ast.Attribute) and parent.value is node:
-            return True                     # x.pop / x.clear / x.update
-        if isinstance(parent, ast.Subscript) and parent.value is node:
-            return True                     # x['k'] = ... / del x['k']
-        # ⛔ AND AN ESCAPE IS A MUTATION IN WAITING (review cycle 7, MEASURED). A nested mention that
-        # STORES the dict somewhere — `H = socket_kwargs`, `o.d = socket_kwargs`,
-        # `class B: d = socket_kwargs`, `return socket_kwargs` — hands the mutator a reference this
-        # scope then passes to the constructor. Measured ACCEPTED before this arm existed:
-        # `class B: d = socket_kwargs` then `B.d.pop(...)` captured `{'host': 'h'}` and no
-        # `socket_timeout`, certified BOUNDED. The DIRECTION differs from a sink, the effect does not.
-        if isinstance(parent, (ast.Assign, ast.AnnAssign, ast.AugAssign,
-                               ast.Return)):
-            return True
-        if isinstance(parent, (ast.Tuple, ast.List, ast.Set, ast.Dict)):
-            return True                     # bundled into a container, then read out and mutated
-    return False
-
-
 def _is_the_single_def(tree: ast.AST, name: str) -> bool:
     """Is ``name`` bound in ``tree`` by EXACTLY ONE `def`, and nothing else?
 
@@ -656,6 +600,18 @@ def _is_the_single_def(tree: ast.AST, name: str) -> bool:
         return False
     if _binds_through_an_import(tree, name) or _binds_through_a_pattern(tree, name):
         return False
+    # ⛔ A STAR IMPORT BINDS WITH NO NODE TO GRADE (review cycle 10, MEASURED): it was
+    # the ONE family that survived the home-module exemption while every other binder
+    # was refused, so a `from x import *` in the home module could put a second `{}`
+    # behind the resolver's name and `_is_the_single_def` still returned True. The
+    # sibling check refuses it for every other module; this one must too. A PEP-695
+    # `type X = dict` alias is the same class of second binding.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names):
+            return False
+        if (isinstance(node, ast.TypeAlias)
+                and getattr(node.name, "id", None) == name):
+            return False
     for node in ast.walk(tree):
         # an ASSIGNMENT alias (`x = lambda: {}`, `x = partial(...)`) binds the name to
         # something that is not the `def` the exemption is for
@@ -1024,12 +980,22 @@ def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
     # UNDECLARED closure. Nothing legitimate is lost: every production call site
     # resolves and spreads inside ONE function, so a nested reader of the dict is
     # exactly the thing this guard must not certify.
-    for nested in _nested_scopes(scope):
+    # ⛔ TRANSITIVE, NOT ONE LEVEL (review cycle 10, MEASURED). Iterating the nested
+    # scopes DIRECTLY inside `scope` graded only depth 1, so a mention two levels down
+    # reached a CALL — which the old `_nested_mutation_exists` deny-list did not
+    # classify — and the construction still certified BOUNDED. Measured at depth 2
+    # three ways (`def` inside `def`, a method inside a class body, a lambda inside a
+    # nested `def`), each delivering a client with NO `socket_timeout` while its
+    # depth-1 twin was correctly refused.
+    stack = list(_nested_scopes(scope))
+    while stack:
+        nested = stack.pop()
         if _nested_scope_binds(nested, name):
             continue        # it rebinds the name locally; its reads are its own
         if any(isinstance(inner, ast.Name) and inner.id == name
                for inner in _own_scope_nodes(nested)):
             return False
+        stack.extend(_nested_scopes(nested))
     # ⛔ A DEFAULT ARGUMENT BINDS THE DICT INTO ANOTHER SCOPE, and the OWN-SCOPE census
     # cannot see it: `def g(d=socket_kwargs)` sits syntactically inside the nested
     # `FunctionDef`, whose body `_own_scope_nodes` excludes, so the mention is neither
@@ -1057,13 +1023,14 @@ def _resolves_to_the_bounded_resolver(scope: ast.AST | None, name: str,
     # the constructor. Same family as the `for`/`with`/`except` targets above, refused the same way.
     if _binds_through_a_pattern(scope, name):
         return False
-    # ⛔ AND A NESTED WRITE IS THE FOURTH (review cycle 6, MEASURED): the own-scope census that stops
-    # a nested STORE proving this scope also hides a nested MUTATION of the dict we do read. See
-    # `_nested_mutation_exists` — it grades the SINKS and the ESCAPES a nested scope can reach. (A
-    # nested scope that merely MENTIONS the name is refused by the caller's own nested-scope arm,
-    # which is the broader rule; this one adds the escape direction it does not cover.)
-    if _nested_mutation_exists(scope, name):
-        return False
+    # ⛔ THE NESTED-SCOPE ARM IS TRANSITIVE NOW, SO THIS DENY-LIST IS GONE (review
+    # cycle 10). `_nested_mutation_exists` graded only the SINKS it knew (a Store, an
+    # Attribute, a Subscript) and called everything else harmless, so a mention two
+    # levels down that reached a CALL walked through — and it also REFUSED a nested
+    # scope that legitimately rebinds the name (`def g(socket_kwargs): return
+    # socket_kwargs`), an over-block with no rule behind it. The caller's transitive
+    # rule is strictly stronger: ANY mention in a nested scope that does not itself
+    # rebind the name refuses, at ANY depth.
     # ⛔ AN IMPORT ALIAS IS THE THIRD BINDING THIS WALK CANNOT SEE (review cycle 5, MEASURED):
     # `from imphelper import EMPTY as socket_kwargs` and `import empty as socket_kwargs` bind through
     # `ast.alias`, which emits NO `ast.Name`, so `len(stores) == 1` held and the constructor received
@@ -1612,6 +1579,8 @@ def test_the_guard_itself_reads_the_shapes_it_claims_to():
          "a lambda alias of the resolver"),
         ("from elsewhere import x as _bounded_server_socket_kwargs\n",
          "an import alias of the resolver"),
+        ("from elsewhere import *\n",
+         "a STAR import, which binds with no node to grade"),
     ):
         _dup_tree = ast.parse(
             "def _bounded_server_socket_kwargs():\n"

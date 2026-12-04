@@ -112,7 +112,7 @@ at `proj.g` is that violation: the eviction executor writes the cache directly w
 no declared lane. So an arm-shaped fix must hold a handle the guard can SEE (not a
 raw second client, which it is blind to) **and declare a lane**. The LANE is what
 authorises the write, and ⛔ routing through `proj.db.select_graph(...)` is not the
-fix: that is the same door (`:5386`), `:5368` raises on it, and the guard's own
+fix: that is the same door (`:5386`), `:5389` raises on it, and the guard's own
 refusal text names `select_graph` as a FORBIDDEN spelling. ⛔ **And not by copying
 `tools/cache_evict.py`, which this paragraph cited until round 11: that file never
 opens a projection — it resolves a URI (`_endpoint`) and builds a RAW client

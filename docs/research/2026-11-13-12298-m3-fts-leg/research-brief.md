@@ -194,7 +194,7 @@ reaches the population size **exactly** (`==`, not `>=` — an over-count means 
 this run wrote) and **refuses** on timeout, and it **refuses a catalogue row that does not carry a
 FULLTEXT index over `name`**: a count cannot tell `Object.name` from an `Object.id` index, and it cannot
 tell FULLTEXT from the RANGE index the sweep creates on `name` in every graph — the DDL loop over
-`_RANGE_INDEX_LABEL_PROPS` (`tortoise/projection/__init__.py:7326` for Object — the tuple row;
+`_RANGE_INDEX_LABEL_PROPS` (`tortoise/projection/__init__.py:7347` for Object — the tuple row;
 the declaration is at `:7331`), which
 `_REQUIRED_RANGE_INDEXES` merely REQUIRES — a
 wrong-kind index reaches the same `numDocuments` and answers every query with zero rows, so it would
