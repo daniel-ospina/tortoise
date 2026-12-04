@@ -51523,6 +51523,29 @@ async def backups_create(org: dict = Depends(get_current_org_gated)):  # noqa: B
                     status_code=403,
                     detail={"error_code": "GRAPH_NOT_FOUND",
                             "message": "graph not found for key"})
+            # ⛔ AND THE LOCATOR IS SHAPE-CHECKED HERE TOO (#15138 review round 22, P2): this is a
+            # WRITE-CAPABLE open (the URI lane's `FalkorProjection.from_uri` defaults are
+            # `skip_health_check=False, ensure_indexes=True`, so an open-time probe MATERIALISES a
+            # graph the store does not hold) followed by a dump published under this org's key —
+            # and it was the one graph-opening seam with no `assert_tenant_locator`, so the same
+            # credential on the same row had the data path, the sweep, MCP and the packs refuse an
+            # id-shaped or foreign-embedded `graphs.namespace` while this door opened it and
+            # archived "a backup of nothing … worse than no backup, because it looks like one".
+            # Behind the 402 entitlement gate today (`hourly_backups` is `"planned"` on every
+            # tier), which is why it is latent — and exactly why the guard belongs here NOW, before
+            # a lane flips that flag and inherits the divergence. Refused the same way the ghost-key
+            # arm above is: 403, never a demotion to the org default.
+            from tortoise.graph_identity import (
+                GraphIdentityError as _LocatorRefused, assert_tenant_locator)
+            try:
+                assert_tenant_locator(
+                    graph_name, org_id=org_id, graph_id=org.get("graph_id"),
+                    where="backups_create")
+            except _LocatorRefused as exc:
+                raise HTTPException(
+                    status_code=403,
+                    detail={"error_code": "GRAPH_NOT_FOUND",
+                            "message": "graph not found for key"}) from exc
             # #2376: the canonical key segment is decided by graph KIND
             # through the ACTIVE-graph seam (resolve_active_graph — the same
             # tombstone guard restore/re-baseline use), NEVER by namespace

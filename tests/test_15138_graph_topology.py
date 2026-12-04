@@ -305,6 +305,95 @@ def test_the_EXPORT_ENDPOINT_delivers_the_409_instead_of_a_500(monkeypatch):
     assert "graph locator" in str(excinfo.value.detail).lower(), excinfo.value.detail
 
 
+def test_the_BACKUP_DOOR_refuses_the_locator_the_data_path_refuses(monkeypatch):
+    """The LAST unguarded opener, and the only WRITE-CAPABLE one (#15138 round 22, P2).
+
+    `backups_create`'s graph-bound arm reads `graphs.namespace` and opens it with `FalkorProjection`
+    — on the URI lane whose defaults are `skip_health_check=False, ensure_indexes=True`, i.e. an
+    open-time probe that MATERIALISES a graph the store does not hold — then publishes a dump under
+    this org's key. Measured before the fix: the SAME credential on the SAME row had the data path,
+    the sweep, MCP and the packs refuse an id-shaped or foreign-embedded namespace while this door
+    returned 201 having opened it, which is the "backup of nothing … worse than no backup, because
+    it looks like one" the sweep's own helper warns about.
+
+    Latent behind the 402 entitlement gate today (`hourly_backups` is `"planned"` on every tier),
+    which is exactly why the guard belongs here now: the flag is one line from being flipped.
+    """
+    import asyncio
+
+    from fastapi import HTTPException
+
+    import tortoise.backup_sweep as bs
+    import tortoise.hosted_api as ha
+
+    monkeypatch.setattr(ha, "_require_backup_tier", lambda org: None, raising=False)
+    monkeypatch.setattr(ha, "_require_scope", lambda *a, **k: None, raising=False)
+    class _Closable:
+        """The route's `finally` closes both handles; a bare `object()` masks the assertion."""
+
+        def close(self):
+            pass
+
+        def _get_registry(self):
+            return _Closable()
+
+    monkeypatch.setattr(ha, "_make_sdk", lambda **kw: _Closable(), raising=False)
+
+    class _Reg(_Closable):
+        pass
+
+    monkeypatch.setattr(ha, "_registry_sdk", lambda: _Reg(), raising=False)
+    monkeypatch.setattr(bs, "org_graph_name", lambda src, org_id: f"org_{org_id}",
+                        raising=False)
+
+    reached = []
+
+    def _active(source, org_id, graph_id):  # pragma: no cover - the assertion IS the red
+        reached.append(graph_id)
+        raise AssertionError(
+            "the backup door RESOLVED a locator it must have refused — this is the 201 the "
+            "pre-fix door returned")
+
+    monkeypatch.setattr(bs, "resolve_active_graph", _active, raising=False)
+
+    def _never(*a, **kw):  # pragma: no cover - the assertion IS the red
+        raise AssertionError("the backup door OPENED a locator it must have refused")
+
+    monkeypatch.setattr(ha, "FalkorProjection", _never, raising=False)
+
+    def _backup(org):
+        return asyncio.run(ha.backups_create(org=org))
+
+    for bad, why in (
+        (GID, "an id is not a name"),
+        (f"org_othertenant_{'g_' + 'f' * 16}", "a namespace naming ANOTHER graph"),
+    ):
+        reached.clear()
+        with pytest.raises(HTTPException) as excinfo:
+            _backup({"org_id": ORG, "tier": "pro", "scopes": ["graphs:read"],
+                     "graph_id": GID, "graph_namespace": bad})
+        assert excinfo.value.status_code == 403, (
+            f"the backup door answered {excinfo.value.status_code} for {bad!r} ({why}) where the "
+            "data path answers 403 — the same credential on the same row must not archive it")
+        assert excinfo.value.detail["error_code"] == "GRAPH_NOT_FOUND"
+        assert not reached, "the refused locator still reached the graph resolver"
+
+    # …and the row's OWN namespace is NOT refused: it reaches the resolver. The route's own
+    # `except Exception:` turns the sentinel into a 500, which is the PROOF it got past the guard —
+    # a 403 here would mean the guard refused a legitimate row.
+    reached.clear()
+    with pytest.raises(HTTPException) as excinfo:
+        _backup({"org_id": ORG, "tier": "pro", "scopes": ["graphs:read"],
+                 "graph_id": GID, "graph_namespace": f"org_{ORG}_{GID}"})
+    assert excinfo.value.status_code == 500, (
+        f"the backup door answered {excinfo.value.status_code} for the row's OWN namespace — the "
+        "guard must refuse the DEFECT, not the row")
+    assert "RESOLVED a locator it must have refused" in str(excinfo.value.detail), (
+        excinfo.value.detail)
+    assert reached == [GID], (
+        "a legitimate graph-bound namespace never reached the resolver — the guard refused the row")
+
+
 def test_the_pack_endpoints_refuse_an_id_shaped_namespace(monkeypatch):
     """The SIXTH opener, and the one the PR's own promise covered but did not wire (#15138 round 16).
 
