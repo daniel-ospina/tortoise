@@ -45755,7 +45755,7 @@ class TortoiseSDK:
         # ⛔ `len(results) > 1` is not an optimisation, it is the same boundary
         # `_superseded_below_successor` draws itself (`if n < 2: return ann`): a
         # one-row page has nothing to order against, and this door is called at
-        # `limit=1` by `explore_connections` (`sdk.py:31751`) — measured, the
+        # `limit=1` by `explore_connections` (`sdk.py:31755`) — measured, the
         # read was 33% of that call's wall time for a page it cannot change.
         if len(results) > 1:
             from .search_engine import fetch_point_epistemic_state
@@ -45834,7 +45834,7 @@ class TortoiseSDK:
         # #14853: a replaced claim never outranks the claim that replaced it — on
         # THIS door too, and only now: the ordering runs AFTER every pass that
         # re-owns the order (the substring arm's density sort above, the fallback
-        # arm's own confidence sort at ``:45770`` INSIDE the fallback block, and
+        # arm's own confidence sort at ``:45827`` INSIDE the fallback block, and
         # ``graph_ranker.rerank`` on its arm — which sorts by ``final_score`` and
         # does not apply this constraint). Placing it any earlier lets a later
         # sort re-lead the replaced row, which is the same defect with a fix in
