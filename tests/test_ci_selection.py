@@ -13278,6 +13278,17 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # `compares` — the fixture that looks like it exercises this alternative says "compares EQUAL",
     # and `compare\s+` does not match it, which is why NEUTRALISING this branch left the arm green
     # (review cycle 10, P2). The plural is part of the spelling, not a widening.
+    # ⛔ THE SUBJECT IS ATTRIBUTED IN CODE, NOT BY SCOPING THIS PATTERN (measured 2026-12-04 against
+    # `main`'s own block, from #15198). `main`'s live per-key reading — "`durations`,
+    # `durations_floors`, … each compare EQUAL to `main`'s, key for key and value for value" — is TRUE
+    # and must be ACCEPTED, while the same words about the pool/surfaces are FALSE. Two regex shapes
+    # were MEASURED and both failed: a subject-blind gap reads the `durations` sentence as the claim;
+    # requiring a `surfaces`/pool subject instead LOSES the subject-less form (`it compares EQUAL to
+    # `main`'s`), which the pinned-fixture corpus refuses on purpose; and excluding `durations` from
+    # the gap does not work either, because a gap may begin AFTER the subject tail (`durations_held_
+    # equal` and `on_demand` each …). So this alternative stays subject-blind and
+    # `_zero_delta_subject_is_durations` attributes the sentence below — a rule the backtracking
+    # cannot escape.
     r"compares?\s+EQUAL\s+to\s+`main`'s"
     r"|(?:fast_pool|pool)(?:(?!\bdurations\b|\bmaps?\b)[^.\n]){0,60}(?:IDENTICAL|identical)\b[^.\n]{0,30}(?:to\s+`main`'s|row\s+for\s+row)"
     r"|(?:fast_pool|pool)(?:(?!\bdurations\b|\bmaps?\b)[^.\n]){0,60}zero\s+(?:\w+\s+){0,2}differing"
@@ -13315,7 +13326,14 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # (`NO new row`, `NO added row`, `NO extra row`, `NO single row`). The subject stays the POOL so
     # the TRUE `durations` readings are untouched, and the `in that/the map` exclusion stays exactly
     # as narrow as the claim it excuses.
-    r"|(?:fast_pool|pool)(?:(?!\breverse\b)[^.\n]){0,80}(?:difference|delta)[^.\n]{0,40}(?:is\s+|:\s*|—\s*)?empty\b"
+    # ⛔ AND THE NEGATION IS EXCLUDED FROM THE GAP, not just the tail (measured 2026-12-04 at this
+    # head): a bare `[^.\n]{0,40}` swallowed the `NOT` in the block's own TRUE sentence "so the pool
+    # difference is NOT empty", so this alternative read a NON-zero delta as the zero claim it
+    # contradicts itself with — a FALSE RED on true prose, the exact direction the accepted-list note
+    # at the bottom of this test condemns. Forbidding `not`/`never` inside the gap closes it: no
+    # backtracking path can then place `empty` behind a negation.
+    r"|(?:fast_pool|pool)(?:(?!\breverse\b)[^.\n]){0,80}(?:difference|delta)"
+    r"(?:(?!\b(?:not|never)\b)[^.\n]){0,40}(?:is\s+|:\s*|—\s*)?empty\b"
     # (the verb is a SET, not `gains`: `the pool has NO added row` is the same claim with a
     # different verb and it survived `gains`-only — measured, review cycle 9)
     # ⛔ AND IT IS ANCHORED ON THE CLAIM, NOT ON A VERB LIST (review cycle 10, P2/P3, measured):
@@ -13437,6 +13455,36 @@ _DELTA_CLAIM_RE = re.compile(
     r"|set\(fast_pool\(head\)\)\s*-\s*set\(fast_pool\(main\)\)`?\s+returns", re.IGNORECASE)
 
 
+#: How far back from a zero-delta match its SUBJECT is read. Generous enough to cross a per-key
+#: enumeration (`durations`, `durations_floors`, `tier1`, … `on_demand` each compare EQUAL …) and
+#: narrow enough not to reach back into a previous sentence.
+_ZERO_SUBJECT_WINDOW = 400
+
+
+def _zero_delta_subject_is_durations(text: str, start: int) -> bool:
+    """True when the clause carrying the zero-delta claim at `start` is ABOUT `durations`.
+
+    A zero-delta claim about `durations` is TRUE at this head (the key-set difference is empty in
+    both directions) and must not red; the SAME words about the pool or `surfaces` are FALSE (this
+    lane registers a `core` row). The first alternative of `_ZERO_DELTA_CLAIM_RE` is
+    subject-blind, so the subject is attributed here rather than by scoping the pattern.
+
+    ⛔ MEASURED, twice, that a regex cannot do this (2026-12-04, against `main`'s own block):
+    excluding `durations` from the pattern's gap fails because the gap may begin AFTER the subject
+    tail — the live sentence ends with `durations_held_equal` and `on_demand` each compare EQUAL
+    to `main`'s, and every spelling of `durations` in that tail is followed by `_`, which
+    `\bdurations\b` does not match. Attribution over a WINDOW cannot be escaped that way:
+    whichever subject family occurs LAST before the claim owns it.
+    """
+    window = text[max(0, start - _ZERO_SUBJECT_WINDOW) : start]
+    last_durations = max((m.start() for m in re.finditer("durations", window)), default=-1)
+    last_pool = max(
+        (m.start() for m in re.finditer(r"\b(?:surfaces?|fast_pool|pool)\b", window)),
+        default=-1,
+    )
+    return last_durations > last_pool
+
+
 def _zero_delta_contradiction(header: str) -> str | None:
     """The context of a block asserting BOTH a zero delta and a stated delta, or `None`.
 
@@ -13446,7 +13494,15 @@ def _zero_delta_contradiction(header: str) -> str | None:
     regression … would leave assertion 1 GREEN`).
     """
     text = _unquoted_block(header)
-    zero = _ZERO_DELTA_CLAIM_RE.search(text)
+    # ⛔ THE FIRST MATCH IS NOT NECESSARILY THE CLAIM: a `durations` reading is TRUE here, so the
+    # scan takes the first zero-delta spelling whose subject is the pool/`surfaces` (or unnamed).
+    # Taking `.search()`'s first hit made the arm red `main`'s own true per-key sentence — the
+    # false-red direction (`_zero_delta_subject_is_durations` carries the measurement).
+    zero = next(
+        (m for m in _ZERO_DELTA_CLAIM_RE.finditer(text)
+         if not _zero_delta_subject_is_durations(text, m.start())),
+        None,
+    )
     delta = _DELTA_CLAIM_RE.search(text)
     if zero is None or delta is None:
         return None
