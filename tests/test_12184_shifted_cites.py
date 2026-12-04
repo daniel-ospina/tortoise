@@ -185,8 +185,8 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # ⛔ AND THE WHOLE BLOCK BELOW ROTATED +51 AT #15076/#15109 — THREE causes, re-measured at the
     # merged head. `main` carried +13 un-repaired (`#15117`'s `sdk.py` additions; the required
     # `test (a)` shard was red on `main` for exactly that) and #15142 has since re-derived it; the
-    # merge added +4 more (`#15136`'s insert at `sdk.py:1230`); and this branch adds 34 by defining
-    # `_whole_limit` above `class TortoiseSDK` — which invalidates every `sdk.py:<line>` cite below
+    # merge added +4 more (`#15136`'s insert at `sdk.py:1230`); and this branch added 34 at the head that reading was taken at, by defining
+    # `_whole_limit` above `class TortoiseSDK` — a function `main` owns now (`c54317769ed51`, `#15109`) at `sdk.py:14315`, above the class at `:14324` — which invalidates every `sdk.py:<line>` cite below
     # it. Re-derived BY CONTENT at this head (each fragment grepped in `tortoise/sdk.py` and the pin
     # re-anchored on the line that carries it), never by adding a constant: 38264→38315,
     # 38306→38357, 37764→37815, 37795→37846, 38244→38295, 38263→38314, 38284→38335.
@@ -194,7 +194,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # hunks sit at `:31909` / `:31923` / `:31964` AT THAT COMMIT — above every §5 / `write_knowledge_batch`
     # address here, and below the sdk.py rows `#15158` therefore did NOT move: `_INDEX`'s
     # `"stats": _capture_stats_with_step_witness(` row, which `main`'s `#15108` (`33a6e2739a798`) `+28` then moved to
-    # `:22434`, and `list_knowledge`'s row, which reads `:31593` here) and again by this diff's own
+    # `:22434`, and `list_knowledge`'s row, which reads `:31593` here) and again by those same `#15108`
     # `sdk.py` inserts (`:14259` `+28`, `:29580` `+12`), so the block is `+120` in all. Re-derived BY
     # CONTENT at this head, each fragment grepped in `tortoise/sdk.py` and the pin re-anchored on the
     # line that carries it — which is why no CONSTANT is written in place of these values, each of
