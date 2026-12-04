@@ -1345,12 +1345,13 @@ def test_the_eviction_count_reads_the_EXECUTOR_when_the_probe_is_CAPPED(monkeypa
     # `evicted_by_this_run` reads `report.removed` DIRECTLY, so mutating this
     # field alone left all 65 rows green: measured at this head, the mutant
     # `"evicted_main_pass": len(gone) if execute else None` survived the whole
-    # file. This is the only `--execute` arm where the two counts differ (executor
-    # 2,000 vs bounded probe 2), so it is the only arm that can pin it: on the
-    # read-only arms `len(gone)` and `report.removed` also differ (4 vs 0), but BOTH
-    # the correct field and a `len(gone)` mutant publish `None` there, so those arms
-    # cannot discriminate at all — and the 3-key arm above compares the field to a
-    # `report.removed` that is *also* 3, which is why the defect was invisible there.
+    # file. This is the only `--execute` arm where the executor's 2,000 and the
+    # bounded probe's 2 both appear, so it is the arm that tells them apart: on a
+    # read-only run the two readings can also differ (`len(gone)` 2–5 vs
+    # `report.removed` 0), but BOTH the correct field and a `len(gone)` mutant
+    # publish `None` there, so no read-only arm can discriminate at all — and the
+    # 3-key arm above compares the field to a `report.removed` that is *also* 3,
+    # which is why the defect was invisible there.
     assert evidence["evicted_main_pass"] == out["report"]["removed"] == 2000, (
         "the main-pass figure must read the EXECUTOR's count; `len(gone)` would "
         f"publish the bounded probe's 2 here: {evidence}")
@@ -1378,10 +1379,20 @@ def test_the_main_pass_figure_is_None_when_the_executor_report_HAS_NO_REMOVED_FI
     which is what the `getattr` default already returns — this row is what makes
     that a contract instead of an accident.
 
-    P3 and not higher: in production `report` is always `EvictionReport`, whose
+    P3 and not higher: in production `report` is always `MakeRoomReport`, whose
     `removed: int = 0` always exists (`tortoise/projection_eviction.py:366`), so
     this path is reachable only through a substituted report — the same
     fake-report leverage every arm in this file uses.
+
+    ⛔ ITS SIBLING `evicted_by_this_run` IS THE SAME QUESTION, AND THE ANSWER
+    DIFFERS. That field coalesces an absent reading to 0 —
+    `(getattr(report, "removed", 0) or 0) + …` — so on this very run it publishes
+    **0** where the field above publishes **None**. Measured with the default
+    changed to `777`: the whole suite stayed green (93 passed), i.e. nothing pinned
+    it. It is pinned below AS IT BEHAVES, not as the doctrine would want it: making
+    it publish `None` is a production change to that expression and does not belong
+    in a test-only change. The number here is the pin; the README should not be read
+    as saying the two fields agree on an unmeasured pass.
     """
     import types
 
@@ -1392,7 +1403,6 @@ def test_the_main_pass_figure_is_None_when_the_executor_report_HAS_NO_REMOVED_FI
     graph_storage_orig = graph_storage.measure_projection_storage
     make_room_orig = projection_eviction.make_room
     evicted_orig = tool._evicted_coordinates
-    non_vacuity_orig = tool._non_vacuity
     try:
         graph_storage.measure_projection_storage = lambda _proj: _reading(50.0)
 
@@ -1403,9 +1413,10 @@ def test_the_main_pass_figure_is_None_when_the_executor_report_HAS_NO_REMOVED_FI
                 as_dict=lambda: {"considered": 5})
 
         monkeypatch.setattr(projection_eviction, "make_room", fake_make_room)
+        # ⛔ `_evicted_coordinates` returns NO gone keys, so `if execute and gone:`
+        # at the call site is False and `_non_vacuity` is never called — patching it
+        # here would be dead code that reads as if the non-vacuity arm took part.
         monkeypatch.setattr(tool, "_evicted_coordinates", lambda *_a, **_k: ([], 0))
-        monkeypatch.setattr(tool, "_non_vacuity", lambda *_a, **_k: {
-            "checked": 0, "held": 0, "cause": "no-evicted-candidate"})
         keys = [f"p{i:03d}" for i in range(3)]
         record = tool.FakeRecord("o", "g")
         for key in keys:
@@ -1418,11 +1429,17 @@ def test_the_main_pass_figure_is_None_when_the_executor_report_HAS_NO_REMOVED_FI
         graph_storage.measure_projection_storage = graph_storage_orig
         projection_eviction.make_room = make_room_orig
         tool._evicted_coordinates = evicted_orig
-        tool._non_vacuity = non_vacuity_orig
     evidence = out["evidence"]
+    # `None` is ALSO the read-only answer, so pin the arm itself or this could pass
+    # for the wrong reason if a regression made the run read-only.
+    assert out["execute"] is True, out["execute"]
     assert evidence["evicted_main_pass"] is None, (
         "a report that never stated its removals must publish NOT MEASURED, not a "
         f"`0` that reads as `this pass removed nothing`: {evidence}")
+    assert evidence["evicted_by_this_run"] == 0, (
+        "the SUM deliberately coalesces an absent reading to 0 (see the row's "
+        "docstring: it disagrees with the field above, and that is pinned as it "
+        f"behaves): {evidence}")
 
 
 def test_the_eviction_count_INCLUDES_the_non_vacuity_arms_own_deletions(monkeypatch):
