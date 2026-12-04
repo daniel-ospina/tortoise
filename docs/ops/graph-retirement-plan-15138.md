@@ -47,8 +47,10 @@ may be dumping `org_…_g_311d79…` (empty) rather than the graph holding the d
 confirmed, and the class is worse than the custom-graph case it named:
 
 - `backup_sweep.org_graph_name` (`backup_sweep.py:1245`) returns
-  **`organizations.graph_name` verbatim**, and `_sweep_graph_list` walks that plus the active
-  `graphs` rows. The meter (`_record_org_storage`) walks the same list.
+  **`organizations.graph_name` verbatim**, and `_sweep_graph_list` (`:1648`) synthesizes the
+  default row from it (its docstring: *"NOT from a kind='default' Graph row"*), then adds the
+  active custom `graphs` rows. The meter (`_record_org_storage`, `:1694`) sums **the same
+  list**.
 - The default row's `namespace` **is** `organizations.graph_name`
   (`ensure_default_graph_row`, `supabase_control.py:4668`; its docstring makes the row's
   namespace "the org's storage key" and reads `graph_name` from `organizations` when not
