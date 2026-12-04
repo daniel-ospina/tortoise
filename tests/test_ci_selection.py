@@ -13267,55 +13267,68 @@ _ZERO_DELTA_CLAIM_RE = re.compile(
     # A matcher that recognises a spelling the block no longer uses is a no-op gate.
     r"|zero\s+keys?\s+differ(?:ing|s)?"
     r"|compare\s+EQUAL\s+to\s+`main`'s"
-    # ⛔ THE TWO MAPPING-BLIND SPELLINGS ARE DELIBERATELY **NOT** HERE (#15163 review F9/P3,
-    # MEASURED): `IDENTICAL row for row` and `both maps hold the same keys` name no map, and FOUR of
-    # this tree's six maps ARE identical to `main`'s (`durations_floors`, `tier1`, `slow_files`,
-    # `carve_out`) — so a blanket alternative matched a TRUE sentence about one of them and would
-    # red correct prose. They are read by `_zero_delta_mapped_claim` below, which requires the claim
-    # to be about the `durations` map — the only map this block has ever made a zero-delta claim
-    # about, and one that demonstrably is NOT identical here.
+    # ⛔ THE TWO MAPPING-BLIND SPELLINGS ARE DELIBERATELY **NOT** HERE (#15163 review F9/P3 and
+    # round-3 F5, both MEASURED): `IDENTICAL row for row` and `both maps hold the same keys` name no
+    # map, and FOUR of this tree's six maps ARE identical to `main`'s (`durations_floors`, `tier1`,
+    # `slow_files`, `carve_out`) — so reading them unconditionally reds TRUE prose about a map that
+    # really is identical. They are read by `_zero_delta_claim` below, which requires the claim's OWN
+    # SENTENCE to name a map that is NOT identical here.
     , re.IGNORECASE)
 
-#: The MAPPING-BLIND zero-delta spellings, read only where the sentence names the `durations` map.
+#: The MAPPING-BLIND zero-delta spellings.
 _ZERO_DELTA_MAPPED_CLAIM_RE = re.compile(
     r"IDENTICAL\s+row\s+for\s+row|both\s+maps\s+hold\s+the\s+same\s+keys", re.IGNORECASE)
 
-#: How far from the spelling the map name may sit and still be the sentence's subject. A paragraph
-#: in this block is ~100 characters wide, so 200 covers the clause either side of the phrase without
-#: reaching a neighbouring paragraph's `durations` mention.
-_ZERO_DELTA_MAP_CONTEXT = 200
+#: ⛔ THE MAPPED CLAIM IS GRADED AGAINST THE MAPS THAT ACTUALLY DIFFER (#15163 review round-3 F5,
+#: MEASURED). Round 2 gated the mapping-blind pair on `durations` ALONE, and a FALSE zero-delta claim
+#: about `surfaces` — a map that also differs here — escaped it (`'"surfaces" compares IDENTICAL row
+#: for row to `main`'s'` → `None`). `surfaces` is in the alternation for that reason. A map that IS
+#: identical to `main`'s is deliberately absent: a zero-delta claim about it is TRUE, and a guard
+#: that reds true prose pushes the repair onto the wrong sentence. The two members are the maps the
+#: set difference below measures as differing; a third appearing would be a finding, not a silent
+#: widening.
+_DIFFERING_MAP_NAME_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:durations|surfaces)(?![A-Za-z0-9_])", re.IGNORECASE)
 
-#: ⛔ THE MAP IS `durations`, NOT EVERY KEY THAT STARTS WITH IT. A substring test read
-#: `\`durations_floors\`` as the subject and refused a TRUE sentence about a map that really is
-#: identical to `main`'s (#15163 review F9/P3, measured on the fixture below) — so the name is
-#: matched as a whole token, which admits `\`durations\`` and rejects `\`durations_floors\``.
-_DURATIONS_MAP_NAME_RE = re.compile(r"(?<![A-Za-z0-9_])durations(?![A-Za-z0-9_])", re.IGNORECASE)
+#: The maps this head measures as IDENTICAL to `main`'s, so a zero-delta claim about one of them is
+#: TRUE and must not be refused. ⚠️ A FIFTH appearing here is a FINDING, not a maintenance edit: it
+#: would mean a map stopped moving without the block saying so.
+_IDENTICAL_MAP_NAME_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:durations_floors|tier1|slow_files|carve_out)(?![A-Za-z0-9_])",
+    re.IGNORECASE)
 
 
 def _zero_delta_claim(text: str):
     """The zero-delta family in *text*, or ``None`` — narrowed to what is actually gradeable.
 
-    ⛔ WHY THIS IS NOT JUST ``_ZERO_DELTA_CLAIM_RE.search`` (#15163 review F9/P3, MEASURED): the
-    blanket spellings a zero-delta claim is WRITTEN in (`the two `durations` maps are IDENTICAL row
-    for row`, `both maps hold the same keys`) name no map, and four of this tree's six maps compare
-    identical to `main`'s — so reading them unconditionally reds TRUE prose and pushes the repair
-    onto the wrong sentence. Reading them never reds the FALSE one (the shipped gap). So the
-    mapping-blind pair is read only where the sentence names `durations`, the map this block's
-    zero-delta claims have always been about and the map that here differs.
+    ⛔ WHY THIS IS NOT JUST ``_ZERO_DELTA_CLAIM_RE.search`` (#15163 reviews F9/P3 and round-3 F5,
+    both MEASURED): the blanket spellings a zero-delta claim is WRITTEN in name no map, and four of
+    this tree's six maps compare identical to `main`'s — so reading them unconditionally reds TRUE
+    prose. Reading them only where `durations` is named lets a FALSE claim about `surfaces` through.
+    So the mapping-blind pair is read where the claim's OWN SENTENCE names a map the block measures as
+    DIFFERING (`durations`, `surfaces`), and the sentence — not a character window — is the scope:
+    a proximity window leaked a neighbouring sentence's `durations` into a `durations_floors` claim.
     """
-    _mapped = None
+    _lines = text.split("\n")
+    # The candidate match's own LINE and the one after it — the claim's own sentence, wrapped, and
+    # never the line BEFORE it: a `durations` mention in the previous sentence lent its scope to a
+    # following claim about `durations_floors` (which really is identical to `main`'s) and refused
+    # TRUE prose — measured on the fixture below. ⚠️ STATED RESIDUAL: a block that wrapped a
+    # zero-delta claim so that the map's name sat only on the PRECEDING line would not be read here;
+    # no such wrapping exists in this block, and the unit is a sentence rather than a character
+    # window on purpose, because a window has no boundary a reader can reason about.
     for _m in _ZERO_DELTA_MAPPED_CLAIM_RE.finditer(text):
-        _lo = max(0, _m.start() - _ZERO_DELTA_MAP_CONTEXT)
-        _hi = _m.end() + _ZERO_DELTA_MAP_CONTEXT
-        if _DURATIONS_MAP_NAME_RE.search(text[_lo:_hi]):
-            _mapped = _m
-            break
-    _plain = _ZERO_DELTA_CLAIM_RE.search(text)
-    if _plain is None:
-        return _mapped
-    if _mapped is None:
-        return _plain
-    return _plain if _plain.start() <= _mapped.start() else _mapped
+        _line_no = text.count("\n", 0, _m.start())
+        _sentence = " ".join(_lines[_line_no:_line_no + 2])
+        if _DIFFERING_MAP_NAME_RE.search(_sentence):
+            return _m
+        # ⛔ A BLANKET CLAIM THAT NAMES NO MAP IS THE FORM F9 WAS FILED ABOUT, so it is READ. Only a
+        # claim whose own sentence names an IDENTICAL map is passed over — that one is TRUE here
+        # (`durations_floors`/`tier1`/`slow_files`/`carve_out` all compare equal to `main`'s, measured),
+        # and refusing it would push the repair onto correct prose (#15163 round-3 F5).
+        if not _IDENTICAL_MAP_NAME_RE.search(_sentence):
+            return _m
+    return _ZERO_DELTA_CLAIM_RE.search(text)
 #: A claim that this tree's delta against `main` is NON-empty — the registration family the block's
 #: own re-derivation states. A block may carry either family or neither; carrying BOTH is the defect.
 #: ⛔ THE FOLD PARAGRAPH'S OWN SPELLING IS IN HERE BECAUSE IT WAS NOT (measured 2026-12-04 at
@@ -13335,7 +13348,32 @@ _DELTA_CLAIM_RE = re.compile(
     # widening red self-consistent TRUE prose — the one spelling a lane that registers nothing would
     # naturally write (measured 2026-12-04; the `zero-only` fixture below survives only because it
     # omits the `gains …` clause, so it could not have caught this).
-    r"|the\s+pool\s+gains\s+(?!no\b|zero\b|none\b)\w+\s+`?core`?\s+registration", re.IGNORECASE)
+    r"|the\s+pool\s+gains\s+(?!no\b|zero\b|none\b)\w+\s+`?core`?\s+registration"
+    # ⛔ THE SPELLINGS THIS BLOCK ACTUALLY USES (#15163 round-3 review F5, MEASURED — and this is the
+    # SAME no-op-gate class F9 named, one family over): every alternative above is a spelling the
+    # block no longer carries, so `_DELTA_CLAIM_RE.search(<live block>)` returned `None`, `_zero_
+    # delta_contradiction` returned `None` for EVERY input, and the arm was GREEN over a live block
+    # that states its delta — i.e. it could not fire at all. These six are the phrasings the block
+    # ships today, one per clause that states the delta:
+    #   :170 "THIS lane's POOL delta is TWO added rows"
+    #   :240 "the forward difference is TWO members"
+    #   :314 "the same operation returns TWO members and THREE head-only `durations` keys"
+    #   :244 "the two `durations` maps differ by exactly THREE head-only keys"
+    #   :507 "`surfaces` DIFFERS FROM `main`'s BY TWO ROWS"
+    #   :272 "EXCEPT FOR THIS LANE'S OWN ROWS: TWO registrations"
+    # A count spelled as a word or digits is accepted; the number is NOT graded here (the delta's
+    # SIZE is graded by the set-difference arms), only the CLAIM that it is non-empty.
+    r"|the\s+forward\s+difference\s+is\s+\w+\s+members?"
+    r"|pool\s+delta\s+is\s+\w+\s+added"
+    r"|returns\s+\w+\s+members?\s+and\s+\w+\s+head-only"
+    r"|differ\s+by\s+exactly\s+\w+\s+head-only\s+`?durations`?\s+keys"
+    r"|DIFFERS\s+FROM\s+`main`'s\s+BY\s+\w+\s+ROWS"
+    r"|EXCEPT\s+FOR\s+THIS\s+LANE'S\s+OWN\s+ROWS:\s+\w+\s+registrations", re.IGNORECASE)
+
+#: ⛔ THE DELTA FAMILY MUST READ THE **LIVE** BLOCK, or the contradiction arm cannot fire at all
+#: (#15163 round-3 review F5). This is asserted in the test below rather than trusted, because the
+#: failure is silent: a matcher bound to retired spellings returns `None`, and `None` is also the
+#: arm's CLEAN verdict.
 
 
 def _zero_delta_contradiction(header: str) -> str | None:
@@ -13381,6 +13419,13 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
     either alone — which is why the acceptance directions below are part of the arm and not a note.
     """
     header = _emission_block_header(cs.MANIFEST.read_text(encoding="utf-8"))
+    # ⛔ FIRST: both families must READ the live block (#15163 round-3 review F5). A family bound to a
+    # retired spelling makes the arm return `None` for every input — green over the one block it
+    # exists to grade — and `None` is also the CLEAN verdict, so nothing else can catch it.
+    _live_text = _unquoted_block(header)
+    assert _DELTA_CLAIM_RE.search(_live_text) is not None, (
+        "`_DELTA_CLAIM_RE` does not read this block's own delta sentence — the contradiction arm "
+        "can then never fire, which is the no-op-gate class this test exists to close")
     residue = _zero_delta_contradiction(header)
     assert residue is None, (
         "the `fast_shards` block states BOTH that this tree's surface map and weights are "
@@ -13456,6 +13501,29 @@ def test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have():
             f"the reader refuses a TRUE sentence about a map that really is identical to "
             f"`main`'s: {true_sentence!r} — a matcher that reds true prose pushes the repair "
             "onto the wrong sentence")
+    # ⛔ AND IT MUST READ THE MAPS THAT **DO** DIFFER, not just `durations` (#15163 review round-3
+    # F5, MEASURED): gating on `durations` alone let a FALSE zero-delta claim about `surfaces` — also
+    # a differing map — escape. Both directions are pinned, so narrowing back to one map reds here.
+    for differing in ("`surfaces` compares IDENTICAL row for row to `main`'s",
+                      "the two `durations` maps are IDENTICAL row for row",
+                      "this tree's delta against `main` is IDENTICAL row for row"):
+        assert _zero_delta_claim(differing) is not None, (
+            f"the reader does not read a mapping-blind zero-delta claim about a map this head "
+            f"measures as DIFFERING, or the blanket form that names none: {differing!r}")
+    # …and the arm FIRES on each of them injected beside this block's own delta sentence — the
+    # end-to-end property, not just the matcher's.
+    for injected in ("NOTE: `surfaces` compares IDENTICAL row for row to `main`'s.\n",
+                     "NOTE: this tree's delta against `main` is IDENTICAL row for row.\n"):
+        assert _zero_delta_contradiction(header + injected) is not None, (
+            f"a zero-delta claim injected beside the live delta sentence stays GREEN: "
+            f"{injected!r}")
+    # …and a `durations` mention in a NEIGHBOURING sentence must not lend its scope to a claim about
+    # an identical map (the proximity-window leak round 2 shipped).
+    leaky = ("the `durations` keys differ.\n"
+             "`durations_floors` and `tier1` are IDENTICAL row for row.\n")
+    assert _zero_delta_claim(leaky) is None, (
+        "a `durations` mention in the PREVIOUS sentence lent its scope to a claim about "
+        "`durations_floors`, which really is identical to `main`'s")
     # …and ACCEPTED without the zero-delta half (it is the true reading), so the widening cannot be
     # satisfied by reding on the block's own delta sentence.
     for accepted in (
