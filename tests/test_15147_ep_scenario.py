@@ -735,6 +735,108 @@ def test_every_factor_path_hands_the_delivery_test_its_operands(sdk_factory,
         f"fell back to the live node magnitude: {missing!r}")
 
 
+def test_the_pin_is_seeded_before_the_first_factor_pass(sdk_factory):
+    """Reported == propagated from iteration ONE, not from iteration two.
+
+    ⛔ The in-loop re-pin runs after a posterior update, so iteration 1's factor
+    pass derives its messages from `_load_cache`'s `ep_alpha/ep_beta` while the
+    arm REPORTS the posterior-first value (`_read_committed_beliefs`). Where the
+    two differ, the same question has two answers. MEASURED pre-fix on this
+    shape (`B` `ep=(9,1)`, `posterior=(1,9)`, one `IMPL direction='->'` B->T):
+
+        scenario([B, T], max_iter=1) -> B 0.100 "scenario-committed", T 0.5867159
+        scenario([T],    max_iter=1) -> T 0.4132841  (B clamped to that same 0.1)
+
+    — 0.173 apart. Both converge, so the defect is the first-iteration lag, not
+    the fixpoint.
+    """
+    sdk = sdk_factory()
+    try:
+        proj = sdk._get_proj()
+        proj.g._query(
+            "UNWIND $rows AS r CREATE (n:Point {id:r.id, status:'live', "
+            "ep_alpha:r.ea, ep_beta:r.eb, posterior_alpha:r.pa, "
+            "posterior_beta:r.pb, confidence:r.pa/(r.pa+r.pb), "
+            "baseline_set:false})",
+            params={"rows": [
+                # The two views DISAGREE — that is the whole point of the shape.
+                {"id": "scn-lag-b", "ea": 9.0, "eb": 1.0, "pa": 1.0, "pb": 9.0},
+                {"id": "scn-lag-t", "ea": 1.0, "eb": 1.0, "pa": 1.0, "pb": 1.0},
+                {"id": "scn-lag-op", "ea": 1.0, "eb": 1.0, "pa": 1.0, "pb": 1.0},
+            ]},
+        )
+        proj.g._query(
+            "MATCH (o:Point {id:'scn-lag-op'}), (a:Point {id:'scn-lag-b'}), "
+            "      (b:Point {id:'scn-lag-t'}) "
+            "SET o.op_type='IMPL', o.is_operator=true, o.direction='->' "
+            "CREATE (o)-[:IMPL {idx:0}]->(a), (o)-[:IMPL {idx:1}]->(b)"
+        )
+        for it in (1, 2, 50):
+            ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=it, tol=1e-6)
+            both = ep.scenario(["scn-lag-b", "scn-lag-t"])["nodes"]
+            alone = ep.scenario(["scn-lag-t"])["nodes"]
+            assert both["scn-lag-b"]["basis"] == "scenario-committed", both
+            assert both["scn-lag-t"]["alpha"] == pytest.approx(
+                alone["scn-lag-t"]["alpha"], rel=1e-6, abs=1e-9), (
+                f"max_iter={it}: the reported option and the propagated one "
+                f"disagree — in scope {both['scn-lag-t']['alpha']!r} vs clamped "
+                f"{alone['scn-lag-t']['alpha']!r}")
+    finally:
+        sdk.close()
+
+
+def test_the_back_message_path_is_spied_too(sdk_factory, monkeypatch):
+    """The `raw=`/`scale=` plumbing on the DIRECT-edge back path.
+
+    ⛔ `_build_graph` has only operator-mediated factors, so `direct` is never
+    true there and `_write_back_message` is never called: a spy over that
+    fixture reports zero back-message calls and deleting the back path's kwargs
+    leaves the suite green (measured, 44 passed). A direct edge is what makes
+    the arm take that call site at all.
+    """
+    from tortoise.ep import TortoiseEP as _EP
+
+    seen: list[tuple[str, tuple[float, float], object, object]] = []
+    for name in ("_write_message", "_write_back_message"):
+        orig = getattr(_EP, name)
+
+        def spy(self, *args, _orig=orig, _name=name, **kwargs):
+            seen.append((_name, (args[2], args[3]),
+                         kwargs.get("raw"), kwargs.get("scale")))
+            return _orig(self, *args, **kwargs)
+
+        monkeypatch.setattr(_EP, name, spy)
+
+    sdk = sdk_factory()
+    try:
+        proj = sdk._get_proj()
+        proj.g._query(
+            "UNWIND $rows AS r CREATE (n:Point {id:r.id, status:'live', "
+            "ep_alpha:r.a, ep_beta:r.b, posterior_alpha:r.a, "
+            "posterior_beta:r.b, confidence:r.a/(r.a+r.b), baseline_set:false})",
+            params={"rows": [{"id": "scn-d-s", "a": 1.0, "b": 9.0},
+                             {"id": "scn-d-t", "a": 1.0, "b": 1.0}]},
+        )
+        # A DIRECT edge: no operator node between them, direction '<-' so the
+        # source receives the back-message.
+        proj.g._query(
+            "MATCH (a:Point {id:'scn-d-s'}), (b:Point {id:'scn-d-t'}) "
+            "CREATE (a)-[:IMPL {idx:0, weight: 1.0, direction: '<-'}]->(b)"
+        )
+        ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=5, tol=1e-6)
+        assert ep.scenario(["scn-d-s", "scn-d-t"])["nodes"]
+    finally:
+        sdk.close()
+
+    names = {c[0] for c in seen if c[1] != (0.0, 0.0)}
+    assert "_write_back_message" in names, (
+        f"the direct-edge back path was never spied — this test would pass with "
+        f"its plumbing deleted: {sorted(names)}")
+    missing = [c for c in seen if c[1] != (0.0, 0.0)
+               and (c[2] is None or c[3] is None)]
+    assert not missing, f"a path classified a delivery without its operands: {missing!r}"
+
+
 # ── 7. Honest reporting ──────────────────────────────────────────
 
 
